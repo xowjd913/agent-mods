@@ -503,14 +503,14 @@ test("inbox 설치는 po-hook.cjs를 모드 폴더에 함께 복사한다(설정
   assert.deepEqual(fs.readdirSync(dir), []);
 });
 
-test("훅: 설정 파일이 없으면 만들고 Stop·UserPromptSubmit에 우리 줄만 넣는다", () => {
+test("훅: 설정 파일이 없으면 만들고 Stop·UserPromptSubmit·SubagentStart·SubagentStop에 우리 줄만 넣는다", () => {
   const { home, file, script } = hookEnv();
   const r = inst.hookSettings(home, file);
   assert.equal(r.status, "installed");
   assert.equal(r.backup, undefined);
   const s = readJson(file);
-  assert.deepEqual(Object.keys(s.hooks).sort(), ["Stop", "UserPromptSubmit"]);
-  for (const ev of ["Stop", "UserPromptSubmit"]) assert.deepEqual(s.hooks[ev], [{ hooks: [{ type: "command", command: `node "${script}"`, timeout: 5 }] }]);
+  assert.deepEqual(Object.keys(s.hooks).sort(), ["Stop", "SubagentStart", "SubagentStop", "UserPromptSubmit"]);
+  for (const ev of ["Stop", "UserPromptSubmit", "SubagentStart", "SubagentStop"]) assert.deepEqual(s.hooks[ev], [{ hooks: [{ type: "command", command: `node "${script}"`, timeout: 5 }] }]);
 });
 
 test("훅: 다른 훅·다른 키를 그대로 두고 우리 줄만 더하며, 쓰기 전에 백업한다", () => {
@@ -527,7 +527,7 @@ test("훅: 다른 훅·다른 키를 그대로 두고 우리 줄만 더하며, �
   assert.deepEqual(s.permissions, OTHER.permissions);
   assert.deepEqual(s.hooks.Stop[0], OTHER.hooks.Stop[0]);
   assert.deepEqual(s.hooks.UserPromptSubmit[0], OTHER.hooks.UserPromptSubmit[0]);
-  assert.equal(ourCommands(s).length, 2);
+  assert.equal(ourCommands(s).length, 4);
   assert.match(fs.readFileSync(file, "utf8"), /^\{\n {4}"hooks"/); // 들여쓰기 4칸과 끝 줄바꿈을 지킨다
   assert.ok(fs.readFileSync(file, "utf8").endsWith("\n"));
 });
@@ -542,7 +542,26 @@ test("훅: 두 번 넣어도 한 번만 들어가고, 두 번째는 파일도 �
   assert.equal(r.status, "present");
   assert.equal(fs.readFileSync(file, "utf8"), first);
   assert.deepEqual(fs.readdirSync(dir).sort(), names);
-  assert.equal(ourCommands(readJson(file)).length, 2);
+  assert.equal(ourCommands(readJson(file)).length, 4);
+});
+
+test("훅: 이전 버전이 Stop·UserPromptSubmit만 넣어 둔 설정은 다시 설치하면 서브에이전트 두 이벤트만 더하고, 빼면 넷 다 빠진다(#160)", () => {
+  const { home, file, script } = hookEnv();
+  const cmd = `node "${script}"`;
+  const old = { hooks: { Stop: [{ hooks: [{ type: "command", command: cmd, timeout: 5 }] }], UserPromptSubmit: [{ hooks: [{ type: "command", command: cmd, timeout: 5 }] }], SubagentStop: [{ hooks: [{ type: "command", command: "other-tool" }] }] } };
+  fs.writeFileSync(file, JSON.stringify(old));
+  assert.equal(inst.hookSettings(home, file).status, "installed");
+  const s = readJson(file);
+  assert.equal(ourCommands(s).length, 4);
+  assert.equal(s.hooks.Stop.length, 1);
+  assert.equal(s.hooks.UserPromptSubmit.length, 1);
+  assert.equal(s.hooks.SubagentStart.length, 1);
+  assert.deepEqual(s.hooks.SubagentStop[0], old.hooks.SubagentStop[0]); // 다른 도구의 SubagentStop 훅은 그대로 둔다
+  assert.equal(s.hooks.SubagentStop.length, 2);
+  assert.equal(inst.hookSettings(home, file, true).status, "removed");
+  const after = readJson(file);
+  assert.equal(ourCommands(after).length, 0);
+  assert.deepEqual(after, { hooks: { SubagentStop: old.hooks.SubagentStop } });
 });
 
 test("훅: 설치 위치가 바뀌면 우리 줄의 명령만 새 경로로 고친다(줄이 늘지 않는다)", () => {
@@ -553,7 +572,7 @@ test("훅: 설치 위치가 바뀌면 우리 줄의 명령만 새 경로로 고�
   fs.writeFileSync(file, JSON.stringify(s));
   assert.equal(inst.hookSettings(home, file).status, "installed");
   const cmds = ourCommands(readJson(file));
-  assert.equal(cmds.length, 2);
+  assert.equal(cmds.length, 4);
   assert.ok(cmds.every((h) => h.command === inst.hookCommand(inst.hookScript(home))));
 });
 
@@ -628,7 +647,7 @@ test("훅: 심볼릭 링크로 연결된 설정 파일은 링크를 그대로 �
   try { fs.symlinkSync(real, file); } catch { return; } // 심볼릭 링크를 못 만드는 환경은 건너뛴다
   inst.hookSettings(home, file);
   assert.ok(fs.lstatSync(file).isSymbolicLink());
-  assert.equal(ourCommands(readJson(real)).length, 2);
+  assert.equal(ourCommands(readJson(real)).length, 4);
 });
 
 test("훅: 설정 파일의 권한과 BOM 없는 JSON을 지키고, 임시 파일을 남기지 않는다", () => {
@@ -645,7 +664,7 @@ test("훅 명령줄: --settings 경로로 넣고 빼며, 읽지 못하는 파일
   let r = cli("hook", "--home", home, "--settings", file);
   assert.equal(r.status, 0, r.stdout + r.stderr);
   assert.match(r.stdout, /PO 훅을 넣었습니다/);
-  assert.equal(ourCommands(readJson(file)).length, 2);
+  assert.equal(ourCommands(readJson(file)).length, 4);
   r = cli("hook", "--home", home, "--settings", file);
   assert.match(r.stdout, /이미 들어 있습니다/);
   r = cli("hook", "--home", home, "--settings", file, "--remove");

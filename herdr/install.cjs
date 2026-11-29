@@ -14,7 +14,7 @@
 //     우리 레이아웃에 모드 블록을 처음 한 번만 넣는다. --created는 방금 복제한 레이아웃이라는 뜻이다.
 //   node install.cjs hook --home <home> [--settings <settings.json>] [--remove]
 //     PO 훅(inbox의 po-hook.cjs) 한 줄을 Claude Code 설정(기본 ~/.claude/settings.json, CLAUDE_CONFIG_DIR이 있으면 그 폴더)의
-//     Stop·UserPromptSubmit에 넣는다. 다른 훅은 그대로 두고, 이미 있으면 바꾸지 않으며, 쓰기 전에 백업하고, JSON을 읽지 못하면 쓰지 않는다.
+//     Stop·UserPromptSubmit·SubagentStart·SubagentStop에 넣는다. 다른 훅은 그대로 두고, 이미 있으면 바꾸지 않으며, 쓰기 전에 백업하고, JSON을 읽지 못하면 쓰지 않는다.
 //     --solo를 붙이면 혼자 모드 기록(UI 모드가 PO 없는 Claude 터미널의 말을 ~/.herdr-inbox/solo/에 저장)도 켠다(--remove --solo는 PO 훅은 그대로 두고 기록 표시만 끈다). 기본은 꺼짐이다.
 //     --remove는 우리 줄만 뺀다. 이 명령만 설정 파일을 건드린다(mods·remove는 건드리지 않는다).
 //   node install.cjs statusline --home <home> [--settings <settings.json>] [--wrap | --remove]
@@ -555,9 +555,10 @@ function listMods(home) {
   return ALL.map((mod) => ({ mod, status: modStatus(home, mod) }));
 }
 
-// ---- PO hook: one entry in Claude Code's settings.json (Stop and UserPromptSubmit) that runs inbox/po-hook.cjs.
+// ---- PO hook: one entry in Claude Code's settings.json (Stop, UserPromptSubmit, SubagentStart and SubagentStop) that runs inbox/po-hook.cjs.
 // Our entry is told apart from every other hook by its exact command shape: node "<home>/mods/inbox/po-hook.cjs" (what hookCommand writes).
-const HOOK_EVENTS = ["Stop", "UserPromptSubmit"];
+// SubagentStart / SubagentStop (#160) feed the subagent rows of agent-groups; po-hook branches on the event name, so it is the same one command.
+const HOOK_EVENTS = ["Stop", "UserPromptSubmit", "SubagentStart", "SubagentStop"];
 const HOOK_SCRIPT = "po-hook.cjs";
 const HOOK_TIMEOUT_S = 5;
 const isOurHook = (h) => h && typeof h.command === "string" && /^node "[^"\n\r]*[\\/]mods[\\/]inbox[\\/]po-hook\.cjs"$/.test(h.command);
