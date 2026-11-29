@@ -7,13 +7,13 @@ import assert from "node:assert/strict";
 const stub = "export const View = class {}; export const div = () => ({}); export const svg = div; export const image = div; export const h_flex = div; export const v_flex = div;" +
   "export const agents = () => []; export const terminals = () => []; export const panes = () => []; export const focused = () => null; export const spaces = () => [];" +
   "export const run = () => {}; export const theme = () => ({}); export const shared = () => null; export const setShared = () => {}; export const setAgentOrder = () => {};" +
-  "export const openOverlay = () => {}; export const closeOverlay = () => {}; export const props = () => ({}); export const window = () => ({}); export const layout = () => ({});";
+  "export const exec = async () => ({ code: 1, stdout: '' }); export const appHome = () => '/nowhere'; export const checking = () => true; export const openOverlay = () => {}; export const closeOverlay = () => {}; export const props = () => ({}); export const window = () => ({}); export const layout = () => ({});";
 const hooks = `data:text/javascript,${encodeURIComponent(`
 export async function resolve(s, c, n) { return ["gpui-kit","gpui-base","herdr"].includes(s) ? { url: "stub:" + s, shortCircuit: true } : n(s, c); }
 export async function load(u, c, n) { return u.startsWith("stub:") ? { format: "module", source: ${JSON.stringify(stub)}, shortCircuit: true } : n(u, c); }
 `)}`;
 register(hooks);
-const { taskPlan, paneless } = await import("../mods/agent-groups/main.js");
+const { taskPlan, paneless, subagentList, subagentSubs, subagentTime, SUB_DONE_MS, SUB_RUN_TTL_MS, SUB_MAX } = await import("../mods/agent-groups/main.js");
 
 const term = (address, name, parent, labels = {}) => ({ address, name, parent, state: "live", labels });
 const agent = (address, seq, tab, tab_name) => ({ address, seq, space: "s1", space_name: "repo", tab, tab_name, pane: address });
@@ -115,4 +115,61 @@ test("paneless: 터미널 제목 없는 리더 행은 기억한 이름으로 '�
   assert.equal(paneless(real, all3, new Map(), { "lead-po-inbox": "기억한 이름" })[0].title, "리더 · 기억한 이름");
   assert.equal(paneless(real, all3, new Map(), {})[0].title, "리더 · po inbox");
   assert.equal(paneless(real, [all3[0], { ...all3[1], title: "리더 · 받은편지함 패널" }], new Map(), {})[0].title, "리더 · 받은편지함 패널");
+});
+
+// ---- 서브에이전트 행(#160): 훅이 남긴 기록을 소유 터미널 행 아래 자식 행으로 그린다.
+const NOW = 1_000_000_000_000;
+const rec = (id, state, started, ended = 0, type = "Explore") => ({ id, type, state, started, ended });
+
+test("subagentList: 실행 중이 먼저(시작이 늦은 순), 방금 끝난 것은 그 뒤에 끝난 순으로 나온다", () => {
+  const map = { t1: [rec("a", "done", NOW - 90000, NOW - 60000), rec("b", "running", NOW - 30000), rec("c", "running", NOW - 5000, 0, "Plan"), rec("d", "done", NOW - 20000, NOW - 10000)] };
+  const l = subagentList(map, "t1", NOW);
+  assert.deepEqual(l.map((r) => r.id), ["c", "b", "d", "a"]);
+  assert.equal(l[0].type, "Plan");
+  assert.deepEqual(l.map((r) => r.state), ["running", "running", "done", "done"]);
+});
+
+test("subagentList: 다른 터미널 기록과 없는 터미널은 섞이지 않고, 모양이 이상한 입력은 빈 목록이다", () => {
+  const map = { t1: [rec("a", "running", NOW - 1000)], t2: [rec("z", "running", NOW - 1000)] };
+  assert.deepEqual(subagentList(map, "t1", NOW).map((r) => r.id), ["a"]);
+  assert.deepEqual(subagentList(map, "nope", NOW), []);
+  for (const bad of [null, undefined, 5, "x", [], { t1: "x" }, { t1: { a: 1 } }, { t1: [null, 3, {}, { id: 5 }, { id: "" }] }]) assert.deepEqual(subagentList(bad, "t1", NOW), []);
+  assert.deepEqual(subagentList({}, "__proto__", NOW), []);
+  assert.deepEqual(subagentList({}, "constructor", NOW), []);
+});
+
+test("subagentList: 끝난 지 3분이 지난 것과 한 시간 넘게 멈추지 않은 실행 중 기록은 버린다", () => {
+  const map = { t1: [
+    rec("old-done", "done", NOW - 600000, NOW - SUB_DONE_MS - 1),
+    rec("edge-done", "done", NOW - 600000, NOW - SUB_DONE_MS),
+    rec("stuck", "running", NOW - SUB_RUN_TTL_MS - 1),
+    rec("edge-run", "running", NOW - SUB_RUN_TTL_MS),
+  ] };
+  assert.deepEqual(subagentList(map, "t1", NOW).map((r) => r.id).sort(), ["edge-done", "edge-run"]);
+});
+
+test("subagentList: 종류 이름이 없으면 subagent로 보이고, 한 소유자에 SUB_MAX개까지만 나온다", () => {
+  assert.equal(subagentList({ t1: [rec("a", "running", NOW - 1000, 0, "")] }, "t1", NOW)[0].type, "subagent");
+  assert.equal(subagentList({ t1: [{ id: "a", state: "running", started: NOW - 1000 }] }, "t1", NOW)[0].type, "subagent");
+  const many = Array.from({ length: SUB_MAX + 5 }, (_, i) => rec(`s${i}`, "running", NOW - 1000 - i));
+  assert.equal(subagentList({ t1: many }, "t1", NOW).length, SUB_MAX);
+});
+
+test("subagentTime: 실행 중이면 지금까지, 끝났으면 끝난 시각까지의 시간을 에이전트 행과 같은 단위로 적는다", () => {
+  assert.equal(subagentTime({ state: "running", started: NOW - 20000, ended: 0 }, NOW), "<1m");
+  assert.equal(subagentTime({ state: "running", started: NOW - 4 * 60000, ended: 0 }, NOW), "4m");
+  assert.equal(subagentTime({ state: "running", started: NOW - 130 * 60000, ended: 0 }, NOW), "2h");
+  assert.equal(subagentTime({ state: "done", started: NOW - 10 * 60000, ended: NOW - 7 * 60000 }, NOW), "3m"); // 끝난 뒤에도 늘지 않는다
+  assert.equal(subagentTime({ state: "running", started: NOW + 5000, ended: 0 }, NOW), "<1m"); // 시계가 어긋나도 음수가 되지 않는다
+});
+
+test("subagentSubs: tree 항목과 같은 모양이고 실행 중은 working, 끝난 것은 done이며, 실제 하위 터미널이 없을 때만 마지막이 └로 닫는다", () => {
+  const l = subagentList({ t1: [rec("a", "running", NOW - 3000), rec("b", "done", NOW - 9000, NOW - 4000)] }, "t1", NOW);
+  const alone = subagentSubs(l, "t1");
+  assert.deepEqual(alone.map((s) => s.lines), [["├"], ["└"]]);
+  assert.deepEqual(alone.map((s) => s.t), [{ address: "t1#a", status: "working" }, { address: "t1#b", status: "done" }]);
+  assert.equal(alone[0].sa.id, "a");
+  assert.deepEqual(subagentSubs(l, "t1", 2).map((s) => s.lines), [["├"], ["├"]]); // 뒤에 실제 하위 터미널이 이어진다
+  assert.deepEqual(subagentSubs([], "t1"), []);
+  assert.equal(new Set(alone.map((s) => s.t.address)).size, 2); // 행 id가 겹치지 않는다
 });

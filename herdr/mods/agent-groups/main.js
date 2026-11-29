@@ -10,7 +10,7 @@
 
 import { View, div, image, svg } from "gpui-kit";
 import { v_flex, h_flex } from "gpui-base";
-import { agents, terminals, panes, focused, spaces, run, theme, shared, setShared, setAgentOrder, openOverlay, closeOverlay, props, window, layout } from "herdr";
+import { agents, terminals, panes, focused, spaces, run, theme, shared, setShared, setAgentOrder, openOverlay, closeOverlay, props, window, layout, exec, appHome, checking } from "herdr";
 
 function find(node, id) {
   if (node?.id === id) return node;
@@ -102,6 +102,7 @@ const leaderTab = (name) => { const w = String(NAMES.titlePrefixText ?? "").trim
 const NAMES_KEY = "leader.names"; // {<hc name>: session name}, shared with the inbox
 const namesMemo = () => { try { return shared(NAMES_KEY) ?? {}; } catch { return {}; } };
 const roleOf = (t) => labelOf(t, "labelRole").toLowerCase();
+const SUB_POLL_MS = 5000; // how often the subagent files are read (a node run each; a start or stop shows within this)
 const SECTION = { 4: "Needs you", 3: "Done", 2: "Working", 1: "Idle" };
 const SECTION_STATUS = { 4: "blocked", 3: "done", 2: "working" };
 
@@ -111,6 +112,36 @@ function duration(ms) {
   if (m < 60) return `${m}m`;
   const h = Math.floor(m / 60);
   return h < 24 ? `${h}h` : `${Math.floor(h / 24)}d`;
+}
+
+// Subagents a leader runs itself (Agent tool: same claude process, no Herdr terminal; #160). The inbox's po-hook records Claude Code's SubagentStart / SubagentStop
+// per owning terminal (HC_TERMINAL_ID = the terminal address) and `node inbox.cjs subagents` prints {<address>: [{id, type, state, started, ended}]}.
+// subagentList turns one owner's records into the rows to draw: running first (newest start first), then the ones that finished a moment ago (shown
+// dimmed), the stale ones (a "running" nobody stopped for an hour, a "done" older than a few minutes) dropped. Pure: it takes the map and the clock.
+export const SUB_DONE_MS = 3 * 60000;
+export const SUB_RUN_TTL_MS = 60 * 60000;
+export const SUB_MAX = 10;
+export function subagentList(map, owner, now = Date.now()) {
+  const raw = map && typeof map === "object" && Object.prototype.hasOwnProperty.call(map, owner) && Array.isArray(map[owner]) ? map[owner] : [];
+  const num = (n) => (Number.isFinite(n) && n >= 0 ? n : 0);
+  const out = [];
+  for (const r of raw) {
+    if (!r || typeof r !== "object" || typeof r.id !== "string" || !r.id) continue;
+    const done = r.state === "done";
+    const started = num(r.started), ended = num(r.ended);
+    if (done ? now - (ended || started) > SUB_DONE_MS : now - started > SUB_RUN_TTL_MS) continue;
+    out.push({ id: r.id, type: String(r.type ?? "").slice(0, 60) || "subagent", state: done ? "done" : "running", started, ended });
+  }
+  const at = (x) => (x.state === "done" ? x.ended || x.started : x.started);
+  out.sort((x, y) => (x.state === y.state ? 0 : x.state === "running" ? -1 : 1) || at(y) - at(x) || (x.id < y.id ? -1 : 1));
+  return out.slice(0, SUB_MAX);
+}
+// The text on the right of a subagent row: how long it has run (running) or ran (done), in the same units as an agent row ("<1m", "4m", "2h").
+export const subagentTime = (r, now = Date.now()) => duration(Math.max(0, (r.state === "done" ? r.ended || now : now) - r.started));
+// The sub-entries withKids adds in front of an owner's real sub-terminals: same shape as tree() entries, so the fold count and chevron count them.
+// A running one counts as working, a finished one as idle (kidStatus). `others` = how many real sub-terminals follow: with none, the last one closes the tree line.
+export function subagentSubs(list, owner, others = 0) {
+  return list.map((r, i) => ({ sa: r, t: { address: `${owner}#${r.id}`, status: r.state === "done" ? "done" : "working" }, lines: [i === list.length - 1 && !others ? "└" : "├"] }));
 }
 
 // The agent's icon from the app's program table: a one-color glyph or a picture.
@@ -359,6 +390,29 @@ export default class Agents extends View {
     if (!this.pendingPins.length) localStorage.removeItem("pins");
     this.migratingPins = new Set();
     cx.timer.every(30000, (cx) => cx.notify());
+    // Subagents (#160): the hook's files are read through the inbox helper, since a mod cannot read the folder itself.
+    this.subs = {};
+    this.subSig = "{}";
+    if (typeof checking === "function" && checking()) return;
+    this.loadSubs(cx);
+    cx.timer.every(SUB_POLL_MS, (cx) => this.loadSubs(cx));
+  }
+
+  // One read at a time; a failed or unreadable one keeps what was shown (the TTL in subagentList retires it).
+  loadSubs(cx) {
+    if (this.subBusy) return;
+    this.subBusy = true;
+    cx.spawn(async (cx) => {
+      try {
+        const r = await exec("node", [`${appHome()}/mods/inbox/inbox.cjs`, "subagents"], { timeout: 4000 });
+        const j = r?.code === 0 ? JSON.parse(String(r.stdout ?? "")) : null;
+        if (j && typeof j === "object" && !Array.isArray(j)) {
+          const sig = JSON.stringify(j);
+          if (sig !== this.subSig) { this.subSig = sig; this.subs = j; cx.notify(); }
+        }
+      } catch {}
+      finally { this.subBusy = false; }
+    });
   }
 
   // Stamps agents whose state changed. Done and idle count as one: looking at a
@@ -485,6 +539,28 @@ export default class Agents extends View {
       .child(this.status(t, { status: st }, compact));
   }
 
+  // A subagent row (#160): a child of its owner's row, drawn like a sub-terminal but not clickable (there is no pane or terminal to go to).
+  // Running: the spinner and the agent_type; finished a moment ago: dimmed with a dot. The time on the right is how long it ran.
+  saRow(t, s, now, indent = 0) {
+    const r = s.sa;
+    const done = r.state === "done";
+    return h_flex()
+      .id(`sa-${s.t.address}`)
+      .pl(39 + indent)
+      .pr(8)
+      .h(26)
+      .flex_none()
+      .gap(0)
+      .items_center()
+      .text_size(12.5)
+      .children(s.lines.map(l => div().self_start().mt(-4).w(9).h(17).mr(4).flex_none()
+        .when(Boolean(l), el => el.border_l(1.5).border_color(t.input))
+        .when(l === "└" || l === "├", el => el.border_b(1.5).rounded_bl(6))))
+      .child(div().flex_1().min_w(0).truncate().text_color(done ? t.dim : t.muted).child(r.type))
+      .child(div().flex_none().mr(6).text_size(11).text_color(t.dim).child(`${done ? "done \u00b7 " : ""}${subagentTime(r, now)}`))
+      .child(this.status(t, { status: done ? "done" : "working" }, true));
+  }
+
   paneless(real, all) {
     return paneless(real, all, this.listed, namesMemo());
   }
@@ -550,10 +626,12 @@ export default class Agents extends View {
     setAgentOrder(list.filter((a) => !a.ghost).map((a) => a.address));
 
     const withKids = (a, i, indent = 0) => {
-      const subs = collapsed ? [] : this.tree(all, a.address);
+      const kids = collapsed ? [] : this.tree(all, a.address);
+      // Subagents the session runs itself come first (they are the live ones), then its real sub-terminals.
+      const subs = collapsed ? [] : [...subagentSubs(subagentList(this.subs, a.address, now), a.address, kids.length), ...kids];
       const r = row(a, i, subs, indent);
       if (this.folded.has(a.address)) return [r];
-      return [r, ...subs.map((s) => this.subRow(t, s, shown, byPriority, indent))];
+      return [r, ...subs.map((s) => (s.sa ? this.saRow(t, s, now, indent) : this.subRow(t, s, shown, byPriority, indent)))];
     };
 
     // The fold chevron; folded, the count too, colored by the most urgent one.
