@@ -1377,6 +1377,10 @@ const hcSame = (text, it) => {
   const whole = sq(`${it?.title ?? ""} ${it?.body ?? ""}`);
   const cut = body.endsWith("…") ? body.slice(0, -1).trim() : ""; // the hook keeps 2000 characters and ends such a line with "…"
   if (whole.length >= 3 && (body === whole || whole.includes(body) || (cut.length >= 3 && whole.startsWith(cut)))) return true;
+  // a report line is "[leader] <kind>" + its text: when the card's own kind line ("결정 필요", "재개") opens the hc line, it is that report, whatever else
+  // was cut, reflowed or reworded on the way (the same leader and the 5 minutes are checked by the caller, one card covers one line)
+  const kind = sq(it?.title);
+  if (kind.length >= 2 && kind.length <= 24 && (body === kind || body.startsWith(`${kind} `))) return true;
   return [it?.title, it?.head, it?.lead].map(sq).map((r) => r.replace(/…$/, "").trim()).some((r) => r.length >= 3 && (body.includes(r) || r.includes(body)));
 };
 // The PO hook's copy of a submitted line (kind "me") against a desk record: compared without wrapper tags, whitespace squeezed, and (second chance) by words +
@@ -1440,7 +1444,8 @@ function timeline(room, leaders, says, mine, waits = [], now = 0) {
       // #87: the PO hook also records a leader's report that arrived as `<hc from=...>`; the report is already on the desk (card or notice), so that copy is not a bubble of the person. One report covers one such line.
       const from = hcSender(x.text);
       if (from) {
-        const r = out.findIndex((e, k) => e.leader === from && e.it && !coveredReports.has(k) && Math.abs(x.ms - e.ms) <= HC_REPORT_MS && hcSame(x.text, e.it));
+        let r = -1; // the nearest in time among the cards of that leader this line can be a copy of (two reports of one kind in a row: each line takes its own)
+        out.forEach((e, k) => { if (e.leader === from && e.it && !coveredReports.has(k) && Math.abs(x.ms - e.ms) <= HC_REPORT_MS && hcSame(x.text, e.it) && (r < 0 || Math.abs(x.ms - e.ms) < Math.abs(x.ms - out[r].ms))) r = k; });
         if (r >= 0) { coveredReports.add(r); continue; }
       }
       const k = hookKey(x.text);
@@ -1867,6 +1872,7 @@ function decisionLayout(body) {
       gap = false;
       continue;
     }
+    if (recommended && i > last && /^\s*#{1,6}\s+(?:\d+[.)]\s*)?추천\s*$/.test(line)) continue; // the "추천" section heading: its one line is drawn as the tag on the option
     const r = line.match(REC_LINE);
     if (r && Number(r[1]) === recommended) { const t = recReason(r[2]); if (t) reason = reason ? reason + " " + t : t; gap = true; continue; }
     if (!line.trim()) { if (i < first) question.push(line); else if (i > last) rest.push(line); gap = true; continue; }

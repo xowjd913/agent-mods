@@ -159,3 +159,17 @@ test("poRecommend(R1): 리더 보고 전달·수신자 없는 글·부정/질문
   assert.equal(I.poRecommend([po(20, "저는 2안을 추천합니다.")], "l1", 10, O), 0);
   assert.equal(I.poRecommend([po(20, "저는 2안을 추천합니다.", { to: "l1" })], "l1", 10, O), 2);
 });
+
+// 결정 필요 보고를 최종 확인 요청처럼 제목 + 번호 붙은 절로 쓴다: 질문 · 배경 · 선택지 · 추천이 그대로 카드(선택지 칸)로 읽힌다.
+test("decisionView: 제목+번호 절(# / ## 1. 질문 …) 형식도 선택지 칸·추천 표시로 읽는다", () => {
+  const I = require("../mods/inbox/inbox.cjs");
+  const body = "# 병합 방법 결정 (2026-11-30)\n\n## 1. 질문\n- 어떻게 병합할까요?\n\n## 2. 배경\n- 보호 규칙이 막고 있습니다.\n\n## 3. 선택지\n- 1안: 터미널에서 병합\n  - 명령은 아래에 있습니다.\n- 2안: GitHub 화면에서 병합\n\n## 4. 추천\n- 추천: 1안 — 한 번에 끝납니다.\n\n## 5. 실행할 명령\n```\ngh pr merge 172 --merge\n```";
+  assert.deepEqual(I.decisionOptions(body), { options: [1, 2], recommended: 1 });
+  const g = I.decisionView(body).groups[0];
+  assert.match(g.question, /^# 병합 방법 결정/);
+  assert.match(g.question, /## 2\. 배경/);
+  assert.deepEqual(g.options.map((o) => [o.n, o.text, o.recommended]), [[1, "터미널에서 병합", true], [2, "GitHub 화면에서 병합", false]]);
+  assert.equal(g.reason, "한 번에 끝납니다.");
+  assert.ok(!/## 4\. 추천/.test(g.rest), "빈 추천 제목은 남기지 않는다");
+  assert.match(g.rest, /## 5\. 실행할 명령[\s\S]*gh pr merge 172/);
+});
