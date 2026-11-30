@@ -1,6 +1,7 @@
 // notion.cjs: uploads one memo to a Notion page through the Notion API, for the memo mod (#165). memo.cjs runs it.
 // Login is an internal-integration token the person saves in the memo settings (config.json, owner-only file). The token is only sent to api.notion.com
 // as an Authorization header: it is never printed, returned to the screen, or put in an error message.
+// The target is a page (the memo becomes a child page of it) or a database (the memo becomes a new row; properties are filled from `이름: 값` lines under the memo title).
 // A memo becomes a child page of the configured parent page. The memo's page id is remembered, so uploading again replaces that page's content (an update).
 // Every function that calls the API takes `request({method, path, body})` -> {status, json}, so tests can pass a mock and never touch Notion.
 "use strict";
@@ -76,14 +77,59 @@ function markdownToBlocks(md) {
   flush();
   return blocks;
 }
-// Drops the first `# Title` line (it is the page title) and returns {title, blocks}. `title` is the memo title from memo.cjs.
-function memoToPage(title, text) {
-  const lines = String(text ?? "").replace(/^﻿/, "").split(/\r?\n/);
+// Property lines: right under the title line, `이름: 값` lines whose name is a property of the database (case-insensitive, name before the first ":" or "：").
+// They fill that property by its type and are left out of the page body. Only used for a database target (schema = {name: type}).
+const URL_RE = /https?:\/\/[^\s<>"')\]]+/;
+const MEMO_NAMES = new Set(["memo", "메모", "내용", "노트", "note", "notes"]);
+const URL_NAMES = new Set(["url", "링크", "link", "주소"]);
+function propValue(type, raw) {
+  const v = String(raw ?? "").trim();
+  if (!v && type !== "checkbox") return null;
+  if (type === "url") return { url: v };
+  if (type === "select") return { select: { name: v.replace(/,/g, " ") } };
+  if (type === "status") return { status: { name: v } };
+  if (type === "multi_select") return { multi_select: v.split(/\s*,\s*/).filter(Boolean).map((name) => ({ name })) };
+  if (type === "rich_text") return { rich_text: richText(v) };
+  if (type === "number") { const n = Number(v.replace(/,/g, "")); return Number.isFinite(n) ? { number: n } : null; }
+  if (type === "checkbox") return { checkbox: /^(true|yes|y|1|o|ㅇ|예|네|체크|완료|v|✓|✔|x)$/i.test(v) };
+  if (type === "date") return { date: { start: v } };
+  if (type === "email") return { email: v };
+  if (type === "phone_number") return { phone_number: v };
+  return null;
+}
+function memoToPage(title, text, schema = null) {
+  const lines = String(text ?? "").replace(/^\uFEFF/, "").split(/\r?\n/);
   const i = lines.findIndex((l) => l.trim());
-  const body = i >= 0 && /^#\s+/.test(lines[i]) ? lines.slice(i + 1) : lines;
-  const blocks = markdownToBlocks(body.join("\n"));
+  let rest = i >= 0 ? lines.slice(i + 1) : [];
+  if (i >= 0 && !/^#\s+/.test(lines[i]) && !schema) rest = lines; // a page target keeps the whole text when there is no # title
+  if (i >= 0 && !/^#\s+/.test(lines[i]) && schema) rest = lines.slice(i + 1);
+  const explicit = {}, derived = {}, filled = [];
+  if (schema) {
+    const byName = new Map(Object.entries(schema.props).map(([n, t]) => [n.toLowerCase(), [n, t]]));
+    while (rest.length && !rest[0].trim()) rest.shift();
+    while (rest.length) {
+      const m = /^\s*([^:：\n]{1,60}?)\s*[:：]\s*(.*)$/.exec(rest[0]);
+      const hit = m && byName.get(m[1].trim().toLowerCase());
+      if (!hit || hit[0] === schema.titleProp) break;
+      const val = propValue(hit[1], m[2]);
+      if (val) { explicit[hit[0]] = val; filled.push(`${hit[0]}: ${clip(m[2], 40)}`); }
+      rest.shift();
+    }
+  }
+  const body = rest.join("\n");
+  const blocks = markdownToBlocks(body);
   if (blocks.length > MAX_BLOCKS) throw new Error(`블록이 너무 많습니다(${MAX_BLOCKS}개까지). 메모를 나누어 올리세요`);
-  return { title: clip(title, 200) || "제목 없음", blocks };
+  const t = clip(title, 200) || "제목 없음";
+  if (schema) {
+    // Not given on a line: a text property called memo/메모 gets the body, a url property called URL/링크 gets the first link of the body. Only when a row is created.
+    for (const [n, ty] of Object.entries(schema.props)) {
+      if (n in explicit || n === schema.titleProp) continue;
+      const k = n.toLowerCase();
+      if (ty === "rich_text" && MEMO_NAMES.has(k) && body.trim()) { derived[n] = { rich_text: richText(Array.from(body.trim()).slice(0, 1990).join("")) }; filled.push(`${n}: 본문`); }
+      else if (ty === "url" && URL_NAMES.has(k)) { const u = URL_RE.exec(body)?.[0]; if (u) { derived[n] = { url: u }; filled.push(`${n}: ${clip(u, 40)}`); } }
+    }
+  }
+  return { title: t, blocks, explicit, derived, filled };
 }
 
 // ---- running the API
@@ -114,10 +160,18 @@ function mapError(res, what) {
 }
 const must = (res, what) => { if (res.status < 200 || res.status >= 300) throw new Error(mapError(res, what)); return res.json; };
 
-// Reads the parent page (checks the token and that the integration is connected to the page). Returns {title-less ok}.
+// Reads the target (checks the token and that the integration is connected to it): a database -> {kind: "database", schema: {titleProp, props: {name: type}}}, else a page -> {kind: "page"}.
 async function check(parentId, request) {
+  const db = await request({ method: "GET", path: `/databases/${parentId}` });
+  if (db.status === 200 && db.json?.properties) {
+    const props = {};
+    let titleProp = "";
+    for (const [n, p] of Object.entries(db.json.properties)) { props[n] = p?.type; if (p?.type === "title") titleProp = n; }
+    if (!titleProp) throw new Error("이 데이터베이스에는 제목 속성이 없어 올릴 수 없습니다");
+    return { ok: true, kind: "database", schema: { titleProp, props } };
+  }
   must(await request({ method: "GET", path: `/pages/${parentId}` }), "page");
-  return { ok: true };
+  return { ok: true, kind: "page" };
 }
 async function listChildren(id, request) {
   const ids = [];
@@ -134,22 +188,26 @@ async function appendBlocks(id, blocks, request) {
   for (let i = 0; i < blocks.length; i += MAX_BLOCKS_PER_CALL)
     must(await request({ method: "PATCH", path: `/blocks/${id}/children`, body: { children: blocks.slice(i, i + MAX_BLOCKS_PER_CALL) } }), "block");
 }
-// Uploads {title, blocks}. `pageId` = the page remembered for this memo ("" = none). Creates a child page of `parentId`, or replaces the content of the remembered page
-// (a page that is gone or archived is created again). Returns {pageId, url, created}.
-async function upload({ parentId, pageId }, { title, blocks }, request) {
+// Uploads a memo page ({title, blocks, explicit, derived} from memoToPage). `target` = {parentId, pageId, kind, schema}; pageId = the page remembered for this memo ("" = none).
+// Creates a child page / a database row, or replaces the content of the remembered page (a page that is gone or archived is created again). Returns {pageId, url, created}.
+async function upload({ parentId, pageId, kind = "page", schema = null }, { title, blocks, explicit = {}, derived = {} }, request) {
+  const titleKey = kind === "database" ? schema.titleProp : "title";
+  const titleProp = { [titleKey]: { title: richText(title) } };
   if (pageId) {
     const cur = await request({ method: "GET", path: `/pages/${pageId}` });
     const gone = cur.status === 404 || (cur.status === 200 && (cur.json?.archived || cur.json?.in_trash));
     if (!gone) {
       must(cur, "page");
-      must(await request({ method: "PATCH", path: `/pages/${pageId}`, body: { properties: { title: { title: richText(title) } } } }), "page");
+      must(await request({ method: "PATCH", path: `/pages/${pageId}`, body: { properties: { ...titleProp, ...(kind === "database" ? explicit : {}) } } }), "page");
       for (const b of await listChildren(pageId, request)) must(await request({ method: "DELETE", path: `/blocks/${b}` }), "block");
       await appendBlocks(pageId, blocks, request);
       return { pageId, url: safeUrl(cur.json?.url), created: false };
     }
   }
   const first = blocks.slice(0, MAX_BLOCKS_PER_CALL);
-  const j = must(await request({ method: "POST", path: "/pages", body: { parent: { page_id: parentId }, properties: { title: { title: richText(title) } }, children: first } }), "page");
+  const parent = kind === "database" ? { database_id: parentId } : { page_id: parentId };
+  const properties = kind === "database" ? { ...derived, ...explicit, ...titleProp } : titleProp;
+  const j = must(await request({ method: "POST", path: "/pages", body: { parent, properties, children: first } }), "page");
   if (!j?.id) throw new Error("노션이 만든 페이지를 알려 주지 않았습니다");
   await appendBlocks(j.id, blocks.slice(MAX_BLOCKS_PER_CALL), request);
   return { pageId: j.id, url: safeUrl(j.url), created: true };

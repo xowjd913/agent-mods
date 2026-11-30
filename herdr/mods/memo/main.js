@@ -21,7 +21,7 @@ const NAME_HEAD_CHARS = 400; // 새 메모 파일 이름을 만들 때 도우미
 const GH_UPLOAD_TIMEOUT = 120000; // 올리기는 gh를 여러 번 부른다
 const GH_RESULT_MS = 15000; // 올린 결과(주소가 들어 있다)는 오래 보여 준다
 
-const NOTION_NOTE = "노션 ‘내 연동’(notion.so/profile/integrations)에서 만든 내부 연동 토큰과, 올릴 부모 페이지 주소를 적으세요. 그 페이지의 ‘연결’ 메뉴에서 이 연동을 추가해야 합니다. 토큰은 이 PC의 설정 파일(나만 읽게 잠금)에만 저장되고 화면에 다시 보이지 않습니다. 메모마다 부모 페이지 아래 하위 페이지가 생기고, 다시 올리면 그 페이지 내용을 바꿉니다.";
+const NOTION_NOTE = "노션 ‘내 연동’(notion.so/profile/integrations)에서 만든 내부 연동 토큰과, 올릴 부모 페이지 또는 데이터베이스 주소를 적으세요. 그 페이지·데이터베이스의 ‘연결’ 메뉴에서 이 연동을 추가해야 합니다. 토큰은 이 PC의 설정 파일(나만 읽게 잠금)에만 저장되고 화면에 다시 보이지 않습니다. 메모마다 페이지 아래 하위 페이지(데이터베이스면 새 행)가 생기고, 다시 올리면 그 내용을 바꿉니다. 데이터베이스는 메모 제목 바로 아래 `속성이름: 값` 줄(예: category: AI)로 속성을 채웁니다.";
 const GH_NOTE = "메모를 열고 ‘GitHub에 올리기’를 누르면 gh(GitHub CLI)로 이 저장소의 폴더에 올립니다. 로그인은 터미널의 gh auth login 하나뿐이고, 이 앱은 토큰을 읽거나 저장하지 않습니다. 같은 이름의 파일이 있으면 수정으로 올립니다.";
 const DRIVE_NOTE = "Google Drive를 쓰려면 Drive 데스크톱 앱에 직접 로그인한 뒤, 그 Drive 폴더 안의 폴더를 메모 폴더로 고르세요. 이 앱은 로그인도 업로드도 하지 않습니다. 동기화는 Drive 앱이 합니다.";
 
@@ -120,7 +120,7 @@ export default class Memo extends View {
     this.ghBranch = this.input("브랜치 (비우면 기본 브랜치)");
     this.ghFolder = this.input("저장소 안 폴더 (비우면 memos)");
     this.nToken = this.input("노션 토큰 (저장돼 있으면 비워 두세요)");
-    this.nParent = this.input("올릴 노션 페이지 주소");
+    this.nParent = this.input("올릴 노션 페이지·데이터베이스 주소");
     this.reload(cx);
     cx.timer.every(RELOAD_MS, (cx) => { if (this.screen === "list") this.reload(cx); });
     // 키로 열어 달라는 요청(tabs-mine이 남긴다)을 400ms마다 본다. 패널이 막 열렸을 때도 한 번 본다.
@@ -452,7 +452,7 @@ export default class Memo extends View {
         if (this.e !== e) return;
         if (!r.ok) { this.say(cx, `올리지 못합니다: ${r.error}`, true); return; }
         this.msg = null;
-        this.ask = { kind: "notion", update: r.update };
+        this.ask = { kind: "notion", update: r.update, db: r.kind === "database", filled: r.filled ?? [] };
       } finally { this.working = false; cx.notify(); }
     });
   }
@@ -587,7 +587,7 @@ export default class Memo extends View {
     const text = a.kind === "delete" ? `‘${this.e?.file ?? ""}’ 파일을 지웁니다. 되돌릴 수 없습니다.`
       : a.kind === "discard" ? "저장하지 않은 변경이 있습니다. 버리고 목록으로 갈까요?"
       : a.kind === "gh" && a.isPublic && !a.publicOk ? `⚠ ${a.repo}는 공개 저장소입니다. 올린 메모는 누구나 볼 수 있고, 올린 뒤에는 기록에서 완전히 지우기 어렵습니다. 계속할까요?`
-      : a.kind === "notion" ? `노션 부모 페이지 아래에 이 메모의 페이지를 ${a.update ? "찾아 내용을 이 메모로 바꿉니다(예전 내용은 노션 페이지 기록에서만 볼 수 있습니다)" : "새로 만듭니다"}. 메모 전체가 노션으로 전송됩니다.`
+      : a.kind === "notion" ? `노션 ${a.db ? "데이터베이스에 이 메모의 행을" : "부모 페이지 아래에 이 메모의 페이지를"} ${a.update ? "찾아 내용을 이 메모로 바꿉니다(예전 내용은 노션 페이지 기록에서만 볼 수 있습니다)" : "새로 만듭니다"}.${a.db ? ` 채울 속성: ${a.filled.length ? a.filled.join(" · ") : "제목만"}.` : ""} 메모 전체가 노션으로 전송됩니다.`
       : a.kind === "gh" ? `${a.repo}${a.branch ? ` (${a.branch} 브랜치)` : ""}의 ${a.remote} 로 이 메모를 올립니다. 같은 이름의 파일이 있으면 이 내용으로 수정됩니다. 파일 전체가 GitHub로 전송됩니다.`
       : `PO(${a.label})에게 이 메모를 내가 친 입력처럼 붙여 넣고 Enter까지 누릅니다. 메모 제목·본문·파일 경로가 그 터미널에 전송됩니다.`;
     const ok = a.kind === "delete" ? this.button(t, "mm-ask-ok", "지우기", (cx) => this.remove(cx), { danger: true, disabled: this.working })
