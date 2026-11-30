@@ -149,3 +149,14 @@ test("main.js: 작업 중 말풍선이 리더·팀원·서브에이전트 중 �
   assert.match(blk, /\$\{who\} 작업 중 ··/);
   assert.match(blk, /subLine/);
 });
+
+test("parseBody: '- 다음 단계:' 처럼 콜론으로 끝나는 목록 항목은 소제목이 아니라 아래 들여쓴 목록의 윗 항목이다 (인수인계 양식 보고)", () => {
+  const I = require("../mods/inbox/inbox.cjs");
+  const b = I.parseBody("## 3. 할 일\n- 다음 단계:\n  - 확인\n  - 머지\n단계:\n");
+  assert.equal(b[0].t, "h");
+  assert.equal(b[1].t, "li");
+  assert.equal(b[1].depth, 0);
+  assert.equal(b[2].t, "li");
+  assert.equal(b[2].depth, 1);
+  assert.equal(b[4].t, "h"); // a plain "단계:" line is still a heading
+});
