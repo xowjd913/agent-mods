@@ -163,3 +163,26 @@ test("hcSame/timeline: 짧은 제목·긴 본문·훅이 2000자에서 자른 �
   const it = I.enrich({ kind: "resume", title: "[lead-a] 재개", body: "확인 감사합니다.", ts: "2026-01-01T00:00:10Z", ms: ms0 + 10000 });
   assert.equal(I.hcSame('<hc from="t1 lead-a">[lead-a] 전혀 다른 질문입니다</hc>', it), false);
 });
+
+// 실제 화면의 자료 길: PO 훅 기록은 parsePoLines를 거치며 <hc>/<pasted_content> 껍질이 벗겨진다. 그래도 보낸 리더를 알아야 같은 보고의 복사본이 가려진다.
+test("parsePoLines → timeline: 껍질 벗겨진 실제 자료에서도 리더 보고 복사본이 한 번만 보인다", () => {
+  const I = require("../mods/inbox/inbox.cjs");
+  const body = "# 제목 (2026-11-30)\n\n## 1. 핵심\n- 바뀐 것 `코드` 하나\n- 둘";
+  const report = `[lead-x] 최종 확인 요청\n${body}`;
+  const lead = I.parseLines(JSON.stringify({ v: 1, ts: "2026-11-30T02:51:04Z", leader: "lead-x", kind: "verify", title: "[lead-x] 최종 확인 요청", body }));
+  lead.forEach(I.enrich);
+  const hook = (text, ts) => JSON.stringify({ ts, kind: "me", text, pid: "p1" });
+  const wrapped = `<pasted_content id="ab">\n<hc from="t1ff lead-x">${report}</hc>\n</pasted_content>`;
+  const says = I.parsePoLines(hook(wrapped, "2026-11-30T02:51:05.710Z") + "\n" + hook("그냥 사람이 친 말", "2026-11-30T02:51:30.000Z"));
+  assert.equal(says[0].from, "lead-x");
+  const tl = I.timeline("r", [{ s: { leader: "lead-x", items: lead }, owner: "r" }], says, []);
+  assert.deepEqual(tl.map((e) => e.who), ["l:lead-x", "me"]);
+  assert.match(tl[1].text, /사람이 친 말/);
+});
+
+test("timeline: 같은 초에 쓴 확인 요청과 결정 필요는 카드 두 장으로 보인다", () => {
+  const I = require("../mods/inbox/inbox.cjs");
+  const mk = (kind, title) => I.enrich({ ts: "2026-11-30T02:55:13Z", ms: Date.parse("2026-11-30T02:55:13Z"), leader: "lead-x", kind, title, body: "본문" });
+  const tl = I.timeline("r", [{ s: { leader: "lead-x", items: [mk("verify", "[lead-x] 최종 확인 요청"), mk("decision", "[lead-x] 결정 필요")] }, owner: "r" }], [], []);
+  assert.equal(tl.filter((e) => e.who === "l:lead-x").length, 2);
+});

@@ -331,7 +331,7 @@ function parsePoLines(text) {
     if (!body.trim()) continue;
     const ms = Date.parse(o.ts);
     if (!(ms > 0)) continue;
-    out.push({ ts: new Date(ms).toISOString(), ms, text: cutHead(body.trim(), MAX_PO_TEXT), to: typeof o.to === "string" ? o.to.trim() : "", ...(o.kind === "me" ? { me: true, raw: o.text } : {}), pid: typeof o.pid === "string" ? o.pid : "" });
+    out.push({ ts: new Date(ms).toISOString(), ms, text: cutHead(body.trim(), MAX_PO_TEXT), to: typeof o.to === "string" ? o.to.trim() : "", ...(o.kind === "me" ? { me: true, raw: o.text, from: hcSender(o.text) } : {}), pid: typeof o.pid === "string" ? o.pid : "" });
   }
   const byPid = new Map(); // the prompt id -> its (latest) `me` line
   for (const x of out) if (x.me && x.pid) byPid.set(x.pid, x);
@@ -1409,7 +1409,7 @@ function timeline(room, leaders, says, mine, waits = [], now = 0) {
   for (const { s, owner } of leaders ?? []) {
     if (owner !== room) continue;
     for (const it of s?.items ?? []) {
-      const key = `l|${s.leader}|${it.ts}`;
+      const key = `l|${s.leader}|${it.ts}|${it.kind}`; // two reports of one second (a verify and a decision) are two cards
       if (!tlShown(it) || seen.has(key)) continue;
       seen.add(key);
       const w = (waits ?? []).find((x) => x.leader === s.leader && x.ts === it.ts);
@@ -1442,7 +1442,7 @@ function timeline(room, leaders, says, mine, waits = [], now = 0) {
   if (room && room !== PO_OTHER) for (const x of says ?? []) {
     if (x.me) {
       // #87: the PO hook also records a leader's report that arrived as `<hc from=...>`; the report is already on the desk (card or notice), so that copy is not a bubble of the person. One report covers one such line.
-      const from = hcSender(x.text);
+      const from = x.from || hcSender(x.text); // the live data carries the sender (parsePoLines): its text has no <hc> wrapper left
       if (from) {
         let r = -1; // the nearest in time among the cards of that leader this line can be a copy of (two reports of one kind in a row: each line takes its own)
         out.forEach((e, k) => { if (e.leader === from && e.it && !coveredReports.has(k) && Math.abs(x.ms - e.ms) <= HC_REPORT_MS && hcSame(x.text, e.it) && (r < 0 || Math.abs(x.ms - e.ms) < Math.abs(x.ms - out[r].ms))) r = k; });
