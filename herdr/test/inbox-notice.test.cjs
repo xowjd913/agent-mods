@@ -132,3 +132,18 @@ test("noticeText: 머리글이 있으면 그대로 쓰고(마크다운 손대지
   const pick = (f) => { const s = fs.readFileSync(path.join(__dirname, "..", "mods", "inbox", f), "utf8"); const a = s.indexOf("const noticePlain"); return s.slice(a, s.indexOf("\n};\n", s.indexOf("const noticeText", a)) + 4); };
   assert.equal(pick("main.js"), pick("inbox.cjs"));
 });
+
+test("hcSender: 긴 보고처럼 <pasted_content>로 감싼 <hc>도 보낸 리더를 읽는다 (#174)", () => {
+  assert.equal(I.hcSender('<pasted_content id="59d3">\n<hc from="t1fb lead-bang-output">[lead-bang-output] 완료\n\n본문'), "lead-bang-output");
+  assert.equal(I.hcSender('<pasted_content id="1"><hc from="lead-b">z'), "lead-b");
+  assert.equal(I.hcSender('<pasted_content id="1">\n그냥 붙인 글'), "");
+});
+
+test("timeline: 긴 보고의 <pasted_content><hc> 복사본도 카드와 한 번만 보인다 (#174)", () => {
+  const body = "#168 마무리, 메인 폴더 정리까지 끝났습니다.\n\n1. 병합했습니다.";
+  const lead = [{ owner: "p1", s: { leader: "lead-x", items: [{ kind: "done", title: "[lead-x] 완료", head: "#168 마무리, 메인 폴더 정리까지 끝났습니다.", body, ts: new Date(ms0).toISOString(), ms: ms0 }] } }];
+  const wrapped = { ts: new Date(ms0 + 2000).toISOString(), ms: ms0 + 2000, text: `<pasted_content id="59d3">\n<hc from="t1fb lead-x">[lead-x] 완료\n\n${body}\n</hc>\n</pasted_content id="59d3">`, me: true };
+  assert.equal(meCount(I.timeline("p1", lead, [wrapped], [], [], ms0 + 9000)), 0);
+  const typed = { ts: new Date(ms0 + 2000).toISOString(), ms: ms0 + 2000, text: `<pasted_content id="1">\n사용자가 붙인 긴 글\n</pasted_content id="1">`, me: true };
+  assert.equal(meCount(I.timeline("p1", lead, [typed], [], [], ms0 + 9000)), 1);
+});
