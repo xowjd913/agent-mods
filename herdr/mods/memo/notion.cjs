@@ -25,7 +25,7 @@ function parsePageId(raw) {
   const base = s.replace(/[?#].*$/, "").replace(/\/+$/, "");
   const m = /(?:^|[/-])([0-9a-f]{32})$|(?:^|\/)[^/]*?-?([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})$/i.exec(base);
   if (m) m[1] = (m[1] ?? m[2]).replace(/-/g, "");
-  if (!m || (/^https?:/i.test(s) && !/^https:\/\/([a-z0-9-]+\.)?notion\.(so|site)\//i.test(s))) throw new Error("노션 페이지 주소(또는 페이지 ID)가 올바르지 않습니다");
+  if (!m || (/^https?:/i.test(s) && !/^https:\/\/([a-z0-9-]+\.)?notion\.(so|site|com)\//i.test(s))) throw new Error("노션 페이지 주소(또는 페이지 ID)가 올바르지 않습니다");
   const h = m[1].toLowerCase();
   return `${h.slice(0, 8)}-${h.slice(8, 12)}-${h.slice(12, 16)}-${h.slice(16, 20)}-${h.slice(20)}`;
 }

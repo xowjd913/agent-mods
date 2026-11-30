@@ -16,7 +16,9 @@ const home = () => fs.mkdtempSync(path.join(os.tmpdir(), "memo-notion-test-"));
 test("parsePageId: URL, 맨 ID, 잘못된 값", () => {
   assert.equal(N.parsePageId(PARENT), PARENT_ID);
   assert.equal(N.parsePageId(`https://www.notion.so/My-Page-${PARENT}?pvs=4#x`), PARENT_ID);
-  for (const x of ["", "abc", "https://evil.example/" + PARENT, PARENT + "0"]) assert.throws(() => N.parsePageId(x), undefined, x);
+  // Notion's "링크 복사" forms: app.notion.com/p/<id>?v=.., workspace slug paths, notion.site, the peek ?p= query, a trailing slash
+  for (const u of [`https://app.notion.com/p/${PARENT}?v=46e0123456789abcdef0123456789abc`, `https://www.notion.so/ws/Resources-${PARENT}?v=1&pvs=4`, `https://www.notion.so/ws/${PARENT}?v=1&p=${"f".repeat(32)}&pm=s`, `https://my.notion.site/Page-${PARENT}/`, `https://notion.com/${PARENT}`]) assert.equal(N.parsePageId(u), PARENT_ID, u);
+  for (const x of ["", "abc", "https://evil.example/" + PARENT, "https://notion.com.evil.example/" + PARENT, "https://evilnotion.com/" + PARENT, PARENT + "0"]) assert.throws(() => N.parsePageId(x), undefined, x);
 });
 
 test("checkToken: 모양 검사", () => {
