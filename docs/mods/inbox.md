@@ -306,10 +306,10 @@ PO가 `say`를 따로 쓰지 않아도 **PO의 답이 UI 모드에 올라오도�
 | --- | --- | --- |
 | `Stop` (PO가 한 턴을 끝냄) | `{kind:"say", text: PO의 마지막 답}` | 왼쪽 PO 말풍선 |
 | `UserPromptSubmit` (터미널에 글을 침·붙여 넣음) | `{kind:"me", text: 친 글}` | 오른쪽 내 말풍선(`나`) |
-| `SubagentStart` · `SubagentStop` (세션이 Agent 도구로 서브에이전트를 시작·끝냄) | 대화 줄이 아니라 서브에이전트마다 상태 파일 `subagents/<터미널 id>/<에이전트 id>.json`(`{type, state, started, ended}`) | UI 모드에는 안 보이고, `agent-groups` 모드가 그 세션 행 아래에 자식 행으로 보여 줍니다([서브에이전트 행](agent-groups.md#서브에이전트-행)) |
+| `SubagentStart` · `SubagentStop` (세션이 Agent 도구로 서브에이전트를 시작·끝냄) | 대화 줄이 아니라 서브에이전트마다 상태 파일 `subagents/<터미널 id>/<에이전트 id>.json`(`{type, desc, state, started, ended}`; `desc`는 Agent 도구의 작업 설명) | UI 모드에는 안 보이고, `agent-groups` 모드가 그 세션 행 아래에 자식 행으로 보여 줍니다([서브에이전트 행](agent-groups.md#서브에이전트-행)) |
 
 - **PO 터미널에서만 씁니다.** `HC_TERMINAL_ID`가 없으면 아무것도 안 하고, 쓸 글이 있을 때만 `hc get`을 한 번 불러 `role=po`와 `po=<id>` 라벨을 확인합니다. 리더·워커·그냥 세션은 쓰지 않습니다. 단 `SubagentStart`·`SubagentStop`은 PO 여부와 상관없이 **모든 터미널**의 세션에서 기록합니다(`hc`를 부르지 않고 `inbox.cjs`도 불러오지 않음).
-- **서브에이전트 기록**: 파일은 `0600`(폴더 `0700`)이고 서브에이전트 하나당 한 파일이라 여러 개가 동시에 시작해도 서로 덮지 않습니다. 시작 기록이 없는 끝은 무시하고, 터미널당 최근 20개만 두며, 끝난 지 3분이 지난 것과 1시간 넘게 끝나지 않은 것은 다음 기록 때 지웁니다. `node inbox.cjs subagents`가 `{<터미널 id>: [{id, type, state, started, ended}]}`를 JSON으로 찍습니다.
+- **서브에이전트 기록**: 파일은 `0600`(폴더 `0700`)이고 서브에이전트 하나당 한 파일이라 여러 개가 동시에 시작해도 서로 덮지 않습니다. 시작 기록이 없는 끝은 무시하고, 터미널당 최근 20개만 두며, 끝난 지 3분이 지난 것과 1시간 넘게 끝나지 않은 것은 다음 기록 때 지웁니다. `node inbox.cjs subagents`가 `{<터미널 id>: [{id, type, desc, state, started, ended}]}`를 JSON으로 찍습니다.
 - UI 모드가 보낸 글도 PO에 붙여 넣어져 `UserPromptSubmit`이 한 번 더 부르는데, **UI 모드가 보낸 글과 같고(공백 무시) 시각이 11분 전~1분 후 안인 훅 줄은 말풍선으로 만들지 않습니다.** 터미널에서 직접 친 글은 `나`로 그대로 남습니다.
 - `<system-reminder>`·`<task-notification>`·`<command-name>` 같은 하네스 태그로 시작하는 프롬프트, Stop 훅이 이어 가는 턴, 하위 에이전트 종료는 쓰지 않습니다. 제어·방향 문자는 지우고 2000자를 넘으면 `…`로 줄입니다.
 - 훅은 **항상 0으로 끝나고 아무것도 출력하지 않아** 세션을 막지 않습니다(`hc get`이 1.2초 안에 답하지 않으면 그 줄은 포기, 훅 `timeout`은 5초). PO가 `say`도 쓰면 같은 말이 두 번 보일 수 있습니다.

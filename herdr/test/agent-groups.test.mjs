@@ -173,3 +173,8 @@ test("subagentSubs: tree 항목과 같은 모양이고 실행 중은 working, �
   assert.deepEqual(subagentSubs([], "t1"), []);
   assert.equal(new Set(alone.map((s) => s.t.address)).size, 2); // 행 id가 겹치지 않는다
 });
+
+test("subagentList: 작업 이름(desc)이 있으면 그것을 이름으로, 없으면 종류를 쓴다", () => {
+  const map = { t1: [{ id: "a", type: "general-purpose", desc: "Implement rows (#160)", state: "running", started: NOW - 1000, ended: 0 }, { id: "b", type: "Explore", state: "running", started: NOW - 2000, ended: 0 }] };
+  assert.deepEqual(subagentList(map, "t1", NOW).map((r) => r.type), ["Implement rows (#160)", "Explore"]);
+});

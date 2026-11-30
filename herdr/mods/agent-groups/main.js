@@ -130,7 +130,7 @@ export function subagentList(map, owner, now = Date.now()) {
     const done = r.state === "done";
     const started = num(r.started), ended = num(r.ended);
     if (done ? now - (ended || started) > SUB_DONE_MS : now - started > SUB_RUN_TTL_MS) continue;
-    out.push({ id: r.id, type: String(r.type ?? "").slice(0, 60) || "subagent", state: done ? "done" : "running", started, ended });
+    out.push({ id: r.id, type: String(r.desc ?? "").slice(0, 80) || String(r.type ?? "").slice(0, 60) || "subagent", state: done ? "done" : "running", started, ended });
   }
   const at = (x) => (x.state === "done" ? x.ended || x.started : x.started);
   out.sort((x, y) => (x.state === y.state ? 0 : x.state === "running" ? -1 : 1) || at(y) - at(x) || (x.id < y.id ? -1 : 1));

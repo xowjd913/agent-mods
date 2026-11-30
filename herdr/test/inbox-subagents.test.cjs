@@ -18,11 +18,11 @@ const stop = (id, type = "Explore") => ({ hook_event_name: "SubagentStop", agent
 test("record: 시작은 실행 중, 끝은 같은 기록을 done으로 바꾸고 시작 시각과 종류를 지킨다", () => {
   const dir = tmp();
   const a = S.record(env(dir), start("a1"), NOW);
-  assert.deepEqual(a, { type: "Explore", state: "running", started: NOW, ended: 0 });
-  assert.deepEqual(S.readAll(dir, NOW + 1000), { t1: [{ id: "a1", type: "Explore", state: "running", started: NOW, ended: 0 }] });
+  assert.deepEqual(a, { type: "Explore", desc: "", state: "running", started: NOW, ended: 0 });
+  assert.deepEqual(S.readAll(dir, NOW + 1000), { t1: [{ id: "a1", type: "Explore", desc: "", state: "running", started: NOW, ended: 0 }] });
   const b = S.record(env(dir), stop("a1", ""), NOW + 5000);
-  assert.deepEqual(b, { type: "Explore", state: "done", started: NOW, ended: NOW + 5000 });
-  assert.deepEqual(S.readAll(dir, NOW + 6000), { t1: [{ id: "a1", type: "Explore", state: "done", started: NOW, ended: NOW + 5000 }] });
+  assert.deepEqual(b, { type: "Explore", desc: "", state: "done", started: NOW, ended: NOW + 5000 });
+  assert.deepEqual(S.readAll(dir, NOW + 6000), { t1: [{ id: "a1", type: "Explore", desc: "", state: "done", started: NOW, ended: NOW + 5000 }] });
 });
 
 test("record: 시작 기록이 없는 끝(훅을 깔기 전에 시작한 서브에이전트)은 아무것도 만들지 않는다", () => {
@@ -122,7 +122,7 @@ test("po-hook run: 서브에이전트 이벤트는 inbox.cjs·hc 없이 PO가 �
   const I = new Proxy({}, { get() { throw new Error("inbox.cjs must not be used"); } });
   assert.equal(hook.run(env(dir, "t9"), start("x1", "Plan"), I, boom, NOW), null);
   assert.equal(hook.run(env(dir, "t9"), stop("x1"), I, boom, NOW + 2000), null);
-  assert.deepEqual(S.readAll(dir, NOW + 3000), { t9: [{ id: "x1", type: "Plan", state: "done", started: NOW, ended: NOW + 2000 }] });
+  assert.deepEqual(S.readAll(dir, NOW + 3000), { t9: [{ id: "x1", type: "Plan", desc: "", state: "done", started: NOW, ended: NOW + 2000 }] });
   assert.deepEqual(fs.readdirSync(dir), ["subagents"]); // po/·solo/ 같은 PO 쪽 파일은 만들지 않는다
 });
 
@@ -163,6 +163,31 @@ test("inbox.cjs subagents: HERDR_INBOX_DIR의 기록을 터미널별 JSON으로 
   assert.equal(out.status, 0);
   const j = JSON.parse(out.stdout);
   assert.deepEqual(Object.keys(j), ["t7"]);
-  assert.deepEqual({ ...j.t7[0], started: 0 }, { id: "c1", type: "Explore", state: "running", started: 0, ended: 0 });
+  assert.deepEqual({ ...j.t7[0], started: 0 }, { id: "c1", type: "Explore", desc: "", state: "running", started: 0, ended: 0 });
   assert.equal(j.t7[0].started, now);
+});
+
+test("record: 서브에이전트 transcript 옆 meta 파일의 description을 작업 이름으로 남기고 끝에서도 지킨다", () => {
+  const dir = tmp();
+  const sess = path.join(dir, "proj", "sess1");
+  fs.mkdirSync(path.join(sess, "subagents"), { recursive: true });
+  fs.writeFileSync(path.join(sess, "subagents", "agent-a1.meta.json"), JSON.stringify({ agentType: "Explore", description: "Implement\n subagent  rows (#160)" }));
+  const e = env(path.join(dir, "inbox"));
+  const tp = `${sess}.jsonl`;
+  const a = S.record(e, { ...start("a1"), transcript_path: tp }, NOW);
+  assert.equal(a.desc, "Implement subagent rows (#160)");
+  const b = S.record(e, { ...stop("a1"), transcript_path: tp }, NOW + 1000);
+  assert.equal(b.desc, "Implement subagent rows (#160)");
+});
+
+test("record: meta 파일이 시작 때 없다가 끝 때 생기면 끝에서 채운다, 경로가 이상하면 빈 이름", () => {
+  const dir = tmp();
+  const sess = path.join(dir, "proj", "sess2");
+  const e = env(path.join(dir, "inbox"));
+  const tp = `${sess}.jsonl`;
+  assert.equal(S.record(e, { ...start("a2"), transcript_path: tp }, NOW).desc, "");
+  fs.mkdirSync(path.join(sess, "subagents"), { recursive: true });
+  fs.writeFileSync(path.join(sess, "subagents", "agent-a2.meta.json"), JSON.stringify({ description: "Late name" }));
+  assert.equal(S.record(e, { ...stop("a2"), transcript_path: tp }, NOW + 1000).desc, "Late name");
+  assert.equal(S.record(e, { ...start("a3"), transcript_path: "/etc/passwd" }, NOW).desc, "");
 });
