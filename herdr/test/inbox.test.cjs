@@ -1216,7 +1216,7 @@ test("chatRecord: 사람이 쓴 글만 담고(긴 Panel answer 감싸개 없이)
   const odd = I.chatRecord({ text: "x", po: "p1", kind: "zzz" }, "weird", 5);
   assert.equal(odd.kind, "chat");
   assert.equal(odd.status, "failed"); // 모르는 상태는 '보내지 못함'으로 둔다(보냈다고 거짓 표시 금지)
-  assert.deepEqual(I.CHAT_KINDS, ["answer", "verify", "choice", "chat"]);
+  assert.deepEqual(I.CHAT_KINDS, ["answer", "verify", "choice", "chat", "shell"]);
 });
 
 test("mineNote: 보낸 것은 비고, 붙여 넣기만 했거나 못 보낸 것은 작은 안내가 붙는다", () => {
