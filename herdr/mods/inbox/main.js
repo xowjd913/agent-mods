@@ -660,6 +660,10 @@ const bangCommand = (text) => { const m = /^\s*!(?!!)([\s\S]*)$/.exec(String(tex
 // #163: UI mode runs a desk line that starts with "!" as a shell command in the PO's working folder (it is NOT sent to the PO).
 // shellIntent(text): {mode: "run", cmd} for "!cmd", {mode: "hint"} for a lone "!" (or "!" + blanks), {mode: "escape", text} for "\!..." (the person wants a literal "!":
 // the backslash is dropped and the text goes to the PO as usual), null for anything else ("!!" included: it was never a command).
+// The "running" bubble text of a '!' command (same text as inbox.cjs shellRunning; the 30 s limit is SHELL_TIMEOUT_MS there).
+function shellRunningText(cmd, dir) {
+  return `$ ${String(cmd ?? "").trim().replace(/```/g, "ˋˋˋ")}\n${dir ? `폴더: ${dir}\n` : ""}⏳ 실행 중… (최대 30초) 끝나면 이 말풍선이 결과로 바뀝니다`;
+}
 function shellIntent(text) {
   const s = String(text ?? "");
   const esc = /^\s*\\(![\s\S]*)$/.exec(s);
@@ -3844,8 +3848,11 @@ export default class Inbox extends View {
     this.wipe("chat", this.chat);
     this.menu = null;
     this.say(`'!' 명령을 실행하는 중입니다: ${cutHead(sh.cmd, 60)}`);
+    // A "running" bubble stays in the chat until the result replaces it, so the person can see the command was accepted.
+    const runId = this.record({ text: shellRunningText(sh.cmd, cwd), po: room, kind: "shell", to: "", tos: [] }, "sent");
     const finish = (cx, body) => {
       this.shellBusy = false;
+      this.dropRun(runId);
       if (body) {
         this.record({ text: body, po: room, kind: "shell", to: "", tos: [] }, "sent");
         this.sentAt2 = Date.now();
@@ -3863,6 +3870,11 @@ export default class Inbox extends View {
         finish(cx, body);
       })().catch(() => finish(cx, "")));
     } catch { this.shellBusy = false; say("'!' 명령을 실행하지 못했습니다."); }
+  }
+
+  dropRun(id) {
+    if (!id) return;
+    try { const next = dropChat(shared(CHAT_KEY) ?? [], id); if (next) setShared(CHAT_KEY, next); } catch {}
   }
 
   // The checks that need no screen read: the PO's pane is open and the PO is neither working nor on a question. "" when it may go on, else the reason.
