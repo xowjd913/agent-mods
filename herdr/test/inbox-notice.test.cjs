@@ -132,3 +132,19 @@ test("noticeText: 머리글이 있으면 그대로 쓰고(마크다운 손대지
   const pick = (f) => { const s = fs.readFileSync(path.join(__dirname, "..", "mods", "inbox", f), "utf8"); const a = s.indexOf("const noticePlain"); return s.slice(a, s.indexOf("\n};\n", s.indexOf("const noticeText", a)) + 4); };
   assert.equal(pick("main.js"), pick("inbox.cjs"));
 });
+
+// 보고가 두 번 뜨던 문제(짧은 제목 "재개" + 잘린 요약): 종류별로 짧은 보고·긴 보고가 hc 복사본과 겹쳐 한 번만 나온다.
+test("hcSame/timeline: 짧은 제목·긴 본문·훅이 2000자에서 자른 복사본도 같은 보고로 본다", () => {
+  const long = "확인 감사합니다. " + "긴 설명입니다. ".repeat(200);
+  for (const kind of ["resume", "stop", "done", "verify", "decision", "opus"]) {
+    for (const [title, body] of [["[lead-a] 재개", "확인 감사합니다. 두 번 뜬 것은 아닙니다."], ["[lead-a] 멈춤", long], ["[lead-a] 완료", "끝"]]) {
+      const it = I.enrich({ kind, title, body, ts: "2026-01-01T00:00:10Z", ms: ms0 + 10000 });
+      for (const text of [`<hc from="t1 lead-a">${title}\n${body}</hc>`, `<hc from="t1 lead-a">${title}\n${body.slice(0, 1500)}…`]) {
+        const t = I.timeline("r", [{ s: { leader: "lead-a", items: [it] }, owner: "r" }], [{ me: true, text, ms: ms0 + 11000 }], []);
+        assert.deepEqual(t.map((e) => e.who), ["l:lead-a"], `${kind} ${title}`);
+      }
+    }
+  }
+  const it = I.enrich({ kind: "resume", title: "[lead-a] 재개", body: "확인 감사합니다.", ts: "2026-01-01T00:00:10Z", ms: ms0 + 10000 });
+  assert.equal(I.hcSame('<hc from="t1 lead-a">[lead-a] 전혀 다른 질문입니다</hc>', it), false);
+});
