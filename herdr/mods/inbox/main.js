@@ -32,7 +32,8 @@ const SENT_KEY = "inbox.sent";
 const SOLO_PICK_KEY = "inbox.solo"; // #90: the room picked in solo mode (kept apart, so a PO appearing for a moment does not lose the PO pick)
 const PICK_KEY = "inbox.po"; // the PO id the person picked last (shared, so it also holds across window reopens)
 const CHAT_KEY = "inbox.chat"; // the lines the person sent through the chat box [{ts, ms, text, to, po}] (po: the PO id they went to)
-const MAX_CHAT = 100, MAX_ENTRIES = 80; // MAX_ENTRIES: the newest timeline entries drawn (a waiting one is always drawn)
+const MAX_CHAT = 100, MAX_ENTRIES = 24, MORE_STEP = 24; // MAX_ENTRIES: the newest timeline entries drawn per redraw (a waiting one is always drawn); "이전 보기" adds MORE_STEP. Every drawn bubble is rebuilt on each redraw (a keystroke, a click), and 80+ of them made the host cut the render off ("interrupted")
+const SLOW_DRAW_MS = 25; // a redraw whose script side takes at least this long is written to diag.log
 const SNAP_KEY = "inbox.snap"; // {<room id>: {seen, ts}}: the "안 읽은 것" base of a room as it was when opened, shared by every copy for a while
 const SEEN_KEY = "inbox.seen"; // {<room id>: ms of the newest message the person had on screen when last opening that room}
 const WIDE_MIN = 520; // two columns (rooms | room) from this width; narrower: the window shows the rooms as a strip on top, the dock and a pane as the slim column
@@ -432,7 +433,8 @@ const noticeText = (name, kind, it) => {
 };
 // A line pasted into the PO terminal that another terminal sent (`<hc from="t137 lead-x">`) is that terminal's words, not the person's. -> the sender's
 // hc name ("lead-x", the last word of `from`), "" when the line is not such a message.
-const hcSender = (text) => { const m = /^\s*<hc\s+from="([^"]*)"/.exec(String(text ?? "")); return m ? (m[1].trim().split(/\s+/).pop() ?? "") : ""; };
+// #174: a long report is pasted as <pasted_content ...>\n<hc from=...>, so that wrapper may come first.
+const hcSender = (text) => { const m = /^\s*(?:<[\\/]{0,2}pasted_content\b[^<>\n]*>\s*)?<hc\s+from="([^"]*)"/.exec(String(text ?? "")); return m ? (m[1].trim().split(/\s+/).pop() ?? "") : ""; };
 const HC_REPORT_MS = 5 * 60 * 1000; // an hc line and the report it carries are written within this gap
 // Is this <hc> line a copy of that report? Its words (wrapper and a leading "[leader]" tag removed, spaces squeezed, case ignored) must overlap the
 // report's title / head / lead (one contains the other, at least 3 characters): the same leader within 5 minutes is not enough, since an unrelated
@@ -441,7 +443,15 @@ const hcSame = (text, it) => {
   const sq = (v) => String(v ?? "").replace(/\s+/g, " ").trim().toLowerCase().replace(/^\[[^\]]*\]\s*/, "");
   const body = sq(unwrapTags(text));
   if (body.length < 3) return false;
-  return [it?.title, it?.head, it?.lead].map(sq).some((r) => r.length >= 3 && (body.includes(r) || r.includes(body)));
+  // the card's own words, whole: the hc line is "[leader] title" + body, so a short title ("재개") alone is too short to match and the lead is cut with "…"
+  const whole = sq(`${it?.title ?? ""} ${it?.body ?? ""}`);
+  const cut = body.endsWith("…") ? body.slice(0, -1).trim() : ""; // the hook keeps 2000 characters and ends such a line with "…"
+  if (whole.length >= 3 && (body === whole || whole.includes(body) || (cut.length >= 3 && whole.startsWith(cut)))) return true;
+  // a report line is "[leader] <kind>" + its text: when the card's own kind line ("결정 필요", "재개") opens the hc line, it is that report, whatever else
+  // was cut, reflowed or reworded on the way (the same leader and the 5 minutes are checked by the caller, one card covers one line)
+  const kind = sq(it?.title);
+  if (kind.length >= 2 && kind.length <= 24 && (body === kind || body.startsWith(`${kind} `))) return true;
+  return [it?.title, it?.head, it?.lead].map(sq).map((r) => r.replace(/…$/, "").trim()).some((r) => r.length >= 3 && (body.includes(r) || r.includes(body)));
 };
 // The PO hook's copy of a submitted line (kind "me") against a desk record: compared without wrapper tags, whitespace squeezed, and (second chance) by words +
 // pictures; a hook line ending in "…" (the hook keeps 2000 characters, #49) matches a record that starts with what is left. The hook line is the proof that a
@@ -469,7 +479,7 @@ function timeline(room, leaders, says, mine, waits = [], now = 0) {
   for (const { s, owner } of leaders ?? []) {
     if (owner !== room) continue;
     for (const it of s?.items ?? []) {
-      const key = `l|${s.leader}|${it.ts}`;
+      const key = `l|${s.leader}|${it.ts}|${it.kind}`; // two reports of one second (a verify and a decision) are two cards
       if (!tlShown(it) || seen.has(key)) continue;
       seen.add(key);
       const w = (waits ?? []).find((x) => x.leader === s.leader && x.ts === it.ts);
@@ -502,9 +512,10 @@ function timeline(room, leaders, says, mine, waits = [], now = 0) {
   if (room && room !== PO_OTHER) for (const x of says ?? []) {
     if (x.me) {
       // #87: the PO hook also records a leader's report that arrived as `<hc from=...>`; the report is already on the desk (card or notice), so that copy is not a bubble of the person. One report covers one such line.
-      const from = hcSender(x.text);
+      const from = x.from || hcSender(x.text); // the live data carries the sender (parsePoLines): its text has no <hc> wrapper left
       if (from) {
-        const r = out.findIndex((e, k) => e.leader === from && e.it && !coveredReports.has(k) && Math.abs(x.ms - e.ms) <= HC_REPORT_MS && hcSame(x.text, e.it));
+        let r = -1; // the nearest in time among the cards of that leader this line can be a copy of (two reports of one kind in a row: each line takes its own)
+        out.forEach((e, k) => { if (e.leader === from && e.it && !coveredReports.has(k) && Math.abs(x.ms - e.ms) <= HC_REPORT_MS && hcSame(x.text, e.it) && (r < 0 || Math.abs(x.ms - e.ms) < Math.abs(x.ms - out[r].ms))) r = k; });
         if (r >= 0) { coveredReports.add(r); continue; }
       }
       const k = hookKey(x.text);
@@ -931,6 +942,7 @@ function decisionLayout(body) {
       gap = false;
       continue;
     }
+    if (recommended && i > last && /^\s*#{1,6}\s+(?:\d+[.)]\s*)?추천\s*$/.test(line)) continue; // the "추천" section heading: its one line is drawn as the tag on the option
     const r = line.match(REC_LINE);
     if (r && Number(r[1]) === recommended) { const t = recReason(r[2]); if (t) reason = reason ? reason + " " + t : t; gap = true; continue; }
     if (!line.trim()) { if (i < first) question.push(line); else if (i > last) rest.push(line); gap = true; continue; }
@@ -1784,6 +1796,7 @@ export default class Inbox extends View {
     this.inputs = new Map(); // leader -> TextareaState (the answer box of a card)
     this.cardK = new Map(); // leader -> the Enter bookkeeping of that answer box (see cardState)
     this.inputSeen = new Map(); // leader -> last ms its answer box was wanted (a draft is cleared only after DRAFT_GRACE_MS without it)
+    this.moreN = new Map(); // room -> how many more old entries "이전 보기" opened (per window, not saved)
     this.pickLive = { id: "", at: 0, label: "" }; // the picked room, the last time it was live (a PO missing from one poll keeps its room: #57)
     this.msg = null; // {text, bad}
     this.copied = null; // key of the command whose 복사 button just ran
@@ -2673,7 +2686,10 @@ export default class Inbox extends View {
     const base = snapBase(snaps, pick, seen, now); // opening a room moves `seen` to now: filter by the marker from before (the same one in every copy)
     const shown = filterEntries(scope, filter, base);
     const keep = keepWaiting(scope, shown); // a leader still waiting on the person stays visible under any chip
-    const entries = groupTimeline(keep.filter((e, i) => i >= keep.length - MAX_ENTRIES || e.waiting));
+    const cap = MAX_ENTRIES + (this.moreN.get(pick) ?? 0);
+    const rows = keep.filter((e, i) => i >= keep.length - cap || e.waiting);
+    const entries = groupTimeline(rows);
+    if (keep.length > rows.length) entries.unshift({ who: "more", key: `more|${pick}`, n: keep.length - rows.length, room: pick }); // the older entries not drawn
     return { terms, solo, tabs, pick, raw, shown, filter, who, choices, counts: filterCounts(scope, base), entries, asks: asks.filter((a) => a.owner === pick), reports: reps.filter((r) => r.owner === pick) };
   }
 
@@ -3630,8 +3646,9 @@ export default class Inbox extends View {
       const items = q && !soloMode(this.liveTerms()) ? leaderMenu(this.liveTerms(), namesMemo(), q.query, 8, this.view().pick) : []; // #90: no "@" menu in solo mode (no leaders)
       if (q && items.length) next = { ...q, items, sel: Math.min(this.menu?.sel ?? 0, items.length - 1) };
     } catch {}
+    const had = Boolean(this.menu);
     this.menu = next;
-    c.notify();
+    if (had || next) c.notify(); // a keystroke that neither shows nor changes the "@" menu redraws nothing: the box is its own native state (a full redraw per key made the host cut renders off)
   }
 
   // Puts the picked mention into the box as a chip ("@lead-x "); a plain "@lead-x " when the chip cannot be made.
@@ -4447,10 +4464,21 @@ export default class Inbox extends View {
     return bubbleCap(chatColW(this.winW, strip, this.narrow, this.roomWidthNow(), SLIM_W), minInner);
   }
 
+  // The line above the drawn entries: the older ones are not drawn (each redraw rebuilds every bubble); a click draws MORE_STEP more of them.
+  moreRow(t, e) {
+    const more = (_e, c) => { this.moreN.set(e.room, (this.moreN.get(e.room) ?? 0) + MORE_STEP); c.notify(); };
+    return h_flex().id(`more-${tlId(e.key)}`).flex_none().px(10).pt(8).items_center()
+      .child(h_flex().id(`more-btn-${tlId(e.key)}`).gap(6).items_center().px(10).py(4).rounded(6).cursor_pointer().text_size(fz(11)).text_color(t.dim).hover((x) => x.text_color(t.foreground))
+        .on_mouse_down("left", stop).on_click(more).tooltip("눌러서 이전 메시지 더 보기")
+        .child(div().flex_none().text_size(fz(9)).child("▴"))
+        .child(div().min_w(0).truncate().child(`이전 보기 (${e.n}개 더 있음)`)));
+  }
+
   // One timeline entry (a grouped entry: `head` says whether the sender's name line is drawn). Leaders and the PO are on the left with a
   // circle, the person ("나") on the right. A leader's message that it waits on is red and carries its answer buttons.
   entryRow(t, e, v, cx) {
     const top = e.head ? 18 : 8; // a new sender gets more air than a follow-up of the same sender
+    if (e.who === "more") return this.moreRow(t, e);
     const id = tlId(e.key);
     // The time sits at the bubble's bottom, on its outer side: left of mine, right of everyone else's.
     const when = (ms) => div().flex_none().pb(1).text_size(fz(10)).text_color(t.dim).child(ms ? clock(ms) : "");
@@ -4548,7 +4576,13 @@ export default class Inbox extends View {
           .child(x.label ? div().flex_none().text_size(fz(11)).text_color(x.label === LABEL_BLOCKED ? t.blocked : t.dim).child(x.label) : div())));
   }
 
-  render(cx) { return this.full(cx); }
+  render(cx) {
+    const t0 = Date.now();
+    const out = this.full(cx);
+    const ms = Date.now() - t0;
+    if (ms >= SLOW_DRAW_MS) this.diag(`slow draw: ${ms}ms building the view (script side; ${this.tvN ?? 0} text views so far)`); // evidence for the "interrupted" warning: how long the script takes per redraw
+    return out;
+  }
 
   // The messenger view: rooms (one per PO) beside one room's timeline, and the chat box under it. Narrow: the rooms are a strip on top.
   full(cx) {

@@ -330,7 +330,7 @@ function parsePoLines(text) {
     if (!body.trim()) continue;
     const ms = Date.parse(o.ts);
     if (!(ms > 0)) continue;
-    out.push({ ts: new Date(ms).toISOString(), ms, text: cutHead(body.trim(), MAX_PO_TEXT), to: typeof o.to === "string" ? o.to.trim() : "", ...(o.kind === "me" ? { me: true, raw: o.text } : {}), pid: typeof o.pid === "string" ? o.pid : "" });
+    out.push({ ts: new Date(ms).toISOString(), ms, text: cutHead(body.trim(), MAX_PO_TEXT), to: typeof o.to === "string" ? o.to.trim() : "", ...(o.kind === "me" ? { me: true, raw: o.text, from: hcSender(o.text) } : {}), pid: typeof o.pid === "string" ? o.pid : "" });
   }
   const byPid = new Map(); // the prompt id -> its (latest) `me` line
   for (const x of out) if (x.me && x.pid) byPid.set(x.pid, x);
@@ -1362,7 +1362,8 @@ const noticeText = (name, kind, it) => {
 };
 // A line pasted into the PO terminal that another terminal sent (`<hc from="t137 lead-x">`) is that terminal's words, not the person's. -> the sender's
 // hc name ("lead-x", the last word of `from`), "" when the line is not such a message.
-const hcSender = (text) => { const m = /^\s*<hc\s+from="([^"]*)"/.exec(String(text ?? "")); return m ? (m[1].trim().split(/\s+/).pop() ?? "") : ""; };
+// #174: a long report is pasted as <pasted_content ...>\n<hc from=...>, so that wrapper may come first.
+const hcSender = (text) => { const m = /^\s*(?:<[\\/]{0,2}pasted_content\b[^<>\n]*>\s*)?<hc\s+from="([^"]*)"/.exec(String(text ?? "")); return m ? (m[1].trim().split(/\s+/).pop() ?? "") : ""; };
 const HC_REPORT_MS = 5 * 60 * 1000; // an hc line and the report it carries are written within this gap
 // Is this <hc> line a copy of that report? Its words (wrapper and a leading "[leader]" tag removed, spaces squeezed, case ignored) must overlap the
 // report's title / head / lead (one contains the other, at least 3 characters): the same leader within 5 minutes is not enough, since an unrelated
@@ -1371,7 +1372,15 @@ const hcSame = (text, it) => {
   const sq = (v) => String(v ?? "").replace(/\s+/g, " ").trim().toLowerCase().replace(/^\[[^\]]*\]\s*/, "");
   const body = sq(unwrapTags(text));
   if (body.length < 3) return false;
-  return [it?.title, it?.head, it?.lead].map(sq).some((r) => r.length >= 3 && (body.includes(r) || r.includes(body)));
+  // the card's own words, whole: the hc line is "[leader] title" + body, so a short title ("재개") alone is too short to match and the lead is cut with "…"
+  const whole = sq(`${it?.title ?? ""} ${it?.body ?? ""}`);
+  const cut = body.endsWith("…") ? body.slice(0, -1).trim() : ""; // the hook keeps 2000 characters and ends such a line with "…"
+  if (whole.length >= 3 && (body === whole || whole.includes(body) || (cut.length >= 3 && whole.startsWith(cut)))) return true;
+  // a report line is "[leader] <kind>" + its text: when the card's own kind line ("결정 필요", "재개") opens the hc line, it is that report, whatever else
+  // was cut, reflowed or reworded on the way (the same leader and the 5 minutes are checked by the caller, one card covers one line)
+  const kind = sq(it?.title);
+  if (kind.length >= 2 && kind.length <= 24 && (body === kind || body.startsWith(`${kind} `))) return true;
+  return [it?.title, it?.head, it?.lead].map(sq).map((r) => r.replace(/…$/, "").trim()).some((r) => r.length >= 3 && (body.includes(r) || r.includes(body)));
 };
 // The PO hook's copy of a submitted line (kind "me") against a desk record: compared without wrapper tags, whitespace squeezed, and (second chance) by words +
 // pictures; a hook line ending in "…" (the hook keeps 2000 characters, #49) matches a record that starts with what is left. The hook line is the proof that a
@@ -1399,7 +1408,7 @@ function timeline(room, leaders, says, mine, waits = [], now = 0) {
   for (const { s, owner } of leaders ?? []) {
     if (owner !== room) continue;
     for (const it of s?.items ?? []) {
-      const key = `l|${s.leader}|${it.ts}`;
+      const key = `l|${s.leader}|${it.ts}|${it.kind}`; // two reports of one second (a verify and a decision) are two cards
       if (!tlShown(it) || seen.has(key)) continue;
       seen.add(key);
       const w = (waits ?? []).find((x) => x.leader === s.leader && x.ts === it.ts);
@@ -1432,9 +1441,10 @@ function timeline(room, leaders, says, mine, waits = [], now = 0) {
   if (room && room !== PO_OTHER) for (const x of says ?? []) {
     if (x.me) {
       // #87: the PO hook also records a leader's report that arrived as `<hc from=...>`; the report is already on the desk (card or notice), so that copy is not a bubble of the person. One report covers one such line.
-      const from = hcSender(x.text);
+      const from = x.from || hcSender(x.text); // the live data carries the sender (parsePoLines): its text has no <hc> wrapper left
       if (from) {
-        const r = out.findIndex((e, k) => e.leader === from && e.it && !coveredReports.has(k) && Math.abs(x.ms - e.ms) <= HC_REPORT_MS && hcSame(x.text, e.it));
+        let r = -1; // the nearest in time among the cards of that leader this line can be a copy of (two reports of one kind in a row: each line takes its own)
+        out.forEach((e, k) => { if (e.leader === from && e.it && !coveredReports.has(k) && Math.abs(x.ms - e.ms) <= HC_REPORT_MS && hcSame(x.text, e.it) && (r < 0 || Math.abs(x.ms - e.ms) < Math.abs(x.ms - out[r].ms))) r = k; });
         if (r >= 0) { coveredReports.add(r); continue; }
       }
       const k = hookKey(x.text);
@@ -1861,6 +1871,7 @@ function decisionLayout(body) {
       gap = false;
       continue;
     }
+    if (recommended && i > last && /^\s*#{1,6}\s+(?:\d+[.)]\s*)?추천\s*$/.test(line)) continue; // the "추천" section heading: its one line is drawn as the tag on the option
     const r = line.match(REC_LINE);
     if (r && Number(r[1]) === recommended) { const t = recReason(r[2]); if (t) reason = reason ? reason + " " + t : t; gap = true; continue; }
     if (!line.trim()) { if (i < first) question.push(line); else if (i > last) rest.push(line); gap = true; continue; }

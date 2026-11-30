@@ -132,3 +132,57 @@ test("noticeText: 머리글이 있으면 그대로 쓰고(마크다운 손대지
   const pick = (f) => { const s = fs.readFileSync(path.join(__dirname, "..", "mods", "inbox", f), "utf8"); const a = s.indexOf("const noticePlain"); return s.slice(a, s.indexOf("\n};\n", s.indexOf("const noticeText", a)) + 4); };
   assert.equal(pick("main.js"), pick("inbox.cjs"));
 });
+
+test("hcSender: 긴 보고처럼 <pasted_content>로 감싼 <hc>도 보낸 리더를 읽는다 (#174)", () => {
+  assert.equal(I.hcSender('<pasted_content id="59d3">\n<hc from="t1fb lead-bang-output">[lead-bang-output] 완료\n\n본문'), "lead-bang-output");
+  assert.equal(I.hcSender('<pasted_content id="1"><hc from="lead-b">z'), "lead-b");
+  assert.equal(I.hcSender('<pasted_content id="1">\n그냥 붙인 글'), "");
+});
+
+test("timeline: 긴 보고의 <pasted_content><hc> 복사본도 카드와 한 번만 보인다 (#174)", () => {
+  const body = "#168 마무리, 메인 폴더 정리까지 끝났습니다.\n\n1. 병합했습니다.";
+  const lead = [{ owner: "p1", s: { leader: "lead-x", items: [{ kind: "done", title: "[lead-x] 완료", head: "#168 마무리, 메인 폴더 정리까지 끝났습니다.", body, ts: new Date(ms0).toISOString(), ms: ms0 }] } }];
+  const wrapped = { ts: new Date(ms0 + 2000).toISOString(), ms: ms0 + 2000, text: `<pasted_content id="59d3">\n<hc from="t1fb lead-x">[lead-x] 완료\n\n${body}\n</hc>\n</pasted_content id="59d3">`, me: true };
+  assert.equal(meCount(I.timeline("p1", lead, [wrapped], [], [], ms0 + 9000)), 0);
+  const typed = { ts: new Date(ms0 + 2000).toISOString(), ms: ms0 + 2000, text: `<pasted_content id="1">\n사용자가 붙인 긴 글\n</pasted_content id="1">`, me: true };
+  assert.equal(meCount(I.timeline("p1", lead, [typed], [], [], ms0 + 9000)), 1);
+});
+
+// 보고가 두 번 뜨던 문제(짧은 제목 "재개" + 잘린 요약): 종류별로 짧은 보고·긴 보고가 hc 복사본과 겹쳐 한 번만 나온다.
+test("hcSame/timeline: 짧은 제목·긴 본문·훅이 2000자에서 자른 복사본도 같은 보고로 본다", () => {
+  const long = "확인 감사합니다. " + "긴 설명입니다. ".repeat(200);
+  for (const kind of ["resume", "stop", "done", "verify", "decision", "opus"]) {
+    for (const [title, body] of [["[lead-a] 재개", "확인 감사합니다. 두 번 뜬 것은 아닙니다."], ["[lead-a] 멈춤", long], ["[lead-a] 완료", "끝"]]) {
+      const it = I.enrich({ kind, title, body, ts: "2026-01-01T00:00:10Z", ms: ms0 + 10000 });
+      for (const text of [`<hc from="t1 lead-a">${title}\n${body}</hc>`, `<hc from="t1 lead-a">${title}\n${body.slice(0, 1500)}…`]) {
+        const t = I.timeline("r", [{ s: { leader: "lead-a", items: [it] }, owner: "r" }], [{ me: true, text, ms: ms0 + 11000 }], []);
+        assert.deepEqual(t.map((e) => e.who), ["l:lead-a"], `${kind} ${title}`);
+      }
+    }
+  }
+  const it = I.enrich({ kind: "resume", title: "[lead-a] 재개", body: "확인 감사합니다.", ts: "2026-01-01T00:00:10Z", ms: ms0 + 10000 });
+  assert.equal(I.hcSame('<hc from="t1 lead-a">[lead-a] 전혀 다른 질문입니다</hc>', it), false);
+});
+
+// 실제 화면의 자료 길: PO 훅 기록은 parsePoLines를 거치며 <hc>/<pasted_content> 껍질이 벗겨진다. 그래도 보낸 리더를 알아야 같은 보고의 복사본이 가려진다.
+test("parsePoLines → timeline: 껍질 벗겨진 실제 자료에서도 리더 보고 복사본이 한 번만 보인다", () => {
+  const I = require("../mods/inbox/inbox.cjs");
+  const body = "# 제목 (2026-11-30)\n\n## 1. 핵심\n- 바뀐 것 `코드` 하나\n- 둘";
+  const report = `[lead-x] 최종 확인 요청\n${body}`;
+  const lead = I.parseLines(JSON.stringify({ v: 1, ts: "2026-11-30T02:51:04Z", leader: "lead-x", kind: "verify", title: "[lead-x] 최종 확인 요청", body }));
+  lead.forEach(I.enrich);
+  const hook = (text, ts) => JSON.stringify({ ts, kind: "me", text, pid: "p1" });
+  const wrapped = `<pasted_content id="ab">\n<hc from="t1ff lead-x">${report}</hc>\n</pasted_content>`;
+  const says = I.parsePoLines(hook(wrapped, "2026-11-30T02:51:05.710Z") + "\n" + hook("그냥 사람이 친 말", "2026-11-30T02:51:30.000Z"));
+  assert.equal(says[0].from, "lead-x");
+  const tl = I.timeline("r", [{ s: { leader: "lead-x", items: lead }, owner: "r" }], says, []);
+  assert.deepEqual(tl.map((e) => e.who), ["l:lead-x", "me"]);
+  assert.match(tl[1].text, /사람이 친 말/);
+});
+
+test("timeline: 같은 초에 쓴 확인 요청과 결정 필요는 카드 두 장으로 보인다", () => {
+  const I = require("../mods/inbox/inbox.cjs");
+  const mk = (kind, title) => I.enrich({ ts: "2026-11-30T02:55:13Z", ms: Date.parse("2026-11-30T02:55:13Z"), leader: "lead-x", kind, title, body: "본문" });
+  const tl = I.timeline("r", [{ s: { leader: "lead-x", items: [mk("verify", "[lead-x] 최종 확인 요청"), mk("decision", "[lead-x] 결정 필요")] }, owner: "r" }], [], []);
+  assert.equal(tl.filter((e) => e.who === "l:lead-x").length, 2);
+});
