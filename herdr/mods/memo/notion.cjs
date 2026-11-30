@@ -97,7 +97,7 @@ function propValue(type, raw) {
   if (type === "phone_number") return { phone_number: v };
   return null;
 }
-function memoToPage(title, text, schema = null) {
+function memoToPage(title, text, schema = null, picks = null) {
   const lines = String(text ?? "").replace(/^\uFEFF/, "").split(/\r?\n/);
   const i = lines.findIndex((l) => l.trim());
   let rest = i >= 0 ? lines.slice(i + 1) : [];
@@ -114,6 +114,38 @@ function memoToPage(title, text, schema = null) {
       const val = propValue(hit[1], m[2]);
       if (val) { explicit[hit[0]] = val; filled.push(`${hit[0]}: ${clip(m[2], 40)}`); }
       rest.shift();
+    }
+  }
+  if (schema) {
+    // Choice-like properties (select, multi_select, status, checkbox, date, number...) are also read from lines further down, outside code fences;
+    // text and url properties are only read right under the title, since such lines are common in ordinary prose.
+    const LOOSE = new Set(["select", "multi_select", "status", "checkbox", "date", "number", "email", "phone_number"]);
+    const byLower = new Map(Object.entries(schema.props).map(([n, t]) => [n.toLowerCase(), [n, t]]));
+    let fence = false;
+    rest = rest.filter((l) => {
+      if (/^\s*(```|~~~)/.test(l)) { fence = !fence; return true; }
+      if (fence) return true;
+      const m = /^\s*([^:：\n]{1,60}?)\s*[:：]\s*(.+?)\s*$/.exec(l);
+      const hit = m && byLower.get(m[1].trim().toLowerCase());
+      if (!hit || !LOOSE.has(hit[1]) || hit[0] in explicit) return true;
+      const val = propValue(hit[1], m[2]);
+      if (!val) return true;
+      explicit[hit[0]] = val; filled.push(`${hit[0]}: ${clip(m[2], 40)}`);
+      return false;
+    });
+  }
+  if (schema && picks) {
+    // Choices made in the app (a list of option names per property) replace what the memo lines said; an empty list clears the property.
+    for (const [n, names] of Object.entries(picks)) {
+      const ty = schema.props[n];
+      if (!Array.isArray(names) || !["select", "multi_select", "status"].includes(ty)) continue;
+      const i = filled.findIndex((x) => x.startsWith(n + ":"));
+      if (i >= 0) filled.splice(i, 1);
+      delete explicit[n];
+      const list = names.map(String).filter(Boolean);
+      if (!list.length) continue;
+      explicit[n] = ty === "multi_select" ? { multi_select: list.map((name) => ({ name })) } : { [ty]: { name: list[0].replace(/,/g, " ") } };
+      filled.push(`${n}: ${clip(list.join(", "), 40)}`);
     }
   }
   const body = rest.join("\n");
@@ -164,11 +196,16 @@ const must = (res, what) => { if (res.status < 200 || res.status >= 300) throw n
 async function check(parentId, request) {
   const db = await request({ method: "GET", path: `/databases/${parentId}` });
   if (db.status === 200 && db.json?.properties) {
-    const props = {};
+    const props = {}, options = {};
     let titleProp = "";
-    for (const [n, p] of Object.entries(db.json.properties)) { props[n] = p?.type; if (p?.type === "title") titleProp = n; }
+    for (const [n, p] of Object.entries(db.json.properties)) {
+      props[n] = p?.type;
+      if (p?.type === "title") titleProp = n;
+      const list = p?.[p?.type]?.options;
+      if (["select", "multi_select", "status"].includes(p?.type) && Array.isArray(list)) options[n] = list.map((o) => String(o?.name ?? "")).filter(Boolean);
+    }
     if (!titleProp) throw new Error("이 데이터베이스에는 제목 속성이 없어 올릴 수 없습니다");
-    return { ok: true, kind: "database", schema: { titleProp, props } };
+    return { ok: true, kind: "database", schema: { titleProp, props, options } };
   }
   must(await request({ method: "GET", path: `/pages/${parentId}` }), "page");
   return { ok: true, kind: "page" };

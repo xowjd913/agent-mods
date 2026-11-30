@@ -17,7 +17,7 @@
 //   notion-config                     -> {parent, hasToken}: the Notion upload setting (the token is never returned)
 //   notion-set <b64 json {token, parent, clear}> -> saves it (empty token keeps the saved one; clear=true removes the whole setting)
 //   notion-prepare <file> <path>      -> {ready, parent, update, kind: "page"|"database", filled: [..]}: checks the token and the parent page, writes nothing
-//   notion-upload <file> <path>       -> creates the memo's Notion page under the parent, or replaces its content when it was uploaded before -> {url, created}
+//   notion-upload <file> <path> [picks base64 JSON {prop: [option names]}]       -> creates the memo's Notion page under the parent, or replaces its content when it was uploaded before -> {url, created}
 //   (the login is the person's own `gh auth login`; no token is ever read, stored or passed here)
 // Reading and writing a memo's text is done by the mod itself (readTextFile / writeTextFile: they refuse to overwrite a file that changed meanwhile).
 "use strict";
@@ -172,14 +172,21 @@ async function notionPrepare(home, dir, file, given, request) {
   const c = await notion.check(t.n.parent, request ?? notion.makeRequest(t.n.token));
   const text = fs.readFileSync(t.path, "utf8");
   const page = notion.memoToPage(titleOf(text), text, c.schema);
-  return { ok: true, ready: true, parent: t.n.parent, update: t.update, kind: c.kind, filled: page.filled };
+  // choices: the select-like properties with the database's existing options, and what the memo already picks (shown as buttons in the app)
+  const choices = [];
+  for (const [n, opts] of Object.entries(c.schema?.options ?? {})) {
+    const ty = c.schema.props[n], v = page.explicit[n];
+    const cur = !v ? [] : ty === "multi_select" ? v.multi_select.map((x) => x.name) : [v[ty]?.name].filter(Boolean);
+    choices.push({ prop: n, multi: ty === "multi_select", options: opts, picked: cur });
+  }
+  return { ok: true, ready: true, parent: t.n.parent, update: t.update, kind: c.kind, filled: page.filled, choices };
 }
-async function notionUpload(home, dir, file, given, request) {
+async function notionUpload(home, dir, file, given, request, picks = null) {
   const t = notionTarget(home, dir, file, given);
   const req = request ?? notion.makeRequest(t.n.token);
   const text = fs.readFileSync(t.path, "utf8");
   const c = await notion.check(t.n.parent, req);
-  const page = notion.memoToPage(titleOf(text), text, c.schema);
+  const page = notion.memoToPage(titleOf(text), text, c.schema, picks);
   const r = await notion.upload({ parentId: t.n.parent, pageId: t.n.pages[file] ?? "", kind: c.kind, schema: c.schema }, page, req);
   const cfg = readConfig(home); // re-read: remember the page id without losing other changes
   if (cfg.notion && typeof cfg.notion === "object" && cfg.notion.parent === t.n.parent) {
@@ -340,7 +347,11 @@ async function main(argv) {
       return out({ ok: true, title: titleOf(text), path: p, text: poMessage(titleOf(text), text, p) });
     }
     if (cmd === "notion-prepare") return out(await notionPrepare(home, dir, a[0], a[1]));
-    if (cmd === "notion-upload") return out(await notionUpload(home, dir, a[0], a[1]));
+    if (cmd === "notion-upload") {
+      let picks = null;
+      if (a[2]) { try { picks = JSON.parse(Buffer.from(a[2], "base64").toString("utf8")); } catch { picks = null; } }
+      return out(await notionUpload(home, dir, a[0], a[1], undefined, picks && typeof picks === "object" ? picks : null));
+    }
     if (cmd === "gh-prepare") return out(ghPrepare(home, dir, a[0], a[1]));
     if (cmd === "gh-upload") return out(ghUpload(home, dir, a[0], a[1], a[2] === "1"));
     throw new Error(`unknown command: ${cmd}`);
