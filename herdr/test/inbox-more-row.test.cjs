@@ -6,7 +6,7 @@ const path = require("path");
 const src = fs.readFileSync(path.join(__dirname, "../mods/inbox/main.js"), "utf8");
 
 test("이전 보기: 한 번에 그리는 항목은 24개로 제한하고 더 보기는 24개씩 연다", () => {
-  assert.match(src, /MAX_ENTRIES = 24, MORE_STEP = 24/);
+  assert.match(src, /MAX_ENTRIES = 12, MORE_STEP = 12/);
 });
 
 test("이전 보기: view()가 제한 밖의 항목 수를 'more' 항목으로 맨 앞에 넣고, 기다리는 항목은 항상 그린다", () => {
