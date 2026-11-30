@@ -4506,16 +4506,18 @@ export default class Inbox extends View {
     };
     const out = v_flex().min_w(0).gap(8);
     const intro = dropHead(view.intro);
-    if (intro) out.child(div().min_w(0).text_size(fz(12.5)).text_color(t.foreground).child(this.md(`${id}-intro`, intro)));
+    const full = Boolean(a); // #171: only a card still asking is laid out as selectable markdown; an answered one is plain text (each TextView is costly for the host, and a room holds many cards)
+    const prose = (k, src) => (full ? this.md(k, src) : div().max_h(fz(54)).overflow_hidden().child(mdPlain(src)));
+    if (intro) out.child(div().min_w(0).text_size(fz(12.5)).text_color(t.foreground).child(prose(`${id}-intro`, intro)));
     view.groups.forEach((g, gi) => {
       const q = gi === 0 && !multi ? dropHead(g.question) : String(g.question ?? "").trim();
       out.child(v_flex().min_w(0).gap(5)
         .when(multi, (el) => el.child(h_flex().min_w(0).gap(6).items_center()
           .child(div().flex_none().text_size(fz(12.5)).font_semibold().text_color(t.foreground).child(g.label))
           .child(div().min_w(0).text_size(fz(12.5)).font_semibold().text_color(t.foreground).child(mdPlain(g.title)))))
-        .when(Boolean(q), (el) => el.child(div().min_w(0).text_size(fz(12.5)).text_color(t.foreground).child(this.md(`${id}-q${gi}`, q))))
+        .when(Boolean(q), (el) => el.child(div().min_w(0).text_size(fz(12.5)).text_color(t.foreground).child(prose(`${id}-q${gi}`, q))))
         .children(g.options.map((o) => row(g, gi, o)))
-        .when(Boolean(g.rest), (el) => el.child(div().min_w(0).text_size(fz(12)).text_color(t.muted).child(this.md(`${id}-r${gi}`, g.rest)))));
+        .when(full && Boolean(g.rest), (el) => el.child(div().min_w(0).text_size(fz(12)).text_color(t.muted).child(this.md(`${id}-r${gi}`, g.rest)))));
     });
     return out;
   }

@@ -160,3 +160,11 @@ test("parseBody: '- 다음 단계:' 처럼 콜론으로 끝나는 목록 항목�
   assert.equal(b[2].depth, 1);
   assert.equal(b[4].t, "h"); // a plain "단계:" line is still a heading
 });
+
+test("결정 카드: 아직 묻는 중인 카드만 선택 가능한 마크다운으로 그리고, 답한 카드는 평문으로 줄여 그린다(방 전체를 다시 그리는 비용)", () => {
+  const src = require("node:fs").readFileSync(require("node:path").join(__dirname, "../mods/inbox/main.js"), "utf8");
+  const d = src.slice(src.indexOf("  decisionBody("), src.indexOf("  // A message header"));
+  assert.match(d, /const full = Boolean\(a\)/);
+  assert.match(d, /full \? this\.md\(k, src\) : div\(\)\.max_h/);
+  assert.match(d, /\.when\(full && Boolean\(g\.rest\)/);
+});
