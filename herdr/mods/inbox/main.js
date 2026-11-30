@@ -34,6 +34,9 @@ const PICK_KEY = "inbox.po"; // the PO id the person picked last (shared, so it 
 const CHAT_KEY = "inbox.chat"; // the lines the person sent through the chat box [{ts, ms, text, to, po}] (po: the PO id they went to)
 const MAX_CHAT = 100, MAX_ENTRIES = 12, MORE_STEP = 12; // MAX_ENTRIES: the newest timeline entries drawn per redraw (a waiting one is always drawn); "이전 보기" adds MORE_STEP. Every drawn bubble is rebuilt on each redraw (a keystroke, a click), and 80+ of them made the host cut the render off ("interrupted")
 const SOFT_GAP_MS = 700; // a background redraw waits until the last draw is this old, so it never lands on top of a draw still being laid out (the host drops a superseded draw: "interrupted")
+const SETTLE_MS = 3000, SETTLE_GAP_MS = 2000; // after the person's own action (a room switch, a send) background redraws wait SETTLE_GAP_MS since the last draw for SETTLE_MS: the room switch is the heaviest draw, and a background one landing on it made the host drop it ("interrupted", #171)
+// True when a background redraw may go: the last draw is old enough (longer right after the person's own action).
+const gapOk = (v) => { const now = Date.now(); return !(now - v.drawnAt < (v.settleAt && now - v.settleAt < SETTLE_MS ? SETTLE_GAP_MS : SOFT_GAP_MS)); };
 const SLOW_DRAW_MS = 25; // a redraw whose script side takes at least this long is written to diag.log
 const SNAP_KEY = "inbox.snap"; // {<room id>: {seen, ts}}: the "안 읽은 것" base of a room as it was when opened, shared by every copy for a while
 const SEEN_KEY = "inbox.seen"; // {<room id>: ms of the newest message the person had on screen when last opening that room}
@@ -259,11 +262,13 @@ const poProject = (t) => {
 function poList(terms) {
   const list = terms ?? [];
   const out = [];
+  const kids = new Map(); // live lead-* terminals per parent, counted once (not a filter per PO)
+  for (const x of list) if (isAgentName(x?.name) && x.parent) kids.set(x.parent, (kids.get(x.parent) ?? 0) + 1);
   for (const t of list) {
     const id = poId(t);
     if (!id || out.some((p) => p.id === id)) continue;
     const title = String(t.title ?? "").trim();
-    out.push({ id, address: t.address, label: poProject(t) || id, title: title && title !== t.name && title !== t.address ? title : "", n: list.filter((x) => isAgentName(x?.name) && x.parent === t.address).length });
+    out.push({ id, address: t.address, label: poProject(t) || id, title: title && title !== t.name && title !== t.address ? title : "", n: kids.get(t.address) ?? 0 });
   }
   return out;
 }
@@ -887,8 +892,23 @@ function poRecommend(entries, leader, ms, options, only = false) {
 // at least two options; otherwise [] and the card reads the whole body as one question (decisionOptions). Options above the first header
 // belong to no question and make the body ambiguous, so they also give [].
 // -> [{ label: "①", options: [1, 2], recommended: 2 | 0 }, ...]
+// A redraw reads the same report bodies again and again (every bubble, every send); the result is a pure function of the body, so it is kept
+// (bounded; callers only read it).
+const DEC_MEMO_MAX = 600;
+function decMemo(fn) {
+  const m = new Map();
+  return (body) => {
+    const k = String(body ?? "");
+    if (m.has(k)) return m.get(k);
+    const r = fn(k);
+    if (m.size >= DEC_MEMO_MAX) m.clear();
+    m.set(k, r);
+    return r;
+  };
+}
+const decisionGroups = decMemo(decisionGroupsRaw), decisionLayout = decMemo(decisionLayoutRaw), decisionView = decMemo(decisionViewRaw), decisionHints = decMemo(decisionHintsRaw);
 const GROUP_HEAD = /^\s*(?:[-*#>]+\s*)?(?:\*\*)?([①②③④⑤⑥⑦⑧⑨⑩])/;
-function decisionGroups(body) {
+function decisionGroupsRaw(body) {
   const segs = [{ label: "", lines: [] }];
   for (const line of String(body ?? "").split(/\r?\n/)) {
     const m = line.match(GROUP_HEAD);
@@ -923,7 +943,7 @@ const recReason = (s) => {
 };
 // A text without Markdown marks (bold, `code`, [label](url)) for the option rows, which are drawn as plain text so a press on a row never starts a text selection.
 const mdPlain = (s) => String(s ?? "").replace(/\[([^\]\n]+)\]\([^)\n]*\)/g, "$1").replace(/(\*\*|__|`)/g, "");
-function decisionLayout(body) {
+function decisionLayoutRaw(body) {
   const { options, recommended } = decisionOptions(body);
   if (!options.length) return null;
   const lines = String(body ?? "").split(/\r?\n/);
@@ -956,7 +976,7 @@ function decisionLayout(body) {
   const join = (a) => a.join("\n").trim();
   return { question: join(question), options: opts.sort((x, y) => x.n - y.n).map((o) => ({ ...o, detail: o.detail.join("\n") })), rest: join(rest), recommended, reason };
 }
-function decisionView(body) {
+function decisionViewRaw(body) {
   const groups = decisionGroups(body);
   if (!groups.length) {
     const l = decisionLayout(body);
@@ -981,7 +1001,7 @@ function decisionView(body) {
 // and the quoted answers after "답:" ("둘 다 진행" / "#59만" / "보류", also “…” and 「…」) as answer buttons when there are at least two.
 // Read strictly from the body; "답" must start a word (not "정답:" / "답변:"). The "추천" line may carry the "답:" part after it on the same line.
 // -> { lines: ["추천: ...", "답: ..."], answers: ["둘 다 진행", ...], recommended: "<the answer the 추천 text names>" | "" }
-function decisionHints(body) {
+function decisionHintsRaw(body) {
   const lines = [];
   let answers = [];
   let rec = "";
@@ -1106,14 +1126,14 @@ function graceKey(track, now) {
   for (const [n, e] of track ?? []) if (typingGrace(e, now)) out.push(n);
   return out.sort().join(",");
 }
-function typingNow(terms, room, memo, track = null, now = 0) {
+function typingNow(terms, room, memo, track = null, now = 0, subs = null) {
   const list = terms ?? [];
   const out = [];
   if (!room) return out;
   if (room !== PO_OTHER) {
     const po = poList(list).find((p) => p.id === room);
     const term = po ? list.find((t) => t.address === po.address) : null;
-    if (term && isWorking(term)) out.push({ who: "po", name: po.label, label: LABEL_WORKING });
+    if (term && isWorking(term)) out.push({ who: "po", name: po.label, label: LABEL_WORKING, ...(subs ? { addr: term.address } : {}) });
   }
   if (soloMode(list)) { // #90: the room is one plain Claude terminal: a single "working" line while it works, and nothing about leaders
     const row = soloRooms(list, { [room]: [""] })[0];
@@ -1128,11 +1148,125 @@ function typingNow(terms, room, memo, track = null, now = 0) {
     if (!isAgentName(n) || seen.has(n) || leaderOwner(list, n, t.address) !== room) continue;
     if (!hot.has(t.address) && !typingGrace(track?.get(n), now)) continue;
     seen.add(n);
-    leaders.push({ who: `l:${n}`, name: leaderName(n, t, memo), label: typingLabel(states, t.address) });
+    leaders.push({ who: `l:${n}`, name: leaderName(n, t, memo), label: typingLabel(states, t.address), ...(subs ? { addr: t.address } : {}) });
   }
   leaders.sort((a, b) => (a.name < b.name ? -1 : a.name > b.name ? 1 : 0));
-  return [...out, ...leaders];
+  return [...out, ...leaders, ...(subs ? crewRows(list, room, subs, now) : [])]; // #171: team members and subagents under the room's leaders
 }
+// #171-begin group-chat look: role avatars, the current-step line, the 완료 card and the fold line (pure; copied verbatim into inbox/main.js, a test keeps both the same)
+// The role of a team member by its hc name: dev-* / worker-* -> 개발자, review-* -> 검토자, anything else under a leader -> 팀원. `glyph` is the letter in its avatar.
+const ROLES = { dev: { label: "개발자", glyph: "개" }, review: { label: "검토자", glyph: "검" }, member: { label: "팀원", glyph: "팀" }, sub: { label: "서브에이전트", glyph: "서" } };
+function roleOf(name) {
+  const n = String(name ?? "").trim().toLowerCase();
+  const key = /^(dev|worker|impl)(-|$)/.test(n) ? "dev" : /^review(er)?(-|$)/.test(n) ? "review" : "member";
+  return { key, ...ROLES[key] };
+}
+// The leader terminal above `t` (its `parent` chain, at most TYPING_HOPS up) or null.
+function leaderAbove(list, t) {
+  const byAddr = new Map();
+  for (const x of list ?? []) if (x?.address) byAddr.set(x.address, x);
+  let cur = t?.parent ? byAddr.get(t.parent) : null;
+  for (let i = 0; cur && i < TYPING_HOPS; i++) {
+    if (isAgentName(cur.name)) return cur;
+    cur = cur.parent ? byAddr.get(cur.parent) : null;
+  }
+  return null;
+}
+// One line of a hc status message for the grey step line: control characters out, spaces squeezed, at most `max` characters ("…" when cut); "" when there is none.
+const STEP_MAX = 100;
+function stepLine(msg, max = STEP_MAX) {
+  const s = String(typeof msg === "string" ? msg : "").replace(/[\u0000-\u001F\u007F-\u009F\u200B-\u200F\u2028-\u202E\u2060-\u2069\uFEFF]/g, " ").replace(/\s+/g, " ").trim();
+  const a = Array.from(s);
+  return a.length > max ? `${a.slice(0, max - 1).join("").trimEnd()}…` : s;
+}
+// The step line from `hc get <t> --json` ({code, stdout}): its status.msg while the terminal is working / blocked, else "" (nothing is read from the screen).
+function stepFromGet(r) {
+  if (!r || Number(r.code) !== 0) return "";
+  let j = null;
+  try { j = JSON.parse(String(r.stdout ?? "")); } catch { return ""; }
+  const st = j?.status;
+  const s = String(st?.state ?? "").trim().toLowerCase();
+  return st && typeof st === "object" && (s === "working" || s === "blocked") ? stepLine(st.msg) : "";
+}
+// The addresses whose `hc get` status.msg is worth reading: busy terminals that are a hub, a leader or a team member under a leader (at most `cap`).
+function stepTargets(terms, cap = 8) {
+  const list = terms ?? [];
+  const out = [];
+  for (const t of list) {
+    if (out.length >= cap) break;
+    if (!t?.address || !isBusy(t)) continue;
+    if (isAgentName(t.name) || isHubTerm(t) || leaderAbove(list, t)) out.push(t.address);
+  }
+  return out;
+}
+// Running subagents of one terminal address from `inbox.cjs subagents` ({address: [{id, type, desc, state, started}]}): newest first, stale ones (an hour) dropped.
+const SUB_RUN_TTL = 60 * 60000, SUB_ROWS = 6;
+function subRunning(map, addr, now = 0) {
+  const raw = map && typeof map === "object" && Object.prototype.hasOwnProperty.call(map, addr) && Array.isArray(map[addr]) ? map[addr] : [];
+  return raw.filter((r) => r && typeof r.id === "string" && r.id && r.state !== "done" && !(now - (Number(r.started) || 0) > SUB_RUN_TTL))
+    .sort((a, b) => (Number(b.started) || 0) - (Number(a.started) || 0) || (a.id < b.id ? -1 : 1))
+    .map((r) => ({ id: r.id, name: stepLine(r.desc, 40) || stepLine(r.type, 40) || ROLES.sub.label, started: Number(r.started) || 0 }));
+}
+// The "working" rows of the team members and subagents of a room's leaders (the leaders' own rows come from typingNow): [{who: "m:<address>" | "s:<address>#<id>",
+// name, role, glyph, addr, label}]. A member counts while it is busy itself; a subagent while it runs (the hook records it per owning terminal).
+function crewRows(terms, room, subs, now = 0) {
+  const list = terms ?? [];
+  const out = [];
+  if (!room) return out;
+  const mine = (t) => { const l = leaderAbove(list, t); return l && leaderOwner(list, l.name, l.address) === room ? l : null; };
+  const owned = [];
+  for (const t of list) {
+    if (!t?.address) continue;
+    if (isAgentName(t.name) ? leaderOwner(list, t.name, t.address) === room : !isHubTerm(t) && mine(t)) owned.push(t);
+  }
+  for (const t of owned.filter((x) => !isAgentName(x.name) && isBusy(x))) {
+    const r = roleOf(t.name);
+    out.push({ who: `m:${t.address}`, name: r.label, role: r.key, glyph: r.glyph, addr: t.address, label: String(t.status).trim().toLowerCase() === "blocked" ? LABEL_BLOCKED : LABEL_WORKING });
+  }
+  const sub = [];
+  for (const t of owned) for (const s of subRunning(subs, t.address, now)) sub.push({ ...s, addr: t.address });
+  sub.sort((a, b) => b.started - a.started);
+  for (const s of sub.slice(0, SUB_ROWS)) out.push({ who: `s:${s.addr}#${s.id}`, name: s.name, role: "sub", glyph: ROLES.sub.glyph, addr: "", label: LABEL_WORKING });
+  return out;
+}
+// The short task id of a 완료 card: the report's PR / issue number (#171) when its link has one, else the leader's hc name without the agent prefix.
+function taskId(e) {
+  const m = /#\d+$/.exec(String(e?.it?.linkRef ?? ""));
+  return m ? m[0] : String(e?.leader ?? "").replace(/^[a-z]+-(?=.)/, "");
+}
+const isDoneCard = (e) => isNotice(e) && e.it.kind === "done";
+// The one-line result of a 완료 card (the notice text without the leader's name and the kind word).
+const doneResult = (it) => noticeText("", "완료", it).replace(/^완료(?: · )?/, "");
+// Folds old announcements: a run of 2+ neighbouring notice rows (any leaders) (resume / stop notices and finished 완료 cards) becomes one
+// {who: "fold", key, n (완료 cards), m (other notices), hidden: [entries]}. Never folded: a leader's newest row of any kind, its newest 완료 card, a waiting row,
+// anything that is not a notice, and a row `keep(e)` asks to keep (an opened card). `open(key)` says that a fold is expanded: its rows follow the fold line.
+function foldRuns(entries, open = () => false, keep = () => false) {
+  const list = entries ?? [];
+  const newest = new Map(), newestDone = new Map();
+  list.forEach((e, i) => {
+    if (!e?.leader || !String(e.who ?? "").startsWith("l:")) return;
+    newest.set(e.leader, i);
+    if (isDoneCard(e)) newestDone.set(e.leader, i);
+  });
+  const foldable = (e, i) => isNotice(e) && newest.get(e.leader) !== i && newestDone.get(e.leader) !== i && !keep(e);
+  const out = [];
+  for (let i = 0; i < list.length;) {
+    let j = i;
+    while (j < list.length && foldable(list[j], j)) j++;
+    if (j - i >= 2) {
+      const hidden = list.slice(i, j);
+      const n = hidden.filter(isDoneCard).length;
+      const key = `fold|${hidden[0].leader}|${hidden[0].key}`;
+      const isOpen = Boolean(open(key));
+      out.push({ key, who: "fold", ms: hidden[0].ms, leader: hidden[0].leader, n, m: hidden.length - n, open: isOpen, count: hidden.length });
+      if (isOpen) out.push(...hidden);
+      i = j;
+    } else { out.push(list[i]); i += 1; }
+  }
+  return out;
+}
+const foldLabel = (n, m) => [n > 0 ? `작업 ${n}개` : "", m > 0 ? `중간 메시지 ${m}개` : ""].filter(Boolean).join(" · ");
+// #171-end
 // #69: the rooms with work going on, as a Set of room ids (a PO's id, or PO_OTHER): a room is working when its PO, a leader of it, or a team
 // member below them is "working" right now. Status only (the terminals the poll already reads), no grace: it goes out as soon as all stop.
 // Waiting for an approval ("blocked") is not working: the room's red count / "질문" chip says that.
@@ -1584,6 +1718,7 @@ function restartClearCheck(recs, since) {
   return (recs ?? []).some((x) => x && Number(x.ms) >= Number(since)) ? "text" : "clean";
 }
 // chat:end
+const STEP_TTL_MS = 4000, STEP_TIMEOUT_MS = 3000, SUB_EVERY = 3; // #171: the step line is read again after 4 s; a `hc get` that takes 3 s gives no line; subagents are read every 3rd status poll
 const NEW_SPACE_OK = () => window()?.platform === "macos"; // the folder picker is osascript, so the "새 스페이스" button exists only on macOS
 // A notice says "터미널(<address>)" for a solo room (there is no PO there); every other notice keeps "PO(<address>)". The same for the few fixed phrases
 // the shared blocks use ("PO 터미널", "이 PO를", "PO가").
@@ -1754,6 +1889,9 @@ function tint(t, name) {
   return pool[h % pool.length];
 }
 
+// #171: a fixed tint per role (not per name), from the theme's own colors
+const roleTint = (t, key) => (key === "dev" ? t.ansi4 : key === "review" ? t.ansi5 : key === "sub" ? t.ansi6 : t.ansi3) || t.muted;
+
 const safeProps = () => { try { return props() ?? {}; } catch { return {}; } };
 // A press the mod handles must not start a drag of the floating window.
 const stop = (_e, cx) => cx.stop_propagation();
@@ -1906,6 +2044,9 @@ export default class Inbox extends View {
     this.debounced = false;
     this.again = false; // a load was asked for while one ran: run it again when that one ends
     this.sig = null; // statusSig of the terminals at the last status poll
+    this.steps = new Map(); // #171: terminal address -> {msg, at, busy}: the current step (hc get status.msg) of the busy terminals
+    this.subs = {}; this.subSig = "{}"; this.subTick = 0; // #171: `inbox.cjs subagents` ({address: [...]}), read every few polls
+    this.foldOpen = new Set(); // #171: the fold lines the person opened (not saved)
     this.typingAt = new Map(); // leader hc name -> {at, rep, stop, on}: who worked lately (the grace of the "···" bubble), see typingSync
     this.load(cx);
     this.loadDraft();
@@ -2002,7 +2143,7 @@ export default class Inbox extends View {
   // ---- redraw gating (a drag-select must not be rebuilt under the pointer) and the pin to the newest
   pinTick(cx) {
     this.guardAll();
-    if (this.dirty && !quietNow(this.ui, Date.now()) && Date.now() - this.drawnAt >= SOFT_GAP_MS) { this.dirty = false; try { cx.notify(); } catch {} }
+    if (this.dirty && !quietNow(this.ui, Date.now()) && gapOk(this)) { this.dirty = false; try { cx.notify(); } catch {} }
     if (!this.scroll || !this.drawnAt) return;
     try {
       const o = this.scroll.offset(), vp = this.scroll.viewport_size(), ct = this.scroll.content_size();
@@ -2140,6 +2281,7 @@ export default class Inbox extends View {
     try { this.lastValue = this.chat.value(); this.core = editCore(this.lastValue); } catch {}
     this.brk = null;
     this.keep("chat", this.chat);
+    this.settleAt = Date.now();
     this.diag(`draft: room switched, ${r.load ? `restored ${String(r.load.text).length} chars` : "empty box"}`);
   }
   wipe(key, st) {
@@ -2301,7 +2443,7 @@ export default class Inbox extends View {
 
   // A background redraw: held back while a selection or a press is held (pinTick lets it go afterwards).
   softNotify(cx) {
-    if (quietNow(this.ui, Date.now()) || Date.now() - this.drawnAt < SOFT_GAP_MS) { this.dirty = true; return; } // pinTick sends it once the gap has passed
+    if (quietNow(this.ui, Date.now()) || !gapOk(this)) { this.dirty = true; return; } // pinTick sends it once the gap has passed
     this.dirty = false;
     try { cx.notify(); } catch {}
   }
@@ -2434,6 +2576,7 @@ export default class Inbox extends View {
     try {
       const terms = this.liveTerms(), now = Date.now();
       this.syncTyping(terms, now);
+      try { this.loadSteps?.(cx, terms); if (++this.subTick % SUB_EVERY === 1) this.loadSubs?.(cx); } catch {} // #171: the step lines and subagents never break the poll
       sig = `${statusSig(terms, remoteRooms(this.rc))}\n~${graceKey(this.typingAt, now)}`; // the grace running out changes this, so the dots are redrawn away
     } catch { return; }
     if (sig === this.sig) return;
@@ -2445,6 +2588,46 @@ export default class Inbox extends View {
   }
 
   refreshMs() { return this.windowed || this.paned ? WINDOW_REFRESH_MS : PANE_REFRESH_MS; }
+
+  // #171: the grey step line under a working bubble: `hc get <address> --json` status.msg of the busy terminals only, cached per address (STEP_TTL_MS), a short
+  // timeout, a failure leaves no line. An address that stops being busy is dropped at once, so an old step never stays under a finished row.
+  loadSteps(cx, terms) {
+    const want = new Set(stepTargets(terms));
+    for (const a of [...this.steps.keys()]) if (!want.has(a)) this.steps.delete(a);
+    const now = Date.now();
+    for (const a of want) {
+      const e = this.steps.get(a);
+      if (e && (e.busy ? now - e.at < STEP_TIMEOUT_MS * 2 : now - e.at < STEP_TTL_MS)) continue;
+      this.steps.set(a, { msg: e?.msg ?? "", at: now, busy: true });
+      cx.spawn(async (cx) => {
+        let msg = "";
+        try {
+          const r = await Promise.race([hc(["get", a, "--json"]), new Promise((res) => { try { cx.timer.after(STEP_TIMEOUT_MS, () => res(null)); } catch { res(null); } })]);
+          msg = stepFromGet(r);
+        } catch {}
+        const prev = this.steps.get(a);
+        if (!prev) return;
+        this.steps.set(a, { msg, at: Date.now(), busy: false });
+        if (msg !== prev.msg) this.softNotify(cx);
+      });
+    }
+  }
+  // #171: the subagents each terminal runs (po-hook records them; `node inbox.cjs subagents`). One read at a time; a failed one keeps what was shown.
+  loadSubs(cx) {
+    if (this.subBusy) return;
+    this.subBusy = true;
+    cx.spawn(async (cx) => {
+      try {
+        const r = await exec("node", [HELPER(), "subagents"], { timeout: 4000 });
+        const j = r?.code === 0 ? JSON.parse(String(r.stdout ?? "")) : null;
+        if (j && typeof j === "object" && !Array.isArray(j)) {
+          const sig = JSON.stringify(j);
+          if (sig !== this.subSig) { this.subSig = sig; this.subs = j; this.softNotify(cx); }
+        }
+      } catch {}
+      finally { this.subBusy = false; }
+    });
+  }
   // Was this copy drawn lately (within two refreshes)? A view that is not drawn is not being read. Never drawn yet counts as drawing.
   drawing() { return !this.drawnAt || Date.now() - this.drawnAt <= this.refreshMs() * 2 + 2000; }
 
@@ -2454,7 +2637,7 @@ export default class Inbox extends View {
   typing(v) {
     const now = Date.now();
     this.syncTyping(v.terms, now);
-    return typingNow(v.terms, v.pick, namesMemo(), this.typingAt, now);
+    return typingNow(v.terms, v.pick, namesMemo(), this.typingAt, now, this.subs);
   }
 
   // The number of leaders that wait on a decision, on the app icon badge. ONE copy writes it at a time: the Dock or a pane, whichever holds
@@ -2689,7 +2872,7 @@ export default class Inbox extends View {
     const keep = keepWaiting(scope, shown); // a leader still waiting on the person stays visible under any chip
     const cap = MAX_ENTRIES + (this.moreN.get(pick) ?? 0);
     const rows = keep.filter((e, i) => i >= keep.length - cap || e.waiting);
-    const entries = groupTimeline(rows);
+    const entries = groupTimeline(foldRuns(rows, (k) => this.foldOpen.has(k), (e) => this.isOpen(e.s, e.it))); // #171: old announcements of a leader fold into one line
     if (keep.length > rows.length) entries.unshift({ who: "more", key: `more|${pick}`, n: keep.length - rows.length, room: pick }); // the older entries not drawn
     return { terms, solo, tabs, pick, raw, shown, filter, who, choices, counts: filterCounts(scope, base), entries, asks: asks.filter((a) => a.owner === pick), reports: reps.filter((r) => r.owner === pick) };
   }
@@ -3514,6 +3697,7 @@ export default class Inbox extends View {
   // A panel answer: the answer line goes through deliver(). The box is cleared and the ask marked once it reached the PO (or, when the PO had
   // no pane, once the pane opened and it was delivered).
   send(a, text, cx, kind = "answer") {
+    this.settleAt = Date.now();
     // Only a written answer takes the pictures of its box along; the option / 확인 완료 buttons send their fixed word and leave them there.
     const pics = kind === "answer" ? this.picsOf(a.s.leader).slice(0, MAX_IMGS) : [];
     const body = String(text ?? "").trim();
@@ -3949,6 +4133,7 @@ export default class Inbox extends View {
   sendChat(c) {
     this.sentAt = Date.now();
     this.heldAt = 0;
+    this.settleAt = this.sentAt;
     const v = this.view();
     const terms = v.terms;
     const known = v.pick === PO_OTHER ? [] : terms.filter((t) => isAgentName(t?.name) && leaderOwner(terms, t.name, t.address) === v.pick).map((t) => t.name);
@@ -4327,16 +4512,18 @@ export default class Inbox extends View {
     };
     const out = v_flex().min_w(0).gap(8);
     const intro = dropHead(view.intro);
-    if (intro) out.child(div().min_w(0).text_size(fz(12.5)).text_color(t.foreground).child(this.md(`${id}-intro`, intro)));
+    const full = Boolean(a); // #171: only a card still asking is laid out as selectable markdown; an answered one is plain text (each TextView is costly for the host, and a room holds many cards)
+    const prose = (k, src) => (full ? this.md(k, src) : div().max_h(fz(54)).overflow_hidden().child(mdPlain(src)));
+    if (intro) out.child(div().min_w(0).text_size(fz(12.5)).text_color(t.foreground).child(prose(`${id}-intro`, intro)));
     view.groups.forEach((g, gi) => {
       const q = gi === 0 && !multi ? dropHead(g.question) : String(g.question ?? "").trim();
       out.child(v_flex().min_w(0).gap(5)
         .when(multi, (el) => el.child(h_flex().min_w(0).gap(6).items_center()
           .child(div().flex_none().text_size(fz(12.5)).font_semibold().text_color(t.foreground).child(g.label))
           .child(div().min_w(0).text_size(fz(12.5)).font_semibold().text_color(t.foreground).child(mdPlain(g.title)))))
-        .when(Boolean(q), (el) => el.child(div().min_w(0).text_size(fz(12.5)).text_color(t.foreground).child(this.md(`${id}-q${gi}`, q))))
+        .when(Boolean(q), (el) => el.child(div().min_w(0).text_size(fz(12.5)).text_color(t.foreground).child(prose(`${id}-q${gi}`, q))))
         .children(g.options.map((o) => row(g, gi, o)))
-        .when(Boolean(g.rest), (el) => el.child(div().min_w(0).text_size(fz(12)).text_color(t.muted).child(this.md(`${id}-r${gi}`, g.rest)))));
+        .when(full && Boolean(g.rest), (el) => el.child(div().min_w(0).text_size(fz(12)).text_color(t.muted).child(this.md(`${id}-r${gi}`, g.rest)))));
     });
     return out;
   }
@@ -4515,6 +4702,8 @@ export default class Inbox extends View {
               .child(this.mdFolded(id, e.text, t)))
             .child(this.sideTools(t, id, e.text, e.ms))));
     }
+    if (e.who === "fold") return this.foldRow(t, e, top);
+    if (isDoneCard(e)) return this.doneCard(t, e, top, id, when);
     if (isNotice(e)) {
       // #87: an announcement (완료·재개·중단·시작) is one centered red line, not a bubble. A click opens the whole report under it. The slide-in
       // (the kit's transition() only animates a later change of a target) is not drawn: a line that is already on screen would not move.
@@ -4547,16 +4736,59 @@ export default class Inbox extends View {
         .when(Boolean(a), (el) => el.child(this.askActions(t, a, cx))));
   }
 
+  // #171: the grey caret line that folds a run of old announcements ("작업 N개 · 중간 메시지 M개"); a click opens / closes it (per window, not saved).
+  foldRow(t, e, top) {
+    const flip = (_e, c) => { if (this.foldOpen.has(e.key)) this.foldOpen.delete(e.key); else this.foldOpen.add(e.key); c.notify(); };
+    return h_flex().id(`fold-${tlId(e.key)}`).flex_none().px(10).pt(top).items_center()
+      .child(h_flex().id(`fold-btn-${tlId(e.key)}`).gap(6).items_center().px(6).py(2).rounded(6).cursor_pointer().text_size(fz(11)).text_color(t.dim).hover((x) => x.text_color(t.foreground))
+        .on_mouse_down("left", stop).on_click(flip).tooltip(e.open ? "눌러서 접기" : "눌러서 이전 알림 펼치기")
+        .child(div().flex_none().text_size(fz(9)).child(e.open ? "▾" : "▸"))
+        .child(div().min_w(0).truncate().child(foldLabel(e.n, e.m))));
+  }
+
+  // #171: a finished-work report as a bubble under the leader's avatar and name: blue "완료" tag, short task id, the one-line result. A click opens the whole report.
+  doneCard(t, e, top, id, when) {
+    const open = this.isOpen(e.s, e.it);
+    const flip = (_e, c) => { this.toggleOpen(e.s, e.it); this.reveal(this.spot(e.s, e.it)); c.notify(); };
+    const result = doneResult(e.it);
+    return h_flex().id(this.spot(e.s, e.it)).flex_none().px(10).pt(top).gap(8).items_start()
+      .child(e.head ? this.avatar(t, e.leader) : div().flex_none().w(28))
+      .child(v_flex().flex_1().min_w(0).gap(3)
+        .when(e.head, (el) => el.child(div().min_w(0).truncate().text_size(fz(12)).font_semibold().text_color(tint(t, e.leader)).child(shortName(e.leader))))
+        .child(h_flex().min_w(0).gap(6).items_end()
+          .child(v_flex().id(`nt-${id}`).flex_1().min_w(0).max_w(this.capOf() ?? "75%").px(12).py(9).gap(4).rounded(12).bg(t.raised).border(1).border_color(t.border).cursor_pointer()
+            .hover((x) => x.bg(t.hover)).on_mouse_down("left", stop).on_click(flip).tooltip(open ? "눌러서 접기" : "눌러서 전체 내용 보기")
+            .child(h_flex().min_w(0).gap(6).items_center()
+              .child(this.tag(t, "완료", "working"))
+              .child(div().min_w(0).truncate().text_size(fz(10.5)).text_color(t.dim).child(taskId(e))))
+            .child(div().min_w(0).text_size(fz(12.5)).text_color(t.foreground).child(result || "작업을 마쳤습니다")))
+          .child(when(e.it.ms)))
+        .when(open, (el) => el.child(v_flex().w_full().max_w(this.capOf() ?? "75%").min_w(0).px(12).py(9).rounded(12).bg(t.raised).border(1).border_color(t.border).text_size(fz(12.5)).text_color(t.foreground)
+          .child(this.body(t, e.it, id)))));
+  }
+
   // One "···" bubble: a PO or leader that is writing now. A plain div (no text view): nothing in it can be selected or steal a drag.
   typingRow(t, x) {
     const po = x.who === "po";
-    const color = po ? t.working : tint(t, x.who.slice(2));
+    const crew = x.who.startsWith("m:") || x.who.startsWith("s:"); // #171: a team member or a subagent: its own role avatar and name
+    const color = po ? t.working : crew ? roleTint(t, x.role) : tint(t, x.who.slice(2));
+    const isSub = x.who.startsWith("s:");
+    let step = x.addr && !isSub ? this.steps.get(x.addr)?.msg ?? "" : ""; // #171: the current step (hc status.msg), "" when none was read
+    let subLine = ""; // #171: a leader's terminal also says which subagents it runs right now
+    if (x.addr && !isSub && !crew) {
+      const run = subRunning(this.subs, x.addr, Date.now());
+      if (run.length) subLine = `서브에이전트 ${run.length}개 실행 중 · ${run[0].name}`;
+    }
+    const who = po ? "" : isSub ? "서브에이전트" : crew ? "팀원" : "리더"; // who is working: the leader itself, a team member or a subagent
     return h_flex().id(`typing-${tlId(x.who)}`).flex_none().px(10).pt(18).gap(8).items_start()
-      .child(po ? this.circle(t, t.working, x.solo ? String(x.name).slice(0, 1).toUpperCase() : "P") : this.avatar(t, x.who.slice(2)))
+      .child(po ? this.circle(t, t.working, x.solo ? String(x.name).slice(0, 1).toUpperCase() : "P") : crew ? this.circle(t, color, x.glyph) : this.avatar(t, x.who.slice(2)))
       .child(v_flex().min_w(0).gap(3)
         .child(div().min_w(0).truncate().text_size(fz(12)).font_semibold().text_color(color).child(po && !x.solo ? "PO" : x.name))
         .child(h_flex().min_w(0).gap(6).items_center()
-          .child(div().px(14).py(5).rounded(12).bg(t.raised).border(1).border_color(t.border).text_size(fz(16)).text_color(t.dim).child("···"))
+          .child(v_flex().min_w(0).max_w(this.capOf() ?? "75%").px(14).py(5).gap(2).rounded(12).bg(t.raised).border(1).border_color(t.border)
+            .child(po ? div().text_size(fz(16)).text_color(t.dim).child("···") : div().text_size(fz(13)).text_color(t.dim).child(`${who} 작업 중 ··`))
+            .when(Boolean(step), (el) => el.child(div().min_w(0).truncate().text_size(fz(10.5)).text_color(t.dim).child(step)))
+            .when(Boolean(subLine), (el) => el.child(div().min_w(0).truncate().text_size(fz(10.5)).text_color(t.dim).child(subLine))))
           .child(x.label ? div().flex_none().text_size(fz(11)).text_color(x.label === LABEL_BLOCKED ? t.blocked : t.dim).child(x.label) : div())));
   }
 

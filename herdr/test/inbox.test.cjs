@@ -361,7 +361,7 @@ test("main.js: 카드 글자는 모두 선택 가능한 TextView이고, 눌러�
   assert.ok(!src.includes("<strong>"));
   assert.match(src, /it\.parts/); // 펼친 본문
   // 카드 전체에는 클릭 처리가 없다: toggleOpen은 버튼 한 곳과, 말풍선이 아닌 가운데 알림 줄(#87) 한 곳에서만 부른다
-  assert.equal((src.match(/toggleOpen\(/g) ?? []).length, 3); // 정의 1 + 버튼 1 + 알림 줄 1
+  assert.equal((src.match(/toggleOpen\(/g) ?? []).length, 4); // 정의 1 + 버튼 1 + 알림 줄 1 + 완료 카드 1 (#171)
   assert.ok(!/linkChip|codeSpan/.test(src));
 });
 
@@ -1198,7 +1198,7 @@ test("main.js: 추천·답 줄과 답 버튼은 N안 칩이 없는 결정 카드
   assert.ok(body.indexOf("hint-") < body.indexOf("ans-") && body.indexOf("opt-") < body.indexOf("ans-") && body.indexOf("ans-") < body.indexOf("`ok-${s.leader}`"));
 });
 test("decisionHints: inbox.cjs와 main.js의 chat 블록이 같다", () => {
-  const cut = (f) => { const s = fs.readFileSync(path.join(__dirname, f), "utf8").replace(/\r\n/g, "\n"); const a = s.indexOf("function decisionHints("); return s.slice(a, s.indexOf("\n}\n", a)); };
+  const cut = (f) => { const s = fs.readFileSync(path.join(__dirname, f), "utf8").replace(/\r\n/g, "\n"); const a = s.indexOf("function decisionHintsRaw("); return s.slice(a, s.indexOf("\n}\n", a)); };
   assert.ok(cut("../mods/inbox/main.js").length > 100);
   assert.equal(cut("../mods/inbox/main.js"), cut("../mods/inbox/inbox.cjs"));
 });

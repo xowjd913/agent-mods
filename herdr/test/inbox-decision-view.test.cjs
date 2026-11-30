@@ -173,3 +173,11 @@ test("decisionView: 제목+번호 절(# / ## 1. 질문 …) 형식도 선택지 
   assert.ok(!/## 4\. 추천/.test(g.rest), "빈 추천 제목은 남기지 않는다");
   assert.match(g.rest, /## 5\. 실행할 명령[\s\S]*gh pr merge 172/);
 });
+
+test("decisionView: 같은 본문은 다시 해석하지 않고 같은 결과를 돌려준다(다시 그릴 때마다 모든 말풍선을 쪼개지 않는다)", () => {
+  const body = "질문: 어느 쪽?\n1안: 작게\n2안: 크게\n추천: 1안";
+  const a = I.decisionView(body);
+  assert.ok(a && a.groups[0].options.length === 2);
+  assert.equal(I.decisionView(body), a);
+  assert.equal(I.decisionView("다른 본문"), null);
+});
