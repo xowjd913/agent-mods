@@ -34,6 +34,9 @@ const PICK_KEY = "inbox.po"; // the PO id the person picked last (shared, so it 
 const CHAT_KEY = "inbox.chat"; // the lines the person sent through the chat box [{ts, ms, text, to, po}] (po: the PO id they went to)
 const MAX_CHAT = 100, MAX_ENTRIES = 12, MORE_STEP = 12; // MAX_ENTRIES: the newest timeline entries drawn per redraw (a waiting one is always drawn); "이전 보기" adds MORE_STEP. Every drawn bubble is rebuilt on each redraw (a keystroke, a click), and 80+ of them made the host cut the render off ("interrupted")
 const SOFT_GAP_MS = 700; // a background redraw waits until the last draw is this old, so it never lands on top of a draw still being laid out (the host drops a superseded draw: "interrupted")
+const SETTLE_MS = 3000, SETTLE_GAP_MS = 2000; // after the person's own action (a room switch, a send) background redraws wait SETTLE_GAP_MS since the last draw for SETTLE_MS: the room switch is the heaviest draw, and a background one landing on it made the host drop it ("interrupted", #171)
+// True when a background redraw may go: the last draw is old enough (longer right after the person's own action).
+const gapOk = (v) => { const now = Date.now(); return !(now - v.drawnAt < (v.settleAt && now - v.settleAt < SETTLE_MS ? SETTLE_GAP_MS : SOFT_GAP_MS)); };
 const SLOW_DRAW_MS = 25; // a redraw whose script side takes at least this long is written to diag.log
 const SNAP_KEY = "inbox.snap"; // {<room id>: {seen, ts}}: the "안 읽은 것" base of a room as it was when opened, shared by every copy for a while
 const SEEN_KEY = "inbox.seen"; // {<room id>: ms of the newest message the person had on screen when last opening that room}
@@ -2140,7 +2143,7 @@ export default class Inbox extends View {
   // ---- redraw gating (a drag-select must not be rebuilt under the pointer) and the pin to the newest
   pinTick(cx) {
     this.guardAll();
-    if (this.dirty && !quietNow(this.ui, Date.now()) && Date.now() - this.drawnAt >= SOFT_GAP_MS) { this.dirty = false; try { cx.notify(); } catch {} }
+    if (this.dirty && !quietNow(this.ui, Date.now()) && gapOk(this)) { this.dirty = false; try { cx.notify(); } catch {} }
     if (!this.scroll || !this.drawnAt) return;
     try {
       const o = this.scroll.offset(), vp = this.scroll.viewport_size(), ct = this.scroll.content_size();
@@ -2278,6 +2281,7 @@ export default class Inbox extends View {
     try { this.lastValue = this.chat.value(); this.core = editCore(this.lastValue); } catch {}
     this.brk = null;
     this.keep("chat", this.chat);
+    this.settleAt = Date.now();
     this.diag(`draft: room switched, ${r.load ? `restored ${String(r.load.text).length} chars` : "empty box"}`);
   }
   wipe(key, st) {
@@ -2439,7 +2443,7 @@ export default class Inbox extends View {
 
   // A background redraw: held back while a selection or a press is held (pinTick lets it go afterwards).
   softNotify(cx) {
-    if (quietNow(this.ui, Date.now()) || Date.now() - this.drawnAt < SOFT_GAP_MS) { this.dirty = true; return; } // pinTick sends it once the gap has passed
+    if (quietNow(this.ui, Date.now()) || !gapOk(this)) { this.dirty = true; return; } // pinTick sends it once the gap has passed
     this.dirty = false;
     try { cx.notify(); } catch {}
   }
@@ -3693,6 +3697,7 @@ export default class Inbox extends View {
   // A panel answer: the answer line goes through deliver(). The box is cleared and the ask marked once it reached the PO (or, when the PO had
   // no pane, once the pane opened and it was delivered).
   send(a, text, cx, kind = "answer") {
+    this.settleAt = Date.now();
     // Only a written answer takes the pictures of its box along; the option / 확인 완료 buttons send their fixed word and leave them there.
     const pics = kind === "answer" ? this.picsOf(a.s.leader).slice(0, MAX_IMGS) : [];
     const body = String(text ?? "").trim();
@@ -4128,6 +4133,7 @@ export default class Inbox extends View {
   sendChat(c) {
     this.sentAt = Date.now();
     this.heldAt = 0;
+    this.settleAt = this.sentAt;
     const v = this.view();
     const terms = v.terms;
     const known = v.pick === PO_OTHER ? [] : terms.filter((t) => isAgentName(t?.name) && leaderOwner(terms, t.name, t.address) === v.pick).map((t) => t.name);
