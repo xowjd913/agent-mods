@@ -452,9 +452,22 @@ export default class Memo extends View {
         if (this.e !== e) return;
         if (!r.ok) { this.say(cx, `올리지 못합니다: ${r.error}`, true); return; }
         this.msg = null;
-        this.ask = { kind: "notion", update: r.update, db: r.kind === "database", filled: r.filled ?? [] };
+        const choices = Array.isArray(r.choices) ? r.choices : [];
+        this.ask = { kind: "notion", update: r.update, db: r.kind === "database", filled: r.filled ?? [], choices, picks: Object.fromEntries(choices.map((c) => [c.prop, [...c.picked]])), edited: false };
       } finally { this.working = false; cx.notify(); }
     });
+  }
+  // Toggles a database option chip in the notion ask bar (a single-select property keeps one value; clicking it again clears it).
+  pickNotion(cx, prop, name) {
+    const a = this.ask;
+    if (!a || a.kind !== "notion") return;
+    const c = a.choices.find((x) => x.prop === prop);
+    if (!c) return;
+    const cur = a.picks[prop] ?? [];
+    const has = cur.includes(name);
+    const next = c.multi ? (has ? cur.filter((x) => x !== name) : [...cur, name]) : (has ? [] : [name]);
+    this.ask = { ...a, picks: { ...a.picks, [prop]: next }, edited: true };
+    cx.notify();
   }
   sendNotion(cx) {
     const a = this.ask, e = this.e;
@@ -465,7 +478,7 @@ export default class Memo extends View {
     this.say(cx, "노션에 올리는 중…");
     cx.spawn(async (cx) => {
       try {
-        const r = await helper(["notion-upload", e.file, e.path], GH_UPLOAD_TIMEOUT);
+        const r = await helper(["notion-upload", e.file, e.path, ...(a.edited ? [toBase64(JSON.stringify(a.picks))] : [])], GH_UPLOAD_TIMEOUT);
         if (!r.ok) { this.say(cx, `노션에 올리지 못했습니다: ${r.error}`, true); return; }
         const text = `노션에 ${r.created ? "올렸습니다" : "수정해 올렸습니다"}`;
         this.say(cx, r.url ? `${text}: ${r.url}` : text, false, GH_RESULT_MS);
@@ -598,6 +611,12 @@ export default class Memo extends View {
       : this.button(t, "mm-ask-ok", "보내기", (cx) => this.sendPo(cx), { primary: true, disabled: this.working });
     return v_flex().flex_none().mx(12).mb(6).p(8).gap(6).rounded(8).bg(t.blocked + "1f").border(1).border_color(t.blocked + "66")
       .child(div().text_size(12).text_color(t.foreground).child(text))
+      .children(a.kind === "notion" ? (a.choices ?? []).map((c, ci) => v_flex().gap(3)
+        .child(div().text_size(11).text_color(t.muted).child(`${c.prop} 고르기${c.multi ? "(여러 개 가능)" : ""}`))
+        .child(h_flex().flex_wrap().gap(4).children(c.options.map((o, oi) => {
+          const on = (a.picks[c.prop] ?? []).includes(o);
+          return this.button(t, `mm-pick-${ci}-${oi}`, o, (cx) => this.pickNotion(cx, c.prop, o), { primary: on });
+        })))) : [])
       .child(h_flex().gap(6).child(ok).child(this.button(t, "mm-ask-no", "취소", (cx) => { this.ask = null; cx.notify(); })));
   }
 

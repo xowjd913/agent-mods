@@ -178,3 +178,36 @@ test("upload(database) 다시 올리기: 제목·명시 속성만 PATCH하고 �
   const patch = log.find((x) => x.method === "PATCH");
   assert.deepEqual(Object.keys(patch.body.properties).sort(), ["category", "이름"].sort());
 });
+
+test("memoToPage(schema): 선택 속성 줄은 제목 아래가 아니어도(URL 줄 뒤, 본문 중간) 읽고, 코드 블록 안은 건드리지 않는다", () => {
+  const S = { titleProp: "이름", props: { 이름: "title", URL: "url", category: "multi_select", "나중에 보기": "checkbox", memo: "rich_text" } };
+  const t = "# 제목\nhttps://x.example\n\ncategory: AI, Dev-Flutter\n본문\n나중에 보기: 예\n```\ncategory: 무시\n```\n";
+  const p = N.memoToPage("제목", t, S);
+  assert.deepEqual(p.explicit.category, { multi_select: [{ name: "AI" }, { name: "Dev-Flutter" }] });
+  assert.deepEqual(p.explicit["나중에 보기"], { checkbox: true });
+  assert.ok(!JSON.stringify(p.blocks).includes("AI, Dev"));
+  assert.ok(JSON.stringify(p.blocks).includes("category: 무시"));
+});
+
+test("check: 선택 속성의 옵션 목록을 스키마에 담는다", async () => {
+  const r = await N.check(PARENT_ID, async () => ({ status: 200, json: { properties: { 이름: { type: "title" }, category: { type: "multi_select", multi_select: { options: [{ name: "AI" }, { name: "Dev-Unity" }] } } } } }));
+  assert.deepEqual(r.schema.options.category, ["AI", "Dev-Unity"]);
+});
+
+test("memoToPage(picks): 앱에서 고른 값이 줄 값을 대신하고, 빈 목록은 속성을 비운다", () => {
+  const S = { titleProp: "이름", props: { 이름: "title", category: "multi_select", kind: "select" }, options: {} };
+  const t = "# 제목\ncategory: AI\nkind: a\n본문";
+  const p = N.memoToPage("제목", t, S, { category: ["Dev-Unity", "회고"], kind: [] });
+  assert.deepEqual(p.explicit.category, { multi_select: [{ name: "Dev-Unity" }, { name: "회고" }] });
+  assert.equal(p.explicit.kind, undefined);
+});
+
+test("notionPrepare: 선택 속성마다 옵션 버튼 정보(choices)를 준다", async () => {
+  const h = home();
+  M.setNotionConfig(h, { token: TOKEN, parent: PARENT });
+  const dir = path.join(h, "memos"); fs.mkdirSync(dir, { recursive: true });
+  fs.writeFileSync(path.join(dir, "a.md"), "# 제목\ncategory: AI\n");
+  const req = async (r) => r.path.startsWith("/databases/") ? { status: 200, json: { properties: { 이름: { type: "title" }, category: { type: "multi_select", multi_select: { options: [{ name: "AI" }, { name: "회고" }] } } } } } : { status: 200, json: {} };
+  const r = await M.notionPrepare(h, dir, "a.md", path.join(dir, "a.md"), req);
+  assert.deepEqual(r.choices, [{ prop: "category", multi: true, options: ["AI", "회고"], picked: ["AI"] }]);
+});
