@@ -140,3 +140,12 @@ test("subagents.readAll: a running subagent whose description file appears after
   assert.equal(S.readAll(dir, now).t9[0].desc, "PO 보고 누락 수정");
   assert.equal("meta" in S.readAll(dir, now).t9[0], false);
 });
+
+test("main.js: 작업 중 말풍선이 리더·팀원·서브에이전트 중 누가 일하는지 말하고, 리더는 서브에이전트 줄도 덧붙인다", () => {
+  const i = src.indexOf("  typingRow(t, x) {");
+  assert.ok(i > 0);
+  const blk = src.slice(i, i + 3000);
+  assert.match(blk, /"서브에이전트" : crew \? "팀원" : "리더"/);
+  assert.match(blk, /\$\{who\} 작업 중 ··/);
+  assert.match(blk, /subLine/);
+});

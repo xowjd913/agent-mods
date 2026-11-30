@@ -4724,19 +4724,23 @@ export default class Inbox extends View {
     const po = x.who === "po";
     const crew = x.who.startsWith("m:") || x.who.startsWith("s:"); // #171: a team member or a subagent: its own role avatar and name
     const color = po ? t.working : crew ? roleTint(t, x.role) : tint(t, x.who.slice(2));
-    let step = x.addr && !x.who.startsWith("s:") ? this.steps.get(x.addr)?.msg ?? "" : ""; // #171: the current step (hc status.msg), "" when none was read
-    if (!step && x.addr && !x.who.startsWith("s:")) { // no status.msg: say which subagents this terminal runs right now
+    const isSub = x.who.startsWith("s:");
+    let step = x.addr && !isSub ? this.steps.get(x.addr)?.msg ?? "" : ""; // #171: the current step (hc status.msg), "" when none was read
+    let subLine = ""; // #171: a leader's terminal also says which subagents it runs right now
+    if (x.addr && !isSub && !crew) {
       const run = subRunning(this.subs, x.addr, Date.now());
-      if (run.length) step = `서브에이전트 ${run.length}개 실행 중 · ${run[0].name}`;
+      if (run.length) subLine = `서브에이전트 ${run.length}개 실행 중 · ${run[0].name}`;
     }
+    const who = po ? "" : isSub ? "서브에이전트" : crew ? "팀원" : "리더"; // who is working: the leader itself, a team member or a subagent
     return h_flex().id(`typing-${tlId(x.who)}`).flex_none().px(10).pt(18).gap(8).items_start()
       .child(po ? this.circle(t, t.working, x.solo ? String(x.name).slice(0, 1).toUpperCase() : "P") : crew ? this.circle(t, color, x.glyph) : this.avatar(t, x.who.slice(2)))
       .child(v_flex().min_w(0).gap(3)
         .child(div().min_w(0).truncate().text_size(fz(12)).font_semibold().text_color(color).child(po && !x.solo ? "PO" : x.name))
         .child(h_flex().min_w(0).gap(6).items_center()
           .child(v_flex().min_w(0).max_w(this.capOf() ?? "75%").px(14).py(5).gap(2).rounded(12).bg(t.raised).border(1).border_color(t.border)
-            .child(po ? div().text_size(fz(16)).text_color(t.dim).child("···") : div().text_size(fz(13)).text_color(t.dim).child("작업 중 ··"))
-            .when(Boolean(step), (el) => el.child(div().min_w(0).truncate().text_size(fz(10.5)).text_color(t.dim).child(step))))
+            .child(po ? div().text_size(fz(16)).text_color(t.dim).child("···") : div().text_size(fz(13)).text_color(t.dim).child(`${who} 작업 중 ··`))
+            .when(Boolean(step), (el) => el.child(div().min_w(0).truncate().text_size(fz(10.5)).text_color(t.dim).child(step)))
+            .when(Boolean(subLine), (el) => el.child(div().min_w(0).truncate().text_size(fz(10.5)).text_color(t.dim).child(subLine))))
           .child(x.label ? div().flex_none().text_size(fz(11)).text_color(x.label === LABEL_BLOCKED ? t.blocked : t.dim).child(x.label) : div())));
   }
 
