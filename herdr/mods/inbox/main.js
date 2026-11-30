@@ -257,11 +257,13 @@ const poProject = (t) => {
 function poList(terms) {
   const list = terms ?? [];
   const out = [];
+  const kids = new Map(); // live lead-* terminals per parent, counted once (not a filter per PO)
+  for (const x of list) if (isAgentName(x?.name) && x.parent) kids.set(x.parent, (kids.get(x.parent) ?? 0) + 1);
   for (const t of list) {
     const id = poId(t);
     if (!id || out.some((p) => p.id === id)) continue;
     const title = String(t.title ?? "").trim();
-    out.push({ id, address: t.address, label: poProject(t) || id, title: title && title !== t.name && title !== t.address ? title : "", n: list.filter((x) => isAgentName(x?.name) && x.parent === t.address).length });
+    out.push({ id, address: t.address, label: poProject(t) || id, title: title && title !== t.name && title !== t.address ? title : "", n: kids.get(t.address) ?? 0 });
   }
   return out;
 }
@@ -885,8 +887,23 @@ function poRecommend(entries, leader, ms, options, only = false) {
 // at least two options; otherwise [] and the card reads the whole body as one question (decisionOptions). Options above the first header
 // belong to no question and make the body ambiguous, so they also give [].
 // -> [{ label: "①", options: [1, 2], recommended: 2 | 0 }, ...]
+// A redraw reads the same report bodies again and again (every bubble, every send); the result is a pure function of the body, so it is kept
+// (bounded; callers only read it).
+const DEC_MEMO_MAX = 600;
+function decMemo(fn) {
+  const m = new Map();
+  return (body) => {
+    const k = String(body ?? "");
+    if (m.has(k)) return m.get(k);
+    const r = fn(k);
+    if (m.size >= DEC_MEMO_MAX) m.clear();
+    m.set(k, r);
+    return r;
+  };
+}
+const decisionGroups = decMemo(decisionGroupsRaw), decisionLayout = decMemo(decisionLayoutRaw), decisionView = decMemo(decisionViewRaw), decisionHints = decMemo(decisionHintsRaw);
 const GROUP_HEAD = /^\s*(?:[-*#>]+\s*)?(?:\*\*)?([①②③④⑤⑥⑦⑧⑨⑩])/;
-function decisionGroups(body) {
+function decisionGroupsRaw(body) {
   const segs = [{ label: "", lines: [] }];
   for (const line of String(body ?? "").split(/\r?\n/)) {
     const m = line.match(GROUP_HEAD);
@@ -921,7 +938,7 @@ const recReason = (s) => {
 };
 // A text without Markdown marks (bold, `code`, [label](url)) for the option rows, which are drawn as plain text so a press on a row never starts a text selection.
 const mdPlain = (s) => String(s ?? "").replace(/\[([^\]\n]+)\]\([^)\n]*\)/g, "$1").replace(/(\*\*|__|`)/g, "");
-function decisionLayout(body) {
+function decisionLayoutRaw(body) {
   const { options, recommended } = decisionOptions(body);
   if (!options.length) return null;
   const lines = String(body ?? "").split(/\r?\n/);
@@ -954,7 +971,7 @@ function decisionLayout(body) {
   const join = (a) => a.join("\n").trim();
   return { question: join(question), options: opts.sort((x, y) => x.n - y.n).map((o) => ({ ...o, detail: o.detail.join("\n") })), rest: join(rest), recommended, reason };
 }
-function decisionView(body) {
+function decisionViewRaw(body) {
   const groups = decisionGroups(body);
   if (!groups.length) {
     const l = decisionLayout(body);
@@ -979,7 +996,7 @@ function decisionView(body) {
 // and the quoted answers after "답:" ("둘 다 진행" / "#59만" / "보류", also “…” and 「…」) as answer buttons when there are at least two.
 // Read strictly from the body; "답" must start a word (not "정답:" / "답변:"). The "추천" line may carry the "답:" part after it on the same line.
 // -> { lines: ["추천: ...", "답: ..."], answers: ["둘 다 진행", ...], recommended: "<the answer the 추천 text names>" | "" }
-function decisionHints(body) {
+function decisionHintsRaw(body) {
   const lines = [];
   let answers = [];
   let rec = "";
