@@ -21,6 +21,7 @@ const NAME_HEAD_CHARS = 400; // 새 메모 파일 이름을 만들 때 도우미
 const GH_UPLOAD_TIMEOUT = 120000; // 올리기는 gh를 여러 번 부른다
 const GH_RESULT_MS = 15000; // 올린 결과(주소가 들어 있다)는 오래 보여 준다
 
+const NOTION_NOTE = "노션 ‘내 연동’(notion.so/profile/integrations)에서 만든 내부 연동 토큰과, 올릴 부모 페이지 주소를 적으세요. 그 페이지의 ‘연결’ 메뉴에서 이 연동을 추가해야 합니다. 토큰은 이 PC의 설정 파일(나만 읽게 잠금)에만 저장되고 화면에 다시 보이지 않습니다. 메모마다 부모 페이지 아래 하위 페이지가 생기고, 다시 올리면 그 페이지 내용을 바꿉니다.";
 const GH_NOTE = "메모를 열고 ‘GitHub에 올리기’를 누르면 gh(GitHub CLI)로 이 저장소의 폴더에 올립니다. 로그인은 터미널의 gh auth login 하나뿐이고, 이 앱은 토큰을 읽거나 저장하지 않습니다. 같은 이름의 파일이 있으면 수정으로 올립니다.";
 const DRIVE_NOTE = "Google Drive를 쓰려면 Drive 데스크톱 앱에 직접 로그인한 뒤, 그 Drive 폴더 안의 폴더를 메모 폴더로 고르세요. 이 앱은 로그인도 업로드도 하지 않습니다. 동기화는 Drive 앱이 합니다.";
 
@@ -101,8 +102,10 @@ export default class Memo extends View {
     this.truncated = false;
     this.msg = null; // {text, error, id}
     this.msgSeq = 0;
-    this.ask = null; // 확인 줄: {kind: "delete" | "po" | "discard" | "overwrite" | "gh", ...}
+    this.ask = null; // 확인 줄: {kind: "delete" | "po" | "discard" | "overwrite" | "gh" | "notion", ...}
     this.gh = null; // GitHub 올리기 설정: {repo, branch, folder, defaultFolder}
+    this.notion = null; // 노션 올리기 설정: {parent, hasToken}
+    this.nOpen = false;
     this.ghOpen = false; // 목록 화면의 GitHub 설정 카드를 펼쳤는가
     this.focusKey = null;
     this.busy = false; // 목록 읽는 중
@@ -116,6 +119,8 @@ export default class Memo extends View {
     this.ghRepo = this.input("owner/이름 (예: me/notes)");
     this.ghBranch = this.input("브랜치 (비우면 기본 브랜치)");
     this.ghFolder = this.input("저장소 안 폴더 (비우면 memos)");
+    this.nToken = this.input("노션 토큰 (저장돼 있으면 비워 두세요)");
+    this.nParent = this.input("올릴 노션 페이지 주소");
     this.reload(cx);
     cx.timer.every(RELOAD_MS, (cx) => { if (this.screen === "list") this.reload(cx); });
     // 키로 열어 달라는 요청(tabs-mine이 남긴다)을 400ms마다 본다. 패널이 막 열렸을 때도 한 번 본다.
@@ -172,6 +177,8 @@ export default class Memo extends View {
         if (c.ok) this.cfg = { dir: c.dir, defaultDir: c.defaultDir, custom: c.custom };
         const g = await helper(["gh-config"]);
         if (g.ok) this.gh = { repo: g.repo, branch: g.branch, folder: g.folder, defaultFolder: g.defaultFolder };
+        const nc = await helper(["notion-config"]);
+        if (nc.ok) this.notion = { parent: nc.parent, hasToken: nc.hasToken };
         const d = await helper(["list"]);
         if (d.ok) {
           this.items = d.items; this.exists = d.exists !== false; this.truncated = Boolean(d.truncated);
@@ -410,6 +417,62 @@ export default class Memo extends View {
     });
   }
 
+  // ---- 노션 올리기 (설정은 config.json의 notion, 올리기는 도우미의 notion-prepare·notion-upload)
+  toggleNotion(cx) {
+    this.nOpen = !this.nOpen;
+    this.nToken.set_value("");
+    this.nParent.set_value(this.notion?.parent ?? "");
+    cx.notify();
+  }
+  saveNotion(cx, clear = false) {
+    if (this.working) return;
+    this.working = true;
+    const raw = clear ? { clear: true } : { token: this.nToken.value().trim(), parent: this.nParent.value().trim() };
+    cx.spawn(async (cx) => {
+      try {
+        const r = await helper(["notion-set", toBase64(JSON.stringify(raw))]);
+        if (!r.ok) { this.say(cx, `노션 설정을 저장하지 못했습니다: ${r.error}`, true); return; }
+        this.notion = { parent: r.parent, hasToken: r.hasToken };
+        this.nToken.set_value("");
+        this.nOpen = false;
+        this.say(cx, r.hasToken ? "노션 올리기 설정을 저장했습니다." : "노션 올리기 설정을 지웠습니다.");
+      } finally { this.working = false; cx.notify(); }
+    });
+  }
+  askNotion(cx) {
+    const e = this.e;
+    if (!e || e.isNew || this.dirty()) { this.say(cx, "먼저 저장하세요. 저장된 파일 내용이 노션에 올라갑니다.", true); return; }
+    if (this.working) return;
+    if (!this.notion?.hasToken || !this.notion?.parent) { this.say(cx, "먼저 목록 화면의 ‘노션 올리기 설정’에서 토큰과 페이지 주소를 정하세요.", true); return; }
+    this.working = true;
+    this.say(cx, "노션 연결을 확인하는 중…");
+    cx.spawn(async (cx) => {
+      try {
+        const r = await helper(["notion-prepare", e.file, e.path], GH_UPLOAD_TIMEOUT);
+        if (this.e !== e) return;
+        if (!r.ok) { this.say(cx, `올리지 못합니다: ${r.error}`, true); return; }
+        this.msg = null;
+        this.ask = { kind: "notion", update: r.update };
+      } finally { this.working = false; cx.notify(); }
+    });
+  }
+  sendNotion(cx) {
+    const a = this.ask, e = this.e;
+    if (!a || a.kind !== "notion" || !e || this.working) return;
+    this.ask = null;
+    if (e.isNew || this.dirty()) { this.say(cx, "확인하는 사이 고친 내용이 있습니다. 먼저 저장한 뒤 다시 올려 주세요.", true); return; }
+    this.working = true;
+    this.say(cx, "노션에 올리는 중…");
+    cx.spawn(async (cx) => {
+      try {
+        const r = await helper(["notion-upload", e.file, e.path], GH_UPLOAD_TIMEOUT);
+        if (!r.ok) { this.say(cx, `노션에 올리지 못했습니다: ${r.error}`, true); return; }
+        const text = `노션에 ${r.created ? "올렸습니다" : "수정해 올렸습니다"}`;
+        this.say(cx, r.url ? `${text}: ${r.url}` : text, false, GH_RESULT_MS);
+      } finally { this.working = false; cx.notify(); }
+    });
+  }
+
   // ---- 그리기 공통
   button(t, id, label, onClick, { primary = false, danger = false, disabled = false } = {}) {
     const el = div().id(id).flex_none().h(24).px(9).rounded(6).flex().items_center().justify_center().text_size(11.5).cursor_pointer()
@@ -470,6 +533,23 @@ export default class Memo extends View {
         .child(this.note(t, GH_NOTE)));
   }
 
+  notionCard(t) {
+    const n = this.notion;
+    const summary = n?.hasToken && n?.parent ? `토큰 저장됨 · 페이지 ${n.parent.slice(0, 8)}…` : "정하지 않았습니다";
+    return v_flex().flex_none().mx(12).mb(8).p(8).gap(6).rounded(8).bg(t.raised).border(1).border_color(t.border)
+      .child(h_flex().gap(6).items_center()
+        .child(div().flex_none().text_size(11.5).font_semibold().text_color(t.foreground).child("노션 올리기"))
+        .child(div().flex_1().min_w(0).truncate().text_size(11.5).text_color(t.muted).tooltip(summary).child(summary))
+        .child(this.button(t, "mm-n-toggle", this.nOpen ? "닫기" : "설정", (cx) => this.toggleNotion(cx))))
+      .when(this.nOpen, (el) => el
+        .child(this.textInput(t, this.nToken))
+        .child(this.textInput(t, this.nParent))
+        .child(h_flex().gap(6)
+          .child(this.button(t, "mm-n-save", "저장", (cx) => this.saveNotion(cx), { primary: true, disabled: this.working }))
+          .when(Boolean(n?.hasToken), (h) => h.child(this.button(t, "mm-n-clear", "설정 지우기", (cx) => this.saveNotion(cx, true), { danger: true, disabled: this.working }))))
+        .child(this.note(t, NOTION_NOTE)));
+  }
+
   row(t, it, i) {
     return v_flex().id(`mm-row-${i}`).flex_none().mx(12).mb(6).px(10).py(7).gap(2).rounded(8).border(1).border_color(t.border).cursor_pointer()
       .hover((s) => s.bg(t.hover))
@@ -491,6 +571,7 @@ export default class Memo extends View {
       .when(Boolean(this.banner(t)), (el) => el.child(this.banner(t)))
       .child(this.folderBar(t))
       .child(this.ghCard(t))
+      .child(this.notionCard(t))
       .when(this.items === null && !this.msg, (el) => el.child(div().px(12).text_size(12).text_color(t.dim).child("불러오는 중…")))
       .when(this.items !== null && !this.exists, (el) => el.child(div().px(12).py(4).text_size(12).text_color(t.dim).child("메모 폴더가 아직 없습니다. 새 메모를 저장하면 만들어집니다.")))
       .when(this.items !== null && this.exists && items.length === 0, (el) => el.child(div().px(12).py(4).text_size(12).text_color(t.dim).child("메모가 없습니다. ‘+ 새 메모’로 시작하세요.")))
@@ -506,11 +587,13 @@ export default class Memo extends View {
     const text = a.kind === "delete" ? `‘${this.e?.file ?? ""}’ 파일을 지웁니다. 되돌릴 수 없습니다.`
       : a.kind === "discard" ? "저장하지 않은 변경이 있습니다. 버리고 목록으로 갈까요?"
       : a.kind === "gh" && a.isPublic && !a.publicOk ? `⚠ ${a.repo}는 공개 저장소입니다. 올린 메모는 누구나 볼 수 있고, 올린 뒤에는 기록에서 완전히 지우기 어렵습니다. 계속할까요?`
+      : a.kind === "notion" ? `노션 부모 페이지 아래에 이 메모의 페이지를 ${a.update ? "찾아 내용을 이 메모로 바꿉니다(예전 내용은 노션 페이지 기록에서만 볼 수 있습니다)" : "새로 만듭니다"}. 메모 전체가 노션으로 전송됩니다.`
       : a.kind === "gh" ? `${a.repo}${a.branch ? ` (${a.branch} 브랜치)` : ""}의 ${a.remote} 로 이 메모를 올립니다. 같은 이름의 파일이 있으면 이 내용으로 수정됩니다. 파일 전체가 GitHub로 전송됩니다.`
       : `PO(${a.label})에게 이 메모를 내가 친 입력처럼 붙여 넣고 Enter까지 누릅니다. 메모 제목·본문·파일 경로가 그 터미널에 전송됩니다.`;
     const ok = a.kind === "delete" ? this.button(t, "mm-ask-ok", "지우기", (cx) => this.remove(cx), { danger: true, disabled: this.working })
       : a.kind === "discard" ? this.button(t, "mm-ask-ok", "버리고 나가기", (cx) => { this.e = null; this.screen = "list"; this.ask = null; this.reload(cx); }, { danger: true })
       : a.kind === "gh" && a.isPublic && !a.publicOk ? this.button(t, "mm-ask-ok", "공개 저장소임을 알고 계속", (cx) => { this.ask = { ...a, publicOk: true }; cx.notify(); }, { danger: true })
+      : a.kind === "notion" ? this.button(t, "mm-ask-ok", "올리기", (cx) => this.sendNotion(cx), { primary: true, disabled: this.working })
       : a.kind === "gh" ? this.button(t, "mm-ask-ok", "올리기", (cx) => this.sendGh(cx), { primary: true, disabled: this.working })
       : this.button(t, "mm-ask-ok", "보내기", (cx) => this.sendPo(cx), { primary: true, disabled: this.working });
     return v_flex().flex_none().mx(12).mb(6).p(8).gap(6).rounded(8).bg(t.blocked + "1f").border(1).border_color(t.blocked + "66")
@@ -543,6 +626,7 @@ export default class Memo extends View {
         .when(Boolean(e) && !e.isNew, (el) => el
           .child(this.button(t, "mm-po", "PO에게 보내기", (cx) => this.askPo(cx), { disabled: this.working }))
           .child(this.button(t, "mm-gh", "GitHub에 올리기", (cx) => this.askGh(cx), { disabled: this.working }))
+          .child(this.button(t, "mm-notion", "노션에 올리기", (cx) => this.askNotion(cx), { disabled: this.working }))
           .child(this.button(t, "mm-del", "삭제", (cx) => { this.ask = { kind: "delete" }; cx.notify(); }, { danger: true, disabled: this.working })))
         .child(div().flex_1().min_w(0).truncate().text_size(11).text_color(t.dim).child(dirty ? "저장하지 않은 변경" : "")))
       .child(div().flex_1().min_h(0).px(12).pb(12)
