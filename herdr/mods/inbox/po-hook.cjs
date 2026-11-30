@@ -1,11 +1,13 @@
 #!/usr/bin/env node
-// PO hook: runs as a Claude Code hook (Stop and UserPromptSubmit) and mirrors what happens in a PO terminal onto the PO desk,
+// PO hook: runs as a Claude Code hook (Stop, UserPromptSubmit, SubagentStart and SubagentStop) and mirrors what happens in a PO terminal onto the PO desk,
 // so the person never has to read the terminal:
 //   Stop              -> {kind:"say", text: the PO's final reply}      (a left PO bubble)
 //   UserPromptSubmit  -> {kind:"me",  text: what was typed/pasted}    (a right bubble; the desk drops the ones it sent itself)
 //   a prompt with "[Image #N]" (a picture pasted in the terminal) also gets {kind:"img", pid, imgs:[<0600 files in <app root>/data/inbox/img/>]}: the prompt
 //   carries only the placeholder, so the pictures are read from the transcript (transcript_path) by a short detached worker that waits for the
 //   transcript to hold the prompt, and once more at Stop. A picture that cannot be found stays a small "picture" chip on the desk.
+// SubagentStart / SubagentStop (#160) are not a PO matter: they are recorded for ANY terminal by ./subagents.cjs (one small file per subagent, no `hc`
+// call, no PO gate) so agent-groups can show the subagents a leader runs under that leader's row.
 // It also records the session's transcript path in <inbox dir>/po-session/<po id>.json (the desk sums that session's cost from it).
 // appended to <inbox dir>/po/<po id>.jsonl (HERDR_INBOX_DIR, else ~/.herdr-inbox). Installed by `install.cjs hook`.
 // Rules: exit 0 always and print nothing (the hook must never change, block or slow a session); do nothing unless the terminal
@@ -90,9 +92,12 @@ function startWorker(file, transcript) {
   } catch {}
 }
 
-function run(env = process.env, payload = readPayload(), I = require("./inbox.cjs"), get = terminalLabels, now = Date.now(), spawnWorker = startWorker) {
+function run(env = process.env, payload = readPayload(), I = null, get = terminalLabels, now = Date.now(), spawnWorker = startWorker) {
   const id = String(env.HC_TERMINAL_ID ?? "").trim();
   if (!id) return null;
+  // Subagent events (#160): before anything heavy (inbox.cjs is not even loaded), and outside the PO gate: a leader or a worker runs subagents too.
+  if (payload?.hook_event_name === "SubagentStart" || payload?.hook_event_name === "SubagentStop") { require("./subagents.cjs").record(env, payload, now); return null; }
+  I ??= require("./inbox.cjs");
   // The cheap checks come before the `hc` call: most hook runs are other events or lines with nothing to write.
   const line = I.hookLine(payload, now);
   if (!line) return null;
