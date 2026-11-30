@@ -252,4 +252,13 @@ async function upload({ parentId, pageId, kind = "page", schema = null }, { titl
 const safeUrl = (u) => (typeof u === "string" && /^https:\/\/([a-z0-9-]+\.)?notion\.so\//i.test(u) ? u : "");
 const makeRequest = (token) => (r) => realRequest({ ...r, token });
 
-module.exports = { MAX_UPLOAD_BYTES, parsePageId, checkToken, richText, markdownToBlocks, memoToPage, mapError, check, upload, makeRequest };
+// Sends a page/row to Notion's trash (restorable there). A page that is already gone or in the trash counts as done.
+async function trash(pageId, request) {
+  const cur = await request({ method: "GET", path: `/pages/${pageId}` });
+  if (cur.status === 404 || (cur.status === 200 && (cur.json?.archived || cur.json?.in_trash))) return { trashed: false };
+  must(cur, "page");
+  must(await request({ method: "PATCH", path: `/pages/${pageId}`, body: { archived: true } }), "page");
+  return { trashed: true };
+}
+
+module.exports = { trash, MAX_UPLOAD_BYTES, parsePageId, checkToken, richText, markdownToBlocks, memoToPage, mapError, check, upload, makeRequest };
