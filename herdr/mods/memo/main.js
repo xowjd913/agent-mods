@@ -178,7 +178,7 @@ export default class Memo extends View {
         const g = await helper(["gh-config"]);
         if (g.ok) this.gh = { repo: g.repo, branch: g.branch, folder: g.folder, defaultFolder: g.defaultFolder };
         const nc = await helper(["notion-config"]);
-        if (nc.ok) this.notion = { parent: nc.parent, hasToken: nc.hasToken };
+        if (nc.ok) this.notion = { parent: nc.parent, hasToken: nc.hasToken, uploaded: nc.uploaded ?? [] };
         const d = await helper(["list"]);
         if (d.ok) {
           this.items = d.items; this.exists = d.exists !== false; this.truncated = Boolean(d.truncated);
@@ -291,16 +291,17 @@ export default class Memo extends View {
     });
   }
 
-  remove(cx) {
+  // withNotion: also send the memo's Notion page to Notion's trash first (only offered for a memo that was uploaded).
+  remove(cx, withNotion = false) {
     const e = this.e;
     if (!e || e.isNew || this.working) return;
     this.working = true;
     cx.spawn(async (cx) => {
       try {
-        const r = await helper(["delete", e.file, e.path]);
+        const r = await helper(["delete", e.file, e.path, ...(withNotion ? ["notion"] : [])], GH_UPLOAD_TIMEOUT);
         if (!r.ok) { this.say(cx, `지우지 못했습니다: ${r.error}`, true); return; }
         this.screen = "list"; this.e = null; this.ask = null;
-        this.say(cx, "메모를 지웠습니다.");
+        this.say(cx, withNotion ? "메모를 지웠고 노션 페이지는 휴지통으로 보냈습니다." : "메모를 지웠습니다.");
         this.busy = false; this.reload(cx);
       } finally { this.working = false; cx.notify(); }
     });
@@ -432,7 +433,7 @@ export default class Memo extends View {
       try {
         const r = await helper(["notion-set", toBase64(JSON.stringify(raw))]);
         if (!r.ok) { this.say(cx, `노션 설정을 저장하지 못했습니다: ${r.error}`, true); return; }
-        this.notion = { parent: r.parent, hasToken: r.hasToken };
+        this.notion = { parent: r.parent, hasToken: r.hasToken, uploaded: r.uploaded ?? this.notion?.uploaded ?? [] };
         this.nToken.set_value("");
         this.nOpen = false;
         this.say(cx, r.hasToken ? "노션 올리기 설정을 저장했습니다." : "노션 올리기 설정을 지웠습니다.");
@@ -480,6 +481,7 @@ export default class Memo extends View {
       try {
         const r = await helper(["notion-upload", e.file, e.path, ...(a.edited ? [toBase64(JSON.stringify(a.picks))] : [])], GH_UPLOAD_TIMEOUT);
         if (!r.ok) { this.say(cx, `노션에 올리지 못했습니다: ${r.error}`, true); return; }
+        if (this.notion && !this.notion.uploaded?.includes(e.file)) this.notion = { ...this.notion, uploaded: [...(this.notion.uploaded ?? []), e.file] };
         const text = `노션에 ${r.created ? "올렸습니다" : "수정해 올렸습니다"}`;
         this.say(cx, r.url ? `${text}: ${r.url}` : text, false, GH_RESULT_MS);
       } finally { this.working = false; cx.notify(); }
@@ -597,13 +599,14 @@ export default class Memo extends View {
   askBar(t) {
     const a = this.ask;
     if (!a) return null;
-    const text = a.kind === "delete" ? `‘${this.e?.file ?? ""}’ 파일을 지웁니다. 되돌릴 수 없습니다.`
+    const inNotion = a.kind === "delete" && Boolean(this.notion?.hasToken && this.notion.uploaded?.includes(this.e?.file));
+    const text = a.kind === "delete" ? `‘${this.e?.file ?? ""}’ 파일을 지웁니다. 되돌릴 수 없습니다.${inNotion ? " 이 메모는 노션에도 올라가 있습니다. ‘메모와 노션 함께 지우기’는 노션 페이지를 노션 휴지통으로 보냅니다(노션에서 복구할 수 있음). ‘메모만 지우기’는 노션 페이지를 그대로 둡니다." : ""}`
       : a.kind === "discard" ? "저장하지 않은 변경이 있습니다. 버리고 목록으로 갈까요?"
       : a.kind === "gh" && a.isPublic && !a.publicOk ? `⚠ ${a.repo}는 공개 저장소입니다. 올린 메모는 누구나 볼 수 있고, 올린 뒤에는 기록에서 완전히 지우기 어렵습니다. 계속할까요?`
       : a.kind === "notion" ? `노션 ${a.db ? "데이터베이스에 이 메모의 행을" : "부모 페이지 아래에 이 메모의 페이지를"} ${a.update ? "찾아 내용을 이 메모로 바꿉니다(예전 내용은 노션 페이지 기록에서만 볼 수 있습니다)" : "새로 만듭니다"}.${a.db ? ` 채울 속성: ${a.filled.length ? a.filled.join(" · ") : "제목만"}.` : ""} 메모 전체가 노션으로 전송됩니다.`
       : a.kind === "gh" ? `${a.repo}${a.branch ? ` (${a.branch} 브랜치)` : ""}의 ${a.remote} 로 이 메모를 올립니다. 같은 이름의 파일이 있으면 이 내용으로 수정됩니다. 파일 전체가 GitHub로 전송됩니다.`
       : `PO(${a.label})에게 이 메모를 내가 친 입력처럼 붙여 넣고 Enter까지 누릅니다. 메모 제목·본문·파일 경로가 그 터미널에 전송됩니다.`;
-    const ok = a.kind === "delete" ? this.button(t, "mm-ask-ok", "지우기", (cx) => this.remove(cx), { danger: true, disabled: this.working })
+    const ok = a.kind === "delete" ? this.button(t, "mm-ask-ok", inNotion ? "메모만 지우기" : "지우기", (cx) => this.remove(cx), { danger: true, disabled: this.working })
       : a.kind === "discard" ? this.button(t, "mm-ask-ok", "버리고 나가기", (cx) => { this.e = null; this.screen = "list"; this.ask = null; this.reload(cx); }, { danger: true })
       : a.kind === "gh" && a.isPublic && !a.publicOk ? this.button(t, "mm-ask-ok", "공개 저장소임을 알고 계속", (cx) => { this.ask = { ...a, publicOk: true }; cx.notify(); }, { danger: true })
       : a.kind === "notion" ? this.button(t, "mm-ask-ok", "올리기", (cx) => this.sendNotion(cx), { primary: true, disabled: this.working })
@@ -617,7 +620,9 @@ export default class Memo extends View {
           const on = (a.picks[c.prop] ?? []).includes(o);
           return this.button(t, `mm-pick-${ci}-${oi}`, o, (cx) => this.pickNotion(cx, c.prop, o), { primary: on });
         })))) : [])
-      .child(h_flex().gap(6).child(ok).child(this.button(t, "mm-ask-no", "취소", (cx) => { this.ask = null; cx.notify(); })));
+      .child(h_flex().gap(6).child(ok)
+        .when(inNotion, (el) => el.child(this.button(t, "mm-ask-ok-notion", "메모와 노션 함께 지우기", (cx) => this.remove(cx, true), { danger: true, disabled: this.working })))
+        .child(this.button(t, "mm-ask-no", "취소", (cx) => { this.ask = null; cx.notify(); })));
   }
 
   conflictBar(t) {

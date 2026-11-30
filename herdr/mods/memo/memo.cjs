@@ -16,6 +16,7 @@
 //   gh-upload <file> <path> <0|1>     -> uploads the memo through `gh api` (1 = the person confirmed a public repository) -> {repo, remote, url, created, unchanged}
 //   notion-config                     -> {parent, hasToken}: the Notion upload setting (the token is never returned)
 //   notion-set <b64 json {token, parent, clear}> -> saves it (empty token keeps the saved one; clear=true removes the whole setting)
+//   delete <file> <path> [notion]     -> deletes the memo; with "notion" first sends its remembered Notion page to Notion's trash (failure keeps the memo)
 //   notion-prepare <file> <path>      -> {ready, parent, update, kind: "page"|"database", filled: [..]}: checks the token and the parent page, writes nothing
 //   notion-upload <file> <path> [picks base64 JSON {prop: [option names]}]       -> creates the memo's Notion page under the parent, or replaces its content when it was uploaded before -> {url, created}
 //   (the login is the person's own `gh auth login`; no token is ever read, stored or passed here)
@@ -142,7 +143,7 @@ function notionSaved(home) {
 }
 function notionConfig(home) {
   const n = notionSaved(home);
-  return { parent: n.parent, hasToken: Boolean(n.token) };
+  return { parent: n.parent, hasToken: Boolean(n.token), uploaded: Object.keys(n.pages ?? {}) };
 }
 // Saves token and parent page after checking them. An empty token keeps the saved one. clear removes everything (including the remembered pages).
 function setNotionConfig(home, raw) {
@@ -180,6 +181,17 @@ async function notionPrepare(home, dir, file, given, request) {
     choices.push({ prop: n, multi: ty === "multi_select", options: opts, picked: cur });
   }
   return { ok: true, ready: true, parent: t.n.parent, update: t.update, kind: c.kind, filled: page.filled, choices };
+}
+// Deletes the memo's Notion page (to Notion's trash) and forgets it. Run before the file is deleted; a failure keeps the memo. No remembered page -> nothing to do.
+async function notionTrash(home, file, request) {
+  const n = notionSaved(home);
+  const id = n.pages?.[file];
+  if (!id) return { trashed: false };
+  if (!n.token) throw new Error("노션 토큰이 없어 노션 페이지를 지울 수 없습니다");
+  const r = await notion.trash(id, request ?? notion.makeRequest(n.token));
+  const cfg = readConfig(home);
+  if (cfg.notion?.pages && typeof cfg.notion.pages === "object") { delete cfg.notion.pages[file]; writeConfig(home, cfg); }
+  return r;
 }
 async function notionUpload(home, dir, file, given, request, picks = null) {
   const t = notionTarget(home, dir, file, given);
@@ -338,8 +350,10 @@ async function main(argv) {
     if (cmd === "delete") {
       const p = pathChecked(dir, a[0], a[1]);
       if (!fs.statSync(p).isFile()) throw new Error("파일이 아닙니다");
+      let notionTrashed = false;
+      if (a[2] === "notion") notionTrashed = (await notionTrash(home, a[0])).trashed; // Notion first: if it fails the memo stays
       fs.unlinkSync(p);
-      return out({ ok: true });
+      return out({ ok: true, notionTrashed });
     }
     if (cmd === "po") {
       const p = pathChecked(dir, a[0], a[1]);
@@ -361,4 +375,4 @@ async function main(argv) {
 }
 
 if (require.main === module) main(process.argv.slice(2));
-module.exports = { defaultDir, memoDir, configInfo, setDir, ghConfig, setGhConfig, ghPrepare, ghUpload, notionConfig, setNotionConfig, notionPrepare, notionUpload, titleOf, previewOf, safeName, fileNameFor, uniqueName, isMemoFile, pathOf, pathChecked, listMemos, poMessage, UNTITLED, MAX_BODY_IN_PO };
+module.exports = { defaultDir, memoDir, configInfo, setDir, ghConfig, setGhConfig, ghPrepare, ghUpload, notionConfig, setNotionConfig, notionPrepare, notionUpload, notionTrash, titleOf, previewOf, safeName, fileNameFor, uniqueName, isMemoFile, pathOf, pathChecked, listMemos, poMessage, UNTITLED, MAX_BODY_IN_PO };
