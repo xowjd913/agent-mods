@@ -1246,7 +1246,7 @@ test("timeline: 내 글은 그 방(po)에만, 종류·상태·받는 리더를 �
 test("main.js: 모든 데스크 보내기는 deliver 한 곳에서 한 번만 기록하고, 말풍선은 오른쪽(내 것)·왼쪽(리더·PO)에 시간을 바깥 아래에 둔다", () => {
   const src = mainSrc();
   const del = deliverOf(src);
-  assert.equal((src.match(/setShared\(CHAT_KEY/g) ?? []).length, 3); // 쓰는 곳은 record()(새 글)·mark()(상태 바꿈)·discard()(보내지 못한 말풍선 삭제) 셋뿐
+  assert.equal((src.match(/setShared\(CHAT_KEY/g) ?? []).length, 4); // 쓰는 곳은 record()·mark()·discard()·dropRun()(실행 중 말풍선을 결과로 바꿀 때 지움) 넷뿐
   assert.equal((del.match(/this\.record\(/g) ?? []).length, 1); // 새 기록은 deliver 한 곳에서 한 번(다시 보내기는 같은 id로 상태만 바꾼다)
   assert.match(del, /if \(!id\) id = this\.record\(\{ \.\.\.rec, line: text \}, "sending"\)/);
   for (const st of ["failed", "held", "nopane"]) assert.match(del, new RegExp(`this\\.mark\\(id, "${st}"\\)`));

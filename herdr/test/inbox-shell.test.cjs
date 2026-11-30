@@ -53,7 +53,7 @@ test("#163 shellBubble: 명령이 맨 위, 폴더·계정, 출력, 종료 코드
   assert.equal(t, "$ git status\n폴더: /w/repo\n계정: a (o/r, 규칙 o/*)\n```\nclean\n```\n종료 코드 0");
   const e = I.shellBubble({ cmd: "true", dir: "/h", fellBack: true, code: 1, out: "", account: "" });
   assert.match(e, /홈에서 실행/);
-  assert.match(e, /\(출력 없음\)/);
+  assert.match(e, /```\n\(출력 없음\)\n```/); // boxed like any other output
   assert.match(e, /종료 코드 1$/);
   assert.ok(!e.includes("계정:"));
   const to = I.shellBubble({ cmd: "vim", dir: "/w", timedOut: true, signal: "SIGKILL", out: "x" });
@@ -109,12 +109,12 @@ test("#163 runShell: 계정 줄은 gh-account resolve --json 의 답으로 만�
 test("#163 sendShell: 방이 없거나 안내/멘션/그림이면 실행하지 않는다, 정상이면 비동기로 말풍선을 기록한다", async () => {
   const src = slice("  sendShell(c, po, p, pics, sh, room) {", "  // The checks that need no screen read");
   const execCalls = [];
-  const K = new Function("PO_OTHER", "composeChat", "cutHead", "panes", "exec", "HELPER", `return (class { ${src} });`)("other", (x) => x, I.cutHead, () => [], async (...a) => { execCalls.push(a); return { stdout: JSON.stringify({ text: "$ ls\nOUT" }) }; }, () => "/h/inbox.cjs");
+  const K = new Function("PO_OTHER", "composeChat", "cutHead", "panes", "exec", "HELPER", "shellRunningText", "dropChat", "shared", "CHAT_KEY", "setShared", `return (class { ${src} });`)("other", (x) => x, I.cutHead, () => [], async (...a) => { execCalls.push(a); return { stdout: JSON.stringify({ text: "$ ls\nOUT" }) }; }, () => "/h/inbox.cjs", I.shellRunningText, I.dropChat, () => [], "k", () => {});
   const mk = () => {
     const rec = [], says = [];
     const self = Object.create(K.prototype);
     Object.assign(self, { shellBusy: false, menu: 1, msg: null, chat: { content: () => "x" }, liveTerms: () => [{ address: "t1", cwd: "/w/repo" }],
-      say: (m, bad) => says.push([m, bad]), wipe: () => { self.wiped = true; }, record: (r, s) => rec.push([r, s]) });
+      say: (m, bad) => says.push([m, bad]), wipe: () => { self.wiped = true; }, record: (r, s) => { rec.push([r, s]); return `id${rec.length}`; } });
     const c = { notify() {}, spawn: (fn) => { self.pending = fn({ notify() {} }); } };
     return { self, rec, says, c };
   };
@@ -135,7 +135,9 @@ test("#163 sendShell: 방이 없거나 안내/멘션/그림이면 실행하지 �
   await m.self.pending;
   assert.deepEqual(execCalls[0][1], ["/h/inbox.cjs", "shell", "/w/repo", "ls"]);
   assert.equal(m.self.shellBusy, false);
-  assert.deepEqual(m.rec, [[{ text: "$ ls\nOUT", po: "room1", kind: "shell", to: "", tos: [] }, "sent"]]);
+  assert.equal(m.rec.length, 2);
+  assert.match(m.rec[0][0].text, /실행 중/); // the running bubble is recorded first and dropped when the result comes
+  assert.deepEqual(m.rec[1], [{ text: "$ ls\nOUT", po: "room1", kind: "shell", to: "", tos: [] }, "sent"]);
 });
 
 test("#163 sendChat: UI 모드(mained)만 셸로, \\! 는 백슬래시를 떼고 PO 에게 보낸다", () => {
