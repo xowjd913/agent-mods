@@ -98,12 +98,12 @@ test("오류 안내: 401·403·404·429·5xx, 토큰은 메시지에 없다", as
 test("설정: 토큰은 화면에 돌려주지 않고, 파일은 소유자만 읽고, 빈 토큰은 기존 것을 유지", () => {
   const h = home();
   const c = M.setNotionConfig(h, { token: TOKEN, parent: PARENT });
-  assert.deepEqual(c, { parent: PARENT_ID, hasToken: true });
+  assert.deepEqual(c, { parent: PARENT_ID, hasToken: true, uploaded: [] });
   assert.ok(!JSON.stringify(M.notionConfig(h)).includes(TOKEN));
   if (process.platform !== "win32") assert.equal(fs.statSync(path.join(h, "memo", "config.json")).mode & 0o077, 0);
   assert.equal(M.setNotionConfig(h, { token: "", parent: `https://notion.so/x-${PARENT}` }).hasToken, true);
   assert.throws(() => M.setNotionConfig(home(), { token: "", parent: PARENT }));
-  assert.deepEqual(M.setNotionConfig(h, { clear: true }), { parent: "", hasToken: false });
+  assert.deepEqual(M.setNotionConfig(h, { clear: true }), { parent: "", hasToken: false, uploaded: [] });
 });
 
 test("notionUpload: 올린 페이지 번호를 기억해 다음엔 수정으로 올린다", async () => {
@@ -210,4 +210,31 @@ test("notionPrepare: 선택 속성마다 옵션 버튼 정보(choices)를 준다
   const req = async (r) => r.path.startsWith("/databases/") ? { status: 200, json: { properties: { 이름: { type: "title" }, category: { type: "multi_select", multi_select: { options: [{ name: "AI" }, { name: "회고" }] } } } } } : { status: 200, json: {} };
   const r = await M.notionPrepare(h, dir, "a.md", path.join(dir, "a.md"), req);
   assert.deepEqual(r.choices, [{ prop: "category", multi: true, options: ["AI", "회고"], picked: ["AI"] }]);
+});
+
+// ---- 삭제 (#169)
+test("trash: 페이지를 휴지통으로 보내고, 이미 없거나 휴지통이면 건너뛴다", async () => {
+  const log = [];
+  const ok = await N.trash("p1", async (r) => { log.push(r); return { status: 200, json: { archived: false } }; });
+  assert.equal(ok.trashed, true);
+  assert.deepEqual(log[1].body, { archived: true });
+  assert.equal((await N.trash("p1", async () => ({ status: 404, json: {} }))).trashed, false);
+  assert.equal((await N.trash("p1", async () => ({ status: 200, json: { archived: true } }))).trashed, false);
+  await assert.rejects(() => N.trash("p1", async () => ({ status: 403, json: {} })), /권한/);
+});
+
+test("notionTrash: 기억한 페이지만 지우고 기억을 버린다. 실패하면 기억을 남긴다", async () => {
+  const h = home();
+  M.setNotionConfig(h, { token: TOKEN, parent: PARENT });
+  const cfg = JSON.parse(fs.readFileSync(path.join(h, "memo", "config.json"), "utf8"));
+  cfg.notion.pages = { "a.md": "page-a", "b.md": "page-b" };
+  fs.writeFileSync(path.join(h, "memo", "config.json"), JSON.stringify(cfg));
+  assert.deepEqual(M.notionConfig(h).uploaded.sort(), ["a.md", "b.md"]);
+  assert.equal((await M.notionTrash(h, "none.md", async () => { throw new Error("no call"); })).trashed, false);
+  await assert.rejects(() => M.notionTrash(h, "a.md", async () => ({ status: 500, json: {} })));
+  assert.ok(M.notionConfig(h).uploaded.includes("a.md"));
+  const r = await M.notionTrash(h, "a.md", async () => ({ status: 200, json: {} }));
+  assert.equal(r.trashed, true);
+  assert.deepEqual(M.notionConfig(h).uploaded, ["b.md"]);
+  assert.ok(!JSON.stringify(M.notionConfig(h)).includes(TOKEN));
 });
