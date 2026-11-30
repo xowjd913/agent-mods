@@ -103,7 +103,7 @@ test("설정: 토큰은 화면에 돌려주지 않고, 파일은 소유자만 �
   if (process.platform !== "win32") assert.equal(fs.statSync(path.join(h, "memo", "config.json")).mode & 0o077, 0);
   assert.equal(M.setNotionConfig(h, { token: "", parent: `https://notion.so/x-${PARENT}` }).hasToken, true);
   assert.throws(() => M.setNotionConfig(home(), { token: "", parent: PARENT }));
-  assert.deepEqual(M.setNotionConfig(h, { clear: true }), { parent: "", hasToken: false });
+  assert.deepEqual(M.setNotionConfig(h, { clear: true }), { parent: "", hasToken: false, uploaded: [] });
 });
 
 test("notionUpload: 올린 페이지 번호를 기억해 다음엔 수정으로 올린다", async () => {
