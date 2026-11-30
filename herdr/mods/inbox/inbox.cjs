@@ -1461,7 +1461,7 @@ function timeline(room, leaders, says, mine, waits = [], now = 0) {
 // status follows the real outcome: sending (pasted, Enter on its way) -> sent | noenter (pasted, Enter did not go);
 // opening (no PO pane yet, sent by itself once it opens) -> nopane (it did not open in time); held (PO blocked: pasted only); gone (the Enter button found
 // the pasted line no longer in the PO's input: send it again); failed (paste failed).
-const CHAT_KINDS = ["answer", "verify", "choice", "chat"];
+const CHAT_KINDS = ["answer", "verify", "choice", "chat", "shell"];
 const CHAT_STATUS = ["sending", "opening", "sent", "noenter", "held", "gone", "nopane", "failed"];
 // Control characters (except line break and tab), zero-width and bidi-override characters out of text that is shown or sent: a PO screen read
 // back with `hc read` or a typed line must not carry terminal escapes or text-direction tricks into the desk or the PO's input.
@@ -1587,6 +1587,17 @@ function inputHas(screen, line) {
 // A desk line that is a shell command for the PO's own prompt ("!ls": Claude Code's bash mode starts with "!"). null for any other text,
 // "" for a bare "!"; "!!" is not one. The command is the rest of the line, trimmed.
 const bangCommand = (text) => { const m = /^\s*!(?!!)([\s\S]*)$/.exec(String(text ?? "")); return m ? m[1].trim() : null; };
+// #163: UI mode runs a desk line that starts with "!" as a shell command in the PO's working folder (it is NOT sent to the PO).
+// shellIntent(text): {mode: "run", cmd} for "!cmd", {mode: "hint"} for a lone "!" (or "!" + blanks), {mode: "escape", text} for "\!..." (the person wants a literal "!":
+// the backslash is dropped and the text goes to the PO as usual), null for anything else ("!!" included: it was never a command).
+function shellIntent(text) {
+  const s = String(text ?? "");
+  const esc = /^\s*\\(![\s\S]*)$/.exec(s);
+  if (esc) return { mode: "escape", text: esc[1] };
+  const cmd = bangCommand(s);
+  if (cmd === null) return null;
+  return cmd ? { mode: "run", cmd } : { mode: "hint" };
+}
 // What stands in the PO's input box on its screen: the text after the last prompt mark (❯ > ›) among the last 14 lines (box borders ignored), "" for an empty
 // box, null when no prompt line is there. A dim placeholder hint reads as text (colors are not on the screen), so the desk then refuses: it never types over text.
 function promptInput(screen) {
@@ -2601,7 +2612,87 @@ function chatDraftPart(id, idx, count, piece, root = appRoot()) {
   finally { if (idx === count - 1) for (let i = 0; i < count; i++) { try { fs.unlinkSync(part(i)); } catch {} } }
 }
 
-module.exports = { fwdHash, fwdMarks, ROOM_W_MIN, ROOM_W_MAX, ROOM_W_KEY, roomWidth, soloMode, soloTerm, soloRooms, STOP_LOCK_MS, stopBlock, stopLocked, stopKey, stopWorking, hookProved, initial, cutPoint, cutHead, cutTail, wellFormed, CLIP_TEXT_MAX, clipText, bangCommand, promptInput, promptParse, DEFAULT_NAMES, setNames, plainNames, loadNames, isAgentName, isHubTerm, isAgentTerm, labelOf, mentionRe, COST_PRICES, COST_BIG_PROMPT, COST_READ_MAX, COST_IDS, COST_CACHE, PO_SESSION_DIR, modelKey, costTokens, costUsd, costFold, costFresh, costRead, subagentFiles, poSessionFile, sessionRecord, writePoSession, readPoSession, poCosts, costLabel, costTip, handoffFile, readHandoff, HANDOFF_MAX, RESTART_STEPS, RESTART_WAIT_MS, RESTART_POLL_MS, RESTART_CLEAR_MS, RESTART_MARK, restartBlock, handoffAsk, restartConfirm, restartSteps, restartNoteFresh, restartPoll, restartSendResult, restartTerm, restartSendBlock, restartClearState, restartDraft, RESTART_DRAFT_MS, restartSubmitCheck, restartClearCheck, RESTART_REC_MS, SEND_PROOF_BACK_MS, USAGE_FILE, USAGE_REFRESH_MS, USAGE_STALE_MS, USAGE_WARN, USAGE_TRACK_W, USAGE_TRACK_H, usageFill, usageLeft, parseUsage, usageTip, unwrapTags, clipLong, moreLabel, LONG_LINES, LONG_CHARS, mdText, mdBlocks, MD_ITEM, IMG_TOTAL_MAX, pruneImages, diagAppend, DIAG_MAX, appRoot, imgRel, fitImg, bubbleWidth, imgSize, imageDims, imgDir, sniffExt, saveImage, importImage, clipImage, transcriptImages, pendingImagePids, MAX_IMG_BYTES, imgOk, imgLine, splitImgs, bubbleParts, MAX_IMGS, pinStep, PIN_SLACK, JUMP_MIN, jumpShown, INPUT_MAX_LINES, quietNow, PO_OTHER, cleanPoId, poId, poProject, poList, poFile, leaderOwner, choosePick, composeChat, parseMention, enterIntent, needsNewline, strayBreak, imeHold, holdShown, strayHeld, editCore, strayAt, withoutAt, replacedAt, enterPending, atTextEnd, HELD_BREAK_MS, TL_GAP_MS, timeline, groupTimeline, unreadCount, seenNext, CHAT_FILTERS, filterEntries, filterCounts, decisionClosed, tlKey, tlFollow, atBottom, chatHtml, chatRecord, setChatStatus, mineNote, mineActs, ENTER_TTL_MS, liveStatus, badgeTurn, cleanText, promptTail, promptSame, PROMPT_TIMER, typingNow, workStates, typingLabel, LABEL_BLOCKED, LABEL_WORKING, LABEL_TEAM, LABEL_GRACE, selRangeOf, bubbleCap, chatColW, BUBBLE_SHARE, BUBBLE_SIDE, typingSync, leaderSaid, graceKey, busyAddrs, TYPING_GRACE_MS, statusSig, promptOptions, promptSig, inputHas, keepWaiting, snapBase, snapStep, SNAP_TTL_MS, tlId, CHAT_KINDS, CHAT_STATUS, dockTarget, decisionOptions, poRecommend, decisionLayout, decisionView, mdPlain, decisionHints, mentionQuery, leaderMenu, chatTarget, parsePoLines, hookLine, readPo, markAnswered, waitingKind, leaderName, rememberNames, liveName, parseBody, toParts, escapeHtml, inlineSegs, linkLabel, linkRef, enrich, parseLines, openAsk, summarize, collect, findPo, answerLine, inboxDir, KINDS, pinCall, COST_KRW_RATE, COST_KRW_NOTE, sendFollow, SEND_FOLLOW_MS, settlePick, staleDrafts, PICK_GRACE_MS, DRAFT_GRACE_MS, DRAFT_KEY_MS, draftWiped, swapDraft, ROOM_DRAFTS_MAX, entryLeader, roomLeaders, settleLeader, aliveLeaders, leaderEntries, roomWorking, REMOTE_CMD, REMOTE_POLLS, REMOTE_POLL_MS, remoteBlock, remoteScreen, remoteNote, SOLO_DIR, soloEnabled, readSolo, setSolo, SOLO_FLAG, soloFile, decisionGroups, groupAnswer, dropChat, REMOTE_DIR, remoteRecFile, termPid, procStart, bridgeState, readRemoteRec, clearRemote, markRemote, checkRemote, remoteRooms, FONT_BASE, FONT_KEY, FONT_MIN, FONT_MAX, fontOverride, fontScale, NOTICE_KINDS, isNotice, noticeText, hcSender, HC_REPORT_MS, hcSame, CHAT_DRAFT_FILE, DRAFT_FOCUS_MS, DRAFT_KEEP_MS, chatDraftPath, chatDraftSnap, chatDraftWrite, chatDraftRead, chatDraftPart, DRAFT_PART_STALE_MS };
+// ---- #163: running a '!' command (Node side; shellIntent above is the pure rule shared with main.js)
+const SHELL_TIMEOUT_MS = 30000, SHELL_OUT_MAX = 8192;
+const SHELL_TIMEOUT_NOTE = "시간 초과 — 대화형 명령은 지원하지 않습니다";
+const ANSI_RE = /\u001b\[[0-9;?]*[ -\/]*[@-~]|\u001b\][^\u0007\u001b]*(?:\u0007|\u001b\\)|\u001b[@-Z\\-_]/g;
+// The tail of a command's output (ANSI colors and control characters dropped): {text, cut} with at most `max` characters; `cut` says the head was dropped.
+function shellClip(out, max = SHELL_OUT_MAX) {
+  const t = cleanText(String(out ?? "").replace(ANSI_RE, "")).replace(/\s+$/, "");
+  return t.length > max ? { text: cutTail(t, max), cut: true } : { text: t, cut: false };
+}
+// The text of the result bubble (markdown): the command, the folder, which GitHub account the repo's commands use, the output in a code fence, then the exit line.
+// r: {cmd, dir, fellBack, code, signal, timedOut, out, account}; account: ghAccountLabel's line ("" for none).
+function shellBubble(r) {
+  const clip = shellClip(r.out);
+  const fence = (x) => String(x).replace(/```/g, "ˋˋˋ");
+  const lines = [`$ ${fence(String(r.cmd ?? "").trim())}`];
+  lines.push(r.fellBack ? `폴더: ${r.dir} (PO 터미널의 작업 폴더를 알 수 없어 홈에서 실행)` : `폴더: ${r.dir}`);
+  if (r.account) lines.push(r.account);
+  const body = clip.text ? `\n\`\`\`\n${fence(clip.text)}\n\`\`\`` : "\n(출력 없음)";
+  const tail = [];
+  if (clip.cut) tail.push(`출력이 길어 끝 ${SHELL_OUT_MAX.toLocaleString("en-US")}자만 보입니다`);
+  if (r.timedOut) tail.push(`${SHELL_TIMEOUT_NOTE} (${Math.round(SHELL_TIMEOUT_MS / 1000)}초)`);
+  else if (r.signal) tail.push(`신호로 끝남: ${r.signal}`);
+  else tail.push(`종료 코드 ${r.code ?? "?"}`);
+  return `${lines.join("\n")}${body}\n${tail.join(" · ")}`;
+}
+// `gh-account resolve --json` output -> the line above the output. "" (omitted) when the tool did not answer; a folder that is no github repo, or a repo with no
+// rule, uses the default account.
+function ghAccountLabel(json) {
+  let o = null;
+  try { o = typeof json === "string" ? JSON.parse(json) : json; } catch { return ""; }
+  if (!o || typeof o !== "object" || !("repo" in o)) return "";
+  if (!o.repo || !o.account) return "계정: 기본(gh 활성 계정)";
+  return `계정: ${String(o.account)} (${String(o.repo)}${o.by === "rule" && o.match ? `, 규칙 ${o.match}` : o.by === "owner" ? ", 로그인된 계정의 저장소" : o.by === "default" ? ", 기본 규칙" : ""})`;
+}
+// Runs `cmd` with a shell in `cwd` (home when it is not a folder), stdin closed, SHELL_TIMEOUT_MS, and asks gh-account (resolve only, never a switch) for that folder.
+// Resolves (never rejects) to {cmd, dir, fellBack, code, signal, timedOut, out, account}. Only the last chars of the output are kept while it runs.
+function runShell(cmd, cwd, opts = {}) {
+  const { spawn } = require("child_process");
+  const home = opts.home || os.homedir();
+  let dir = typeof cwd === "string" && path.isAbsolute(cwd) ? cwd : "";
+  try { if (!dir || !fs.statSync(dir).isDirectory()) dir = ""; } catch { dir = ""; }
+  const fellBack = !dir;
+  if (fellBack) dir = home;
+  const timeout = opts.timeout ?? SHELL_TIMEOUT_MS;
+  const env = { ...process.env, GIT_TERMINAL_PROMPT: "0", GIT_PAGER: "cat", PAGER: "cat", TERM: "dumb", NO_COLOR: "1" };
+  const account = new Promise((res) => {
+    try {
+      const bins = opts.bins || ["gh-account", path.join(home, ".local", "bin", "gh-account")];
+      const tryBin = (i) => {
+        if (i >= bins.length) { res(""); return; }
+        let out = "", done = false, tm = null;
+        const fin = (v) => { if (done) return; done = true; clearTimeout(tm); if (v) res(ghAccountLabel(v)); else tryBin(i + 1); };
+        const c = spawn(bins[i], ["resolve", "--json"], { cwd: dir, env, stdio: ["ignore", "pipe", "ignore"] });
+        tm = setTimeout(() => { try { c.kill("SIGKILL"); } catch {} fin(""); }, 5000);
+        c.stdout.on("data", (d) => { out += d; });
+        c.on("error", () => fin(""));
+        c.on("close", (code) => fin(code === 0 ? out : ""));
+      };
+      tryBin(0);
+    } catch { res(""); }
+  });
+  const ran = new Promise((res) => {
+    let out = "", timedOut = false, done = false, tm = null, child;
+    const keep = SHELL_OUT_MAX * 2;
+    const fin = (code, signal) => { if (done) return; done = true; clearTimeout(tm); res({ code, signal: signal || "", timedOut, out }); };
+    try { child = spawn(cmd, { shell: true, cwd: dir, env, stdio: ["ignore", "pipe", "pipe"], detached: process.platform !== "win32" }); }
+    catch (e) { res({ code: null, signal: "", timedOut: false, out: String(e?.message ?? e) }); return; }
+    const add = (d) => { out += d; if (out.length > keep * 2) out = out.slice(-keep); };
+    tm = setTimeout(() => {
+      timedOut = true;
+      try { if (process.platform !== "win32") process.kill(-child.pid, "SIGKILL"); else child.kill("SIGKILL"); } catch { try { child.kill("SIGKILL"); } catch {} }
+      setTimeout(() => fin(null, "SIGKILL"), 500);
+    }, timeout);
+    child.stdout.on("data", add);
+    child.stderr.on("data", add);
+    child.on("error", (e) => { add(String(e?.message ?? e)); fin(null, ""); });
+    child.on("close", (code, signal) => fin(code, signal));
+  });
+  return Promise.all([ran, account]).then(([r, a]) => ({ cmd, dir, fellBack, ...r, account: a }));
+}
+module.exports = { fwdHash, fwdMarks, ROOM_W_MIN, ROOM_W_MAX, ROOM_W_KEY, roomWidth, soloMode, soloTerm, soloRooms, STOP_LOCK_MS, stopBlock, stopLocked, stopKey, stopWorking, hookProved, initial, cutPoint, cutHead, cutTail, wellFormed, CLIP_TEXT_MAX, clipText, bangCommand, shellIntent, SHELL_TIMEOUT_MS, SHELL_OUT_MAX, SHELL_TIMEOUT_NOTE, shellClip, shellBubble, ghAccountLabel, runShell, promptInput, promptParse, DEFAULT_NAMES, setNames, plainNames, loadNames, isAgentName, isHubTerm, isAgentTerm, labelOf, mentionRe, COST_PRICES, COST_BIG_PROMPT, COST_READ_MAX, COST_IDS, COST_CACHE, PO_SESSION_DIR, modelKey, costTokens, costUsd, costFold, costFresh, costRead, subagentFiles, poSessionFile, sessionRecord, writePoSession, readPoSession, poCosts, costLabel, costTip, handoffFile, readHandoff, HANDOFF_MAX, RESTART_STEPS, RESTART_WAIT_MS, RESTART_POLL_MS, RESTART_CLEAR_MS, RESTART_MARK, restartBlock, handoffAsk, restartConfirm, restartSteps, restartNoteFresh, restartPoll, restartSendResult, restartTerm, restartSendBlock, restartClearState, restartDraft, RESTART_DRAFT_MS, restartSubmitCheck, restartClearCheck, RESTART_REC_MS, SEND_PROOF_BACK_MS, USAGE_FILE, USAGE_REFRESH_MS, USAGE_STALE_MS, USAGE_WARN, USAGE_TRACK_W, USAGE_TRACK_H, usageFill, usageLeft, parseUsage, usageTip, unwrapTags, clipLong, moreLabel, LONG_LINES, LONG_CHARS, mdText, mdBlocks, MD_ITEM, IMG_TOTAL_MAX, pruneImages, diagAppend, DIAG_MAX, appRoot, imgRel, fitImg, bubbleWidth, imgSize, imageDims, imgDir, sniffExt, saveImage, importImage, clipImage, transcriptImages, pendingImagePids, MAX_IMG_BYTES, imgOk, imgLine, splitImgs, bubbleParts, MAX_IMGS, pinStep, PIN_SLACK, JUMP_MIN, jumpShown, INPUT_MAX_LINES, quietNow, PO_OTHER, cleanPoId, poId, poProject, poList, poFile, leaderOwner, choosePick, composeChat, parseMention, enterIntent, needsNewline, strayBreak, imeHold, holdShown, strayHeld, editCore, strayAt, withoutAt, replacedAt, enterPending, atTextEnd, HELD_BREAK_MS, TL_GAP_MS, timeline, groupTimeline, unreadCount, seenNext, CHAT_FILTERS, filterEntries, filterCounts, decisionClosed, tlKey, tlFollow, atBottom, chatHtml, chatRecord, setChatStatus, mineNote, mineActs, ENTER_TTL_MS, liveStatus, badgeTurn, cleanText, promptTail, promptSame, PROMPT_TIMER, typingNow, workStates, typingLabel, LABEL_BLOCKED, LABEL_WORKING, LABEL_TEAM, LABEL_GRACE, selRangeOf, bubbleCap, chatColW, BUBBLE_SHARE, BUBBLE_SIDE, typingSync, leaderSaid, graceKey, busyAddrs, TYPING_GRACE_MS, statusSig, promptOptions, promptSig, inputHas, keepWaiting, snapBase, snapStep, SNAP_TTL_MS, tlId, CHAT_KINDS, CHAT_STATUS, dockTarget, decisionOptions, poRecommend, decisionLayout, decisionView, mdPlain, decisionHints, mentionQuery, leaderMenu, chatTarget, parsePoLines, hookLine, readPo, markAnswered, waitingKind, leaderName, rememberNames, liveName, parseBody, toParts, escapeHtml, inlineSegs, linkLabel, linkRef, enrich, parseLines, openAsk, summarize, collect, findPo, answerLine, inboxDir, KINDS, pinCall, COST_KRW_RATE, COST_KRW_NOTE, sendFollow, SEND_FOLLOW_MS, settlePick, staleDrafts, PICK_GRACE_MS, DRAFT_GRACE_MS, DRAFT_KEY_MS, draftWiped, swapDraft, ROOM_DRAFTS_MAX, entryLeader, roomLeaders, settleLeader, aliveLeaders, leaderEntries, roomWorking, REMOTE_CMD, REMOTE_POLLS, REMOTE_POLL_MS, remoteBlock, remoteScreen, remoteNote, SOLO_DIR, soloEnabled, readSolo, setSolo, SOLO_FLAG, soloFile, decisionGroups, groupAnswer, dropChat, REMOTE_DIR, remoteRecFile, termPid, procStart, bridgeState, readRemoteRec, clearRemote, markRemote, checkRemote, remoteRooms, FONT_BASE, FONT_KEY, FONT_MIN, FONT_MAX, fontOverride, fontScale, NOTICE_KINDS, isNotice, noticeText, hcSender, HC_REPORT_MS, hcSame, CHAT_DRAFT_FILE, DRAFT_FOCUS_MS, DRAFT_KEEP_MS, chatDraftPath, chatDraftSnap, chatDraftWrite, chatDraftRead, chatDraftPart, DRAFT_PART_STALE_MS };
 
 if (require.main === module) {
   // `node inbox.cjs`            -> the panel's data (JSON)
@@ -2615,6 +2706,7 @@ if (require.main === module) {
   loadNames(); // every subcommand reads the profile (hub folder, id pattern); a broken one is reported in the data (`profileError`)
   const shown = (p) => { let d = null; try { const buf = fs.readFileSync(p).subarray(0, 65536); d = imgSize(buf); } catch {} return { path: p || null, ...(d ? { w: d[0], h: d[1] } : {}) }; };
   if (cmd === "clipimg") process.stdout.write(JSON.stringify(shown(clipImage())));
+  else if (cmd === "shell") runShell(process.argv[4] ?? "", arg).then((r) => process.stdout.write(JSON.stringify({ ...r, text: shellBubble(r) }))).catch(() => process.stdout.write(JSON.stringify({ text: "" })));
   else if (cmd === "cliptext") { const x = clipText(); process.stdout.write(JSON.stringify({ text: typeof x === "string" && x.length <= CLIP_TEXT_MAX ? x : null })); }
   else if (cmd === "diag") { try { diagAppend(JSON.parse(arg)); } catch {} process.stdout.write("{}"); }
   else if (cmd === "draft-read") { let r = null; try { r = chatDraftRead(); } catch {} process.stdout.write(JSON.stringify(r ?? { rooms: {}, focus: false })); }

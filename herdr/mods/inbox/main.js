@@ -531,7 +531,7 @@ function timeline(room, leaders, says, mine, waits = [], now = 0) {
 // status follows the real outcome: sending (pasted, Enter on its way) -> sent | noenter (pasted, Enter did not go);
 // opening (no PO pane yet, sent by itself once it opens) -> nopane (it did not open in time); held (PO blocked: pasted only); gone (the Enter button found
 // the pasted line no longer in the PO's input: send it again); failed (paste failed).
-const CHAT_KINDS = ["answer", "verify", "choice", "chat"];
+const CHAT_KINDS = ["answer", "verify", "choice", "chat", "shell"];
 const CHAT_STATUS = ["sending", "opening", "sent", "noenter", "held", "gone", "nopane", "failed"];
 // Control characters (except line break and tab), zero-width and bidi-override characters out of text that is shown or sent: a PO screen read
 // back with `hc read` or a typed line must not carry terminal escapes or text-direction tricks into the desk or the PO's input.
@@ -657,6 +657,17 @@ function inputHas(screen, line) {
 // A desk line that is a shell command for the PO's own prompt ("!ls": Claude Code's bash mode starts with "!"). null for any other text,
 // "" for a bare "!"; "!!" is not one. The command is the rest of the line, trimmed.
 const bangCommand = (text) => { const m = /^\s*!(?!!)([\s\S]*)$/.exec(String(text ?? "")); return m ? m[1].trim() : null; };
+// #163: UI mode runs a desk line that starts with "!" as a shell command in the PO's working folder (it is NOT sent to the PO).
+// shellIntent(text): {mode: "run", cmd} for "!cmd", {mode: "hint"} for a lone "!" (or "!" + blanks), {mode: "escape", text} for "\!..." (the person wants a literal "!":
+// the backslash is dropped and the text goes to the PO as usual), null for anything else ("!!" included: it was never a command).
+function shellIntent(text) {
+  const s = String(text ?? "");
+  const esc = /^\s*\\(![\s\S]*)$/.exec(s);
+  if (esc) return { mode: "escape", text: esc[1] };
+  const cmd = bangCommand(s);
+  if (cmd === null) return null;
+  return cmd ? { mode: "run", cmd } : { mode: "hint" };
+}
 // What stands in the PO's input box on its screen: the text after the last prompt mark (❯ > ›) among the last 14 lines (box borders ignored), "" for an empty
 // box, null when no prompt line is there. A dim placeholder hint reads as text (colors are not on the screen), so the desk then refuses: it never types over text.
 function promptInput(screen) {
@@ -1784,6 +1795,7 @@ export default class Inbox extends View {
     this.sentAt = 0; // the last send (ms)
     this.uid = Math.random().toString(36).slice(2, 8); // this copy of the desk (the badge lease, record ids)
     this.seq = 0;
+    this.shellBusy = false; // #163: a UI-mode '!' command is running
     this.bangBusy = false; // a '!' command is being checked (screen read) before it is pasted
     this.opening = new Set(); // PO terminals a send is waiting on (their pane is opening): one send per PO at a time
     this.backs = new Map(); // record id -> the pane that had the keyboard before the send (given back after Enter)
@@ -3814,6 +3826,45 @@ export default class Inbox extends View {
     });
   }
 
+  // #163: UI mode, a desk line "!cmd" is run as a shell command in the PO terminal's working folder (terminal cwd, else its pane's; home when unknown, said in the
+  // bubble) and the result is added to the chat as a bubble (kind "shell", kept in the same in-app chat list as the person's other lines, not in ~/.herdr-inbox).
+  // Nothing goes to the PO. The run is a child process of inbox.cjs (`shell`): stdin closed, 30 s limit, output tail-cut, so the UI never waits on it.
+  sendShell(c, po, p, pics, sh, room) {
+    const say = (m) => { this.say(m, true); try { c.notify(); } catch {} };
+    if (!room || room === PO_OTHER) { say("방을 먼저 고르세요. '!' 명령은 방(PO)의 작업 폴더에서 실행합니다."); return; }
+    if (sh.mode === "hint") { say("'!' 뒤에 실행할 명령을 적으세요. 예: !git status"); return; }
+    if (p.to.length) { say("'!' 명령은 @멘션과 함께 쓸 수 없습니다. 멘션을 빼 주세요."); return; }
+    if (pics.length) { say("'!' 명령은 그림과 함께 보낼 수 없습니다."); return; }
+    if (this.shellBusy) { say("앞의 '!' 명령이 아직 실행 중입니다. 끝난 뒤에 다시 보내세요."); return; }
+    let cwd = "";
+    try {
+      cwd = this.liveTerms().find((x) => x.address === po)?.cwd || (panes() ?? []).find((x) => x.terminal === po)?.cwd || "";
+    } catch {}
+    this.shellBusy = true;
+    this.wipe("chat", this.chat);
+    this.menu = null;
+    this.say(`'!' 명령을 실행하는 중입니다: ${cutHead(sh.cmd, 60)}`);
+    const finish = (cx, body) => {
+      this.shellBusy = false;
+      if (body) {
+        this.record({ text: body, po: room, kind: "shell", to: "", tos: [] }, "sent");
+        this.sentAt2 = Date.now();
+        this.msg = null;
+      } else this.say("'!' 명령을 실행하지 못했습니다.", true);
+      try { cx.notify(); } catch {}
+    };
+    try {
+      c.spawn((cx) => (async () => {
+        let body = "";
+        try {
+          const r = await exec("node", [HELPER(), "shell", cwd, sh.cmd], { timeout: 45000 });
+          body = String(JSON.parse(r.stdout)?.text ?? "");
+        } catch {}
+        finish(cx, body);
+      })().catch(() => finish(cx, "")));
+    } catch { this.shellBusy = false; say("'!' 명령을 실행하지 못했습니다."); }
+  }
+
   // The checks that need no screen read: the PO's pane is open and the PO is neither working nor on a question. "" when it may go on, else the reason.
   bangGate(po) {
     let hasPane = false;
@@ -3886,7 +3937,10 @@ export default class Inbox extends View {
       return;
     }
     const po = tgt.po;
-    if (bangCommand(p.text) !== null) { this.sendBang(c, po, p, pics); return; }
+    const sh = shellIntent(p.text);
+    if (sh?.mode === "escape") p = { ...p, text: sh.text }; // "\!text": the backslash is dropped, the rest goes to the PO as a normal message (never a command)
+    else if (this.mained && sh) { this.sendShell(c, po, p, pics, sh, v.pick); return; } // #163: UI mode runs "!cmd" itself
+    else if (bangCommand(p.text) !== null) { this.sendBang(c, po, p, pics); return; }
     try {
       // The PO reads a picture from its file: each path goes in the message as a line it can open with the Read tool.
       const line = [p.text, ...pics.map((x) => imgLine(x.path))].filter(Boolean).join("\n");
