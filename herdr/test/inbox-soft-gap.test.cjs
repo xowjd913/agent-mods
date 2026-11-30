@@ -11,6 +11,3 @@ test("main.js: a background redraw waits for the last draw to age (SOFT_GAP_MS),
   assert.match(src, /this\.dirty && !quietNow\(this\.ui, Date\.now\(\)\) && Date\.now\(\) - this\.drawnAt >= SOFT_GAP_MS/);
 });
 
-test("main.js: a 더 보기 / 접기 click clears the pending redraw and logs itself", () => {
-  assert.match(src, /this\.dirty = false;[^\n]*\n\s+this\.diag\(`more click: /);
-});

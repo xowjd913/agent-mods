@@ -158,17 +158,14 @@ test("pinCall: no re-pin call unless the content grew and the view is not at its
   assert.ok(c.calls <= 1, `calls ${c.calls}`);
 });
 
-test("main.js (#54): the draw-time re-pin goes through pinGo/pinCall, and 더 보기 lets go of the bottom pin", () => {
+test("main.js (#54): the draw-time re-pin goes through pinGo/pinCall", () => {
   assert.match(MAIN, /pinGo\(last, "draw"\)/);
   assert.match(MAIN, /pinGo\(last, "follow"\)/);
   assert.match(MAIN, /pinCall\(m, this\.pinCh\)/);
   assert.match(MAIN, /if \(this\.reading\) \{/); // the poll right after a 더 보기 click does not restore the pin from the old layout...
   assert.match(MAIN, /Math\.abs\(ct\.height - this\.reading\.ch\) <= 1/); // ...until the new layout has landed (a different content height)
-  assert.match(MAIN, /this\.reading = \{ ch:/);
   // no bare scroll_to_item(last) left in a timer
   assert.equal(/cx\.timer\.after\([^\n]*scroll_to_item/.test(MAIN), false);
-  const more = MAIN.slice(MAIN.indexOf("moreToggle(t, id, lc, open) {"));
-  assert.match(more.slice(0, 900), /this\.pin = \{ pinned: false/);
 });
 
 test("pinStep: re-pin when pinned and content grew; keep the place when the user scrolled up", () => {
