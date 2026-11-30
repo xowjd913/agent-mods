@@ -10,6 +10,9 @@ const I = require("../mods/inbox/inbox.cjs");
 const mainSrc = fs.readFileSync(path.join(__dirname, "../mods/inbox/main.js"), "utf8").replace(/\r\n/g, "\n");
 const slice = (head, next) => { const a = mainSrc.indexOf(head), b = mainSrc.indexOf(next, a + 1); assert.ok(a > 0 && b > a, head); return mainSrc.slice(a, b); };
 
+// The runShell tests below run POSIX shell lines (pwd, a #!/bin/sh stub); the app runs on macOS, and Windows cmd.exe has neither.
+const WIN = process.platform === "win32" ? "POSIX 셸 명령이라 Windows 에서는 건너뜀" : false;
+
 test("#163 shellIntent: !cmd 는 실행, 홀로 ! 는 안내, \\! 는 이스케이프, !! 와 보통 글은 아니다", () => {
   assert.deepEqual(I.shellIntent("!git status"), { mode: "run", cmd: "git status" });
   assert.deepEqual(I.shellIntent("  ! ls -la "), { mode: "run", cmd: "ls -la" });
@@ -63,7 +66,7 @@ test("#163 shellBubble: 명령이 맨 위, 폴더·계정, 출력, 종료 코드
   assert.ok(!I.shellBubble({ cmd: "x", dir: "/w", code: 0, out: "a```b" }).slice(4).includes("a```b")); // a fence in the output cannot close the bubble's fence
 });
 
-test("#163 runShell: 작업 폴더에서 stdout+stderr 와 종료 코드를 받는다", async () => {
+test("#163 runShell: 작업 폴더에서 stdout+stderr 와 종료 코드를 받는다", { skip: WIN }, async () => {
   const d = fs.mkdtempSync(path.join(os.tmpdir(), "shell163-"));
   const r = await I.runShell("pwd; echo err 1>&2; exit 3", fs.realpathSync(d), { bins: [] });
   assert.equal(r.code, 3);
@@ -73,7 +76,7 @@ test("#163 runShell: 작업 폴더에서 stdout+stderr 와 종료 코드를 받�
   assert.equal(r.account, "");
 });
 
-test("#163 runShell: 폴더를 모르면(없거나 상대 경로) 홈에서 실행하고 알린다", async () => {
+test("#163 runShell: 폴더를 모르면(없거나 상대 경로) 홈에서 실행하고 알린다", { skip: WIN }, async () => {
   const home = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "home163-")));
   for (const cwd of ["", "rel/path", "/no/such/folder/163"]) {
     const r = await I.runShell("pwd", cwd, { home, bins: [] });
@@ -97,7 +100,7 @@ test("#163 runShell: 시간이 지나면 죽이고 timedOut", async () => {
   assert.match(I.shellBubble(r), /시간 초과/);
 });
 
-test("#163 runShell: 계정 줄은 gh-account resolve --json 의 답으로 만든다(가짜 도구)", async () => {
+test("#163 runShell: 계정 줄은 gh-account resolve --json 의 답으로 만든다(가짜 도구)", { skip: WIN }, async () => {
   const d = fs.mkdtempSync(path.join(os.tmpdir(), "ghacct163-"));
   const bin = path.join(d, "gh-account");
   fs.writeFileSync(bin, `#!/bin/sh\n[ "$1" = resolve ] && echo '{"repo":"o/r","account":"acct-b","by":"rule","match":"o/*"}'\n`, { mode: 0o755 });
