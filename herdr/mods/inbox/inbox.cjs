@@ -2044,9 +2044,9 @@ function typingNow(terms, room, memo, track = null, now = 0, subs = null) {
     leaders.push({ who: `l:${n}`, name: leaderName(n, t, memo), label: typingLabel(states, t.address), ...(subs ? { addr: t.address } : {}) });
   }
   leaders.sort((a, b) => (a.name < b.name ? -1 : a.name > b.name ? 1 : 0));
-  return [...out, ...leaders, ...(subs ? crewRows(list, room, subs, now) : [])]; // #169: team members and subagents under the room's leaders
+  return [...out, ...leaders, ...(subs ? crewRows(list, room, subs, now) : [])]; // #171: team members and subagents under the room's leaders
 }
-// #169-begin group-chat look: role avatars, the current-step line, the 완료 card and the fold line (pure; copied verbatim into inbox/main.js, a test keeps both the same)
+// #171-begin group-chat look: role avatars, the current-step line, the 완료 card and the fold line (pure; copied verbatim into inbox/main.js, a test keeps both the same)
 // The role of a team member by its hc name: dev-* / worker-* -> 개발자, review-* -> 검토자, anything else under a leader -> 팀원. `glyph` is the letter in its avatar.
 const ROLES = { dev: { label: "개발자", glyph: "개" }, review: { label: "검토자", glyph: "검" }, member: { label: "팀원", glyph: "팀" }, sub: { label: "서브에이전트", glyph: "서" } };
 function roleOf(name) {
@@ -2122,7 +2122,7 @@ function crewRows(terms, room, subs, now = 0) {
   for (const s of sub.slice(0, SUB_ROWS)) out.push({ who: `s:${s.addr}#${s.id}`, name: s.name, role: "sub", glyph: ROLES.sub.glyph, addr: "", label: LABEL_WORKING });
   return out;
 }
-// The short task id of a 완료 card: the report's PR / issue number (#169) when its link has one, else the leader's hc name without the agent prefix.
+// The short task id of a 완료 card: the report's PR / issue number (#171) when its link has one, else the leader's hc name without the agent prefix.
 function taskId(e) {
   const m = /#\d+$/.exec(String(e?.it?.linkRef ?? ""));
   return m ? m[0] : String(e?.leader ?? "").replace(/^[a-z]+-(?=.)/, "");
@@ -2130,7 +2130,7 @@ function taskId(e) {
 const isDoneCard = (e) => isNotice(e) && e.it.kind === "done";
 // The one-line result of a 완료 card (the notice text without the leader's name and the kind word).
 const doneResult = (it) => noticeText("", "완료", it).replace(/^완료(?: · )?/, "");
-// Folds old announcements: a run of 2+ neighbouring notice rows of ONE leader (resume / stop notices and finished 완료 cards) becomes one
+// Folds old announcements: a run of 2+ neighbouring notice rows (any leaders) (resume / stop notices and finished 완료 cards) becomes one
 // {who: "fold", key, n (완료 cards), m (other notices), hidden: [entries]}. Never folded: a leader's newest row of any kind, its newest 완료 card, a waiting row,
 // anything that is not a notice, and a row `keep(e)` asks to keep (an opened card). `open(key)` says that a fold is expanded: its rows follow the fold line.
 function foldRuns(entries, open = () => false, keep = () => false) {
@@ -2145,7 +2145,7 @@ function foldRuns(entries, open = () => false, keep = () => false) {
   const out = [];
   for (let i = 0; i < list.length;) {
     let j = i;
-    while (j < list.length && foldable(list[j], j) && (j === i || list[j].leader === list[i].leader)) j++;
+    while (j < list.length && foldable(list[j], j)) j++;
     if (j - i >= 2) {
       const hidden = list.slice(i, j);
       const n = hidden.filter(isDoneCard).length;
@@ -2159,7 +2159,7 @@ function foldRuns(entries, open = () => false, keep = () => false) {
   return out;
 }
 const foldLabel = (n, m) => [n > 0 ? `작업 ${n}개` : "", m > 0 ? `중간 메시지 ${m}개` : ""].filter(Boolean).join(" · ");
-// #169-end
+// #171-end
 // #69: the rooms with work going on, as a Set of room ids (a PO's id, or PO_OTHER): a room is working when its PO, a leader of it, or a team
 // member below them is "working" right now. Status only (the terminals the poll already reads), no grace: it goes out as soon as all stop.
 // Waiting for an approval ("blocked") is not working: the room's red count / "질문" chip says that.

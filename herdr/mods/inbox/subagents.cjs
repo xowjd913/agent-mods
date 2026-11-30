@@ -30,14 +30,16 @@ const cleanType = (v) => String(v ?? "").replace(CTRL, " ").trim().slice(0, TYPE
 const cleanDesc = (v) => String(v ?? "").replace(CTRL, " ").replace(/\s+/g, " ").trim().slice(0, DESC_MAX);
 
 // The task name the Agent tool was given (its `description`), or "". Claude keeps it in <session transcript minus .jsonl>/subagents/agent-<id>.meta.json.
-function readDesc(payload) {
-  try {
-    const t = String(payload?.transcript_path ?? "");
-    if (!t.endsWith(".jsonl") || !SAFE.test(String(payload.agent_id ?? ""))) return "";
-    const meta = path.join(t.slice(0, -6), "subagents", `agent-${payload.agent_id}.meta.json`);
-    return cleanDesc(JSON.parse(fs.readFileSync(meta, "utf8")).description);
-  } catch { return ""; }
+function metaPath(payload) {
+  const t = String(payload?.transcript_path ?? "");
+  if (!t.endsWith(".jsonl") || !SAFE.test(String(payload?.agent_id ?? ""))) return "";
+  const meta = path.join(t.slice(0, -6), "subagents", `agent-${payload.agent_id}.meta.json`);
+  return meta.length <= 600 ? meta : "";
 }
+function descAt(meta) {
+  try { return meta ? cleanDesc(JSON.parse(fs.readFileSync(meta, "utf8")).description) : ""; } catch { return ""; }
+}
+function readDesc(payload) { return descAt(metaPath(payload)); }
 function sleepMs(ms) { try { Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms); } catch {} }
 function waitDesc(payload) {
   for (let i = 0; i < META_TRIES; i++) {
@@ -54,7 +56,8 @@ function parseRecord(text) {
     const o = JSON.parse(text);
     if (!o || typeof o !== "object") return null;
     const num = (n) => (Number.isFinite(n) && n >= 0 ? Math.floor(n) : 0);
-    return { type: cleanType(o.type), desc: cleanDesc(o.desc), state: o.state === "done" ? "done" : "running", started: num(o.started), ended: num(o.ended) };
+    const meta = typeof o.meta === "string" && o.meta.endsWith(".meta.json") && o.meta.length <= 600 ? o.meta : "";
+    return { type: cleanType(o.type), desc: cleanDesc(o.desc), ...(meta ? { meta } : {}), state: o.state === "done" ? "done" : "running", started: num(o.started), ended: num(o.ended) };
   } catch { return null; }
 }
 // Is the record still worth showing at `now`?
@@ -113,12 +116,13 @@ function record(env, payload, now = Date.now()) {
     if (!file) return null;
     let rec;
     if (ev === "SubagentStart") {
-      rec = { type: cleanType(payload.agent_type), desc: waitDesc(payload), state: "running", started: now, ended: 0 };
+      const meta = metaPath(payload); // kept so the reader can fill a description Claude wrote after the wait (#171)
+      rec = { type: cleanType(payload.agent_type), desc: waitDesc(payload), ...(meta ? { meta } : {}), state: "running", started: now, ended: 0 };
     } else {
       let old = null;
       try { old = parseRecord(fs.readFileSync(file, "utf8")); } catch {}
       if (!old) return null;
-      rec = { type: old.type || cleanType(payload.agent_type), desc: old.desc || readDesc(payload), state: "done", started: old.started, ended: now };
+      rec = { type: old.type || cleanType(payload.agent_type), desc: old.desc || readDesc(payload), ...(old.meta ? { meta: old.meta } : {}), state: "done", started: old.started, ended: now };
     }
     writeAtomic(file, rec);
     prune(termDir(dir, id), now);
@@ -134,7 +138,7 @@ function readAll(dir = inboxDir(), now = Date.now()) {
   try { ids = fs.readdirSync(path.join(dir, DIR)); } catch { return out; }
   for (const tid of ids) {
     if (!SAFE.test(tid)) continue;
-    const list = readTerminal(path.join(dir, DIR, tid)).filter((it) => fresh(it.rec, now)).map((it) => ({ id: it.id, ...it.rec }));
+    const list = readTerminal(path.join(dir, DIR, tid)).filter((it) => fresh(it.rec, now)).map((it) => { const { meta, ...r } = it.rec; return { id: it.id, ...r, desc: r.desc || (r.state === "running" ? descAt(meta) : "") }; }); // #171: a running one whose description came late
     list.sort((a, b) => b.started - a.started || (a.id < b.id ? -1 : 1));
     if (list.length) out[tid] = list.slice(0, MAX_PER_TERMINAL);
   }

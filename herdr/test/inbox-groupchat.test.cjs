@@ -1,5 +1,5 @@
 // node --test herdr/test/inbox-groupchat.test.cjs
-// #169: group-chat look of the UI-mode inbox: role avatars, the grey step line, the 완료 card, the fold line (pure functions + source shape of main.js).
+// #171: group-chat look of the UI-mode inbox: role avatars, the grey step line, the 완료 card, the fold line (pure functions + source shape of main.js).
 const test = require("node:test");
 const assert = require("node:assert/strict");
 const fs = require("fs");
@@ -74,7 +74,7 @@ const doneE = (leader, key, ms, o = {}) => ({ who: `l:${leader}`, leader, key, m
 const noteE = (leader, key, ms, kind = "resume") => ({ who: `l:${leader}`, leader, key, ms, it: { kind, title: kind, body: "" } });
 
 test("taskId / isDoneCard / doneResult", () => {
-  assert.equal(I.taskId(doneE("lead-x", "k", 1, { linkRef: "PR #169" })), "#169");
+  assert.equal(I.taskId(doneE("lead-x", "k", 1, { linkRef: "PR #171" })), "#171");
   assert.equal(I.taskId(doneE("lead-x", "k", 1)), "x");
   assert.ok(I.isDoneCard(doneE("lead-x", "k", 1)));
   assert.ok(!I.isDoneCard(noteE("lead-x", "k", 1)));
@@ -99,17 +99,20 @@ test("foldRuns: 2+ old announcements of one leader fold; the newest 완료 card,
   assert.ok(I.foldRuns(waiting).every((e) => e.who !== "fold"));
 });
 
-test("foldRuns: runs of different leaders and a single old notice do not fold; empty input is fine", () => {
+test("foldRuns: neighbouring old notices of different leaders fold too; a single old notice does not; empty input is fine", () => {
   const list = [noteE("lead-a", "1", 1), noteE("lead-b", "2", 2), noteE("lead-a", "3", 3), noteE("lead-b", "4", 4)];
-  assert.ok(I.foldRuns(list).every((e) => e.who !== "fold"));
+  const f = I.foldRuns(list);
+  assert.equal(f[0].who, "fold"); // 1,2 fold (3 and 4 are each leader's newest row)
+  assert.deepEqual(f.slice(1).map((e) => e.key), ["3", "4"]);
+  assert.ok(I.foldRuns([noteE("lead-a", "1", 1), doneE("lead-a", "2", 2)]).every((e) => e.who !== "fold"));
   assert.deepEqual(I.foldRuns(null), []);
   assert.deepEqual(I.foldRuns([]), []);
   assert.equal(I.foldLabel(0, 0), "");
   assert.equal(I.foldLabel(0, 3), "중간 메시지 3개");
 });
 
-test("main.js uses the same #169 block as inbox.cjs, and wires fold, 완료 card, step line and subagents", () => {
-  const cut = (s) => s.slice(s.indexOf("// #169-begin"), s.indexOf("// #169-end"));
+test("main.js uses the same #171 block as inbox.cjs, and wires fold, 완료 card, step line and subagents", () => {
+  const cut = (s) => s.slice(s.indexOf("// #171-begin"), s.indexOf("// #171-end"));
   assert.ok(cut(cjs).length > 500);
   assert.equal(cut(src), cut(cjs));
   assert.match(src, /foldRuns\(shownRows/);
@@ -119,4 +122,21 @@ test("main.js uses the same #169 block as inbox.cjs, and wires fold, 완료 card
   assert.match(src, /\["get", a, "--json"\]/); // the step comes from hc get, never from the screen
   assert.match(src, /"subagents"\]/);
   assert.match(src, /this\.foldOpen = new Set\(\)/);
+});
+
+test("subagents.readAll: a running subagent whose description file appears after the start shows that description (#171)", () => {
+  const fs = require("fs"), os = require("os"), path = require("path");
+  const S = require("../mods/inbox/subagents.cjs");
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "sub171-"));
+  const tdir = fs.mkdtempSync(path.join(os.tmpdir(), "tr171-"));
+  const transcript = path.join(tdir, "s.jsonl");
+  const payload = { hook_event_name: "SubagentStart", agent_id: "aabc", agent_type: "general-purpose", transcript_path: transcript };
+  const now = Date.now();
+  S.record({ HERDR_INBOX_DIR: dir, HC_TERMINAL_ID: "t9" }, payload, now);
+  const before = S.readAll(dir, now).t9[0];
+  assert.equal(before.desc, "");
+  fs.mkdirSync(path.join(tdir, "s", "subagents"), { recursive: true });
+  fs.writeFileSync(path.join(tdir, "s", "subagents", "agent-aabc.meta.json"), JSON.stringify({ description: "PO 보고 누락 수정" }));
+  assert.equal(S.readAll(dir, now).t9[0].desc, "PO 보고 누락 수정");
+  assert.equal("meta" in S.readAll(dir, now).t9[0], false);
 });

@@ -1114,9 +1114,9 @@ function typingNow(terms, room, memo, track = null, now = 0, subs = null) {
     leaders.push({ who: `l:${n}`, name: leaderName(n, t, memo), label: typingLabel(states, t.address), ...(subs ? { addr: t.address } : {}) });
   }
   leaders.sort((a, b) => (a.name < b.name ? -1 : a.name > b.name ? 1 : 0));
-  return [...out, ...leaders, ...(subs ? crewRows(list, room, subs, now) : [])]; // #169: team members and subagents under the room's leaders
+  return [...out, ...leaders, ...(subs ? crewRows(list, room, subs, now) : [])]; // #171: team members and subagents under the room's leaders
 }
-// #169-begin group-chat look: role avatars, the current-step line, the 완료 card and the fold line (pure; copied verbatim into inbox/main.js, a test keeps both the same)
+// #171-begin group-chat look: role avatars, the current-step line, the 완료 card and the fold line (pure; copied verbatim into inbox/main.js, a test keeps both the same)
 // The role of a team member by its hc name: dev-* / worker-* -> 개발자, review-* -> 검토자, anything else under a leader -> 팀원. `glyph` is the letter in its avatar.
 const ROLES = { dev: { label: "개발자", glyph: "개" }, review: { label: "검토자", glyph: "검" }, member: { label: "팀원", glyph: "팀" }, sub: { label: "서브에이전트", glyph: "서" } };
 function roleOf(name) {
@@ -1192,7 +1192,7 @@ function crewRows(terms, room, subs, now = 0) {
   for (const s of sub.slice(0, SUB_ROWS)) out.push({ who: `s:${s.addr}#${s.id}`, name: s.name, role: "sub", glyph: ROLES.sub.glyph, addr: "", label: LABEL_WORKING });
   return out;
 }
-// The short task id of a 완료 card: the report's PR / issue number (#169) when its link has one, else the leader's hc name without the agent prefix.
+// The short task id of a 완료 card: the report's PR / issue number (#171) when its link has one, else the leader's hc name without the agent prefix.
 function taskId(e) {
   const m = /#\d+$/.exec(String(e?.it?.linkRef ?? ""));
   return m ? m[0] : String(e?.leader ?? "").replace(/^[a-z]+-(?=.)/, "");
@@ -1200,7 +1200,7 @@ function taskId(e) {
 const isDoneCard = (e) => isNotice(e) && e.it.kind === "done";
 // The one-line result of a 완료 card (the notice text without the leader's name and the kind word).
 const doneResult = (it) => noticeText("", "완료", it).replace(/^완료(?: · )?/, "");
-// Folds old announcements: a run of 2+ neighbouring notice rows of ONE leader (resume / stop notices and finished 완료 cards) becomes one
+// Folds old announcements: a run of 2+ neighbouring notice rows (any leaders) (resume / stop notices and finished 완료 cards) becomes one
 // {who: "fold", key, n (완료 cards), m (other notices), hidden: [entries]}. Never folded: a leader's newest row of any kind, its newest 완료 card, a waiting row,
 // anything that is not a notice, and a row `keep(e)` asks to keep (an opened card). `open(key)` says that a fold is expanded: its rows follow the fold line.
 function foldRuns(entries, open = () => false, keep = () => false) {
@@ -1215,7 +1215,7 @@ function foldRuns(entries, open = () => false, keep = () => false) {
   const out = [];
   for (let i = 0; i < list.length;) {
     let j = i;
-    while (j < list.length && foldable(list[j], j) && (j === i || list[j].leader === list[i].leader)) j++;
+    while (j < list.length && foldable(list[j], j)) j++;
     if (j - i >= 2) {
       const hidden = list.slice(i, j);
       const n = hidden.filter(isDoneCard).length;
@@ -1229,7 +1229,7 @@ function foldRuns(entries, open = () => false, keep = () => false) {
   return out;
 }
 const foldLabel = (n, m) => [n > 0 ? `작업 ${n}개` : "", m > 0 ? `중간 메시지 ${m}개` : ""].filter(Boolean).join(" · ");
-// #169-end
+// #171-end
 // #69: the rooms with work going on, as a Set of room ids (a PO's id, or PO_OTHER): a room is working when its PO, a leader of it, or a team
 // member below them is "working" right now. Status only (the terminals the poll already reads), no grace: it goes out as soon as all stop.
 // Waiting for an approval ("blocked") is not working: the room's red count / "질문" chip says that.
@@ -1681,7 +1681,7 @@ function restartClearCheck(recs, since) {
   return (recs ?? []).some((x) => x && Number(x.ms) >= Number(since)) ? "text" : "clean";
 }
 // chat:end
-const STEP_TTL_MS = 4000, STEP_TIMEOUT_MS = 3000, SUB_EVERY = 3; // #169: the step line is read again after 4 s; a `hc get` that takes 3 s gives no line; subagents are read every 3rd status poll
+const STEP_TTL_MS = 4000, STEP_TIMEOUT_MS = 3000, SUB_EVERY = 3; // #171: the step line is read again after 4 s; a `hc get` that takes 3 s gives no line; subagents are read every 3rd status poll
 const NEW_SPACE_OK = () => window()?.platform === "macos"; // the folder picker is osascript, so the "새 스페이스" button exists only on macOS
 // A notice says "터미널(<address>)" for a solo room (there is no PO there); every other notice keeps "PO(<address>)". The same for the few fixed phrases
 // the shared blocks use ("PO 터미널", "이 PO를", "PO가").
@@ -1852,7 +1852,7 @@ function tint(t, name) {
   return pool[h % pool.length];
 }
 
-// #169: a fixed tint per role (not per name), from the theme's own colors
+// #171: a fixed tint per role (not per name), from the theme's own colors
 const roleTint = (t, key) => (key === "dev" ? t.ansi4 : key === "review" ? t.ansi5 : key === "sub" ? t.ansi6 : t.ansi3) || t.muted;
 
 const safeProps = () => { try { return props() ?? {}; } catch { return {}; } };
@@ -2006,9 +2006,9 @@ export default class Inbox extends View {
     this.debounced = false;
     this.again = false; // a load was asked for while one ran: run it again when that one ends
     this.sig = null; // statusSig of the terminals at the last status poll
-    this.steps = new Map(); // #169: terminal address -> {msg, at, busy}: the current step (hc get status.msg) of the busy terminals
-    this.subs = {}; this.subSig = "{}"; this.subTick = 0; // #169: `inbox.cjs subagents` ({address: [...]}), read every few polls
-    this.foldOpen = new Set(); // #169: the fold lines the person opened (not saved)
+    this.steps = new Map(); // #171: terminal address -> {msg, at, busy}: the current step (hc get status.msg) of the busy terminals
+    this.subs = {}; this.subSig = "{}"; this.subTick = 0; // #171: `inbox.cjs subagents` ({address: [...]}), read every few polls
+    this.foldOpen = new Set(); // #171: the fold lines the person opened (not saved)
     this.typingAt = new Map(); // leader hc name -> {at, rep, stop, on}: who worked lately (the grace of the "···" bubble), see typingSync
     this.load(cx);
     this.loadDraft();
@@ -2537,7 +2537,7 @@ export default class Inbox extends View {
     try {
       const terms = this.liveTerms(), now = Date.now();
       this.syncTyping(terms, now);
-      try { this.loadSteps?.(cx, terms); if (++this.subTick % SUB_EVERY === 1) this.loadSubs?.(cx); } catch {} // #169: the step lines and subagents never break the poll
+      try { this.loadSteps?.(cx, terms); if (++this.subTick % SUB_EVERY === 1) this.loadSubs?.(cx); } catch {} // #171: the step lines and subagents never break the poll
       sig = `${statusSig(terms, remoteRooms(this.rc))}\n~${graceKey(this.typingAt, now)}`; // the grace running out changes this, so the dots are redrawn away
     } catch { return; }
     if (sig === this.sig) return;
@@ -2550,7 +2550,7 @@ export default class Inbox extends View {
 
   refreshMs() { return this.windowed || this.paned ? WINDOW_REFRESH_MS : PANE_REFRESH_MS; }
 
-  // #169: the grey step line under a working bubble: `hc get <address> --json` status.msg of the busy terminals only, cached per address (STEP_TTL_MS), a short
+  // #171: the grey step line under a working bubble: `hc get <address> --json` status.msg of the busy terminals only, cached per address (STEP_TTL_MS), a short
   // timeout, a failure leaves no line. An address that stops being busy is dropped at once, so an old step never stays under a finished row.
   loadSteps(cx, terms) {
     const want = new Set(stepTargets(terms));
@@ -2573,7 +2573,7 @@ export default class Inbox extends View {
       });
     }
   }
-  // #169: the subagents each terminal runs (po-hook records them; `node inbox.cjs subagents`). One read at a time; a failed one keeps what was shown.
+  // #171: the subagents each terminal runs (po-hook records them; `node inbox.cjs subagents`). One read at a time; a failed one keeps what was shown.
   loadSubs(cx) {
     if (this.subBusy) return;
     this.subBusy = true;
@@ -2832,7 +2832,7 @@ export default class Inbox extends View {
     const shown = filterEntries(scope, filter, base);
     const keep = keepWaiting(scope, shown); // a leader still waiting on the person stays visible under any chip
     const shownRows = keep.filter((e, i) => i >= keep.length - MAX_ENTRIES || e.waiting);
-    const entries = groupTimeline(foldRuns(shownRows, (k) => this.foldOpen.has(k), (e) => this.isOpen(e.s, e.it))); // #169: old announcements of a leader fold into one line
+    const entries = groupTimeline(foldRuns(shownRows, (k) => this.foldOpen.has(k), (e) => this.isOpen(e.s, e.it))); // #171: old announcements of a leader fold into one line
     return { terms, solo, tabs, pick, raw, shown, filter, who, choices, counts: filterCounts(scope, base), entries, asks: asks.filter((a) => a.owner === pick), reports: reps.filter((r) => r.owner === pick) };
   }
 
@@ -4688,7 +4688,7 @@ export default class Inbox extends View {
         .when(Boolean(a), (el) => el.child(this.askActions(t, a, cx))));
   }
 
-  // #169: the grey caret line that folds a run of old announcements ("작업 N개 · 중간 메시지 M개"); a click opens / closes it (per window, not saved).
+  // #171: the grey caret line that folds a run of old announcements ("작업 N개 · 중간 메시지 M개"); a click opens / closes it (per window, not saved).
   foldRow(t, e, top) {
     const flip = (_e, c) => { if (this.foldOpen.has(e.key)) this.foldOpen.delete(e.key); else this.foldOpen.add(e.key); c.notify(); };
     return h_flex().id(`fold-${tlId(e.key)}`).flex_none().px(10).pt(top).items_center()
@@ -4698,7 +4698,7 @@ export default class Inbox extends View {
         .child(div().min_w(0).truncate().child(foldLabel(e.n, e.m))));
   }
 
-  // #169: a finished-work report as a bubble under the leader's avatar and name: blue "완료" tag, short task id, the one-line result. A click opens the whole report.
+  // #171: a finished-work report as a bubble under the leader's avatar and name: blue "완료" tag, short task id, the one-line result. A click opens the whole report.
   doneCard(t, e, top, id, when) {
     const open = this.isOpen(e.s, e.it);
     const flip = (_e, c) => { this.toggleOpen(e.s, e.it); this.reveal(this.spot(e.s, e.it)); c.notify(); };
@@ -4722,16 +4722,20 @@ export default class Inbox extends View {
   // One "···" bubble: a PO or leader that is writing now. A plain div (no text view): nothing in it can be selected or steal a drag.
   typingRow(t, x) {
     const po = x.who === "po";
-    const crew = x.who.startsWith("m:") || x.who.startsWith("s:"); // #169: a team member or a subagent: its own role avatar and name
+    const crew = x.who.startsWith("m:") || x.who.startsWith("s:"); // #171: a team member or a subagent: its own role avatar and name
     const color = po ? t.working : crew ? roleTint(t, x.role) : tint(t, x.who.slice(2));
-    const step = x.addr && !x.who.startsWith("s:") ? this.steps.get(x.addr)?.msg ?? "" : ""; // #169: the current step (hc status.msg), "" when none was read
+    let step = x.addr && !x.who.startsWith("s:") ? this.steps.get(x.addr)?.msg ?? "" : ""; // #171: the current step (hc status.msg), "" when none was read
+    if (!step && x.addr && !x.who.startsWith("s:")) { // no status.msg: say which subagents this terminal runs right now
+      const run = subRunning(this.subs, x.addr, Date.now());
+      if (run.length) step = `서브에이전트 ${run.length}개 실행 중 · ${run[0].name}`;
+    }
     return h_flex().id(`typing-${tlId(x.who)}`).flex_none().px(10).pt(18).gap(8).items_start()
       .child(po ? this.circle(t, t.working, x.solo ? String(x.name).slice(0, 1).toUpperCase() : "P") : crew ? this.circle(t, color, x.glyph) : this.avatar(t, x.who.slice(2)))
       .child(v_flex().min_w(0).gap(3)
         .child(div().min_w(0).truncate().text_size(fz(12)).font_semibold().text_color(color).child(po && !x.solo ? "PO" : x.name))
         .child(h_flex().min_w(0).gap(6).items_center()
           .child(v_flex().min_w(0).max_w(this.capOf() ?? "75%").px(14).py(5).gap(2).rounded(12).bg(t.raised).border(1).border_color(t.border)
-            .child(crew ? div().text_size(fz(13)).text_color(t.dim).child("작업 중 ··") : div().text_size(fz(16)).text_color(t.dim).child("···"))
+            .child(po ? div().text_size(fz(16)).text_color(t.dim).child("···") : div().text_size(fz(13)).text_color(t.dim).child("작업 중 ··"))
             .when(Boolean(step), (el) => el.child(div().min_w(0).truncate().text_size(fz(10.5)).text_color(t.dim).child(step))))
           .child(x.label ? div().flex_none().text_size(fz(11)).text_color(x.label === LABEL_BLOCKED ? t.blocked : t.dim).child(x.label) : div())));
   }
