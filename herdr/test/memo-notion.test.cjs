@@ -1,0 +1,121 @@
+// memo 노션 올리기(#165) 단위 테스트: node --test herdr/test/memo-notion.test.cjs
+// 노션 API는 한 번도 실제로 부르지 않는다. 모든 호출은 request({method, path, body}) 모의 함수로 갈음한다.
+const test = require("node:test");
+const assert = require("node:assert/strict");
+const fs = require("fs");
+const os = require("os");
+const path = require("path");
+
+const N = require("../mods/memo/notion.cjs");
+const M = require("../mods/memo/memo.cjs");
+const PARENT = "0123456789abcdef0123456789abcdef";
+const PARENT_ID = "01234567-89ab-cdef-0123-456789abcdef";
+const TOKEN = "secret_" + "a".repeat(30);
+const home = () => fs.mkdtempSync(path.join(os.tmpdir(), "memo-notion-test-"));
+
+test("parsePageId: URL, 맨 ID, 잘못된 값", () => {
+  assert.equal(N.parsePageId(PARENT), PARENT_ID);
+  assert.equal(N.parsePageId(`https://www.notion.so/My-Page-${PARENT}?pvs=4#x`), PARENT_ID);
+  for (const x of ["", "abc", "https://evil.example/" + PARENT, PARENT + "0"]) assert.throws(() => N.parsePageId(x), undefined, x);
+});
+
+test("checkToken: 모양 검사", () => {
+  assert.equal(N.checkToken(` ${TOKEN} `), TOKEN);
+  for (const x of ["", "short", "secret token with spaces 12345678901234"]) assert.throws(() => N.checkToken(x));
+});
+
+test("markdownToBlocks: 제목·목록·코드·인용·구분선·문단", () => {
+  const b = N.markdownToBlocks("## 소제목\n본문 1\n본문 2\n\n- 가\n- [x] 나\n1. 다\n> 인용\n---\n```js\nlet a;\n```\n");
+  assert.deepEqual(b.map((x) => x.type), ["heading_2", "paragraph", "bulleted_list_item", "to_do", "numbered_list_item", "quote", "divider", "code"]);
+  assert.equal(b[1].paragraph.rich_text[0].text.content, "본문 1\n본문 2");
+  assert.equal(b[3].to_do.checked, true);
+  assert.equal(b[7].code.language, "javascript");
+});
+
+test("richText: 2000자 단위로 쪼갠다", () => {
+  const r = N.richText("가".repeat(4500));
+  assert.deepEqual(r.map((x) => Array.from(x.text.content).length), [2000, 2000, 500]);
+});
+
+test("memoToPage: 첫 # 제목은 페이지 제목이 되고 본문에서 빠진다", () => {
+  const p = N.memoToPage("제목", "# 제목\n\n본문");
+  assert.equal(p.title, "제목");
+  assert.deepEqual(p.blocks.map((x) => x.type), ["paragraph"]);
+  assert.equal(N.memoToPage("첫줄", "첫줄\n둘째").blocks.length, 1);
+  assert.throws(() => N.memoToPage("x", Array.from({ length: 1001 }, (_, i) => `- ${i}`).join("\n")));
+});
+
+function mockApi(over = {}) {
+  const calls = [];
+  const request = async (r) => {
+    calls.push(r);
+    if (over.handler) { const x = over.handler(r); if (x) return x; }
+    if (r.method === "GET" && r.path.startsWith("/pages/")) return { status: 200, json: { url: "https://www.notion.so/p" } };
+    if (r.method === "POST" && r.path === "/pages") return { status: 200, json: { id: "new-page", url: "https://www.notion.so/new" } };
+    if (r.method === "GET" && r.path.includes("/children")) return { status: 200, json: { results: [{ id: "b1" }, { id: "b2" }], has_more: false } };
+    return { status: 200, json: {} };
+  };
+  return { request, calls };
+}
+
+test("upload: 새 페이지는 부모 아래에 만들고 100개 넘는 블록은 나눠 붙인다", async () => {
+  const { request, calls } = mockApi();
+  const blocks = Array.from({ length: 250 }, (_, i) => ({ object: "block", type: "paragraph", paragraph: { rich_text: N.richText(String(i)) } }));
+  const r = await N.upload({ parentId: PARENT_ID, pageId: "" }, { title: "T", blocks }, request);
+  assert.deepEqual(r, { pageId: "new-page", url: "https://www.notion.so/new", created: true });
+  const post = calls.find((c) => c.method === "POST");
+  assert.equal(post.body.parent.page_id, PARENT_ID);
+  assert.equal(post.body.children.length, 100);
+  assert.deepEqual(calls.filter((c) => c.method === "PATCH").map((c) => c.body.children.length), [100, 50]);
+});
+
+test("upload: 기억한 페이지는 제목을 바꾸고 옛 블록을 지운 뒤 새 내용을 붙인다", async () => {
+  const { request, calls } = mockApi();
+  const r = await N.upload({ parentId: PARENT_ID, pageId: "old-page" }, { title: "T", blocks: [{ object: "block", type: "divider", divider: {} }] }, request);
+  assert.equal(r.created, false);
+  assert.deepEqual(calls.filter((c) => c.method === "DELETE").map((c) => c.path), ["/blocks/b1", "/blocks/b2"]);
+  assert.ok(!calls.some((c) => c.method === "POST"));
+});
+
+test("upload: 사라진(404) 또는 휴지통의 페이지는 새로 만든다", async () => {
+  for (const status of [404, 200]) {
+    const { request, calls } = mockApi({ handler: (r) => (r.method === "GET" && r.path === "/pages/old" ? { status, json: { archived: true } } : null) });
+    const r = await N.upload({ parentId: PARENT_ID, pageId: "old" }, { title: "T", blocks: [] }, request);
+    assert.equal(r.created, true);
+    assert.ok(calls.some((c) => c.method === "POST"));
+  }
+});
+
+test("오류 안내: 401·403·404·429·5xx, 토큰은 메시지에 없다", async () => {
+  for (const [s, re] of [[401, /토큰/], [403, /권한/], [404, /연결/], [429, /너무 많/], [502, /서버 오류/]]) {
+    const { request } = mockApi({ handler: () => ({ status: s, json: { message: TOKEN } }) });
+    await assert.rejects(() => N.check(PARENT_ID, request), (e) => re.test(e.message) && !e.message.includes(TOKEN));
+  }
+});
+
+test("설정: 토큰은 화면에 돌려주지 않고, 파일은 소유자만 읽고, 빈 토큰은 기존 것을 유지", () => {
+  const h = home();
+  const c = M.setNotionConfig(h, { token: TOKEN, parent: PARENT });
+  assert.deepEqual(c, { parent: PARENT_ID, hasToken: true });
+  assert.ok(!JSON.stringify(M.notionConfig(h)).includes(TOKEN));
+  if (process.platform !== "win32") assert.equal(fs.statSync(path.join(h, "memo", "config.json")).mode & 0o077, 0);
+  assert.equal(M.setNotionConfig(h, { token: "", parent: `https://notion.so/x-${PARENT}` }).hasToken, true);
+  assert.throws(() => M.setNotionConfig(home(), { token: "", parent: PARENT }));
+  assert.deepEqual(M.setNotionConfig(h, { clear: true }), { parent: "", hasToken: false });
+});
+
+test("notionUpload: 올린 페이지 번호를 기억해 다음엔 수정으로 올린다", async () => {
+  const h = home(), dir = path.join(h, "memos");
+  fs.mkdirSync(dir);
+  fs.writeFileSync(path.join(dir, "a.md"), "# 제목\n본문\n");
+  M.setNotionConfig(h, { token: TOKEN, parent: PARENT });
+  const { request } = mockApi();
+  const p = path.join(dir, "a.md");
+  assert.equal((await M.notionPrepare(h, dir, "a.md", p, request)).update, false);
+  assert.equal((await M.notionUpload(h, dir, "a.md", p, request)).created, true);
+  assert.equal((await M.notionPrepare(h, dir, "a.md", p, request)).update, true);
+  assert.equal((await M.notionUpload(h, dir, "a.md", p, request)).created, false);
+  await assert.rejects(() => M.notionUpload(h, dir, "a.md", path.join(h, "other", "a.md"), request));
+  M.setNotionConfig(h, { token: "", parent: "ffffffffffffffffffffffffffffffff" }); // 부모를 바꾸면 기억한 페이지는 버린다
+  assert.equal((await M.notionPrepare(h, dir, "a.md", p, request)).update, false);
+});
