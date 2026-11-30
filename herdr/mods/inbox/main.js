@@ -32,7 +32,7 @@ const SENT_KEY = "inbox.sent";
 const SOLO_PICK_KEY = "inbox.solo"; // #90: the room picked in solo mode (kept apart, so a PO appearing for a moment does not lose the PO pick)
 const PICK_KEY = "inbox.po"; // the PO id the person picked last (shared, so it also holds across window reopens)
 const CHAT_KEY = "inbox.chat"; // the lines the person sent through the chat box [{ts, ms, text, to, po}] (po: the PO id they went to)
-const MAX_CHAT = 100, MAX_ENTRIES = 80; // MAX_ENTRIES: the newest timeline entries drawn (a waiting one is always drawn)
+const MAX_CHAT = 100, MAX_ENTRIES = 40, MORE_STEP = 40; // MAX_ENTRIES: the newest timeline entries drawn per redraw (a waiting one is always drawn); "이전 보기" adds MORE_STEP. Every drawn bubble is rebuilt on each redraw (a keystroke, a click), and 80+ of them made the host cut the render off ("interrupted")
 const SNAP_KEY = "inbox.snap"; // {<room id>: {seen, ts}}: the "안 읽은 것" base of a room as it was when opened, shared by every copy for a while
 const SEEN_KEY = "inbox.seen"; // {<room id>: ms of the newest message the person had on screen when last opening that room}
 const WIDE_MIN = 520; // two columns (rooms | room) from this width; narrower: the window shows the rooms as a strip on top, the dock and a pane as the slim column
@@ -1795,6 +1795,7 @@ export default class Inbox extends View {
     this.inputs = new Map(); // leader -> TextareaState (the answer box of a card)
     this.cardK = new Map(); // leader -> the Enter bookkeeping of that answer box (see cardState)
     this.inputSeen = new Map(); // leader -> last ms its answer box was wanted (a draft is cleared only after DRAFT_GRACE_MS without it)
+    this.moreN = new Map(); // room -> how many more old entries "이전 보기" opened (per window, not saved)
     this.pickLive = { id: "", at: 0, label: "" }; // the picked room, the last time it was live (a PO missing from one poll keeps its room: #57)
     this.msg = null; // {text, bad}
     this.copied = null; // key of the command whose 복사 button just ran
@@ -2684,7 +2685,10 @@ export default class Inbox extends View {
     const base = snapBase(snaps, pick, seen, now); // opening a room moves `seen` to now: filter by the marker from before (the same one in every copy)
     const shown = filterEntries(scope, filter, base);
     const keep = keepWaiting(scope, shown); // a leader still waiting on the person stays visible under any chip
-    const entries = groupTimeline(keep.filter((e, i) => i >= keep.length - MAX_ENTRIES || e.waiting));
+    const cap = MAX_ENTRIES + (this.moreN.get(pick) ?? 0);
+    const rows = keep.filter((e, i) => i >= keep.length - cap || e.waiting);
+    const entries = groupTimeline(rows);
+    if (keep.length > rows.length) entries.unshift({ who: "more", key: `more|${pick}`, n: keep.length - rows.length, room: pick }); // the older entries not drawn
     return { terms, solo, tabs, pick, raw, shown, filter, who, choices, counts: filterCounts(scope, base), entries, asks: asks.filter((a) => a.owner === pick), reports: reps.filter((r) => r.owner === pick) };
   }
 
@@ -4458,10 +4462,21 @@ export default class Inbox extends View {
     return bubbleCap(chatColW(this.winW, strip, this.narrow, this.roomWidthNow(), SLIM_W), minInner);
   }
 
+  // The line above the drawn entries: the older ones are not drawn (each redraw rebuilds every bubble); a click draws MORE_STEP more of them.
+  moreRow(t, e) {
+    const more = (_e, c) => { this.moreN.set(e.room, (this.moreN.get(e.room) ?? 0) + MORE_STEP); c.notify(); };
+    return h_flex().id(`more-${tlId(e.key)}`).flex_none().px(10).pt(8).items_center()
+      .child(h_flex().id(`more-btn-${tlId(e.key)}`).gap(6).items_center().px(10).py(4).rounded(6).cursor_pointer().text_size(fz(11)).text_color(t.dim).hover((x) => x.text_color(t.foreground))
+        .on_mouse_down("left", stop).on_click(more).tooltip("눌러서 이전 메시지 더 보기")
+        .child(div().flex_none().text_size(fz(9)).child("▴"))
+        .child(div().min_w(0).truncate().child(`이전 보기 (${e.n}개 더 있음)`)));
+  }
+
   // One timeline entry (a grouped entry: `head` says whether the sender's name line is drawn). Leaders and the PO are on the left with a
   // circle, the person ("나") on the right. A leader's message that it waits on is red and carries its answer buttons.
   entryRow(t, e, v, cx) {
     const top = e.head ? 18 : 8; // a new sender gets more air than a follow-up of the same sender
+    if (e.who === "more") return this.moreRow(t, e);
     const id = tlId(e.key);
     // The time sits at the bubble's bottom, on its outer side: left of mine, right of everyone else's.
     const when = (ms) => div().flex_none().pb(1).text_size(fz(10)).text_color(t.dim).child(ms ? clock(ms) : "");
