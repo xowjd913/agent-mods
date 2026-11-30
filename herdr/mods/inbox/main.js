@@ -32,7 +32,8 @@ const SENT_KEY = "inbox.sent";
 const SOLO_PICK_KEY = "inbox.solo"; // #90: the room picked in solo mode (kept apart, so a PO appearing for a moment does not lose the PO pick)
 const PICK_KEY = "inbox.po"; // the PO id the person picked last (shared, so it also holds across window reopens)
 const CHAT_KEY = "inbox.chat"; // the lines the person sent through the chat box [{ts, ms, text, to, po}] (po: the PO id they went to)
-const MAX_CHAT = 100, MAX_ENTRIES = 24, MORE_STEP = 24; // MAX_ENTRIES: the newest timeline entries drawn per redraw (a waiting one is always drawn); "이전 보기" adds MORE_STEP. Every drawn bubble is rebuilt on each redraw (a keystroke, a click), and 80+ of them made the host cut the render off ("interrupted")
+const MAX_CHAT = 100, MAX_ENTRIES = 12, MORE_STEP = 12; // MAX_ENTRIES: the newest timeline entries drawn per redraw (a waiting one is always drawn); "이전 보기" adds MORE_STEP. Every drawn bubble is rebuilt on each redraw (a keystroke, a click), and 80+ of them made the host cut the render off ("interrupted")
+const SOFT_GAP_MS = 700; // a background redraw waits until the last draw is this old, so it never lands on top of a draw still being laid out (the host drops a superseded draw: "interrupted")
 const SLOW_DRAW_MS = 25; // a redraw whose script side takes at least this long is written to diag.log
 const SNAP_KEY = "inbox.snap"; // {<room id>: {seen, ts}}: the "안 읽은 것" base of a room as it was when opened, shared by every copy for a while
 const SEEN_KEY = "inbox.seen"; // {<room id>: ms of the newest message the person had on screen when last opening that room}
@@ -2001,7 +2002,7 @@ export default class Inbox extends View {
   // ---- redraw gating (a drag-select must not be rebuilt under the pointer) and the pin to the newest
   pinTick(cx) {
     this.guardAll();
-    if (this.dirty && !quietNow(this.ui, Date.now())) { this.dirty = false; try { cx.notify(); } catch {} }
+    if (this.dirty && !quietNow(this.ui, Date.now()) && Date.now() - this.drawnAt >= SOFT_GAP_MS) { this.dirty = false; try { cx.notify(); } catch {} }
     if (!this.scroll || !this.drawnAt) return;
     try {
       const o = this.scroll.offset(), vp = this.scroll.viewport_size(), ct = this.scroll.content_size();
@@ -2300,7 +2301,7 @@ export default class Inbox extends View {
 
   // A background redraw: held back while a selection or a press is held (pinTick lets it go afterwards).
   softNotify(cx) {
-    if (quietNow(this.ui, Date.now())) { this.dirty = true; return; }
+    if (quietNow(this.ui, Date.now()) || Date.now() - this.drawnAt < SOFT_GAP_MS) { this.dirty = true; return; } // pinTick sends it once the gap has passed
     this.dirty = false;
     try { cx.notify(); } catch {}
   }
@@ -4209,25 +4210,9 @@ export default class Inbox extends View {
     return v_flex().min_w(0).gap(3).children(blocks.map((b, i) => (b.bold ? div().min_w(0).pt(i ? 3 : 0).child(view(`${id}-${i}`, b.s, true)) : view(`${id}-${i}`, b.s, false))));
   }
 
-  // A PO message folded like the person's own (#47): a long one shows its first lines and a "더 보기" under them.
+  // A PO message is drawn in full (#178): the 더 보기 / 접기 fold made every click rebuild the whole room, which the host cut off ("interrupted").
   mdFolded(id, src, t) {
-    const lc = clipLong(unwrapTags(src)), open = lc.cut && this.more.has(id);
-    if (!lc.cut) return this.md(id, src);
-    return v_flex().min_w(0).gap(6).child(this.md(id, open ? src : lc.text)).child(this.moreToggle(t, id, lc, open));
-  }
-
-  // "더 보기 · N자 더" / "접기" under a folded bubble. Only this bubble opens; the 복사 chip copies the whole text either way.
-  moreToggle(t, id, lc, open) {
-    return div().id(`${id}-more`).flex_none().text_size(fz(11)).cursor_pointer().text_color(t.working).hover((s) => s.text_color(t.foreground))
-      .on_mouse_down("left", stop)
-      .on_click((_e, cx) => {
-        if (this.more.has(id)) this.more.delete(id); else this.more.add(id);
-        // The person is reading this bubble now: let go of the bottom pin so the draw does not drag the view to the end of what just grew (#54).
-        this.pin = { pinned: false, ct: Number(this.pin?.ct) || 0 };
-        try { const ct = this.scroll?.content_size(); this.reading = { ch: Number(ct?.height) || 0, at: Date.now() }; } catch { this.reading = { ch: 0, at: Date.now() }; }
-        try { cx.notify(); } catch {}
-      })
-      .tooltip(open ? "다시 접습니다" : "이 메시지 전체를 펼칩니다").child(open ? "접기" : moreLabel(lc.more));
+    return this.md(id, src);
   }
 
   text(id, html) {
@@ -4501,7 +4486,7 @@ export default class Inbox extends View {
       const cap = this.capOf(pics);
       // Only a column too narrow for the picture and the chip (the cap stayed below the picture) scales the pictures down to the cap.
       if (cap != null && pics > cap) { sizes = dims.map((d) => fitImg(d?.[0], d?.[1], Math.max(24, cap - 26), 180)); pics = Math.max(0, ...sizes.map((f) => f.w + 26)); }
-      const lc = clipLong(bp.text), open = lc.cut && this.more.has(id), words = open ? bp.text : lc.text;
+      const words = bp.text; // drawn in full (#178): no 더 보기 / 접기
       const width = Math.min(Math.max(bubbleWidth(words), pics, 64), cap ?? Infinity);
       return v_flex().id(id).flex_none().px(10).pt(top).gap(2).items_end()
         .when(Boolean(e.to), (el) => el.child(div().max_w("85%").min_w(0).truncate().text_size(fz(10)).text_color(t.dim).child(`→ ${shortName(e.to)}`)))
@@ -4513,8 +4498,7 @@ export default class Inbox extends View {
               .on_click(() => openFile(p)).tooltip("눌러서 그림 열기")
               .child(image(imgRel(root, p)).w(sizes[i].w).h(sizes[i].h)))) // image() loads only paths under the app folder: data/inbox/img/<file>
             .when(bp.chips.length > 0, (el) => el.child(h_flex().gap(4).flex_wrap().children(bp.chips.map((n) => div().flex_none().px(6).h(fz(17)).rounded(5).flex().items_center().bg(t.raised).text_size(fz(10.5)).text_color(t.muted).child(`사진 #${n}`)))))
-            .when(Boolean(bp.text), (el) => el.child(this.md(`${id}-t`, words)))
-            .when(lc.cut, (el) => el.child(this.moreToggle(t, id, lc, open)))))
+            .when(Boolean(bp.text), (el) => el.child(this.md(`${id}-t`, words)))))
         .when(Boolean(note), (el) => el.child(h_flex().max_w("100%").min_w(0).gap(6).items_center().flex_wrap().justify_end()
           .child(div().min_w(0).text_size(fz(10.5)).text_color(bad ? t.blocked : t.dim).child(note))
           .children(Boolean(e.id) ? acts.map((k, i) => this.button(t, `ma-${k}-${e.id}`, ACT[k][0], ACT[k][2], { primary: i === 0, tip: ACT[k][1] })) : [])));
