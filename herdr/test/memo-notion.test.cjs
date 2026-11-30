@@ -119,3 +119,60 @@ test("notionUpload: 올린 페이지 번호를 기억해 다음엔 수정으로 
   M.setNotionConfig(h, { token: "", parent: "ffffffffffffffffffffffffffffffff" }); // 부모를 바꾸면 기억한 페이지는 버린다
   assert.equal((await M.notionPrepare(h, dir, "a.md", p, request)).update, false);
 });
+
+// ---- 데이터베이스 대상 (#165) ----
+const DB = { titleProp: "이름", props: { 이름: "title", URL: "url", category: "select", 나중에: "checkbox", memo: "rich_text" } };
+const dbRequest = (log) => async (r) => {
+  log.push(r);
+  if (r.method === "GET" && r.path.startsWith("/databases/")) return { status: 200, json: { properties: { 이름: { type: "title" }, URL: { type: "url" }, category: { type: "select" }, memo: { type: "rich_text" } } } };
+  if (r.method === "POST" && r.path === "/pages") return { status: 200, json: { id: "row-1", url: "https://www.notion.so/row-1" } };
+  return { status: 200, json: { results: [], url: "https://www.notion.so/row-1" } };
+};
+
+test("check: 데이터베이스면 스키마, 아니면 페이지", async () => {
+  const log = [];
+  const r = await N.check(PARENT_ID, dbRequest(log));
+  assert.equal(r.kind, "database");
+  assert.equal(r.schema.titleProp, "이름");
+  assert.equal(r.schema.props.category, "select");
+  const pg = await N.check(PARENT_ID, async (q) => (q.path.startsWith("/databases/") ? { status: 404, json: {} } : { status: 200, json: { id: "p" } }));
+  assert.equal(pg.kind, "page");
+});
+
+test("memoToPage(schema): 속성 줄은 채우고 본문에서 빼며, memo·URL은 본문에서 뽑는다", () => {
+  const t = "# 제목\ncategory: AI\n이름: 무시\nfoo: bar\n본문 https://x.example/a 끝";
+  const p = N.memoToPage("제목", t, DB);
+  assert.deepEqual(p.explicit.category, { select: { name: "AI" } });
+  assert.equal(p.explicit.이름, undefined);
+  assert.equal(p.derived.URL.url, "https://x.example/a");
+  assert.ok(p.derived.memo.rich_text.length);
+  assert.ok(p.filled.some((x) => x.startsWith("category")));
+  assert.equal(p.blocks[0].paragraph.rich_text[0].text.content.startsWith("이름: 무시"), true); // 제목 속성 줄은 본문에 남는다
+});
+
+test("memoToPage(schema): 줄에서 URL을 직접 주면 그 값이 우선", () => {
+  const p = N.memoToPage("t", "# t\nURL: https://a.example\n본문 https://b.example", DB);
+  assert.equal(p.explicit.URL.url, "https://a.example");
+  assert.equal(p.derived.URL, undefined);
+});
+
+test("upload(database): database_id 부모와 속성으로 행을 만든다", async () => {
+  const log = [];
+  const page = N.memoToPage("제목", "# 제목\ncategory: AI\n본문", DB);
+  const r = await N.upload({ parentId: PARENT_ID, pageId: "", kind: "database", schema: DB }, page, dbRequest(log));
+  assert.equal(r.created, true);
+  const post = log.find((x) => x.method === "POST");
+  assert.deepEqual(post.body.parent, { database_id: PARENT_ID });
+  assert.ok(post.body.properties.이름.title);
+  assert.deepEqual(post.body.properties.category, { select: { name: "AI" } });
+  assert.ok(post.body.properties.memo);
+});
+
+test("upload(database) 다시 올리기: 제목·명시 속성만 PATCH하고 파생 속성은 다시 보내지 않는다", async () => {
+  const log = [];
+  const page = N.memoToPage("제목", "# 제목\ncategory: Dev\n본문 https://x.example", DB);
+  const r = await N.upload({ parentId: PARENT_ID, pageId: "row-1", kind: "database", schema: DB }, page, dbRequest(log));
+  assert.equal(r.created, false);
+  const patch = log.find((x) => x.method === "PATCH");
+  assert.deepEqual(Object.keys(patch.body.properties).sort(), ["category", "이름"].sort());
+});

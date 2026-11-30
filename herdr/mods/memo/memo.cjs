@@ -16,7 +16,7 @@
 //   gh-upload <file> <path> <0|1>     -> uploads the memo through `gh api` (1 = the person confirmed a public repository) -> {repo, remote, url, created, unchanged}
 //   notion-config                     -> {parent, hasToken}: the Notion upload setting (the token is never returned)
 //   notion-set <b64 json {token, parent, clear}> -> saves it (empty token keeps the saved one; clear=true removes the whole setting)
-//   notion-prepare <file> <path>      -> {ready, parent, update}: checks the token and the parent page, writes nothing
+//   notion-prepare <file> <path>      -> {ready, parent, update, kind: "page"|"database", filled: [..]}: checks the token and the parent page, writes nothing
 //   notion-upload <file> <path>       -> creates the memo's Notion page under the parent, or replaces its content when it was uploaded before -> {url, created}
 //   (the login is the person's own `gh auth login`; no token is ever read, stored or passed here)
 // Reading and writing a memo's text is done by the mod itself (readTextFile / writeTextFile: they refuse to overwrite a file that changed meanwhile).
@@ -169,16 +169,18 @@ function notionTarget(home, dir, file, given) {
 }
 async function notionPrepare(home, dir, file, given, request) {
   const t = notionTarget(home, dir, file, given);
-  await notion.check(t.n.parent, request ?? notion.makeRequest(t.n.token));
-  return { ok: true, ready: true, parent: t.n.parent, update: t.update };
+  const c = await notion.check(t.n.parent, request ?? notion.makeRequest(t.n.token));
+  const text = fs.readFileSync(t.path, "utf8");
+  const page = notion.memoToPage(titleOf(text), text, c.schema);
+  return { ok: true, ready: true, parent: t.n.parent, update: t.update, kind: c.kind, filled: page.filled };
 }
 async function notionUpload(home, dir, file, given, request) {
   const t = notionTarget(home, dir, file, given);
   const req = request ?? notion.makeRequest(t.n.token);
   const text = fs.readFileSync(t.path, "utf8");
-  const page = notion.memoToPage(titleOf(text), text);
-  await notion.check(t.n.parent, req);
-  const r = await notion.upload({ parentId: t.n.parent, pageId: t.n.pages[file] ?? "" }, page, req);
+  const c = await notion.check(t.n.parent, req);
+  const page = notion.memoToPage(titleOf(text), text, c.schema);
+  const r = await notion.upload({ parentId: t.n.parent, pageId: t.n.pages[file] ?? "", kind: c.kind, schema: c.schema }, page, req);
   const cfg = readConfig(home); // re-read: remember the page id without losing other changes
   if (cfg.notion && typeof cfg.notion === "object" && cfg.notion.parent === t.n.parent) {
     cfg.notion.pages = { ...(cfg.notion.pages && typeof cfg.notion.pages === "object" ? cfg.notion.pages : {}), [file]: r.pageId };
