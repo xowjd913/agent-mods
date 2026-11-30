@@ -149,7 +149,7 @@ test("B/D: the code draws a thumbnail from the app-relative path, and bubbles us
   assert.ok(!/image\(x\.path\)/.test(MAIN), "the chip must not pass an absolute path to image()");
   assert.match(MAIN, /TextView\.markdown\(vid, s\)\.raw_html\(false\)\.selectable\(true\)\.on_link_click/);
   assert.match(MAIN, /this\.mdFolded\(id, e\.text, t\)/);
-  assert.match(MAIN, /this\.md\(id, open \? src : lc\.text\)/); // #47: a long PO message is folded, still through md()
+  assert.match(MAIN, /mdFolded\(id, src, t\) \{\s+return this\.md\(id, src\);/); // #178: a PO message is drawn in full, still through md()
 });
 
 // ---- E: the "···" rows (round 14)
@@ -1059,11 +1059,11 @@ test("long message: a huge paste is folded to its first lines and the timeline s
   assert.ok(Date.now() - t0 < 1000, "200 renders of a huge paste must stay under a second");
 });
 
-test("long message: main.js folds the person's and the PO's bubbles behind 더 보기", () => {
+test("long message: main.js draws the person's and the PO's bubbles in full, with no 더 보기 (#178)", () => {
   const src = fs.readFileSync(path.join(__dirname, "../mods/inbox/main.js"), "utf8");
-  assert.match(src, /clipLong\(bp\.text\)/);
+  assert.equal(/clipLong\(bp\.text\)/.test(src), false);
+  assert.equal(/moreToggle|moreLabel\(/.test(src), false);
   assert.match(src, /mdFolded\(id, e\.text, t\)/);
-  assert.match(src, /moreLabel\(lc\.more\)/);
 });
 
 // ---- #74: a draft in the chat box (and the answer boxes) survives every redraw

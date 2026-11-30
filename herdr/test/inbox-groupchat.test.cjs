@@ -115,7 +115,7 @@ test("main.js uses the same #171 block as inbox.cjs, and wires fold, 완료 card
   const cut = (s) => s.slice(s.indexOf("// #171-begin"), s.indexOf("// #171-end"));
   assert.ok(cut(cjs).length > 500);
   assert.equal(cut(src), cut(cjs));
-  assert.match(src, /foldRuns\(shownRows/);
+  assert.match(src, /foldRuns\(rows, /);
   assert.match(src, /who === "fold"\) return this\.foldRow/);
   assert.match(src, /isDoneCard\(e\)\) return this\.doneCard/);
   assert.match(src, /typingNow\(v\.terms, v\.pick, namesMemo\(\), this\.typingAt, now, this\.subs\)/);
