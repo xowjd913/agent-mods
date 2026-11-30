@@ -306,7 +306,13 @@ const DRAFT_KEY_MS = 1000;
 // #112: a mirror of ONE character is never taken for a wipe. A Korean/Japanese/Chinese IME that is composing takes the Backspace itself (the key press
 // never reaches `keyAt`), so deleting the first, still-composed character empties the box with no key just before it: that is the person's edit, and
 // putting the character back made it impossible to delete. (Losing a one-character draft to a rebuild is cheap.)
-const draftWiped = (mirror, value, keyAt, now) => Boolean(mirror) && [...String(mirror.text ?? "")].length > 1 && String(value ?? "") === "" && !(Number(now) - Number(keyAt) < DRAFT_KEY_MS);
+// #162: select-all + Backspace/Cut/Delete is the person's edit, not a wipe, even when no key reached `keyAt` (the key was older than DRAFT_KEY_MS since
+// Cmd+A, or an IME took it). The mirror's range is refreshed on every look (guard), so a mirror whose range covers the whole text means the person had selected it all.
+const allSelected = (mirror) => {
+  const r = mirror?.range, n = String(mirror?.text ?? "").length;
+  return Boolean(r) && n > 0 && Math.min(r.start, r.end) <= 0 && Math.max(r.start, r.end) >= n;
+};
+const draftWiped = (mirror, value, keyAt, now) => Boolean(mirror) && [...String(mirror.text ?? "")].length > 1 && String(value ?? "") === "" && !(Number(now) - Number(keyAt) < DRAFT_KEY_MS) && !allSelected(mirror);
 // #66 (draft per room): the unsent chat text each room holds while another room is shown. `cur` = what the box holds now {text, content, range, pics};
 // leaving `from` stores it there (nothing to keep = the room's entry goes), arriving at `to` takes that room's entry out (it is the box again) and
 // returns it as `load` (null = an empty box). A room that was left empty keeps no entry; the map is capped (oldest dropped). Pure (no mutation of `map`).
@@ -2115,7 +2121,10 @@ export default class Inbox extends View {
     const m = this.mirror.get(key);
     let v = value;
     if (v === undefined) { try { v = st.value(); } catch { return false; } }
-    if (!draftWiped(m, v, this.keyAt, Date.now())) return false;
+    if (!draftWiped(m, v, this.keyAt, Date.now())) {
+      if (m && v === m.text) { try { m.range = st.selected_range(); } catch {} } // #162: remember a selection (no change event) so a select-all + Backspace is known as the person's
+      return false;
+    }
     try {
       st.set_value(m.content ?? m.text);
       if (m.range) st.set_selected_range(m.range);
