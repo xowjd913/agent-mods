@@ -2603,6 +2603,7 @@ if (require.main === module) {
   // `node inbox.cjs handoff <po id>` -> {path, exists, ms, size, text} of that PO's handoff note
   // `node inbox.cjs remote-check <po id> <pid>` -> {on, why, url}; `remote-mark <po id> <pid> [url]` / `remote-clear <po id>` -> {ok} (#109)
   // `node inbox.cjs draft-read` -> {rooms, focus} of the saved chat draft (#138); `draft-write <json {rooms, focus}>` saves it (no draft and no focus removes the file); `draft-part <id> <i>/<n> <piece>` saves a long one in pieces (#147)
+  // `node inbox.cjs subagents` -> {<terminal id>: [{id, type, state, started, ended}]} the subagents each terminal's session runs or just ran (#160; written by po-hook via subagents.cjs)
   // `node inbox.cjs addimg <f>` -> {"path": <saved copy of the picture file f>|null}
   const [cmd, arg] = process.argv.slice(2);
   loadNames(); // every subcommand reads the profile (hub folder, id pattern); a broken one is reported in the data (`profileError`)
@@ -2621,5 +2622,6 @@ if (require.main === module) {
   else if (cmd === "remote-mark") { let ok = false; try { ok = markRemote(inboxDir(), arg, Number(process.argv[4]), { url: process.argv[5] ?? "" }); } catch {} process.stdout.write(JSON.stringify({ ok })); }
   else if (cmd === "remote-clear") { let ok = false; try { ok = clearRemote(inboxDir(), arg); } catch {} process.stdout.write(JSON.stringify({ ok })); }
   else if (cmd === "addimg") process.stdout.write(JSON.stringify(shown(importImage(arg))));
+  else if (cmd === "subagents") { let r = {}; try { r = require("./subagents.cjs").readAll(inboxDir()); } catch {} process.stdout.write(JSON.stringify(r)); } // {<terminal id>: [{id, type, state, started, ended}]} (#160)
   else process.stdout.write(JSON.stringify(collect()));
 }

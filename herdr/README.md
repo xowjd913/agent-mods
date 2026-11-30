@@ -229,7 +229,7 @@ sh herdr/install.sh --gh-account-uninstall  # 제거
    - 예약과 실행 기록: `<설정 폴더>/schedules/`
    - 캐시: `<설정 폴더>/cache/collect.json`
    - PRs의 `옆에 열기` 기록: `<설정 폴더>/data/prs/`
-   - inbox를 `--remove`가 아니라 폴더로 지웠다면, Claude 설정(`~/.claude/settings.json`)의 `Stop`·`UserPromptSubmit`에서 `po-hook.cjs` 줄도 직접 지웁니다(없는 파일을 부르는 줄이 남으면 훅 오류 표시가 날 수 있습니다).
+   - inbox를 `--remove`가 아니라 폴더로 지웠다면, Claude 설정(`~/.claude/settings.json`)의 `Stop`·`UserPromptSubmit`·`SubagentStart`·`SubagentStop`에서 `po-hook.cjs` 줄도 직접 지웁니다(없는 파일을 부르는 줄이 남으면 훅 오류 표시가 날 수 있습니다).
 
 `<설정 폴더>`는 `HERDR_APP_HOME`이고, 지정하지 않았다면 `~/.config/herdr-app`입니다.
 
@@ -309,7 +309,7 @@ Get-ChildItem (Join-Path $H 'mods') -Directory |
 | `<설정 폴더>/schedules/` | 예약(`automations.json`)과 실행 기록(`runs.json`) | 지우면 예약이 사라집니다 |
 | `<설정 폴더>/data/prs/` | PRs `옆에 열기` 상태 | 언제든 |
 | `<설정 폴더>/memo/config.json` | memo가 고른 메모 폴더 | 지우면 기본 폴더(`~/Documents/Herdr Memos`)로 돌아갑니다. 메모 파일은 그 폴더에 있고 제거해도 남습니다 |
-| `~/.claude/settings.json` (또는 `$CLAUDE_CONFIG_DIR/settings.json`) | `inbox` 설치 때 `hook` 명령이 `Stop`·`UserPromptSubmit` 두 이벤트에 더하는 PO 답 훅 명령 하나(`po-hook.cjs`) | 설치기가 쓰기 전에 `settings.json.bak-herdr-<시각>`으로 백업합니다. `--remove inbox`나 `node install.cjs hook --remove`가 우리 줄만 뺍니다 |
+| `~/.claude/settings.json` (또는 `$CLAUDE_CONFIG_DIR/settings.json`) | `inbox` 설치 때 `hook` 명령이 `Stop`·`UserPromptSubmit`·`SubagentStart`·`SubagentStop` 네 이벤트에 더하는 훅 명령 하나(`po-hook.cjs`: PO 답, 서브에이전트 시작·끝 기록) | 설치기가 쓰기 전에 `settings.json.bak-herdr-<시각>`으로 백업합니다. `--remove inbox`나 `node install.cjs hook --remove`가 우리 줄만 뺍니다 |
 | `<설정 폴더>/gh-accounts.json` | gh-account 저장소별 계정 매핑 | 지우면 매핑이 사라집니다. 제거해도 남습니다 |
 | `<설정 폴더>/gh-account/` | gh-account 프로그램, 설치 상태, 계정별 커밋 신원 파일 | gh-account 제거할 때 지웁니다 |
 | `~/.claude/usage-limits.json` | usage-status가 읽는 파일. 기록기(`usage-writer.cjs`)를 켰으면 Claude Code 상태 줄이 쓰고, 아니면 다른 도구가 씁니다 | 언제든. 기록기가 다시 만듭니다 |
