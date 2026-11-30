@@ -2019,14 +2019,14 @@ function graceKey(track, now) {
   for (const [n, e] of track ?? []) if (typingGrace(e, now)) out.push(n);
   return out.sort().join(",");
 }
-function typingNow(terms, room, memo, track = null, now = 0) {
+function typingNow(terms, room, memo, track = null, now = 0, subs = null) {
   const list = terms ?? [];
   const out = [];
   if (!room) return out;
   if (room !== PO_OTHER) {
     const po = poList(list).find((p) => p.id === room);
     const term = po ? list.find((t) => t.address === po.address) : null;
-    if (term && isWorking(term)) out.push({ who: "po", name: po.label, label: LABEL_WORKING });
+    if (term && isWorking(term)) out.push({ who: "po", name: po.label, label: LABEL_WORKING, ...(subs ? { addr: term.address } : {}) });
   }
   if (soloMode(list)) { // #90: the room is one plain Claude terminal: a single "working" line while it works, and nothing about leaders
     const row = soloRooms(list, { [room]: [""] })[0];
@@ -2041,11 +2041,125 @@ function typingNow(terms, room, memo, track = null, now = 0) {
     if (!isAgentName(n) || seen.has(n) || leaderOwner(list, n, t.address) !== room) continue;
     if (!hot.has(t.address) && !typingGrace(track?.get(n), now)) continue;
     seen.add(n);
-    leaders.push({ who: `l:${n}`, name: leaderName(n, t, memo), label: typingLabel(states, t.address) });
+    leaders.push({ who: `l:${n}`, name: leaderName(n, t, memo), label: typingLabel(states, t.address), ...(subs ? { addr: t.address } : {}) });
   }
   leaders.sort((a, b) => (a.name < b.name ? -1 : a.name > b.name ? 1 : 0));
-  return [...out, ...leaders];
+  return [...out, ...leaders, ...(subs ? crewRows(list, room, subs, now) : [])]; // #169: team members and subagents under the room's leaders
 }
+// #169-begin group-chat look: role avatars, the current-step line, the 완료 card and the fold line (pure; copied verbatim into inbox/main.js, a test keeps both the same)
+// The role of a team member by its hc name: dev-* / worker-* -> 개발자, review-* -> 검토자, anything else under a leader -> 팀원. `glyph` is the letter in its avatar.
+const ROLES = { dev: { label: "개발자", glyph: "개" }, review: { label: "검토자", glyph: "검" }, member: { label: "팀원", glyph: "팀" }, sub: { label: "서브에이전트", glyph: "서" } };
+function roleOf(name) {
+  const n = String(name ?? "").trim().toLowerCase();
+  const key = /^(dev|worker|impl)(-|$)/.test(n) ? "dev" : /^review(er)?(-|$)/.test(n) ? "review" : "member";
+  return { key, ...ROLES[key] };
+}
+// The leader terminal above `t` (its `parent` chain, at most TYPING_HOPS up) or null.
+function leaderAbove(list, t) {
+  const byAddr = new Map();
+  for (const x of list ?? []) if (x?.address) byAddr.set(x.address, x);
+  let cur = t?.parent ? byAddr.get(t.parent) : null;
+  for (let i = 0; cur && i < TYPING_HOPS; i++) {
+    if (isAgentName(cur.name)) return cur;
+    cur = cur.parent ? byAddr.get(cur.parent) : null;
+  }
+  return null;
+}
+// One line of a hc status message for the grey step line: control characters out, spaces squeezed, at most `max` characters ("…" when cut); "" when there is none.
+const STEP_MAX = 100;
+function stepLine(msg, max = STEP_MAX) {
+  const s = String(typeof msg === "string" ? msg : "").replace(/[\u0000-\u001F\u007F-\u009F\u200B-\u200F\u2028-\u202E\u2060-\u2069\uFEFF]/g, " ").replace(/\s+/g, " ").trim();
+  const a = Array.from(s);
+  return a.length > max ? `${a.slice(0, max - 1).join("").trimEnd()}…` : s;
+}
+// The step line from `hc get <t> --json` ({code, stdout}): its status.msg while the terminal is working / blocked, else "" (nothing is read from the screen).
+function stepFromGet(r) {
+  if (!r || Number(r.code) !== 0) return "";
+  let j = null;
+  try { j = JSON.parse(String(r.stdout ?? "")); } catch { return ""; }
+  const st = j?.status;
+  const s = String(st?.state ?? "").trim().toLowerCase();
+  return st && typeof st === "object" && (s === "working" || s === "blocked") ? stepLine(st.msg) : "";
+}
+// The addresses whose `hc get` status.msg is worth reading: busy terminals that are a hub, a leader or a team member under a leader (at most `cap`).
+function stepTargets(terms, cap = 8) {
+  const list = terms ?? [];
+  const out = [];
+  for (const t of list) {
+    if (out.length >= cap) break;
+    if (!t?.address || !isBusy(t)) continue;
+    if (isAgentName(t.name) || isHubTerm(t) || leaderAbove(list, t)) out.push(t.address);
+  }
+  return out;
+}
+// Running subagents of one terminal address from `inbox.cjs subagents` ({address: [{id, type, desc, state, started}]}): newest first, stale ones (an hour) dropped.
+const SUB_RUN_TTL = 60 * 60000, SUB_ROWS = 6;
+function subRunning(map, addr, now = 0) {
+  const raw = map && typeof map === "object" && Object.prototype.hasOwnProperty.call(map, addr) && Array.isArray(map[addr]) ? map[addr] : [];
+  return raw.filter((r) => r && typeof r.id === "string" && r.id && r.state !== "done" && !(now - (Number(r.started) || 0) > SUB_RUN_TTL))
+    .sort((a, b) => (Number(b.started) || 0) - (Number(a.started) || 0) || (a.id < b.id ? -1 : 1))
+    .map((r) => ({ id: r.id, name: stepLine(r.desc, 40) || stepLine(r.type, 40) || ROLES.sub.label, started: Number(r.started) || 0 }));
+}
+// The "working" rows of the team members and subagents of a room's leaders (the leaders' own rows come from typingNow): [{who: "m:<address>" | "s:<address>#<id>",
+// name, role, glyph, addr, label}]. A member counts while it is busy itself; a subagent while it runs (the hook records it per owning terminal).
+function crewRows(terms, room, subs, now = 0) {
+  const list = terms ?? [];
+  const out = [];
+  if (!room) return out;
+  const mine = (t) => { const l = leaderAbove(list, t); return l && leaderOwner(list, l.name, l.address) === room ? l : null; };
+  const owned = [];
+  for (const t of list) {
+    if (!t?.address) continue;
+    if (isAgentName(t.name) ? leaderOwner(list, t.name, t.address) === room : !isHubTerm(t) && mine(t)) owned.push(t);
+  }
+  for (const t of owned.filter((x) => !isAgentName(x.name) && isBusy(x))) {
+    const r = roleOf(t.name);
+    out.push({ who: `m:${t.address}`, name: r.label, role: r.key, glyph: r.glyph, addr: t.address, label: String(t.status).trim().toLowerCase() === "blocked" ? LABEL_BLOCKED : LABEL_WORKING });
+  }
+  const sub = [];
+  for (const t of owned) for (const s of subRunning(subs, t.address, now)) sub.push({ ...s, addr: t.address });
+  sub.sort((a, b) => b.started - a.started);
+  for (const s of sub.slice(0, SUB_ROWS)) out.push({ who: `s:${s.addr}#${s.id}`, name: s.name, role: "sub", glyph: ROLES.sub.glyph, addr: "", label: LABEL_WORKING });
+  return out;
+}
+// The short task id of a 완료 card: the report's PR / issue number (#169) when its link has one, else the leader's hc name without the agent prefix.
+function taskId(e) {
+  const m = /#\d+$/.exec(String(e?.it?.linkRef ?? ""));
+  return m ? m[0] : String(e?.leader ?? "").replace(/^[a-z]+-(?=.)/, "");
+}
+const isDoneCard = (e) => isNotice(e) && e.it.kind === "done";
+// The one-line result of a 완료 card (the notice text without the leader's name and the kind word).
+const doneResult = (it) => noticeText("", "완료", it).replace(/^완료(?: · )?/, "");
+// Folds old announcements: a run of 2+ neighbouring notice rows of ONE leader (resume / stop notices and finished 완료 cards) becomes one
+// {who: "fold", key, n (완료 cards), m (other notices), hidden: [entries]}. Never folded: a leader's newest row of any kind, its newest 완료 card, a waiting row,
+// anything that is not a notice, and a row `keep(e)` asks to keep (an opened card). `open(key)` says that a fold is expanded: its rows follow the fold line.
+function foldRuns(entries, open = () => false, keep = () => false) {
+  const list = entries ?? [];
+  const newest = new Map(), newestDone = new Map();
+  list.forEach((e, i) => {
+    if (!e?.leader || !String(e.who ?? "").startsWith("l:")) return;
+    newest.set(e.leader, i);
+    if (isDoneCard(e)) newestDone.set(e.leader, i);
+  });
+  const foldable = (e, i) => isNotice(e) && newest.get(e.leader) !== i && newestDone.get(e.leader) !== i && !keep(e);
+  const out = [];
+  for (let i = 0; i < list.length;) {
+    let j = i;
+    while (j < list.length && foldable(list[j], j) && (j === i || list[j].leader === list[i].leader)) j++;
+    if (j - i >= 2) {
+      const hidden = list.slice(i, j);
+      const n = hidden.filter(isDoneCard).length;
+      const key = `fold|${hidden[0].leader}|${hidden[0].key}`;
+      const isOpen = Boolean(open(key));
+      out.push({ key, who: "fold", ms: hidden[0].ms, leader: hidden[0].leader, n, m: hidden.length - n, open: isOpen, count: hidden.length });
+      if (isOpen) out.push(...hidden);
+      i = j;
+    } else { out.push(list[i]); i += 1; }
+  }
+  return out;
+}
+const foldLabel = (n, m) => [n > 0 ? `작업 ${n}개` : "", m > 0 ? `중간 메시지 ${m}개` : ""].filter(Boolean).join(" · ");
+// #169-end
 // #69: the rooms with work going on, as a Set of room ids (a PO's id, or PO_OTHER): a room is working when its PO, a leader of it, or a team
 // member below them is "working" right now. Status only (the terminals the poll already reads), no grace: it goes out as soon as all stop.
 // Waiting for an approval ("blocked") is not working: the room's red count / "질문" chip says that.
@@ -2692,7 +2806,7 @@ function runShell(cmd, cwd, opts = {}) {
   });
   return Promise.all([ran, account]).then(([r, a]) => ({ cmd, dir, fellBack, ...r, account: a }));
 }
-module.exports = { fwdHash, fwdMarks, ROOM_W_MIN, ROOM_W_MAX, ROOM_W_KEY, roomWidth, soloMode, soloTerm, soloRooms, STOP_LOCK_MS, stopBlock, stopLocked, stopKey, stopWorking, hookProved, initial, cutPoint, cutHead, cutTail, wellFormed, CLIP_TEXT_MAX, clipText, bangCommand, shellIntent, SHELL_TIMEOUT_MS, SHELL_OUT_MAX, SHELL_TIMEOUT_NOTE, shellClip, shellBubble, ghAccountLabel, runShell, promptInput, promptParse, DEFAULT_NAMES, setNames, plainNames, loadNames, isAgentName, isHubTerm, isAgentTerm, labelOf, mentionRe, COST_PRICES, COST_BIG_PROMPT, COST_READ_MAX, COST_IDS, COST_CACHE, PO_SESSION_DIR, modelKey, costTokens, costUsd, costFold, costFresh, costRead, subagentFiles, poSessionFile, sessionRecord, writePoSession, readPoSession, poCosts, costLabel, costTip, handoffFile, readHandoff, HANDOFF_MAX, RESTART_STEPS, RESTART_WAIT_MS, RESTART_POLL_MS, RESTART_CLEAR_MS, RESTART_MARK, restartBlock, handoffAsk, restartConfirm, restartSteps, restartNoteFresh, restartPoll, restartSendResult, restartTerm, restartSendBlock, restartClearState, restartDraft, RESTART_DRAFT_MS, restartSubmitCheck, restartClearCheck, RESTART_REC_MS, SEND_PROOF_BACK_MS, USAGE_FILE, USAGE_REFRESH_MS, USAGE_STALE_MS, USAGE_WARN, USAGE_TRACK_W, USAGE_TRACK_H, usageFill, usageLeft, parseUsage, usageTip, unwrapTags, clipLong, moreLabel, LONG_LINES, LONG_CHARS, mdText, mdBlocks, MD_ITEM, IMG_TOTAL_MAX, pruneImages, diagAppend, DIAG_MAX, appRoot, imgRel, fitImg, bubbleWidth, imgSize, imageDims, imgDir, sniffExt, saveImage, importImage, clipImage, transcriptImages, pendingImagePids, MAX_IMG_BYTES, imgOk, imgLine, splitImgs, bubbleParts, MAX_IMGS, pinStep, PIN_SLACK, JUMP_MIN, jumpShown, INPUT_MAX_LINES, quietNow, PO_OTHER, cleanPoId, poId, poProject, poList, poFile, leaderOwner, choosePick, composeChat, parseMention, enterIntent, needsNewline, strayBreak, imeHold, holdShown, strayHeld, editCore, strayAt, withoutAt, replacedAt, enterPending, atTextEnd, HELD_BREAK_MS, TL_GAP_MS, timeline, groupTimeline, unreadCount, seenNext, CHAT_FILTERS, filterEntries, filterCounts, decisionClosed, tlKey, tlFollow, atBottom, chatHtml, chatRecord, setChatStatus, mineNote, mineActs, ENTER_TTL_MS, liveStatus, badgeTurn, cleanText, promptTail, promptSame, PROMPT_TIMER, typingNow, workStates, typingLabel, LABEL_BLOCKED, LABEL_WORKING, LABEL_TEAM, LABEL_GRACE, selRangeOf, bubbleCap, chatColW, BUBBLE_SHARE, BUBBLE_SIDE, typingSync, leaderSaid, graceKey, busyAddrs, TYPING_GRACE_MS, statusSig, promptOptions, promptSig, inputHas, keepWaiting, snapBase, snapStep, SNAP_TTL_MS, tlId, CHAT_KINDS, CHAT_STATUS, dockTarget, decisionOptions, poRecommend, decisionLayout, decisionView, mdPlain, decisionHints, mentionQuery, leaderMenu, chatTarget, parsePoLines, hookLine, readPo, markAnswered, waitingKind, leaderName, rememberNames, liveName, parseBody, toParts, escapeHtml, inlineSegs, linkLabel, linkRef, enrich, parseLines, openAsk, summarize, collect, findPo, answerLine, inboxDir, KINDS, pinCall, COST_KRW_RATE, COST_KRW_NOTE, sendFollow, SEND_FOLLOW_MS, settlePick, staleDrafts, PICK_GRACE_MS, DRAFT_GRACE_MS, DRAFT_KEY_MS, draftWiped, swapDraft, ROOM_DRAFTS_MAX, entryLeader, roomLeaders, settleLeader, aliveLeaders, leaderEntries, roomWorking, REMOTE_CMD, REMOTE_POLLS, REMOTE_POLL_MS, remoteBlock, remoteScreen, remoteNote, SOLO_DIR, soloEnabled, readSolo, setSolo, SOLO_FLAG, soloFile, decisionGroups, groupAnswer, dropChat, REMOTE_DIR, remoteRecFile, termPid, procStart, bridgeState, readRemoteRec, clearRemote, markRemote, checkRemote, remoteRooms, FONT_BASE, FONT_KEY, FONT_MIN, FONT_MAX, fontOverride, fontScale, NOTICE_KINDS, isNotice, noticeText, hcSender, HC_REPORT_MS, hcSame, CHAT_DRAFT_FILE, DRAFT_FOCUS_MS, DRAFT_KEEP_MS, chatDraftPath, chatDraftSnap, chatDraftWrite, chatDraftRead, chatDraftPart, DRAFT_PART_STALE_MS };
+module.exports = { ROLES, roleOf, leaderAbove, STEP_MAX, stepLine, stepFromGet, stepTargets, subRunning, crewRows, taskId, isDoneCard, doneResult, foldRuns, foldLabel, fwdHash, fwdMarks, ROOM_W_MIN, ROOM_W_MAX, ROOM_W_KEY, roomWidth, soloMode, soloTerm, soloRooms, STOP_LOCK_MS, stopBlock, stopLocked, stopKey, stopWorking, hookProved, initial, cutPoint, cutHead, cutTail, wellFormed, CLIP_TEXT_MAX, clipText, bangCommand, shellIntent, SHELL_TIMEOUT_MS, SHELL_OUT_MAX, SHELL_TIMEOUT_NOTE, shellClip, shellBubble, ghAccountLabel, runShell, promptInput, promptParse, DEFAULT_NAMES, setNames, plainNames, loadNames, isAgentName, isHubTerm, isAgentTerm, labelOf, mentionRe, COST_PRICES, COST_BIG_PROMPT, COST_READ_MAX, COST_IDS, COST_CACHE, PO_SESSION_DIR, modelKey, costTokens, costUsd, costFold, costFresh, costRead, subagentFiles, poSessionFile, sessionRecord, writePoSession, readPoSession, poCosts, costLabel, costTip, handoffFile, readHandoff, HANDOFF_MAX, RESTART_STEPS, RESTART_WAIT_MS, RESTART_POLL_MS, RESTART_CLEAR_MS, RESTART_MARK, restartBlock, handoffAsk, restartConfirm, restartSteps, restartNoteFresh, restartPoll, restartSendResult, restartTerm, restartSendBlock, restartClearState, restartDraft, RESTART_DRAFT_MS, restartSubmitCheck, restartClearCheck, RESTART_REC_MS, SEND_PROOF_BACK_MS, USAGE_FILE, USAGE_REFRESH_MS, USAGE_STALE_MS, USAGE_WARN, USAGE_TRACK_W, USAGE_TRACK_H, usageFill, usageLeft, parseUsage, usageTip, unwrapTags, clipLong, moreLabel, LONG_LINES, LONG_CHARS, mdText, mdBlocks, MD_ITEM, IMG_TOTAL_MAX, pruneImages, diagAppend, DIAG_MAX, appRoot, imgRel, fitImg, bubbleWidth, imgSize, imageDims, imgDir, sniffExt, saveImage, importImage, clipImage, transcriptImages, pendingImagePids, MAX_IMG_BYTES, imgOk, imgLine, splitImgs, bubbleParts, MAX_IMGS, pinStep, PIN_SLACK, JUMP_MIN, jumpShown, INPUT_MAX_LINES, quietNow, PO_OTHER, cleanPoId, poId, poProject, poList, poFile, leaderOwner, choosePick, composeChat, parseMention, enterIntent, needsNewline, strayBreak, imeHold, holdShown, strayHeld, editCore, strayAt, withoutAt, replacedAt, enterPending, atTextEnd, HELD_BREAK_MS, TL_GAP_MS, timeline, groupTimeline, unreadCount, seenNext, CHAT_FILTERS, filterEntries, filterCounts, decisionClosed, tlKey, tlFollow, atBottom, chatHtml, chatRecord, setChatStatus, mineNote, mineActs, ENTER_TTL_MS, liveStatus, badgeTurn, cleanText, promptTail, promptSame, PROMPT_TIMER, typingNow, workStates, typingLabel, LABEL_BLOCKED, LABEL_WORKING, LABEL_TEAM, LABEL_GRACE, selRangeOf, bubbleCap, chatColW, BUBBLE_SHARE, BUBBLE_SIDE, typingSync, leaderSaid, graceKey, busyAddrs, TYPING_GRACE_MS, statusSig, promptOptions, promptSig, inputHas, keepWaiting, snapBase, snapStep, SNAP_TTL_MS, tlId, CHAT_KINDS, CHAT_STATUS, dockTarget, decisionOptions, poRecommend, decisionLayout, decisionView, mdPlain, decisionHints, mentionQuery, leaderMenu, chatTarget, parsePoLines, hookLine, readPo, markAnswered, waitingKind, leaderName, rememberNames, liveName, parseBody, toParts, escapeHtml, inlineSegs, linkLabel, linkRef, enrich, parseLines, openAsk, summarize, collect, findPo, answerLine, inboxDir, KINDS, pinCall, COST_KRW_RATE, COST_KRW_NOTE, sendFollow, SEND_FOLLOW_MS, settlePick, staleDrafts, PICK_GRACE_MS, DRAFT_GRACE_MS, DRAFT_KEY_MS, draftWiped, swapDraft, ROOM_DRAFTS_MAX, entryLeader, roomLeaders, settleLeader, aliveLeaders, leaderEntries, roomWorking, REMOTE_CMD, REMOTE_POLLS, REMOTE_POLL_MS, remoteBlock, remoteScreen, remoteNote, SOLO_DIR, soloEnabled, readSolo, setSolo, SOLO_FLAG, soloFile, decisionGroups, groupAnswer, dropChat, REMOTE_DIR, remoteRecFile, termPid, procStart, bridgeState, readRemoteRec, clearRemote, markRemote, checkRemote, remoteRooms, FONT_BASE, FONT_KEY, FONT_MIN, FONT_MAX, fontOverride, fontScale, NOTICE_KINDS, isNotice, noticeText, hcSender, HC_REPORT_MS, hcSame, CHAT_DRAFT_FILE, DRAFT_FOCUS_MS, DRAFT_KEEP_MS, chatDraftPath, chatDraftSnap, chatDraftWrite, chatDraftRead, chatDraftPart, DRAFT_PART_STALE_MS };
 
 if (require.main === module) {
   // `node inbox.cjs`            -> the panel's data (JSON)
