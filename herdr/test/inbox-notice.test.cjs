@@ -146,6 +146,7 @@ test("timeline: 긴 보고의 <pasted_content><hc> 복사본도 카드와 한 �
   assert.equal(meCount(I.timeline("p1", lead, [wrapped], [], [], ms0 + 9000)), 0);
   const typed = { ts: new Date(ms0 + 2000).toISOString(), ms: ms0 + 2000, text: `<pasted_content id="1">\n사용자가 붙인 긴 글\n</pasted_content id="1">`, me: true };
   assert.equal(meCount(I.timeline("p1", lead, [typed], [], [], ms0 + 9000)), 1);
+});
 
 // 보고가 두 번 뜨던 문제(짧은 제목 "재개" + 잘린 요약): 종류별로 짧은 보고·긴 보고가 hc 복사본과 겹쳐 한 번만 나온다.
 test("hcSame/timeline: 짧은 제목·긴 본문·훅이 2000자에서 자른 복사본도 같은 보고로 본다", () => {
