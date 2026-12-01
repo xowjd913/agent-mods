@@ -124,6 +124,8 @@ test("pinCall: no re-pin call unless the content grew and the view is not at its
   assert.equal(I.pinCall({ y: 8000, vh: 400, ch: 9000 }, 9000), false); // not at the end, but nothing grew since the last call
   assert.equal(I.pinCall({ y: 8000, vh: 400, ch: 9000 }, 8000), true); // grew, not at the end yet
   assert.equal(I.pinCall({ y: 8000, vh: 400, ch: 9000 }, 8999.5), false); // within the 1px of "same height"
+  assert.equal(I.pinCall({ y: 5000, vh: 400, ch: 9100 }, 9000), false); // #183: wheeled up since the last call (far above its end): no pull to the bottom
+  assert.equal(I.pinCall({ y: 8580, vh: 400, ch: 9100 }, 9000), true); // still within PIN_SLACK of the old end: follows
   assert.equal(I.pinCall(null, 0), false); // no numbers (before the first frame): nothing to do
   // A fake handle with scroll_to_item's "smallest scroll" rule on ONE row that is taller than the viewport (top above the view -> its top,
   // else bottom below the view -> its bottom): each unguarded call flips the view between the row's top and its bottom.

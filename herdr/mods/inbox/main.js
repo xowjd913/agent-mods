@@ -1575,7 +1575,9 @@ const sendFollow = (at, now, key, seen) => Number(at) > 0 && now - Number(at) < 
 // it lands on the row's top, then on its bottom, then on its top again: every call flips the view. A re-pin call is therefore made only while the
 // view is not at its end AND the content grew since the last call (`seen` = the content height at that call): within PIN_SLACK of the end, with
 // nothing new to catch up on, a view stays where it is (a call there would flip it just the same).
-const pinCall = (o, seen) => !atBottom(o?.y, o?.vh, o?.ch) && (Number(o?.ch) || 0) > (Number(seen) || 0) + 1;
+// #183: and only while the view still sat at the end of the height of that last call (`seen` > 0): a draw's catch-up call fires 60/220ms after the draw
+// from a pin that may be stale, so a person who has wheeled up since (reading an expanded long bubble) was pulled to the bottom and the view jumped.
+const pinCall = (o, seen) => !atBottom(o?.y, o?.vh, o?.ch) && (Number(o?.ch) || 0) > (Number(seen) || 0) + 1 && !((Number(seen) || 0) > 0 && (Number(o?.y) || 0) + (Number(o?.vh) || 0) < Number(seen) - PIN_SLACK);
 // #181: the host cuts a render off when the script takes too long ("This view could not be re-rendered"); a JS catch cannot see it. render() sets a breadcrumb
 // (`open` = when the draw began, 0 = none) before building the view and clears it after: a breadcrumb still set after more than CUT_MS means that draw never came back.
 const CUT_MS = 600;
@@ -2295,7 +2297,7 @@ export default class Inbox extends View {
       const m = { y: o.y, vh: vp.height, ch: ct.height };
       const go = pinCall(m, this.pinCh);
       this.pinCh = m.ch; // the height this look saw: a later look with the same height has nothing new to catch up on
-      if (!go) return;
+      if (!go) { if (m.y + m.vh < m.ch - PIN_SLACK) this.pin = { ...this.pin, pinned: false }; return; } // #183: a view left above the end is no longer pinned: no more catch-up calls from this draw
       this.diag(`pin: ${why} go y=${Math.round(m.y)} vh=${Math.round(m.vh)} ch=${Math.round(m.ch)}`);
       this.scroll.scroll_to_item(last);
     } catch {}
