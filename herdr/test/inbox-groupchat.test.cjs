@@ -147,6 +147,44 @@ test("main.js (#181): the bubble and the leader line use subBubble / subSummary"
   assert.match(blk, /sb\?\.time/);
 });
 
+test("renderCut (#181): only a render that stayed open longer than CUT_MS counts as cut off", () => {
+  assert.equal(I.CUT_MS, 600);
+  assert.equal(I.renderCut(0, NOW), false); // no open render
+  assert.equal(I.renderCut(undefined, NOW), false);
+  assert.equal(I.renderCut(NOW - 100, NOW), false); // a short open render is just a draw in progress
+  assert.equal(I.renderCut(NOW - 600, NOW), false); // exactly the limit
+  assert.equal(I.renderCut(NOW - 601, NOW), true); // cut off
+  assert.equal(I.renderCut(NOW - 5000, NOW), true);
+  assert.equal(I.renderCut(NOW - 150, NOW, 100), true); // own limit
+});
+
+test("liteCap (#181): fewer old entries after cut-offs, never below 4, no change at 0", () => {
+  assert.equal(I.liteCap(12, 0), 12);
+  assert.equal(I.liteCap(12, undefined), 12);
+  assert.equal(I.liteCap(12, 1), 6);
+  assert.equal(I.liteCap(12, 2), 4);
+  assert.equal(I.liteCap(12, 3), 4); // 12 / 4 = 3 -> floor of 4
+  assert.equal(I.liteCap(24, 3), 6);
+  assert.equal(I.liteCap(24, 5), 6); // n counts at most 3
+  assert.equal(I.liteCap(3, 1), 4); // a small cap is raised to 4 once there was a cut-off
+  assert.equal(I.liteCap(3, 0), 3);
+  assert.equal(I.liteCap(6, 3), 4);
+});
+
+test("main.js (#181): render() leaves a breadcrumb, pinTick detects a cut-off and logs it, view() uses liteCap, the same helpers as inbox.cjs", () => {
+  assert.match(src, /this\.rOpen = t0;[\s\S]*?this\.full\(cx\);\s*this\.rOpen = 0;/);
+  const i = src.indexOf("  pinTick(cx) {");
+  const blk = src.slice(i, i + 1800);
+  assert.match(blk, /renderCut\(this\.rOpen, nowCut\)/);
+  assert.match(blk, /render cut off: started \$\{nowCut - this\.rOpen\}ms ago, cap=\$\{this\.lastCap \?\? MAX_ENTRIES\}, text views so far=\$\{this\.tvN \?\? 0\}/);
+  assert.match(blk, /this\.rOpen = 0;\s*this\.cutN = \(this\.cutN \|\| 0\) \+ 1;\s*this\.cutAt = nowCut;\s*try \{ cx\.notify\(\); \}/);
+  assert.match(src, /liteCap\(MAX_ENTRIES \+ \(this\.moreN\.get\(pick\) \?\? 0\), this\.cutN\)/);
+  assert.match(src, /this\.cutN && Date\.now\(\) - this\.cutAt > 60000\) this\.cutN = 0/);
+  const pick = (s) => [/const CUT_MS = 600;\n/, /const renderCut = [^\n]*\n/, /const liteCap = [^\n]*\n/].map((r) => s.match(r)?.[0]);
+  assert.deepEqual(pick(src), pick(cjs));
+  assert.ok(pick(src).every(Boolean));
+});
+
 const doneE = (leader, key, ms, o = {}) => ({ who: `l:${leader}`, leader, key, ms, it: { kind: "done", title: "[t] 끝", body: "결과 한 줄\n더", linkRef: "", ...o } });
 const noteE = (leader, key, ms, kind = "resume") => ({ who: `l:${leader}`, leader, key, ms, it: { kind, title: kind, body: "" } });
 
