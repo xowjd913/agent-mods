@@ -1580,8 +1580,6 @@ const pinCall = (o, seen) => !atBottom(o?.y, o?.vh, o?.ch) && (Number(o?.ch) || 
 // (`open` = when the draw began, 0 = none) before building the view and clears it after: a breadcrumb still set after more than CUT_MS means that draw never came back.
 const CUT_MS = 600;
 const renderCut = (open, now, ms = CUT_MS) => Number(open) > 0 && now - Number(open) > ms;
-// After a cut-off the next draws show fewer old entries (`n` cut-offs in a row, at most 3 count): cap / 2, / 3, / 4 but never below 4; n = 0 keeps the cap.
-const liteCap = (cap, n) => (n > 0 ? Math.max(4, Math.floor(cap / (1 + Math.min(n, 3)))) : cap);
 // ---- selection: a drag-selected text must not be rebuilt under the pointer
 const SEL_HOLD_MS = 120000, PRESS_HOLD_MS = 8000;
 // st = {sel: a selection is settled, selAt, press: the pointer is down in the list, pressAt}. While true, background redraws wait.
@@ -2238,13 +2236,11 @@ export default class Inbox extends View {
   pinTick(cx) {
     this.guardAll();
     if (this.dirty && !quietNow(this.ui, Date.now()) && gapOk(this)) { this.dirty = false; try { cx.notify(); } catch {} }
-    // #181: a render the host cut off never reaches the end of render(), so its breadcrumb is still set: log it once, draw again with fewer old entries.
+    // #181: a render the host cut off never reaches the end of render(), so its breadcrumb is still set: log it once and draw again (the list keeps its full length: a shorter list left an empty gap under the bubbles, and the cuts went on at 4 entries anyway).
     const nowCut = Date.now();
     if (renderCut(this.rOpen, nowCut)) {
       this.diag(`render cut off: started ${nowCut - this.rOpen}ms ago, cap=${this.lastCap ?? MAX_ENTRIES}, text views so far=${this.tvN ?? 0}`);
       this.rOpen = 0;
-      this.cutN = (this.cutN || 0) + 1;
-      this.cutAt = nowCut;
       try { cx.notify(); } catch {}
     }
     if (!this.scroll || !this.drawnAt) return;
@@ -2999,7 +2995,7 @@ export default class Inbox extends View {
     const base = snapBase(snaps, pick, seen, now); // opening a room moves `seen` to now: filter by the marker from before (the same one in every copy)
     const shown = filterEntries(scope, filter, base);
     const keep = keepWaiting(scope, shown); // a leader still waiting on the person stays visible under any chip
-    const cap = this.lastCap = liteCap(MAX_ENTRIES + (this.moreN.get(pick) ?? 0), this.cutN); // #181: fewer old entries for a while after the host cut a render off
+    const cap = this.lastCap = MAX_ENTRIES + (this.moreN.get(pick) ?? 0);
     const rows = keep.filter((e, i) => i >= keep.length - cap || e.waiting);
     const entries = groupTimeline(foldRuns(rows, (k) => this.foldOpen.has(k), (e) => this.isOpen(e.s, e.it))); // #171: old announcements of a leader fold into one line
     if (keep.length > rows.length) entries.unshift({ who: "more", key: `more|${pick}`, n: keep.length - rows.length, room: pick }); // the older entries not drawn
@@ -4935,10 +4931,11 @@ export default class Inbox extends View {
   render(cx) {
     const t0 = Date.now();
     this.rOpen = t0; // #181: breadcrumb: still set when the host cut this draw off (see pinTick)
-    const out = this.full(cx);
+    let out;
+    try { out = this.full(cx); }
+    catch (e) { this.rOpen = 0; this.diag(`render threw: ${cutHead(String(e?.stack ?? e?.message ?? e).replace(/\s+/g, " "), 400)} (text views so far=${this.tvN ?? 0})`); throw e; } // #183: say WHAT broke the draw (it is not a "cut off")
     this.rOpen = 0;
     const ms = Date.now() - t0;
-    if (this.cutN && Date.now() - this.cutAt > 60000) this.cutN = 0; // 60s of draws that came back: the full list again
     if (ms >= SLOW_DRAW_MS) this.diag(`slow draw: ${ms}ms building the view (script side; ${this.tvN ?? 0} text views so far)`); // evidence for the "interrupted" warning: how long the script takes per redraw
     return out;
   }
