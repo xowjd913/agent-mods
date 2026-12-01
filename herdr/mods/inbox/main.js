@@ -1201,7 +1201,7 @@ function stepTargets(terms, cap = 8) {
   return out;
 }
 // #181: what a running subagent does, for its bubble and for the leader's grey line. `task` is the stored description (else the type) up to 80 characters,
-// `name` (the title above the bubble) is the same text cut at 40.
+// `name` is the same text cut at 40 (the leader line names its subagents with it); the title above a subagent's own bubble is the fixed role label instead.
 const SUB_TASK_MAX = 80;
 const SUB_NAMES = 2; // the leader line names at most this many running subagents, the rest are "외 N개"
 // "45초째" / "1분 20초째" / "2시간 5분째" (nothing for an unknown or future start).
@@ -1213,12 +1213,12 @@ function elapsedText(ms) {
   if (m < 60) return s % 60 ? `${m}분 ${s % 60}초째` : `${m}분째`;
   return m % 60 ? `${Math.floor(m / 60)}시간 ${m % 60}분째` : `${Math.floor(m / 60)}시간째`;
 }
-// The bubble text of a subagent row ({name, task, started}): {head, time}. `head` is the longer task text when the title above does not already say it all,
-// else the generic "서브에이전트 작업 중 ··" (also when the subagent has neither description nor type); `time` is the running time ("" when the start is unknown).
+// The bubble text of a subagent row ({task, started}): {head, time}. `head` is always the task text (up to 80 characters) when there is one, else the generic
+// "서브에이전트 작업 중 ··" (neither description nor type); `time` is the running time ("" when the start is unknown).
 function subBubble(x, now = 0) {
   const task = String(x?.task ?? "");
   const started = Number(x?.started) || 0;
-  return { head: task && task !== String(x?.name ?? "") ? task : "서브에이전트 작업 중 ··", time: started > 0 ? elapsedText(now - started) : "" };
+  return { head: task || "서브에이전트 작업 중 ··", time: started > 0 ? elapsedText(now - started) : "" };
 }
 // The leader's grey line about its running subagents (the `subRunning` list, newest first): "서브에이전트 3개 실행 중 · 가 · 나 외 1개"; "" when none runs.
 function subSummary(run) {
@@ -1255,7 +1255,7 @@ function crewRows(terms, room, subs, now = 0) {
   const sub = [];
   for (const t of owned) for (const s of subRunning(subs, t.address, now)) sub.push({ ...s, addr: t.address });
   sub.sort((a, b) => b.started - a.started);
-  for (const s of sub.slice(0, SUB_ROWS)) out.push({ who: `s:${s.addr}#${s.id}`, name: s.name, task: s.task, started: s.started, role: "sub", glyph: ROLES.sub.glyph, addr: "", label: LABEL_WORKING });
+  for (const s of sub.slice(0, SUB_ROWS)) out.push({ who: `s:${s.addr}#${s.id}`, name: ROLES.sub.label, task: s.task, started: s.started, role: "sub", glyph: ROLES.sub.glyph, addr: "", label: LABEL_WORKING });
   return out;
 }
 // The short task id of a 완료 card: the report's PR / issue number (#171) when its link has one, else the leader's hc name without the agent prefix.

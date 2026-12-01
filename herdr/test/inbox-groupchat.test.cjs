@@ -59,7 +59,8 @@ test("crewRows / typingNow: a busy team member and a running subagent get their 
   assert.deepEqual(rows.map((x) => x.who), ["l:lead-a", "m:m1", "m:m2", "s:t-lead-a#s1"]);
   assert.equal(rows[1].name, "개발자");
   assert.equal(rows[2].label, I.LABEL_BLOCKED);
-  assert.equal(rows[3].name, "코드 찾기");
+  assert.equal(rows[3].name, "서브에이전트"); // #181: the title is the role label, the task is in the bubble
+  assert.equal(rows[3].task, "코드 찾기");
   assert.equal(rows[0].addr, "t-lead-a"); // the leader row carries its address for the step line
   assert.deepEqual(I.crewRows(terms, "other", subs, NOW), []);
 });
@@ -70,7 +71,7 @@ test("subRunning: a stale or finished subagent is dropped; a hostile key does no
   assert.deepEqual(I.subRunning(null, "a", NOW), []);
 });
 
-test("subRunning / subBubble (#181): the bubble says the task (desc, else type) and how long it runs; the title is not repeated", () => {
+test("subRunning / subBubble (#181): the bubble head is always the task (desc, else type) and its running time follows", () => {
   const long = "가".repeat(70); // stored descriptions are cut at 80 by the hook; the title cuts at 40
   const subs = { a: [
     { id: "s1", type: "Explore", desc: "코드 찾기", state: "running", started: NOW - 80000 },
@@ -87,14 +88,18 @@ test("subRunning / subBubble (#181): the bubble says the task (desc, else type) 
   assert.equal(Array.from(by.s4.name).length, 40);
   assert.ok(by.s4.name.endsWith("…"));
   assert.equal(by.s4.task, long); // the longer text lives in the bubble
-  // description already fully in the title: generic head + running time
-  assert.deepEqual(I.subBubble({ ...by.s1 }, NOW), { head: "서브에이전트 작업 중 ··", time: "1분 20초째" });
-  assert.deepEqual(I.subBubble(by.s2, NOW), { head: "서브에이전트 작업 중 ··", time: "5초째" });
+  // a short description or only a type: still the bubble head (the title above is the role label)
+  assert.deepEqual(I.subBubble(by.s1, NOW), { head: "코드 찾기", time: "1분 20초째" });
+  assert.deepEqual(I.subBubble(by.s2, NOW), { head: "Plan", time: "5초째" });
   assert.deepEqual(I.subBubble(by.s3, NOW), { head: "서브에이전트 작업 중 ··", time: "3초째" });
-  // long description: the title is cut, the bubble carries the whole stored text
+  // long description: the leader-line name is cut at 40, the bubble carries the whole stored text (up to 80)
   assert.deepEqual(I.subBubble(by.s4, NOW), { head: long, time: "2초째" });
   assert.equal(I.subBubble({ name: "n", task: "n", started: 0 }, NOW).time, ""); // unknown start: no time
   assert.equal(I.subBubble(null, NOW).head, "서브에이전트 작업 중 ··");
+  // neither desc nor type: the row keeps the role label as title and the generic head
+  const bare = I.typingNow([poT(), leadT("lead-a", { status: "working" })], "pa", {}, null, NOW, { "t-lead-a": [{ id: "s3", type: "", desc: "", state: "running", started: NOW - 3000 }] }).find((x) => x.who === "s:t-lead-a#s3");
+  assert.equal(bare.name, "서브에이전트");
+  assert.equal(I.subBubble(bare, NOW).head, "서브에이전트 작업 중 ··");
   // a hook description longer than 80 is cut with the ellipsis helper
   const over = I.subRunning({ a: [{ id: "z", desc: "나".repeat(120), state: "running", started: NOW }] }, "a", NOW)[0];
   assert.equal(Array.from(over.task).length, I.SUB_TASK_MAX);
@@ -106,7 +111,8 @@ test("crewRows (#181): a subagent row carries its task and start for the bubble"
   const subs = { "t-lead-a": [{ id: "s1", type: "Explore", desc: "아주 긴 설명 ".repeat(10), state: "running", started: NOW - 61000 }] };
   const row = I.typingNow(terms, "pa", {}, null, NOW, subs).find((x) => x.who === "s:t-lead-a#s1");
   assert.equal(row.started, NOW - 61000);
-  assert.ok(row.task.length > row.name.length);
+  assert.equal(row.name, "서브에이전트"); // the title never repeats the description
+  assert.ok(row.task.length > 0);
   assert.equal(I.subBubble(row, NOW).head, row.task);
   assert.equal(I.subBubble(row, NOW).time, "1분 1초째");
 });
