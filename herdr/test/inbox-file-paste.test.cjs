@@ -188,8 +188,12 @@ test("#179 saveFile prunes old copies of the folder on a new save", () => {
 
 // ---- clipboard list parsing
 test("#179 parseUriList: file:// lines become local paths; comments and other schemes are skipped", () => {
-  const list = ["# comment", "file:///tmp/a%20b.txt", "https://example.com/x", "copy", "file:///tmp/c.pdf", ""].join("\n");
-  assert.deepEqual(I.parseUriList(list), ["/tmp/a b.txt", "/tmp/c.pdf"]);
+  // Windows needs a drive letter in a file URL (fileURLToPath rejects file:///tmp/...), so the URLs and the expected paths are per platform.
+  const win = process.platform === "win32";
+  const u = win ? ["file:///C:/tmp/a%20b.txt", "file:///C:/tmp/c.pdf"] : ["file:///tmp/a%20b.txt", "file:///tmp/c.pdf"];
+  const want = win ? ["C:\\tmp\\a b.txt", "C:\\tmp\\c.pdf"] : ["/tmp/a b.txt", "/tmp/c.pdf"];
+  const list = ["# comment", u[0], "https://example.com/x", "copy", u[1], ""].join("\n");
+  assert.deepEqual(I.parseUriList(list), want);
   assert.deepEqual(I.parseUriList(""), []);
   assert.deepEqual(I.parseUriList(null), []);
 });
