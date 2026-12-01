@@ -1,17 +1,14 @@
-// #188: "Claude 재시작" (end Claude in the PO terminal, start it again in the SAME terminal with the same conversation). Fakes only: that a real
-// `claude --resume` in a real keep-mode shell terminal comes back with the same conversation and remote control is NOT verified here.
+// #188: "Claude 새로 시작" (end Claude in the PO terminal, start a FRESH conversation in the SAME terminal, then /PO). Fakes only: that a real
+// `claude` in a real keep-mode shell terminal starts fresh, takes `--remote-control PO` and receives /PO is NOT verified here.
 const test = require("node:test");
 const assert = require("node:assert/strict");
 const fs = require("node:fs");
-const os = require("node:os");
 const path = require("node:path");
-const cp = require("node:child_process");
 const I = require("../mods/inbox/inbox.cjs");
 
 const MAIN = fs.readFileSync(path.join(__dirname, "../mods/inbox/main.js"), "utf8");
 const CJS = path.join(__dirname, "../mods/inbox/inbox.cjs");
 const cut = (a, b) => { const i = MAIN.indexOf(a), j = MAIN.indexOf(b, i + 1); assert.ok(i >= 0 && j > i, a); return MAIN.slice(i, j); };
-const SID = "0b8f6c1e-3a4d-4c55-9a7e-1d2c3b4a5f60";
 const get = (o = {}) => ({
   code: 0,
   stdout: JSON.stringify({
@@ -23,7 +20,7 @@ const get = (o = {}) => ({
 
 test("restartClaudeTerm: 셸 이름·keep·claude pid·상태를 읽고, 읽을 수 없으면 null", () => {
   const t = I.restartClaudeTerm(get());
-  assert.deepEqual(t, { live: true, status: "idle", shell: true, keep: true, pid: 4242, turn: 7 });
+  assert.deepEqual(t, { live: true, status: "idle", shell: true, keep: true, pid: 4242, cwd: "/work/app", turn: 7 });
   assert.equal(I.restartClaudeTerm(get({ argv: ["-zsh"] })).shell, true, "login shell dash");
   assert.equal(I.restartClaudeTerm(get({ argv: ["/usr/bin/fish"] })).shell, true);
   assert.equal(I.restartClaudeTerm(get({ argv: ["claude", "--x"] })).shell, false, "claude itself is the terminal program: not a shell");
@@ -32,6 +29,9 @@ test("restartClaudeTerm: 셸 이름·keep·claude pid·상태를 읽고, 읽을 
   assert.equal(I.restartClaudeTerm(get({ keep: false })).keep, false);
   assert.equal(I.restartClaudeTerm(get({ keep: "true" })).keep, false, "only the boolean true");
   assert.equal(I.restartClaudeTerm(get({ foreground: { argv: ["vim"], name: "vim", pid: 9 } })).pid, null, "another program in front");
+  assert.equal(I.restartClaudeTerm(get({ foreground: { argv: ["claude"], cwd: "rel/dir", name: "claude", pid: 9 } })).cwd, "", "relative folder is not usable");
+  assert.equal(I.restartClaudeTerm(get({ foreground: { argv: ["claude"], cwd: "/a\nb", name: "claude", pid: 9 } })).cwd, "", "newline in the folder");
+  assert.equal(I.restartClaudeTerm(get({ foreground: { argv: ["claude"], name: "claude", pid: 9 } })).cwd, "", "no folder given");
   assert.equal(I.restartClaudeTerm(get({ state: "exited" })).live, false);
   assert.equal(I.restartClaudeTerm(get({ exit_code: 0 })).live, false);
   assert.equal(I.restartClaudeTerm(get({ status: { state: " Working " } })).status, "working");
@@ -40,7 +40,7 @@ test("restartClaudeTerm: 셸 이름·keep·claude pid·상태를 읽고, 읽을 
   assert.equal(I.restartClaudeTerm({ code: 0, stdout: "not json" }), null);
 });
 
-test("restartClaudeBlock: 없음·진행 중·질문 중·읽지 못함·꺼짐·셸 아님·keep 아님·claude 아님은 막고, 일하는 중은 허용", () => {
+test("restartClaudeBlock: 없음·진행 중·질문 중·읽지 못함·꺼짐·셸 아님·keep 아님·claude 아님·폴더 모름은 막고, 일하는 중은 허용", () => {
   const ok = I.restartClaudeTerm(get());
   assert.equal(I.restartClaudeBlock({ po: "t1" }), "", "no term read yet (the button): only po / running / blocked count");
   assert.match(I.restartClaudeBlock({ po: "" }), /찾지 못했습니다/);
@@ -54,13 +54,16 @@ test("restartClaudeBlock: 없음·진행 중·질문 중·읽지 못함·꺼짐�
   assert.match(I.restartClaudeBlock({ po: "t1", term: { ...ok, shell: false } }), /터미널이 닫힙니다/);
   assert.match(I.restartClaudeBlock({ po: "t1", term: { ...ok, keep: false } }), /터미널이 닫힙니다/);
   assert.match(I.restartClaudeBlock({ po: "t1", term: { ...ok, pid: null } }), /Claude가 이 터미널에서 실행 중이 아닙니다/);
+  assert.match(I.restartClaudeBlock({ po: "t1", term: { ...ok, cwd: "" } }), /폴더를 알 수 없어/);
   assert.equal(I.restartClaudeBlock({ po: "t1", term: ok }), "");
 });
 
-test("restartClaudeConfirm: 하는 일·유지되는 것·바쁨·원격·대기 건수를 말한다", () => {
+test("restartClaudeConfirm: 새 대화로 시작·유지되는 것·바쁨·원격·대기 건수를 말한다", () => {
   const idle = I.restartClaudeConfirm({ status: "idle", decisions: 0, verifies: 0, remote: false });
   assert.match(idle, /\/exit/);
-  assert.match(idle, /claude --resume/);
+  assert.match(idle, /\/PO/);
+  assert.match(idle, /대화는 이어지지 않고 새 대화로 시작/);
+  assert.doesNotMatch(idle, /--resume|같은 대화를 이어/);
   assert.match(idle, /role=po/);
   assert.match(idle, /입력칸에 쓰던 글은 사라집니다/);
   assert.match(idle, /대기는 없습니다/);
@@ -74,34 +77,38 @@ test("restartClaudeConfirm: 하는 일·유지되는 것·바쁨·원격·대기
   assert.match(I.restartClaudeConfirm({ decisions: -4, verifies: "x" }), /대기는 없습니다/, "bad counts count as none");
 });
 
-test("restartClaudeLine: cd + claude --resume, --remote-control은 마지막, 따옴표·공백 경로는 안전하게 감싼다", () => {
-  assert.equal(I.restartClaudeLine({ sid: SID, cwd: "/work/app" }), `cd '/work/app' && claude --resume ${SID}`);
-  assert.equal(I.restartClaudeLine({ sid: SID, cwd: "/work/app", remote: true }), `cd '/work/app' && claude --resume ${SID} --remote-control`);
-  assert.equal(I.restartClaudeLine({ sid: SID, cwd: "/work/my app" }), `cd '/work/my app' && claude --resume ${SID}`, "space");
-  assert.equal(I.restartClaudeLine({ sid: SID, cwd: "/work/it's" }), `cd '/work/it'\\''s' && claude --resume ${SID}`, "single quote");
-  assert.equal(I.restartClaudeLine({ sid: SID, cwd: "/w/$(rm -rf x);`y`" }), `cd '/w/$(rm -rf x);\`y\`' && claude --resume ${SID}`, "metacharacters stay inside the quotes");
-  assert.equal(I.restartClaudeLine({ sid: SID, cwd: "C:\\work\\app" }), `cd 'C:\\work\\app' && claude --resume ${SID}`, "drive path");
-  assert.equal(I.restartClaudeLine({ sid: "not-a-uuid", cwd: "/work/app" }), "", "bad uuid");
-  assert.equal(I.restartClaudeLine({ sid: `${SID};x`, cwd: "/work/app" }), "", "uuid with a tail");
-  assert.equal(I.restartClaudeLine({ sid: SID.toUpperCase(), cwd: "/work/app" }), `cd '/work/app' && claude --resume ${SID.toUpperCase()}`);
-  assert.equal(I.restartClaudeLine({ sid: SID, cwd: "work/app" }), "", "relative cwd");
-  assert.equal(I.restartClaudeLine({ sid: SID, cwd: "" }), "");
-  assert.equal(I.restartClaudeLine({ sid: SID, cwd: "/work/a\nb" }), "", "newline would end the line early");
-  assert.equal(I.restartClaudeLine({ sid: SID, cwd: "/work/a\x1bb" }), "", "control character");
-  assert.equal(I.restartClaudeLine({ sid: SID, cwd: `/${"a".repeat(1001)}` }), "", "too long");
+test("restartClaudeLine: cd + claude(새 대화), --remote-control PO는 마지막, 따옴표·공백 경로는 안전하게 감싼다", () => {
+  assert.equal(I.restartClaudeLine({ cwd: "/work/app" }), "cd '/work/app' && claude");
+  assert.equal(I.restartClaudeLine({ cwd: "/work/app", remote: true }), "cd '/work/app' && claude --remote-control PO");
+  assert.equal(I.restartClaudeLine({ cwd: "/work/my app" }), "cd '/work/my app' && claude", "space");
+  assert.equal(I.restartClaudeLine({ cwd: "/work/it's" }), "cd '/work/it'\\''s' && claude", "single quote");
+  assert.equal(I.restartClaudeLine({ cwd: "/w/$(rm -rf x);`y`" }), "cd '/w/$(rm -rf x);`y`' && claude", "metacharacters stay inside the quotes");
+  assert.equal(I.restartClaudeLine({ cwd: "C:\\work\\app" }), "cd 'C:\\work\\app' && claude", "drive path");
+  assert.equal(I.restartClaudeLine({ cwd: "work/app" }), "", "relative cwd");
+  assert.equal(I.restartClaudeLine({ cwd: "" }), "");
+  assert.equal(I.restartClaudeLine({ cwd: "/work/a\nb" }), "", "newline would end the line early");
+  assert.equal(I.restartClaudeLine({ cwd: "/work/a\x1bb" }), "", "control character");
+  assert.equal(I.restartClaudeLine({ cwd: `/${"a".repeat(1001)}` }), "", "too long");
   assert.equal(I.restartClaudeLine(), "");
+  assert.ok(!/--resume|--continue/.test(I.restartClaudeLine({ cwd: "/work/app", remote: true })));
 });
 
-test("restartClaudeSteps: 두 단계(원격이면 셋), 실패는 지금 단계에 표시", () => {
-  assert.deepEqual(I.restartClaudeSteps(0, false, false), [{ label: "Claude 종료", state: "active" }, { label: "다시 실행", state: "todo" }]);
-  assert.deepEqual(I.restartClaudeSteps(1, false, false).map((s) => s.state), ["done", "active"]);
-  assert.deepEqual(I.restartClaudeSteps(2, false, false).map((s) => s.state), ["done", "done"]);
-  assert.deepEqual(I.restartClaudeSteps(1, true, false).map((s) => s.state), ["done", "fail"]);
-  assert.deepEqual(I.restartClaudeSteps(0, true, false).map((s) => s.state), ["fail", "todo"]);
+test("restartClaudeSteps: 셋(원격이면 넷), 실패는 지금 단계에 표시, 원격 미확인은 원격 단계만 실패 표시", () => {
+  assert.deepEqual(I.restartClaudeSteps(0, false, false), [{ label: "Claude 종료", state: "active" }, { label: "새로 실행", state: "todo" }, { label: "PO 시작(/PO)", state: "todo" }]);
+  assert.deepEqual(I.restartClaudeSteps(1, false, false).map((s) => s.state), ["done", "active", "todo"]);
+  assert.deepEqual(I.restartClaudeSteps(2, false, false).map((s) => s.state), ["done", "done", "active"]);
+  assert.deepEqual(I.restartClaudeSteps(3, false, false).map((s) => s.state), ["done", "done", "done"]);
+  assert.deepEqual(I.restartClaudeSteps(1, true, false).map((s) => s.state), ["done", "fail", "todo"]);
+  assert.deepEqual(I.restartClaudeSteps(2, true, false).map((s) => s.state), ["done", "done", "fail"]);
+  assert.deepEqual(I.restartClaudeSteps(0, true, false).map((s) => s.state), ["fail", "todo", "todo"]);
   const r = I.restartClaudeSteps(2, false, true);
-  assert.deepEqual(r.map((s) => s.label), ["Claude 종료", "다시 실행", "원격 연결 확인"]);
-  assert.deepEqual(r.map((s) => s.state), ["done", "done", "active"]);
-  assert.deepEqual(I.restartClaudeSteps(9, false, true).map((s) => s.state), ["done", "done", "done"], "clamped");
+  assert.deepEqual(r.map((s) => s.label), ["Claude 종료", "새로 실행", "원격 연결 확인", "PO 시작(/PO)"]);
+  assert.deepEqual(r.map((s) => s.state), ["done", "done", "active", "todo"]);
+  assert.deepEqual(I.restartClaudeSteps(3, false, true).map((s) => s.state), ["done", "done", "done", "active"]);
+  assert.deepEqual(I.restartClaudeSteps(4, false, true).map((s) => s.state), ["done", "done", "done", "done"]);
+  assert.deepEqual(I.restartClaudeSteps(4, false, true, true).map((s) => s.state), ["done", "done", "fail", "done"], "unsure: the remote step shows failed, the run went on");
+  assert.deepEqual(I.restartClaudeSteps(3, false, false, true).map((s) => s.state), ["done", "done", "done"], "unsure only counts with remote");
+  assert.deepEqual(I.restartClaudeSteps(9, false, true).map((s) => s.state), ["done", "done", "done", "done"], "clamped");
 });
 
 test("shellSendResult: 종료 코드 0 + error 없음이면 성공(started:false여도), 아니면 이유", () => {
@@ -118,45 +125,16 @@ test("shellSendResult: 종료 코드 0 + error 없음이면 성공(started:false
   assert.equal(I.shellSendResult(null).ok, false);
 });
 
-test("claude-session: 임시 CLAUDE_CONFIG_DIR의 sessions/<pid>.json을 읽는다(정상·파일 없음·pid 불일치·나쁜 ID·나쁜 폴더)", () => {
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "cs188-"));
-  try {
-    fs.mkdirSync(path.join(dir, "sessions"));
-    const put = (pid, o) => fs.writeFileSync(path.join(dir, "sessions", `${pid}.json`), typeof o === "string" ? o : JSON.stringify(o));
-    put(4242, { pid: 4242, sessionId: SID, cwd: "/work/app", extra: 1 });
-    put(4243, { pid: 1, sessionId: SID, cwd: "/work/app" });
-    put(4244, { pid: 4244, sessionId: "nope", cwd: "/work/app" });
-    put(4245, { pid: 4245, sessionId: SID, cwd: "rel/path" });
-    put(4246, "{ broken");
-    assert.deepEqual(I.claudeSession(4242, [dir]), { ok: true, sid: SID, cwd: "/work/app", why: "" });
-    assert.deepEqual(I.claudeSession("4242", [dir]), { ok: true, sid: SID, cwd: "/work/app", why: "" });
-    assert.equal(I.claudeSession(9999, [dir]).ok, false, "missing file");
-    assert.match(I.claudeSession(9999, [dir]).why, /읽지 못했습니다/);
-    assert.match(I.claudeSession(4243, [dir]).why, /이 Claude 프로세스의 것이 아닙니다/, "pid mismatch");
-    assert.equal(I.claudeSession(4244, [dir]).ok, false);
-    assert.match(I.claudeSession(4244, [dir]).why, /대화 ID/);
-    assert.match(I.claudeSession(4245, [dir]).why, /폴더/);
-    assert.equal(I.claudeSession(4246, [dir]).ok, false, "unreadable file");
-    assert.equal(I.claudeSession(0, [dir]).ok, false);
-    assert.equal(I.claudeSession("abc", [dir]).ok, false);
-    // The CLI reads CLAUDE_CONFIG_DIR.
-    const run = (pid) => JSON.parse(cp.execFileSync("node", [CJS, "claude-session", String(pid)], { env: { ...process.env, CLAUDE_CONFIG_DIR: dir }, encoding: "utf8" }));
-    assert.deepEqual(run(4242), { ok: true, sid: SID, cwd: "/work/app", why: "" });
-    assert.equal(run(9999).ok, false);
-    assert.equal(run("x").ok, false);
-  } finally { fs.rmSync(dir, { recursive: true, force: true }); }
-});
-
 test("main.js: 두 번째 버튼은 PO 새로 시작 옆(혼자 방 제외), 확인 상자·단계·결과를 그리고 cr 상태로 돈다", () => {
   const row = cut("  restartRow(", "  // ---- #188");
-  assert.match(row, /"cr-open", "Claude 재시작"/);
+  assert.match(row, /"cr-open", "Claude 새로 시작"/);
   assert.match(row, /"rs-open", "PO 새로 시작"/);
   assert.match(row, /claudeRow\(/);
   assert.match(MAIN, /this\.cr = new Map\(\)/);
   const crow = cut("  claudeRow(", "  soloClear");
   assert.match(crow, /restartClaudeConfirm\(/);
   assert.match(crow, /restartClaudeSteps\(/);
-  assert.match(crow, /Claude를 다시 시작했습니다\(같은 대화 이어서\)/);
+  assert.match(crow, /Claude를 새 대화로 시작했습니다\(\/PO 전달됨\)/);
   assert.match(crow, /"cr-go"/);
   assert.match(crow, /"cr-cancel"/);
   assert.match(crow, /"✓"/);
@@ -168,24 +146,43 @@ test("main.js: 흐름은 cx.spawn 하나, gen 검사·sleepOn·say·diag를 쓰�
   const run = cut("  claudeRun(", "  async claudeFlow(");
   assert.match(run, /c\.spawn\(async \(cx\) =>/);
   assert.match(run, /\+\+this\.rgen/);
-  const flow = cut("  async claudeFlow(", "  // The strip above the chat box during a Claude restart");
+  const flow = cut("  async claudeFlow(", "  // The strip above the chat box during a Claude fresh start");
   assert.ok(!/\bc\./.test(flow.replace(/\bcx\./g, "")), "flow only uses cx");
   assert.match(flow, /sleepOn\(cx/);
   assert.match(flow, /this\.claudeAlive\(room, g\)|alive\(\)/);
   assert.match(flow, /this\.diag\(/);
   assert.match(flow, /this\.say\(/);
-  // Order: session read -> Esc (working only) -> /exit -> remote-clear -> resume send -> new pid -> remote check.
+  // Order: term check -> line -> Esc (working only) -> /exit -> shell wait -> remote-clear -> send line -> new pid -> ready -> remote screen -> /PO -> record check.
   const at = (re) => { const m = re.exec(flow); assert.ok(m, String(re)); return m.index; };
-  const order = [/claudeSession\(oldPid\)/, /"keys", po, "esc"/, /sendLine\(po, "\/exit"/, /remoteHelper\("remote-clear"/, /shellSendResult\(r\)/, /x\.pid !== oldPid/, /remoteScreen\(txt\)/].map(at);
+  const order = [/restartClaudeBlock\(\{ po, term \}\)/, /restartClaudeLine\(/, /"keys", po, "esc"/, /sendLine\(po, "\/exit"/, /!x\.live \|\| !x\.pid/, /remoteHelper\("remote-clear"/, /shellSendResult\(r\)/, /x\.pid !== oldPid\)/, /x\.status !== "working" && x\.status !== "blocked"/, /remoteScreen\(txt\)/, /sendLine\(po, "\/PO"/, /restartSubmitCheck\(await this\.poMe\(room\), fin\.at, "\/PO"\)/].map(at);
   assert.deepEqual(order, [...order].sort((a, b) => a - b));
-  // One Esc only, never a kill, never Enter.
+  // One Esc only, never a kill, never Enter, never a resume/continue.
   assert.equal((flow.match(/"esc"/g) ?? []).length, 1);
   assert.ok(!/"kill"|"enter"|\bkill\b/.test(flow));
-  // The session is read before /exit, and the line is checked before anything is sent.
+  assert.ok(!/--resume|--continue/.test(flow));
+  // Nothing is sent before the term and the line pass; /PO is sent once, as typed text.
   assert.ok(at(/restartClaudeLine\(/) < at(/"keys", po, "esc"/));
-  assert.match(flow, /restartClaudeBlock\(\{ po, term \}\)/);
-  // The manual line is in the failure message.
+  assert.equal((flow.match(/sendLine\(po, "\/PO"/g) ?? []).length, 1);
+  // A question on the new claude fails with a hint and never sends /PO into it.
+  assert.match(flow, /last\.status === "blocked"/);
+  assert.match(flow, /터미널에서 질문을 하고 있습니다/);
+  assert.match(flow, /\/PO를 직접 입력하세요/);
+  // The manual line is in the failure message; the done text names /PO.
   assert.match(flow, /터미널에서 직접 실행하세요: \$\{line\}/);
+  assert.match(flow, /Claude를 새 대화로 시작했습니다\(\/PO 전달됨/);
+  assert.match(flow, /CLAUDE_READY_MS/);
+});
+
+test("--resume·--continue·세션 파일 읽기·claude-session은 어디에도 없다", () => {
+  const cjs = fs.readFileSync(CJS, "utf8");
+  for (const [name, text] of [["main.js", MAIN], ["inbox.cjs", cjs]]) {
+    assert.ok(!/--resume|--continue/.test(text), `${name}: no resume/continue`);
+    assert.ok(!/claude-session|claudeSession|claudeSidOk|CLAUDE_SID/.test(text), `${name}: no session code`);
+    assert.ok(!/sessions\/<pid>|sessions", `\$\{/.test(text), `${name}: no sessions file`);
+  }
+  assert.equal(I.claudeSession, undefined);
+  assert.equal(I.claudeSidOk, undefined);
+  assert.equal(typeof I.claudeCwdOk, "function");
 });
 
 test("main.js: 다른 재시작·원격·혼자 모드 호출은 cr 실행 중이면 진행 중으로 본다", () => {
