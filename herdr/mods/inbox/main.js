@@ -1200,13 +1200,41 @@ function stepTargets(terms, cap = 8) {
   }
   return out;
 }
+// #181: what a running subagent does, for its bubble and for the leader's grey line. `task` is the stored description (else the type) up to 80 characters,
+// `name` is the same text cut at 40 (the leader line names its subagents with it); the title above a subagent's own bubble is the fixed role label instead.
+const SUB_TASK_MAX = 80;
+const SUB_NAMES = 2; // the leader line names at most this many running subagents, the rest are "외 N개"
+// "45초째" / "1분 20초째" / "2시간 5분째" (nothing for an unknown or future start).
+function elapsedText(ms) {
+  const s = Math.floor(ms / 1000);
+  if (!Number.isFinite(s) || s < 0) return "";
+  if (s < 60) return `${s}초째`;
+  const m = Math.floor(s / 60);
+  if (m < 60) return s % 60 ? `${m}분 ${s % 60}초째` : `${m}분째`;
+  return m % 60 ? `${Math.floor(m / 60)}시간 ${m % 60}분째` : `${Math.floor(m / 60)}시간째`;
+}
+// The bubble text of a subagent row ({task, started}): {head, time}. `head` is always the task text (up to 80 characters) when there is one, else the generic
+// "서브에이전트 작업 중 ··" (neither description nor type); `time` is the running time ("" when the start is unknown).
+function subBubble(x, now = 0) {
+  const task = String(x?.task ?? "");
+  const started = Number(x?.started) || 0;
+  return { head: task || "서브에이전트 작업 중 ··", time: started > 0 ? elapsedText(now - started) : "" };
+}
+// The leader's grey line about its running subagents (the `subRunning` list, newest first): "서브에이전트 3개 실행 중 · 가 · 나 외 1개"; "" when none runs.
+function subSummary(run) {
+  const list = Array.isArray(run) ? run : [];
+  if (!list.length) return "";
+  const names = list.slice(0, SUB_NAMES).map((r) => r.name);
+  const rest = list.length - names.length;
+  return `서브에이전트 ${list.length}개 실행 중 · ${names.join(" · ")}${rest > 0 ? ` 외 ${rest}개` : ""}`;
+}
 // Running subagents of one terminal address from `inbox.cjs subagents` ({address: [{id, type, desc, state, started}]}): newest first, stale ones (an hour) dropped.
 const SUB_RUN_TTL = 60 * 60000, SUB_ROWS = 6;
 function subRunning(map, addr, now = 0) {
   const raw = map && typeof map === "object" && Object.prototype.hasOwnProperty.call(map, addr) && Array.isArray(map[addr]) ? map[addr] : [];
   return raw.filter((r) => r && typeof r.id === "string" && r.id && r.state !== "done" && !(now - (Number(r.started) || 0) > SUB_RUN_TTL))
     .sort((a, b) => (Number(b.started) || 0) - (Number(a.started) || 0) || (a.id < b.id ? -1 : 1))
-    .map((r) => ({ id: r.id, name: stepLine(r.desc, 40) || stepLine(r.type, 40) || ROLES.sub.label, started: Number(r.started) || 0 }));
+    .map((r) => ({ id: r.id, name: stepLine(r.desc, 40) || stepLine(r.type, 40) || ROLES.sub.label, task: stepLine(r.desc, SUB_TASK_MAX) || stepLine(r.type, SUB_TASK_MAX), started: Number(r.started) || 0 }));
 }
 // The "working" rows of the team members and subagents of a room's leaders (the leaders' own rows come from typingNow): [{who: "m:<address>" | "s:<address>#<id>",
 // name, role, glyph, addr, label}]. A member counts while it is busy itself; a subagent while it runs (the hook records it per owning terminal).
@@ -1227,7 +1255,7 @@ function crewRows(terms, room, subs, now = 0) {
   const sub = [];
   for (const t of owned) for (const s of subRunning(subs, t.address, now)) sub.push({ ...s, addr: t.address });
   sub.sort((a, b) => b.started - a.started);
-  for (const s of sub.slice(0, SUB_ROWS)) out.push({ who: `s:${s.addr}#${s.id}`, name: s.name, role: "sub", glyph: ROLES.sub.glyph, addr: "", label: LABEL_WORKING });
+  for (const s of sub.slice(0, SUB_ROWS)) out.push({ who: `s:${s.addr}#${s.id}`, name: ROLES.sub.label, task: s.task, started: s.started, role: "sub", glyph: ROLES.sub.glyph, addr: "", label: LABEL_WORKING });
   return out;
 }
 // The short task id of a 완료 card: the report's PR / issue number (#171) when its link has one, else the leader's hc name without the agent prefix.
@@ -1548,6 +1576,12 @@ const sendFollow = (at, now, key, seen) => Number(at) > 0 && now - Number(at) < 
 // view is not at its end AND the content grew since the last call (`seen` = the content height at that call): within PIN_SLACK of the end, with
 // nothing new to catch up on, a view stays where it is (a call there would flip it just the same).
 const pinCall = (o, seen) => !atBottom(o?.y, o?.vh, o?.ch) && (Number(o?.ch) || 0) > (Number(seen) || 0) + 1;
+// #181: the host cuts a render off when the script takes too long ("This view could not be re-rendered"); a JS catch cannot see it. render() sets a breadcrumb
+// (`open` = when the draw began, 0 = none) before building the view and clears it after: a breadcrumb still set after more than CUT_MS means that draw never came back.
+const CUT_MS = 600;
+const renderCut = (open, now, ms = CUT_MS) => Number(open) > 0 && now - Number(open) > ms;
+// After a cut-off the next draws show fewer old entries (`n` cut-offs in a row, at most 3 count): cap / 2, / 3, / 4 but never below 4; n = 0 keeps the cap.
+const liteCap = (cap, n) => (n > 0 ? Math.max(4, Math.floor(cap / (1 + Math.min(n, 3)))) : cap);
 // ---- selection: a drag-selected text must not be rebuilt under the pointer
 const SEL_HOLD_MS = 120000, PRESS_HOLD_MS = 8000;
 // st = {sel: a selection is settled, selAt, press: the pointer is down in the list, pressAt}. While true, background redraws wait.
@@ -2204,6 +2238,15 @@ export default class Inbox extends View {
   pinTick(cx) {
     this.guardAll();
     if (this.dirty && !quietNow(this.ui, Date.now()) && gapOk(this)) { this.dirty = false; try { cx.notify(); } catch {} }
+    // #181: a render the host cut off never reaches the end of render(), so its breadcrumb is still set: log it once, draw again with fewer old entries.
+    const nowCut = Date.now();
+    if (renderCut(this.rOpen, nowCut)) {
+      this.diag(`render cut off: started ${nowCut - this.rOpen}ms ago, cap=${this.lastCap ?? MAX_ENTRIES}, text views so far=${this.tvN ?? 0}`);
+      this.rOpen = 0;
+      this.cutN = (this.cutN || 0) + 1;
+      this.cutAt = nowCut;
+      try { cx.notify(); } catch {}
+    }
     if (!this.scroll || !this.drawnAt) return;
     try {
       const o = this.scroll.offset(), vp = this.scroll.viewport_size(), ct = this.scroll.content_size();
@@ -2956,7 +2999,7 @@ export default class Inbox extends View {
     const base = snapBase(snaps, pick, seen, now); // opening a room moves `seen` to now: filter by the marker from before (the same one in every copy)
     const shown = filterEntries(scope, filter, base);
     const keep = keepWaiting(scope, shown); // a leader still waiting on the person stays visible under any chip
-    const cap = MAX_ENTRIES + (this.moreN.get(pick) ?? 0);
+    const cap = this.lastCap = liteCap(MAX_ENTRIES + (this.moreN.get(pick) ?? 0), this.cutN); // #181: fewer old entries for a while after the host cut a render off
     const rows = keep.filter((e, i) => i >= keep.length - cap || e.waiting);
     const entries = groupTimeline(foldRuns(rows, (k) => this.foldOpen.has(k), (e) => this.isOpen(e.s, e.it))); // #171: old announcements of a leader fold into one line
     if (keep.length > rows.length) entries.unshift({ who: "more", key: `more|${pick}`, n: keep.length - rows.length, room: pick }); // the older entries not drawn
@@ -4872,8 +4915,9 @@ export default class Inbox extends View {
     let subLine = ""; // #171: a leader's terminal also says which subagents it runs right now
     if (x.addr && !isSub && !crew) {
       const run = subRunning(this.subs, x.addr, Date.now());
-      if (run.length) subLine = `서브에이전트 ${run.length}개 실행 중 · ${run[0].name}`;
+      subLine = subSummary(run); // #181: up to two names, then "외 N개"
     }
+    const sb = isSub ? subBubble(x, Date.now()) : null; // #181: a subagent's bubble says what it works on and for how long
     const who = po ? "" : isSub ? "서브에이전트" : crew ? "팀원" : "리더"; // who is working: the leader itself, a team member or a subagent
     return h_flex().id(`typing-${tlId(x.who)}`).flex_none().px(10).pt(18).gap(8).items_start()
       .child(po ? this.circle(t, t.working, x.solo ? String(x.name).slice(0, 1).toUpperCase() : "P") : crew ? this.circle(t, color, x.glyph) : this.avatar(t, x.who.slice(2)))
@@ -4881,7 +4925,8 @@ export default class Inbox extends View {
         .child(div().min_w(0).truncate().text_size(fz(12)).font_semibold().text_color(color).child(po && !x.solo ? "PO" : x.name))
         .child(h_flex().min_w(0).gap(6).items_center()
           .child(v_flex().min_w(0).max_w(this.capOf() ?? "75%").px(14).py(5).gap(2).rounded(12).bg(t.raised).border(1).border_color(t.border)
-            .child(po ? div().text_size(fz(16)).text_color(t.dim).child("···") : div().text_size(fz(13)).text_color(t.dim).child(`${who} 작업 중 ··`))
+            .child(po ? div().text_size(fz(16)).text_color(t.dim).child("···") : div().min_w(0).truncate().text_size(fz(13)).text_color(t.dim).child(sb ? sb.head : `${who} 작업 중 ··`))
+            .when(Boolean(sb?.time), (el) => el.child(div().min_w(0).truncate().text_size(fz(10.5)).text_color(t.dim).child(sb.time)))
             .when(Boolean(step), (el) => el.child(div().min_w(0).truncate().text_size(fz(10.5)).text_color(t.dim).child(step)))
             .when(Boolean(subLine), (el) => el.child(div().min_w(0).truncate().text_size(fz(10.5)).text_color(t.dim).child(subLine))))
           .child(x.label ? div().flex_none().text_size(fz(11)).text_color(x.label === LABEL_BLOCKED ? t.blocked : t.dim).child(x.label) : div())));
@@ -4889,8 +4934,11 @@ export default class Inbox extends View {
 
   render(cx) {
     const t0 = Date.now();
+    this.rOpen = t0; // #181: breadcrumb: still set when the host cut this draw off (see pinTick)
     const out = this.full(cx);
+    this.rOpen = 0;
     const ms = Date.now() - t0;
+    if (this.cutN && Date.now() - this.cutAt > 60000) this.cutN = 0; // 60s of draws that came back: the full list again
     if (ms >= SLOW_DRAW_MS) this.diag(`slow draw: ${ms}ms building the view (script side; ${this.tvN ?? 0} text views so far)`); // evidence for the "interrupted" warning: how long the script takes per redraw
     return out;
   }

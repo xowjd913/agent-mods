@@ -59,7 +59,8 @@ test("crewRows / typingNow: a busy team member and a running subagent get their 
   assert.deepEqual(rows.map((x) => x.who), ["l:lead-a", "m:m1", "m:m2", "s:t-lead-a#s1"]);
   assert.equal(rows[1].name, "개발자");
   assert.equal(rows[2].label, I.LABEL_BLOCKED);
-  assert.equal(rows[3].name, "코드 찾기");
+  assert.equal(rows[3].name, "서브에이전트"); // #181: the title is the role label, the task is in the bubble
+  assert.equal(rows[3].task, "코드 찾기");
   assert.equal(rows[0].addr, "t-lead-a"); // the leader row carries its address for the step line
   assert.deepEqual(I.crewRows(terms, "other", subs, NOW), []);
 });
@@ -68,6 +69,120 @@ test("subRunning: a stale or finished subagent is dropped; a hostile key does no
   assert.deepEqual(I.subRunning({ a: [{ id: "x", state: "running", started: NOW - 2 * 3600000 }] }, "a", NOW), []);
   assert.deepEqual(I.subRunning({}, "constructor", NOW), []);
   assert.deepEqual(I.subRunning(null, "a", NOW), []);
+});
+
+test("subRunning / subBubble (#181): the bubble head is always the task (desc, else type) and its running time follows", () => {
+  const long = "가".repeat(70); // stored descriptions are cut at 80 by the hook; the title cuts at 40
+  const subs = { a: [
+    { id: "s1", type: "Explore", desc: "코드 찾기", state: "running", started: NOW - 80000 },
+    { id: "s2", type: "Plan", desc: "", state: "running", started: NOW - 5000 },
+    { id: "s3", type: "", desc: "", state: "running", started: NOW - 3000 },
+    { id: "s4", type: "x", desc: long, state: "running", started: NOW - 2000 },
+  ] };
+  const by = Object.fromEntries(I.subRunning(subs, "a", NOW).map((r) => [r.id, r]));
+  assert.equal(by.s1.name, "코드 찾기");
+  assert.equal(by.s1.task, "코드 찾기");
+  assert.equal(by.s2.task, "Plan"); // only a type
+  assert.equal(by.s3.task, ""); // neither: no task, the name is the generic label
+  assert.equal(by.s3.name, I.ROLES.sub.label);
+  assert.equal(Array.from(by.s4.name).length, 40);
+  assert.ok(by.s4.name.endsWith("…"));
+  assert.equal(by.s4.task, long); // the longer text lives in the bubble
+  // a short description or only a type: still the bubble head (the title above is the role label)
+  assert.deepEqual(I.subBubble(by.s1, NOW), { head: "코드 찾기", time: "1분 20초째" });
+  assert.deepEqual(I.subBubble(by.s2, NOW), { head: "Plan", time: "5초째" });
+  assert.deepEqual(I.subBubble(by.s3, NOW), { head: "서브에이전트 작업 중 ··", time: "3초째" });
+  // long description: the leader-line name is cut at 40, the bubble carries the whole stored text (up to 80)
+  assert.deepEqual(I.subBubble(by.s4, NOW), { head: long, time: "2초째" });
+  assert.equal(I.subBubble({ name: "n", task: "n", started: 0 }, NOW).time, ""); // unknown start: no time
+  assert.equal(I.subBubble(null, NOW).head, "서브에이전트 작업 중 ··");
+  // neither desc nor type: the row keeps the role label as title and the generic head
+  const bare = I.typingNow([poT(), leadT("lead-a", { status: "working" })], "pa", {}, null, NOW, { "t-lead-a": [{ id: "s3", type: "", desc: "", state: "running", started: NOW - 3000 }] }).find((x) => x.who === "s:t-lead-a#s3");
+  assert.equal(bare.name, "서브에이전트");
+  assert.equal(I.subBubble(bare, NOW).head, "서브에이전트 작업 중 ··");
+  // a hook description longer than 80 is cut with the ellipsis helper
+  const over = I.subRunning({ a: [{ id: "z", desc: "나".repeat(120), state: "running", started: NOW }] }, "a", NOW)[0];
+  assert.equal(Array.from(over.task).length, I.SUB_TASK_MAX);
+  assert.ok(over.task.endsWith("…"));
+});
+
+test("crewRows (#181): a subagent row carries its task and start for the bubble", () => {
+  const terms = [poT(), leadT("lead-a", { status: "working" })];
+  const subs = { "t-lead-a": [{ id: "s1", type: "Explore", desc: "아주 긴 설명 ".repeat(10), state: "running", started: NOW - 61000 }] };
+  const row = I.typingNow(terms, "pa", {}, null, NOW, subs).find((x) => x.who === "s:t-lead-a#s1");
+  assert.equal(row.started, NOW - 61000);
+  assert.equal(row.name, "서브에이전트"); // the title never repeats the description
+  assert.ok(row.task.length > 0);
+  assert.equal(I.subBubble(row, NOW).head, row.task);
+  assert.equal(I.subBubble(row, NOW).time, "1분 1초째");
+});
+
+test("elapsedText: seconds, minutes and hours; nothing for a negative or unknown time", () => {
+  assert.equal(I.elapsedText(0), "0초째");
+  assert.equal(I.elapsedText(59999), "59초째");
+  assert.equal(I.elapsedText(60000), "1분째");
+  assert.equal(I.elapsedText(80000), "1분 20초째");
+  assert.equal(I.elapsedText(3600000), "1시간째");
+  assert.equal(I.elapsedText(3600000 + 5 * 60000 + 9000), "1시간 5분째");
+  assert.equal(I.elapsedText(-1), "");
+  assert.equal(I.elapsedText(NaN), "");
+});
+
+test("subSummary (#181): the leader line names up to two running subagents and counts the rest", () => {
+  const r = (n) => ({ id: n, name: n });
+  assert.equal(I.subSummary([]), "");
+  assert.equal(I.subSummary(null), "");
+  assert.equal(I.subSummary([r("가")]), "서브에이전트 1개 실행 중 · 가");
+  assert.equal(I.subSummary([r("가"), r("나")]), "서브에이전트 2개 실행 중 · 가 · 나");
+  assert.equal(I.subSummary([r("가"), r("나"), r("다")]), "서브에이전트 3개 실행 중 · 가 · 나 외 1개");
+  assert.equal(I.subSummary([r("가"), r("나"), r("다"), r("라"), r("마")]), "서브에이전트 5개 실행 중 · 가 · 나 외 3개");
+});
+
+test("main.js (#181): the bubble and the leader line use subBubble / subSummary", () => {
+  const i = src.indexOf("  typingRow(t, x) {");
+  const blk = src.slice(i, i + 4000);
+  assert.match(blk, /subBubble\(x, Date\.now\(\)\)/);
+  assert.match(blk, /subSummary\(run\)/);
+  assert.match(blk, /sb\.head/);
+  assert.match(blk, /sb\?\.time/);
+});
+
+test("renderCut (#181): only a render that stayed open longer than CUT_MS counts as cut off", () => {
+  assert.equal(I.CUT_MS, 600);
+  assert.equal(I.renderCut(0, NOW), false); // no open render
+  assert.equal(I.renderCut(undefined, NOW), false);
+  assert.equal(I.renderCut(NOW - 100, NOW), false); // a short open render is just a draw in progress
+  assert.equal(I.renderCut(NOW - 600, NOW), false); // exactly the limit
+  assert.equal(I.renderCut(NOW - 601, NOW), true); // cut off
+  assert.equal(I.renderCut(NOW - 5000, NOW), true);
+  assert.equal(I.renderCut(NOW - 150, NOW, 100), true); // own limit
+});
+
+test("liteCap (#181): fewer old entries after cut-offs, never below 4, no change at 0", () => {
+  assert.equal(I.liteCap(12, 0), 12);
+  assert.equal(I.liteCap(12, undefined), 12);
+  assert.equal(I.liteCap(12, 1), 6);
+  assert.equal(I.liteCap(12, 2), 4);
+  assert.equal(I.liteCap(12, 3), 4); // 12 / 4 = 3 -> floor of 4
+  assert.equal(I.liteCap(24, 3), 6);
+  assert.equal(I.liteCap(24, 5), 6); // n counts at most 3
+  assert.equal(I.liteCap(3, 1), 4); // a small cap is raised to 4 once there was a cut-off
+  assert.equal(I.liteCap(3, 0), 3);
+  assert.equal(I.liteCap(6, 3), 4);
+});
+
+test("main.js (#181): render() leaves a breadcrumb, pinTick detects a cut-off and logs it, view() uses liteCap, the same helpers as inbox.cjs", () => {
+  assert.match(src, /this\.rOpen = t0;[\s\S]*?this\.full\(cx\);\s*this\.rOpen = 0;/);
+  const i = src.indexOf("  pinTick(cx) {");
+  const blk = src.slice(i, i + 1800);
+  assert.match(blk, /renderCut\(this\.rOpen, nowCut\)/);
+  assert.match(blk, /render cut off: started \$\{nowCut - this\.rOpen\}ms ago, cap=\$\{this\.lastCap \?\? MAX_ENTRIES\}, text views so far=\$\{this\.tvN \?\? 0\}/);
+  assert.match(blk, /this\.rOpen = 0;\s*this\.cutN = \(this\.cutN \|\| 0\) \+ 1;\s*this\.cutAt = nowCut;\s*try \{ cx\.notify\(\); \}/);
+  assert.match(src, /liteCap\(MAX_ENTRIES \+ \(this\.moreN\.get\(pick\) \?\? 0\), this\.cutN\)/);
+  assert.match(src, /this\.cutN && Date\.now\(\) - this\.cutAt > 60000\) this\.cutN = 0/);
+  const pick = (s) => [/const CUT_MS = 600;\n/, /const renderCut = [^\n]*\n/, /const liteCap = [^\n]*\n/].map((r) => s.match(r)?.[0]);
+  assert.deepEqual(pick(src), pick(cjs));
+  assert.ok(pick(src).every(Boolean));
 });
 
 const doneE = (leader, key, ms, o = {}) => ({ who: `l:${leader}`, leader, key, ms, it: { kind: "done", title: "[t] 끝", body: "결과 한 줄\n더", linkRef: "", ...o } });
