@@ -2596,7 +2596,13 @@ export default class Inbox extends View {
     try { files = await pickFiles({ prompt: "그림·파일 붙이기", multiple: true }); } catch (e) { this.say(`파일을 고르지 못했습니다: ${cutHead(String(e?.message ?? e), 120)}`, true); try { c.notify(); } catch {} return; }
     await this.addPaths(files, c, key, room);
   }
-  dropPics(paths, c, key = null) { return this.addPaths(paths, c, key); }
+  // A drop attaches each file once: if the host also bubbled the same drop to a parent handler, the repeat (same files, a moment later) is ignored.
+  dropPics(paths, c, key = null) {
+    const sig = (Array.isArray(paths) ? paths : []).join("\n"), now = Date.now();
+    if (this.dropLast && this.dropLast.sig === sig && now - this.dropLast.at < 400) return Promise.resolve();
+    this.dropLast = { sig, at: now };
+    return this.addPaths(paths, c, key);
+  }
   removePic(i, c, key = null) { this.setPics(key, this.picsOf(key).filter((_x, k) => k !== i)); try { c.notify(); } catch {} }
 
   // The chips of a box (a picture's thumbnail, a file's badge, name and size; each with ✕) and the "reading…" note, or null when it holds nothing. One drawing for both boxes; `pre` keeps the ids apart.
@@ -4276,8 +4282,7 @@ export default class Inbox extends View {
         .when(stopWorking(v.terms, v.pick), (el) => el.child(this.button(t, "chat-stop", "멈추기", (c) => this.stopPo(c), { tip: "PO의 지금 작업을 멈춥니다(터미널에서 Esc를 누르는 것과 같습니다). 입력칸이 비어 있을 때 Esc 키로도 됩니다" }))))
       .when(this.pics.length > 0 || this.picBusy > 0, (el) => el.child(this.picRow(t, null)))
       .child(h_flex().id("chat-row").gap(6).items_center()
-        .on_drop((ev, c) => this.dropPics(ev?.paths, c))
-        .child(this.button(t, "chat-attach", "그림·파일 붙이기", (c) => { this.pickPics(c); }, { tip: "그림이나 다른 파일(PDF·문서·로그 등, 20 MB까지)을 골라 붙입니다. Cmd+V로 붙여넣거나 끌어다 놓아도 됩니다. 보내면 PO가 파일을 열어 봅니다" }))
+        .child(this.button(t, "chat-attach", "그림·파일 붙이기", (c) => { this.pickPics(c); }, { tip: "그림이나 다른 파일(PDF·문서·로그 등, 20 MB까지)을 골라 붙입니다. Cmd+V로 붙여넣거나 채팅 화면 어디에든 끌어다 놓아도 됩니다. 보내면 PO가 파일을 열어 봅니다" }))
         .child(div().id("chat-input").flex_1().min_w(0).on_mouse_down("left", stop)
           .child(Textarea.new(this.chat).token((ctx) => chip(ctx)).min_h(fz(30)).px(10).py(5).rounded(8).border(1).border_color(t.input).bg(t.background).text_size(fz(12.5)).text_color(t.foreground)))
         .child(this.button(t, "chat-send", v.solo ? "보내기" : "PO에 보내기", (c) => this.sendChat(c), { primary: true, tip: "고른 PO 터미널에 글을 붙여 넣고 Enter까지 눌러 보냅니다(글은 클립보드를 거칩니다). Shift+Enter는 줄바꿈" })));
@@ -4671,8 +4676,8 @@ export default class Inbox extends View {
       if (row) box.child(row);
       box.child(h_flex().id(`reply-${s.leader}`).gap(6).items_center()
         .on_key_down((e, c) => this.answerKey(s.leader, e, c))
-        .on_drop((ev, c) => this.dropPics(ev?.paths, c, s.leader))
-        .child(this.button(t, `attach-${s.leader}`, "그림·파일 붙이기", (c) => { this.pickPics(c, s.leader); }, { tip: "그림이나 다른 파일(PDF·문서·로그 등, 20 MB까지)을 골라 붙입니다. Cmd+V로 붙여넣거나 끌어다 놓아도 됩니다. 보내면 PO가 파일을 열어 봅니다" }))
+        .on_drop((ev, c) => { try { c.stop_propagation(); } catch {} return this.dropPics(ev?.paths, c, s.leader); }) // this answer box only, not also the room box behind it
+        .child(this.button(t, `attach-${s.leader}`, "그림·파일 붙이기", (c) => { this.pickPics(c, s.leader); }, { tip: "그림이나 다른 파일(PDF·문서·로그 등, 20 MB까지)을 골라 붙입니다. Cmd+V로 붙여넣거나 채팅 화면 어디에든 끌어다 놓아도 됩니다. 보내면 PO가 파일을 열어 봅니다" }))
         .child(div().flex_1().min_w(0).on_mouse_down("left", stop).child(Textarea.new(input).min_h(fz(30)).px(10).py(5).rounded(8).border(1).border_color(t.input).bg(t.background).text_size(fz(12.5)).text_color(t.foreground)))
         .child(this.button(t, `send-${s.leader}`, "보내기", (c) => this.send(a, input.value(), c), { primary: true, disabled: a.po ? "" : NO_PO(), tip: CLIP })));
     }
@@ -4987,7 +4992,9 @@ export default class Inbox extends View {
     const rcb = rpo ? this.remoteButton(t, v.pick, rpo, String(v.terms.find((x) => x.address === rpo)?.status ?? "")) : null; // "원격 연결 켜기" (#79): in the room header
     const usage = this.usageLine(t, v.pick); // null before the first read (and when there is no cost to show either)
     const panel = this.promptPanel(t, v, cx); // a blocked PO's screen + its keys (null while the room's PO is not waiting on a prompt)
-    const room = v_flex().flex_1().min_w(0).min_h(0).when(!strip, (el) => el.h_full()) // beside the rooms the column must fill the row (h_flex centers children)
+    const room = v_flex().id("chat-area").flex_1().min_w(0).min_h(0)
+      .on_drop((ev, c) => this.dropPics(ev?.paths, c)) // the whole open room takes a drop (message list + input box, not the room list); it joins the open room's box
+      .when(!strip, (el) => el.h_full()) // beside the rooms the column must fill the row (h_flex centers children)
       .when(!strip && Boolean(head), (el) => el.child(h_flex().flex_none().h(fz(30)).px(14).gap(6).items_center().border_b(1).border_color(t.border)
         .child(div().min_w(0).truncate().text_size(fz(13)).font_semibold().text_color(t.foreground).child(head))
         .child(div().flex_none().text_size(fz(10.5)).text_color(t.dim).child(v.pick === PO_OTHER ? "채팅 없음" : v.solo ? "터미널" : `리더 ${v.choices?.length ?? 0}명`))

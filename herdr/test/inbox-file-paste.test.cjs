@@ -414,7 +414,35 @@ test("#179 the file button and a drop take files too", async () => {
   assert.ok(d.picsOf("lead-b")[0].file);
 });
 
+test("#179 a drop in the room box lands in the room open at drop time, and a repeated event adds nothing twice", async () => {
+  const calls = [];
+  const d = desk(helper(calls), {});
+  d.draftRoom = "room-b";
+  await d.dropPics(["/x/a.pdf"], cx());
+  d.dropPics(["/x/a.pdf"], cx()); // the same drop reaching a second (parent) handler right away
+  await new Promise((r) => setTimeout(r, 10));
+  assert.equal(calls.filter((c) => c[0] === "addfile").length, 1);
+  assert.equal(d.pics.length, 1);
+  await d.dropPics(["/x/b.pdf"], cx(), "lead-a"); // a different drop is not swallowed, and goes to its answer box
+  assert.equal(d.picsOf("lead-a").length, 1);
+  assert.equal(d.pics.length, 1);
+});
+
 // ---- the wiring of the real code
+test("#179 the drop target is the whole chat area, and the answer box stops the event from reaching it", () => {
+  assert.doesNotMatch(MAIN, /id\("chat-row"\)[^\n]*\n\s*\.on_drop/, "the narrow input-row handler is gone");
+  const area = MAIN.indexOf('v_flex().id("chat-area")');
+  assert.ok(area > 0);
+  const near = MAIN.slice(area, area + 400);
+  assert.match(near, /\.on_drop\(\(ev, c\) => this\.dropPics\(ev\?\.paths, c\)\)/);
+  assert.equal((MAIN.match(/\.on_drop\(\(ev, c\) => this\.dropPics\(ev\?\.paths, c\)\)/g) ?? []).length, 1, "one room-level drop handler");
+  const built = MAIN.slice(area, MAIN.indexOf(".child(this.chatBox(t, v));", area));
+  assert.match(built, /\.child\(listBox\)/, "the message list sits inside the area");
+  assert.doesNotMatch(built, /roomList|rooms\(/, "the room list is outside it");
+  assert.match(MAIN, /\.on_drop\(\(ev, c\) => \{ try \{ c\.stop_propagation\(\); \} catch \{\} return this\.dropPics\(ev\?\.paths, c, s\.leader\); \}\)/);
+  assert.match(MAIN, /채팅 화면 어디에든 끌어다 놓아도 됩니다/);
+});
+
 test("#179 wiring: the picker is named for pictures and files, paste/drop are wired, and both sends carry the files", () => {
   assert.match(MAIN, /prompt: "그림·파일 붙이기"/);
   assert.match(MAIN, /this\.chat\.on\("paste_other", \(_e, c\) => this\.pastePic\(c\)\)/);
