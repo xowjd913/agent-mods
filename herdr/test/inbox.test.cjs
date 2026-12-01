@@ -1250,7 +1250,7 @@ test("main.js: 모든 데스크 보내기는 deliver 한 곳에서 한 번만 �
   assert.equal((del.match(/this\.record\(/g) ?? []).length, 1); // 새 기록은 deliver 한 곳에서 한 번(다시 보내기는 같은 id로 상태만 바꾼다)
   assert.match(del, /if \(!id\) id = this\.record\(\{ \.\.\.rec, line: text \}, "sending"\)/);
   for (const st of ["failed", "held", "nopane"]) assert.match(del, new RegExp(`this\\.mark\\(id, "${st}"\\)`));
-  assert.match(src, /\{ text: body, imgs: pics\.map\(\(x\) => x\.path\), to: a\.s\.leader, po: a\.owner, kind, ak: this\.askKey\(a\) \}/); // 버튼·칩·답 상자는 사람이 쓴 글(body)을 기록한다
+  assert.match(src, /\{ text: body, imgs: att\.imgs\.map\(\(x\) => x\.path\), \.\.\.\(att\.files\.length \? \{ files: att\.files\.map\(\(x\) => x\.path\) \} : \{\}\), to: a\.s\.leader, po: a\.owner, kind, ak: this\.askKey\(a\) \}/); // 버튼·칩·답 상자는 사람이 쓴 글(body)을 기록한다
   assert.match(src, /send\(a, "확인 완료", c, "verify"\)/);
   assert.match(src, /send\(a, `\$\{n\}안 선택`, c, "choice"\)/);
   assert.ok(!/answerLine\([^)]*\)[^;]*kind: "chat"/.test(src));

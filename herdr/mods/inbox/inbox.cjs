@@ -466,6 +466,123 @@ function importImage(src, root = appRoot()) {
     return saveImage(fs.readFileSync(src), root);
   } catch { return null; }
 }
+// ---- other files (#179; Node side; the pure rules - which path is a file line - are fileOk/splitFiles in the chat block)
+// A file that is not a picture (pasted from the file manager, dropped or picked) is COPIED to <app root>/data/inbox/file/<8 hex of its content>-<its name>
+// (0600 in a 0700 folder, never written through a link). The message names the copy in a "[file: <path> — ...]" line, so the PO (Claude) opens it with
+// the Read tool. At most 20 MB each and 4 per message; copies older than 14 days go on the next save, and the folder as a whole stays under 500 MB.
+const MAX_FILE_BYTES = 20 * 1024 * 1024;
+const FILE_KEEP_MS = IMG_KEEP_MS;
+const FILE_TOTAL_MAX = 500 * 1024 * 1024;
+const FILE_NAME_MAX = 80;
+const FILE_REL = "data/inbox/file";
+const fileDir = (root = appRoot()) => path.join(root, ...FILE_REL.split("/"));
+// A name that is safe to keep: no folder part, no control or direction-changing characters, only letters (any script), digits and "._-" (the rest, spaces
+// too, becomes "_"), no leading dot (never a hidden file), at most 80 characters with the extension kept. Never empty.
+function sanitizeFileName(name, max = FILE_NAME_MAX) {
+  let s = String(name ?? "").split(/[\\/]/).pop().normalize("NFC");
+  s = s.replace(/[\u0000-\u001f\u007f-\u009f​-‏‪-‮⁦-⁩﻿]/g, "").replace(/\s+/g, "_").replace(/[^\p{L}\p{N}._-]/gu, "_");
+  s = s.replace(/_{2,}/g, "_").replace(/\.{2,}/g, ".").replace(/^[._-]+/, "");
+  const dot = s.lastIndexOf(".");
+  let stem = s, ext = "";
+  if (dot > 0 && s.length - dot <= 16) { stem = s.slice(0, dot); ext = s.slice(dot); }
+  stem = stem.replace(/[._-]+$/, "");
+  if (!stem) stem = "file";
+  const room = Math.max(1, max - Array.from(ext).length);
+  return Array.from(stem).slice(0, room).join("") + ext;
+}
+const FILE_NAME_RE = /^[0-9a-f]{8}-.+$/;
+function pruneFiles(folder, now = Date.now(), total = FILE_TOTAL_MAX) {
+  try {
+    const files = [];
+    for (const n of fs.readdirSync(folder)) {
+      if (!FILE_NAME_RE.test(n)) continue;
+      const f = path.join(folder, n);
+      try {
+        const st = fs.lstatSync(f);
+        if (!st.isFile() || now - st.mtimeMs > FILE_KEEP_MS) { fs.unlinkSync(f); continue; } // an old file, or a link (never followed) goes
+        files.push({ f, size: st.size, at: st.mtimeMs });
+      } catch {}
+    }
+    let sum = files.reduce((a, x) => a + x.size, 0);
+    for (const x of files.sort((a, b) => a.at - b.at)) {
+      if (sum <= total) break;
+      try { fs.unlinkSync(x.f); sum -= x.size; } catch {}
+    }
+  } catch {}
+}
+// Saves bytes as <app root>/data/inbox/file/<hash>-<name> (0600) and returns the path, or null when they are over 20 MB or nothing could be written safely.
+function saveFile(buf, name, root = appRoot(), now = Date.now()) {
+  if (!Buffer.isBuffer(buf) || buf.length > MAX_FILE_BYTES) return null;
+  const folder = fileDir(root);
+  fs.mkdirSync(folder, { recursive: true, mode: 0o700 });
+  const file = path.join(folder, `${require("crypto").createHash("sha256").update(buf).digest("hex").slice(0, 8)}-${sanitizeFileName(name)}`);
+  let st = null;
+  try { st = fs.lstatSync(file); } catch {}
+  if (st) { // the same file is already there: only a plain file is reused (a link in its place is removed, never written through)
+    if (st.isFile()) { try { fs.chmodSync(file, 0o600); fs.utimesSync(file, new Date(now), new Date(now)); } catch {} return file; }
+    try { fs.unlinkSync(file); } catch { return null; }
+  }
+  pruneFiles(folder, now, Math.max(0, FILE_TOTAL_MAX - buf.length));
+  let fd;
+  try { fd = fs.openSync(file, "wx", 0o600); } catch { return null; } // "wx": never opens an existing file or link
+  try { try { fs.fchmodSync(fd, 0o600); } catch {} fs.writeSync(fd, buf); } finally { fs.closeSync(fd); }
+  return file;
+}
+// A file the person pasted, picked or dropped -> a copy in the file folder (path), or null: a picture (it goes the picture way), a folder, a link,
+// any other non-regular file, a file over 20 MB, or one that cannot be read.
+function importFile(src, root = appRoot()) {
+  let fd = null;
+  try {
+    const s = String(src ?? "");
+    if (!s || !path.isAbsolute(s) || IMG_EXT.test(s)) return null;
+    const lst = fs.lstatSync(s);
+    if (!lst.isFile() || lst.size > MAX_FILE_BYTES) return null; // lstat: a link is not a regular file, so it is never followed
+    fd = fs.openSync(s, fs.constants.O_RDONLY | (fs.constants.O_NOFOLLOW ?? 0));
+    const st = fs.fstatSync(fd);
+    if (!st.isFile() || st.size > MAX_FILE_BYTES) return null;
+    const buf = Buffer.alloc(st.size);
+    let got = 0;
+    while (got < buf.length) { const k = fs.readSync(fd, buf, got, buf.length - got, got); if (k <= 0) break; got += k; }
+    return saveFile(buf.subarray(0, got), path.basename(s), root);
+  } catch { return null; } finally { if (fd != null) { try { fs.closeSync(fd); } catch {} } }
+}
+// The paths in a text/uri-list (or a GNOME "copy\nfile://..." list): the file:// lines, as local paths.
+function parseUriList(text) {
+  const out = [];
+  for (const ln of String(text ?? "").split(/\r?\n/)) {
+    const t = ln.trim();
+    if (!/^file:\/\//i.test(t)) continue;
+    try { out.push(require("url").fileURLToPath(t)); } catch {}
+  }
+  return out;
+}
+const CLIP_FILES_MAX = 8;
+// The files on the system clipboard (copied in the file manager) -> their absolute paths ([] when it holds none or no tool can read it). macOS: JXA reads
+// the pasteboard's file URLs; Windows: PowerShell Get-Clipboard -Format FileDropList; Linux: wl-paste or xclip (text/uri-list). Regular files only, at most 8.
+function clipFiles() {
+  const { execFileSync } = require("child_process");
+  const run = (cmd, args) => execFileSync(cmd, args, { timeout: 8000, stdio: ["ignore", "pipe", "ignore"], windowsHide: true, maxBuffer: 1024 * 1024 }).toString("utf8");
+  let list = [];
+  try {
+    if (process.platform === "darwin") {
+      const js = 'ObjC.import("AppKit"); const u = $.NSPasteboard.generalPasteboard.readObjectsForClassesOptions($([$.NSURL]), $({ NSPasteboardURLReadingFileURLsOnlyKey: true })); const o = []; if (u) for (let i = 0; i < u.count; i++) o.push(ObjC.unwrap(u.objectAtIndex(i).path)); JSON.stringify(o)';
+      list = JSON.parse(run("osascript", ["-l", "JavaScript", "-e", js]).trim() || "[]");
+    } else if (process.platform === "win32") {
+      list = run("powershell", ["-NoProfile", "-NonInteractive", "-Command", "[Console]::OutputEncoding=[System.Text.Encoding]::UTF8; Get-Clipboard -Format FileDropList | ForEach-Object { $_.FullName }"]).split(/\r?\n/).map((x) => x.trim()).filter(Boolean);
+    } else {
+      for (const [cmd, args] of [["wl-paste", ["--type", "text/uri-list"]], ["xclip", ["-selection", "clipboard", "-t", "text/uri-list", "-o"]], ["xclip", ["-selection", "clipboard", "-t", "x-special/gnome-copied-files", "-o"]]]) {
+        try { list = parseUriList(run(cmd, args)); } catch {}
+        if (list.length) break;
+      }
+    }
+  } catch { list = []; }
+  const out = [];
+  for (const p of Array.isArray(list) ? list : []) {
+    try { if (typeof p === "string" && path.isAbsolute(p) && fs.lstatSync(p).isFile() && !out.includes(p)) out.push(p); } catch {}
+    if (out.length >= CLIP_FILES_MAX) break;
+  }
+  return out;
+}
 // The picture on the system clipboard -> its saved path, or null when there is none (or no tool to read it). macOS: AppleScript writes the
 // clipboard's PNG; Windows: PowerShell saves the clipboard bitmap; Linux: wl-paste or xclip.
 function clipImage(root = appRoot()) {
@@ -1390,7 +1507,7 @@ const hcSame = (text, it) => {
 // line really reached the PO's model, whatever the desk's own status says.
 const tlNorm = (v) => cutHead(String(v ?? "").replace(/\s+/g, " ").trim(), 2000);
 const tlFull = (v) => tlMemoGet("f", v, (s) => tlNorm(unwrapTags(s)));
-const tlCore = (v) => tlMemoGet("c", v, (s) => { const sp = splitImgs(s); return `${tlNorm(sp.text)}|${sp.imgs.join(",")}`; });
+const tlCore = (v) => tlMemoGet("c", v, (s) => { const sp = splitImgs(s); const sf = splitFiles(sp.text); return `${tlNorm(sf.text)}|${sp.imgs.join(",")}${sf.files.length ? `|${sf.files.join(",")}` : ""}`; });
 // "" when the line is not such a cut (a short line that merely ends in "…" must not hide a longer send).
 // The hook cuts the wrapped paste at 2000 characters, so the cut often lands inside the closing tag ("…\n</pasted_…"): a half tag at the end is not text the desk
 // record has, so it is dropped before the prefix is compared (unwrapTags only strips whole tags).
@@ -1453,12 +1570,12 @@ function timeline(room, leaders, says, mine, waits = [], now = 0) {
       const k = hookKey(x.text);
       const i = sentBy.findIndex((m, j) => !taken.has(j) && tlWindow(x.ms, Number(m.ms) || 0) && tlMatches(k, m));
       if (i >= 0) { taken.add(i); proven.add(sentBy[i]); if (x.pid && sentBy[i].to) about.set(x.pid, sentBy[i].to); if (x.fwd?.length) fwdOf.set(sentBy[i], x.fwd); continue; }
-      out.push({ key: `me|${x.ms}|${x.text}`, who: "me", id: "", at: Number(x.ms) || 0, ms: Number(x.ms) || 0, ts: x.ts, text: unwrapTags(x.text), to: "", kind: "chat", status: "sent", typed: true, ...(x.imgs?.length ? { imgs: x.imgs } : {}), ...(x.fwd?.length ? { fwd: x.fwd } : {}) });
+      out.push({ key: `me|${x.ms}|${x.text}`, who: "me", id: "", at: Number(x.ms) || 0, ms: Number(x.ms) || 0, ts: x.ts, text: unwrapTags(x.text), to: "", kind: "chat", status: "sent", typed: true, ...(x.imgs?.length ? { imgs: x.imgs } : {}), ...(x.files?.length ? { files: x.files } : {}), ...(x.fwd?.length ? { fwd: x.fwd } : {}) });
       continue;
     }
     out.push({ key: `po|${x.ms}|${x.text}`, who: "po", ms: Number(x.ms) || 0, ts: x.ts, text: unwrapTags(x.text), to: x.to || "", ...(!x.to && x.pid && about.get(x.pid) ? { about: about.get(x.pid) } : {}) });
   }
-  for (const x of mine ?? []) if (x.po === room) out.push({ key: `me|${x.ms}|${x.text}`, who: "me", id: x.id || "", at: Number(x.at ?? x.ms) || 0, ms: Number(x.ms) || 0, ts: x.ts, text: x.text, to: x.to || "", ...(x.tos?.length ? { tos: x.tos } : {}), kind: x.kind || "chat", status: proven.has(x) ? "sent" : liveStatus(x.status || "sent", x.at ?? x.ms, now), ...(x.imgs?.length ? { imgs: x.imgs } : {}), ...(fwdOf.get(x)?.length ? { fwd: fwdOf.get(x) } : {}) });
+  for (const x of mine ?? []) if (x.po === room) out.push({ key: `me|${x.ms}|${x.text}`, who: "me", id: x.id || "", at: Number(x.at ?? x.ms) || 0, ms: Number(x.ms) || 0, ts: x.ts, text: x.text, to: x.to || "", ...(x.tos?.length ? { tos: x.tos } : {}), kind: x.kind || "chat", status: proven.has(x) ? "sent" : liveStatus(x.status || "sent", x.at ?? x.ms, now), ...(x.imgs?.length ? { imgs: x.imgs } : {}), ...(x.files?.length ? { files: x.files } : {}), ...(fwdOf.get(x)?.length ? { fwd: fwdOf.get(x) } : {}) });
   // Two entries with the same key (the same text at the same ms) would share one element id: the later ones get a #n suffix.
   const used = new Map();
   for (const e of out) {
@@ -1484,10 +1601,11 @@ const cleanText = (s) => String(s ?? "").replace(/\r\n?/g, "\n").replace(CTRL_CH
 function chatRecord(rec, status, now = 0, seq = "") {
   const text = cleanText(rec?.text).trim();
   const imgs = (Array.isArray(rec?.imgs) ? rec.imgs : []).filter((x) => typeof x === "string" && x).slice(0, 4);
-  if ((!text && !imgs.length) || !rec?.po) return null;
+  const files = (Array.isArray(rec?.files) ? rec.files : []).filter((x) => typeof x === "string" && x).slice(0, MAX_FILES);
+  if ((!text && !imgs.length && !files.length) || !rec?.po) return null;
   const ms = Number(now) || 0;
   const tos = [...new Set((Array.isArray(rec?.tos) ? rec.tos : []).map((x) => String(x ?? "")).filter(Boolean))].slice(0, 8); // every leader the line names (#58); `to` stays the first
-  return { id: `${ms}-${String(seq ?? "")}`, at: ms, ts: new Date(ms).toISOString(), ms, text, ...(imgs.length ? { imgs } : {}), line: cutHead(cleanText(rec.line ?? text), 4000), to: String(rec.to ?? ""), ...(tos.length > 1 ? { tos } : {}), po: String(rec.po), kind: CHAT_KINDS.includes(rec.kind) ? rec.kind : "chat", ak: String(rec.ak ?? ""), status: CHAT_STATUS.includes(status) ? status : "failed" };
+  return { id: `${ms}-${String(seq ?? "")}`, at: ms, ts: new Date(ms).toISOString(), ms, text, ...(imgs.length ? { imgs } : {}), ...(files.length ? { files } : {}), line: cutHead(cleanText(rec.line ?? text), 4000), to: String(rec.to ?? ""), ...(tos.length > 1 ? { tos } : {}), po: String(rec.po), kind: CHAT_KINDS.includes(rec.kind) ? rec.kind : "chat", ak: String(rec.ak ?? ""), status: CHAT_STATUS.includes(status) ? status : "failed" };
 }
 // The list with record `id` set to `status` at `now` (null when there is no such record or it already has it).
 function setChatStatus(list, id, status, now = 0) {
@@ -2248,6 +2366,52 @@ function imgOk(root, p) {
 }
 // The path `image()` loads: relative to the app root ("data/inbox/img/<file>"), or "" when the picture may not be drawn.
 function imgRel(root, p) { return imgOk(root, p) ? IMG_SUB + slashed(p).slice(slashed(root).replace(/\/+$/, "").length + 1 + IMG_SUB.length) : ""; }
+// ---- other files (#179: pasted, picked or dropped in the box). A file is copied to <app root>/data/inbox/file/<8 hex>-<name> by the helper; a line of the
+// message names it as "[file: <path> — ...]" so the PO (Claude) opens it with Read, and the bubble shows a chip with its name. Only a path in that folder
+// counts as a file line (any other "[file: ...]" stays plain text).
+const MAX_FILES = 4;
+const fileLine = (p) => `[file: ${p} — open it with the Read tool]`;
+const FILE_LINE = /^\[file: (.+?)(?: — [^\]]*)?\]$/;
+const FILE_SUB = "data/inbox/file/";
+const FILE_TAIL = /^[0-9a-f]{8}-[^/]+$/;
+const noCtl = (s) => !!s && !s.includes("..") && !/[\u0000-\u001F]/.test(s);
+function fileOk(root, p) {
+  const d = slashed(root).replace(/\/+$/, "");
+  const s = slashed(p);
+  if (!d || !noCtl(s)) return false;
+  const pre = `${d}/${FILE_SUB}`;
+  return s.startsWith(pre) && FILE_TAIL.test(s.slice(pre.length));
+}
+// Without the app root (a hook line, a record): the path must still end in "/data/inbox/file/<8 hex>-<name>".
+function fileShaped(p) {
+  const s = slashed(p);
+  const i = s.lastIndexOf(`/${FILE_SUB}`);
+  return noCtl(s) && i >= 0 && FILE_TAIL.test(s.slice(i + 1 + FILE_SUB.length));
+}
+// The name a file is shown by: the saved name without its "<8 hex>-" prefix.
+const fileName = (p) => slashed(p).split("/").pop().replace(/^[0-9a-f]{8}-/, "");
+// A message text -> {text without its "[file: ...]" lines, files: the paths those lines named}. `root` (the app root) makes the check exact.
+function splitFiles(text, root) {
+  const s = String(text ?? "");
+  if (!s.includes("[file: ")) return { text: s, files: [] };
+  const files = [];
+  const keep = [];
+  for (const ln of s.split("\n")) {
+    const m = FILE_LINE.exec(ln.trim());
+    if (m && files.length < MAX_FILES && (root ? fileOk(root, m[1]) : fileShaped(m[1]))) files.push(m[1]); else keep.push(ln);
+  }
+  return { text: keep.join("\n").trim(), files };
+}
+// The attachments waiting in a box ([{path, file?: true}], pictures and files mixed) -> what goes out: the pictures and files (each capped) and the lines naming them.
+function attachParts(list) {
+  const a = Array.isArray(list) ? list : [];
+  const imgs = a.filter((x) => x && !x.file).slice(0, MAX_IMGS);
+  const files = a.filter((x) => x && x.file).slice(0, MAX_FILES);
+  return { imgs, files, lines: [...imgs.map((x) => imgLine(x.path)), ...files.map((x) => fileLine(x.path))] };
+}
+// What a file chip shows: its size ("812 B", "34 KB", "1.5 MB") and an extension badge ("PDF"; "FILE" when the name has none).
+const sizeText = (n) => { const b = Number(n) || 0; return b < 1024 ? `${b} B` : b < 1048576 ? `${Math.round(b / 1024)} KB` : `${(b / 1048576).toFixed(1)} MB`; };
+const fileExt = (name) => { const m = /\.([A-Za-z0-9]{1,5})$/.exec(String(name ?? "")); return m ? m[1].toUpperCase() : "FILE"; };
 // Wrapper tags that are not part of a message: <hc from="..."> ... </hc> (a message another terminal sent to this one) and
 // <pasted_content id="..."> ... </pasted_content id="..."> (what the terminal puts around a paste), also with the backslash forms
 // (<\pasted_content ...>, <\/pasted_content ...>). Only a tag that opens a line, or a closing tag that ends one, is removed: a text that
@@ -2356,8 +2520,11 @@ function splitImgsRaw(text) {
 }
 // What a bubble draws for `text` (+ `extra`, the paths the hook read back): the words, the pictures that may be drawn, and the numbers of
 // "[Image #N]" placeholders (a picture pasted in the PO terminal) that have no picture to show - drawn as a small chip, never as raw text.
-function bubbleParts(text, extra, root) {
-  const sp = splitImgs(text);
+function bubbleParts(text, extra, root, extraFiles) {
+  const si = splitImgs(text);
+  const sf = splitFiles(si.text, root); // #179: "[file: ...]" lines (and the record's files) become name chips
+  const sp = { text: sf.text, imgs: si.imgs };
+  const files = [...sf.files, ...(Array.isArray(extraFiles) ? extraFiles : [])].filter((x, i, a) => a.indexOf(x) === i && fileOk(root, x)).slice(0, MAX_FILES).map((p) => ({ path: p, name: fileName(p) }));
   const nums = [...sp.text.matchAll(/\[Image #(\d+)\]/g)].map((m) => Number(m[1]));
   const words = sp.text.replace(/\[Image #\d+\][ \t]*/g, "").replace(/\n{3,}/g, "\n\n").trim();
   const all = [...sp.imgs, ...(Array.isArray(extra) ? extra : [])].filter((x, i, a) => a.indexOf(x) === i);
@@ -2365,7 +2532,7 @@ function bubbleParts(text, extra, root) {
   // pictures that may not be drawn (saved by an older version outside the app folder) and placeholders without one stay small chips
   const lost = all.length - imgs.length;
   const chips = [...nums.slice(imgs.length), ...Array.from({ length: Math.max(0, lost - nums.length) }, (_, i) => nums.length + i + 1)].slice(0, MAX_IMGS);
-  return { text: words, imgs, chips };
+  return { text: words, imgs, chips, files };
 }
 // The shape a picture is drawn in: fits [w,h] into maxW x maxH keeping its proportions (never enlarged); unknown size -> 4:3.
 function fitImg(w, h, maxW = 240, maxH = 200) {
@@ -2839,7 +3006,7 @@ function runShell(cmd, cwd, opts = {}) {
   });
   return Promise.all([ran, account]).then(([r, a]) => ({ cmd, dir, fellBack, ...r, account: a }));
 }
-module.exports = { ROLES, roleOf, leaderAbove, STEP_MAX, stepLine, stepFromGet, stepTargets, subRunning, crewRows, taskId, isDoneCard, doneResult, foldRuns, foldLabel, fwdHash, fwdMarks, ROOM_W_MIN, ROOM_W_MAX, ROOM_W_KEY, roomWidth, soloMode, soloTerm, soloRooms, STOP_LOCK_MS, stopBlock, stopLocked, stopKey, stopWorking, hookProved, initial, cutPoint, cutHead, cutTail, wellFormed, CLIP_TEXT_MAX, clipText, bangCommand, shellIntent, SHELL_TIMEOUT_MS, SHELL_OUT_MAX, SHELL_TIMEOUT_NOTE, shellClip, shellBubble, ghAccountLabel, runShell, promptInput, promptParse, DEFAULT_NAMES, setNames, plainNames, loadNames, isAgentName, isHubTerm, isAgentTerm, labelOf, mentionRe, COST_PRICES, COST_BIG_PROMPT, COST_READ_MAX, COST_IDS, COST_CACHE, PO_SESSION_DIR, modelKey, costTokens, costUsd, costFold, costFresh, costRead, subagentFiles, poSessionFile, sessionRecord, writePoSession, readPoSession, poCosts, costLabel, costTip, handoffFile, readHandoff, HANDOFF_MAX, RESTART_STEPS, RESTART_WAIT_MS, RESTART_POLL_MS, RESTART_CLEAR_MS, RESTART_MARK, restartBlock, handoffAsk, restartConfirm, restartSteps, restartNoteFresh, restartPoll, restartSendResult, restartTerm, restartSendBlock, restartClearState, restartDraft, RESTART_DRAFT_MS, restartSubmitCheck, restartClearCheck, RESTART_REC_MS, SEND_PROOF_BACK_MS, USAGE_FILE, USAGE_REFRESH_MS, USAGE_STALE_MS, USAGE_WARN, USAGE_TRACK_W, USAGE_TRACK_H, usageFill, usageLeft, parseUsage, usageTip, unwrapTags, clipLong, moreLabel, LONG_LINES, LONG_CHARS, mdText, mdBlocks, MD_ITEM, IMG_TOTAL_MAX, pruneImages, diagAppend, DIAG_MAX, appRoot, imgRel, fitImg, bubbleWidth, imgSize, imageDims, imgDir, sniffExt, saveImage, importImage, clipImage, transcriptImages, pendingImagePids, MAX_IMG_BYTES, imgOk, imgLine, splitImgs, bubbleParts, MAX_IMGS, pinStep, PIN_SLACK, JUMP_MIN, jumpShown, INPUT_MAX_LINES, quietNow, PO_OTHER, cleanPoId, poId, poProject, poList, poFile, leaderOwner, choosePick, composeChat, parseMention, enterIntent, needsNewline, strayBreak, imeHold, holdShown, strayHeld, editCore, strayAt, withoutAt, replacedAt, enterPending, atTextEnd, HELD_BREAK_MS, TL_GAP_MS, timeline, groupTimeline, unreadCount, seenNext, CHAT_FILTERS, filterEntries, filterCounts, decisionClosed, tlKey, tlFollow, atBottom, chatHtml, chatRecord, setChatStatus, mineNote, mineActs, ENTER_TTL_MS, liveStatus, badgeTurn, cleanText, promptTail, promptSame, PROMPT_TIMER, typingNow, workStates, typingLabel, LABEL_BLOCKED, LABEL_WORKING, LABEL_TEAM, LABEL_GRACE, selRangeOf, bubbleCap, chatColW, BUBBLE_SHARE, BUBBLE_SIDE, typingSync, leaderSaid, graceKey, busyAddrs, TYPING_GRACE_MS, statusSig, promptOptions, promptSig, inputHas, keepWaiting, snapBase, snapStep, SNAP_TTL_MS, tlId, CHAT_KINDS, CHAT_STATUS, dockTarget, decisionOptions, poRecommend, decisionLayout, decisionView, mdPlain, decisionHints, mentionQuery, leaderMenu, chatTarget, parsePoLines, hookLine, readPo, markAnswered, waitingKind, leaderName, rememberNames, liveName, parseBody, toParts, escapeHtml, inlineSegs, linkLabel, linkRef, enrich, parseLines, openAsk, summarize, collect, findPo, answerLine, inboxDir, KINDS, pinCall, COST_KRW_RATE, COST_KRW_NOTE, sendFollow, SEND_FOLLOW_MS, settlePick, staleDrafts, PICK_GRACE_MS, DRAFT_GRACE_MS, DRAFT_KEY_MS, draftWiped, swapDraft, ROOM_DRAFTS_MAX, entryLeader, roomLeaders, settleLeader, aliveLeaders, leaderEntries, roomWorking, REMOTE_CMD, REMOTE_POLLS, REMOTE_POLL_MS, remoteBlock, remoteScreen, remoteNote, SOLO_DIR, soloEnabled, readSolo, setSolo, SOLO_FLAG, soloFile, decisionGroups, groupAnswer, dropChat, REMOTE_DIR, remoteRecFile, termPid, procStart, bridgeState, readRemoteRec, clearRemote, markRemote, checkRemote, remoteRooms, FONT_BASE, FONT_KEY, FONT_MIN, FONT_MAX, fontOverride, fontScale, NOTICE_KINDS, isNotice, noticeText, hcSender, HC_REPORT_MS, hcSame, CHAT_DRAFT_FILE, DRAFT_FOCUS_MS, DRAFT_KEEP_MS, chatDraftPath, chatDraftSnap, chatDraftWrite, chatDraftRead, chatDraftPart, DRAFT_PART_STALE_MS, shellRunningText };
+module.exports = { ROLES, roleOf, leaderAbove, STEP_MAX, stepLine, stepFromGet, stepTargets, subRunning, crewRows, taskId, isDoneCard, doneResult, foldRuns, foldLabel, fwdHash, fwdMarks, ROOM_W_MIN, ROOM_W_MAX, ROOM_W_KEY, roomWidth, soloMode, soloTerm, soloRooms, STOP_LOCK_MS, stopBlock, stopLocked, stopKey, stopWorking, hookProved, initial, cutPoint, cutHead, cutTail, wellFormed, CLIP_TEXT_MAX, clipText, bangCommand, shellIntent, SHELL_TIMEOUT_MS, SHELL_OUT_MAX, SHELL_TIMEOUT_NOTE, shellClip, shellBubble, ghAccountLabel, runShell, promptInput, promptParse, DEFAULT_NAMES, setNames, plainNames, loadNames, isAgentName, isHubTerm, isAgentTerm, labelOf, mentionRe, COST_PRICES, COST_BIG_PROMPT, COST_READ_MAX, COST_IDS, COST_CACHE, PO_SESSION_DIR, modelKey, costTokens, costUsd, costFold, costFresh, costRead, subagentFiles, poSessionFile, sessionRecord, writePoSession, readPoSession, poCosts, costLabel, costTip, handoffFile, readHandoff, HANDOFF_MAX, RESTART_STEPS, RESTART_WAIT_MS, RESTART_POLL_MS, RESTART_CLEAR_MS, RESTART_MARK, restartBlock, handoffAsk, restartConfirm, restartSteps, restartNoteFresh, restartPoll, restartSendResult, restartTerm, restartSendBlock, restartClearState, restartDraft, RESTART_DRAFT_MS, restartSubmitCheck, restartClearCheck, RESTART_REC_MS, SEND_PROOF_BACK_MS, USAGE_FILE, USAGE_REFRESH_MS, USAGE_STALE_MS, USAGE_WARN, USAGE_TRACK_W, USAGE_TRACK_H, usageFill, usageLeft, parseUsage, usageTip, unwrapTags, clipLong, moreLabel, LONG_LINES, LONG_CHARS, mdText, mdBlocks, MD_ITEM, IMG_TOTAL_MAX, pruneImages, diagAppend, DIAG_MAX, appRoot, imgRel, fitImg, bubbleWidth, imgSize, imageDims, imgDir, sniffExt, saveImage, importImage, clipImage, transcriptImages, pendingImagePids, MAX_IMG_BYTES, imgOk, imgLine, splitImgs, bubbleParts, MAX_IMGS, MAX_FILES, fileLine, FILE_LINE, fileOk, fileName, splitFiles, attachParts, sizeText, fileExt, sanitizeFileName, fileDir, saveFile, importFile, pruneFiles, clipFiles, parseUriList, MAX_FILE_BYTES, FILE_TOTAL_MAX, pinStep, PIN_SLACK, JUMP_MIN, jumpShown, INPUT_MAX_LINES, quietNow, PO_OTHER, cleanPoId, poId, poProject, poList, poFile, leaderOwner, choosePick, composeChat, parseMention, enterIntent, needsNewline, strayBreak, imeHold, holdShown, strayHeld, editCore, strayAt, withoutAt, replacedAt, enterPending, atTextEnd, HELD_BREAK_MS, TL_GAP_MS, timeline, groupTimeline, unreadCount, seenNext, CHAT_FILTERS, filterEntries, filterCounts, decisionClosed, tlKey, tlFollow, atBottom, chatHtml, chatRecord, setChatStatus, mineNote, mineActs, ENTER_TTL_MS, liveStatus, badgeTurn, cleanText, promptTail, promptSame, PROMPT_TIMER, typingNow, workStates, typingLabel, LABEL_BLOCKED, LABEL_WORKING, LABEL_TEAM, LABEL_GRACE, selRangeOf, bubbleCap, chatColW, BUBBLE_SHARE, BUBBLE_SIDE, typingSync, leaderSaid, graceKey, busyAddrs, TYPING_GRACE_MS, statusSig, promptOptions, promptSig, inputHas, keepWaiting, snapBase, snapStep, SNAP_TTL_MS, tlId, CHAT_KINDS, CHAT_STATUS, dockTarget, decisionOptions, poRecommend, decisionLayout, decisionView, mdPlain, decisionHints, mentionQuery, leaderMenu, chatTarget, parsePoLines, hookLine, readPo, markAnswered, waitingKind, leaderName, rememberNames, liveName, parseBody, toParts, escapeHtml, inlineSegs, linkLabel, linkRef, enrich, parseLines, openAsk, summarize, collect, findPo, answerLine, inboxDir, KINDS, pinCall, COST_KRW_RATE, COST_KRW_NOTE, sendFollow, SEND_FOLLOW_MS, settlePick, staleDrafts, PICK_GRACE_MS, DRAFT_GRACE_MS, DRAFT_KEY_MS, draftWiped, swapDraft, ROOM_DRAFTS_MAX, entryLeader, roomLeaders, settleLeader, aliveLeaders, leaderEntries, roomWorking, REMOTE_CMD, REMOTE_POLLS, REMOTE_POLL_MS, remoteBlock, remoteScreen, remoteNote, SOLO_DIR, soloEnabled, readSolo, setSolo, SOLO_FLAG, soloFile, decisionGroups, groupAnswer, dropChat, REMOTE_DIR, remoteRecFile, termPid, procStart, bridgeState, readRemoteRec, clearRemote, markRemote, checkRemote, remoteRooms, FONT_BASE, FONT_KEY, FONT_MIN, FONT_MAX, fontOverride, fontScale, NOTICE_KINDS, isNotice, noticeText, hcSender, HC_REPORT_MS, hcSame, CHAT_DRAFT_FILE, DRAFT_FOCUS_MS, DRAFT_KEEP_MS, chatDraftPath, chatDraftSnap, chatDraftWrite, chatDraftRead, chatDraftPart, DRAFT_PART_STALE_MS, shellRunningText };
 
 if (require.main === module) {
   // `node inbox.cjs`            -> the panel's data (JSON)
@@ -2849,6 +3016,7 @@ if (require.main === module) {
   // `node inbox.cjs draft-read` -> {rooms, focus} of the saved chat draft (#138); `draft-write <json {rooms, focus}>` saves it (no draft and no focus removes the file); `draft-part <id> <i>/<n> <piece>` saves a long one in pieces (#147)
   // `node inbox.cjs subagents` -> {<terminal id>: [{id, type, state, started, ended}]} the subagents each terminal's session runs or just ran (#160; written by po-hook via subagents.cjs)
   // `node inbox.cjs addimg <f>` -> {"path": <saved copy of the picture file f>|null}
+  // `node inbox.cjs addfile <f>` -> {path, name, size} of the saved copy of the (non-picture) file f, or {path: null}; `node inbox.cjs clipfiles` -> {paths: [...]} the files on the clipboard (#179)
   const [cmd, arg] = process.argv.slice(2);
   loadNames(); // every subcommand reads the profile (hub folder, id pattern); a broken one is reported in the data (`profileError`)
   const shown = (p) => { let d = null; try { const buf = fs.readFileSync(p).subarray(0, 65536); d = imgSize(buf); } catch {} return { path: p || null, ...(d ? { w: d[0], h: d[1] } : {}) }; };
@@ -2867,6 +3035,8 @@ if (require.main === module) {
   else if (cmd === "remote-mark") { let ok = false; try { ok = markRemote(inboxDir(), arg, Number(process.argv[4]), { url: process.argv[5] ?? "" }); } catch {} process.stdout.write(JSON.stringify({ ok })); }
   else if (cmd === "remote-clear") { let ok = false; try { ok = clearRemote(inboxDir(), arg); } catch {} process.stdout.write(JSON.stringify({ ok })); }
   else if (cmd === "addimg") process.stdout.write(JSON.stringify(shown(importImage(arg))));
+  else if (cmd === "addfile") { const p = importFile(arg); let size = 0; try { size = fs.statSync(p).size; } catch {} process.stdout.write(JSON.stringify(p ? { path: p, name: fileName(p), size } : { path: null })); } // #179: a copy of the (non-picture) file f in data/inbox/file/
+  else if (cmd === "clipfiles") process.stdout.write(JSON.stringify({ paths: clipFiles() })); // #179: the files on the clipboard (absolute paths)
   else if (cmd === "subagents") { let r = {}; try { r = require("./subagents.cjs").readAll(inboxDir()); } catch {} process.stdout.write(JSON.stringify(r)); } // {<terminal id>: [{id, type, state, started, ended}]} (#160)
   else process.stdout.write(JSON.stringify(collect()));
 }
