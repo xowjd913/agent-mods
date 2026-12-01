@@ -50,17 +50,15 @@ test("stepTargets: busy leaders / hubs / members under a leader, capped; idle an
   assert.deepEqual(I.stepTargets(null), []);
 });
 
-test("crewRows / typingNow: a busy team member and a running subagent get their own role rows; no subs map keeps the old rows", () => {
+test("crewRows / typingNow: a busy team member and a running subagent gets no row (the leader bubble carries it); no subs map keeps the old rows", () => {
   const terms = [poT(), leadT("lead-a", { status: "working" }), tm({ address: "m1", name: "dev-1", parent: "t-lead-a", status: "working" }),
     tm({ address: "m2", name: "review-1", parent: "t-lead-a", status: "blocked" }), tm({ address: "m3", name: "dev-3", parent: "t-lead-a", status: "idle" })];
   assert.deepEqual(I.typingNow(terms, "pa", {}).map((x) => x.who), ["l:lead-a"]); // old callers: unchanged
   const subs = { "t-lead-a": [{ id: "s1", type: "Explore", desc: "코드 찾기", state: "running", started: NOW - 1000 }, { id: "s2", type: "Plan", desc: "", state: "done", started: NOW - 2000 }] };
   const rows = I.typingNow(terms, "pa", {}, null, NOW, subs);
-  assert.deepEqual(rows.map((x) => x.who), ["l:lead-a", "m:m1", "m:m2", "s:t-lead-a#s1"]);
+  assert.deepEqual(rows.map((x) => x.who), ["l:lead-a", "m:m1", "m:m2"]); // #190: no subagent rows
   assert.equal(rows[1].name, "개발자");
   assert.equal(rows[2].label, I.LABEL_BLOCKED);
-  assert.equal(rows[3].name, "서브에이전트"); // #181: the title is the role label, the task is in the bubble
-  assert.equal(rows[3].task, "코드 찾기");
   assert.equal(rows[0].addr, "t-lead-a"); // the leader row carries its address for the step line
   assert.deepEqual(I.crewRows(terms, "other", subs, NOW), []);
 });
@@ -96,25 +94,16 @@ test("subRunning / subBubble (#181): the bubble head is always the task (desc, e
   assert.deepEqual(I.subBubble(by.s4, NOW), { head: long, time: "2초째" });
   assert.equal(I.subBubble({ name: "n", task: "n", started: 0 }, NOW).time, ""); // unknown start: no time
   assert.equal(I.subBubble(null, NOW).head, "서브에이전트 작업 중 ··");
-  // neither desc nor type: the row keeps the role label as title and the generic head
-  const bare = I.typingNow([poT(), leadT("lead-a", { status: "working" })], "pa", {}, null, NOW, { "t-lead-a": [{ id: "s3", type: "", desc: "", state: "running", started: NOW - 3000 }] }).find((x) => x.who === "s:t-lead-a#s3");
-  assert.equal(bare.name, "서브에이전트");
-  assert.equal(I.subBubble(bare, NOW).head, "서브에이전트 작업 중 ··");
   // a hook description longer than 80 is cut with the ellipsis helper
   const over = I.subRunning({ a: [{ id: "z", desc: "나".repeat(120), state: "running", started: NOW }] }, "a", NOW)[0];
   assert.equal(Array.from(over.task).length, I.SUB_TASK_MAX);
   assert.ok(over.task.endsWith("…"));
 });
 
-test("crewRows (#181): a subagent row carries its task and start for the bubble", () => {
+test("crewRows (#190): running subagents never get rows of their own", () => {
   const terms = [poT(), leadT("lead-a", { status: "working" })];
-  const subs = { "t-lead-a": [{ id: "s1", type: "Explore", desc: "아주 긴 설명 ".repeat(10), state: "running", started: NOW - 61000 }] };
-  const row = I.typingNow(terms, "pa", {}, null, NOW, subs).find((x) => x.who === "s:t-lead-a#s1");
-  assert.equal(row.started, NOW - 61000);
-  assert.equal(row.name, "서브에이전트"); // the title never repeats the description
-  assert.ok(row.task.length > 0);
-  assert.equal(I.subBubble(row, NOW).head, row.task);
-  assert.equal(I.subBubble(row, NOW).time, "1분 1초째");
+  const subs = { "t-lead-a": [{ id: "s1", type: "Explore", desc: "코드 찾기", state: "running", started: NOW - 61000 }] };
+  assert.deepEqual(I.typingNow(terms, "pa", {}, null, NOW, subs).map((x) => x.who), ["l:lead-a"]);
 });
 
 test("elapsedText: seconds, minutes and hours; nothing for a negative or unknown time", () => {
@@ -132,10 +121,10 @@ test("subSummary (#181): the leader line names up to two running subagents and c
   const r = (n) => ({ id: n, name: n });
   assert.equal(I.subSummary([]), "");
   assert.equal(I.subSummary(null), "");
-  assert.equal(I.subSummary([r("가")]), "서브에이전트 1개 실행 중 · 가");
-  assert.equal(I.subSummary([r("가"), r("나")]), "서브에이전트 2개 실행 중 · 가 · 나");
-  assert.equal(I.subSummary([r("가"), r("나"), r("다")]), "서브에이전트 3개 실행 중 · 가 · 나 외 1개");
-  assert.equal(I.subSummary([r("가"), r("나"), r("다"), r("라"), r("마")]), "서브에이전트 5개 실행 중 · 가 · 나 외 3개");
+  assert.equal(I.subSummary([r("가")]), "서브 1개: 가");
+  assert.equal(I.subSummary([r("가"), r("나")]), "서브 2개: 가 · 나");
+  assert.equal(I.subSummary([r("가"), r("나"), r("다")]), "서브 3개: 가 · 나 외 1개");
+  assert.equal(I.subSummary([r("가"), r("나"), r("다"), r("라"), r("마")]), "서브 5개: 가 · 나 외 3개");
 });
 
 test("main.js (#181): the bubble and the leader line use subBubble / subSummary", () => {
