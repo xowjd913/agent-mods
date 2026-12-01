@@ -10,7 +10,7 @@ test("이전 보기: 한 번에 그리는 항목은 24개로 제한하고 더 �
 });
 
 test("이전 보기: view()가 제한 밖의 항목 수를 'more' 항목으로 맨 앞에 넣고, 기다리는 항목은 항상 그린다", () => {
-  assert.match(src, /const cap = this\.lastCap = liteCap\(MAX_ENTRIES \+ \(this\.moreN\.get\(pick\) \?\? 0\), this\.cutN\)/);
+  assert.match(src, /const cap = this\.lastCap = MAX_ENTRIES \+ \(this\.moreN\.get\(pick\) \?\? 0\);/);
   assert.match(src, /i >= keep\.length - cap \|\| e\.waiting/);
   assert.match(src, /entries\.unshift\(\{ who: "more", key: `more\|\$\{pick\}`, n: keep\.length - rows\.length, room: pick \}\)/);
 });

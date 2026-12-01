@@ -368,7 +368,7 @@ test("main.js: 카드 글자는 모두 선택 가능한 TextView이고, 눌러�
 test("main.js: 오른쪽 칸(Dock)도 창과 같은 메신저 화면이다: 좁은 방 칸 + 타임라인 + 채팅 상자, 창 열기 버튼", () => {
   const src = fs.readFileSync(path.join(__dirname, "../mods/inbox/main.js"), "utf8").replace(/\r\n/g, "\n");
   assert.ok(!/summary\(cx\)|paneRow|openCard|MAX_ROWS|rowsScroll|FOCUS_KEY|inbox-rows/.test(src)); // 카드 목록·칩 보기는 없다
-  assert.match(src, /render\(cx\) \{\s+const t0 = Date\.now\(\);\s+this\.rOpen = t0;[^\n]*\n\s+const out = this\.full\(cx\);/); // 창과 Dock이 같은 그림
+  assert.match(src, /render\(cx\) \{\s+const t0 = Date\.now\(\);\s+this\.rOpen = t0;[^\n]*\n\s+let out;\s+try \{ out = this\.full\(cx\); \}/); // 창과 Dock이 같은 그림
   assert.match(src, /const strip = this\.windowed && this\.narrow;/); // 위쪽 띠는 좁은 창에서만, Dock(460px)은 좁은 방 칸
   assert.match(src, /this\.narrow \? this\.slimRooms\(t, v\) : this\.roomList\(t, v\)/); // 방 목록은 모드가 아니라 자기 폭으로 고른다
   assert.match(src, /const SLIM_W = 58|SLIM_W = 58/);
