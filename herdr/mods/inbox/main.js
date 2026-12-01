@@ -464,7 +464,7 @@ const hcSame = (text, it) => {
 // line really reached the PO's model, whatever the desk's own status says.
 const tlNorm = (v) => cutHead(String(v ?? "").replace(/\s+/g, " ").trim(), 2000);
 const tlFull = (v) => tlMemoGet("f", v, (s) => tlNorm(unwrapTags(s)));
-const tlCore = (v) => tlMemoGet("c", v, (s) => { const sp = splitImgs(s); return `${tlNorm(sp.text)}|${sp.imgs.join(",")}`; });
+const tlCore = (v) => tlMemoGet("c", v, (s) => { const sp = splitImgs(s); const sf = splitFiles(sp.text); return `${tlNorm(sf.text)}|${sp.imgs.join(",")}${sf.files.length ? `|${sf.files.join(",")}` : ""}`; });
 // "" when the line is not such a cut (a short line that merely ends in "…" must not hide a longer send).
 // The hook cuts the wrapped paste at 2000 characters, so the cut often lands inside the closing tag ("…\n</pasted_…"): a half tag at the end is not text the desk
 // record has, so it is dropped before the prefix is compared (unwrapTags only strips whole tags).
@@ -527,12 +527,12 @@ function timeline(room, leaders, says, mine, waits = [], now = 0) {
       const k = hookKey(x.text);
       const i = sentBy.findIndex((m, j) => !taken.has(j) && tlWindow(x.ms, Number(m.ms) || 0) && tlMatches(k, m));
       if (i >= 0) { taken.add(i); proven.add(sentBy[i]); if (x.pid && sentBy[i].to) about.set(x.pid, sentBy[i].to); if (x.fwd?.length) fwdOf.set(sentBy[i], x.fwd); continue; }
-      out.push({ key: `me|${x.ms}|${x.text}`, who: "me", id: "", at: Number(x.ms) || 0, ms: Number(x.ms) || 0, ts: x.ts, text: unwrapTags(x.text), to: "", kind: "chat", status: "sent", typed: true, ...(x.imgs?.length ? { imgs: x.imgs } : {}), ...(x.fwd?.length ? { fwd: x.fwd } : {}) });
+      out.push({ key: `me|${x.ms}|${x.text}`, who: "me", id: "", at: Number(x.ms) || 0, ms: Number(x.ms) || 0, ts: x.ts, text: unwrapTags(x.text), to: "", kind: "chat", status: "sent", typed: true, ...(x.imgs?.length ? { imgs: x.imgs } : {}), ...(x.files?.length ? { files: x.files } : {}), ...(x.fwd?.length ? { fwd: x.fwd } : {}) });
       continue;
     }
     out.push({ key: `po|${x.ms}|${x.text}`, who: "po", ms: Number(x.ms) || 0, ts: x.ts, text: unwrapTags(x.text), to: x.to || "", ...(!x.to && x.pid && about.get(x.pid) ? { about: about.get(x.pid) } : {}) });
   }
-  for (const x of mine ?? []) if (x.po === room) out.push({ key: `me|${x.ms}|${x.text}`, who: "me", id: x.id || "", at: Number(x.at ?? x.ms) || 0, ms: Number(x.ms) || 0, ts: x.ts, text: x.text, to: x.to || "", ...(x.tos?.length ? { tos: x.tos } : {}), kind: x.kind || "chat", status: proven.has(x) ? "sent" : liveStatus(x.status || "sent", x.at ?? x.ms, now), ...(x.imgs?.length ? { imgs: x.imgs } : {}), ...(fwdOf.get(x)?.length ? { fwd: fwdOf.get(x) } : {}) });
+  for (const x of mine ?? []) if (x.po === room) out.push({ key: `me|${x.ms}|${x.text}`, who: "me", id: x.id || "", at: Number(x.at ?? x.ms) || 0, ms: Number(x.ms) || 0, ts: x.ts, text: x.text, to: x.to || "", ...(x.tos?.length ? { tos: x.tos } : {}), kind: x.kind || "chat", status: proven.has(x) ? "sent" : liveStatus(x.status || "sent", x.at ?? x.ms, now), ...(x.imgs?.length ? { imgs: x.imgs } : {}), ...(x.files?.length ? { files: x.files } : {}), ...(fwdOf.get(x)?.length ? { fwd: fwdOf.get(x) } : {}) });
   // Two entries with the same key (the same text at the same ms) would share one element id: the later ones get a #n suffix.
   const used = new Map();
   for (const e of out) {
@@ -558,10 +558,11 @@ const cleanText = (s) => String(s ?? "").replace(/\r\n?/g, "\n").replace(CTRL_CH
 function chatRecord(rec, status, now = 0, seq = "") {
   const text = cleanText(rec?.text).trim();
   const imgs = (Array.isArray(rec?.imgs) ? rec.imgs : []).filter((x) => typeof x === "string" && x).slice(0, 4);
-  if ((!text && !imgs.length) || !rec?.po) return null;
+  const files = (Array.isArray(rec?.files) ? rec.files : []).filter((x) => typeof x === "string" && x).slice(0, MAX_FILES);
+  if ((!text && !imgs.length && !files.length) || !rec?.po) return null;
   const ms = Number(now) || 0;
   const tos = [...new Set((Array.isArray(rec?.tos) ? rec.tos : []).map((x) => String(x ?? "")).filter(Boolean))].slice(0, 8); // every leader the line names (#58); `to` stays the first
-  return { id: `${ms}-${String(seq ?? "")}`, at: ms, ts: new Date(ms).toISOString(), ms, text, ...(imgs.length ? { imgs } : {}), line: cutHead(cleanText(rec.line ?? text), 4000), to: String(rec.to ?? ""), ...(tos.length > 1 ? { tos } : {}), po: String(rec.po), kind: CHAT_KINDS.includes(rec.kind) ? rec.kind : "chat", ak: String(rec.ak ?? ""), status: CHAT_STATUS.includes(status) ? status : "failed" };
+  return { id: `${ms}-${String(seq ?? "")}`, at: ms, ts: new Date(ms).toISOString(), ms, text, ...(imgs.length ? { imgs } : {}), ...(files.length ? { files } : {}), line: cutHead(cleanText(rec.line ?? text), 4000), to: String(rec.to ?? ""), ...(tos.length > 1 ? { tos } : {}), po: String(rec.po), kind: CHAT_KINDS.includes(rec.kind) ? rec.kind : "chat", ak: String(rec.ak ?? ""), status: CHAT_STATUS.includes(status) ? status : "failed" };
 }
 // The list with record `id` set to `status` at `now` (null when there is no such record or it already has it).
 function setChatStatus(list, id, status, now = 0) {
@@ -1322,6 +1323,52 @@ function imgOk(root, p) {
 }
 // The path `image()` loads: relative to the app root ("data/inbox/img/<file>"), or "" when the picture may not be drawn.
 function imgRel(root, p) { return imgOk(root, p) ? IMG_SUB + slashed(p).slice(slashed(root).replace(/\/+$/, "").length + 1 + IMG_SUB.length) : ""; }
+// ---- other files (#179: pasted, picked or dropped in the box). A file is copied to <app root>/data/inbox/file/<8 hex>-<name> by the helper; a line of the
+// message names it as "[file: <path> — ...]" so the PO (Claude) opens it with Read, and the bubble shows a chip with its name. Only a path in that folder
+// counts as a file line (any other "[file: ...]" stays plain text).
+const MAX_FILES = 4;
+const fileLine = (p) => `[file: ${p} — open it with the Read tool]`;
+const FILE_LINE = /^\[file: (.+?)(?: — [^\]]*)?\]$/;
+const FILE_SUB = "data/inbox/file/";
+const FILE_TAIL = /^[0-9a-f]{8}-[^/]+$/;
+const noCtl = (s) => !!s && !s.includes("..") && !/[\u0000-\u001F]/.test(s);
+function fileOk(root, p) {
+  const d = slashed(root).replace(/\/+$/, "");
+  const s = slashed(p);
+  if (!d || !noCtl(s)) return false;
+  const pre = `${d}/${FILE_SUB}`;
+  return s.startsWith(pre) && FILE_TAIL.test(s.slice(pre.length));
+}
+// Without the app root (a hook line, a record): the path must still end in "/data/inbox/file/<8 hex>-<name>".
+function fileShaped(p) {
+  const s = slashed(p);
+  const i = s.lastIndexOf(`/${FILE_SUB}`);
+  return noCtl(s) && i >= 0 && FILE_TAIL.test(s.slice(i + 1 + FILE_SUB.length));
+}
+// The name a file is shown by: the saved name without its "<8 hex>-" prefix.
+const fileName = (p) => slashed(p).split("/").pop().replace(/^[0-9a-f]{8}-/, "");
+// A message text -> {text without its "[file: ...]" lines, files: the paths those lines named}. `root` (the app root) makes the check exact.
+function splitFiles(text, root) {
+  const s = String(text ?? "");
+  if (!s.includes("[file: ")) return { text: s, files: [] };
+  const files = [];
+  const keep = [];
+  for (const ln of s.split("\n")) {
+    const m = FILE_LINE.exec(ln.trim());
+    if (m && files.length < MAX_FILES && (root ? fileOk(root, m[1]) : fileShaped(m[1]))) files.push(m[1]); else keep.push(ln);
+  }
+  return { text: keep.join("\n").trim(), files };
+}
+// The attachments waiting in a box ([{path, file?: true}], pictures and files mixed) -> what goes out: the pictures and files (each capped) and the lines naming them.
+function attachParts(list) {
+  const a = Array.isArray(list) ? list : [];
+  const imgs = a.filter((x) => x && !x.file).slice(0, MAX_IMGS);
+  const files = a.filter((x) => x && x.file).slice(0, MAX_FILES);
+  return { imgs, files, lines: [...imgs.map((x) => imgLine(x.path)), ...files.map((x) => fileLine(x.path))] };
+}
+// What a file chip shows: its size ("812 B", "34 KB", "1.5 MB") and an extension badge ("PDF"; "FILE" when the name has none).
+const sizeText = (n) => { const b = Number(n) || 0; return b < 1024 ? `${b} B` : b < 1048576 ? `${Math.round(b / 1024)} KB` : `${(b / 1048576).toFixed(1)} MB`; };
+const fileExt = (name) => { const m = /\.([A-Za-z0-9]{1,5})$/.exec(String(name ?? "")); return m ? m[1].toUpperCase() : "FILE"; };
 // Wrapper tags that are not part of a message: <hc from="..."> ... </hc> (a message another terminal sent to this one) and
 // <pasted_content id="..."> ... </pasted_content id="..."> (what the terminal puts around a paste), also with the backslash forms
 // (<\pasted_content ...>, <\/pasted_content ...>). Only a tag that opens a line, or a closing tag that ends one, is removed: a text that
@@ -1430,8 +1477,11 @@ function splitImgsRaw(text) {
 }
 // What a bubble draws for `text` (+ `extra`, the paths the hook read back): the words, the pictures that may be drawn, and the numbers of
 // "[Image #N]" placeholders (a picture pasted in the PO terminal) that have no picture to show - drawn as a small chip, never as raw text.
-function bubbleParts(text, extra, root) {
-  const sp = splitImgs(text);
+function bubbleParts(text, extra, root, extraFiles) {
+  const si = splitImgs(text);
+  const sf = splitFiles(si.text, root); // #179: "[file: ...]" lines (and the record's files) become name chips
+  const sp = { text: sf.text, imgs: si.imgs };
+  const files = [...sf.files, ...(Array.isArray(extraFiles) ? extraFiles : [])].filter((x, i, a) => a.indexOf(x) === i && fileOk(root, x)).slice(0, MAX_FILES).map((p) => ({ path: p, name: fileName(p) }));
   const nums = [...sp.text.matchAll(/\[Image #(\d+)\]/g)].map((m) => Number(m[1]));
   const words = sp.text.replace(/\[Image #\d+\][ \t]*/g, "").replace(/\n{3,}/g, "\n\n").trim();
   const all = [...sp.imgs, ...(Array.isArray(extra) ? extra : [])].filter((x, i, a) => a.indexOf(x) === i);
@@ -1439,7 +1489,7 @@ function bubbleParts(text, extra, root) {
   // pictures that may not be drawn (saved by an older version outside the app folder) and placeholders without one stay small chips
   const lost = all.length - imgs.length;
   const chips = [...nums.slice(imgs.length), ...Array.from({ length: Math.max(0, lost - nums.length) }, (_, i) => nums.length + i + 1)].slice(0, MAX_IMGS);
-  return { text: words, imgs, chips };
+  return { text: words, imgs, chips, files };
 }
 // The shape a picture is drawn in: fits [w,h] into maxW x maxH keeping its proportions (never enlarged); unknown size -> 4:3.
 function fitImg(w, h, maxW = 240, maxH = 200) {
@@ -1793,6 +1843,16 @@ function openFile(path) {
   if (p === "macos") exec("open", [f]);
   else if (p === "windows") exec("powershell.exe", ["-NoProfile", "-Command", `Start-Process -LiteralPath '${f.replace(/'/g, "''")}'`]);
   else exec("xdg-open", [f]);
+}
+
+// Shows a pasted file in the file manager (#179). It is never opened: a pasted file can be anything (a script, an app), so a click must not run it.
+function revealFile(path) {
+  const f = String(path ?? "");
+  if (!f || /[\0\n]/.test(f)) return;
+  const p = window()?.platform;
+  if (p === "macos") exec("open", ["-R", f]);
+  else if (p === "windows") exec("explorer.exe", [`/select,${f.replace(/\//g, "\\")}`]);
+  else exec("xdg-open", [f.replace(/[\\/][^\\/]*$/, "") || "/"]);
 }
 
 // usageLine:begin
@@ -2487,40 +2547,65 @@ export default class Inbox extends View {
     const v = Math.max(0, (this.replyBusy.get(key) ?? 0) + n);
     if (v) this.replyBusy.set(key, v); else this.replyBusy.delete(key);
   }
-  // A picture for the PO box goes to the room the read STARTED in: when that room is not shown any more it joins that room's saved draft.
+  // A picture or file for the PO box goes to the room the read STARTED in: when that room is not shown any more it joins that room's saved draft.
+  // `args` is ["clipimg"], ["addimg", f] or ["addfile", f] (#179: a file is any non-picture file; the list holds {path, w, h} pictures and {path, size, file: true} files, each kind capped).
   async addPic(args, c, key = null, room = this.draftRoom) {
+    const isFile = args[0] === "addfile";
     this.bumpBusy(key, 1, room);
     try { c.notify(); } catch {}
     try {
       const r = await exec("node", [HELPER(), ...args], { timeout: 20000 });
       if (r.code !== 0) throw new Error((r.stderr || "").trim().split("\n").pop() || `종료 코드 ${r.code}`);
       const o = JSON.parse(r.stdout);
-      if (!o?.path) throw new Error("그림이 없습니다");
-      if (o.w > 0 && o.h > 0) this.imgd.set(o.path, [o.w, o.h]);
+      if (!o?.path) throw new Error(isFile ? "파일이 아니거나 20 MB를 넘습니다(폴더·바로가기는 붙일 수 없습니다)" : "그림이 없습니다");
+      if (!isFile && o.w > 0 && o.h > 0) this.imgd.set(o.path, [o.w, o.h]);
       const away = key == null && room !== this.draftRoom;
       const slot = away ? this.roomDrafts.get(room) : null;
       const cur = away ? (slot?.pics ?? []) : this.picsOf(key);
-      const pic = { path: o.path, w: o.w ?? 0, h: o.h ?? 0 };
-      if (cur.length >= MAX_IMGS) this.say(`그림은 한 번에 ${MAX_IMGS}장까지 붙일 수 있습니다.`, true);
+      const pic = isFile ? { path: o.path, size: o.size ?? 0, file: true } : { path: o.path, w: o.w ?? 0, h: o.h ?? 0 };
+      if (cur.filter((x) => Boolean(x.file) === isFile).length >= (isFile ? MAX_FILES : MAX_IMGS)) this.say(isFile ? `파일은 한 번에 ${MAX_FILES}개까지 붙일 수 있습니다.` : `그림은 한 번에 ${MAX_IMGS}장까지 붙일 수 있습니다.`, true);
       else if (!cur.some((x) => x.path === o.path)) {
         if (away) this.roomDrafts.set(room, { text: "", ...(slot ?? {}), pics: [...cur, pic] });
         else this.setPics(key, [...cur, pic]);
       }
       this.msg = null;
-    } catch (e) { this.say(`그림을 붙이지 못했습니다: ${cutHead(String(e?.message ?? e), 140)}`, true); }
+    } catch (e) { this.say(`${isFile ? "파일을" : "그림을"} 붙이지 못했습니다: ${cutHead(String(e?.message ?? e), 140)}`, true); }
     finally { this.bumpBusy(key, -1, room); try { c.notify(); } catch {} }
   }
-  pastePic(c, key = null) { return this.addPic(["clipimg"], c, key); }
+  // Files (any kind) picked, dropped or found on the clipboard: a picture file takes the picture path, every other file the file path (#179).
+  async addPaths(paths, c, key = null, room = this.draftRoom) {
+    for (const f of (Array.isArray(paths) ? paths : []).filter((x) => typeof x === "string" && x).slice(0, MAX_IMGS + MAX_FILES)) await this.addPic([IMG_EXT.test(f) ? "addimg" : "addfile", f], c, key, room);
+  }
+  // Cmd+V found no text (paste_other): files copied in the file manager first (`clipfiles`), else a picture on the clipboard. A helper that fails or finds no file falls through to the picture.
+  async pastePic(c, key = null) {
+    const room = this.draftRoom;
+    let paths = [];
+    this.bumpBusy(key, 1, room);
+    try { c.notify(); } catch {}
+    try {
+      const r = await exec("node", [HELPER(), "clipfiles"], { timeout: 8000 });
+      const o = r.code === 0 ? JSON.parse(r.stdout) : null;
+      if (Array.isArray(o?.paths)) paths = o.paths;
+    } catch {}
+    finally { this.bumpBusy(key, -1, room); }
+    return paths.length ? this.addPaths(paths, c, key, room) : this.addPic(["clipimg"], c, key, room);
+  }
   async pickPics(c, key = null) {
     const room = this.draftRoom; // the room the file button was pressed in
     let files = null;
-    try { files = await pickFiles({ prompt: "그림 붙이기", multiple: true }); } catch (e) { this.say(`파일을 고르지 못했습니다: ${cutHead(String(e?.message ?? e), 120)}`, true); try { c.notify(); } catch {} return; }
-    for (const f of (files ?? []).slice(0, MAX_IMGS)) await this.addPic(["addimg", f], c, key, room);
+    try { files = await pickFiles({ prompt: "그림·파일 붙이기", multiple: true }); } catch (e) { this.say(`파일을 고르지 못했습니다: ${cutHead(String(e?.message ?? e), 120)}`, true); try { c.notify(); } catch {} return; }
+    await this.addPaths(files, c, key, room);
   }
-  dropPics(paths, c, key = null) { for (const f of (paths ?? []).slice(0, MAX_IMGS)) this.addPic(["addimg", f], c, key); }
+  // A drop attaches each file once: if the host also bubbled the same drop to a parent handler, the repeat (same files, a moment later) is ignored.
+  dropPics(paths, c, key = null) {
+    const sig = (Array.isArray(paths) ? paths : []).join("\n"), now = Date.now();
+    if (this.dropLast && this.dropLast.sig === sig && now - this.dropLast.at < 400) return Promise.resolve();
+    this.dropLast = { sig, at: now };
+    return this.addPaths(paths, c, key);
+  }
   removePic(i, c, key = null) { this.setPics(key, this.picsOf(key).filter((_x, k) => k !== i)); try { c.notify(); } catch {} }
 
-  // The thumbnail chips of a box (with ✕) and the "reading…" note, or null when it holds nothing. One drawing for both boxes; `pre` keeps the ids apart.
+  // The chips of a box (a picture's thumbnail, a file's badge, name and size; each with ✕) and the "reading…" note, or null when it holds nothing. One drawing for both boxes; `pre` keeps the ids apart.
   picRow(t, key = null) {
     const pics = this.picsOf(key);
     const busy = this.busyOf(key);
@@ -2528,11 +2613,12 @@ export default class Inbox extends View {
     const pre = key == null ? "pic" : `rpic-${key}`;
     return h_flex().gap(6).items_center().flex_wrap()
       .children(pics.map((x, i) => h_flex().id(`${pre}-${i}`).flex_none().h(fz(44)).pl(4).pr(6).gap(6).items_center().rounded(8).bg(t.raised).border(1).border_color(t.border)
-        .child(this.thumb(t, x))
-        .child(div().max_w(110).truncate().text_size(fz(10.5)).text_color(t.muted).child(String(x.path).split(/[\\/]/).pop()))
+        .child(x.file ? this.fileBadge(t, fileName(x.path)) : this.thumb(t, x))
+        .child(div().max_w(x.file ? 150 : 110).truncate().text_size(fz(10.5)).text_color(t.muted).child(x.file ? fileName(x.path) : String(x.path).split(/[\\/]/).pop()))
+        .when(x.file && x.size > 0, (el) => el.child(div().flex_none().text_size(fz(10)).text_color(t.dim).child(sizeText(x.size))))
         .child(div().id(`${pre}-x-${i}`).px(4).rounded(5).text_size(fz(12)).text_color(t.dim).cursor_pointer().on_mouse_down("left", stop)
-          .hover((s) => s.bg(t.hover).text_color(t.foreground)).on_click((_e, c) => this.removePic(i, c, key)).tooltip("이 그림 빼기").child("✕"))))
-      .when(busy > 0, (x) => x.child(div().text_size(fz(10.5)).text_color(t.dim).child("그림을 읽는 중…")));
+          .hover((s) => s.bg(t.hover).text_color(t.foreground)).on_click((_e, c) => this.removePic(i, c, key)).tooltip(x.file ? "이 파일 빼기" : "이 그림 빼기").child("✕"))))
+      .when(busy > 0, (x) => x.child(div().text_size(fz(10.5)).text_color(t.dim).child("그림·파일을 읽는 중…")));
   }
 
   // The watch runs only while this copy is drawn; a copy nobody looks at releases it (a closed copy is released by the runtime).
@@ -3698,25 +3784,26 @@ export default class Inbox extends View {
   // no pane, once the pane opened and it was delivered).
   send(a, text, cx, kind = "answer") {
     this.settleAt = Date.now();
-    // Only a written answer takes the pictures of its box along; the option / 확인 완료 buttons send their fixed word and leave them there.
-    const pics = kind === "answer" ? this.picsOf(a.s.leader).slice(0, MAX_IMGS) : [];
+    // Only a written answer takes the pictures and files of its box along; the option / 확인 완료 buttons send their fixed word and leave them there.
+    const att = attachParts(kind === "answer" ? this.picsOf(a.s.leader) : []);
+    const pics = [...att.imgs, ...att.files];
     const body = String(text ?? "").trim();
     // A picture still being read must not miss this answer and ride on the next one, so even a text-only answer waits (as the PO box does).
-    if (kind === "answer" && this.busyOf(a.s.leader)) { this.say("그림을 읽는 중입니다. 잠시 뒤에 다시 보내세요.", true); cx.notify(); return; }
+    if (kind === "answer" && this.busyOf(a.s.leader)) { this.say("그림·파일을 읽는 중입니다. 잠시 뒤에 다시 보내세요.", true); cx.notify(); return; }
     if (!body && !pics.length) { this.say("답을 먼저 적어 주세요.", true); cx.notify(); return; }
     const po = a.po;
     if (!po) { this.say(NO_PO(), true); cx.notify(); return; }
     try {
-      // The PO reads a picture from its file: each path goes in the answer as a line it can open with the Read tool (as the PO box does).
-      const line = [answerLine(a.kind, a.s.leader, body || "(picture only)", a.link), ...pics.map((x) => imgLine(x.path))].join("\n");
-      const sent = { text: body, imgs: pics.map((x) => x.path) };
-      const r = this.deliver(po, line, cx, { text: body, imgs: pics.map((x) => x.path), to: a.s.leader, po: a.owner, kind, ak: this.askKey(a) }, (r2) => { this.clearBox(a, r2, sent); });
+      // The PO reads a picture or file from its file: each path goes in the answer as a line it can open with the Read tool (as the PO box does).
+      const line = [answerLine(a.kind, a.s.leader, body || (att.files.length && !att.imgs.length ? "(file only)" : "(picture only)"), a.link), ...att.lines].join("\n");
+      const sent = { text: body, imgs: pics.map((x) => x.path) }; // the paths of both kinds: clearBox drops exactly these
+      const r = this.deliver(po, line, cx, { text: body, imgs: att.imgs.map((x) => x.path), ...(att.files.length ? { files: att.files.map((x) => x.path) } : {}), to: a.s.leader, po: a.owner, kind, ak: this.askKey(a) }, (r2) => { this.clearBox(a, r2, sent); });
       if (r === "sent" || r === "held") this.clearBox(a, r, sent);
     } catch (e) { this.say(`붙여 넣지 못했습니다: ${cutHead(String(e?.message ?? e), 160)}`, true); }
     cx.notify();
   }
 
-  // `sent` = what went out ({text, imgs}). The late call (the pane opened after the answer was held) clears only that: words typed or
+  // `sent` = what went out ({text, imgs: the paths of its pictures and files}). The late call (the pane opened after the answer was held) clears only that: words typed or
   // pictures added meanwhile stay in the box. Without `sent` the whole box is cleared.
   clearBox(a, how = "sent", sent = null) {
     const leader = a.s.leader;
@@ -4010,7 +4097,7 @@ export default class Inbox extends View {
     if (this.bangBusy) { this.say("앞의 '!' 명령을 확인하는 중입니다. 잠시 뒤에 다시 보내세요.", true); try { c.notify(); } catch {} return; }
     if (this.mained) { refuse("UI 모드에서는 PO 터미널에 글을 그대로 붙여 넣을 수 없어(보내기는 글을 <hc …>로 감쌉니다)"); return; }
     if (p.to.length) { refuse("'!' 명령은 PO에게만 보낼 수 있어(@멘션을 빼 주세요)"); return; }
-    if (pics.length) { refuse("'!' 명령은 그림과 함께 보낼 수 없어"); return; }
+    if (pics.length) { refuse("'!' 명령은 그림·파일과 함께 보낼 수 없어"); return; }
     if (!cmd) { refuse("'!' 뒤에 실행할 명령이 없어"); return; }
     if (/\n/.test(cmd)) { refuse("'!' 명령은 한 줄만 보낼 수 있어"); return; }
     const gate = this.bangGate(po);
@@ -4040,7 +4127,7 @@ export default class Inbox extends View {
     if (!room || room === PO_OTHER) { say("방을 먼저 고르세요. '!' 명령은 방(PO)의 작업 폴더에서 실행합니다."); return; }
     if (sh.mode === "hint") { say("'!' 뒤에 실행할 명령을 적으세요. 예: !git status"); return; }
     if (p.to.length) { say("'!' 명령은 @멘션과 함께 쓸 수 없습니다. 멘션을 빼 주세요."); return; }
-    if (pics.length) { say("'!' 명령은 그림과 함께 보낼 수 없습니다."); return; }
+    if (pics.length) { say("'!' 명령은 그림·파일과 함께 보낼 수 없습니다."); return; }
     if (this.shellBusy) { say("앞의 '!' 명령이 아직 실행 중입니다. 끝난 뒤에 다시 보내세요."); return; }
     let cwd = "";
     try {
@@ -4139,9 +4226,10 @@ export default class Inbox extends View {
     const known = v.pick === PO_OTHER ? [] : terms.filter((t) => isAgentName(t?.name) && leaderOwner(terms, t.name, t.address) === v.pick).map((t) => t.name);
     let p;
     try { p = parseMention(composeChat(this.chat.content()), known); } catch { p = { empty: true }; }
-    const pics = this.pics.slice(0, MAX_IMGS);
+    const att = attachParts(this.pics);
+    const pics = [...att.imgs, ...att.files]; // what goes out (a '!' line refuses any of them)
     if (p.empty && !pics.length) { this.say("PO에게 보낼 글을 먼저 적어 주세요.", true); c.notify(); return; }
-    if (this.picBusy) { this.say("그림을 읽는 중입니다. 잠시 뒤에 다시 보내세요.", true); c.notify(); return; }
+    if (this.picBusy) { this.say("그림·파일을 읽는 중입니다. 잠시 뒤에 다시 보내세요.", true); c.notify(); return; }
     if (p.empty) p = { text: "", to: [], empty: false };
     p.to = p.to ?? [];
     const tgt = chatTarget(terms, p.to, v.pick);
@@ -4157,9 +4245,9 @@ export default class Inbox extends View {
     else if (this.mained && sh) { this.sendShell(c, po, p, pics, sh, v.pick); return; } // #163: UI mode runs "!cmd" itself
     else if (bangCommand(p.text) !== null) { this.sendBang(c, po, p, pics); return; }
     try {
-      // The PO reads a picture from its file: each path goes in the message as a line it can open with the Read tool.
-      const line = [p.text, ...pics.map((x) => imgLine(x.path))].filter(Boolean).join("\n");
-      const r = this.deliver(po, line, c, { text: p.text, imgs: pics.map((x) => x.path), to: p.to[0] ?? "", tos: p.to, po: v.pick, kind: "chat" });
+      // The PO reads a picture or file from its file: each path goes in the message as a line it can open with the Read tool.
+      const line = [p.text, ...att.lines].filter(Boolean).join("\n");
+      const r = this.deliver(po, line, c, { text: p.text, imgs: att.imgs.map((x) => x.path), ...(att.files.length ? { files: att.files.map((x) => x.path) } : {}), to: p.to[0] ?? "", tos: p.to, po: v.pick, kind: "chat" });
       if (r === "sent" || r === "held" || r === "opening") { // opening: the bubble holds the text and sends it by itself once the pane opens
         this.sentAt2 = Date.now(); // the draw that shows the new bubble goes to the end once (sendFollow)
         this.wipe("chat", this.chat);
@@ -4194,8 +4282,7 @@ export default class Inbox extends View {
         .when(stopWorking(v.terms, v.pick), (el) => el.child(this.button(t, "chat-stop", "멈추기", (c) => this.stopPo(c), { tip: "PO의 지금 작업을 멈춥니다(터미널에서 Esc를 누르는 것과 같습니다). 입력칸이 비어 있을 때 Esc 키로도 됩니다" }))))
       .when(this.pics.length > 0 || this.picBusy > 0, (el) => el.child(this.picRow(t, null)))
       .child(h_flex().id("chat-row").gap(6).items_center()
-        .on_drop((ev, c) => this.dropPics(ev?.paths, c))
-        .child(this.button(t, "chat-attach", "그림", (c) => { this.pickPics(c); }, { tip: "그림 파일을 골라 붙입니다(Cmd+V로 붙여넣거나 파일을 끌어다 놓아도 됩니다). 보내면 PO가 파일을 열어 봅니다" }))
+        .child(this.button(t, "chat-attach", "그림·파일 붙이기", (c) => { this.pickPics(c); }, { tip: "그림이나 다른 파일(PDF·문서·로그 등, 20 MB까지)을 골라 붙입니다. Cmd+V로 붙여넣거나 채팅 화면 어디에든 끌어다 놓아도 됩니다. 보내면 PO가 파일을 열어 봅니다" }))
         .child(div().id("chat-input").flex_1().min_w(0).on_mouse_down("left", stop)
           .child(Textarea.new(this.chat).token((ctx) => chip(ctx)).min_h(fz(30)).px(10).py(5).rounded(8).border(1).border_color(t.input).bg(t.background).text_size(fz(12.5)).text_color(t.foreground)))
         .child(this.button(t, "chat-send", v.solo ? "보내기" : "PO에 보내기", (c) => this.sendChat(c), { primary: true, tip: "고른 PO 터미널에 글을 붙여 넣고 Enter까지 눌러 보냅니다(글은 클립보드를 거칩니다). Shift+Enter는 줄바꿈" })));
@@ -4362,6 +4449,10 @@ export default class Inbox extends View {
   // Card text you can drag-select and copy with Cmd+C. Links inside open through openUrl. A press here must not drag the window or toggle anything.
   // The small picture of a pending image in the box (above the input). image() loads only paths under the app folder: the picture was saved by the
   // helper in data/inbox/img, so it is given as that relative path; one that cannot be drawn stays an empty frame.
+  // The small badge of a file (its extension) where a picture shows its thumbnail (#179): the chip in the box and the one in a bubble.
+  fileBadge(t, name) {
+    return div().flex_none().w(fz(34)).h(fz(24)).rounded(4).bg(t.hover).flex().items_center().justify_center().text_size(fz(9.5)).text_color(t.muted).child(fileExt(name));
+  }
   thumb(t, x) {
     const f = fitImg(x.w, x.h, 52, 36);
     const rel = imgRel(this.data?.root ?? "", x.path);
@@ -4585,8 +4676,8 @@ export default class Inbox extends View {
       if (row) box.child(row);
       box.child(h_flex().id(`reply-${s.leader}`).gap(6).items_center()
         .on_key_down((e, c) => this.answerKey(s.leader, e, c))
-        .on_drop((ev, c) => this.dropPics(ev?.paths, c, s.leader))
-        .child(this.button(t, `attach-${s.leader}`, "그림", (c) => { this.pickPics(c, s.leader); }, { tip: "그림 파일을 골라 붙입니다(Cmd+V로 붙여넣거나 파일을 끌어다 놓아도 됩니다). 보내면 PO가 파일을 열어 봅니다" }))
+        .on_drop((ev, c) => { try { c.stop_propagation(); } catch {} return this.dropPics(ev?.paths, c, s.leader); }) // this answer box only, not also the room box behind it
+        .child(this.button(t, `attach-${s.leader}`, "그림·파일 붙이기", (c) => { this.pickPics(c, s.leader); }, { tip: "그림이나 다른 파일(PDF·문서·로그 등, 20 MB까지)을 골라 붙입니다. Cmd+V로 붙여넣거나 채팅 화면 어디에든 끌어다 놓아도 됩니다. 보내면 PO가 파일을 열어 봅니다" }))
         .child(div().flex_1().min_w(0).on_mouse_down("left", stop).child(Textarea.new(input).min_h(fz(30)).px(10).py(5).rounded(8).border(1).border_color(t.input).bg(t.background).text_size(fz(12.5)).text_color(t.foreground)))
         .child(this.button(t, `send-${s.leader}`, "보내기", (c) => this.send(a, input.value(), c), { primary: true, disabled: a.po ? "" : NO_PO(), tip: CLIP })));
     }
@@ -4662,7 +4753,7 @@ export default class Inbox extends View {
       const acts = mineActs(e.status, blockedNow, age);
       const ACT = { resend: ["다시 보내기", "같은 글을 같은 PO에게 다시 보냅니다(말풍선은 늘지 않습니다)", (c) => this.resend(e.id, c)], delete: ["삭제", "보내지 못한 이 말풍선을 채팅에서 지웁니다(되돌릴 수 없습니다)", (c) => this.discard(e.id, c)], enter: ["Enter 누르기", "PO의 입력창에 보낸 글이 아직 있는지 확인한 뒤 Enter만 누릅니다(PO가 질문 중이면 누르지 않습니다)", (c) => this.enterNow(e.id, c)] };
       const root = this.data?.root ?? "";
-      const bp = bubbleParts(e.text, e.imgs, root);
+      const bp = bubbleParts(e.text, e.imgs, root, e.files);
       const dims = bp.imgs.map((p) => this.data?.imgd?.[p] ?? this.imgd.get(p));
       let sizes = dims.map((d) => fitImg(d?.[0], d?.[1], 240, 180));
       // The bubble asks for its text's width (up to 80% of the row, like the left bubbles) and never less than its widest picture: a
@@ -4674,7 +4765,7 @@ export default class Inbox extends View {
       // Only a column too narrow for the picture and the chip (the cap stayed below the picture) scales the pictures down to the cap.
       if (cap != null && pics > cap) { sizes = dims.map((d) => fitImg(d?.[0], d?.[1], Math.max(24, cap - 26), 180)); pics = Math.max(0, ...sizes.map((f) => f.w + 26)); }
       const words = bp.text; // drawn in full (#178): no 더 보기 / 접기
-      const width = Math.min(Math.max(bubbleWidth(words), pics, 64), cap ?? Infinity);
+      const width = Math.min(Math.max(bubbleWidth(words), pics, bp.files.length ? 200 : 0, 64), cap ?? Infinity); // a file chip needs room for its badge and name
       return v_flex().id(id).flex_none().px(10).pt(top).gap(2).items_end()
         .when(Boolean(e.to), (el) => el.child(div().max_w("85%").min_w(0).truncate().text_size(fz(10)).text_color(t.dim).child(`→ ${shortName(e.to)}`)))
         .children(fwdMarks(e, v.who, (n) => shortName(n)).map((x, i) => div().id(`${id}-fwd${i}`).max_w("85%").min_w(0).truncate().text_size(fz(10)).text_color(t.dim).child(x))) // #82: the PO passed these words on (only the picked leader's mark in its 1:1 view)
@@ -4684,6 +4775,10 @@ export default class Inbox extends View {
             .children(bp.imgs.map((p, i) => div().id(`${id}-img${i}`).flex_none().w(sizes[i].w).h(sizes[i].h).rounded(6).overflow_hidden().cursor_pointer().on_mouse_down("left", stop)
               .on_click(() => openFile(p)).tooltip("눌러서 그림 열기")
               .child(image(imgRel(root, p)).w(sizes[i].w).h(sizes[i].h)))) // image() loads only paths under the app folder: data/inbox/img/<file>
+            .children(bp.files.map((x, i) => h_flex().id(`${id}-file${i}`).flex_none().min_w(0).h(fz(30)).pl(4).pr(8).gap(6).items_center().rounded(8).bg(t.raised).border(1).border_color(t.border).cursor_pointer().on_mouse_down("left", stop)
+              .hover((z) => z.bg(t.hover)).on_click(() => revealFile(x.path)).tooltip("눌러서 폴더에서 보기")
+              .child(this.fileBadge(t, x.name))
+              .child(div().min_w(0).max_w(220).truncate().text_size(fz(11)).text_color(t.muted).child(x.name))))
             .when(bp.chips.length > 0, (el) => el.child(h_flex().gap(4).flex_wrap().children(bp.chips.map((n) => div().flex_none().px(6).h(fz(17)).rounded(5).flex().items_center().bg(t.raised).text_size(fz(10.5)).text_color(t.muted).child(`사진 #${n}`)))))
             .when(Boolean(bp.text), (el) => el.child(this.md(`${id}-t`, words)))))
         .when(Boolean(note), (el) => el.child(h_flex().max_w("100%").min_w(0).gap(6).items_center().flex_wrap().justify_end()
@@ -4897,7 +4992,9 @@ export default class Inbox extends View {
     const rcb = rpo ? this.remoteButton(t, v.pick, rpo, String(v.terms.find((x) => x.address === rpo)?.status ?? "")) : null; // "원격 연결 켜기" (#79): in the room header
     const usage = this.usageLine(t, v.pick); // null before the first read (and when there is no cost to show either)
     const panel = this.promptPanel(t, v, cx); // a blocked PO's screen + its keys (null while the room's PO is not waiting on a prompt)
-    const room = v_flex().flex_1().min_w(0).min_h(0).when(!strip, (el) => el.h_full()) // beside the rooms the column must fill the row (h_flex centers children)
+    const room = v_flex().id("chat-area").flex_1().min_w(0).min_h(0)
+      .on_drop((ev, c) => this.dropPics(ev?.paths, c)) // the whole open room takes a drop (message list + input box, not the room list); it joins the open room's box
+      .when(!strip, (el) => el.h_full()) // beside the rooms the column must fill the row (h_flex centers children)
       .when(!strip && Boolean(head), (el) => el.child(h_flex().flex_none().h(fz(30)).px(14).gap(6).items_center().border_b(1).border_color(t.border)
         .child(div().min_w(0).truncate().text_size(fz(13)).font_semibold().text_color(t.foreground).child(head))
         .child(div().flex_none().text_size(fz(10.5)).text_color(t.dim).child(v.pick === PO_OTHER ? "채팅 없음" : v.solo ? "터미널" : `리더 ${v.choices?.length ?? 0}명`))

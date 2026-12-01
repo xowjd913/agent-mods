@@ -187,15 +187,15 @@ test("E: the typing rows are drawn in every filter (no 'all' gate) and after the
 // The picture methods are cut out of main.js and run against a fake exec, so the shared code is what is tested.
 function pictureDesk(execImpl) {
   const a = MAIN.indexOf("  picsOf(key = null)");
-  const b = MAIN.indexOf("  // The thumbnail chips of a box");
+  const b = MAIN.indexOf("  // The chips of a box");
   assert.ok(a > 0 && b > a, "the picture methods are found");
   const body = MAIN.slice(a, b);
-  const make = new Function("exec", "HELPER", "MAX_IMGS", "pickFiles", "cutHead", `return class Desk {
+  const make = new Function("exec", "HELPER", "MAX_IMGS", "pickFiles", "cutHead", "MAX_FILES", "IMG_EXT", `return class Desk {
     constructor() { this.pics = []; this.picBusy = 0; this.picBusyBy = new Map(); this.draftRoom = null; this.roomDrafts = new Map(); this.replyPics = new Map(); this.replyBusy = new Map(); this.imgd = new Map(); this.msg = "x"; this.said = []; }
     say(m, bad) { this.said.push([m, Boolean(bad)]); }
     ${body}
   }`);
-  return new (make(execImpl, () => "helper.cjs", 4, async () => ["/f/a.png"], I.cutHead))();
+  return new (make(execImpl, () => "helper.cjs", 4, async () => ["/f/a.png"], I.cutHead, I.MAX_FILES, /\.(png|jpe?g|gif|webp)$/i))();
 }
 const fakeCx = () => ({ notify() {} });
 const okExec = async (_cmd, args) => ({ code: 0, stdout: JSON.stringify({ path: `data/inbox/img/${args[args.length - 1].replace(/\W/g, "")}.png`, w: 10, h: 20 }), stderr: "" });
@@ -266,8 +266,9 @@ test("F: the answer box wires paste_other, the 그림 button, drop and the chip 
 test("F: the answer carries the pictures as Read-tool lines and in the bubble record; the option buttons carry none", () => {
   const send = MAIN.slice(MAIN.indexOf("  send(a, text, cx"), MAIN.indexOf("  clearBox(a, how"));
   assert.match(send, /kind === "answer" \? this\.picsOf\(a\.s\.leader\)/);
-  assert.match(send, /pics\.map\(\(x\) => imgLine\(x\.path\)\)/);
-  assert.match(send, /imgs: pics\.map\(\(x\) => x\.path\)/);
+  assert.match(send, /attachParts\(kind === "answer" \? this\.picsOf\(a\.s\.leader\) : \[\]\)/);
+  assert.match(send, /att\.lines/);
+  assert.match(send, /imgs: att\.imgs\.map\(\(x\) => x\.path\)/);
   assert.match(send, /!body && !pics\.length/, "a picture alone is an answer");
   const clear = MAIN.slice(MAIN.indexOf("  clearBox("), MAIN.indexOf("  box(leader, cx)"));
   assert.match(clear, /this\.setPics\(leader, /);
@@ -812,7 +813,7 @@ test("R22 layout: a picture raises the cap only when it still fits beside the ch
 test("R21 layout: my bubble is pinned right and capped; the PO and leader bubbles are capped on the left; the cap follows resizes", () => {
   const row = MAIN.slice(MAIN.indexOf("  entryRow(t, e, v, cx) {"), MAIN.indexOf("  render(cx) {"));
   assert.match(row, /h_flex\(\)\.w_full\(\)\.min_w\(0\)\.gap\(6\)\.items_end\(\)\.justify_end\(\)/, "own row: flush right");
-  assert.match(row, /const width = Math\.min\(Math\.max\(bubbleWidth\(words\), pics, 64\), cap \?\? Infinity\)/, "own width never above the cap (words: the folded text, #47)");
+  assert.match(row, /const width = Math\.min\(Math\.max\(bubbleWidth\(words\), pics, bp\.files\.length \? 200 : 0, 64\), cap \?\? Infinity\)/, "own width never above the cap (words: the folded text, #47; a file chip needs 200, #179)");
   assert.match(row, /\.w\(width\)\.max_w\(cap \?\? "75%"\)\.min_w\(0\)/);
   assert.match(row, /div\(\)\.flex_1\(\)\.min_w\(0\)\.max_w\(this\.capOf\(\) \?\? "75%"\)\.px\(12\)/, "PO bubble");
   assert.match(row, /div\(\)\.flex_1\(\)\.min_w\(0\)\.max_w\(this\.capOf\(\) \?\? "75%"\)\.child\(this\.bubble\(/, "leader bubble");
