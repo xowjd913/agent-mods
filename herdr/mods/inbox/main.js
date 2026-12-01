@@ -1200,13 +1200,41 @@ function stepTargets(terms, cap = 8) {
   }
   return out;
 }
+// #181: what a running subagent does, for its bubble and for the leader's grey line. `task` is the stored description (else the type) up to 80 characters,
+// `name` (the title above the bubble) is the same text cut at 40.
+const SUB_TASK_MAX = 80;
+const SUB_NAMES = 2; // the leader line names at most this many running subagents, the rest are "외 N개"
+// "45초째" / "1분 20초째" / "2시간 5분째" (nothing for an unknown or future start).
+function elapsedText(ms) {
+  const s = Math.floor(ms / 1000);
+  if (!Number.isFinite(s) || s < 0) return "";
+  if (s < 60) return `${s}초째`;
+  const m = Math.floor(s / 60);
+  if (m < 60) return s % 60 ? `${m}분 ${s % 60}초째` : `${m}분째`;
+  return m % 60 ? `${Math.floor(m / 60)}시간 ${m % 60}분째` : `${Math.floor(m / 60)}시간째`;
+}
+// The bubble text of a subagent row ({name, task, started}): {head, time}. `head` is the longer task text when the title above does not already say it all,
+// else the generic "서브에이전트 작업 중 ··" (also when the subagent has neither description nor type); `time` is the running time ("" when the start is unknown).
+function subBubble(x, now = 0) {
+  const task = String(x?.task ?? "");
+  const started = Number(x?.started) || 0;
+  return { head: task && task !== String(x?.name ?? "") ? task : "서브에이전트 작업 중 ··", time: started > 0 ? elapsedText(now - started) : "" };
+}
+// The leader's grey line about its running subagents (the `subRunning` list, newest first): "서브에이전트 3개 실행 중 · 가 · 나 외 1개"; "" when none runs.
+function subSummary(run) {
+  const list = Array.isArray(run) ? run : [];
+  if (!list.length) return "";
+  const names = list.slice(0, SUB_NAMES).map((r) => r.name);
+  const rest = list.length - names.length;
+  return `서브에이전트 ${list.length}개 실행 중 · ${names.join(" · ")}${rest > 0 ? ` 외 ${rest}개` : ""}`;
+}
 // Running subagents of one terminal address from `inbox.cjs subagents` ({address: [{id, type, desc, state, started}]}): newest first, stale ones (an hour) dropped.
 const SUB_RUN_TTL = 60 * 60000, SUB_ROWS = 6;
 function subRunning(map, addr, now = 0) {
   const raw = map && typeof map === "object" && Object.prototype.hasOwnProperty.call(map, addr) && Array.isArray(map[addr]) ? map[addr] : [];
   return raw.filter((r) => r && typeof r.id === "string" && r.id && r.state !== "done" && !(now - (Number(r.started) || 0) > SUB_RUN_TTL))
     .sort((a, b) => (Number(b.started) || 0) - (Number(a.started) || 0) || (a.id < b.id ? -1 : 1))
-    .map((r) => ({ id: r.id, name: stepLine(r.desc, 40) || stepLine(r.type, 40) || ROLES.sub.label, started: Number(r.started) || 0 }));
+    .map((r) => ({ id: r.id, name: stepLine(r.desc, 40) || stepLine(r.type, 40) || ROLES.sub.label, task: stepLine(r.desc, SUB_TASK_MAX) || stepLine(r.type, SUB_TASK_MAX), started: Number(r.started) || 0 }));
 }
 // The "working" rows of the team members and subagents of a room's leaders (the leaders' own rows come from typingNow): [{who: "m:<address>" | "s:<address>#<id>",
 // name, role, glyph, addr, label}]. A member counts while it is busy itself; a subagent while it runs (the hook records it per owning terminal).
@@ -1227,7 +1255,7 @@ function crewRows(terms, room, subs, now = 0) {
   const sub = [];
   for (const t of owned) for (const s of subRunning(subs, t.address, now)) sub.push({ ...s, addr: t.address });
   sub.sort((a, b) => b.started - a.started);
-  for (const s of sub.slice(0, SUB_ROWS)) out.push({ who: `s:${s.addr}#${s.id}`, name: s.name, role: "sub", glyph: ROLES.sub.glyph, addr: "", label: LABEL_WORKING });
+  for (const s of sub.slice(0, SUB_ROWS)) out.push({ who: `s:${s.addr}#${s.id}`, name: s.name, task: s.task, started: s.started, role: "sub", glyph: ROLES.sub.glyph, addr: "", label: LABEL_WORKING });
   return out;
 }
 // The short task id of a 완료 card: the report's PR / issue number (#171) when its link has one, else the leader's hc name without the agent prefix.
@@ -4872,8 +4900,9 @@ export default class Inbox extends View {
     let subLine = ""; // #171: a leader's terminal also says which subagents it runs right now
     if (x.addr && !isSub && !crew) {
       const run = subRunning(this.subs, x.addr, Date.now());
-      if (run.length) subLine = `서브에이전트 ${run.length}개 실행 중 · ${run[0].name}`;
+      subLine = subSummary(run); // #181: up to two names, then "외 N개"
     }
+    const sb = isSub ? subBubble(x, Date.now()) : null; // #181: a subagent's bubble says what it works on and for how long
     const who = po ? "" : isSub ? "서브에이전트" : crew ? "팀원" : "리더"; // who is working: the leader itself, a team member or a subagent
     return h_flex().id(`typing-${tlId(x.who)}`).flex_none().px(10).pt(18).gap(8).items_start()
       .child(po ? this.circle(t, t.working, x.solo ? String(x.name).slice(0, 1).toUpperCase() : "P") : crew ? this.circle(t, color, x.glyph) : this.avatar(t, x.who.slice(2)))
@@ -4881,7 +4910,8 @@ export default class Inbox extends View {
         .child(div().min_w(0).truncate().text_size(fz(12)).font_semibold().text_color(color).child(po && !x.solo ? "PO" : x.name))
         .child(h_flex().min_w(0).gap(6).items_center()
           .child(v_flex().min_w(0).max_w(this.capOf() ?? "75%").px(14).py(5).gap(2).rounded(12).bg(t.raised).border(1).border_color(t.border)
-            .child(po ? div().text_size(fz(16)).text_color(t.dim).child("···") : div().text_size(fz(13)).text_color(t.dim).child(`${who} 작업 중 ··`))
+            .child(po ? div().text_size(fz(16)).text_color(t.dim).child("···") : div().min_w(0).truncate().text_size(fz(13)).text_color(t.dim).child(sb ? sb.head : `${who} 작업 중 ··`))
+            .when(Boolean(sb?.time), (el) => el.child(div().min_w(0).truncate().text_size(fz(10.5)).text_color(t.dim).child(sb.time)))
             .when(Boolean(step), (el) => el.child(div().min_w(0).truncate().text_size(fz(10.5)).text_color(t.dim).child(step)))
             .when(Boolean(subLine), (el) => el.child(div().min_w(0).truncate().text_size(fz(10.5)).text_color(t.dim).child(subLine))))
           .child(x.label ? div().flex_none().text_size(fz(11)).text_color(x.label === LABEL_BLOCKED ? t.blocked : t.dim).child(x.label) : div())));

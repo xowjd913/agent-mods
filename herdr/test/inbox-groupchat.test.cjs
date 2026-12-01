@@ -70,6 +70,77 @@ test("subRunning: a stale or finished subagent is dropped; a hostile key does no
   assert.deepEqual(I.subRunning(null, "a", NOW), []);
 });
 
+test("subRunning / subBubble (#181): the bubble says the task (desc, else type) and how long it runs; the title is not repeated", () => {
+  const long = "가".repeat(70); // stored descriptions are cut at 80 by the hook; the title cuts at 40
+  const subs = { a: [
+    { id: "s1", type: "Explore", desc: "코드 찾기", state: "running", started: NOW - 80000 },
+    { id: "s2", type: "Plan", desc: "", state: "running", started: NOW - 5000 },
+    { id: "s3", type: "", desc: "", state: "running", started: NOW - 3000 },
+    { id: "s4", type: "x", desc: long, state: "running", started: NOW - 2000 },
+  ] };
+  const by = Object.fromEntries(I.subRunning(subs, "a", NOW).map((r) => [r.id, r]));
+  assert.equal(by.s1.name, "코드 찾기");
+  assert.equal(by.s1.task, "코드 찾기");
+  assert.equal(by.s2.task, "Plan"); // only a type
+  assert.equal(by.s3.task, ""); // neither: no task, the name is the generic label
+  assert.equal(by.s3.name, I.ROLES.sub.label);
+  assert.equal(Array.from(by.s4.name).length, 40);
+  assert.ok(by.s4.name.endsWith("…"));
+  assert.equal(by.s4.task, long); // the longer text lives in the bubble
+  // description already fully in the title: generic head + running time
+  assert.deepEqual(I.subBubble({ ...by.s1 }, NOW), { head: "서브에이전트 작업 중 ··", time: "1분 20초째" });
+  assert.deepEqual(I.subBubble(by.s2, NOW), { head: "서브에이전트 작업 중 ··", time: "5초째" });
+  assert.deepEqual(I.subBubble(by.s3, NOW), { head: "서브에이전트 작업 중 ··", time: "3초째" });
+  // long description: the title is cut, the bubble carries the whole stored text
+  assert.deepEqual(I.subBubble(by.s4, NOW), { head: long, time: "2초째" });
+  assert.equal(I.subBubble({ name: "n", task: "n", started: 0 }, NOW).time, ""); // unknown start: no time
+  assert.equal(I.subBubble(null, NOW).head, "서브에이전트 작업 중 ··");
+  // a hook description longer than 80 is cut with the ellipsis helper
+  const over = I.subRunning({ a: [{ id: "z", desc: "나".repeat(120), state: "running", started: NOW }] }, "a", NOW)[0];
+  assert.equal(Array.from(over.task).length, I.SUB_TASK_MAX);
+  assert.ok(over.task.endsWith("…"));
+});
+
+test("crewRows (#181): a subagent row carries its task and start for the bubble", () => {
+  const terms = [poT(), leadT("lead-a", { status: "working" })];
+  const subs = { "t-lead-a": [{ id: "s1", type: "Explore", desc: "아주 긴 설명 ".repeat(10), state: "running", started: NOW - 61000 }] };
+  const row = I.typingNow(terms, "pa", {}, null, NOW, subs).find((x) => x.who === "s:t-lead-a#s1");
+  assert.equal(row.started, NOW - 61000);
+  assert.ok(row.task.length > row.name.length);
+  assert.equal(I.subBubble(row, NOW).head, row.task);
+  assert.equal(I.subBubble(row, NOW).time, "1분 1초째");
+});
+
+test("elapsedText: seconds, minutes and hours; nothing for a negative or unknown time", () => {
+  assert.equal(I.elapsedText(0), "0초째");
+  assert.equal(I.elapsedText(59999), "59초째");
+  assert.equal(I.elapsedText(60000), "1분째");
+  assert.equal(I.elapsedText(80000), "1분 20초째");
+  assert.equal(I.elapsedText(3600000), "1시간째");
+  assert.equal(I.elapsedText(3600000 + 5 * 60000 + 9000), "1시간 5분째");
+  assert.equal(I.elapsedText(-1), "");
+  assert.equal(I.elapsedText(NaN), "");
+});
+
+test("subSummary (#181): the leader line names up to two running subagents and counts the rest", () => {
+  const r = (n) => ({ id: n, name: n });
+  assert.equal(I.subSummary([]), "");
+  assert.equal(I.subSummary(null), "");
+  assert.equal(I.subSummary([r("가")]), "서브에이전트 1개 실행 중 · 가");
+  assert.equal(I.subSummary([r("가"), r("나")]), "서브에이전트 2개 실행 중 · 가 · 나");
+  assert.equal(I.subSummary([r("가"), r("나"), r("다")]), "서브에이전트 3개 실행 중 · 가 · 나 외 1개");
+  assert.equal(I.subSummary([r("가"), r("나"), r("다"), r("라"), r("마")]), "서브에이전트 5개 실행 중 · 가 · 나 외 3개");
+});
+
+test("main.js (#181): the bubble and the leader line use subBubble / subSummary", () => {
+  const i = src.indexOf("  typingRow(t, x) {");
+  const blk = src.slice(i, i + 4000);
+  assert.match(blk, /subBubble\(x, Date\.now\(\)\)/);
+  assert.match(blk, /subSummary\(run\)/);
+  assert.match(blk, /sb\.head/);
+  assert.match(blk, /sb\?\.time/);
+});
+
 const doneE = (leader, key, ms, o = {}) => ({ who: `l:${leader}`, leader, key, ms, it: { kind: "done", title: "[t] 끝", body: "결과 한 줄\n더", linkRef: "", ...o } });
 const noteE = (leader, key, ms, kind = "resume") => ({ who: `l:${leader}`, leader, key, ms, it: { kind, title: kind, body: "" } });
 
