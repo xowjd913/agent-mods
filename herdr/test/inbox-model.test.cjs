@@ -220,7 +220,7 @@ const MAIN = fs.readFileSync(path.join(__dirname, "../mods/inbox/main.js"), "utf
 test("main.js: 리더 이름 옆과 PO 방 머리글에 흐린 배지 하나, 툴팁 문구, 끊긴 방은 PO 배지 없음", () => {
   assert.match(MAIN, /leaderModel\(s\) \{/);
   assert.match(MAIN, /this\.data\?\.models\?\.\[term\.address\]/);
-  assert.match(MAIN, /const poModel = curRoom\?\.off \|\| !v\.pick \|\| v\.pick === PO_OTHER \? "" : String\(this\.data\?\.poModels\?\.\[v\.pick\] \?\? ""\)/);
+  assert.match(MAIN, /const poModel = curRoom\?\.off \|\| !v\.pick \|\| v\.pick === PO_OTHER \? "" : String\(this\.data\?\.poModels\?\.\[v\.pick\] \|\| \(rpo && this\.data\?\.models\?\.\[rpo\]\) \|\| ""\)/);
   assert.equal((MAIN.match(/실행 중인 모델\(세션 기록의 마지막 응답 기준\)/g) ?? []).length, 2);
   assert.match(MAIN, /\.when\(Boolean\(model\), /);
   assert.match(MAIN, /\.when\(Boolean\(poModel\), /);

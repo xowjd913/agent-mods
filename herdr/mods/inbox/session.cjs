@@ -62,4 +62,33 @@ function readAll(dir = inboxDir(), now = Date.now()) {
   return out;
 }
 
-module.exports = { DIR, EVENTS, MAX_AGE_MS, REFRESH_MS, inboxDir, sessionFile, recordOf, record, readAll };
+// #200: a session opened BEFORE the hook ran has no record until its first prompt or reply. Resolve it from the claude process instead:
+// ~/.claude/sessions/<pid>.json = {pid, sessionId, ...} -> the transcript ~/.claude/projects/<some folder>/<sessionId>.jsonl (the folder name is not guessed: the folders are scanned, bounded).
+// Writes the same record the hook writes, only when this terminal has no fresh one (a hook-written record is never replaced). Returns true when written; never throws.
+const SID = /^[A-Za-z0-9][A-Za-z0-9-]{0,79}$/; // a session id becomes a file name: no dots, no separators
+const MAX_PROJECT_DIRS = 500;
+function transcriptOf(pid, home = os.homedir()) {
+  try {
+    if (!Number.isInteger(pid) || pid < 2 || !home || !path.isAbsolute(home)) return null;
+    const ses = JSON.parse(fs.readFileSync(path.join(home, ".claude", "sessions", `${pid}.json`), "utf8"));
+    const sid = typeof ses?.sessionId === "string" ? ses.sessionId : "";
+    if (!SID.test(sid) || (ses.pid !== undefined && Number(ses.pid) !== pid)) return null;
+    const root = path.join(home, ".claude", "projects");
+    for (const d of fs.readdirSync(root).slice(0, MAX_PROJECT_DIRS)) {
+      const p = path.join(root, d, `${sid}.jsonl`);
+      try { if (fs.statSync(p).isFile() && path.isAbsolute(p)) return { path: p, sid }; } catch {}
+    }
+  } catch {}
+  return null;
+}
+function seedSession(address, pid, { home = os.homedir(), dir = inboxDir(), now = Date.now() } = {}) {
+  try {
+    const file = sessionFile(dir, String(address ?? ""));
+    if (!file) return false;
+    try { if (now - Date.parse(JSON.parse(fs.readFileSync(file, "utf8")).at) <= MAX_AGE_MS) return false; } catch {} // a fresh record (the hook's) stays
+    const t = transcriptOf(pid, home);
+    return t ? record({ HC_TERMINAL_ID: address }, { hook_event_name: "Stop", transcript_path: t.path, session_id: t.sid }, now, dir) : false;
+  } catch { return false; }
+}
+
+module.exports = { transcriptOf, seedSession, DIR, EVENTS, MAX_AGE_MS, REFRESH_MS, inboxDir, sessionFile, recordOf, record, readAll };

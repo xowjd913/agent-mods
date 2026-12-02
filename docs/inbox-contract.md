@@ -216,6 +216,7 @@ node herdr/tools/inbox-write.cjs say --hub main --to lead-demo --text "배포는
 
 - 출처는 `session/<터미널 id>.json`(또는 `po-session`)이 가리키는 대화 기록의 **마지막 어시스턴트 줄**입니다: `message.model`(예 `claude-sonnet-5-5`)과 그 줄의 `effort`(없으면 `perTurnEffort`). 서브에이전트의 기록은 별도 파일이라 세지 않고, `isSidechain` 줄·`<synthetic>`은 건너뜁니다. 모델 id는 `Sonnet 5.5`처럼 읽기 좋게 줄이고(`claude-`·날짜 꼬리·`[1m]`·`-latest` 제거), 모르는 모양은 `claude-`만 뗀 id 그대로 둡니다. 노력을 모르면 모델만 나옵니다.
 - **훅이 기록을 씁니다**: `po-hook.cjs`가 `Stop`·`UserPromptSubmit`에서, PO가 아닌 터미널(리더·워커)을 포함해 `HC_TERMINAL_ID`가 안전한 이름이고 `transcript_path`가 절대 경로의 `.jsonl`이면 `session/<터미널 id>.json`을 씁니다(`0600`, 임시 파일 뒤 바꿔치기, 같으면 다시 쓰지 않음, `hc`를 부르지 않음, 실패해도 던지지 않음). 읽는 쪽은 7일 넘게 갱신되지 않은 기록과 7일 넘게 안 바뀐 대화 기록을 무시하고, 한 번에 최대 40개 세션만 읽습니다. 긴 세션이 만료되지 않게 같은 내용도 6시간마다 `at`만 새로 씁니다.
+- **이미 열려 있던 세션(#200)**: 훅은 `Stop`·`UserPromptSubmit`에서만 쓰므로, 훅 이전부터 열려 있던 세션은 첫 프롬프트·응답 전까지 기록이 없습니다. `node inbox.cjs seed-sessions`(데스크가 모델 없는 리더·PO 터미널을 볼 때 60초에 한 번 부름)가 `hc ls --json`의 살아 있는 `claude-code` 터미널 중 기록이 없는 것(최대 20개)마다 `hc get <주소> --json`의 claude 프로세스 pid로 `~/.claude/sessions/<pid>.json`(`{pid, sessionId}`, pid가 같아야 함)을 읽고, `sessionId`(영숫자와 `-`, 80자 이하)가 이름인 `~/.claude/projects/<폴더>/<sessionId>.jsonl`을 폴더를 훑어(최대 500개) 찾아 같은 `session/<터미널 id>.json`을 씁니다. 7일 안의 기록이 이미 있으면(훅이 쓴 것) 건드리지 않고, `hc` 실패·프로세스 없음·파일 없음은 아무것도 쓰지 않으며 `{seeded, checked}` JSON만 냅니다. PO 방 머리글은 `poModels`가 없으면 그 PO 터미널의 `models`를 씁니다.
 - **없으면 없는 대로**: 기록이 없는 리더, 첫 응답 전의 세션, 읽을 수 없는 기록은 항목이 없고 화면은 배지를 **추측해 그리지 않습니다**. 필드 자체는 항상 있습니다(빈 객체).
 - 대화 기록은 끝 64 KiB에서 읽고, 그 안에 어시스턴트 줄이 없을 때만 1 MiB까지 넓혀 봅니다.
 
