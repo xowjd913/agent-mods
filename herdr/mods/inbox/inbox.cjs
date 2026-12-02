@@ -3473,7 +3473,7 @@ function runShell(cmd, cwd, opts = {}) {
 const OPEN_NEVER = /\.(?:sh|command|tool|app|pkg|mpkg|exe|bat|cmd|ps1|psm1|psd1|vbs|vbe|js|jse|wsf|wsh|ws|msi|msp|mst|lnk|jar|py|com|scr|pif|hta|msc|cpl|reg|inf|scf|appref-ms|application|gadget|url|website|library-ms|settingcontent-ms|diagcab|terminal|fileloc|inetloc|action|workflow|desktop|run|bin|appimage)$/i;
 const OPEN_NEVER_DIR = /\.(?:app|workflow|scptd|prefpane|saver)$/i; // folders that `open` would launch
 const OPEN_DOC = /\.(?:md|markdown|txt|log|pdf|png|jpe?g|gif|webp|svg|json|csv|tsv|ya?ml|toml|xml|html?|rtf|docx?|xlsx?|pptx?)$/i;
-const OPEN_ROOT = /^(?:\/|[A-Za-z]:[\\/]?)$/;
+const OPEN_ROOT = /^(?:[\\/]|[A-Za-z]:[\\/]?|\\\\[^\\/]+(?:[\\/][^\\/]+)?[\\/]?)$/; // /, \, C:\, \\server\share\
 // The absolute path of a link's path text ("" when it is not a usable one): ~ expanded, a Windows drive path in its own separators.
 function openPathResolve(raw, platform = process.platform, home = os.homedir()) {
   let s = String(raw ?? "");

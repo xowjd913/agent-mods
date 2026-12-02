@@ -127,6 +127,8 @@ test("여는 결정: open | folder | reveal | parent | none", () => {
   assert.equal(I.openPathPlan("/api/users", { exists: false }, "darwin", "/"), "none"); // a mistyped route must not open the root
   assert.equal(I.openPathPlan("C:\\x\\y", { exists: false }, "win32", "C:\\"), "none");
   assert.equal(I.openPathPlan("/a/x", { exists: false }, "darwin", ""), "none");
+  for (const root of ["\\", "C:\\", "C:", "\\\\srv\\share\\", "\\\\srv\\share"]) assert.equal(I.openPathPlan("\\zz\\x", { exists: false }, "win32", root), "none", root);
+  assert.equal(I.openPathPlan("C:\\a\\x", { exists: false }, "win32", "C:\\a"), "parent");
   for (const ext of ["sh", "command", "tool", "app", "pkg", "exe", "bat", "cmd", "ps1", "vbs", "js", "msi", "lnk", "jar", "py", "SH"])
     assert.equal(I.openPathPlan(`/a/b.${ext}`, file, "darwin"), "reveal", ext);
   assert.equal(I.openPathPlan("C:\\a\\b.exe", file, "win32"), "reveal");
