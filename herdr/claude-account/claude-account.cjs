@@ -18,7 +18,7 @@ const LOGIN_NAME = "claude-login.json";
 const WIN_NOTE = "Windows에서는 아직 지원하지 않습니다(이슈 #121 후속)";
 const ID_RE = /^[a-z0-9][a-z0-9-]{0,18}$/;
 const LABEL_MAX = 40;
-const DEFAULT_LABEL = "기본";
+const DEFAULT_LABEL = "기본 계정"; // the panel's name for the default account; also what a session on it shows
 const STATUS_TTL = 5 * 60 * 1000;
 const LOGIN_TIMEOUT = 15 * 60 * 1000;
 const RUNNING = new Set(["starting", "waiting"]);
@@ -323,7 +323,7 @@ function psConfigDir(ctx, pid) {
   const m = /(?:^|\s)CLAUDE_CONFIG_DIR=(.*?)(?=\s+[A-Za-z_][A-Za-z0-9_]*=|\s*$)/.exec(r.stdout.replace(/\r?\n/g, " "));
   return m ? m[1] : null;
 }
-// The label of a dir: "기본" for none, the account's label, else the folder name (never anything of the contents).
+// The label of a dir: DEFAULT_LABEL for none, the account's label, else the folder name (never anything of the contents).
 function labelForDir(store, dir) {
   if (dir === null) return DEFAULT_LABEL;
   if (typeof dir !== "string" || !dir.trim()) return DEFAULT_LABEL;
@@ -332,14 +332,21 @@ function labelForDir(store, dir) {
   if (a) return a.label;
   return path.basename(n).replace(/[\u0000-\u001f\u007f]/g, "").slice(0, 40) || DEFAULT_LABEL;
 }
+// The normalized dir of a CLAUDE_CONFIG_DIR value, or null for the default account (unset or blank).
+function sessionDir(dir) { return typeof dir === "string" && dir.trim() ? normDir(dir.trim()) : null; }
 // info = `hc get --json` of the terminal. argv first; the process env (ps) only when the argv does not carry the variable.
-// Returns the label, or null when it cannot be told (Windows without argv, no pid).
-function sessionLabel(ctx, store, info) {
-  const fromArgv = envTokenDir(info?.argv);
-  if (typeof fromArgv === "string") return labelForDir(store, fromArgv);
-  const viaPs = psConfigDir(ctx, info?.pid);
-  return viaPs === undefined ? null : labelForDir(store, viaPs);
+// Returns { label, dir } (dir: the normalized path, null = the default account; a path only, never anything read from it),
+// or null when it cannot be told (Windows without argv, no pid).
+function sessionAccount(ctx, store, info) {
+  let raw = envTokenDir(info?.argv);
+  if (typeof raw !== "string") {
+    raw = psConfigDir(ctx, info?.pid);
+    if (raw === undefined) return null;
+  }
+  return { label: labelForDir(store, raw), dir: sessionDir(raw) };
 }
+// The label only (see sessionAccount), or null.
+function sessionLabel(ctx, store, info) { return sessionAccount(ctx, store, info)?.label ?? null; }
 
 // ---- login status ----
 // `claude auth status --json` reduced to the two fields the desk shows.
@@ -409,7 +416,7 @@ function list(ctx) {
     const key = id || "default";
     return { id, label, folder: dir ? path.basename(dir) : null, status: cachedStatus(ctx, key), usage: usageOf(ctx, dir), selected: (store.selected ?? null) === id };
   };
-  return { selected: store.selected, accounts: [row(null, "기본 계정", null), ...store.accounts.map((a) => row(a.id, a.label, a.dir))], rules: store.rules };
+  return { selected: store.selected, accounts: [row(null, DEFAULT_LABEL, null), ...store.accounts.map((a) => row(a.id, a.label, a.dir))], rules: store.rules };
 }
 function status(ctx, id, force) {
   const store = readStore(ctx);
@@ -425,7 +432,7 @@ function add(ctx, label) {
   const l = validLabel(label);
   if (!l.ok) return { ok: false, message: l.message };
   const store = readStore(ctx);
-  if (l.label === DEFAULT_LABEL || l.label === "기본 계정" || store.accounts.some((a) => a.label.toLowerCase() === l.label.toLowerCase())) return { ok: false, message: "같은 이름의 계정이 이미 있습니다." };
+  if (l.label === "기본" || l.label === DEFAULT_LABEL || store.accounts.some((a) => a.label.toLowerCase() === l.label.toLowerCase())) return { ok: false, message: "같은 이름의 계정이 이미 있습니다." };
   const id = newId(ctx, l.label, store);
   const dir = dirFor(ctx, id);
   const report = seed(ctx, dir);
@@ -612,10 +619,12 @@ function main(argv, over = {}) {
       break;
     }
     case "label": {
-      // `label --info <json>`: {argv, pid} of a terminal (from `hc get --json`; the desk reads it, this tool has no hc). The account its claude runs on, or null.
+      // `label --info <json>`: {argv, pid} of a terminal (from `hc get --json`; the desk reads it, this tool has no hc). The account its claude
+      // runs on as {label, dir} (dir: the account folder path so the desk can read that account's usage-limits.json; null = default), label null when unknown.
       let info = null;
       try { info = JSON.parse(flag(rest, "--info") ?? "null"); } catch { /* none */ }
-      process.stdout.write(JSON.stringify({ label: info && typeof info === "object" ? sessionLabel(ctx, readStore(ctx), info) : null }) + "\n");
+      const acct = info && typeof info === "object" ? sessionAccount(ctx, readStore(ctx), info) : null;
+      process.stdout.write(JSON.stringify(acct ?? { label: null, dir: null }) + "\n");
       return 0;
     }
     default: break;
@@ -626,7 +635,7 @@ function main(argv, over = {}) {
 
 module.exports = {
   SHARED, WIN_NOTE, ID_RE, DEFAULT_LABEL, normDir, dirFor, validLabel, cleanAccounts, readStore, writeStore, selectedDir, newId,
-  seed, envArgs, loginArgv, claudeEnv, envTokenDir, psConfigDir, labelForDir, sessionLabel, reduceStatus, fingerprint, sameAs,
+  seed, envArgs, loginArgv, claudeEnv, envTokenDir, psConfigDir, labelForDir, sessionDir, sessionAccount, sessionLabel, reduceStatus, fingerprint, sameAs,
   parseRemote, repoOf, resolve, dirForCwd, comparablePath, cleanRules, ruleAdd, ruleRemove, makeLink, sync, syncAccount,
   parseUsage, usageOf, parseLoginUrl, list, status, add, select, remove, logout, loginStart, loginStatus, loginCancel, makeCtx, main,
 };

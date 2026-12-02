@@ -258,14 +258,15 @@ test("envTokenDir: argv 의 env 부분만 본다(프로그램 뒤 인자는 보�
   assert.equal(ca.envTokenDir(undefined), undefined);
 });
 
-test("labelForDir: 기본은 '기본', 등록된 폴더는 이름, 모르는 폴더는 폴더 이름만", () => {
+test("labelForDir: 기본은 계정 패널과 같은 '기본 계정', 등록된 폴더는 이름, 모르는 폴더는 폴더 이름만", () => {
   const { ctx } = mk();
   const a = ca.add(ctx, "회사");
   const store = ca.readStore(ctx);
-  assert.equal(ca.labelForDir(store, null), "기본");
+  assert.equal(ca.DEFAULT_LABEL, "기본 계정");
+  assert.equal(ca.labelForDir(store, null), "기본 계정");
   assert.equal(ca.labelForDir(store, ca.dirFor(ctx, a.id) + "/"), "회사");
   assert.equal(ca.labelForDir(store, "/somewhere/else/old-acct"), "old-acct");
-  assert.equal(ca.labelForDir(store, "   "), "기본");
+  assert.equal(ca.labelForDir(store, "   "), "기본 계정");
 });
 
 test("sessionLabel: argv 에 변수가 있으면 ps 를 부르지 않고, 없으면 ps 에서 CLAUDE_CONFIG_DIR 한 줄만 읽는다", () => {
@@ -288,7 +289,22 @@ test("sessionLabel: argv 에 변수가 있으면 ps 를 부르지 않고, 없으
   assert.ok(!JSON.stringify(label).includes("SECRET"));
 
   ctx.run = () => ({ status: 0, stdout: "claude --model x HOME=/h", stderr: "" });
-  assert.equal(ca.sessionLabel(ctx, store, { argv: ["claude"], pid: 42 }), "기본");
+  assert.equal(ca.sessionLabel(ctx, store, { argv: ["claude"], pid: 42 }), "기본 계정");
+});
+
+test("sessionAccount: 이름과 정규화한 폴더 경로만 돌려주고(기본 계정은 dir null), 알 수 없으면 null", () => {
+  const { ctx } = mk();
+  const a = ca.add(ctx, "개인");
+  const store = ca.readStore(ctx);
+  ctx.run = () => { throw new Error("ps must not run"); };
+  assert.deepEqual(ca.sessionAccount(ctx, store, { argv: ["env", `CLAUDE_CONFIG_DIR=${ca.dirFor(ctx, a.id)}/`, "claude"], pid: 5 }), { label: "개인", dir: ca.dirFor(ctx, a.id) });
+  ctx.run = () => ({ status: 0, stdout: "claude HOME=/h", stderr: "" });
+  assert.deepEqual(ca.sessionAccount(ctx, store, { argv: ["claude"], pid: 42 }), { label: "기본 계정", dir: null });
+  ctx.run = () => ({ status: 0, stdout: "claude CLAUDE_CONFIG_DIR=/x/old-acct HOME=/h", stderr: "" });
+  assert.deepEqual(ca.sessionAccount(ctx, store, { argv: ["claude"], pid: 42 }), { label: "old-acct", dir: path.resolve("/x/old-acct") });
+  ctx.run = () => ({ status: 1, stdout: "", stderr: "" });
+  assert.equal(ca.sessionAccount(ctx, store, { argv: ["claude"], pid: 42 }), null);
+  assert.equal(ca.sessionLabel(ctx, store, { argv: ["claude"], pid: 42 }), null);
 });
 
 test("sessionLabel: 알 수 없으면 null(ps 실패, pid 없음, 윈도우)", () => {
@@ -484,7 +500,7 @@ test("logout: 그 폴더 환경으로 claude auth logout 만 부르고, 목록�
   assert.equal(ca.logout(ctx, "nope").ok, false);
 });
 
-test("CLI: main 은 JSON 한 줄을 stdout 에 쓰고, label --info 는 값 하나만 돌려준다", () => {
+test("CLI: main 은 JSON 한 줄을 stdout 에 쓰고, label --info 는 이름과 폴더 경로만 돌려준다(모르면 둘 다 null)", () => {
   const { home, ctx } = mk();
   const write = process.stdout.write;
   let out = "";
@@ -494,8 +510,12 @@ test("CLI: main 은 JSON 한 줄을 stdout 에 쓰고, label --info 는 값 하�
     ctx.env = env;
     const code = ca.main(["label", "--info", JSON.stringify({ argv: ["env", "CLAUDE_CONFIG_DIR=/x/dirname", "claude"], pid: 1 })], { home, env, run: ctx.run });
     assert.equal(code, 0);
+    out += "|";
+    assert.equal(ca.main(["label", "--info", "not json"], { home, env, run: ctx.run }), 0);
   } finally { process.stdout.write = write; }
-  assert.deepEqual(JSON.parse(out), { label: "dirname" });
+  const [a, b] = out.split("|");
+  assert.deepEqual(JSON.parse(a), { label: "dirname", dir: path.resolve("/x/dirname") });
+  assert.deepEqual(JSON.parse(b), { label: null, dir: null });
 });
 
 test("psConfigDir: 공백이 든 경로도 통째로 읽고, 다음 변수나 줄 끝에서 멈춘다", () => {
@@ -539,7 +559,7 @@ test("parseRemote: https, ssh://, scp 형식과 ssh 별칭(host alias)을 owner/
 
 test("resolve: 규칙이 없으면 선택한 계정(없으면 기본)으로 돌아간다", () => {
   const { home, ctx } = mk();
-  assert.deepEqual(ca.resolve(ctx, home), { ok: true, matched: false, source: "selected", rule: null, id: null, dir: null, label: "기본" });
+  assert.deepEqual(ca.resolve(ctx, home), { ok: true, matched: false, source: "selected", rule: null, id: null, dir: null, label: "기본 계정" });
   const a = ca.add(ctx, "A");
   ca.select(ctx, a.id);
   const r = ca.resolve(ctx, home);
@@ -558,7 +578,7 @@ test("resolve: 가장 긴 경로 접두사가 이기고, 구분자 경계에서�
   assert.equal(ca.resolve(ctx, path.join(home, "w", "p")).id, B.id);
   assert.equal(ca.resolve(ctx, path.join(home, "w", "pp")).id, A.id, "w/pp 는 w/p 규칙에 맞지 않는다");
   const sub = ca.resolve(ctx, path.join(home, "w", "p", "sub"));
-  assert.deepEqual([sub.matched, sub.id, sub.dir, sub.label], [true, null, null, "기본"]);
+  assert.deepEqual([sub.matched, sub.id, sub.dir, sub.label], [true, null, null, "기본 계정"]);
   assert.deepEqual(sub.rule, { path: ca.readStore(ctx).rules.find((r) => r.account === "default").path, account: "default" });
   assert.equal(ca.resolve(ctx, path.join(home, "elsewhere")).matched, false);
   assert.ok(C);
