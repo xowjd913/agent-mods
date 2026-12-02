@@ -1,0 +1,104 @@
+// #192: a room outlives its PO (gray "꺼짐", history kept), a new Claude session shows a divider, archiving is explicit or by age.
+// Pure rules only (+ source wiring asserts): that the desk really draws the gray room, the 보관함 and the divider is NOT verified here.
+const test = require("node:test");
+const assert = require("node:assert/strict");
+const fs = require("node:fs");
+const path = require("node:path");
+const I = require("../mods/inbox/inbox.cjs");
+
+const MAIN = fs.readFileSync(path.join(__dirname, "../mods/inbox/main.js"), "utf8");
+const DAY = 86400000;
+const line = (ms, sid, extra = {}) => ({ ts: new Date(ms).toISOString(), ms, kind: "say", text: "t", ...(sid === undefined ? {} : { sid }), ...extra });
+
+test("hookLine: payload.session_id becomes sid (80 chars max); a payload without one has no sid key", () => {
+  const base = { hook_event_name: "Stop", last_assistant_message: "done" };
+  assert.equal(I.hookLine({ ...base, session_id: "abc-123" }, 1).sid, "abc-123");
+  assert.equal(I.hookLine({ ...base, session_id: "x".repeat(200) }, 1).sid.length, 80);
+  for (const bad of [undefined, "", 7, null]) assert.equal("sid" in I.hookLine({ ...base, session_id: bad }, 1), false, String(bad));
+});
+
+test("parsePoLines: sid is kept on say and me lines, and absent when the file line has none", () => {
+  const ts = "2026-01-01T00:00:00Z";
+  const text = [
+    JSON.stringify({ ts, kind: "say", text: "a", sid: "s1" }),
+    JSON.stringify({ ts: "2026-01-01T00:00:01Z", kind: "me", text: "b", sid: "s2", pid: "p" }),
+    JSON.stringify({ ts: "2026-01-01T00:00:02Z", kind: "say", text: "c" }),
+  ].join("\n");
+  const out = I.parsePoLines(text);
+  assert.deepEqual(out.map((x) => x.sid), ["s1", "s2", undefined]);
+  assert.equal("sid" in out[2], false);
+});
+
+test("sessionBreaks: a different non-empty sid marks a break; no sid, the first sid and the same sid never do", () => {
+  assert.deepEqual(I.sessionBreaks([]), []);
+  assert.deepEqual(I.sessionBreaks(undefined), []);
+  assert.deepEqual(I.sessionBreaks([line(1, "a"), line(2, "a")]), []);
+  assert.deepEqual(I.sessionBreaks([line(1), line(2), line(3)]), []); // old lines without sid
+  const b = I.sessionBreaks([line(1, "a"), line(2, "a"), line(3, "b"), line(4, "b"), line(5, "c")]);
+  assert.deepEqual(b.map((x) => [x.index, x.ms]), [[2, 3], [4, 5]]);
+  assert.equal(I.sessionBreaks([line(1, "a"), line(2), line(3, "b")]).length, 1); // a line without sid does not reset the last one
+  assert.equal(I.sessionBreaks([line(1), line(2, "a")]).length, 0); // the first sid ever is not a break
+  assert.equal(I.sessionBreaks([line(1, "a"), line(2, ""), line(3, 5), line(4, "a")]).length, 0);
+});
+
+test("timeline: a session break adds one thin 'sep' divider that never counts as unread; PO_OTHER gets none", () => {
+  const says = [line(1000, "a"), line(2000, "b")];
+  const t = I.timeline("p1", [], says, []);
+  const seps = t.filter((e) => e.who === "sep");
+  assert.equal(seps.length, 1);
+  assert.equal(seps[0].text, "새 세션 시작");
+  assert.equal(seps[0].wait, true);
+  assert.equal(t.length, 3);
+  assert.equal(t[1].who, "sep"); // the divider sits between the two sessions
+  assert.equal(I.unreadCount(t, 0), 2); // the two messages count, the divider does not
+  assert.equal(I.timeline(I.PO_OTHER, [], says, []).some((e) => e.who === "sep"), false);
+  assert.equal(I.timeline("p1", [], [line(1, "a"), line(2, "a")], []).some((e) => e.who === "sep"), false);
+});
+
+test("offRooms: live rooms are never off; a PO with history and no live terminal is off", () => {
+  const now = 100 * DAY;
+  const r = I.offRooms({ histIds: ["a", "b", "c"], liveIds: ["a"], now, lastMsById: { a: now, b: now - DAY, c: now - 2 * DAY } });
+  assert.deepEqual(r, { off: ["b", "c"], archived: [], auto: [] });
+  assert.deepEqual(I.offRooms({}), { off: [], archived: [], auto: [] });
+  assert.deepEqual(I.offRooms({ histIds: ["a", "a"], now: 5 }).off, ["a"]); // duplicate ids once
+});
+
+test("offRooms: archived by hand stays archived until the room has newer activity", () => {
+  const now = 100 * DAY, at = now - DAY;
+  assert.deepEqual(I.offRooms({ histIds: ["a"], now, archive: { a: at }, lastMsById: { a: at - 1000 } }).archived, ["a"]);
+  assert.deepEqual(I.offRooms({ histIds: ["a"], now, archive: { a: at }, lastMsById: { a: at + 1000 } }), { off: ["a"], archived: [], auto: [] });
+  assert.deepEqual(I.offRooms({ histIds: ["a"], now, archive: { a: at }, liveIds: ["a"] }), { off: [], archived: [], auto: [] }); // a live PO is not archived
+});
+
+test("offRooms: 7 days of silence archives by age; the boundary, an unknown time and a 꺼내기 (negative stamp) are kept off", () => {
+  const now = 100 * DAY;
+  const auto = (lastMs, archive = {}) => I.offRooms({ histIds: ["a"], now, archive, lastMsById: lastMs === undefined ? {} : { a: lastMs } }).auto;
+  assert.deepEqual(auto(now - 7 * DAY - 1), ["a"]);
+  assert.deepEqual(auto(now - 7 * DAY), []); // exactly 7 days is not "more than"
+  assert.deepEqual(auto(undefined), []); // no activity time: never by age
+  assert.deepEqual(I.offRooms({ histIds: ["a"], now, lastMsById: { a: now - 30 * DAY } }).archived, ["a"]);
+  assert.deepEqual(auto(now - 30 * DAY, { a: -(now - DAY) }), []); // restored a day ago: not re-archived at once
+  assert.deepEqual(auto(now - 30 * DAY, { a: -(now - 8 * DAY) }), ["a"]); // restored long ago and silent since
+  assert.equal(I.offRooms({ histIds: ["a"], now, archive: { a: -(now - DAY) }, lastMsById: { a: now - 30 * DAY } }).off[0], "a");
+  assert.equal(I.ROOM_ARCHIVE_DAYS, 7);
+  assert.deepEqual(I.offRooms({ histIds: ["a"], now, lastMsById: { a: now - 3 * DAY }, days: 2 }).auto, ["a"]); // days is overridable
+});
+
+test("claudeGone: only a live shell with no claude in front that is not working or blocked", () => {
+  const G = I.claudeGone, shell = { live: true, shell: true, pid: 0, status: "idle" };
+  assert.equal(G(shell), true);
+  assert.equal(G({ ...shell, pid: 42 }), false); // claude is in front
+  assert.equal(G({ ...shell, status: "working" }), false);
+  assert.equal(G({ ...shell, status: "blocked" }), false);
+  assert.equal(G({ ...shell, shell: false }), false); // not a shell: unsure
+  assert.equal(G({ ...shell, live: false }), false);
+  assert.equal(G(null), false);
+  assert.equal(G(undefined), false);
+});
+
+test("the new pure helpers are byte-identical in main.js and inbox.cjs (the chat block is duplicated)", () => {
+  const CJS = fs.readFileSync(path.join(__dirname, "../mods/inbox/inbox.cjs"), "utf8");
+  const block = (s) => s.slice(s.indexOf("// chat:begin"), s.indexOf("// chat:end"));
+  assert.equal(block(MAIN), block(CJS));
+  for (const name of ["sessionBreaks", "offRooms", "claudeGone", "ROOM_ARCHIVE_DAYS"]) assert.ok(block(MAIN).includes(name), name);
+});

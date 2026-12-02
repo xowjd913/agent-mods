@@ -759,18 +759,18 @@ test("poFile: po/<id>.jsonl 경로만 만들고, 잘못된 id는 null이라 폴�
   for (const bad of ["", "../x", "a/b", "A", "..", ".", "a.jsonl", null]) assert.equal(I.poFile("/h/.herdr-inbox", bad), null, String(bad));
 });
 
-test("leaderOwner: 살아 있는 리더는 부모 PO, 닫힌 리더는 보고에 적힌 po(그 PO가 살아 있을 때), 나머지는 기타", () => {
+test("leaderOwner: 살아 있는 리더는 부모 PO, 닫힌 리더는 보고에 적힌 po(그 PO가 꺼져 있어도), 나머지는 기타", () => {
   const O = I.leaderOwner, X = I.PO_OTHER;
   assert.equal(O(TERMS, "lead-a", "t13"), "devnotes");
   assert.equal(O(TERMS, "lead-c", "t41"), "mascoz");
   assert.equal(O(TERMS, "lead-a", "t13", "mascoz"), "devnotes"); // 터미널이 보고의 po보다 앞선다
   assert.equal(O(TERMS, "lead-gone", "", "mascoz"), "mascoz"); // 닫힌 리더는 보고의 po
-  assert.equal(O(TERMS, "lead-gone", "", "nobody"), X); // 그 PO가 닫혀 있다
+  assert.equal(O(TERMS, "lead-gone", "", "nobody"), "nobody"); // 그 PO가 꺼져 있어도 그 방 것이다(#192)
   assert.equal(O(TERMS, "lead-gone", "", ""), X); // po 없음
   assert.equal(O(TERMS, "lead-gone", "", "../x"), X); // 잘못된 id
   assert.equal(O(TERMS, "lead-orphan", "t99", "devnotes"), X); // 살아 있는데 부모가 PO가 아니다: 보고의 po를 믿지 않는다
   assert.equal(O([{ address: "t1", name: "", labels: { role: "po" } }, { address: "t2", name: "lead-x", parent: "t1" }], "lead-x", "t2"), X); // 부모 PO에 po 라벨이 없다
-  assert.equal(O([], "lead-a", "t1", "devnotes"), X); // PO가 하나도 안 살아 있다
+  assert.equal(O([], "lead-a", "t1", "devnotes"), "devnotes"); // PO가 하나도 안 살아 있어도 보고의 po가 주인(#192)
 });
 
 test("choosePick: 마지막에 고른 PO(살아 있으면), 아니면 살아 있는 리더가 가장 많은 PO, 같으면 앞의 PO, 기타만 남으면 기타", () => {

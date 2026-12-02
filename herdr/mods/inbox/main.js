@@ -272,14 +272,13 @@ function poList(terms) {
   }
   return out;
 }
-// Which PO a leader belongs to: a live PO's id, else PO_OTHER. A live leader belongs to the PO that is its terminal's parent (the
-// terminals are the truth: the id a report names may be old); a leader that is not live, to the PO its reports name (`reportPo`).
-// A PO that is not live owns nothing.
+// Which PO a leader belongs to: that PO's id, else PO_OTHER. A live leader belongs to the PO that is its terminal's parent (the terminals are
+// the truth: the id a report names may be old); a leader that is not live, to the PO its reports name (`reportPo`),
+// even when that PO is off now (#192: its room stays; only a leader nothing names goes to PO_OTHER).
 function leaderOwner(terms, leaderName, address, reportPo = "") {
   const list = terms ?? [];
   const leader = (leaderName && list.find((t) => t.name === leaderName)) || (address && list.find((t) => t.address === address)) || null;
-  const id = leader ? poId(leader.parent ? list.find((t) => t.address === leader.parent) : null) : cleanPoId(reportPo);
-  return id && poList(list).some((p) => p.id === id) ? id : PO_OTHER;
+  return (leader ? poId(leader.parent ? list.find((t) => t.address === leader.parent) : null) : cleanPoId(reportPo)) || PO_OTHER;
 }
 // The PO shown when the window opens: the last one picked while it is still live (PO_OTHER while something still belongs there), else
 // the PO with the most live leaders (the first one on a tie), else PO_OTHER when only that exists, else "".
@@ -300,6 +299,36 @@ function settlePick(pos, last, hasOther, liveAt, now) {
   const pick = choosePick(pos, last, hasOther);
   if (pick === l || !l || !(liveAt > 0) || now - liveAt >= PICK_GRACE_MS) return { pick, ghost: false };
   return { pick: l, ghost: true };
+}
+// #192 room lifecycle: a room stays after its PO goes away, gray ("꺼짐") with its history. Pure rules (view() feeds them; nothing here reads a terminal).
+// sessionBreaks: where a new Claude session began in a room's lines, [{index, ms, ts}]: a line whose non-empty `sid` differs from the one before. A line without sid never breaks.
+function sessionBreaks(lines) {
+  const out = [];
+  let prev = "";
+  (lines ?? []).forEach((x, index) => {
+    const sid = typeof x?.sid === "string" ? x.sid : "";
+    if (!sid) return;
+    if (prev && sid !== prev) out.push({ index, ms: Number(x.ms) || 0, ts: x.ts });
+    prev = sid;
+  });
+  return out;
+}
+// offRooms: of the ids with history (`histIds`), the ones with no live PO (`liveIds`; a PO whose Claude is gone is not in it). -> {off (shown gray), archived (the 보관함), auto (archived by age; also in archived)}.
+// `archive` = {id: archivedAtMs, or -restoredAtMs after 꺼내기}. Archived by hand stays until the room has newer activity (`lastMsById`); archived by age when the room's newest activity
+// (or its restore, whichever is later) is more than `days` days old. No activity time = never by age. A live room is never off or archived.
+const ROOM_ARCHIVE_DAYS = 7;
+function offRooms({ histIds = [], liveIds = [], archive = {}, now = 0, lastMsById = {}, days = ROOM_ARCHIVE_DAYS } = {}) {
+  const live = new Set(liveIds ?? []);
+  const out = { off: [], archived: [], auto: [] };
+  for (const id of new Set(histIds ?? [])) {
+    if (live.has(id)) continue;
+    const at = Number(archive?.[id]) || 0, last = Number(lastMsById?.[id]) || 0;
+    const active = Math.max(last, at < 0 ? -at : 0);
+    const auto = active > 0 && Number(now) - active > days * 86400000;
+    if (auto) out.auto.push(id);
+    (auto || (at > 0 && last <= at) ? out.archived : out.off).push(id);
+  }
+  return out;
 }
 // #57: an answer-box draft of a leader that stopped waiting is cleared only after the leader has been gone for DRAFT_GRACE_MS (a leader
 // missing from one poll must not wipe what the person was typing). `seen`: leader -> last ms it was waiting. -> the leaders to clear.
@@ -515,6 +544,7 @@ function timeline(room, leaders, says, mine, waits = [], now = 0) {
   const about = new Map();
   const coveredReports = new Set(); // indexes into `out` of the reports an hc copy was matched to
   const fwdOf = new Map(); // desk record -> the forwards of the hook line it matched (the hook line is not drawn then, so the mark moves onto the desk bubble)
+  if (room && room !== PO_OTHER) for (const b of sessionBreaks(says)) out.push({ key: `sep|${b.ms}`, who: "sep", ms: b.ms, ts: b.ts, text: "새 세션 시작", wait: true }); // #192: a divider where a new Claude session began (wait: it never counts as unread)
   if (room && room !== PO_OTHER) for (const x of says ?? []) {
     if (x.me) {
       // #87: the PO hook also records a leader's report that arrived as `<hc from=...>`; the report is already on the desk (card or notice), so that copy is not a bubble of the person. One report covers one such line.
@@ -1824,6 +1854,8 @@ function restartClaudeTerm(r) {
     turn: Number.isFinite(turn) ? turn : null,
   };
 }
+// #192: Claude is gone from a PO terminal that stayed: a live shell with no claude in front and not working or blocked. Anything unreadable or unsure is false (the room stays live).
+const claudeGone = (term) => Boolean(term && term.live && term.shell && !term.pid && term.status !== "working" && term.status !== "blocked");
 // Why the button cannot be pressed / the run cannot start ("" when it can). "working" is allowed (Esc stops the turn first, the confirm line warns). `running` = any restart of
 // this room runs now. `term` (restartClaudeTerm) is checked when given: undefined = not read yet (the button), null = could not be read.
 function restartClaudeBlock({ po = "", status = "", running = false, term } = {}) {
