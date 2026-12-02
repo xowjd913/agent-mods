@@ -84,9 +84,27 @@ test("출력 모양은 usage-status의 parseUsage가 그대로 읽는다", async
   assert.deepEqual(rows.map(({ label, percent }) => ({ label, percent })), [{ label: "5h", percent: 12 }, { label: "7d", percent: 68 }]);
 });
 
-function runWriter(home, stdin, args = []) {
-  return spawnSync(process.execPath, [WRITER, ...args], { input: stdin, encoding: "utf8", env: { ...process.env, HOME: home, USERPROFILE: home } });
+function runWriter(home, stdin, args = [], extraEnv = {}) {
+  const env = { ...process.env, HOME: home, USERPROFILE: home, ...extraEnv };
+  if (!("CLAUDE_CONFIG_DIR" in extraEnv)) delete env.CLAUDE_CONFIG_DIR;
+  return spawnSync(process.execPath, [WRITER, ...args], { input: stdin, encoding: "utf8", env });
 }
+
+test("limitsFile: CLAUDE_CONFIG_DIR가 있으면 그 계정 폴더, 없으면 ~/.claude", () => {
+  assert.equal(W.limitsFile("/h"), path.join("/h", ".claude", "usage-limits.json"));
+  assert.equal(W.limitsFile("/h", {}), path.join("/h", ".claude", "usage-limits.json"));
+  assert.equal(W.limitsFile("/h", { CLAUDE_CONFIG_DIR: "/h/.claude-accounts/acct-1" }), path.join("/h", ".claude-accounts", "acct-1", "usage-limits.json"));
+});
+
+test("CLI: CLAUDE_CONFIG_DIR가 있으면 기본 계정 파일을 건드리지 않고 그 계정 폴더에 쓴다", () => {
+  const home = tmp();
+  const dir = path.join(home, ".claude-accounts", "acct-1");
+  const future = Math.floor(Date.now() / 1000) + 3600;
+  const r = runWriter(home, JSON.stringify({ rate_limits: { five_hour: { used_percentage: 5, resets_at: future } } }), [], { CLAUDE_CONFIG_DIR: dir });
+  assert.equal(r.status, 0);
+  assert.equal(readJson(path.join(dir, "usage-limits.json")).limits[0].percentUsed, 5);
+  assert.equal(fs.existsSync(path.join(home, ".claude")), false);
+});
 
 test("CLI: 표준 입력을 읽어 ~/.claude/usage-limits.json을 쓰고 한 줄 요약을 출력한다", () => {
   const home = tmp();
