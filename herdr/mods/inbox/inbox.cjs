@@ -2120,12 +2120,20 @@ const escHtml = (s) => String(s ?? "").replace(/&/g, "&amp;").replace(/</g, "&lt
 function chatHtml(text) { return tlMemoGet("h", text, chatHtmlRaw); }
 function chatHtmlRaw(text) {
   return unwrapTags(text).replace(/\r\n?/g, "\n").split("\n").map((line) => {
-    let out = "", at = 0;
+    const marks = [];
     for (const m of line.matchAll(/https?:\/\/[^\s<>"]+/g)) {
       const url = m[0].replace(/[.,!?:;)\]]+$/, "");
-      if (!url) continue;
-      out += `${escHtml(line.slice(at, m.index))}<a href="${escHtml(url)}">${escHtml(url)}</a>`;
-      at = m.index + url.length;
+      if (url) marks.push({ start: m.index, end: m.index + url.length, html: `<a href="${escHtml(url)}">${escHtml(url)}</a>` });
+    }
+    for (const sp of pathSpans(line)) {
+      const url = pathUrl(sp.path);
+      if (url) marks.push({ start: sp.start, end: sp.end, html: `${sp.ticks}<a href="${escHtml(url)}">${escHtml(sp.text)}</a>${sp.ticks}` });
+    }
+    let out = "", at = 0;
+    for (const mk of marks.sort((x, y) => x.start - y.start)) {
+      if (mk.start < at) continue;
+      out += escHtml(line.slice(at, mk.start)) + mk.html;
+      at = mk.end;
     }
     return `<p>${out + escHtml(line.slice(at)) || "&nbsp;"}</p>`;
   }).join("");
@@ -2734,6 +2742,80 @@ const moreLabel = (more) => `더 보기 · ${String(Math.max(0, Number(more) || 
 const MD_ITEM = /^\s*(?:[-*+]|(\d{1,9})[.)])\s+\S/;
 // A first line like "[lead-po-inbox] 최종 확인 요청": a [tag], a blank, a short title.
 const MD_HEAD = /^\s*\[(?![ xX✓✔]?\])[^\]\n]{1,60}\][ \t]+\S[^\n]{0,60}$/; // not a checkbox line: "[ ] 할 일", "[x] 끝"
+// pathLink:begin
+// #202: a file or folder path in a bubble becomes a link (file:/// URL, percent-encoded) that onLink opens. Copied verbatim into inbox/main.js and inbox.cjs
+// (a test keeps both the same). Recognized: /a/b (2+ segments), ~/x, C:\x or C:/x, each with an optional :line[:col] that is shown but not opened; a path with
+// spaces only as the whole content of a `code` span. Never: relative paths, fenced code, inside a URL or an existing [..](..) link, [file: ..]/[image: ..] lines.
+const PATH_CODE_LINK = true; // a `code` path keeps its code look as [`path`](url); false draws plain link text
+const PATH_BAD = "<>\"'`|*?\\[\\](){}:;,，、。：；！？（）［］【】「」『』“”‘’…·"; // never inside a bare path: ends it
+const PATH_SEG = `[^\\s/\\\\${PATH_BAD}]+`;
+const PATH_BODY = `(?:[A-Za-z]:[\\\\/]${PATH_SEG}(?:[\\\\/]${PATH_SEG})*[\\\\/]?|~(?:/${PATH_SEG})+/?|(?:/${PATH_SEG}){2,}/?)`;
+const PATH_LINE = "(?::\\d{1,7}(?::\\d{1,7})?)?";
+const PATH_BARE = new RegExp(`(?<![^\\s(\\[{"'“‘=*|「『（［【])${PATH_BODY}${PATH_LINE}`, "g");
+const PATH_ONLY = new RegExp(`^${PATH_BODY}$`);
+const PATH_CSEG = `[^/\\\\<>"|*?:\\[\\]\\x00-\\x1f]+`; // inside a code span a space and ( ) , are fine
+const PATH_CODE = new RegExp(`^(?:[A-Za-z]:[\\\\/]${PATH_CSEG}(?:[\\\\/]${PATH_CSEG})*[\\\\/]?|~(?:/${PATH_CSEG})+/?|(?:/${PATH_CSEG}){2,}/?)${PATH_LINE}$`);
+const PATH_KEEP = /(`+[^`\n]*`+|\[[^\]\n]*\]\([^)\n]*\)|<?https?:\/\/[^\s<>"]*>?|www\.[^\s<>"]*)/;
+const PATH_PARTICLE = /^(?:에서|에는|에도|에게|으로|부터|까지|처럼|보다|이다|입니다|이고|이며|이라|이나|에|은|는|이|가|을|를|의|와|과|로|도|만|랑|나)+$/; // a Korean particle glued to a path
+// The paths of one line: [{start, end, path (without :line), text (shown), ticks ("" or the backticks around a code span)}], in order. Pure.
+function pathSpans(line) {
+  const out = [];
+  if (!/[/\\]/.test(line) || /^\s*(?:[-*]\s+)?\[(?:file|image): /.test(line)) return out;
+  let at = 0;
+  line.split(PATH_KEEP).forEach((seg, i) => {
+    if (i % 2) {
+      const c = /^(`+)([^`]+)\1$/.exec(seg), t = c ? c[2].trim() : "";
+      if (c && PATH_CODE.test(t)) out.push({ start: at, end: at + seg.length, path: t.replace(/:\d{1,7}(?::\d{1,7})?$/, ""), text: t, ticks: c[1] });
+    } else {
+      for (const m of seg.matchAll(PATH_BARE)) {
+        const sfx = /:\d{1,7}(?::\d{1,7})?$/.exec(m[0])?.[0] ?? "";
+        let p = m[0].slice(0, m[0].length - sfx.length);
+        if (!sfx) {
+          p = p.replace(/[.!]+$/, "");
+          const h = /^(.*[A-Za-z0-9_-])([가-힣]+)$/.exec(p);
+          if (h && PATH_PARTICLE.test(h[2])) p = h[1];
+        }
+        if (PATH_ONLY.test(p)) out.push({ start: at + m.index, end: at + m.index + p.length + sfx.length, path: p, text: p + sfx, ticks: "" });
+      }
+    }
+    at += seg.length;
+  });
+  return out;
+}
+// The link URL of a path ("" when it cannot be encoded): file:///Users/x%20y/a.md, file:///C:/Users/x, file:///~/x. ( ) ' ! * are encoded too so the Markdown destination stays whole.
+function pathUrl(p) {
+  try {
+    const enc = (s) => encodeURIComponent(s).replace(/[!'()*]/g, (c) => `%${c.charCodeAt(0).toString(16).toUpperCase()}`);
+    const drive = /^[A-Za-z]:[\\/]/.test(p);
+    const parts = (drive ? p : p.replace(/^\//, "")).split(drive ? /[\\/]/ : "/");
+    const head = drive ? `${parts.shift()}/` : "";
+    return `file:///${head}${parts.map(enc).join("/")}`;
+  } catch { return ""; }
+}
+// The path a pathUrl link carries ("" for any other URL): /Users/x, C:/Users/x, ~/x.
+function pathFromUrl(url) {
+  const m = /^file:\/\/\/(.*)$/is.exec(String(url ?? ""));
+  if (!m) return "";
+  const parts = m[1].split("/").map((s) => { try { return decodeURIComponent(s); } catch { return s; } });
+  const p = parts.join("/");
+  if (/[\0\r\n]/.test(p)) return "";
+  return /^[A-Za-z]:$/.test(parts[0]) || parts[0] === "~" ? p : `/${p}`;
+}
+// A Markdown source line with its paths written as links; a line without a path comes back as it is. Link text is backslash-escaped where Markdown would act on it.
+function linkPathsMd(line) {
+  const spans = pathSpans(line);
+  if (!spans.length) return line;
+  let out = "", at = 0;
+  for (const sp of spans) {
+    const url = pathUrl(sp.path);
+    if (!url) continue;
+    const label = sp.ticks && PATH_CODE_LINK ? `${sp.ticks}${sp.text}${sp.ticks}` : sp.text.replace(/[\\[\]*_`<&~]/g, "\\$&");
+    out += `${line.slice(at, sp.start)}[${label}](${url})`;
+    at = sp.end;
+  }
+  return out + line.slice(at);
+}
+// pathLink:end
 // A message text as Markdown for a TextView.markdown(...).raw_html(false): wrapper tags removed first (they would print literally), a line that
 // is only 【...】 made bold, images switched off (![x](y) -> a plain link), single line breaks kept as line breaks (Markdown would join them), and
 // the list marks people type ("•", "1)") written as real Markdown items with a blank line before the list and after it (#66), so the view draws
@@ -2741,7 +2823,7 @@ const MD_HEAD = /^\s*\[(?![ xX✓✔]?\])[^\]\n]{1,60}\][ \t]+\S[^\n]{0,60}$/; /
 // Never produces HTML: the view shows tags as text. Pure.
 // A single "~" is written "\~" so the view does not strike text through between two of them ("3~4.5일 ... 1.5~2일" is a range, not a
 // strikethrough); "~~text~~" stays a strikethrough. `code` spans and links/URLs are left as they are (an escape would show inside them). Pure.
-const TILDE_KEEP = /(`+[^`\n]*`+|\]\([^)\n]*\)|<?(?:https?:\/\/|www\.)[^\s<>)]*>?)/;
+const TILDE_KEEP = /(\[[^\]\n]*\]\(file:\/\/\/[^)\n]*\)|`+[^`\n]*`+|\]\([^)\n]*\)|<?(?:https?:\/\/|www\.)[^\s<>)]*>?)/;
 function escTilde(ln) {
   if (!ln.includes("~")) return ln;
   return ln.split(TILDE_KEEP).map((seg, i) => (i % 2 ? seg : seg.replace(/(?<![~\\])~(?!~)/g, "\\~"))).join("");
@@ -2759,7 +2841,7 @@ function mdTextRaw(text) {
     const ln = src[i];
     if (/^\s*(?:```|~~~)/.test(ln)) { fence = !fence; inList = false; rows.push({ s: ln, flow: false }); continue; }
     if (fence) { rows.push({ s: ln, flow: false }); continue; }
-    let s = escTilde(norm(ln));
+    let s = escTilde(linkPathsMd(norm(ln)));
     if (head && i === first) s = `**${s.trim()}**`;
     else if (/^\s*【[^】\n]*】[:：]?\s*$/.test(s)) s = `**${s.trim()}**`;
     const m = MD_ITEM.exec(s);
@@ -3386,7 +3468,65 @@ function runShell(cmd, cwd, opts = {}) {
   });
   return Promise.all([ran, account]).then(([r, a]) => ({ cmd, dir, fellBack, ...r, account: a }));
 }
-module.exports = { ROLES, roleOf, leaderAbove, STEP_MAX, stepLine, stepFromGet, stepTargets, subRunning, elapsedText, subBubble, subSummary, SUB_TASK_MAX, crewRows, taskId, isDoneCard, doneResult, foldRuns, foldLabel, fwdHash, fwdMarks, ROOM_W_MIN, ROOM_W_MAX, ROOM_W_KEY, roomWidth, soloMode, soloTerm, soloRooms, STOP_LOCK_MS, stopBlock, stopLocked, stopKey, stopWorking, hookProved, initial, cutPoint, cutHead, cutTail, wellFormed, CLIP_TEXT_MAX, clipText, bangCommand, shellIntent, SHELL_TIMEOUT_MS, SHELL_OUT_MAX, SHELL_TIMEOUT_NOTE, shellClip, shellBubble, ghAccountLabel, runShell, promptInput, promptParse, DEFAULT_NAMES, setNames, plainNames, loadNames, isAgentName, isHubTerm, isAgentTerm, labelOf, mentionRe, COST_PRICES, COST_BIG_PROMPT, COST_READ_MAX, COST_IDS, COST_CACHE, PO_SESSION_DIR, modelKey, costTokens, costUsd, costFold, costFresh, costRead, subagentFiles, poSessionFile, sessionRecord, writePoSession, readPoSession, modelName, modelBadge, modelOf, readModel, collectModels, seedSessions, SEED_MAX, MODEL_CACHE, transcriptCwd, roomFolder, roomFolders, mergeRooms, mergePoData, poCosts, costLabel, costTip, handoffFile, readHandoff, HANDOFF_MAX, RESTART_STEPS, RESTART_WAIT_MS, RESTART_POLL_MS, RESTART_CLEAR_MS, RESTART_MARK, restartBlock, handoffAsk, restartConfirm, restartSteps, restartNoteFresh, restartPoll, restartSendResult, restartTerm, restartSendBlock, restartClearState, restartDraft, RESTART_DRAFT_MS, restartSubmitCheck, restartClearCheck, restartClaudeTerm, restartClaudeBlock, restartClaudeConfirm, restartClaudeLine, restartClaudeSteps, shellSendResult, claudeCwdOk, RESTART_REC_MS, SEND_PROOF_BACK_MS, USAGE_FILE, USAGE_REFRESH_MS, USAGE_STALE_MS, USAGE_WARN, USAGE_TRACK_W, USAGE_TRACK_H, usageFill, usageLeft, parseUsage, usageTip, unwrapTags, clipLong, moreLabel, LONG_LINES, LONG_CHARS, mdText, mdBlocks, MD_ITEM, IMG_TOTAL_MAX, pruneImages, diagAppend, DIAG_MAX, appRoot, imgRel, fitImg, bubbleWidth, imgSize, imageDims, imgDir, sniffExt, saveImage, importImage, clipImage, transcriptImages, pendingImagePids, MAX_IMG_BYTES, imgOk, imgLine, splitImgs, bubbleParts, MAX_IMGS, MAX_FILES, fileLine, FILE_LINE, fileOk, fileName, splitFiles, attachParts, sizeText, fileExt, sanitizeFileName, fileDir, saveFile, importFile, pruneFiles, clipFiles, parseUriList, MAX_FILE_BYTES, FILE_TOTAL_MAX, pinStep, CUT_MS, renderCut, PIN_SLACK, JUMP_MIN, jumpShown, INPUT_MAX_LINES, quietNow, PO_OTHER, cleanPoId, poId, poProject, poList, poFile, leaderOwner, choosePick, composeChat, parseMention, enterIntent, needsNewline, strayBreak, imeHold, holdShown, strayHeld, editCore, strayAt, withoutAt, replacedAt, enterPending, atTextEnd, HELD_BREAK_MS, TL_GAP_MS, timeline, groupTimeline, unreadCount, roomUnread, tlMemoKey, tlRetime, seenNext, CHAT_FILTERS, filterEntries, filterCounts, decisionClosed, tlKey, tlFollow, atBottom, chatHtml, chatRecord, setChatStatus, mineNote, mineActs, ENTER_TTL_MS, liveStatus, badgeTurn, cleanText, promptTail, promptSame, PROMPT_TIMER, typingNow, workStates, typingLabel, LABEL_BLOCKED, LABEL_WORKING, LABEL_TEAM, LABEL_GRACE, selRangeOf, bubbleCap, chatColW, BUBBLE_SHARE, BUBBLE_SIDE, typingSync, leaderSaid, graceKey, busyAddrs, TYPING_GRACE_MS, statusSig, promptOptions, promptSig, inputHas, keepWaiting, snapBase, snapStep, SNAP_TTL_MS, tlId, CHAT_KINDS, CHAT_STATUS, dockTarget, decisionOptions, poRecommend, decisionLayout, decisionView, mdPlain, decisionHints, mentionQuery, leaderMenu, chatTarget, parsePoLines, hookLine, readPo, markAnswered, waitingKind, leaderName, rememberNames, liveName, parseBody, toParts, escapeHtml, inlineSegs, linkLabel, linkRef, enrich, parseLines, openAsk, summarize, collect, findPo, answerLine, inboxDir, KINDS, pinCall, COST_KRW_RATE, COST_KRW_NOTE, sendFollow, SEND_FOLLOW_MS, settlePick, staleDrafts, PICK_GRACE_MS, DRAFT_GRACE_MS, DRAFT_KEY_MS, draftWiped, swapDraft, ROOM_DRAFTS_MAX, ROOM_ARCHIVE_DAYS, sessionBreaks, offRooms, claudeGone, entryLeader, roomLeaders, settleLeader, aliveLeaders, leaderEntries, roomWorking, REMOTE_CMD, REMOTE_POLLS, REMOTE_POLL_MS, remoteBlock, remoteScreen, remoteNote, SOLO_DIR, soloEnabled, readSolo, setSolo, SOLO_FLAG, soloFile, decisionGroups, groupAnswer, dropChat, REMOTE_DIR, remoteRecFile, termPid, procStart, bridgeState, readRemoteRec, clearRemote, markRemote, checkRemote, remoteRooms, FONT_BASE, FONT_KEY, FONT_MIN, FONT_MAX, fontOverride, fontScale, NOTICE_KINDS, isNotice, noticeText, hcSender, HC_REPORT_MS, hcSame, CHAT_DRAFT_FILE, DRAFT_FOCUS_MS, DRAFT_KEEP_MS, chatDraftPath, chatDraftSnap, chatDraftWrite, chatDraftRead, chatDraftPart, DRAFT_PART_STALE_MS, shellRunningText };
+// ---- #202: `open-path <path>`: what a click on a path link does. A file is never run: a script, app or installer is only shown in the file manager.
+// revealed, never opened: scripts, apps, installers and every type the OS runs or follows when it is opened (Windows, macOS, Linux)
+const OPEN_NEVER = /\.(?:sh|command|tool|app|pkg|mpkg|exe|bat|cmd|ps1|psm1|psd1|vbs|vbe|js|jse|wsf|wsh|ws|msi|msp|mst|lnk|jar|py|com|scr|pif|hta|msc|cpl|reg|inf|scf|appref-ms|application|gadget|url|website|library-ms|settingcontent-ms|diagcab|terminal|fileloc|inetloc|action|workflow|desktop|run|bin|appimage)$/i;
+const OPEN_NEVER_DIR = /\.(?:app|workflow|scptd|prefpane|saver)$/i; // folders that `open` would launch
+const OPEN_DOC = /\.(?:md|markdown|txt|log|pdf|png|jpe?g|gif|webp|svg|json|csv|tsv|ya?ml|toml|xml|html?|rtf|docx?|xlsx?|pptx?)$/i;
+const OPEN_ROOT = /^(?:[\\/]|[A-Za-z]:[\\/]?|\\\\[^\\/]+(?:[\\/][^\\/]+)?[\\/]?)$/; // /, \, C:\, \\server\share\
+// The absolute path of a link's path text ("" when it is not a usable one): ~ expanded, a Windows drive path in its own separators.
+function openPathResolve(raw, platform = process.platform, home = os.homedir()) {
+  let s = String(raw ?? "");
+  if (!s || s.length > 4096 || /[\0\r\n]/.test(s)) return "";
+  const win = platform === "win32", pp = win ? path.win32 : path.posix;
+  if (s.startsWith("~/")) s = pp.join(home, s.slice(2));
+  else if (win) s = s.replace(/\//g, "\\");
+  return pp.isAbsolute(s) ? pp.normalize(s) : "";
+}
+// What to do with a resolved path: "open" (default app), "folder" (open the folder), "reveal" (show it in the file manager), "parent" (open the nearest
+// existing folder above a path that is gone), "none". `st` = {exists, isDir, mode}, `parent` = that nearest existing folder or "". A filesystem or
+// drive root as the only parent is "none" (a mistyped /api/users must not open /). Pure.
+function openPathPlan(target, st, platform = process.platform, parent = "") {
+  if (!st?.exists) return parent && !OPEN_ROOT.test(parent) ? "parent" : "none";
+  if (st.isDir) return OPEN_NEVER_DIR.test(target) ? "reveal" : "folder";
+  if (OPEN_NEVER.test(target)) return "reveal";
+  if (platform !== "win32" && (Number(st.mode) & 0o111) && !OPEN_DOC.test(target)) return "reveal";
+  return "open";
+}
+// The command of an action ({cmd, args}, never a shell string; null for none). Pure.
+function openPathCommand(action, target, platform = process.platform) {
+  if (platform === "darwin") return action === "reveal" ? { cmd: "open", args: ["-R", target] } : { cmd: "open", args: [target] };
+  if (platform === "win32") {
+    if (action === "reveal") return { cmd: "explorer.exe", args: [`/select,${target}`] };
+    if (action === "open") return { cmd: "powershell.exe", args: ["-NoProfile", "-Command", `Start-Process -LiteralPath '${target.replace(/['‘’‚‛]/g, "$&$&")}'`] };
+    return { cmd: "explorer.exe", args: [target] };
+  }
+  return { cmd: "xdg-open", args: [action === "reveal" ? path.dirname(target) : target] };
+}
+// Does it: -> {action, ok}. A default-app open that fails falls back to showing the file. Explorer's exit code is not a result (it is 1 on success).
+function openPath(raw, platform = process.platform) {
+  const target = openPathResolve(raw, platform);
+  if (!target) return { action: "none", ok: false };
+  let st = { exists: false }, real = target, parent = "";
+  try { real = fs.realpathSync(target); const s = fs.statSync(real); st = { exists: true, isDir: s.isDirectory(), mode: s.mode }; } catch {
+    for (let d = path.dirname(target); ; d = path.dirname(d)) {
+      try { if (fs.statSync(d).isDirectory()) { parent = d; break; } } catch {}
+      if (path.dirname(d) === d) break;
+    }
+  }
+  const action = openPathPlan(real, st, platform, parent);
+  if (action === "none") return { action, ok: false };
+  const { execFileSync } = require("child_process");
+  const run = (a, t) => {
+    const c = openPathCommand(a, t, platform);
+    try { execFileSync(c.cmd, c.args, { timeout: 8000, stdio: "ignore", windowsHide: true }); return true; } catch { return c.cmd === "explorer.exe"; }
+  };
+  const first = action === "parent" ? "folder" : action;
+  const ok = run(first, action === "parent" ? parent : real);
+  if (!ok && action === "open") return { action: "reveal", ok: run("reveal", real) };
+  return { action, ok };
+}
+module.exports = { PATH_CODE_LINK, pathSpans, pathUrl, pathFromUrl, linkPathsMd, openPathResolve, openPathPlan, openPathCommand, openPath, ROLES, roleOf, leaderAbove, STEP_MAX, stepLine, stepFromGet, stepTargets, subRunning, elapsedText, subBubble, subSummary, SUB_TASK_MAX, crewRows, taskId, isDoneCard, doneResult, foldRuns, foldLabel, fwdHash, fwdMarks, ROOM_W_MIN, ROOM_W_MAX, ROOM_W_KEY, roomWidth, soloMode, soloTerm, soloRooms, STOP_LOCK_MS, stopBlock, stopLocked, stopKey, stopWorking, hookProved, initial, cutPoint, cutHead, cutTail, wellFormed, CLIP_TEXT_MAX, clipText, bangCommand, shellIntent, SHELL_TIMEOUT_MS, SHELL_OUT_MAX, SHELL_TIMEOUT_NOTE, shellClip, shellBubble, ghAccountLabel, runShell, promptInput, promptParse, DEFAULT_NAMES, setNames, plainNames, loadNames, isAgentName, isHubTerm, isAgentTerm, labelOf, mentionRe, COST_PRICES, COST_BIG_PROMPT, COST_READ_MAX, COST_IDS, COST_CACHE, PO_SESSION_DIR, modelKey, costTokens, costUsd, costFold, costFresh, costRead, subagentFiles, poSessionFile, sessionRecord, writePoSession, readPoSession, modelName, modelBadge, modelOf, readModel, collectModels, seedSessions, SEED_MAX, MODEL_CACHE, transcriptCwd, roomFolder, roomFolders, mergeRooms, mergePoData, poCosts, costLabel, costTip, handoffFile, readHandoff, HANDOFF_MAX, RESTART_STEPS, RESTART_WAIT_MS, RESTART_POLL_MS, RESTART_CLEAR_MS, RESTART_MARK, restartBlock, handoffAsk, restartConfirm, restartSteps, restartNoteFresh, restartPoll, restartSendResult, restartTerm, restartSendBlock, restartClearState, restartDraft, RESTART_DRAFT_MS, restartSubmitCheck, restartClearCheck, restartClaudeTerm, restartClaudeBlock, restartClaudeConfirm, restartClaudeLine, restartClaudeSteps, shellSendResult, claudeCwdOk, RESTART_REC_MS, SEND_PROOF_BACK_MS, USAGE_FILE, USAGE_REFRESH_MS, USAGE_STALE_MS, USAGE_WARN, USAGE_TRACK_W, USAGE_TRACK_H, usageFill, usageLeft, parseUsage, usageTip, unwrapTags, clipLong, moreLabel, LONG_LINES, LONG_CHARS, mdText, mdBlocks, MD_ITEM, IMG_TOTAL_MAX, pruneImages, diagAppend, DIAG_MAX, appRoot, imgRel, fitImg, bubbleWidth, imgSize, imageDims, imgDir, sniffExt, saveImage, importImage, clipImage, transcriptImages, pendingImagePids, MAX_IMG_BYTES, imgOk, imgLine, splitImgs, bubbleParts, MAX_IMGS, MAX_FILES, fileLine, FILE_LINE, fileOk, fileName, splitFiles, attachParts, sizeText, fileExt, sanitizeFileName, fileDir, saveFile, importFile, pruneFiles, clipFiles, parseUriList, MAX_FILE_BYTES, FILE_TOTAL_MAX, pinStep, CUT_MS, renderCut, PIN_SLACK, JUMP_MIN, jumpShown, INPUT_MAX_LINES, quietNow, PO_OTHER, cleanPoId, poId, poProject, poList, poFile, leaderOwner, choosePick, composeChat, parseMention, enterIntent, needsNewline, strayBreak, imeHold, holdShown, strayHeld, editCore, strayAt, withoutAt, replacedAt, enterPending, atTextEnd, HELD_BREAK_MS, TL_GAP_MS, timeline, groupTimeline, unreadCount, roomUnread, tlMemoKey, tlRetime, seenNext, CHAT_FILTERS, filterEntries, filterCounts, decisionClosed, tlKey, tlFollow, atBottom, chatHtml, chatRecord, setChatStatus, mineNote, mineActs, ENTER_TTL_MS, liveStatus, badgeTurn, cleanText, promptTail, promptSame, PROMPT_TIMER, typingNow, workStates, typingLabel, LABEL_BLOCKED, LABEL_WORKING, LABEL_TEAM, LABEL_GRACE, selRangeOf, bubbleCap, chatColW, BUBBLE_SHARE, BUBBLE_SIDE, typingSync, leaderSaid, graceKey, busyAddrs, TYPING_GRACE_MS, statusSig, promptOptions, promptSig, inputHas, keepWaiting, snapBase, snapStep, SNAP_TTL_MS, tlId, CHAT_KINDS, CHAT_STATUS, dockTarget, decisionOptions, poRecommend, decisionLayout, decisionView, mdPlain, decisionHints, mentionQuery, leaderMenu, chatTarget, parsePoLines, hookLine, readPo, markAnswered, waitingKind, leaderName, rememberNames, liveName, parseBody, toParts, escapeHtml, inlineSegs, linkLabel, linkRef, enrich, parseLines, openAsk, summarize, collect, findPo, answerLine, inboxDir, KINDS, pinCall, COST_KRW_RATE, COST_KRW_NOTE, sendFollow, SEND_FOLLOW_MS, settlePick, staleDrafts, PICK_GRACE_MS, DRAFT_GRACE_MS, DRAFT_KEY_MS, draftWiped, swapDraft, ROOM_DRAFTS_MAX, ROOM_ARCHIVE_DAYS, sessionBreaks, offRooms, claudeGone, entryLeader, roomLeaders, settleLeader, aliveLeaders, leaderEntries, roomWorking, REMOTE_CMD, REMOTE_POLLS, REMOTE_POLL_MS, remoteBlock, remoteScreen, remoteNote, SOLO_DIR, soloEnabled, readSolo, setSolo, SOLO_FLAG, soloFile, decisionGroups, groupAnswer, dropChat, REMOTE_DIR, remoteRecFile, termPid, procStart, bridgeState, readRemoteRec, clearRemote, markRemote, checkRemote, remoteRooms, FONT_BASE, FONT_KEY, FONT_MIN, FONT_MAX, fontOverride, fontScale, NOTICE_KINDS, isNotice, noticeText, hcSender, HC_REPORT_MS, hcSame, CHAT_DRAFT_FILE, DRAFT_FOCUS_MS, DRAFT_KEEP_MS, chatDraftPath, chatDraftSnap, chatDraftWrite, chatDraftRead, chatDraftPart, DRAFT_PART_STALE_MS, shellRunningText };
 
 if (require.main === module) {
   // `node inbox.cjs`            -> the panel's data (JSON)
@@ -3395,6 +3535,7 @@ if (require.main === module) {
   // `node inbox.cjs remote-check <po id> <pid>` -> {on, why, url}; `remote-mark <po id> <pid> [url]` / `remote-clear <po id>` -> {ok} (#109)
   // `node inbox.cjs draft-read` -> {rooms, focus} of the saved chat draft (#138); `draft-write <json {rooms, focus}>` saves it (no draft and no focus removes the file); `draft-part <id> <i>/<n> <piece>` saves a long one in pieces (#147)
   // `node inbox.cjs subagents` -> {<terminal id>: [{id, type, state, started, ended}]} the subagents each terminal's session runs or just ran (#160; written by po-hook via subagents.cjs)
+  // `node inbox.cjs open-path <path>` -> {action: open|folder|reveal|parent|none, ok}: what a click on a path link in a bubble did (#202)
   // `node inbox.cjs addimg <f>` -> {"path": <saved copy of the picture file f>|null}
   // `node inbox.cjs addfile <f>` -> {path, name, size} of the saved copy of the (non-picture) file f, or {path: null}; `node inbox.cjs clipfiles` -> {paths: [...]} the files on the clipboard (#179)
   const [cmd, arg] = process.argv.slice(2);
@@ -3418,6 +3559,7 @@ if (require.main === module) {
   else if (cmd === "addfile") { const p = importFile(arg); let size = 0; try { size = fs.statSync(p).size; } catch {} process.stdout.write(JSON.stringify(p ? { path: p, name: fileName(p), size } : { path: null })); } // #179: a copy of the (non-picture) file f in data/inbox/file/
   else if (cmd === "clipfiles") process.stdout.write(JSON.stringify({ paths: clipFiles() })); // #179: the files on the clipboard (absolute paths)
   else if (cmd === "seed-sessions") { let r = { seeded: 0, checked: 0 }; try { const { execFileSync } = require("child_process"); r = seedSessions(inboxDir(), (args) => { try { return { code: 0, stdout: execFileSync("hc", args, { timeout: 5000, stdio: ["ignore", "pipe", "ignore"], windowsHide: true, maxBuffer: 1 << 20 }).toString("utf8") }; } catch { return { code: 1, stdout: "" }; } }); } catch {} process.stdout.write(JSON.stringify(r)); } // #200: {seeded, checked}: session records for open sessions the hook has not seen yet
+  else if (cmd === "open-path") { let r = { action: "none", ok: false }; try { r = openPath(arg); } catch {} process.stdout.write(JSON.stringify(r)); } // #202: opens the file or folder a path link names, never runs it: {action, ok}
   else if (cmd === "room-folders") process.stdout.write(JSON.stringify(roomFolders(inboxDir()))); // #192: {po id: folder of its last session}
   else if (cmd === "subagents") { let r = {}; try { r = require("./subagents.cjs").readAll(inboxDir()); } catch {} process.stdout.write(JSON.stringify(r)); } // {<terminal id>: [{id, type, state, started, ended}]} (#160)
   else process.stdout.write(JSON.stringify(collect()));
