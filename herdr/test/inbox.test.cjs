@@ -384,7 +384,7 @@ test("main.js: 오른쪽 칸(Dock)도 창과 같은 메신저 화면이다: 좁�
   // Dock이 방을 보여 주는 동안 읽은 것으로 친다(그려지지 않는 동안은 아니다)
   assert.match(src, /this\.drawnAt = Date\.now\(\);/);
   assert.ok(!/if \(!this\.windowed\) return;\s*\n\s*try \{\s*\n\s*const v = this\.view/.test(src));
-  assert.match(src, /unread: r\.id === pick \? 0 : unreadCount/);
+  assert.match(src, /unread: r\.id === pick \? 0 : roomUnread/);
 });
 
 // The PO desk as a pane of its own (pane.split {mod: "inbox", props: {mode: "pane"}}), beside the Dock and the window.

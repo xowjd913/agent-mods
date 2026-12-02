@@ -786,6 +786,44 @@ const groupTimeline = (entries, gap = TL_GAP_MS) => (entries ?? []).map((e, i, a
 // Messages of a room that came after the person last opened it (`seen`, ms; 0/missing = never opened). The person's own lines and
 // the made-up "waiting" entry do not count (a waiting leader has its own count).
 const unreadCount = (entries, seen) => (entries ?? []).filter((e) => e.who !== "me" && !e.wait && e.ms > (Number(seen) || 0)).length;
+// #195: unreadCount(timeline(room, leaders, says, mine, waits, now), seen) without building the entries (the tabs of the other rooms are drawn on every
+// view()). Only the room's leader reports and the PO's own lines (not the person's: `me`) can be unread: the person's lines, the made-up "waiting" entry and
+// the session divider never count, so `mine`, `waits` and `now` do not matter. Same owner match, same de-duplication key as timeline().
+function roomUnread(room, leaders, says, seen) {
+  const since = Number(seen) || 0;
+  const keys = new Set();
+  let n = 0;
+  for (const { s, owner } of leaders ?? []) {
+    if (owner !== room) continue;
+    for (const it of s?.items ?? []) {
+      const key = `l|${s.leader}|${it.ts}|${it.kind}`;
+      if (!tlShown(it) || keys.has(key)) continue;
+      keys.add(key);
+      if ((Number(it.ms) || 0) > since) n++;
+    }
+  }
+  if (room && room !== PO_OTHER) for (const x of says ?? []) if (!x.me && (Number(x.ms) || 0) > since) n++;
+  return n;
+}
+// #195: what the picked room's timeline() result depends on, as one string (the caller adds `gen`: the data generation, and `extra`: the owners/alias
+// part it knows). The room's own desk records enter whole; for those still "sending"/"opening" the string also says whether liveStatus() has
+// already turned them stale. Equal strings = timeline() would return the same entries (except the made-up waiting ones: see tlRetime).
+function tlMemoKey(gen, room, extra, mine, waits, now) {
+  const own = (mine ?? []).filter((m) => m.po === room);
+  const stale = own.map((m) => ((m.status === "sending" || m.status === "opening") && now - (Number(m.at ?? m.ms) || 0) > SENDING_STALE_MS ? 1 : 0)).join("");
+  return `${gen}|${room}|${extra}|${stale}|${JSON.stringify(own)}|${JSON.stringify(waits ?? [])}`;
+}
+// #195: a memoized timeline() result drawn at another `now`: the made-up waiting entries (key "w|...") carry `now` as their time, so they move to the
+// new one and take their place again (after the leader reports of the same ms, before the other entries of it, as timeline() sorts them).
+function tlRetime(out, now) {
+  const t = Number(now) || 0;
+  const made = (e) => e.wait && String(e.key).startsWith("w|");
+  if (!out.some((e) => made(e) && e.ms !== t)) return out;
+  const rest = out.filter((e) => !made(e));
+  const at = rest.findIndex((e) => e.ms > t || (e.ms === t && !e.it));
+  const moved = out.filter(made).map((e) => ({ ...e, ms: t }));
+  return at < 0 ? rest.concat(moved) : rest.slice(0, at).concat(moved, rest.slice(at));
+}
 // The new {room: last opened ms} after opening `room` with these entries; null when nothing changes.
 function seenNext(seenMap, room, entries) {
   const latest = Math.max(0, ...(entries ?? []).filter((e) => !e.wait).map((e) => e.ms));
@@ -2175,6 +2213,10 @@ export default class Inbox extends View {
     this.paned = mode === "pane" || this.mained; // a pane of its own; neither is the Dock (no props), which owns the app-icon badge and the slow refresh
     this.badged = ""; // what this app's icon badge shows: only changes are sent, and a 0 at start leaves other mods' badges alone
     this.data = null;
+    this.ph = null; // #195: the phase times of the last draw (see render)
+    this.phTl = 0;
+    this.dataGen = 0; // #195: bumped by load() when the data (as signed) changed; part of the picked room's timeline memo key
+    this.tlMemo = null; // #195: {key, out}: the picked room's last timeline()
     this.error = null;
     this.busy = false;
     this.busyAt = 0;
@@ -3146,6 +3188,7 @@ export default class Inbox extends View {
         for (const [po, c] of Object.entries(d?.cost ?? {})) shown[po] = [costLabel(c), costTip(c)];
         const sig = JSON.stringify({ ...d, cost: shown, at: 0 });
         const err = d?.profileError ? `프로필을 읽지 못해 기본 이름으로 보여 줍니다: ${cutHead(String(d.profileError), 160)}` : null; // kept shown, but only a change of it redraws
+        if (sig !== this.sigData) this.dataGen++; // #195: the timeline memo is valid for one generation of the data
         this.changed = sig !== this.sigData || err !== this.error || !this.data || Date.now() - this.drawnAt > LOAD_REDRAW_MS;
         this.sigData = sig;
         this.data = d;
@@ -3245,7 +3288,22 @@ export default class Inbox extends View {
     const waits = (id) => asks.filter((a) => a.owner === id).map((a) => ({ leader: a.s.leader, ts: a.item?.ts ?? "", kind: a.kind }));
     const poData = solo ? soloData : this.mergedPo(alias);
     const mineIn = alias === NO_ALIAS ? mine : mine.map((m) => (Object.hasOwn(alias, m?.po) ? { ...m, po: alias[m.po] } : m));
-    const room = (id) => timeline(id, leaders, id === PO_OTHER ? [] : poData[id] ?? [], mineIn, waits(id), now);
+    const says = (id) => (id === PO_OTHER ? [] : poData[id] ?? []);
+    // #195: only the picked room's entries are used (and its timeline is reused while nothing it reads changed); the other tabs only need their unread count
+    const room = (id) => {
+      const owned = []; // the leaders (by index) this room owns: part of what its timeline depends on
+      leaders.forEach((l, i) => { if (l.owner === id) owned.push(i); });
+      const merged = solo ? "" : Object.keys(alias).filter((k) => alias[k] === id).join(","); // the rooms merged into this one (their history is in its `says`)
+      const wl = waits(id);
+      const key = tlMemoKey(this.dataGen, id, `${solo ? 1 : 0}|${owned.join(",")}|${merged}|${Object.hasOwn(alias, id) ? alias[id] : ""}`, mineIn, wl, now);
+      const memo = this.tlMemo;
+      if (memo && memo.key === key) return tlRetime(memo.out, now);
+      const tl0 = Date.now();
+      const out = timeline(id, leaders, says(id), mineIn, wl, now);
+      this.phTl = Date.now() - tl0;
+      this.tlMemo = { key, out };
+      return out;
+    };
     const busy = solo ? new Set(pos.filter((p) => isWorking(terms.find((x) => x.address === p.address))).map((p) => p.id)) : roomWorking(terms); // #69: the rooms with work going on (a dot beside the name)
     const remote = remoteRooms(this.rc); // #119: the rooms whose PO has remote on (the subtitle under the name)
     const rooms = pos.map((p) => ({ id: p.id, label: p.label, title: p.title, blocked: this.isBlocked(p.address), working: busy.has(p.id), remote: remote.has(p.id), solo, off: Boolean(life?.off.has(p.id)), archived: Boolean(life?.archived.has(p.id)) }));
@@ -3255,10 +3313,9 @@ export default class Inbox extends View {
     if (life) rooms.sort((a, b) => (a.id === PO_OTHER ? 2 : a.off ? 1 : 0) - (b.id === PO_OTHER ? 2 : b.off ? 1 : 0)); // live rooms first, then the off ones, "PO 모름" last (stable)
     let raw = [];
     const tabs = rooms.map((r) => {
-      const entries = room(r.id);
-      if (r.id === pick) raw = entries;
+      if (r.id === pick) raw = room(r.id);
       const n = asks.filter((a) => a.owner === r.id).length;
-      return { ...r, n, unread: r.id === pick ? 0 : unreadCount(entries, seen[r.id]), canArchive: Boolean(r.off) || (r.id === PO_OTHER && n === 0) };
+      return { ...r, n, unread: r.id === pick ? 0 : roomUnread(r.id, leaders, says(r.id), seen[r.id]), canArchive: Boolean(r.off) || (r.id === PO_OTHER && n === 0) };
     });
     const filter = pick ? this.filt.get(pick) ?? "all" : "all";
     const choices = aliveLeaders(roomLeaders(raw, (n) => shortName(n)), terms, this.data?.leaders); // #58: the live leaders of the picked room (follows the room; a closed session is dropped, its history stays under 전체)
@@ -5468,6 +5525,8 @@ export default class Inbox extends View {
     this.rOpen = 0;
     const ms = Date.now() - t0;
     if (ms >= SLOW_DRAW_MS) this.diag(`slow draw: ${ms}ms building the view (script side; ${this.tvN ?? 0} text views so far)`); // evidence for the "interrupted" warning: how long the script takes per redraw
+    const ph = this.ph; // #195: numbers only (never message text): view() with the timeline inside it, the entry rows, the rest of the draw
+    if (ms >= SLOW_DRAW_MS && ph) this.diag(`draw phases: view=${ph.view}ms (timeline=${ph.tl}ms) entries=${ph.entries}ms tail=${Math.max(0, ms - ph.view - ph.entries)}ms`);
     return out;
   }
 
@@ -5482,8 +5541,11 @@ export default class Inbox extends View {
       if (this.tvLast !== this.tvN || now - (this.tvLogAt ?? 0) > 10000) { this.tvLast = this.tvN; this.tvLogAt = now; this.diag(`draw: ${this.tvN} selectable TextView(s)`, cx); }
     });
     const t = theme();
+    const tv0 = Date.now();
+    this.phTl = 0;
     const v = this.view();
     this.syncRoom(v.pick); // the room can move by itself (a closed PO, the first pick): the box follows it
+    const tv1 = Date.now();
     this.drawnAt = Date.now();
     const strip = this.windowed && this.narrow; // a narrow window: the rooms are a strip on top; the dock and a pane use the slim column when narrow
     const blocks = [];
@@ -5496,6 +5558,7 @@ export default class Inbox extends View {
       }
       blocks.push(this.entryRow(t, e, v, cx));
     });
+    this.ph = { view: tv1 - tv0, tl: this.phTl, entries: Date.now() - tv1 }; // #195: where a slow draw spent its time (render() logs it)
     if (!blocks.length && v.pick && (v.filter !== "all" || v.who) && v.raw.length) {
       blocks.push(h_flex().flex_none().p(14).gap(8).items_center()
         .child(div().text_size(fz(12)).text_color(t.dim).child("해당 메시지 없음 —"))
