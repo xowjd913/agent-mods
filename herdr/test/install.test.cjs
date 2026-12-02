@@ -9,6 +9,12 @@ const { spawnSync } = require("node:child_process");
 const inst = require("../install.cjs");
 const CLI = path.join(__dirname, "..", "install.cjs");
 
+// 설치 명령은 Claude 계정 폴더(HOME 아래)도 맞춘다(#206). 이 파일의 모든 호출(자식 프로세스 포함)이 진짜 홈을 건드리지 않도록 HOME 을 임시 폴더로 돌린다.
+const SANDBOX_HOME = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "herdr-install-home-")));
+process.env.HOME = SANDBOX_HOME;
+process.env.USERPROFILE = SANDBOX_HOME;
+delete process.env.HERDR_INBOX_DIR;
+
 // Herdr 기본 레이아웃(main)을 layout.clone으로 복제했을 때와 같은 모양.
 function clonedMain() {
   return {
@@ -885,4 +891,48 @@ test("install.sh는 AGENT_MODS_REF를 받고 이상한 값은 거절하며, 복�
   assert.deepEqual(sourceOf(home), { kind: "local", dir: path.join(__dirname, "..") }, "복제본에서 돌렸으니 브랜치 환경 변수와 상관없이 복제본이 출처다");
   assert.ok(/BRANCH="\$\{AGENT_MODS_REF:-main\}"/.test(fs.readFileSync(sh, "utf8")));
   assert.match(fs.readFileSync(path.join(__dirname, "..", "install.ps1"), "utf8"), /\$env:AGENT_MODS_REF/);
+});
+
+test("syncClaudeAccounts: claude-account 를 복사한 모드를 깔면 등록된 계정 폴더에 공통 설정을 연결하고 한 줄로 알린다", () => {
+  const ca = require("../claude-account/claude-account.cjs");
+  const uh = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "herdr-sync-home-")));
+  const ctx = ca.makeCtx({ home: uh, env: { HOME: uh } });
+  fs.mkdirSync(path.join(uh, ".claude"), { recursive: true });
+  fs.writeFileSync(path.join(uh, ".claude", "CLAUDE.md"), "x");
+  fs.writeFileSync(path.join(uh, ".claude", "settings.json"), "{}");
+  const a = ca.add(ctx, "A");
+  const dir = ca.dirFor(ctx, a.id);
+  for (const n of fs.readdirSync(dir)) fs.rmSync(path.join(dir, n), { recursive: true, force: true });
+  fs.writeFileSync(path.join(dir, "settings.json"), "mine");
+  const over = { home: uh, env: { HOME: uh } };
+  const { result: none, out: o0 } = quiet(() => inst.syncClaudeAccounts(["prs"], over));
+  assert.equal(none, null);
+  assert.equal(o0, "");
+  const { result, out } = quiet(() => inst.syncClaudeAccounts(["inbox"], over));
+  assert.equal(result.accounts.length, 1);
+  assert.match(out, /Claude 계정 폴더 1개에 공통 설정을 연결했습니다/);
+  assert.match(out, new RegExp(`${a.id}/settings.json`));
+  assert.ok(fs.lstatSync(path.join(dir, "CLAUDE.md")).isSymbolicLink());
+  assert.equal(fs.readFileSync(path.join(dir, "settings.json"), "utf8"), "mine");
+});
+
+test("CLI: mods 설치는 HOME 의 계정 폴더에 공통 설정을 연결하고, 계정이 없으면 조용하다", () => {
+  const ca = require("../claude-account/claude-account.cjs");
+  const uh = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "herdr-sync-cli-")));
+  const home = tempHome();
+  const env = { ...process.env, HOME: uh, USERPROFILE: uh };
+  delete env.HERDR_INBOX_DIR;
+  const run = () => spawnSync(process.execPath, [CLI, "mods", "--home", home, "--only", "inbox"], { encoding: "utf8", env });
+  let r = run();
+  assert.equal(r.status, 0);
+  assert.ok(!/Claude 계정 폴더/.test(r.stdout));
+  fs.mkdirSync(path.join(uh, ".claude"), { recursive: true });
+  fs.writeFileSync(path.join(uh, ".claude", "CLAUDE.md"), "x");
+  const ctx = ca.makeCtx({ home: uh, env: { HOME: uh } });
+  const a = ca.add(ctx, "A");
+  fs.rmSync(path.join(ca.dirFor(ctx, a.id), "CLAUDE.md"), { force: true });
+  r = run();
+  assert.equal(r.status, 0);
+  assert.match(r.stdout, /Claude 계정 폴더 1개에 공통 설정을 연결했습니다/);
+  assert.ok(fs.lstatSync(path.join(ca.dirFor(ctx, a.id), "CLAUDE.md")).isSymbolicLink());
 });
