@@ -56,7 +56,7 @@ const NO_PO = () => `이 리더의 PO 터미널을 찾지 못했습니다(리더
 const OTHER_LABEL = "PO 모름";
 const ARCHIVE_KEY = "inbox.archive"; // #192: {po id: archivedAtMs, negative = restored at}: the rooms put away in the 보관함 (shared: every copy agrees)
 const ROOM_OFF_HINT = "PO가 꺼져 있습니다. 'Claude 새로 시작'을 누르면 이어서 대화할 수 있어요";
-const ROOM_CLOSED_HINT = "PO가 꺼져 있습니다. '새 세션 시작'을 누르면 이어서 대화할 수 있어요";
+const ROOM_CLOSED_HINT = "PO가 꺼져 있습니다. '새 세션 시작'을 누르면 같은 폴더의 새 PO가 이 방으로 합쳐져 이어서 대화할 수 있어요";
 const ROOM_OFF_WHY = "PO가 꺼져 있어 보낼 수 없습니다";
 const OTHER_TIP = "PO를 알 수 없는 리더와 보고: 이미 닫힌 리더인데 보고 줄에 po가 없고 그 PO도 지금 없는 것(이 변경 전에 쓴 보고 줄 등). 여기서는 채팅을 보낼 수 없습니다";
 const CLIP = "답을 클립보드에 담아 PO 터미널에 붙여 넣고 Enter까지 눌러 보냅니다(PO가 질문 중이면 붙여 넣기만 합니다). 클립보드 내용이 바뀝니다.";
@@ -298,6 +298,7 @@ function choosePick(pos, last, hasOther) {
 // that was live within PICK_GRACE_MS is held as a "ghost" room (no PO to send to, but the pick, the draft and the room list stay).
 // `liveAt` = the last time `last` was seen live (ms, 0 = unknown). -> {pick, ghost}
 const PICK_GRACE_MS = 30000;
+const NO_ALIAS = Object.freeze({}); // #192: the room alias when nothing merges (compared by identity)
 function settlePick(pos, last, hasOther, liveAt, now) {
   const l = String(last ?? "");
   const pick = choosePick(pos, last, hasOther);
@@ -331,6 +332,45 @@ function offRooms({ histIds = [], liveIds = [], archive = {}, now = 0, lastMsByI
     const auto = active > 0 && Number(now) - active > days * 86400000;
     if (auto) out.auto.push(id);
     (auto || (at > 0 && last <= at) ? out.archived : out.off).push(id);
+  }
+  return out;
+}
+// #192: rooms of one project folder become ONE room: {fromId: intoId} for every OFF room that shares its folder with another room. Two LIVE rooms are never merged and a live room is never
+// merged away; the target is the live room with the newest activity (else the off room with the newest; a tie takes the smaller id). Ids without an absolute folder and "PO 모름" never merge. No chains.
+function mergeRooms({ ids = [], folderById = {}, liveIds = [], lastMsById = {} } = {}) {
+  const live = new Set(liveIds ?? []);
+  const groups = new Map();
+  for (const id of new Set(ids ?? [])) {
+    const folder = folderById?.[id];
+    if (!id || id === PO_OTHER || typeof folder !== "string" || !folder.startsWith("/")) continue;
+    const key = folder.replace(/\/+$/, "") || "/";
+    groups.set(key, [...(groups.get(key) ?? []), id]);
+  }
+  const alias = {};
+  const ms = (id) => Number(lastMsById?.[id]) || 0;
+  for (const group of groups.values()) {
+    if (group.length < 2) continue;
+    const pool = group.some((id) => live.has(id)) ? group.filter((id) => live.has(id)) : group;
+    const target = pool.reduce((best, id) => (ms(id) > ms(best) || (ms(id) === ms(best) && id < best) ? id : best));
+    for (const id of group) if (id !== target && !live.has(id)) alias[id] = target;
+  }
+  return alias;
+}
+// The PO history {id: lines} with the lines of every merged-away room moved into its target (sorted by ms, identical ts+kind+text lines once). The input is not changed.
+function mergePoData(po, alias) {
+  const src = po ?? {}, from = Object.keys(alias ?? {}).filter((id) => Array.isArray(src[id]));
+  if (!from.length) return src;
+  const out = {};
+  for (const [id, lines] of Object.entries(src)) if (!Object.hasOwn(alias, id)) out[id] = lines;
+  const into = {};
+  for (const id of from) (into[alias[id]] ??= []).push(...src[id]);
+  for (const [to, extra] of Object.entries(into)) {
+    const seen = new Set(), all = [];
+    for (const x of [...(out[to] ?? []), ...extra]) {
+      const key = `${x?.ts}|${x?.kind}|${x?.text}`;
+      if (!seen.has(key)) { seen.add(key); all.push(x); }
+    }
+    out[to] = all.sort((a, b) => (Number(a?.ms) || 0) - (Number(b?.ms) || 0));
   }
   return out;
 }
@@ -2169,7 +2209,9 @@ export default class Inbox extends View {
     this.rs = new Map(); // room -> the state of its "PO 새로 시작" (see restartOpen)
     this.cr = new Map(); // #188: room -> the state of its "Claude 새로 시작" {phase: confirm | run | done | fail, n (steps done, see restartClaudeSteps), gen, remote, why, unsure} (see claudeRow)
     this.goneAt = new Map(); // #192: PO terminal address -> {n (reads in a row that saw Claude gone), at, busy} (see loadGone)
-    this.roomFolders = new Map(); // #192: off room id -> {folder (its last session's cwd, "" unknown), at, busy} (see loadRoomFolder)
+    this.roomFolders = new Map(); // #192: po id -> the folder of its last session (see loadRoomFolders); rooms of one folder are merged (see roomAlias)
+    this.folderAt = 0; this.folderBusy = false;
+    this.aliasMemo = null; this.poMemo = null;
     this.roomLabels = new Map(); // #192: room id -> its label while the PO was live (an off room keeps its name)
     this.archOpen = false; // #192: the 보관함 of the room list is open
     this.ss = new Map(); // #90: solo room (terminal address) -> the state of its "새로 시작" {phase: confirm | run | done | fail, gen, why} (see soloRow)
@@ -2819,7 +2861,7 @@ export default class Inbox extends View {
     try {
       const terms = this.liveTerms(), now = Date.now();
       this.syncTyping(terms, now);
-      try { this.loadSteps?.(cx, terms); this.loadGone?.(cx, terms); this.loadRoomFolder?.(cx, terms); if (++this.subTick % SUB_EVERY === 1) this.loadSubs?.(cx); } catch {} // #171: the step lines and subagents never break the poll
+      try { this.loadSteps?.(cx, terms); this.loadGone?.(cx, terms); this.loadRoomFolders?.(cx, terms); if (++this.subTick % SUB_EVERY === 1) this.loadSubs?.(cx); } catch {} // #171: the step lines and subagents never break the poll
       sig = `${statusSig(terms, remoteRooms(this.rc))}\n~${graceKey(this.typingAt, now)}`; // the grace running out changes this, so the dots are redrawn away
     } catch { return; }
     if (sig === this.sig) return;
@@ -2881,34 +2923,63 @@ export default class Inbox extends View {
       });
     }
   }
-  // #192: the folder of the picked room when its PO is not live (to start a new session there). One helper call, cached per room; an unknown folder is tried again after 30 s.
-  loadRoomFolder(cx, terms) {
-    let room = ""; try { room = shared(PICK_KEY) ?? ""; } catch {}
-    if (!room || room === PO_OTHER || poList(terms).some((p) => p.id === room)) return;
-    const e = this.roomFolders.get(room), now = Date.now();
-    if (e && (e.busy || e.folder || now - e.at < 30000)) return;
-    this.roomFolders.set(room, { folder: "", at: now, busy: true });
+  // #192: the folder of every PO's last session ({po id: folder}, one helper call), read again after 60 s (30 s while a known room has none yet): a new session of a PO writes a new record.
+  loadRoomFolders(cx, terms) {
+    const known = [...Object.keys(this.data?.po ?? {}), ...poList(terms).map((p) => p.id)];
+    const now = Date.now();
+    if (this.folderBusy || now - this.folderAt < (known.some((id) => !this.roomFolders.has(id)) ? 30000 : 60000)) return;
+    this.folderBusy = true;
+    this.folderAt = now;
     cx.spawn(async (cx) => {
-      let folder = "";
       try {
-        const r = await exec("node", [HELPER(), "room-folder", room], { timeout: 4000 });
+        const r = await exec("node", [HELPER(), "room-folders"], { timeout: 8000 });
         const j = r?.code === 0 ? JSON.parse(String(r.stdout ?? "")) : null;
-        if (typeof j?.folder === "string" && j.folder.startsWith("/")) folder = j.folder;
+        if (j && typeof j === "object" && !Array.isArray(j)) {
+          const next = new Map(Object.entries(j).filter(([, f]) => typeof f === "string" && f.startsWith("/")));
+          const same = next.size === this.roomFolders.size && [...next].every(([id, f]) => this.roomFolders.get(id) === f);
+          if (!same) { this.roomFolders = next; this.softNotify(cx); }
+        }
       } catch {}
-      this.roomFolders.set(room, { folder, at: Date.now(), busy: false });
-      if (folder) this.softNotify(cx);
+      finally { this.folderBusy = false; }
     });
+  }
+  // #192: {off id: target id} for the rooms of one project folder (mergeRooms). A room whose PO terminal is open (even with Claude gone) counts as live, so only closed rooms merge. Cached per data/folders/live set.
+  roomAlias(terms) {
+    if (soloMode(terms)) return NO_ALIAS;
+    const now = Date.now(), liveIds = poList(terms).map((p) => p.id);
+    if (this.pickLive.id && !liveIds.includes(this.pickLive.id) && now - this.pickLive.at < PICK_GRACE_MS) liveIds.push(this.pickLive.id);
+    const key = liveIds.join(",");
+    const memo = this.aliasMemo;
+    if (memo && memo.data === this.data && memo.folders === this.roomFolders && memo.key === key) return memo.alias;
+    const lastMsById = {};
+    const note = (id, ms) => { if (id && ms > (lastMsById[id] ?? 0)) lastMsById[id] = ms; };
+    for (const [id, lines] of Object.entries(this.data?.po ?? {})) for (const x of lines ?? []) note(id, Number(x?.ms) || 0);
+    for (const s of this.data?.leaders ?? []) for (const it of s.items ?? []) note(cleanPoId(s.po), Number(it?.ms) || 0);
+    const ids = [...new Set([...Object.keys(this.data?.po ?? {}), ...liveIds, ...this.roomFolders.keys()])];
+    const alias = mergeRooms({ ids, folderById: Object.fromEntries(this.roomFolders), liveIds, lastMsById });
+    this.aliasMemo = { data: this.data, folders: this.roomFolders, key, alias: Object.keys(alias).length ? alias : NO_ALIAS };
+    return this.aliasMemo.alias;
+  }
+  // The PO history with merged-away rooms folded into their target (cached while the data and the alias stay the same objects).
+  mergedPo(alias) {
+    const po = this.data?.po ?? {};
+    if (alias === NO_ALIAS) return po;
+    if (this.poMemo && this.poMemo.po === po && this.poMemo.alias === alias) return this.poMemo.out;
+    const out = mergePoData(po, alias);
+    this.poMemo = { po, alias, out };
+    return out;
   }
   claudeIsGone(address) { return (this.goneAt.get(address)?.n ?? 0) >= GONE_READS; }
   // #192: which rooms are off (no live PO: history only, gray) and which are archived (the 보관함). `gone` = the PO terminal is there but its Claude is not (not while a restart of it runs).
-  roomLife(pos, leaders, reps, asks, hasOther, now) {
+  roomLife(pos, leaders, reps, asks, hasOther, now, alias = NO_ALIAS) {
+    const into = (id) => (Object.hasOwn(alias, id) ? alias[id] : id); // #192: a merged-away room's history and activity count for its target
     let archive = {};
     try { archive = shared(ARCHIVE_KEY) ?? {}; } catch {}
     const lastMsById = {};
     const note = (id, ms) => { if (id && ms > (lastMsById[id] ?? 0)) lastMsById[id] = ms; };
-    for (const [id, lines] of Object.entries(this.data?.po ?? {})) for (const x of lines ?? []) note(id, Number(x?.ms) || 0);
-    for (const { s, owner } of leaders) for (const it of s.items ?? []) note(owner, Number(it?.ms) || 0);
-    const histIds = [...new Set([...Object.keys(this.data?.po ?? {}), ...leaders.map((l) => l.owner)])].filter((id) => id !== PO_OTHER);
+    for (const [id, lines] of Object.entries(this.data?.po ?? {})) for (const x of lines ?? []) note(into(id), Number(x?.ms) || 0);
+    for (const { s, owner } of leaders) for (const it of s.items ?? []) note(into(owner), Number(it?.ms) || 0);
+    const histIds = [...new Set([...Object.keys(this.data?.po ?? {}), ...leaders.map((l) => l.owner)].map(into))].filter((id) => id !== PO_OTHER);
     const gone = new Set(pos.filter((p) => this.claudeIsGone(p.address) && !this.restartBusy(p.id)).map((p) => p.id));
     const liveIds = pos.filter((p) => !gone.has(p.id)).map((p) => p.id);
     if (this.pickLive.id && !pos.some((p) => p.id === this.pickLive.id) && now - this.pickLive.at < PICK_GRACE_MS) liveIds.push(this.pickLive.id); // the pick-grace ghost still counts as live
@@ -3117,9 +3188,10 @@ export default class Inbox extends View {
   reports(asks) {
     const shown = new Set(asks.map((a) => `${a.s.leader}|${a.item?.ts}`));
     const list = this.liveTerms();
+    const alias = this.roomAlias(list);
     const out = [];
     for (const s of this.data?.leaders ?? []) {
-      const owner = leaderOwner(list, s.leader, s.terminal, s.po);
+      const owner0 = leaderOwner(list, s.leader, s.terminal, s.po), owner = Object.hasOwn(alias, owner0) ? alias[owner0] : owner0; // #192: a merged-away room's reports belong to its target
       for (const it of s.items) {
         if (it.kind === "answered" || it.kind === "start" || shown.has(`${s.leader}|${it.ts}`)) continue;
         out.push({ s, it, owner });
@@ -3142,13 +3214,15 @@ export default class Inbox extends View {
     const asks = solo ? [] : all; // (a solo room has no leader asks or reports)
     const reps = solo ? [] : this.reports(all);
     const hasOther = asks.some((a) => a.owner === PO_OTHER) || reps.some((r) => r.owner === PO_OTHER);
-    const leaders = solo ? [] : (this.data?.leaders ?? []).map((s) => ({ s, owner: leaderOwner(terms, s.leader, s.terminal, s.po) }));
+    const alias = solo ? NO_ALIAS : this.roomAlias(terms); // #192: rooms of one project folder are one room (history, reports and the pick of a merged-away room go to the target; nothing on disk changes)
+    const aliasOf = (id) => (Object.hasOwn(alias, id) ? alias[id] : id);
+    const leaders = solo ? [] : (this.data?.leaders ?? []).map((s) => ({ s, owner: aliasOf(leaderOwner(terms, s.leader, s.terminal, s.po)) }));
     let last = "";
-    try { last = shared(PICK_KEY) ?? ""; } catch {}
+    try { last = aliasOf(shared(PICK_KEY) ?? ""); } catch {}
     if (solo) { try { last = shared(SOLO_PICK_KEY) ?? ""; } catch {} }
     const now = Date.now();
     for (const p of pos) this.roomLabels.set(p.id, p.label);
-    const life = solo ? null : this.roomLife(pos, leaders, reps, asks, hasOther, now); // #192: off rooms stay (history); archived ones sit in the 보관함
+    const life = solo ? null : this.roomLife(pos, leaders, reps, asks, hasOther, now, alias); // #192: off rooms stay (history); archived ones sit in the 보관함
     const labelOf = (id) => this.roomLabels.get(id) || (this.pickLive.id === id ? this.pickLive.label : "") || id;
     const offIds = life ? [...new Set([...life.off, ...life.archived])].filter((id) => id !== PO_OTHER && !pos.some((p) => p.id === id)) : [];
     const pickPos = life ? [...pos, ...offIds.map((id) => ({ id, address: "", label: labelOf(id), title: "", n: 0 }))].filter((p) => !life.archived.has(p.id) || p.id === last) : pos; // an archived room is never picked by itself
@@ -3162,7 +3236,9 @@ export default class Inbox extends View {
     try { mine = shared(CHAT_KEY) ?? []; } catch {}
     try { seen = shared(SEEN_KEY) ?? {}; } catch {}
     const waits = (id) => asks.filter((a) => a.owner === id).map((a) => ({ leader: a.s.leader, ts: a.item?.ts ?? "", kind: a.kind }));
-    const room = (id) => timeline(id, leaders, id === PO_OTHER ? [] : (solo ? soloData[id] : this.data?.po?.[id]) ?? [], mine, waits(id), now);
+    const poData = solo ? soloData : this.mergedPo(alias);
+    const mineIn = alias === NO_ALIAS ? mine : mine.map((m) => (Object.hasOwn(alias, m?.po) ? { ...m, po: alias[m.po] } : m));
+    const room = (id) => timeline(id, leaders, id === PO_OTHER ? [] : poData[id] ?? [], mineIn, waits(id), now);
     const busy = solo ? new Set(pos.filter((p) => isWorking(terms.find((x) => x.address === p.address))).map((p) => p.id)) : roomWorking(terms); // #69: the rooms with work going on (a dot beside the name)
     const remote = remoteRooms(this.rc); // #119: the rooms whose PO has remote on (the subtitle under the name)
     const rooms = pos.map((p) => ({ id: p.id, label: p.label, title: p.title, blocked: this.isBlocked(p.address), working: busy.has(p.id), remote: remote.has(p.id), solo, off: Boolean(life?.off.has(p.id)), archived: Boolean(life?.archived.has(p.id)) }));
@@ -3759,12 +3835,12 @@ export default class Inbox extends View {
   // The strip above the chat box: the button (idle), the confirm line, or the four steps of the run.
   // #192: an off room whose PO terminal is closed: "새 세션 시작" opens a new space (the room's last folder, else the folder picker) and starts /PO there.
   reopenRow(t, room) {
-    const folder = this.roomFolders.get(room)?.folder ?? "";
+    const folder = this.roomFolders.get(room) ?? "";
     const name = folder.split("/").filter(Boolean).pop() ?? "";
     const noPicker = !name && !NEW_SPACE_OK();
     return h_flex().id("po-reopen").flex_none().min_w(0).mx(10).mb(4).gap(8).items_center().justify_end()
       .child(div().id("po-reopen-folder").min_w(0).truncate().text_size(fz(10.5)).text_color(t.dim).child(name ? `폴더: ${name}에서 새로 엽니다` : "폴더를 골라서 새로 엽니다"))
-      .child(this.button(t, "po-reopen", "새 세션 시작", () => { this.reopenSpace(room); }, { primary: true, disabled: noPicker ? "이 컴퓨터에서는 폴더 선택창을 쓸 수 없어 폴더를 알 수 없습니다" : "", tip: "새 스페이스에서 PO를 시작합니다(이 방의 마지막 폴더. 모르면 폴더를 고릅니다). 이 방의 기록은 그대로 남습니다" }));
+      .child(this.button(t, "po-reopen", "새 세션 시작", () => { this.reopenSpace(room); }, { primary: true, disabled: noPicker ? "이 컴퓨터에서는 폴더 선택창을 쓸 수 없어 폴더를 알 수 없습니다" : "", tip: "새 스페이스에서 PO를 시작합니다(이 방의 마지막 폴더. 모르면 폴더를 고릅니다). 새 PO는 같은 폴더의 이 방으로 합쳐지고, 기록은 그대로 남습니다" }));
   }
   restartRow(t, v, cx) {
     if (v.solo) return v.pick ? this.soloRow(t, v) : null; // #90: a solo room has its own, shorter "새로 시작" (just /clear)
@@ -4841,7 +4917,7 @@ export default class Inbox extends View {
     if (this.pickingSpace) return;
     this.pickingSpace = true;
     try {
-      const args = reopenSpaceArgs(this.roomFolders.get(room)?.folder) ?? newSpaceArgs(await exec("osascript", PICK_FOLDER, { timeout: 600000 }));
+      const args = reopenSpaceArgs(this.roomFolders.get(room)) ?? newSpaceArgs(await exec("osascript", PICK_FOLDER, { timeout: 600000 }));
       if (args) run("space.new", args);
     } catch (e) { this.diag(`reopen space failed: ${cutHead(String(e?.message ?? e), 160)}`); }
     finally { this.pickingSpace = false; }
