@@ -312,7 +312,8 @@ Get-ChildItem (Join-Path $H 'mods') -Directory |
 | `~/.claude/settings.json` (또는 `$CLAUDE_CONFIG_DIR/settings.json`) | `inbox` 설치 때 `hook` 명령이 `Stop`·`UserPromptSubmit`·`SubagentStart`·`SubagentStop` 네 이벤트에 더하는 훅 명령 하나(`po-hook.cjs`: PO 답, 서브에이전트 시작·끝 기록) | 설치기가 쓰기 전에 `settings.json.bak-herdr-<시각>`으로 백업합니다. `--remove inbox`나 `node install.cjs hook --remove`가 우리 줄만 뺍니다 |
 | `<설정 폴더>/gh-accounts.json` | gh-account 저장소별 계정 매핑 | 지우면 매핑이 사라집니다. 제거해도 남습니다 |
 | `<설정 폴더>/gh-account/` | gh-account 프로그램, 설치 상태, 계정별 커밋 신원 파일 | gh-account 제거할 때 지웁니다 |
-| `~/.claude/usage-limits.json` | usage-status가 읽는 파일. 기록기(`usage-writer.cjs`)를 켰으면 Claude Code 상태 줄이 쓰고, 아니면 다른 도구가 씁니다 | 언제든. 기록기가 다시 만듭니다 |
+| `~/.claude/usage-limits.json` (계정 폴더는 `$CLAUDE_CONFIG_DIR/usage-limits.json`) | usage-status가 읽는 파일(기본 계정). 기록기(`usage-writer.cjs`)를 켰으면 Claude Code 상태 줄이 그 세션의 `CLAUDE_CONFIG_DIR`(없으면 `~/.claude`) 아래에 쓰고, 아니면 다른 도구가 씁니다 | 언제든. 기록기가 다시 만듭니다 |
+| `~/.herdr-inbox/claude-accounts.json` | Claude 계정 이름·폴더·선택과 폴더·저장소별 계정 규칙(`rules`). `mods` 설치 때마다 등록된 계정 폴더의 공통 설정 링크도 다시 맞춥니다 | 지우면 계정 목록과 규칙이 사라집니다(계정 폴더 `~/.claude-accounts/`는 남습니다) |
 | `~/.claude/settings.json`의 `statusLine` (또는 `$CLAUDE_CONFIG_DIR/settings.json`) | `--statusline`을 줬을 때만 `statusline` 명령이 usage-writer 한 줄을 넣습니다. `--statusline-wrap`이면 있던 상태 줄은 같은 폴더의 `usage-writer-chain.json`에 보관합니다 | 설치기가 쓰기 전에 `settings.json.bak-herdr-<시각>`으로 백업합니다. `--statusline-remove`나 `--remove usage-status`가 우리 줄만 빼고 보관해 둔 상태 줄을 되돌립니다 |
 | `~/.herdr-inbox/<리더>.jsonl` | inbox가 읽는 리더 보고 기록(`report`가 씀, 규칙은 [인박스 계약](../docs/inbox-contract.md)) | 이 저장소의 `tools/inbox-write.cjs`로 쓸 수 있습니다(설치기는 만들지 않음). 지우면 그 리더의 보고가 사라집니다 |
 | `~/.herdr-inbox/po/<po id>.jsonl` | UI 모드가 읽는 그 PO의 말 기록(PO 답 훅이나 쓰기 도구의 `say`가 씀. 프롬프트 글이 들어가므로 `0600`). UI 모드가 붙인 그림은 앱 폴더 `data/inbox/img/`에 저장됩니다 | 이 저장소가 만들지 않습니다. 없으면 PO의 말이 없는 것으로 봅니다. 규칙은 [인박스 계약](../docs/inbox-contract.md), 훅은 [inbox](../docs/mods/inbox.md#po-답-훅) |
