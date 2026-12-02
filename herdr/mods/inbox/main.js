@@ -19,7 +19,7 @@
 
 import { View, div, svg, image } from "gpui-kit";
 import { v_flex, h_flex, InputState, Input, TextareaState, Textarea, TextView, ScrollHandle } from "gpui-base";
-import { newSpaceArgs, PICK_FOLDER } from "./newspace.js";
+import { newSpaceArgs, reopenSpaceArgs, PICK_FOLDER } from "./newspace.js";
 import { settings, theme, exec, appHome, checking, window, run, hc, terminals, panes, focused, setBadge, shared, layouts, setShared, props, openOverlay, closeOverlay, watchFolder, pickFiles, home, readTextFile } from "herdr";
 
 const HELPER = () => `${appHome()}/mods/inbox/inbox.cjs`;
@@ -55,8 +55,8 @@ const hubTag = () => `${NAMES.labelRole}=${NAMES.hubRole}`;
 const NO_PO = () => `이 리더의 PO 터미널을 찾지 못했습니다(리더 터미널의 부모가 ${hubTag()} 라벨이어야 합니다).`;
 const OTHER_LABEL = "PO 모름";
 const ARCHIVE_KEY = "inbox.archive"; // #192: {po id: archivedAtMs, negative = restored at}: the rooms put away in the 보관함 (shared: every copy agrees)
-const ROOM_OFF_HINT = "PO가 꺼져 있습니다. Claude를 새로 시작하면 이어서 대화할 수 있어요";
-const ROOM_CLOSED_HINT = "PO가 꺼져 있습니다. PO 터미널을 다시 열고 /PO로 시작하면 이어서 대화할 수 있어요";
+const ROOM_OFF_HINT = "PO가 꺼져 있습니다. 'Claude 새로 시작'을 누르면 이어서 대화할 수 있어요";
+const ROOM_CLOSED_HINT = "PO가 꺼져 있습니다. '새 세션 시작'을 누르면 이어서 대화할 수 있어요";
 const ROOM_OFF_WHY = "PO가 꺼져 있어 보낼 수 없습니다";
 const OTHER_TIP = "PO를 알 수 없는 리더와 보고: 이미 닫힌 리더인데 보고 줄에 po가 없고 그 PO도 지금 없는 것(이 변경 전에 쓴 보고 줄 등). 여기서는 채팅을 보낼 수 없습니다";
 const CLIP = "답을 클립보드에 담아 PO 터미널에 붙여 넣고 Enter까지 눌러 보냅니다(PO가 질문 중이면 붙여 넣기만 합니다). 클립보드 내용이 바뀝니다.";
@@ -2169,6 +2169,7 @@ export default class Inbox extends View {
     this.rs = new Map(); // room -> the state of its "PO 새로 시작" (see restartOpen)
     this.cr = new Map(); // #188: room -> the state of its "Claude 새로 시작" {phase: confirm | run | done | fail, n (steps done, see restartClaudeSteps), gen, remote, why, unsure} (see claudeRow)
     this.goneAt = new Map(); // #192: PO terminal address -> {n (reads in a row that saw Claude gone), at, busy} (see loadGone)
+    this.roomFolders = new Map(); // #192: off room id -> {folder (its last session's cwd, "" unknown), at, busy} (see loadRoomFolder)
     this.roomLabels = new Map(); // #192: room id -> its label while the PO was live (an off room keeps its name)
     this.archOpen = false; // #192: the 보관함 of the room list is open
     this.ss = new Map(); // #90: solo room (terminal address) -> the state of its "새로 시작" {phase: confirm | run | done | fail, gen, why} (see soloRow)
@@ -2818,7 +2819,7 @@ export default class Inbox extends View {
     try {
       const terms = this.liveTerms(), now = Date.now();
       this.syncTyping(terms, now);
-      try { this.loadSteps?.(cx, terms); this.loadGone?.(cx, terms); if (++this.subTick % SUB_EVERY === 1) this.loadSubs?.(cx); } catch {} // #171: the step lines and subagents never break the poll
+      try { this.loadSteps?.(cx, terms); this.loadGone?.(cx, terms); this.loadRoomFolder?.(cx, terms); if (++this.subTick % SUB_EVERY === 1) this.loadSubs?.(cx); } catch {} // #171: the step lines and subagents never break the poll
       sig = `${statusSig(terms, remoteRooms(this.rc))}\n~${graceKey(this.typingAt, now)}`; // the grace running out changes this, so the dots are redrawn away
     } catch { return; }
     if (sig === this.sig) return;
@@ -2879,6 +2880,24 @@ export default class Inbox extends View {
         if ((prev.n >= GONE_READS) !== (n >= GONE_READS)) this.softNotify(cx);
       });
     }
+  }
+  // #192: the folder of the picked room when its PO is not live (to start a new session there). One helper call, cached per room; an unknown folder is tried again after 30 s.
+  loadRoomFolder(cx, terms) {
+    let room = ""; try { room = shared(PICK_KEY) ?? ""; } catch {}
+    if (!room || room === PO_OTHER || poList(terms).some((p) => p.id === room)) return;
+    const e = this.roomFolders.get(room), now = Date.now();
+    if (e && (e.busy || e.folder || now - e.at < 30000)) return;
+    this.roomFolders.set(room, { folder: "", at: now, busy: true });
+    cx.spawn(async (cx) => {
+      let folder = "";
+      try {
+        const r = await exec("node", [HELPER(), "room-folder", room], { timeout: 4000 });
+        const j = r?.code === 0 ? JSON.parse(String(r.stdout ?? "")) : null;
+        if (typeof j?.folder === "string" && j.folder.startsWith("/")) folder = j.folder;
+      } catch {}
+      this.roomFolders.set(room, { folder, at: Date.now(), busy: false });
+      if (folder) this.softNotify(cx);
+    });
   }
   claudeIsGone(address) { return (this.goneAt.get(address)?.n ?? 0) >= GONE_READS; }
   // #192: which rooms are off (no live PO: history only, gray) and which are archived (the 보관함). `gone` = the PO terminal is there but its Claude is not (not while a restart of it runs).
@@ -3738,13 +3757,22 @@ export default class Inbox extends View {
     this.say("PO를 새로 시작했습니다.");
   }
   // The strip above the chat box: the button (idle), the confirm line, or the four steps of the run.
+  // #192: an off room whose PO terminal is closed: "새 세션 시작" opens a new space (the room's last folder, else the folder picker) and starts /PO there.
+  reopenRow(t, room) {
+    const folder = this.roomFolders.get(room)?.folder ?? "";
+    const name = folder.split("/").filter(Boolean).pop() ?? "";
+    const noPicker = !name && !NEW_SPACE_OK();
+    return h_flex().id("po-reopen").flex_none().min_w(0).mx(10).mb(4).gap(8).items_center().justify_end()
+      .child(div().id("po-reopen-folder").min_w(0).truncate().text_size(fz(10.5)).text_color(t.dim).child(name ? `폴더: ${name}에서 새로 엽니다` : "폴더를 골라서 새로 엽니다"))
+      .child(this.button(t, "po-reopen", "새 세션 시작", () => { this.reopenSpace(room); }, { primary: true, disabled: noPicker ? "이 컴퓨터에서는 폴더 선택창을 쓸 수 없어 폴더를 알 수 없습니다" : "", tip: "새 스페이스에서 PO를 시작합니다(이 방의 마지막 폴더. 모르면 폴더를 고릅니다). 이 방의 기록은 그대로 남습니다" }));
+  }
   restartRow(t, v, cx) {
     if (v.solo) return v.pick ? this.soloRow(t, v) : null; // #90: a solo room has its own, shorter "새로 시작" (just /clear)
     if (!v.pick || v.pick === PO_OTHER) return null;
     const room = v.pick;
     const po = chatTarget(v.terms, [], room).po ?? "";
     const offRoom = Boolean(v.tabs.find((x) => x.id === room)?.off);
-    if (!po && offRoom) return null; // #192: the PO terminal is closed: nothing to restart here (the chat box says how to bring the room back)
+    if (!po && offRoom) return this.reopenRow(t, room); // #192: the PO terminal is closed: a new session in a new space (nothing to restart here)
     const gone = Boolean(po) && offRoom; // the terminal stayed but its Claude is gone: only "Claude 새로 시작" makes sense
     const r = this.rs.get(room);
     const st = String(v.terms.find((x) => x.address === po)?.status ?? "");
@@ -3760,9 +3788,10 @@ export default class Inbox extends View {
     if (!r && cr) return this.claudeRow(t, room, po, cr, { st, cwhy, gone, decisions: waiting("decision"), verifies: waiting("verify") });
     if (!r) {
       return h_flex().id("po-restart").flex_none().min_w(0).mx(10).mb(4).gap(8).items_center().justify_end()
-        .when(Boolean(why), (el) => el.child(div().min_w(0).truncate().text_size(fz(10.5)).text_color(t.dim).child(why))) // every reason of the 새로 시작 button (working is one: the Claude button stays on)
-        .child(this.button(t, "cr-open", "Claude 새로 시작", (c) => this.claudeOpen(room, c), { disabled: cwhy, tip: "이 터미널의 Claude를 종료하고, 같은 터미널에서 새 대화로 다시 실행한 뒤 /PO를 보냅니다(맥락이 꼬였거나 커졌을 때. 역할 라벨·원격 연결 유지)" }))
-        .child(this.button(t, "rs-open", "PO 새로 시작", (c) => this.restartOpen(room, c), { disabled: why, tip: "PO에게 인수인계 노트를 쓰게 한 뒤 /clear 하고 /PO로 다시 시작합니다" }));
+        .when(Boolean(why) && !gone, (el) => el.child(div().min_w(0).truncate().text_size(fz(10.5)).text_color(t.dim).child(why))) // every reason of the 새로 시작 button (working is one: the Claude button stays on)
+        .when(gone, (el) => el.child(div().min_w(0).truncate().text_size(fz(10.5)).text_color(t.dim).child("Claude가 꺼져 있습니다"))) // #192: no "PO 새로 시작" here (there is no Claude to write the note)
+        .child(this.button(t, "cr-open", "Claude 새로 시작", (c) => this.claudeOpen(room, c), { primary: gone, disabled: cwhy, tip: "이 터미널의 Claude를 종료하고, 같은 터미널에서 새 대화로 다시 실행한 뒤 /PO를 보냅니다(맥락이 꼬였거나 커졌을 때. 역할 라벨·원격 연결 유지)" }))
+        .when(!gone, (el) => el.child(this.button(t, "rs-open", "PO 새로 시작", (c) => this.restartOpen(room, c), { disabled: why, tip: "PO에게 인수인계 노트를 쓰게 한 뒤 /clear 하고 /PO로 다시 시작합니다" })));
     }
     if (r.phase === "confirm") {
       return box()
@@ -4804,6 +4833,17 @@ export default class Inbox extends View {
       const args = newSpaceArgs(await exec("osascript", PICK_FOLDER, { timeout: 600000 }));
       if (args) run("space.new", args);
     } catch (e) { this.diag(`new space failed: ${cutHead(String(e?.message ?? e), 160)}`); }
+    finally { this.pickingSpace = false; }
+  }
+
+  // #192: "새 세션 시작" of a closed off room: the same space.new as newSpace, in the room's last folder when known (else the picker). One at a time, like newSpace.
+  async reopenSpace(room) {
+    if (this.pickingSpace) return;
+    this.pickingSpace = true;
+    try {
+      const args = reopenSpaceArgs(this.roomFolders.get(room)?.folder) ?? newSpaceArgs(await exec("osascript", PICK_FOLDER, { timeout: 600000 }));
+      if (args) run("space.new", args);
+    } catch (e) { this.diag(`reopen space failed: ${cutHead(String(e?.message ?? e), 160)}`); }
     finally { this.pickingSpace = false; }
   }
 
