@@ -4,8 +4,12 @@ export const PICK_FOLDER = ["-e", 'POSIX path of (choose folder with prompt "새
 // osascript 결과(exec 결과)에서 space.new 인자를 만든다. 취소·빈 출력이면 null. PO는 기존 `po` 실행 파일처럼 원격 제어를 켜고 /PO로 시작한다.
 export function newSpaceArgs(r) {
   if (!r || r.code !== 0) return null;
-  const path = String(r.stdout ?? "").trim().replace(/\/+$/, "");
-  const name = path.split("/").filter(Boolean).pop();
-  if (!path.startsWith("/") || !name) return null;
+  return reopenSpaceArgs(String(r.stdout ?? ""));
+}
+// #192: the same space.new args for a known folder path (an off room's folder, no picker). Null for an empty or non-absolute path.
+export function reopenSpaceArgs(folder) {
+  const path = String(folder ?? "").trim().replace(/[\\/]+$/, "");
+  const name = path.split(/[\\/]/).filter(Boolean).pop();
+  if (!/^(\/|[A-Za-z]:[\\/]|\\\\)/.test(path) || !name) return null; // "/x", "C:\x", "C:/x" or "\\server\x"
   return { name, folder: path, tab: `PO · ${name}`, argv: ["claude", "--remote-control", "PO"], task: "/PO" };
 }

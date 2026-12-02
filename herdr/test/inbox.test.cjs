@@ -749,7 +749,7 @@ test("poProject·poList: 칩 이름은 탭 이름 'PO · <프로젝트>'의 프�
 test("main.js: 칩 줄에 PO 머리말, 이름 'PO 모름', 세션 제목은 툴팁", () => {
   const src = fs.readFileSync(path.join(__dirname, "..", "mods", "inbox", "main.js"), "utf8").replace(/\r\n/g, "\n");
   assert.match(src, /const OTHER_LABEL = "PO 모름"/);
-  assert.match(src, /child\(v\.solo \? "터미널" : "PO"\)\)\n\s+\.children\(v\.tabs/); // #90: "터미널" in solo mode
+  assert.match(src, /child\(v\.solo \? "터미널" : "PO"\)\)\n\s+\.children\(this\.roomRows\(v\)/); // #90: "터미널" in solo mode
   assert.match(src, /세션: \$\{x\.title\}/);
   assert.doesNotMatch(src, /label: "기타"|OTHER_LABEL = "기타"/);
 });
@@ -759,18 +759,18 @@ test("poFile: po/<id>.jsonl 경로만 만들고, 잘못된 id는 null이라 폴�
   for (const bad of ["", "../x", "a/b", "A", "..", ".", "a.jsonl", null]) assert.equal(I.poFile("/h/.herdr-inbox", bad), null, String(bad));
 });
 
-test("leaderOwner: 살아 있는 리더는 부모 PO, 닫힌 리더는 보고에 적힌 po(그 PO가 살아 있을 때), 나머지는 기타", () => {
+test("leaderOwner: 살아 있는 리더는 부모 PO, 닫힌 리더는 보고에 적힌 po(그 PO가 꺼져 있어도), 나머지는 기타", () => {
   const O = I.leaderOwner, X = I.PO_OTHER;
   assert.equal(O(TERMS, "lead-a", "t13"), "devnotes");
   assert.equal(O(TERMS, "lead-c", "t41"), "mascoz");
   assert.equal(O(TERMS, "lead-a", "t13", "mascoz"), "devnotes"); // 터미널이 보고의 po보다 앞선다
   assert.equal(O(TERMS, "lead-gone", "", "mascoz"), "mascoz"); // 닫힌 리더는 보고의 po
-  assert.equal(O(TERMS, "lead-gone", "", "nobody"), X); // 그 PO가 닫혀 있다
+  assert.equal(O(TERMS, "lead-gone", "", "nobody"), "nobody"); // 그 PO가 꺼져 있어도 그 방 것이다(#192)
   assert.equal(O(TERMS, "lead-gone", "", ""), X); // po 없음
   assert.equal(O(TERMS, "lead-gone", "", "../x"), X); // 잘못된 id
   assert.equal(O(TERMS, "lead-orphan", "t99", "devnotes"), X); // 살아 있는데 부모가 PO가 아니다: 보고의 po를 믿지 않는다
   assert.equal(O([{ address: "t1", name: "", labels: { role: "po" } }, { address: "t2", name: "lead-x", parent: "t1" }], "lead-x", "t2"), X); // 부모 PO에 po 라벨이 없다
-  assert.equal(O([], "lead-a", "t1", "devnotes"), X); // PO가 하나도 안 살아 있다
+  assert.equal(O([], "lead-a", "t1", "devnotes"), "devnotes"); // PO가 하나도 안 살아 있어도 보고의 po가 주인(#192)
 });
 
 test("choosePick: 마지막에 고른 PO(살아 있으면), 아니면 살아 있는 리더가 가장 많은 PO, 같으면 앞의 PO, 기타만 남으면 기타", () => {
@@ -813,7 +813,7 @@ test("#57 재현: 답변 상자 초안은 리더가 한 번 빠졌다고 지워�
 
 test("#57: view()는 settlePick으로 고른 방을 붙들고, 자동으로 고른 방도 저장해 리더 수에 따라 떠다니지 않게 한다", () => {
   const MAIN = fs.readFileSync(path.join(__dirname, "../mods/inbox/main.js"), "utf8");
-  assert.match(MAIN, /settlePick\(pos, last, hasOther, this\.pickLive\.id === last \? this\.pickLive\.at : 0, now\)/);
+  assert.match(MAIN, /settlePick\(pickPos, last, hasOther && \(!life\?\.archived\.has\(PO_OTHER\) \|\| last === PO_OTHER\), this\.pickLive\.id === last \? this\.pickLive\.at : 0, now\)/);
   assert.match(MAIN, /if \(pick && pick !== last\) \{ try \{ setShared\(solo \? SOLO_PICK_KEY : PICK_KEY, pick\); \} catch \{\} \}/);
   assert.match(MAIN, /settled\.ghost && !rooms\.some/); // 붙든 방은 방 목록에도 남는다
   assert.match(MAIN, /staleDrafts\(this\.inputs\.keys\(\), live, this\.inputSeen, now\)/);
@@ -1057,7 +1057,7 @@ test("main.js: 창은 고른 PO 하나만 보이고(카드·보고·@ 목록·�
   assert.match(src, /leaderMenu\(this\.liveTerms\(\), namesMemo\(\), q\.query, 8, this\.view\(\)\.pick\)/);
   assert.match(src, /chatTarget\(terms, p\.to, v\.pick\)/);
   assert.match(src, /for \(const x of mine \?\? \[\]\) if \(x\.po === room\)/); // 내 글은 그 방의 것만
-  assert.match(src, /this\.data\?\.po\?\.\[id\]/); // PO 답글도 그 방의 것만
+  assert.match(src, /poData\[id\]/); // PO 답글도 그 방의 것만
   assert.match(src, /po: v\.pick, kind: "chat" \}/); // 보낸 글에 PO를 적어 둔다
   assert.match(src, /setShared\(PICK_KEY, id\)/);
   assert.match(src, /child\("UI 모드"\)/);

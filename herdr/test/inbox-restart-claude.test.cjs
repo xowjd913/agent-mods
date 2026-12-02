@@ -154,7 +154,7 @@ test("main.js: 흐름은 cx.spawn 하나, gen 검사·sleepOn·say·diag를 쓰�
   assert.match(flow, /this\.say\(/);
   // Order: term check -> line -> Esc (working only) -> /exit -> shell wait -> remote-clear -> send line -> new pid -> ready -> remote screen -> /PO -> record check.
   const at = (re) => { const m = re.exec(flow); assert.ok(m, String(re)); return m.index; };
-  const order = [/restartClaudeBlock\(\{ po, term \}\)/, /restartClaudeLine\(/, /"keys", po, "esc"/, /sendLine\(po, "\/exit"/, /!x\.live \|\| !x\.pid/, /remoteHelper\("remote-clear"/, /shellSendResult\(r\)/, /x\.pid !== oldPid\)/, /x\.status !== "working" && x\.status !== "blocked"/, /remoteScreen\(txt\)/, /sendLine\(po, "\/PO"/, /restartSubmitCheck\(await this\.poMe\(room\), fin\.at, "\/PO"\)/].map(at);
+  const order = [/restartClaudeBlock\(\{ po, term, gone \}\)/, /restartClaudeLine\(/, /"keys", po, "esc"/, /sendLine\(po, "\/exit"/, /!x\.live \|\| !x\.pid/, /remoteHelper\("remote-clear"/, /shellSendResult\(r\)/, /x\.pid !== oldPid\)/, /x\.status !== "working" && x\.status !== "blocked"/, /remoteScreen\(txt\)/, /sendLine\(po, "\/PO"/, /restartSubmitCheck\(await this\.poMe\(room\), fin\.at, "\/PO"\)/].map(at);
   assert.deepEqual(order, [...order].sort((a, b) => a - b));
   // One Esc only, never a kill, never Enter, never a resume/continue.
   assert.equal((flow.match(/"esc"/g) ?? []).length, 1);

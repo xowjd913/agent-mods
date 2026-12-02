@@ -19,7 +19,7 @@
 
 import { View, div, svg, image } from "gpui-kit";
 import { v_flex, h_flex, InputState, Input, TextareaState, Textarea, TextView, ScrollHandle } from "gpui-base";
-import { newSpaceArgs, PICK_FOLDER } from "./newspace.js";
+import { newSpaceArgs, reopenSpaceArgs, PICK_FOLDER } from "./newspace.js";
 import { settings, theme, exec, appHome, checking, window, run, hc, terminals, panes, focused, setBadge, shared, layouts, setShared, props, openOverlay, closeOverlay, watchFolder, pickFiles, home, readTextFile } from "herdr";
 
 const HELPER = () => `${appHome()}/mods/inbox/inbox.cjs`;
@@ -54,6 +54,10 @@ const MAX_OPEN = 60;
 const hubTag = () => `${NAMES.labelRole}=${NAMES.hubRole}`;
 const NO_PO = () => `이 리더의 PO 터미널을 찾지 못했습니다(리더 터미널의 부모가 ${hubTag()} 라벨이어야 합니다).`;
 const OTHER_LABEL = "PO 모름";
+const ARCHIVE_KEY = "inbox.archive"; // #192: {po id: archivedAtMs, negative = restored at}: the rooms put away in the 보관함 (shared: every copy agrees)
+const ROOM_OFF_HINT = "PO가 꺼져 있습니다. 'Claude 새로 시작'을 누르면 이어서 대화할 수 있어요";
+const ROOM_CLOSED_HINT = "PO가 꺼져 있습니다. '새 세션 시작'을 누르면 같은 폴더의 새 PO가 이 방으로 합쳐져 이어서 대화할 수 있어요";
+const ROOM_OFF_WHY = "PO가 꺼져 있어 보낼 수 없습니다";
 const OTHER_TIP = "PO를 알 수 없는 리더와 보고: 이미 닫힌 리더인데 보고 줄에 po가 없고 그 PO도 지금 없는 것(이 변경 전에 쓴 보고 줄 등). 여기서는 채팅을 보낼 수 없습니다";
 const CLIP = "답을 클립보드에 담아 PO 터미널에 붙여 넣고 Enter까지 눌러 보냅니다(PO가 질문 중이면 붙여 넣기만 합니다). 클립보드 내용이 바뀝니다.";
 
@@ -272,14 +276,13 @@ function poList(terms) {
   }
   return out;
 }
-// Which PO a leader belongs to: a live PO's id, else PO_OTHER. A live leader belongs to the PO that is its terminal's parent (the
-// terminals are the truth: the id a report names may be old); a leader that is not live, to the PO its reports name (`reportPo`).
-// A PO that is not live owns nothing.
+// Which PO a leader belongs to: that PO's id, else PO_OTHER. A live leader belongs to the PO that is its terminal's parent (the terminals are
+// the truth: the id a report names may be old); a leader that is not live, to the PO its reports name (`reportPo`),
+// even when that PO is off now (#192: its room stays; only a leader nothing names goes to PO_OTHER).
 function leaderOwner(terms, leaderName, address, reportPo = "") {
   const list = terms ?? [];
   const leader = (leaderName && list.find((t) => t.name === leaderName)) || (address && list.find((t) => t.address === address)) || null;
-  const id = leader ? poId(leader.parent ? list.find((t) => t.address === leader.parent) : null) : cleanPoId(reportPo);
-  return id && poList(list).some((p) => p.id === id) ? id : PO_OTHER;
+  return (leader ? poId(leader.parent ? list.find((t) => t.address === leader.parent) : null) : cleanPoId(reportPo)) || PO_OTHER;
 }
 // The PO shown when the window opens: the last one picked while it is still live (PO_OTHER while something still belongs there), else
 // the PO with the most live leaders (the first one on a tie), else PO_OTHER when only that exists, else "".
@@ -295,11 +298,88 @@ function choosePick(pos, last, hasOther) {
 // that was live within PICK_GRACE_MS is held as a "ghost" room (no PO to send to, but the pick, the draft and the room list stay).
 // `liveAt` = the last time `last` was seen live (ms, 0 = unknown). -> {pick, ghost}
 const PICK_GRACE_MS = 30000;
+const NO_ALIAS = Object.freeze({}); // #192: the room alias when nothing merges (compared by identity)
 function settlePick(pos, last, hasOther, liveAt, now) {
   const l = String(last ?? "");
   const pick = choosePick(pos, last, hasOther);
   if (pick === l || !l || !(liveAt > 0) || now - liveAt >= PICK_GRACE_MS) return { pick, ghost: false };
   return { pick: l, ghost: true };
+}
+// #192 room lifecycle: a room stays after its PO goes away, gray ("꺼짐") with its history. Pure rules (view() feeds them; nothing here reads a terminal).
+// sessionBreaks: where a new Claude session began in a room's lines, [{index, ms, ts}]: a line whose non-empty `sid` differs from the one before. A line without sid never breaks.
+function sessionBreaks(lines) {
+  const out = [];
+  let prev = "";
+  (lines ?? []).forEach((x, index) => {
+    const sid = typeof x?.sid === "string" ? x.sid : "";
+    if (!sid) return;
+    if (prev && sid !== prev) out.push({ index, ms: Number(x.ms) || 0, ts: x.ts });
+    prev = sid;
+  });
+  return out;
+}
+// offRooms: of the ids with history (`histIds`), the ones with no live PO (`liveIds`; a PO whose Claude is gone is not in it). -> {off (shown gray), archived (the 보관함), auto (archived by age; also in archived)}.
+// `archive` = {id: archivedAtMs, or -restoredAtMs after 꺼내기}. Archived by hand stays until the room has newer activity (`lastMsById`); archived by age when the room's newest activity
+// (or its restore, whichever is later) is more than `days` days old. No activity time = never by age. A live room is never off or archived.
+const ROOM_ARCHIVE_DAYS = 7;
+function offRooms({ histIds = [], liveIds = [], archive = {}, now = 0, lastMsById = {}, days = ROOM_ARCHIVE_DAYS } = {}) {
+  const live = new Set(liveIds ?? []);
+  const out = { off: [], archived: [], auto: [] };
+  for (const id of new Set(histIds ?? [])) {
+    if (live.has(id)) continue;
+    const at = Number(archive?.[id]) || 0, last = Number(lastMsById?.[id]) || 0;
+    const active = Math.max(last, at < 0 ? -at : 0);
+    const auto = active > 0 && Number(now) - active > days * 86400000;
+    if (auto) out.auto.push(id);
+    (auto || (at > 0 && last <= at) ? out.archived : out.off).push(id);
+  }
+  return out;
+}
+// An absolute folder path of any OS: "/x", "C:\x" or "C:/x", "\\server\x" (the sandbox has no node:path).
+const isAbsFolder = (p) => typeof p === "string" && /^(\/|[A-Za-z]:[\\/]|\\\\)/.test(p);
+// The key two spellings of one folder share: no trailing slash; a drive-letter path ignores case and the slash kind.
+const folderKey = (p) => {
+  const s = p.replace(/[\\/]+$/, "");
+  return /^[A-Za-z]:/.test(p) ? (s.replace(/\\/g, "/") || p.slice(0, 2)).toLowerCase() : s || p.slice(0, 1);
+};
+// #192: rooms of one project folder become ONE room: {fromId: intoId} for every OFF room that shares its folder with another room. Two LIVE rooms are never merged and a live room is never
+// merged away; the target is the live room with the newest activity (else the off room with the newest; a tie takes the smaller id). Ids without an absolute folder and "PO 모름" never merge. No chains.
+function mergeRooms({ ids = [], folderById = {}, liveIds = [], lastMsById = {} } = {}) {
+  const live = new Set(liveIds ?? []);
+  const groups = new Map();
+  for (const id of new Set(ids ?? [])) {
+    const folder = folderById?.[id];
+    if (!id || id === PO_OTHER || !isAbsFolder(folder)) continue;
+    const key = folderKey(folder);
+    groups.set(key, [...(groups.get(key) ?? []), id]);
+  }
+  const alias = {};
+  const ms = (id) => Number(lastMsById?.[id]) || 0;
+  for (const group of groups.values()) {
+    if (group.length < 2) continue;
+    const pool = group.some((id) => live.has(id)) ? group.filter((id) => live.has(id)) : group;
+    const target = pool.reduce((best, id) => (ms(id) > ms(best) || (ms(id) === ms(best) && id < best) ? id : best));
+    for (const id of group) if (id !== target && !live.has(id)) alias[id] = target;
+  }
+  return alias;
+}
+// The PO history {id: lines} with the lines of every merged-away room moved into its target (sorted by ms, identical ts+kind+text lines once). The input is not changed.
+function mergePoData(po, alias) {
+  const src = po ?? {}, from = Object.keys(alias ?? {}).filter((id) => Array.isArray(src[id]));
+  if (!from.length) return src;
+  const out = {};
+  for (const [id, lines] of Object.entries(src)) if (!Object.hasOwn(alias, id)) out[id] = lines;
+  const into = {};
+  for (const id of from) (into[alias[id]] ??= []).push(...src[id]);
+  for (const [to, extra] of Object.entries(into)) {
+    const seen = new Set(), all = [];
+    for (const x of [...(out[to] ?? []), ...extra]) {
+      const key = `${x?.ts}|${x?.kind}|${x?.text}`;
+      if (!seen.has(key)) { seen.add(key); all.push(x); }
+    }
+    out[to] = all.sort((a, b) => (Number(a?.ms) || 0) - (Number(b?.ms) || 0));
+  }
+  return out;
 }
 // #57: an answer-box draft of a leader that stopped waiting is cleared only after the leader has been gone for DRAFT_GRACE_MS (a leader
 // missing from one poll must not wipe what the person was typing). `seen`: leader -> last ms it was waiting. -> the leaders to clear.
@@ -515,6 +595,7 @@ function timeline(room, leaders, says, mine, waits = [], now = 0) {
   const about = new Map();
   const coveredReports = new Set(); // indexes into `out` of the reports an hc copy was matched to
   const fwdOf = new Map(); // desk record -> the forwards of the hook line it matched (the hook line is not drawn then, so the mark moves onto the desk bubble)
+  if (room && room !== PO_OTHER) for (const b of sessionBreaks(says)) out.push({ key: `sep|${b.ms}`, who: "sep", ms: b.ms, ts: b.ts, text: "새 세션 시작", wait: true }); // #192: a divider where a new Claude session began (wait: it never counts as unread)
   if (room && room !== PO_OTHER) for (const x of says ?? []) {
     if (x.me) {
       // #87: the PO hook also records a leader's report that arrived as `<hc from=...>`; the report is already on the desk (card or notice), so that copy is not a bubble of the person. One report covers one such line.
@@ -1824,9 +1905,12 @@ function restartClaudeTerm(r) {
     turn: Number.isFinite(turn) ? turn : null,
   };
 }
+// #192: Claude is gone from a PO terminal that stayed: a live shell with no claude in front and not working or blocked. Anything unreadable or unsure is false (the room stays live).
+const claudeGone = (term) => Boolean(term && term.live && term.shell && !term.pid && term.status !== "working" && term.status !== "blocked");
 // Why the button cannot be pressed / the run cannot start ("" when it can). "working" is allowed (Esc stops the turn first, the confirm line warns). `running` = any restart of
 // this room runs now. `term` (restartClaudeTerm) is checked when given: undefined = not read yet (the button), null = could not be read.
-function restartClaudeBlock({ po = "", status = "", running = false, term } = {}) {
+// `gone` (#192, claudeGone(term)): Claude is already gone from the shell, so no claude in front is expected.
+function restartClaudeBlock({ po = "", status = "", running = false, term, gone = false } = {}) {
   const s = String(status || term?.status || "").trim().toLowerCase();
   if (!po) return "PO 터미널을 찾지 못했습니다";
   if (running) return "이 PO를 재시작하는 중입니다";
@@ -1835,16 +1919,17 @@ function restartClaudeBlock({ po = "", status = "", running = false, term } = {}
   if (term === null) return "PO 터미널의 상태를 읽지 못했습니다";
   if (!term.live) return "PO 터미널이 실행 중이 아닙니다";
   if (!term.shell || !term.keep) return "이 터미널은 Claude가 끝나면 터미널이 닫힙니다(셸에서 실행한 터미널만 새로 시작할 수 있습니다)";
-  if (!term.pid) return "Claude가 이 터미널에서 실행 중이 아닙니다";
+  if (!term.pid && !gone) return "Claude가 이 터미널에서 실행 중이 아닙니다";
   if (!term.cwd) return "Claude가 실행 중인 폴더를 알 수 없어 새로 시작할 수 없습니다";
   return "";
 }
 // The confirm sentence: what happens, what stays, the warnings (busy PO, a typed draft) and what still waits on the person.
-function restartClaudeConfirm({ status = "", decisions = 0, verifies = 0, remote = false } = {}) {
+function restartClaudeConfirm({ status = "", decisions = 0, verifies = 0, remote = false, gone = false } = {}) {
   const d = Math.max(0, Number(decisions) || 0), v = Math.max(0, Number(verifies) || 0);
   const busy = String(status ?? "").trim().toLowerCase() === "working" ? "PO가 지금 일하는 중입니다 — 하던 작업은 먼저 멈춘(Esc) 뒤에 새로 시작합니다. " : "";
   const wait = d + v ? `결정 대기 ${d}건 · 확인 대기 ${v}건이 있습니다(새로 시작해도 리더 쪽 대기는 그대로입니다).` : "결정·확인 대기는 없습니다.";
   const rc = remote ? "원격 연결(Remote Control)이 켜져 있어 다시 켭니다." : "";
+  if (gone) return `Claude가 꺼진 이 터미널에서 Claude를 새로 실행한 뒤 /PO를 보냅니다. 이 방의 대화 기록은 그대로 두고 "새 세션 시작" 구분선 아래로 이어집니다. 역할 라벨(role=po)은 그대로 남습니다. ${rc ? `${rc} ` : ""}입력칸에 쓰던 글은 사라집니다. ${wait}`;
   return `${busy}이 터미널의 Claude를 종료(/exit)하고, 같은 터미널에서 Claude를 새로 실행한 뒤 /PO를 보냅니다. 지금 대화는 이어지지 않고 새 대화로 시작합니다(맥락을 비우는 용도). 역할 라벨(role=po)은 그대로 남습니다. ${rc ? `${rc} ` : ""}입력칸에 쓰던 글은 사라집니다. ${wait}`;
 }
 // The line typed into the shell after claude exited ("" when the folder is not usable): cd to the folder claude ran in and start a fresh claude there; when remote control was on,
@@ -1874,6 +1959,7 @@ function shellSendResult(r) {
 }
 // chat:end
 const CLAUDE_STOP_MS = 15 * 1000, CLAUDE_EXIT_MS = 20 * 1000, CLAUDE_BACK_MS = 30 * 1000, CLAUDE_READY_MS = 30 * 1000, CLAUDE_POLL_MS = 500, CLAUDE_REMOTE_POLLS = 15; // #188: waits (Esc -> stopped, /exit -> shell, line -> claude back, back -> ready for /PO; the screen is read 1 s apart)
+const GONE_TTL_MS = 4000, GONE_TIMEOUT_MS = 3000, GONE_READS = 2; // #192: a PO terminal is read again after 4 s; a read of 3 s gives nothing; "Claude gone" must be seen twice in a row
 const STEP_TTL_MS = 4000, STEP_TIMEOUT_MS = 3000, SUB_EVERY = 3; // #171: the step line is read again after 4 s; a `hc get` that takes 3 s gives no line; subagents are read every 3rd status poll
 const NEW_SPACE_OK = () => window()?.platform === "macos"; // the folder picker is osascript, so the "새 스페이스" button exists only on macOS
 // A notice says "터미널(<address>)" for a solo room (there is no PO there); every other notice keeps "PO(<address>)". The same for the few fixed phrases
@@ -2129,6 +2215,12 @@ export default class Inbox extends View {
     this.who = new Map(); // room -> the leader the room is narrowed to (#58, "특정 리더만"); like `filt`, not saved
     this.rs = new Map(); // room -> the state of its "PO 새로 시작" (see restartOpen)
     this.cr = new Map(); // #188: room -> the state of its "Claude 새로 시작" {phase: confirm | run | done | fail, n (steps done, see restartClaudeSteps), gen, remote, why, unsure} (see claudeRow)
+    this.goneAt = new Map(); // #192: PO terminal address -> {n (reads in a row that saw Claude gone), at, busy} (see loadGone)
+    this.roomFolders = new Map(); // #192: po id -> the folder of its last session (see loadRoomFolders); rooms of one folder are merged (see roomAlias)
+    this.folderAt = 0; this.folderBusy = false;
+    this.aliasMemo = null; this.poMemo = null;
+    this.roomLabels = new Map(); // #192: room id -> its label while the PO was live (an off room keeps its name)
+    this.archOpen = false; // #192: the 보관함 of the room list is open
     this.ss = new Map(); // #90: solo room (terminal address) -> the state of its "새로 시작" {phase: confirm | run | done | fail, gen, why} (see soloRow)
     this.soloAsk = false; // #90: the "혼자 모드 켜기" confirm line is open
     this.rcChecked = new Set(); // PO terminal addresses whose screen was read for the on-state (see remoteRestore)
@@ -2776,7 +2868,7 @@ export default class Inbox extends View {
     try {
       const terms = this.liveTerms(), now = Date.now();
       this.syncTyping(terms, now);
-      try { this.loadSteps?.(cx, terms); if (++this.subTick % SUB_EVERY === 1) this.loadSubs?.(cx); } catch {} // #171: the step lines and subagents never break the poll
+      try { this.loadSteps?.(cx, terms); this.loadGone?.(cx, terms); this.loadRoomFolders?.(cx, terms); if (++this.subTick % SUB_EVERY === 1) this.loadSubs?.(cx); } catch {} // #171: the step lines and subagents never break the poll
       sig = `${statusSig(terms, remoteRooms(this.rc))}\n~${graceKey(this.typingAt, now)}`; // the grace running out changes this, so the dots are redrawn away
     } catch { return; }
     if (sig === this.sig) return;
@@ -2811,6 +2903,100 @@ export default class Inbox extends View {
         if (msg !== prev.msg) this.softNotify(cx);
       });
     }
+  }
+  // #192: a PO terminal whose Claude exited (a shell in front) makes its room "off". One `hc get` per PO terminal, cached, short timeout; `n` counts the reads in a row that saw Claude gone
+  // (GONE_READS needed, so a restart never flashes "꺼짐"). A working or blocked terminal is never gone; an unreadable one keeps its count.
+  loadGone(cx, terms) {
+    const want = new Set(poList(terms).map((p) => p.address));
+    for (const a of [...this.goneAt.keys()]) if (!want.has(a)) this.goneAt.delete(a);
+    const now = Date.now();
+    for (const a of want) {
+      const e = this.goneAt.get(a);
+      const status = String(terms.find((x) => x.address === a)?.status ?? "").trim().toLowerCase();
+      if (status === "working" || status === "blocked") { if (e?.n) { this.goneAt.set(a, { n: 0, at: now, busy: false }); this.softNotify(cx); } continue; }
+      if (e && (e.busy ? now - e.at < GONE_TIMEOUT_MS * 2 : now - e.at < GONE_TTL_MS)) continue;
+      this.goneAt.set(a, { n: e?.n ?? 0, at: now, busy: true });
+      cx.spawn(async (cx) => {
+        let term = null;
+        try {
+          const r = await Promise.race([hc(["get", a, "--json"]), new Promise((res) => { try { cx.timer.after(GONE_TIMEOUT_MS, () => res(null)); } catch { res(null); } })]);
+          term = restartClaudeTerm(r);
+        } catch {}
+        const prev = this.goneAt.get(a);
+        if (!prev) return;
+        const n = !term ? prev.n : claudeGone(term) ? Math.min(prev.n + 1, GONE_READS) : 0;
+        this.goneAt.set(a, { n, at: Date.now(), busy: false });
+        if ((prev.n >= GONE_READS) !== (n >= GONE_READS)) this.softNotify(cx);
+      });
+    }
+  }
+  // #192: the folder of every PO's last session ({po id: folder}, one helper call), read again after 60 s (30 s while a known room has none yet): a new session of a PO writes a new record.
+  loadRoomFolders(cx, terms) {
+    const known = [...Object.keys(this.data?.po ?? {}), ...poList(terms).map((p) => p.id)];
+    const now = Date.now();
+    if (this.folderBusy || now - this.folderAt < (known.some((id) => !this.roomFolders.has(id)) ? 30000 : 60000)) return;
+    this.folderBusy = true;
+    this.folderAt = now;
+    cx.spawn(async (cx) => {
+      try {
+        const r = await exec("node", [HELPER(), "room-folders"], { timeout: 8000 });
+        const j = r?.code === 0 ? JSON.parse(String(r.stdout ?? "")) : null;
+        if (j && typeof j === "object" && !Array.isArray(j)) {
+          const next = new Map(Object.entries(j).filter(([, f]) => isAbsFolder(f)));
+          const same = next.size === this.roomFolders.size && [...next].every(([id, f]) => this.roomFolders.get(id) === f);
+          if (!same) { this.roomFolders = next; this.softNotify(cx); }
+        }
+      } catch {}
+      finally { this.folderBusy = false; }
+    });
+  }
+  // #192: {off id: target id} for the rooms of one project folder (mergeRooms). A room whose PO terminal is open (even with Claude gone) counts as live, so only closed rooms merge. Cached per data/folders/live set.
+  roomAlias(terms) {
+    if (soloMode(terms)) return NO_ALIAS;
+    const now = Date.now(), liveIds = poList(terms).map((p) => p.id);
+    if (this.pickLive.id && !liveIds.includes(this.pickLive.id) && now - this.pickLive.at < PICK_GRACE_MS) liveIds.push(this.pickLive.id);
+    const key = liveIds.join(",");
+    const memo = this.aliasMemo;
+    if (memo && memo.data === this.data && memo.folders === this.roomFolders && memo.key === key) return memo.alias;
+    const lastMsById = {};
+    const note = (id, ms) => { if (id && ms > (lastMsById[id] ?? 0)) lastMsById[id] = ms; };
+    for (const [id, lines] of Object.entries(this.data?.po ?? {})) for (const x of lines ?? []) note(id, Number(x?.ms) || 0);
+    for (const s of this.data?.leaders ?? []) for (const it of s.items ?? []) note(cleanPoId(s.po), Number(it?.ms) || 0);
+    const ids = [...new Set([...Object.keys(this.data?.po ?? {}), ...liveIds, ...this.roomFolders.keys()])];
+    const alias = mergeRooms({ ids, folderById: Object.fromEntries(this.roomFolders), liveIds, lastMsById });
+    this.aliasMemo = { data: this.data, folders: this.roomFolders, key, alias: Object.keys(alias).length ? alias : NO_ALIAS };
+    return this.aliasMemo.alias;
+  }
+  // The PO history with merged-away rooms folded into their target (cached while the data and the alias stay the same objects).
+  mergedPo(alias) {
+    const po = this.data?.po ?? {};
+    if (alias === NO_ALIAS) return po;
+    if (this.poMemo && this.poMemo.po === po && this.poMemo.alias === alias) return this.poMemo.out;
+    const out = mergePoData(po, alias);
+    this.poMemo = { po, alias, out };
+    return out;
+  }
+  claudeIsGone(address) { return (this.goneAt.get(address)?.n ?? 0) >= GONE_READS; }
+  // #192: which rooms are off (no live PO: history only, gray) and which are archived (the 보관함). `gone` = the PO terminal is there but its Claude is not (not while a restart of it runs).
+  roomLife(pos, leaders, reps, asks, hasOther, now, alias = NO_ALIAS) {
+    const into = (id) => (Object.hasOwn(alias, id) ? alias[id] : id); // #192: a merged-away room's history and activity count for its target
+    let archive = {};
+    try { archive = shared(ARCHIVE_KEY) ?? {}; } catch {}
+    const lastMsById = {};
+    const note = (id, ms) => { if (id && ms > (lastMsById[id] ?? 0)) lastMsById[id] = ms; };
+    for (const [id, lines] of Object.entries(this.data?.po ?? {})) for (const x of lines ?? []) note(into(id), Number(x?.ms) || 0);
+    for (const { s, owner } of leaders) for (const it of s.items ?? []) note(into(owner), Number(it?.ms) || 0);
+    const histIds = [...new Set([...Object.keys(this.data?.po ?? {}), ...leaders.map((l) => l.owner)].map(into))].filter((id) => id !== PO_OTHER);
+    const gone = new Set(pos.filter((p) => this.claudeIsGone(p.address) && !this.restartBusy(p.id)).map((p) => p.id));
+    const liveIds = pos.filter((p) => !gone.has(p.id)).map((p) => p.id);
+    if (this.pickLive.id && !pos.some((p) => p.id === this.pickLive.id) && now - this.pickLive.at < PICK_GRACE_MS) liveIds.push(this.pickLive.id); // the pick-grace ghost still counts as live
+    const rooms = offRooms({ histIds, liveIds, archive, now, lastMsById });
+    const archived = new Set(rooms.archived);
+    if (hasOther && !asks.some((a) => a.owner === PO_OTHER)) { // "PO 모름" keeps only owner-less reports: it can be archived (by hand, or by age) while nothing waits there
+      const otherMs = reps.reduce((m, r) => (r.owner === PO_OTHER ? Math.max(m, Number(r.it?.ms) || 0) : m), 0);
+      if (offRooms({ histIds: [PO_OTHER], archive, now, lastMsById: { [PO_OTHER]: otherMs } }).archived.length) archived.add(PO_OTHER);
+    }
+    return { off: new Set([...rooms.off, ...gone]), archived };
   }
   // #171: the subagents each terminal runs (po-hook records them; `node inbox.cjs subagents`). One read at a time; a failed one keeps what was shown.
   loadSubs(cx) {
@@ -3009,9 +3195,10 @@ export default class Inbox extends View {
   reports(asks) {
     const shown = new Set(asks.map((a) => `${a.s.leader}|${a.item?.ts}`));
     const list = this.liveTerms();
+    const alias = this.roomAlias(list);
     const out = [];
     for (const s of this.data?.leaders ?? []) {
-      const owner = leaderOwner(list, s.leader, s.terminal, s.po);
+      const owner0 = leaderOwner(list, s.leader, s.terminal, s.po), owner = Object.hasOwn(alias, owner0) ? alias[owner0] : owner0; // #192: a merged-away room's reports belong to its target
       for (const it of s.items) {
         if (it.kind === "answered" || it.kind === "start" || shown.has(`${s.leader}|${it.ts}`)) continue;
         out.push({ s, it, owner });
@@ -3034,11 +3221,19 @@ export default class Inbox extends View {
     const asks = solo ? [] : all; // (a solo room has no leader asks or reports)
     const reps = solo ? [] : this.reports(all);
     const hasOther = asks.some((a) => a.owner === PO_OTHER) || reps.some((r) => r.owner === PO_OTHER);
+    const alias = solo ? NO_ALIAS : this.roomAlias(terms); // #192: rooms of one project folder are one room (history, reports and the pick of a merged-away room go to the target; nothing on disk changes)
+    const aliasOf = (id) => (Object.hasOwn(alias, id) ? alias[id] : id);
+    const leaders = solo ? [] : (this.data?.leaders ?? []).map((s) => ({ s, owner: aliasOf(leaderOwner(terms, s.leader, s.terminal, s.po)) }));
     let last = "";
-    try { last = shared(PICK_KEY) ?? ""; } catch {}
+    try { last = aliasOf(shared(PICK_KEY) ?? ""); } catch {}
     if (solo) { try { last = shared(SOLO_PICK_KEY) ?? ""; } catch {} }
     const now = Date.now();
-    const settled = settlePick(pos, last, hasOther, this.pickLive.id === last ? this.pickLive.at : 0, now);
+    for (const p of pos) this.roomLabels.set(p.id, p.label);
+    const life = solo ? null : this.roomLife(pos, leaders, reps, asks, hasOther, now, alias); // #192: off rooms stay (history); archived ones sit in the 보관함
+    const labelOf = (id) => this.roomLabels.get(id) || (this.pickLive.id === id ? this.pickLive.label : "") || id;
+    const offIds = life ? [...new Set([...life.off, ...life.archived])].filter((id) => id !== PO_OTHER && !pos.some((p) => p.id === id)) : [];
+    const pickPos = life ? [...pos, ...offIds.map((id) => ({ id, address: "", label: labelOf(id), title: "", n: 0 }))].filter((p) => !life.archived.has(p.id) || p.id === last) : pos; // an archived room is never picked by itself
+    const settled = settlePick(pickPos, last, hasOther && (!life?.archived.has(PO_OTHER) || last === PO_OTHER), this.pickLive.id === last ? this.pickLive.at : 0, now);
     const pick = settled.pick;
     if (!settled.ghost) {
       if (last && (pos.some((p) => p.id === last) || (last === PO_OTHER && hasOther))) this.pickLive = { id: last, at: now, label: last === PO_OTHER ? OTHER_LABEL : pos.find((p) => p.id === last)?.label ?? last };
@@ -3047,19 +3242,23 @@ export default class Inbox extends View {
     let mine = [], seen = {};
     try { mine = shared(CHAT_KEY) ?? []; } catch {}
     try { seen = shared(SEEN_KEY) ?? {}; } catch {}
-    const leaders = solo ? [] : (this.data?.leaders ?? []).map((s) => ({ s, owner: leaderOwner(terms, s.leader, s.terminal, s.po) }));
     const waits = (id) => asks.filter((a) => a.owner === id).map((a) => ({ leader: a.s.leader, ts: a.item?.ts ?? "", kind: a.kind }));
-    const room = (id) => timeline(id, leaders, id === PO_OTHER ? [] : (solo ? soloData[id] : this.data?.po?.[id]) ?? [], mine, waits(id), now);
+    const poData = solo ? soloData : this.mergedPo(alias);
+    const mineIn = alias === NO_ALIAS ? mine : mine.map((m) => (Object.hasOwn(alias, m?.po) ? { ...m, po: alias[m.po] } : m));
+    const room = (id) => timeline(id, leaders, id === PO_OTHER ? [] : poData[id] ?? [], mineIn, waits(id), now);
     const busy = solo ? new Set(pos.filter((p) => isWorking(terms.find((x) => x.address === p.address))).map((p) => p.id)) : roomWorking(terms); // #69: the rooms with work going on (a dot beside the name)
     const remote = remoteRooms(this.rc); // #119: the rooms whose PO has remote on (the subtitle under the name)
-    const rooms = pos.map((p) => ({ id: p.id, label: p.label, title: p.title, blocked: this.isBlocked(p.address), working: busy.has(p.id), remote: remote.has(p.id), solo }));
-    if (hasOther) rooms.push({ id: PO_OTHER, label: OTHER_LABEL, title: "", blocked: false, working: busy.has(PO_OTHER) });
+    const rooms = pos.map((p) => ({ id: p.id, label: p.label, title: p.title, blocked: this.isBlocked(p.address), working: busy.has(p.id), remote: remote.has(p.id), solo, off: Boolean(life?.off.has(p.id)), archived: Boolean(life?.archived.has(p.id)) }));
+    for (const id of offIds) rooms.push({ id, label: labelOf(id), title: "", blocked: false, working: false, remote: false, solo, off: true, archived: life.archived.has(id) });
+    if (hasOther) rooms.push({ id: PO_OTHER, label: OTHER_LABEL, title: "", blocked: false, working: busy.has(PO_OTHER), archived: Boolean(life?.archived.has(PO_OTHER)) });
     if (settled.ghost && !rooms.some((r) => r.id === pick)) rooms.push({ id: pick, label: this.pickLive.label, title: "", blocked: false, ghost: true }); // held for a moment: the room list does not lose it
+    if (life) rooms.sort((a, b) => (a.id === PO_OTHER ? 2 : a.off ? 1 : 0) - (b.id === PO_OTHER ? 2 : b.off ? 1 : 0)); // live rooms first, then the off ones, "PO 모름" last (stable)
     let raw = [];
     const tabs = rooms.map((r) => {
       const entries = room(r.id);
       if (r.id === pick) raw = entries;
-      return { ...r, n: asks.filter((a) => a.owner === r.id).length, unread: r.id === pick ? 0 : unreadCount(entries, seen[r.id]) };
+      const n = asks.filter((a) => a.owner === r.id).length;
+      return { ...r, n, unread: r.id === pick ? 0 : unreadCount(entries, seen[r.id]), canArchive: Boolean(r.off) || (r.id === PO_OTHER && n === 0) };
     });
     const filter = pick ? this.filt.get(pick) ?? "all" : "all";
     const choices = aliveLeaders(roomLeaders(raw, (n) => shortName(n)), terms, this.data?.leaders); // #58: the live leaders of the picked room (follows the room; a closed session is dropped, its history stays under 전체)
@@ -3114,6 +3313,22 @@ export default class Inbox extends View {
     try { if (soloMode(this.liveTerms())) setShared(SOLO_PICK_KEY, id); else setShared(PICK_KEY, id); } catch {}
     this.menu = null;
     this.markSeen();
+    c.notify();
+  }
+
+  // #192: 보관 / 꺼내기 of a room. The choice lives in the shared ARCHIVE_KEY (a restore is the negative time); a newer message brings an archived room back (see offRooms).
+  archiveRoom(id, c) {
+    if (!id) return;
+    try {
+      setShared(ARCHIVE_KEY, { ...(shared(ARCHIVE_KEY) ?? {}), [id]: Date.now() });
+      if (shared(PICK_KEY) === id) setShared(PICK_KEY, ""); // the room shown moves on to another one
+    } catch {}
+    this.menu = null;
+    c.notify();
+  }
+  restoreRoom(id, c) {
+    if (!id) return;
+    try { setShared(ARCHIVE_KEY, { ...(shared(ARCHIVE_KEY) ?? {}), [id]: -Date.now() }); } catch {}
     c.notify();
   }
 
@@ -3625,11 +3840,23 @@ export default class Inbox extends View {
     this.say("PO를 새로 시작했습니다.");
   }
   // The strip above the chat box: the button (idle), the confirm line, or the four steps of the run.
+  // #192: an off room whose PO terminal is closed: "새 세션 시작" opens a new space (the room's last folder, else the folder picker) and starts /PO there.
+  reopenRow(t, room) {
+    const folder = this.roomFolders.get(room) ?? "";
+    const name = folder.split(/[\\/]/).filter(Boolean).pop() ?? "";
+    const noPicker = !name && !NEW_SPACE_OK();
+    return h_flex().id("po-reopen").flex_none().min_w(0).mx(10).mb(4).gap(8).items_center().justify_end()
+      .child(div().id("po-reopen-folder").min_w(0).truncate().text_size(fz(10.5)).text_color(t.dim).child(name ? `폴더: ${name}에서 새로 엽니다` : "폴더를 골라서 새로 엽니다"))
+      .child(this.button(t, "po-reopen", "새 세션 시작", () => { this.reopenSpace(room); }, { primary: true, disabled: noPicker ? "이 컴퓨터에서는 폴더 선택창을 쓸 수 없어 폴더를 알 수 없습니다" : "", tip: "새 스페이스에서 PO를 시작합니다(이 방의 마지막 폴더. 모르면 폴더를 고릅니다). 새 PO는 같은 폴더의 이 방으로 합쳐지고, 기록은 그대로 남습니다" }));
+  }
   restartRow(t, v, cx) {
     if (v.solo) return v.pick ? this.soloRow(t, v) : null; // #90: a solo room has its own, shorter "새로 시작" (just /clear)
     if (!v.pick || v.pick === PO_OTHER) return null;
     const room = v.pick;
     const po = chatTarget(v.terms, [], room).po ?? "";
+    const offRoom = Boolean(v.tabs.find((x) => x.id === room)?.off);
+    if (!po && offRoom) return this.reopenRow(t, room); // #192: the PO terminal is closed: a new session in a new space (nothing to restart here)
+    const gone = Boolean(po) && offRoom; // the terminal stayed but its Claude is gone: only "Claude 새로 시작" makes sense
     const r = this.rs.get(room);
     const st = String(v.terms.find((x) => x.address === po)?.status ?? "");
     const cr = this.cr.get(room);
@@ -3637,16 +3864,17 @@ export default class Inbox extends View {
     const busy = this.restartBusy(room);
     let mineNow = []; try { mineNow = shared(CHAT_KEY) ?? []; } catch {}
     const draft = restartDraft(mineNow, room, Date.now());
-    const why = restartBlock({ po, status: st, running: busy }) || (r || cr ? "" : draft);
+    const why = (gone ? "Claude가 꺼져 있습니다 — 'Claude 새로 시작'으로 먼저 실행하세요" : "") || restartBlock({ po, status: st, running: busy }) || (r || cr ? "" : draft);
     const cwhy = restartClaudeBlock({ po, status: st, running: busy }) || (cr && cr.phase !== "confirm" ? "" : draft); // #188: working is allowed here (Esc stops it first)
     const waiting = (k) => v.asks.filter((a) => a.kind === k).length;
     const box = () => v_flex().id("po-restart").flex_none().min_w(0).mx(10).mb(6).px(10).py(8).gap(6).rounded(8).bg(t.raised).border(1).border_color(t.border).on_mouse_down("left", stop);
-    if (!r && cr) return this.claudeRow(t, room, po, cr, { st, cwhy, decisions: waiting("decision"), verifies: waiting("verify") });
+    if (!r && cr) return this.claudeRow(t, room, po, cr, { st, cwhy, gone, decisions: waiting("decision"), verifies: waiting("verify") });
     if (!r) {
       return h_flex().id("po-restart").flex_none().min_w(0).mx(10).mb(4).gap(8).items_center().justify_end()
-        .when(Boolean(why), (el) => el.child(div().min_w(0).truncate().text_size(fz(10.5)).text_color(t.dim).child(why))) // every reason of the 새로 시작 button (working is one: the Claude button stays on)
-        .child(this.button(t, "cr-open", "Claude 새로 시작", (c) => this.claudeOpen(room, c), { disabled: cwhy, tip: "이 터미널의 Claude를 종료하고, 같은 터미널에서 새 대화로 다시 실행한 뒤 /PO를 보냅니다(맥락이 꼬였거나 커졌을 때. 역할 라벨·원격 연결 유지)" }))
-        .child(this.button(t, "rs-open", "PO 새로 시작", (c) => this.restartOpen(room, c), { disabled: why, tip: "PO에게 인수인계 노트를 쓰게 한 뒤 /clear 하고 /PO로 다시 시작합니다" }));
+        .when(Boolean(why) && !gone, (el) => el.child(div().min_w(0).truncate().text_size(fz(10.5)).text_color(t.dim).child(why))) // every reason of the 새로 시작 button (working is one: the Claude button stays on)
+        .when(gone, (el) => el.child(div().min_w(0).truncate().text_size(fz(10.5)).text_color(t.dim).child("Claude가 꺼져 있습니다"))) // #192: no "PO 새로 시작" here (there is no Claude to write the note)
+        .child(this.button(t, "cr-open", "Claude 새로 시작", (c) => this.claudeOpen(room, c), { primary: gone, disabled: cwhy, tip: "이 터미널의 Claude를 종료하고, 같은 터미널에서 새 대화로 다시 실행한 뒤 /PO를 보냅니다(맥락이 꼬였거나 커졌을 때. 역할 라벨·원격 연결 유지)" }))
+        .when(!gone, (el) => el.child(this.button(t, "rs-open", "PO 새로 시작", (c) => this.restartOpen(room, c), { disabled: why, tip: "PO에게 인수인계 노트를 쓰게 한 뒤 /clear 하고 /PO로 다시 시작합니다" })));
     }
     if (r.phase === "confirm") {
       return box()
@@ -3720,7 +3948,8 @@ export default class Inbox extends View {
     // 1. The terminal must be a keep shell with claude in front and a known folder (the new claude starts there). Nothing is sent before this passes.
     let term = await this.claudeTerm(po);
     if (!alive()) return;
-    const no = restartClaudeBlock({ po, term });
+    const gone = claudeGone(term); // #192: Claude already exited (the room is off): nothing to stop or /exit, the new claude starts in the shell in front
+    const no = restartClaudeBlock({ po, term, gone });
     if (no) { fail(no); return; }
     const oldPid = term.pid;
     const line = restartClaudeLine({ cwd: term.cwd, remote });
@@ -3737,14 +3966,16 @@ export default class Inbox extends View {
       if (still) { fail(`${still} — 아무것도 종료하지 않았습니다`); return; }
     }
     // 3. /exit (sendLine refuses a held chat line: it would be glued to /exit), then wait for the shell in front.
-    const ex = await this.sendLine(po, "/exit", alive, room);
-    if (!alive()) return;
-    if (!ex.ok) { fail(`/exit를 보내지 못했습니다(${ex.why})`); return; }
-    const out = await wait(CLAUDE_EXIT_MS, (x) => !x.live || !x.pid);
-    if (!alive()) return;
-    if (!out) { fail("Claude가 종료되지 않았습니다. 터미널에서 직접 확인하세요"); return; }
-    if (!out.live) { fail("Claude를 종료하자 터미널이 닫혔습니다"); return; }
-    this.diag("claude fresh start: claude exited, shell in front");
+    if (!gone) {
+      const ex = await this.sendLine(po, "/exit", alive, room);
+      if (!alive()) return;
+      if (!ex.ok) { fail(`/exit를 보내지 못했습니다(${ex.why})`); return; }
+      const out = await wait(CLAUDE_EXIT_MS, (x) => !x.live || !x.pid);
+      if (!alive()) return;
+      if (!out) { fail("Claude가 종료되지 않았습니다. 터미널에서 직접 확인하세요"); return; }
+      if (!out.live) { fail("Claude를 종료하자 터미널이 닫혔습니다"); return; }
+    }
+    this.diag(`claude fresh start: ${gone ? "claude was already gone" : "claude exited"}, shell in front`);
     if (!this.claudeSet(room, g, { n: 1 }, cx)) return;
     if (remote) await this.remoteHelper("remote-clear", room); // the saved on-record belongs to the old process
     // 4. The line goes to the shell (it prints started:false there: shellSendResult), then claude must be back as a NEW process, and ready (not working, not on a question).
@@ -3761,6 +3992,7 @@ export default class Inbox extends View {
     if (!alive()) return;
     if (!back) { this.diag("claude fresh start: claude did not come back"); fail(`Claude가 새로 실행되지 않았습니다. ${hint}`); return; }
     this.diag(`claude fresh start: claude is back (pid ${back.pid})`);
+    this.goneAt.delete(po); // the room is live again at once (the next read starts counting from zero)
     const ready = await wait(CLAUDE_READY_MS, (x) => x.live && x.pid && x.pid !== oldPid && x.status !== "working" && x.status !== "blocked");
     if (!alive()) return;
     if (!ready) {
@@ -3807,11 +4039,11 @@ export default class Inbox extends View {
     this.say(unsure ? "Claude를 새 대화로 시작했습니다(/PO 전달됨). 원격 연결이 켜졌는지는 확인하지 못했습니다." : `Claude를 새 대화로 시작했습니다(/PO 전달됨${remote ? ", 원격 연결 켜짐" : ""}).`);
   }
   // The strip above the chat box during a Claude fresh start: the confirm line, the steps of the run and its result.
-  claudeRow(t, room, po, cr, { st, cwhy, decisions, verifies }) {
+  claudeRow(t, room, po, cr, { st, cwhy, gone, decisions, verifies }) {
     const box = () => v_flex().id("po-restart").flex_none().min_w(0).mx(10).mb(6).px(10).py(8).gap(6).rounded(8).bg(t.raised).border(1).border_color(t.border).on_mouse_down("left", stop);
     if (cr.phase === "confirm") {
       return box()
-        .child(div().min_w(0).text_size(fz(11.5)).text_color(t.foreground).child(restartClaudeConfirm({ status: st, decisions, verifies, remote: remoteRooms(this.rc).has(room) })))
+        .child(div().min_w(0).text_size(fz(11.5)).text_color(t.foreground).child(restartClaudeConfirm({ status: st, decisions, verifies, remote: remoteRooms(this.rc).has(room), gone })))
         .child(h_flex().min_w(0).gap(6).items_center().flex_wrap()
           .child(this.button(t, "cr-go", "새로 시작", (c) => this.claudeRun(room, po, c), { primary: true, disabled: cwhy, tip: "Claude를 종료(/exit)하고 같은 터미널에서 새 대화로 다시 실행한 뒤 /PO를 보냅니다" }))
           .child(this.button(t, "cr-cancel", "취소", (c) => this.claudeClose(room, c)))
@@ -4500,6 +4732,7 @@ export default class Inbox extends View {
     this.settleAt = this.sentAt;
     const v = this.view();
     const terms = v.terms;
+    if (v.tabs.find((x) => x.id === v.pick)?.off) { this.say(ROOM_OFF_HINT, true); c.notify(); return; } // #192: an off room takes no chat (its PO is gone)
     const known = v.pick === PO_OTHER ? [] : terms.filter((t) => isAgentName(t?.name) && leaderOwner(terms, t.name, t.address) === v.pick).map((t) => t.name);
     let p;
     try { p = parseMention(composeChat(this.chat.content()), known); } catch { p = { empty: true }; }
@@ -4548,6 +4781,8 @@ export default class Inbox extends View {
         .child(div().flex_1().min_w(0).truncate().text_size(fz(11)).text_color(t.dim).child(it.id === "here" ? "PO에게 그냥 보내기" : it.sub))));
     const ghost = v.tabs.some((x) => x.id === v.pick && x.ghost);
     const target = v.tabs.find((x) => x.id === v.pick && x.id !== PO_OTHER && !x.ghost);
+    const cur = v.tabs.find((x) => x.id === v.pick);
+    const off = Boolean(cur?.off); // #192: no live PO: the input is a static note (the draft stays in this.chat), the hint says how to continue
     const chip = (ctx) => div().h(ctx.line_height).px(5).rounded(5).flex().items_center().bg(t.working + "26").text_color(t.working).text_size(fz(12.5)).font_semibold()
       .child(ctx.token.label ?? ctx.token.text.trim());
     return v_flex().id("chat-box").flex_none().px(10).pb(10).pt(6).gap(6).border_t(1).border_color(t.border)
@@ -4555,14 +4790,21 @@ export default class Inbox extends View {
       .when(Boolean(menu), (el) => el.child(menu))
       .when(holdShown(this.changedAt, this.heldAt), (el) => el.child(div().text_size(fz(11)).text_color(t.working).child("한 번 더 Enter로 보냅니다")))
       .child(h_flex().id("chat-head").min_w(0).gap(8).items_center()
-        .child(div().id("chat-target").flex_1().min_w(0).truncate().text_size(fz(10.5)).text_color(t.dim).child(none ? "PO를 알 수 없는 방이라 여기서는 보낼 곳이 없습니다 — 왼쪽에서 PO 방을 고르세요(쓰던 글은 그대로 있습니다)" : target ? `${v.solo ? "받는 터미널" : "받는 PO"}: ${target.label}` : ghost ? "PO 터미널을 다시 찾는 중입니다 — 쓰던 글은 그대로 있습니다" : v.solo ? "받는 터미널이 없습니다 — 왼쪽에서 방을 고르세요" : "받는 PO가 없습니다 — PO를 고르세요"))
+        .child(div().id("chat-target").flex_1().min_w(0).truncate().text_size(fz(10.5)).text_color(t.dim).child(none ? "PO를 알 수 없는 방이라 여기서는 보낼 곳이 없습니다 — 왼쪽에서 PO 방을 고르세요(쓰던 글은 그대로 있습니다)" : off ? (chatTarget(v.terms, [], v.pick).po ? ROOM_OFF_HINT : ROOM_CLOSED_HINT) : target ? `${v.solo ? "받는 터미널" : "받는 PO"}: ${target.label}` : ghost ? "PO 터미널을 다시 찾는 중입니다 — 쓰던 글은 그대로 있습니다" : v.solo ? "받는 터미널이 없습니다 — 왼쪽에서 방을 고르세요" : "받는 PO가 없습니다 — PO를 고르세요"))
+        .when(Boolean(cur?.canArchive && !cur.archived), (el) => el.child(this.button(t, "chat-archive", "보관", (c) => this.archiveRoom(v.pick, c), { tip: "이 방을 보관함으로 옮깁니다(대화 기록은 지우지 않고, 보관함에서 꺼낼 수 있습니다)" })))
+        .when(Boolean(cur?.archived), (el) => el.child(this.button(t, "chat-restore", "꺼내기", (c) => this.restoreRoom(v.pick, c), { tip: "보관함에서 꺼내 방 목록으로 되돌립니다" })))
         .when(stopWorking(v.terms, v.pick), (el) => el.child(this.button(t, "chat-stop", "멈추기", (c) => this.stopPo(c), { tip: "PO의 지금 작업을 멈춥니다(터미널에서 Esc를 누르는 것과 같습니다). 입력칸이 비어 있을 때 Esc 키로도 됩니다" }))))
       .when(this.pics.length > 0 || this.picBusy > 0, (el) => el.child(this.picRow(t, null)))
       .child(h_flex().id("chat-row").gap(6).items_center()
-        .child(this.button(t, "chat-attach", "그림·파일 붙이기", (c) => { this.pickPics(c); }, { tip: "그림이나 다른 파일(PDF·문서·로그 등, 20 MB까지)을 골라 붙입니다. Cmd+V로 붙여넣거나 채팅 화면 어디에든 끌어다 놓아도 됩니다. 보내면 PO가 파일을 열어 봅니다" }))
+        .child(this.button(t, "chat-attach", "그림·파일 붙이기", (c) => { this.pickPics(c); }, { disabled: off ? ROOM_OFF_WHY : "", tip: "그림이나 다른 파일(PDF·문서·로그 등, 20 MB까지)을 골라 붙입니다. Cmd+V로 붙여넣거나 채팅 화면 어디에든 끌어다 놓아도 됩니다. 보내면 PO가 파일을 열어 봅니다" }))
         .child(div().id("chat-input").flex_1().min_w(0).on_mouse_down("left", stop)
-          .child(Textarea.new(this.chat).token((ctx) => chip(ctx)).min_h(fz(30)).px(10).py(5).rounded(8).border(1).border_color(t.input).bg(t.background).text_size(fz(12.5)).text_color(t.foreground)))
-        .child(this.button(t, "chat-send", v.solo ? "보내기" : "PO에 보내기", (c) => this.sendChat(c), { primary: true, tip: "고른 PO 터미널에 글을 붙여 넣고 Enter까지 눌러 보냅니다(글은 클립보드를 거칩니다). Shift+Enter는 줄바꿈" })));
+          .child(off ? this.offInput(t) : Textarea.new(this.chat).token((ctx) => chip(ctx)).min_h(fz(30)).px(10).py(5).rounded(8).border(1).border_color(t.input).bg(t.background).text_size(fz(12.5)).text_color(t.foreground)))
+        .child(this.button(t, "chat-send", v.solo ? "보내기" : "PO에 보내기", (c) => this.sendChat(c), { primary: true, disabled: off ? ROOM_OFF_WHY : "", tip: "고른 PO 터미널에 글을 붙여 넣고 Enter까지 눌러 보냅니다(글은 클립보드를 거칩니다). Shift+Enter는 줄바꿈" })));
+  }
+
+  // #192: the input of an off room: a dim box in the place of the textarea (not typeable; the draft is kept in this.chat).
+  offInput(t) {
+    return div().id("chat-off").min_h(fz(30)).px(10).py(5).rounded(8).border(1).border_color(t.border).bg(t.raised).flex().items_center().text_size(fz(12)).text_color(t.dim).child("꺼져 있어 보낼 수 없습니다");
   }
 
   poHint(t, v = null) {
@@ -4605,10 +4847,27 @@ export default class Inbox extends View {
   // The count badges of a room: unread (green) and waiting leaders (red).
   roomBadges(t, x) {
     return [
+      x.off ? div().flex_none().px(5).h(fz(15)).rounded(8).bg(t.dim + "26").flex().items_center().text_size(fz(10)).text_color(t.dim).tooltip("PO가 꺼져 있습니다(대화 기록만 남아 있습니다)").child("꺼짐") : null,
       x.blocked ? div().flex_none().px(5).h(fz(15)).rounded(8).bg(t.blocked + "26").flex().items_center().text_size(fz(10)).font_semibold().text_color(t.blocked).child("질문") : null,
       x.unread > 0 ? div().flex_none().px(5).h(fz(15)).rounded(8).bg(t.working).flex().items_center().text_size(fz(10)).font_semibold().text_color(t.chrome).child(String(x.unread)) : null,
       x.n > 0 ? div().flex_none().px(5).h(fz(15)).rounded(8).bg(t.blocked + "26").flex().items_center().text_size(fz(10)).text_color(t.blocked).child(String(x.n)) : null,
     ].filter(Boolean);
+  }
+
+  // #192: the rooms to draw: the live ones, then (when any is archived) the "보관함" bar and, while it is open (or the picked room is inside), the archived ones.
+  roomRows(v) {
+    const live = v.tabs.filter((x) => !x.archived), kept = v.tabs.filter((x) => x.archived);
+    if (!kept.length) return live;
+    const open = this.archOpen || kept.some((x) => x.id === v.pick);
+    return [...live, { bar: true, n: kept.length, open }, ...(open ? kept : [])];
+  }
+  // #192: the "보관함 n" bar of the room list; a click opens or closes the archived rooms below it. mode: chip (the strip), slim (the dock), row (the wide list).
+  archiveBar(t, x, mode) {
+    const mark = x.open ? "▾" : "▸";
+    const el = h_flex().id("po-archive").flex_none().items_center().justify_center().gap(4).cursor_pointer().on_mouse_down("left", stop).hover((s) => s.bg(t.hover))
+      .on_click((_e, c) => { this.archOpen = !this.archOpen; c.notify(); }).tooltip("보관한 방 — 눌러서 열고 닫습니다. 방을 열면 '꺼내기'로 되돌릴 수 있습니다");
+    const text = div().text_size(fz(mode === "slim" ? 9.5 : 10.5)).text_color(t.dim).child(mode === "slim" ? `${mark}${x.n}` : `${mark} 보관함 ${x.n}`);
+    return mode === "chip" ? el.h(fz(24)).px(9).rounded(12).border(1).border_color(t.border).child(text) : mode === "slim" ? el.py(5).rounded(8).child(text) : el.h(fz(28)).px(8).rounded(8).justify_start().child(text);
   }
 
   // The room strip (the dock, and the window when narrow): one chip per room — the live POs by project, and "PO 모름" while something belongs to none.
@@ -4616,11 +4875,12 @@ export default class Inbox extends View {
     if (!v.tabs.some((x) => x.id !== PO_OTHER)) return this.poHint(t, v);
     return h_flex().id("po-picker").flex_none().px(this.compact ? 10 : 14).pb(6).gap(5).flex_wrap().items_center()
       .child(div().flex_none().text_size(fz(10.5)).font_semibold().text_color(t.dim).child(v.solo ? "터미널" : "PO"))
-      .children(v.tabs.map((x) => {
+      .children(this.roomRows(v).map((x) => {
+        if (x.bar) return this.archiveBar(t, x, "chip");
         const on = x.id === v.pick;
         return h_flex().id(`po-${x.id}`).h(fz(24)).px(9).gap(5).items_center().rounded(12).cursor_pointer().on_mouse_down("left", stop)
           .bg(on ? t.selected : t.raised).border(1).border_color(on ? t.foreground + "40" : t.border)
-          .hover((s) => s.bg(on ? t.selected : t.hover)).on_click((_e, c) => this.pickPo(x.id, c))
+          .hover((s) => s.bg(on ? t.selected : t.hover)).on_click((_e, c) => this.pickPo(x.id, c)).when(Boolean(x.off), (s) => s.opacity(0.6))
           .tooltip(x.id === PO_OTHER ? OTHER_TIP : `po=${x.id}${x.title ? ` · 세션: ${x.title}` : ""}`)
           .child(div().max_w(150).truncate().text_size(fz(11.5)).font_semibold().text_color(on ? t.foreground : t.muted).child(x.label))
           .child(this.roomDot(t, x))
@@ -4632,12 +4892,13 @@ export default class Inbox extends View {
   slimRooms(t, v) {
     return v_flex().id("po-rooms").flex_none().w(SLIM_W).h_full().min_h(0).py(6).px(4).gap(3).border_r(1).border_color(t.border).overflow_y_scrollbar()
       .when(NEW_SPACE_OK(), (el) => el.child(this.newSpaceButton(t, true)))
-      .children(v.tabs.map((x) => {
+      .children(this.roomRows(v).map((x) => {
+        if (x.bar) return this.archiveBar(t, x, "slim");
         const on = x.id === v.pick;
-        const color = x.id === PO_OTHER ? t.dim : tint(t, x.id);
+        const color = x.id === PO_OTHER || x.off ? t.dim : tint(t, x.id);
         const badges = [this.roomRemote(t, x, "원격"), ...this.roomBadges(t, x)].filter(Boolean);
         return v_flex().id(`po-${x.id}`).flex_none().items_center().py(5).gap(3).rounded(8).cursor_pointer().on_mouse_down("left", stop)
-          .bg(on ? t.selected : t.chrome).hover((s) => s.bg(on ? t.selected : t.hover)).on_click((_e, c) => this.pickPo(x.id, c))
+          .bg(on ? t.selected : t.chrome).hover((s) => s.bg(on ? t.selected : t.hover)).on_click((_e, c) => this.pickPo(x.id, c)).when(Boolean(x.off), (s) => s.opacity(0.6))
           .tooltip(x.id === PO_OTHER ? OTHER_TIP : `${x.label} · po=${x.id}${x.title ? ` · 세션: ${x.title}` : ""}`)
           .child(this.circle(t, color, x.id === PO_OTHER ? "?" : initial(x.label)))
           .child(h_flex().w(SLIM_W - 10).gap(3).items_center().justify_center()
@@ -4658,6 +4919,17 @@ export default class Inbox extends View {
     finally { this.pickingSpace = false; }
   }
 
+  // #192: "새 세션 시작" of a closed off room: the same space.new as newSpace, in the room's last folder when known (else the picker). One at a time, like newSpace.
+  async reopenSpace(room) {
+    if (this.pickingSpace) return;
+    this.pickingSpace = true;
+    try {
+      const args = reopenSpaceArgs(this.roomFolders.get(room)) ?? newSpaceArgs(await exec("osascript", PICK_FOLDER, { timeout: 600000 }));
+      if (args) run("space.new", args);
+    } catch (e) { this.diag(`reopen space failed: ${cutHead(String(e?.message ?? e), 160)}`); }
+    finally { this.pickingSpace = false; }
+  }
+
   // The button at the top of the room list (macOS only: the folder picker is osascript). `slim` = the dock's round cell.
   newSpaceButton(t, slim) {
     const el = h_flex().id("po-new-space").flex_none().items_center().justify_center().rounded(8).cursor_pointer().on_mouse_down("left", stop)
@@ -4672,11 +4944,12 @@ export default class Inbox extends View {
   roomList(t, v) {
     return v_flex().id("po-rooms").flex_none().w(this.roomWidthNow()).h_full().min_h(0).p(6).gap(3).border_r(1).border_color(t.border).overflow_y_scrollbar()
       .when(NEW_SPACE_OK(), (el) => el.child(this.newSpaceButton(t, false)))
-      .children(v.tabs.map((x) => {
+      .children(this.roomRows(v).map((x) => {
+        if (x.bar) return this.archiveBar(t, x, "row");
         const on = x.id === v.pick;
-        const color = x.id === PO_OTHER ? t.dim : tint(t, x.id);
+        const color = x.id === PO_OTHER || x.off ? t.dim : tint(t, x.id);
         return h_flex().id(`po-${x.id}`).flex_none().h(fz(44)).px(8).gap(8).items_center().rounded(8).cursor_pointer().on_mouse_down("left", stop)
-          .bg(on ? t.selected : t.chrome).hover((s) => s.bg(on ? t.selected : t.hover)).on_click((_e, c) => this.pickPo(x.id, c))
+          .bg(on ? t.selected : t.chrome).hover((s) => s.bg(on ? t.selected : t.hover)).on_click((_e, c) => this.pickPo(x.id, c)).when(Boolean(x.off), (s) => s.opacity(0.6))
           .tooltip(x.id === PO_OTHER ? OTHER_TIP : `${x.label} · po=${x.id}${x.title ? ` · 세션: ${x.title}` : ""}`)
           .child(this.circle(t, color, x.id === PO_OTHER ? "?" : initial(x.label)))
           .child(v_flex().flex_1().min_w(0)
@@ -5014,11 +5287,20 @@ export default class Inbox extends View {
         .child(div().min_w(0).truncate().child(`이전 보기 (${e.n}개 더 있음)`)));
   }
 
+  // #192: the thin divider where a new Claude session began in this room.
+  sepRow(t, e) {
+    return h_flex().id(`sep-${tlId(e.key)}`).flex_none().px(14).pt(14).pb(2).gap(8).items_center()
+      .child(div().flex_1().h(1).bg(t.border))
+      .child(div().flex_none().text_size(fz(10.5)).text_color(t.dim).child(`${e.text}${e.ms ? ` · ${clock(e.ms)}` : ""}`))
+      .child(div().flex_1().h(1).bg(t.border));
+  }
+
   // One timeline entry (a grouped entry: `head` says whether the sender's name line is drawn). Leaders and the PO are on the left with a
   // circle, the person ("나") on the right. A leader's message that it waits on is red and carries its answer buttons.
   entryRow(t, e, v, cx) {
     const top = e.head ? 18 : 8; // a new sender gets more air than a follow-up of the same sender
     if (e.who === "more") return this.moreRow(t, e);
+    if (e.who === "sep") return this.sepRow(t, e);
     const id = tlId(e.key);
     // The time sits at the bubble's bottom, on its outer side: left of mine, right of everyone else's.
     const when = (ms) => div().flex_none().pb(1).text_size(fz(10)).text_color(t.dim).child(ms ? clock(ms) : "");
@@ -5253,7 +5535,8 @@ export default class Inbox extends View {
       try { cx.timer.after(60, () => go()); cx.timer.after(220, () => go()); } catch {}
     }
     const waiting = v.tabs.reduce((n, x) => n + x.n, 0); // leaders waiting on a decision, over every room
-    const head = v.pick === PO_OTHER ? OTHER_LABEL : v.tabs.find((x) => x.id === v.pick)?.label ?? "";
+    const curRoom = v.tabs.find((x) => x.id === v.pick);
+    const head = v.pick === PO_OTHER ? OTHER_LABEL : curRoom?.label ?? "";
     const lines = v_flex().id("inbox-list").flex_1().min_h(0).overflow_y_scrollbar().mode("always")
       .on_mouse_down("left", (e, c) => { this.listDown(e); this.ui.press = true; this.ui.pressAt = Date.now(); this.dropSel(); c.stop_propagation(); })
       .on_mouse_up("left", () => { this.ui.press = false; })
@@ -5272,7 +5555,7 @@ export default class Inbox extends View {
     const lbar = this.leaderBar(t, v);
     const rrow = this.restartRow(t, v, cx); // "PO 새로 시작": the button, its confirm line or its steps (null in the other-PO room)
     const rpo = v.pick && v.pick !== PO_OTHER ? chatTarget(v.terms, [], v.pick).po ?? "" : ""; // (a solo room's terminal too)
-    const rcb = rpo ? this.remoteButton(t, v.pick, rpo, String(v.terms.find((x) => x.address === rpo)?.status ?? "")) : null; // "원격 연결 켜기" (#79): in the room header
+    const rcb = rpo && !curRoom?.off ? this.remoteButton(t, v.pick, rpo, String(v.terms.find((x) => x.address === rpo)?.status ?? "")) : null; // "원격 연결 켜기" (#79): in the room header
     const usage = this.usageLine(t, v.pick); // null before the first read (and when there is no cost to show either)
     const panel = this.promptPanel(t, v, cx); // a blocked PO's screen + its keys (null while the room's PO is not waiting on a prompt)
     const room = v_flex().id("chat-area").flex_1().min_w(0).min_h(0)
@@ -5280,7 +5563,7 @@ export default class Inbox extends View {
       .when(!strip, (el) => el.h_full()) // beside the rooms the column must fill the row (h_flex centers children)
       .when(!strip && Boolean(head), (el) => el.child(h_flex().flex_none().h(fz(30)).px(14).gap(6).items_center().border_b(1).border_color(t.border)
         .child(div().min_w(0).truncate().text_size(fz(13)).font_semibold().text_color(t.foreground).child(head))
-        .child(div().flex_none().text_size(fz(10.5)).text_color(t.dim).child(v.pick === PO_OTHER ? "채팅 없음" : v.solo ? "터미널" : `리더 ${v.choices?.length ?? 0}명`))
+        .child(div().flex_none().text_size(fz(10.5)).text_color(t.dim).child(curRoom?.off ? "PO 꺼짐" : v.pick === PO_OTHER ? "채팅 없음" : v.solo ? "터미널" : `리더 ${v.choices?.length ?? 0}명`))
         .when(Boolean(rcb), (el) => el.child(rcb))))
       .when(strip && Boolean(rcb), (el) => el.child(h_flex().flex_none().min_w(0).px(14).pb(4).justify_end().child(rcb))) // the picker layout has no room header
       .when(Boolean(usage), (el) => el.child(usage))

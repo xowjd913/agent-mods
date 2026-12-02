@@ -331,7 +331,7 @@ function parsePoLines(text) {
     if (!body.trim()) continue;
     const ms = Date.parse(o.ts);
     if (!(ms > 0)) continue;
-    out.push({ ts: new Date(ms).toISOString(), ms, text: cutHead(body.trim(), MAX_PO_TEXT), to: typeof o.to === "string" ? o.to.trim() : "", ...(o.kind === "me" ? { me: true, raw: o.text, from: hcSender(o.text) } : {}), pid: typeof o.pid === "string" ? o.pid : "" });
+    out.push({ ts: new Date(ms).toISOString(), ms, text: cutHead(body.trim(), MAX_PO_TEXT), to: typeof o.to === "string" ? o.to.trim() : "", ...(o.kind === "me" ? { me: true, raw: o.text, from: hcSender(o.text) } : {}), pid: typeof o.pid === "string" ? o.pid : "", ...(typeof o.sid === "string" && o.sid ? { sid: o.sid.slice(0, 80) } : {}) });
   }
   const byPid = new Map(); // the prompt id -> its (latest) `me` line
   for (const x of out) if (x.me && x.pid) byPid.set(x.pid, x);
@@ -687,7 +687,7 @@ function hookLine(payload, now = Date.now()) {
   let text = cleanText(stop ? payload.last_assistant_message : payload.prompt).trim();
   if (!text || (!stop && HARNESS_PROMPT.test(text))) return null;
   if (text.length > MAX_PO_TEXT) text = cutHead(text, MAX_PO_TEXT - 1) + "…";
-  return { ts: new Date(Number(now) || Date.now()).toISOString(), kind: stop ? "say" : "me", text, src: "hook", pid: typeof payload.prompt_id === "string" ? payload.prompt_id.slice(0, 80) : "" };
+  return { ts: new Date(Number(now) || Date.now()).toISOString(), kind: stop ? "say" : "me", text, src: "hook", pid: typeof payload.prompt_id === "string" ? payload.prompt_id.slice(0, 80) : "", ...(typeof payload.session_id === "string" && payload.session_id ? { sid: payload.session_id.slice(0, 80) } : {}) }; // sid: the Claude session id, only when the payload has one (#192: a new one marks a new session in the room)
 }
 
 // The file of one PO's lines, or null when `id` is not a valid PO id (so a label can never reach outside the folder).
@@ -877,6 +877,38 @@ function readPoSession(dir, id) {
   const file = poSessionFile(dir, id);
   if (!file) return null;
   try { const o = JSON.parse(fs.readFileSync(file, "utf8")); return sessionRecord({ transcript_path: o?.path, session_id: o?.sid }); } catch { return null; }
+}
+// #192: the folder a room's last session ran in: the first transcript line with an absolute `cwd` (lines that do not parse, such as a cut one, are skipped).
+function transcriptCwd(text) {
+  for (const line of String(text ?? "").split("\n")) {
+    if (!line.includes('"cwd"')) continue;
+    try { const c = JSON.parse(line)?.cwd; if (isAbsFolder(c) && !c.includes("\0")) return c; } catch {}
+  }
+  return "";
+}
+// {folder} for off room `id`: its last transcript's cwd, only if that is an existing directory (else {}). Reads the first 64 KiB only.
+function roomFolder(dir, id) {
+  try {
+    const ses = readPoSession(dir, id);
+    if (!ses?.path) return {};
+    const fd = fs.openSync(ses.path, "r");
+    let text = "";
+    try { const buf = Buffer.alloc(65536); text = buf.toString("utf8", 0, fs.readSync(fd, buf, 0, buf.length, 0)); } finally { fs.closeSync(fd); }
+    const folder = transcriptCwd(text);
+    return folder && fs.statSync(folder).isDirectory() ? { folder } : {};
+  } catch { return {}; }
+}
+// {id: folder} for every PO with a session record whose last session's folder still exists (one helper call for all rooms).
+function roomFolders(dir) {
+  const out = {};
+  let names = [];
+  try { names = fs.readdirSync(path.join(dir, PO_SESSION_DIR)); } catch { return out; }
+  for (const name of names) {
+    const id = name.endsWith(".json") ? name.slice(0, -5) : "";
+    const folder = id && cleanPoId(id) === id ? roomFolder(dir, id).folder : "";
+    if (folder) out[id] = folder;
+  }
+  return out;
 }
 // ---- #109: Remote Control stays on after the desk (or the whole Herdr app) restarts, because the PO's `claude` process keeps running in the terminal host. The desk
 // writes a record <inbox dir>/po-remote/<po id>.json = {pid, start, sid, url, ms} when it SEES remote on, and a later start restores "on" from it only while the
@@ -1315,14 +1347,13 @@ function poList(terms) {
   }
   return out;
 }
-// Which PO a leader belongs to: a live PO's id, else PO_OTHER. A live leader belongs to the PO that is its terminal's parent (the
-// terminals are the truth: the id a report names may be old); a leader that is not live, to the PO its reports name (`reportPo`).
-// A PO that is not live owns nothing.
+// Which PO a leader belongs to: that PO's id, else PO_OTHER. A live leader belongs to the PO that is its terminal's parent (the terminals are
+// the truth: the id a report names may be old); a leader that is not live, to the PO its reports name (`reportPo`),
+// even when that PO is off now (#192: its room stays; only a leader nothing names goes to PO_OTHER).
 function leaderOwner(terms, leaderName, address, reportPo = "") {
   const list = terms ?? [];
   const leader = (leaderName && list.find((t) => t.name === leaderName)) || (address && list.find((t) => t.address === address)) || null;
-  const id = leader ? poId(leader.parent ? list.find((t) => t.address === leader.parent) : null) : cleanPoId(reportPo);
-  return id && poList(list).some((p) => p.id === id) ? id : PO_OTHER;
+  return (leader ? poId(leader.parent ? list.find((t) => t.address === leader.parent) : null) : cleanPoId(reportPo)) || PO_OTHER;
 }
 // The PO shown when the window opens: the last one picked while it is still live (PO_OTHER while something still belongs there), else
 // the PO with the most live leaders (the first one on a tie), else PO_OTHER when only that exists, else "".
@@ -1338,11 +1369,88 @@ function choosePick(pos, last, hasOther) {
 // that was live within PICK_GRACE_MS is held as a "ghost" room (no PO to send to, but the pick, the draft and the room list stay).
 // `liveAt` = the last time `last` was seen live (ms, 0 = unknown). -> {pick, ghost}
 const PICK_GRACE_MS = 30000;
+const NO_ALIAS = Object.freeze({}); // #192: the room alias when nothing merges (compared by identity)
 function settlePick(pos, last, hasOther, liveAt, now) {
   const l = String(last ?? "");
   const pick = choosePick(pos, last, hasOther);
   if (pick === l || !l || !(liveAt > 0) || now - liveAt >= PICK_GRACE_MS) return { pick, ghost: false };
   return { pick: l, ghost: true };
+}
+// #192 room lifecycle: a room stays after its PO goes away, gray ("꺼짐") with its history. Pure rules (view() feeds them; nothing here reads a terminal).
+// sessionBreaks: where a new Claude session began in a room's lines, [{index, ms, ts}]: a line whose non-empty `sid` differs from the one before. A line without sid never breaks.
+function sessionBreaks(lines) {
+  const out = [];
+  let prev = "";
+  (lines ?? []).forEach((x, index) => {
+    const sid = typeof x?.sid === "string" ? x.sid : "";
+    if (!sid) return;
+    if (prev && sid !== prev) out.push({ index, ms: Number(x.ms) || 0, ts: x.ts });
+    prev = sid;
+  });
+  return out;
+}
+// offRooms: of the ids with history (`histIds`), the ones with no live PO (`liveIds`; a PO whose Claude is gone is not in it). -> {off (shown gray), archived (the 보관함), auto (archived by age; also in archived)}.
+// `archive` = {id: archivedAtMs, or -restoredAtMs after 꺼내기}. Archived by hand stays until the room has newer activity (`lastMsById`); archived by age when the room's newest activity
+// (or its restore, whichever is later) is more than `days` days old. No activity time = never by age. A live room is never off or archived.
+const ROOM_ARCHIVE_DAYS = 7;
+function offRooms({ histIds = [], liveIds = [], archive = {}, now = 0, lastMsById = {}, days = ROOM_ARCHIVE_DAYS } = {}) {
+  const live = new Set(liveIds ?? []);
+  const out = { off: [], archived: [], auto: [] };
+  for (const id of new Set(histIds ?? [])) {
+    if (live.has(id)) continue;
+    const at = Number(archive?.[id]) || 0, last = Number(lastMsById?.[id]) || 0;
+    const active = Math.max(last, at < 0 ? -at : 0);
+    const auto = active > 0 && Number(now) - active > days * 86400000;
+    if (auto) out.auto.push(id);
+    (auto || (at > 0 && last <= at) ? out.archived : out.off).push(id);
+  }
+  return out;
+}
+// An absolute folder path of any OS: "/x", "C:\x" or "C:/x", "\\server\x" (the sandbox has no node:path).
+const isAbsFolder = (p) => typeof p === "string" && /^(\/|[A-Za-z]:[\\/]|\\\\)/.test(p);
+// The key two spellings of one folder share: no trailing slash; a drive-letter path ignores case and the slash kind.
+const folderKey = (p) => {
+  const s = p.replace(/[\\/]+$/, "");
+  return /^[A-Za-z]:/.test(p) ? (s.replace(/\\/g, "/") || p.slice(0, 2)).toLowerCase() : s || p.slice(0, 1);
+};
+// #192: rooms of one project folder become ONE room: {fromId: intoId} for every OFF room that shares its folder with another room. Two LIVE rooms are never merged and a live room is never
+// merged away; the target is the live room with the newest activity (else the off room with the newest; a tie takes the smaller id). Ids without an absolute folder and "PO 모름" never merge. No chains.
+function mergeRooms({ ids = [], folderById = {}, liveIds = [], lastMsById = {} } = {}) {
+  const live = new Set(liveIds ?? []);
+  const groups = new Map();
+  for (const id of new Set(ids ?? [])) {
+    const folder = folderById?.[id];
+    if (!id || id === PO_OTHER || !isAbsFolder(folder)) continue;
+    const key = folderKey(folder);
+    groups.set(key, [...(groups.get(key) ?? []), id]);
+  }
+  const alias = {};
+  const ms = (id) => Number(lastMsById?.[id]) || 0;
+  for (const group of groups.values()) {
+    if (group.length < 2) continue;
+    const pool = group.some((id) => live.has(id)) ? group.filter((id) => live.has(id)) : group;
+    const target = pool.reduce((best, id) => (ms(id) > ms(best) || (ms(id) === ms(best) && id < best) ? id : best));
+    for (const id of group) if (id !== target && !live.has(id)) alias[id] = target;
+  }
+  return alias;
+}
+// The PO history {id: lines} with the lines of every merged-away room moved into its target (sorted by ms, identical ts+kind+text lines once). The input is not changed.
+function mergePoData(po, alias) {
+  const src = po ?? {}, from = Object.keys(alias ?? {}).filter((id) => Array.isArray(src[id]));
+  if (!from.length) return src;
+  const out = {};
+  for (const [id, lines] of Object.entries(src)) if (!Object.hasOwn(alias, id)) out[id] = lines;
+  const into = {};
+  for (const id of from) (into[alias[id]] ??= []).push(...src[id]);
+  for (const [to, extra] of Object.entries(into)) {
+    const seen = new Set(), all = [];
+    for (const x of [...(out[to] ?? []), ...extra]) {
+      const key = `${x?.ts}|${x?.kind}|${x?.text}`;
+      if (!seen.has(key)) { seen.add(key); all.push(x); }
+    }
+    out[to] = all.sort((a, b) => (Number(a?.ms) || 0) - (Number(b?.ms) || 0));
+  }
+  return out;
 }
 // #57: an answer-box draft of a leader that stopped waiting is cleared only after the leader has been gone for DRAFT_GRACE_MS (a leader
 // missing from one poll must not wipe what the person was typing). `seen`: leader -> last ms it was waiting. -> the leaders to clear.
@@ -1558,6 +1666,7 @@ function timeline(room, leaders, says, mine, waits = [], now = 0) {
   const about = new Map();
   const coveredReports = new Set(); // indexes into `out` of the reports an hc copy was matched to
   const fwdOf = new Map(); // desk record -> the forwards of the hook line it matched (the hook line is not drawn then, so the mark moves onto the desk bubble)
+  if (room && room !== PO_OTHER) for (const b of sessionBreaks(says)) out.push({ key: `sep|${b.ms}`, who: "sep", ms: b.ms, ts: b.ts, text: "새 세션 시작", wait: true }); // #192: a divider where a new Claude session began (wait: it never counts as unread)
   if (room && room !== PO_OTHER) for (const x of says ?? []) {
     if (x.me) {
       // #87: the PO hook also records a leader's report that arrived as `<hc from=...>`; the report is already on the desk (card or notice), so that copy is not a bubble of the person. One report covers one such line.
@@ -2867,9 +2976,12 @@ function restartClaudeTerm(r) {
     turn: Number.isFinite(turn) ? turn : null,
   };
 }
+// #192: Claude is gone from a PO terminal that stayed: a live shell with no claude in front and not working or blocked. Anything unreadable or unsure is false (the room stays live).
+const claudeGone = (term) => Boolean(term && term.live && term.shell && !term.pid && term.status !== "working" && term.status !== "blocked");
 // Why the button cannot be pressed / the run cannot start ("" when it can). "working" is allowed (Esc stops the turn first, the confirm line warns). `running` = any restart of
 // this room runs now. `term` (restartClaudeTerm) is checked when given: undefined = not read yet (the button), null = could not be read.
-function restartClaudeBlock({ po = "", status = "", running = false, term } = {}) {
+// `gone` (#192, claudeGone(term)): Claude is already gone from the shell, so no claude in front is expected.
+function restartClaudeBlock({ po = "", status = "", running = false, term, gone = false } = {}) {
   const s = String(status || term?.status || "").trim().toLowerCase();
   if (!po) return "PO 터미널을 찾지 못했습니다";
   if (running) return "이 PO를 재시작하는 중입니다";
@@ -2878,16 +2990,17 @@ function restartClaudeBlock({ po = "", status = "", running = false, term } = {}
   if (term === null) return "PO 터미널의 상태를 읽지 못했습니다";
   if (!term.live) return "PO 터미널이 실행 중이 아닙니다";
   if (!term.shell || !term.keep) return "이 터미널은 Claude가 끝나면 터미널이 닫힙니다(셸에서 실행한 터미널만 새로 시작할 수 있습니다)";
-  if (!term.pid) return "Claude가 이 터미널에서 실행 중이 아닙니다";
+  if (!term.pid && !gone) return "Claude가 이 터미널에서 실행 중이 아닙니다";
   if (!term.cwd) return "Claude가 실행 중인 폴더를 알 수 없어 새로 시작할 수 없습니다";
   return "";
 }
 // The confirm sentence: what happens, what stays, the warnings (busy PO, a typed draft) and what still waits on the person.
-function restartClaudeConfirm({ status = "", decisions = 0, verifies = 0, remote = false } = {}) {
+function restartClaudeConfirm({ status = "", decisions = 0, verifies = 0, remote = false, gone = false } = {}) {
   const d = Math.max(0, Number(decisions) || 0), v = Math.max(0, Number(verifies) || 0);
   const busy = String(status ?? "").trim().toLowerCase() === "working" ? "PO가 지금 일하는 중입니다 — 하던 작업은 먼저 멈춘(Esc) 뒤에 새로 시작합니다. " : "";
   const wait = d + v ? `결정 대기 ${d}건 · 확인 대기 ${v}건이 있습니다(새로 시작해도 리더 쪽 대기는 그대로입니다).` : "결정·확인 대기는 없습니다.";
   const rc = remote ? "원격 연결(Remote Control)이 켜져 있어 다시 켭니다." : "";
+  if (gone) return `Claude가 꺼진 이 터미널에서 Claude를 새로 실행한 뒤 /PO를 보냅니다. 이 방의 대화 기록은 그대로 두고 "새 세션 시작" 구분선 아래로 이어집니다. 역할 라벨(role=po)은 그대로 남습니다. ${rc ? `${rc} ` : ""}입력칸에 쓰던 글은 사라집니다. ${wait}`;
   return `${busy}이 터미널의 Claude를 종료(/exit)하고, 같은 터미널에서 Claude를 새로 실행한 뒤 /PO를 보냅니다. 지금 대화는 이어지지 않고 새 대화로 시작합니다(맥락을 비우는 용도). 역할 라벨(role=po)은 그대로 남습니다. ${rc ? `${rc} ` : ""}입력칸에 쓰던 글은 사라집니다. ${wait}`;
 }
 // The line typed into the shell after claude exited ("" when the folder is not usable): cd to the folder claude ran in and start a fresh claude there; when remote control was on,
@@ -3111,7 +3224,7 @@ function runShell(cmd, cwd, opts = {}) {
   });
   return Promise.all([ran, account]).then(([r, a]) => ({ cmd, dir, fellBack, ...r, account: a }));
 }
-module.exports = { ROLES, roleOf, leaderAbove, STEP_MAX, stepLine, stepFromGet, stepTargets, subRunning, elapsedText, subBubble, subSummary, SUB_TASK_MAX, crewRows, taskId, isDoneCard, doneResult, foldRuns, foldLabel, fwdHash, fwdMarks, ROOM_W_MIN, ROOM_W_MAX, ROOM_W_KEY, roomWidth, soloMode, soloTerm, soloRooms, STOP_LOCK_MS, stopBlock, stopLocked, stopKey, stopWorking, hookProved, initial, cutPoint, cutHead, cutTail, wellFormed, CLIP_TEXT_MAX, clipText, bangCommand, shellIntent, SHELL_TIMEOUT_MS, SHELL_OUT_MAX, SHELL_TIMEOUT_NOTE, shellClip, shellBubble, ghAccountLabel, runShell, promptInput, promptParse, DEFAULT_NAMES, setNames, plainNames, loadNames, isAgentName, isHubTerm, isAgentTerm, labelOf, mentionRe, COST_PRICES, COST_BIG_PROMPT, COST_READ_MAX, COST_IDS, COST_CACHE, PO_SESSION_DIR, modelKey, costTokens, costUsd, costFold, costFresh, costRead, subagentFiles, poSessionFile, sessionRecord, writePoSession, readPoSession, poCosts, costLabel, costTip, handoffFile, readHandoff, HANDOFF_MAX, RESTART_STEPS, RESTART_WAIT_MS, RESTART_POLL_MS, RESTART_CLEAR_MS, RESTART_MARK, restartBlock, handoffAsk, restartConfirm, restartSteps, restartNoteFresh, restartPoll, restartSendResult, restartTerm, restartSendBlock, restartClearState, restartDraft, RESTART_DRAFT_MS, restartSubmitCheck, restartClearCheck, restartClaudeTerm, restartClaudeBlock, restartClaudeConfirm, restartClaudeLine, restartClaudeSteps, shellSendResult, claudeCwdOk, RESTART_REC_MS, SEND_PROOF_BACK_MS, USAGE_FILE, USAGE_REFRESH_MS, USAGE_STALE_MS, USAGE_WARN, USAGE_TRACK_W, USAGE_TRACK_H, usageFill, usageLeft, parseUsage, usageTip, unwrapTags, clipLong, moreLabel, LONG_LINES, LONG_CHARS, mdText, mdBlocks, MD_ITEM, IMG_TOTAL_MAX, pruneImages, diagAppend, DIAG_MAX, appRoot, imgRel, fitImg, bubbleWidth, imgSize, imageDims, imgDir, sniffExt, saveImage, importImage, clipImage, transcriptImages, pendingImagePids, MAX_IMG_BYTES, imgOk, imgLine, splitImgs, bubbleParts, MAX_IMGS, MAX_FILES, fileLine, FILE_LINE, fileOk, fileName, splitFiles, attachParts, sizeText, fileExt, sanitizeFileName, fileDir, saveFile, importFile, pruneFiles, clipFiles, parseUriList, MAX_FILE_BYTES, FILE_TOTAL_MAX, pinStep, CUT_MS, renderCut, PIN_SLACK, JUMP_MIN, jumpShown, INPUT_MAX_LINES, quietNow, PO_OTHER, cleanPoId, poId, poProject, poList, poFile, leaderOwner, choosePick, composeChat, parseMention, enterIntent, needsNewline, strayBreak, imeHold, holdShown, strayHeld, editCore, strayAt, withoutAt, replacedAt, enterPending, atTextEnd, HELD_BREAK_MS, TL_GAP_MS, timeline, groupTimeline, unreadCount, seenNext, CHAT_FILTERS, filterEntries, filterCounts, decisionClosed, tlKey, tlFollow, atBottom, chatHtml, chatRecord, setChatStatus, mineNote, mineActs, ENTER_TTL_MS, liveStatus, badgeTurn, cleanText, promptTail, promptSame, PROMPT_TIMER, typingNow, workStates, typingLabel, LABEL_BLOCKED, LABEL_WORKING, LABEL_TEAM, LABEL_GRACE, selRangeOf, bubbleCap, chatColW, BUBBLE_SHARE, BUBBLE_SIDE, typingSync, leaderSaid, graceKey, busyAddrs, TYPING_GRACE_MS, statusSig, promptOptions, promptSig, inputHas, keepWaiting, snapBase, snapStep, SNAP_TTL_MS, tlId, CHAT_KINDS, CHAT_STATUS, dockTarget, decisionOptions, poRecommend, decisionLayout, decisionView, mdPlain, decisionHints, mentionQuery, leaderMenu, chatTarget, parsePoLines, hookLine, readPo, markAnswered, waitingKind, leaderName, rememberNames, liveName, parseBody, toParts, escapeHtml, inlineSegs, linkLabel, linkRef, enrich, parseLines, openAsk, summarize, collect, findPo, answerLine, inboxDir, KINDS, pinCall, COST_KRW_RATE, COST_KRW_NOTE, sendFollow, SEND_FOLLOW_MS, settlePick, staleDrafts, PICK_GRACE_MS, DRAFT_GRACE_MS, DRAFT_KEY_MS, draftWiped, swapDraft, ROOM_DRAFTS_MAX, entryLeader, roomLeaders, settleLeader, aliveLeaders, leaderEntries, roomWorking, REMOTE_CMD, REMOTE_POLLS, REMOTE_POLL_MS, remoteBlock, remoteScreen, remoteNote, SOLO_DIR, soloEnabled, readSolo, setSolo, SOLO_FLAG, soloFile, decisionGroups, groupAnswer, dropChat, REMOTE_DIR, remoteRecFile, termPid, procStart, bridgeState, readRemoteRec, clearRemote, markRemote, checkRemote, remoteRooms, FONT_BASE, FONT_KEY, FONT_MIN, FONT_MAX, fontOverride, fontScale, NOTICE_KINDS, isNotice, noticeText, hcSender, HC_REPORT_MS, hcSame, CHAT_DRAFT_FILE, DRAFT_FOCUS_MS, DRAFT_KEEP_MS, chatDraftPath, chatDraftSnap, chatDraftWrite, chatDraftRead, chatDraftPart, DRAFT_PART_STALE_MS, shellRunningText };
+module.exports = { ROLES, roleOf, leaderAbove, STEP_MAX, stepLine, stepFromGet, stepTargets, subRunning, elapsedText, subBubble, subSummary, SUB_TASK_MAX, crewRows, taskId, isDoneCard, doneResult, foldRuns, foldLabel, fwdHash, fwdMarks, ROOM_W_MIN, ROOM_W_MAX, ROOM_W_KEY, roomWidth, soloMode, soloTerm, soloRooms, STOP_LOCK_MS, stopBlock, stopLocked, stopKey, stopWorking, hookProved, initial, cutPoint, cutHead, cutTail, wellFormed, CLIP_TEXT_MAX, clipText, bangCommand, shellIntent, SHELL_TIMEOUT_MS, SHELL_OUT_MAX, SHELL_TIMEOUT_NOTE, shellClip, shellBubble, ghAccountLabel, runShell, promptInput, promptParse, DEFAULT_NAMES, setNames, plainNames, loadNames, isAgentName, isHubTerm, isAgentTerm, labelOf, mentionRe, COST_PRICES, COST_BIG_PROMPT, COST_READ_MAX, COST_IDS, COST_CACHE, PO_SESSION_DIR, modelKey, costTokens, costUsd, costFold, costFresh, costRead, subagentFiles, poSessionFile, sessionRecord, writePoSession, readPoSession, transcriptCwd, roomFolder, roomFolders, mergeRooms, mergePoData, poCosts, costLabel, costTip, handoffFile, readHandoff, HANDOFF_MAX, RESTART_STEPS, RESTART_WAIT_MS, RESTART_POLL_MS, RESTART_CLEAR_MS, RESTART_MARK, restartBlock, handoffAsk, restartConfirm, restartSteps, restartNoteFresh, restartPoll, restartSendResult, restartTerm, restartSendBlock, restartClearState, restartDraft, RESTART_DRAFT_MS, restartSubmitCheck, restartClearCheck, restartClaudeTerm, restartClaudeBlock, restartClaudeConfirm, restartClaudeLine, restartClaudeSteps, shellSendResult, claudeCwdOk, RESTART_REC_MS, SEND_PROOF_BACK_MS, USAGE_FILE, USAGE_REFRESH_MS, USAGE_STALE_MS, USAGE_WARN, USAGE_TRACK_W, USAGE_TRACK_H, usageFill, usageLeft, parseUsage, usageTip, unwrapTags, clipLong, moreLabel, LONG_LINES, LONG_CHARS, mdText, mdBlocks, MD_ITEM, IMG_TOTAL_MAX, pruneImages, diagAppend, DIAG_MAX, appRoot, imgRel, fitImg, bubbleWidth, imgSize, imageDims, imgDir, sniffExt, saveImage, importImage, clipImage, transcriptImages, pendingImagePids, MAX_IMG_BYTES, imgOk, imgLine, splitImgs, bubbleParts, MAX_IMGS, MAX_FILES, fileLine, FILE_LINE, fileOk, fileName, splitFiles, attachParts, sizeText, fileExt, sanitizeFileName, fileDir, saveFile, importFile, pruneFiles, clipFiles, parseUriList, MAX_FILE_BYTES, FILE_TOTAL_MAX, pinStep, CUT_MS, renderCut, PIN_SLACK, JUMP_MIN, jumpShown, INPUT_MAX_LINES, quietNow, PO_OTHER, cleanPoId, poId, poProject, poList, poFile, leaderOwner, choosePick, composeChat, parseMention, enterIntent, needsNewline, strayBreak, imeHold, holdShown, strayHeld, editCore, strayAt, withoutAt, replacedAt, enterPending, atTextEnd, HELD_BREAK_MS, TL_GAP_MS, timeline, groupTimeline, unreadCount, seenNext, CHAT_FILTERS, filterEntries, filterCounts, decisionClosed, tlKey, tlFollow, atBottom, chatHtml, chatRecord, setChatStatus, mineNote, mineActs, ENTER_TTL_MS, liveStatus, badgeTurn, cleanText, promptTail, promptSame, PROMPT_TIMER, typingNow, workStates, typingLabel, LABEL_BLOCKED, LABEL_WORKING, LABEL_TEAM, LABEL_GRACE, selRangeOf, bubbleCap, chatColW, BUBBLE_SHARE, BUBBLE_SIDE, typingSync, leaderSaid, graceKey, busyAddrs, TYPING_GRACE_MS, statusSig, promptOptions, promptSig, inputHas, keepWaiting, snapBase, snapStep, SNAP_TTL_MS, tlId, CHAT_KINDS, CHAT_STATUS, dockTarget, decisionOptions, poRecommend, decisionLayout, decisionView, mdPlain, decisionHints, mentionQuery, leaderMenu, chatTarget, parsePoLines, hookLine, readPo, markAnswered, waitingKind, leaderName, rememberNames, liveName, parseBody, toParts, escapeHtml, inlineSegs, linkLabel, linkRef, enrich, parseLines, openAsk, summarize, collect, findPo, answerLine, inboxDir, KINDS, pinCall, COST_KRW_RATE, COST_KRW_NOTE, sendFollow, SEND_FOLLOW_MS, settlePick, staleDrafts, PICK_GRACE_MS, DRAFT_GRACE_MS, DRAFT_KEY_MS, draftWiped, swapDraft, ROOM_DRAFTS_MAX, ROOM_ARCHIVE_DAYS, sessionBreaks, offRooms, claudeGone, entryLeader, roomLeaders, settleLeader, aliveLeaders, leaderEntries, roomWorking, REMOTE_CMD, REMOTE_POLLS, REMOTE_POLL_MS, remoteBlock, remoteScreen, remoteNote, SOLO_DIR, soloEnabled, readSolo, setSolo, SOLO_FLAG, soloFile, decisionGroups, groupAnswer, dropChat, REMOTE_DIR, remoteRecFile, termPid, procStart, bridgeState, readRemoteRec, clearRemote, markRemote, checkRemote, remoteRooms, FONT_BASE, FONT_KEY, FONT_MIN, FONT_MAX, fontOverride, fontScale, NOTICE_KINDS, isNotice, noticeText, hcSender, HC_REPORT_MS, hcSame, CHAT_DRAFT_FILE, DRAFT_FOCUS_MS, DRAFT_KEEP_MS, chatDraftPath, chatDraftSnap, chatDraftWrite, chatDraftRead, chatDraftPart, DRAFT_PART_STALE_MS, shellRunningText };
 
 if (require.main === module) {
   // `node inbox.cjs`            -> the panel's data (JSON)
@@ -3142,6 +3255,7 @@ if (require.main === module) {
   else if (cmd === "addimg") process.stdout.write(JSON.stringify(shown(importImage(arg))));
   else if (cmd === "addfile") { const p = importFile(arg); let size = 0; try { size = fs.statSync(p).size; } catch {} process.stdout.write(JSON.stringify(p ? { path: p, name: fileName(p), size } : { path: null })); } // #179: a copy of the (non-picture) file f in data/inbox/file/
   else if (cmd === "clipfiles") process.stdout.write(JSON.stringify({ paths: clipFiles() })); // #179: the files on the clipboard (absolute paths)
+  else if (cmd === "room-folders") process.stdout.write(JSON.stringify(roomFolders(inboxDir()))); // #192: {po id: folder of its last session}
   else if (cmd === "subagents") { let r = {}; try { r = require("./subagents.cjs").readAll(inboxDir()); } catch {} process.stdout.write(JSON.stringify(r)); } // {<terminal id>: [{id, type, state, started, ended}]} (#160)
   else process.stdout.write(JSON.stringify(collect()));
 }

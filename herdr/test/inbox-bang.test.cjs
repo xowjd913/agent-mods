@@ -343,7 +343,7 @@ const realSend = (raw, { known = [] } = {}) => {
   const self = {
     ...m, pics: [], menu: null,
     chat: { content: () => ({ text: raw, tokens: [] }), set_value() {} },
-    view: () => ({ pick: "po-room", terms: [] }),
+    view: () => ({ pick: "po-room", terms: [], tabs: [] }),
     say: (t) => log.say.push(t),
     sendBang: (c, po, p, pics) => log.bang.push({ po, p, pics }),
     deliver: (po, line, c, rec) => { log.deliver.push({ po, line, rec }); return "sent"; },
