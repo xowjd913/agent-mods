@@ -140,6 +140,13 @@ test("여는 결정: 실행 비트가 있고 문서 확장자가 아니면 보�
   assert.equal(I.openPathPlan("/a/runme", exe, "win32"), "open"); // no executable bit on Windows
 });
 
+test("여는 결정: 운영체제가 열 때 실행하는 형식도 보여 주기만 한다", () => {
+  const plain = { exists: true, isDir: false, mode: 0o644 };
+  for (const [ext, platform] of [["scr", "win32"], ["reg", "win32"], ["hta", "win32"], ["url", "win32"], ["appref-ms", "win32"], ["psm1", "win32"], ["terminal", "darwin"], ["fileloc", "darwin"], ["workflow", "darwin"], ["desktop", "linux"], ["appimage", "linux"], ["run", "linux"]])
+    assert.equal(I.openPathPlan(`/a/b.${ext}`, plain, platform), "reveal", ext);
+  assert.equal(I.openPathPlan("/a/b.scpt", plain, "darwin"), "open");
+});
+
 test("명령은 인자 배열로만 만들고 셸 문자열은 쓰지 않는다", () => {
   assert.deepEqual(I.openPathCommand("open", "/a b/c.md", "darwin"), { cmd: "open", args: ["/a b/c.md"] });
   assert.deepEqual(I.openPathCommand("folder", "/a b", "darwin"), { cmd: "open", args: ["/a b"] });

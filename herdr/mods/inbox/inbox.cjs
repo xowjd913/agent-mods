@@ -3469,7 +3469,8 @@ function runShell(cmd, cwd, opts = {}) {
   return Promise.all([ran, account]).then(([r, a]) => ({ cmd, dir, fellBack, ...r, account: a }));
 }
 // ---- #202: `open-path <path>`: what a click on a path link does. A file is never run: a script, app or installer is only shown in the file manager.
-const OPEN_NEVER = /\.(?:sh|command|tool|app|pkg|exe|bat|cmd|ps1|vbs|js|msi|lnk|jar|py)$/i; // revealed, never opened
+// revealed, never opened: scripts, apps, installers and every type the OS runs or follows when it is opened (Windows, macOS, Linux)
+const OPEN_NEVER = /\.(?:sh|command|tool|app|pkg|mpkg|exe|bat|cmd|ps1|psm1|psd1|vbs|vbe|js|jse|wsf|wsh|ws|msi|msp|mst|lnk|jar|py|com|scr|pif|hta|msc|cpl|reg|inf|scf|appref-ms|application|gadget|url|website|library-ms|settingcontent-ms|diagcab|terminal|fileloc|inetloc|action|workflow|desktop|run|bin|appimage)$/i;
 const OPEN_NEVER_DIR = /\.(?:app|workflow|scptd|prefpane|saver)$/i; // folders that `open` would launch
 const OPEN_DOC = /\.(?:md|markdown|txt|log|pdf|png|jpe?g|gif|webp|svg|json|csv|tsv|ya?ml|toml|xml|html?|rtf|docx?|xlsx?|pptx?)$/i;
 const OPEN_ROOT = /^(?:\/|[A-Za-z]:[\\/]?)$/;
