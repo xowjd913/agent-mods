@@ -102,3 +102,31 @@ test("the new pure helpers are byte-identical in main.js and inbox.cjs (the chat
   assert.equal(block(MAIN), block(CJS));
   for (const name of ["sessionBreaks", "offRooms", "claudeGone", "ROOM_ARCHIVE_DAYS"]) assert.ok(block(MAIN).includes(name), name);
 });
+
+test("restartClaudeBlock / restartClaudeConfirm: a gone Claude (shell in front) may start fresh, and the confirm text says the room continues", () => {
+  const term = { live: true, shell: true, keep: true, pid: 0, cwd: "/p", turn: 0 };
+  const B = I.restartClaudeBlock;
+  assert.ok(B({ po: "p", term }), "without `gone`, a shell with no claude is still refused");
+  assert.equal(B({ po: "p", term, gone: true }), "");
+  const C = I.restartClaudeConfirm;
+  assert.match(C({ gone: true }), /새 세션 시작/);
+  assert.doesNotMatch(C({}), /새 세션 시작/);
+});
+
+test("main.js wiring: archive key, off hints, divider row, gone detection, gone path of the Claude restart", () => {
+  assert.match(MAIN, /const ARCHIVE_KEY = "inbox\.archive"/);
+  assert.match(MAIN, /ROOM_OFF_HINT = "PO가 꺼져 있습니다\. Claude를 새로 시작하면 이어서 대화할 수 있어요"/);
+  assert.match(MAIN, /if \(e\.who === "sep"\) return this\.sepRow\(t, e\)/);
+  assert.match(MAIN, /this\.loadGone\?\.\(cx, terms\)/);
+  assert.match(MAIN, /this\.roomLife\(pos, leaders, reps, asks, hasOther, now\)/);
+  assert.match(MAIN, /\.child\(off \? this\.offInput\(t\) : Textarea\.new\(this\.chat\)/); // the draft stays in this.chat
+  assert.match(MAIN, /if \(v\.tabs\.find\(\(x\) => x\.id === v\.pick\)\?\.off\) \{ this\.say\(ROOM_OFF_HINT, true\)/); // sendChat refuses an off room
+  assert.match(MAIN, /\.when\(Boolean\(x\.off\), \(s\) => s\.opacity\(0\.6\)\)/);
+  assert.match(MAIN, /this\.archiveRoom\(v\.pick, c\)/);
+  assert.match(MAIN, /this\.restoreRoom\(v\.pick, c\)/);
+  const flow = MAIN.slice(MAIN.indexOf("  async claudeFlow("), MAIN.indexOf("  // The strip above the chat box during a Claude fresh start"));
+  assert.match(flow, /const gone = claudeGone\(term\)/);
+  assert.match(flow, /restartClaudeBlock\(\{ po, term, gone \}\)/);
+  assert.match(flow, /if \(!gone\) \{\n\s+const ex = await this\.sendLine\(po, "\/exit"/); // nothing is /exit-ed when Claude is already gone
+  assert.match(flow, /this\.goneAt\.delete\(po\)/);
+});
