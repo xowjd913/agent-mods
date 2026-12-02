@@ -1126,6 +1126,24 @@ function decisionViewRaw(body) {
   }
   return { intro: segs[0].lines.join("\n").trim(), groups: out };
 }
+// #204: a decision card with options folds like the other long reports. `dropHeadLine(q, head)`: the text without its first line when that line only repeats the
+// card's heading. decisionFoldPlan(view, head) -> { multi, intro, groups: [{ q, tail, lead, rest }], foldable }: per group the question `q` split into
+// its last non-empty line `tail` (the ask right above the options, always drawn) and `lead` (the background before it); `intro` and `rest` come from the view.
+// Collapsed, a card draws the tails and the option cards and hides intro, lead and rest; expanded it draws everything. `foldable` = something is hidden then.
+const dropHeadLine = (q, head) => { const ls = String(q ?? "").split("\n"); return head && mdPlain(ls[0]).replace(/^[#>\s*-]+/, "").trim() === head ? ls.slice(1).join("\n").trim() : String(q ?? "").trim(); };
+function decisionFoldPlan(view, head) {
+  const gs = view?.groups ?? [];
+  const multi = gs.length > 0 && gs[0].label !== "";
+  const intro = dropHeadLine(view?.intro, head);
+  const groups = gs.map((g, gi) => {
+    const q = gi === 0 && !multi ? dropHeadLine(g.question, head) : String(g.question ?? "").trim();
+    const ls = q.split("\n");
+    let at = ls.length - 1;
+    while (at > 0 && !ls[at].trim()) at--;
+    return { q, tail: ls[at].trim(), lead: ls.slice(0, at).join("\n").trim(), rest: String(g.rest ?? "").trim() };
+  });
+  return { multi, intro, groups, foldable: Boolean(intro) || groups.some((g) => Boolean(g.lead) || Boolean(g.rest)) };
+}
 // What a decision report offers when it has no "N안:" lines (#62): its "추천: ..." and "답: ..." lines, shown on the card without opening it,
 // and the quoted answers after "답:" ("둘 다 진행" / "#59만" / "보류", also “…” and 「…」) as answer buttons when there are at least two.
 // Read strictly from the body; "답" must start a word (not "정답:" / "답변:"). The "추천" line may carry the "답:" part after it on the same line.
@@ -1770,7 +1788,7 @@ const INPUT_MAX_LINES = 4;
 // send (`at` = when it was sent, 0 = none) goes to the end once.
 const SEND_FOLLOW_MS = 5000;
 const sendFollow = (at, now, key, seen) => Number(at) > 0 && now - Number(at) < SEND_FOLLOW_MS && key !== (seen ?? "");
-// ScrollHandle.scroll_to_item(i) reveals that row with the smallest scroll, so on a row TALLER than the viewport (an expanded long bubble, #54)
+// ScrollHandle.scroll_to_item with an index reveals that row with the smallest scroll, so on a row TALLER than the viewport (an expanded long bubble, #54)
 // it lands on the row's top, then on its bottom, then on its top again: every call flips the view. A re-pin call is therefore made only while the
 // view is not at its end AND the content grew since the last call (`seen` = the content height at that call): within PIN_SLACK of the end, with
 // nothing new to catch up on, a view stays where it is (a call there would flip it just the same).
@@ -1785,6 +1803,17 @@ const renderCut = (open, now, ms = CUT_MS) => Number(open) > 0 && now - Number(o
 const SEL_HOLD_MS = 120000, PRESS_HOLD_MS = 8000;
 // st = {sel: a selection is settled, selAt, press: the pointer is down in the list, pressAt}. While true, background redraws wait.
 const quietNow = (st, now) => Boolean((st?.sel && now - (st.selAt || 0) < SEL_HOLD_MS) || (st?.press && now - (st.pressAt || 0) < PRESS_HOLD_MS));
+// #204: a row of the timeline list reports a new height (size-change event, after layout). A tall row can lay out much shorter for a moment (fresh text views) and
+// re-expand: gpui clamps the offset to the short content, so the view ends up above the end until the late 60/220/250ms catch-ups. A view that is pinned (and not in
+// the 더 보기/자세히 hold, not under a drag/selection) goes back to the end sentinel at once; one the person scrolled up from does not move. `prev` = this row's
+// last height (0/missing = first report: nothing to compare), `h` = its height now; both are the row's own numbers (never mixed with the scroll handle's).
+// -> { go: scroll to the end now, drop: the row fell by more than ROW_DROP_LOG (worth a diag line) }
+const ROW_DROP_LOG = 200, ROW_MOVE = 1, ROW_LOG_MS = 2000;
+function sizeFollow(o) {
+  const prev = Number(o?.prev), h = Number(o?.h);
+  if (!(prev > 0) || !Number.isFinite(h)) return { go: false, drop: false };
+  return { go: Math.abs(h - prev) > ROW_MOVE && Boolean(o?.pinned) && !o?.reading && !o?.quiet, drop: prev - h > ROW_DROP_LOG };
+}
 
 // A TextView selection event -> {start, end} (UTF-16 offsets into the Markdown source), or null when it carries no usable range.
 // `len` is the length of the string the view was given: a range past it belongs to an older text and is dropped.
@@ -5253,12 +5282,16 @@ export default class Inbox extends View {
 
   // A speech bubble. Reports with more than a line start collapsed; "자세히" / "접기" flips it (kept per card in shared state).
   bubble(t, s, it, accent, a, poRec = 0) {
-    const view = it.kind === "decision" ? decisionView(it.body) : null; // options found (#152): drawn as rows, never collapsed
+    const view = it.kind === "decision" ? decisionView(it.body) : null; // options found (#152): drawn as rows
+    // #204: a decision with options folds too (the option cards stay drawn, only the background/intro and the tail text fold); one with nothing to hide has no toggle
+    const dplan = view ? decisionFoldPlan(view, mdPlain(it.head || "").trim()) : null;
     const open = it.long && !view && this.isOpen(s, it);
+    const dopen = Boolean(dplan?.foldable) && this.isOpen(s, it); // the same shared state as `open`, for a decision card
     const id = `b-${s.leader}-${it.ts}`;
-    const toggle = it.long && !view ? div().id(`tg-${s.leader}-${it.ts}`).flex_none().px(8).h(fz(20)).rounded(10).flex().items_center().text_size(fz(10.5)).cursor_pointer().bg(t.raised)
+    const mkToggle = (on) => div().id(`tg-${s.leader}-${it.ts}`).flex_none().px(8).h(fz(20)).rounded(10).flex().items_center().text_size(fz(10.5)).cursor_pointer().bg(t.raised)
       .border(1).border_color(t.border).text_color(t.muted).hover((x) => x.bg(t.hover).text_color(t.foreground)).on_mouse_down("left", stop)
-      .on_click((_e, c) => { this.toggleOpen(s, it); this.reveal(this.spot(s, it)); c.notify(); }).child(open ? "접기" : "자세히") : null;
+      .on_click((_e, c) => { this.holdReading(); this.toggleOpen(s, it); this.reveal(this.spot(s, it)); c.notify(); }).child(on ? "접기" : "자세히");
+    const toggle = it.long && !view ? mkToggle(open) : dplan?.foldable ? mkToggle(dopen) : null;
     const box = v_flex().min_w(0).px(12).py(9).gap(6).rounded(12).bg(accent ? accent + "1f" : t.raised).border(1).border_color(accent ? accent + "55" : t.border)
       .text_size(fz(12.5)).text_color(t.foreground);
     const headline = it.head || it.lead || it.title;
@@ -5287,10 +5320,14 @@ export default class Inbox extends View {
 
   // A decision report with options (#152): the question on top, then one card per option (the "N안" badge, the text, its detail, a 추천 tag and
   // accent on the recommended one). While the ask is open (`a`) a press on a card sends "N안 선택" (several questions: picks it, see pickGroup).
+  // #204: `open` = the card's 자세히 state (read here from the shared state, same as bubble()). Collapsed (not open, and something to hide): the heading, each question's last line, the option
+  // cards and their 추천 tags/reasons stay; the intro, the question's background lines and `rest` are left out. Open: all of it, as before.
   decisionBody(t, s, it, view, id, a, poRec = 0) {
     const head = mdPlain(it.head || "").trim();
-    const dropHead = (q) => { const ls = String(q ?? "").split("\n"); return head && mdPlain(ls[0]).replace(/^[#>\s*-]+/, "").trim() === head ? ls.slice(1).join("\n").trim() : String(q ?? "").trim(); };
-    const multi = view.groups.length > 0 && view.groups[0].label !== "";
+    const plan = decisionFoldPlan(view, head);
+    const open = plan.foldable && this.isOpen(s, it);
+    const folded = plan.foldable && !open;
+    const multi = plan.multi;
     const groups = multi ? decisionGroups(it.body) : [];
     const key = a ? this.askKey(a) : "";
     const picks = a && multi && this.gpick?.get(s.leader)?.key === key ? this.gpick.get(s.leader).picks : {};
@@ -5319,12 +5356,12 @@ export default class Inbox extends View {
         .on_click((_e, c) => (multi ? this.pickGroup(a, groups, g.label, o.n, c) : this.send(a, `${o.n}안 선택`, c, "choice")));
     };
     const out = v_flex().min_w(0).gap(8);
-    const intro = dropHead(view.intro);
-    const full = Boolean(a); // #171: only a card still asking is laid out as selectable markdown; an answered one is plain text (each TextView is costly for the host, and a room holds many cards)
+    const intro = plan.intro;
+    const full = Boolean(a) && !folded; // collapsed: a short clipped plain line (no TextView that could grow) // #171: only a card still asking is laid out as selectable markdown; an answered one is plain text (each TextView is costly for the host, and a room holds many cards)
     const prose = (k, src) => (full ? this.md(k, src) : div().max_h(fz(54)).overflow_hidden().child(mdPlain(src)));
-    if (intro) out.child(div().min_w(0).text_size(fz(12.5)).text_color(t.foreground).child(prose(`${id}-intro`, intro)));
+    if (intro && !folded) out.child(div().min_w(0).text_size(fz(12.5)).text_color(t.foreground).child(prose(`${id}-intro`, intro)));
     view.groups.forEach((g, gi) => {
-      const q = gi === 0 && !multi ? dropHead(g.question) : String(g.question ?? "").trim();
+      const q = folded ? plan.groups[gi].tail : plan.groups[gi].q;
       out.child(v_flex().min_w(0).gap(5)
         .when(multi, (el) => el.child(h_flex().min_w(0).gap(6).items_center()
           .child(div().flex_none().text_size(fz(12.5)).font_semibold().text_color(t.foreground).child(g.label))
@@ -5523,7 +5560,7 @@ export default class Inbox extends View {
           .children(Boolean(e.id) ? acts.map((k, i) => this.button(t, `ma-${k}-${e.id}`, ACT[k][0], ACT[k][2], { primary: i === 0, tip: ACT[k][1] })) : [])));
     }
     if (e.who === "po") {
-      return h_flex().flex_none().px(10).pt(top).gap(8).items_start()
+      return h_flex().id(`po-${id}`).flex_none().px(10).pt(top).gap(8).items_start()
         .child(e.head ? this.circle(t, t.working, "P") : div().flex_none().w(28))
         .child(v_flex().flex_1().min_w(0).gap(3)
           .when(e.head, (el) => el.child(h_flex().gap(6).items_center()
@@ -5613,7 +5650,7 @@ export default class Inbox extends View {
     }
     const sb = isSub ? subBubble(x, Date.now()) : null; // #181: a subagent's bubble says what it works on and for how long
     const who = po ? "" : isSub ? "서브에이전트" : crew ? "팀원" : "리더"; // who is working: the leader itself, a team member or a subagent
-    return h_flex().id(`typing-${tlId(x.who)}`).flex_none().px(10).pt(18).gap(8).items_start()
+    return this.track(h_flex().id(`typing-${tlId(x.who)}`).flex_none().px(10).pt(18).gap(8).items_start()
       .child(po ? this.circle(t, t.working, x.solo ? String(x.name).slice(0, 1).toUpperCase() : "P") : crew ? this.circle(t, color, x.glyph) : this.avatar(t, x.who.slice(2)))
       .child(v_flex().min_w(0).gap(3)
         .child(div().min_w(0).truncate().text_size(fz(12)).font_semibold().text_color(color).child(po && !x.solo ? "PO" : x.name))
@@ -5623,7 +5660,7 @@ export default class Inbox extends View {
             .when(Boolean(sb?.time), (el) => el.child(div().min_w(0).truncate().text_size(fz(10.5)).text_color(t.dim).child(sb.time)))
             .when(Boolean(step), (el) => el.child(div().min_w(0).truncate().text_size(fz(10.5)).text_color(t.dim).child(step)))
             .when(Boolean(subLine), (el) => el.child(div().min_w(0).truncate().text_size(fz(10.5)).text_color(t.dim).child(subLine))))
-          .child(x.label ? div().flex_none().text_size(fz(11)).text_color(x.label === LABEL_BLOCKED ? t.blocked : t.dim).child(x.label) : div())));
+          .child(x.label ? div().flex_none().text_size(fz(11)).text_color(x.label === LABEL_BLOCKED ? t.blocked : t.dim).child(x.label) : div()))), `y:${x.who}`); // #204
   }
 
   render(cx) {
@@ -5666,7 +5703,7 @@ export default class Inbox extends View {
         const k = this.spot(e.s, e.it);
         at.set(k, blocks.length);
       }
-      blocks.push(this.entryRow(t, e, v, cx));
+      blocks.push(this.track(this.entryRow(t, e, v, cx), `e:${e.key}`)); // #204: every list row reports its height
     });
     this.ph = { view: tv1 - tv0, tl: this.phTl, entries: Date.now() - tv1 }; // #195: where a slow draw spent its time (render() logs it)
     if (!blocks.length && v.pick && (v.filter !== "all" || v.who) && v.raw.length) {
@@ -5682,9 +5719,9 @@ export default class Inbox extends View {
     // messages, not what is happening), after the last message, and nothing else reads them (not the unread counts, not `seenNext`, not the
     // follow key, not the spot map).
     const hn = v.pick ? this.rs.get(v.pick)?.note : null; // the handoff note of a restart, as the PO's own bubble
-    if (hn?.text) blocks.push(this.entryRow(t, { key: `rs-note-${hn.ms}`, who: "po", head: true, ms: hn.ms, ts: "", text: `**인수인계 노트**\n\n${hn.text}`, to: "" }, v, cx));
+    if (hn?.text) blocks.push(this.track(this.entryRow(t, { key: `rs-note-${hn.ms}`, who: "po", head: true, ms: hn.ms, ts: "", text: `**인수인계 노트**\n\n${hn.text}`, to: "" }, v, cx), `n:rs-${hn.ms}`));
     const rn = v.pick ? this.remoteNoteRow(t, v.pick) : null; // the last "원격 연결 켜기" result, a system note
-    if (rn) blocks.push(rn);
+    if (rn) blocks.push(this.track(rn, `n:rc-${v.pick}`));
     for (const x of this.typing(v)) blocks.push(this.typingRow(t, x));
     // The END SENTINEL: an 8px row (the list's bottom padding) as the LAST direct child. Every "go to the newest" is scroll_to_item(this sentinel):
     // the smallest scroll that reveals a thin row at the very end is the exact bottom, whatever the height of the last bubble. scroll_to_item on
@@ -5693,6 +5730,7 @@ export default class Inbox extends View {
     // Follow the newest: a new message scrolls to the bottom when the room just opened or the person already was at the bottom;
     // a person who scrolled up keeps their place. The handle's numbers are those of the last layout.
     const key = tlKey(`${v.pick}~${v.filter}~${v.who}`, v.shown); // a new filter scrolls to the newest like a new room
+    if (this.rowRoom !== key.split("|")[0]) { this.rowRoom = key.split("|")[0]; this.rowH?.clear(); this.rowLog?.clear(); } // #204: the per-row heights belong to one room/filter
     this.lastIdx = Math.max(0, blocks.length - 1);
     if (this.scroll) {
       let atEnd = true;
@@ -5786,5 +5824,28 @@ export default class Inbox extends View {
       .when(Boolean(this.msg), (el) => el.child(h_flex().id("inbox-msg-layer").absolute().top(NOTICE_TOP).left(0).right(0).px(14).justify_center()
         .child(div().id("inbox-msg").max_w(NOTICE_MAX_W).px(12).py(5).rounded(6).bg(t.chrome).shadow_md().text_size(fz(11.5)).cursor_pointer().text_color(this.msg.bad ? t.blocked : t.working)
           .on_mouse_down("left", stop).on_click((_e, c) => { this.msg = null; c.notify(); }).tooltip("눌러서 닫기").child(soloWords(this.msg.text)))));
+  }
+
+  // #204: a 자세히/접기 click: the row is about to change height on purpose, so neither the size re-anchor nor the 250ms poll may pull the view to the end
+  // from the old layout (the pin is read afresh once the new content height lands, see pinTick).
+  holdReading() { try { this.reading = { ch: this.scroll.content_size().height, at: Date.now() }; } catch {} }
+  // #204: the row's element (it carries its own stable id) reports its height after every layout that changed it: its size-change event -> rowSize.
+  track(el, key) { return el.on_size_change((size, c) => this.rowSize(key, size?.height, c)); }
+  // #204: a row's height changed. While the view is pinned (and not held by a 더 보기/자세히 click or a drag/selection) go back to the end sentinel NOW: a tall row that
+  // laid out shorter for a frame made gpui clamp the offset, and without this the view hung above the end until the 60/220/250ms catch-ups scrolled it down again
+  // (the up-and-down jumping). An unpinned view (the person scrolled up) never moves. A big fall is written to diag.log (row hash, old -> new height, pinned).
+  rowSize(key, h, cx) {
+    try {
+      const rows = (this.rowH ??= new Map());
+      const prev = rows.get(key);
+      if (rows.size > 800 && !rows.has(key)) rows.clear(); // bounded: a room never holds that many rows
+      rows.set(key, h);
+      const f = sizeFollow({ pinned: Boolean(this.pin?.pinned), reading: Boolean(this.reading), quiet: quietNow(this.ui, Date.now()), prev, h });
+      if (f.drop) {
+        const log = (this.rowLog ??= new Map()), now = Date.now();
+        if (now - (log.get(key) ?? 0) >= ROW_LOG_MS) { log.set(key, now); this.diag(`row height fell: ${this.diagId(key)} ${Math.round(prev)} -> ${Math.round(h)} (pinned ${Boolean(this.pin?.pinned)}${f.go ? ", re-anchor" : ""})`); }
+      }
+      if (f.go && this.scroll) { this.scroll.scroll_to_item(this.lastIdx); try { cx.notify(); } catch {} }
+    } catch {}
   }
 }
