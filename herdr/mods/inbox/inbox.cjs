@@ -2901,7 +2901,8 @@ function restartClaudeTerm(r) {
 const claudeGone = (term) => Boolean(term && term.live && term.shell && !term.pid && term.status !== "working" && term.status !== "blocked");
 // Why the button cannot be pressed / the run cannot start ("" when it can). "working" is allowed (Esc stops the turn first, the confirm line warns). `running` = any restart of
 // this room runs now. `term` (restartClaudeTerm) is checked when given: undefined = not read yet (the button), null = could not be read.
-function restartClaudeBlock({ po = "", status = "", running = false, term } = {}) {
+// `gone` (#192, claudeGone(term)): Claude is already gone from the shell, so no claude in front is expected.
+function restartClaudeBlock({ po = "", status = "", running = false, term, gone = false } = {}) {
   const s = String(status || term?.status || "").trim().toLowerCase();
   if (!po) return "PO 터미널을 찾지 못했습니다";
   if (running) return "이 PO를 재시작하는 중입니다";
@@ -2910,16 +2911,17 @@ function restartClaudeBlock({ po = "", status = "", running = false, term } = {}
   if (term === null) return "PO 터미널의 상태를 읽지 못했습니다";
   if (!term.live) return "PO 터미널이 실행 중이 아닙니다";
   if (!term.shell || !term.keep) return "이 터미널은 Claude가 끝나면 터미널이 닫힙니다(셸에서 실행한 터미널만 새로 시작할 수 있습니다)";
-  if (!term.pid) return "Claude가 이 터미널에서 실행 중이 아닙니다";
+  if (!term.pid && !gone) return "Claude가 이 터미널에서 실행 중이 아닙니다";
   if (!term.cwd) return "Claude가 실행 중인 폴더를 알 수 없어 새로 시작할 수 없습니다";
   return "";
 }
 // The confirm sentence: what happens, what stays, the warnings (busy PO, a typed draft) and what still waits on the person.
-function restartClaudeConfirm({ status = "", decisions = 0, verifies = 0, remote = false } = {}) {
+function restartClaudeConfirm({ status = "", decisions = 0, verifies = 0, remote = false, gone = false } = {}) {
   const d = Math.max(0, Number(decisions) || 0), v = Math.max(0, Number(verifies) || 0);
   const busy = String(status ?? "").trim().toLowerCase() === "working" ? "PO가 지금 일하는 중입니다 — 하던 작업은 먼저 멈춘(Esc) 뒤에 새로 시작합니다. " : "";
   const wait = d + v ? `결정 대기 ${d}건 · 확인 대기 ${v}건이 있습니다(새로 시작해도 리더 쪽 대기는 그대로입니다).` : "결정·확인 대기는 없습니다.";
   const rc = remote ? "원격 연결(Remote Control)이 켜져 있어 다시 켭니다." : "";
+  if (gone) return `Claude가 꺼진 이 터미널에서 Claude를 새로 실행한 뒤 /PO를 보냅니다. 이 방의 대화 기록은 그대로 두고 "새 세션 시작" 구분선 아래로 이어집니다. 역할 라벨(role=po)은 그대로 남습니다. ${rc ? `${rc} ` : ""}입력칸에 쓰던 글은 사라집니다. ${wait}`;
   return `${busy}이 터미널의 Claude를 종료(/exit)하고, 같은 터미널에서 Claude를 새로 실행한 뒤 /PO를 보냅니다. 지금 대화는 이어지지 않고 새 대화로 시작합니다(맥락을 비우는 용도). 역할 라벨(role=po)은 그대로 남습니다. ${rc ? `${rc} ` : ""}입력칸에 쓰던 글은 사라집니다. ${wait}`;
 }
 // The line typed into the shell after claude exited ("" when the folder is not usable): cd to the folder claude ran in and start a fresh claude there; when remote control was on,
