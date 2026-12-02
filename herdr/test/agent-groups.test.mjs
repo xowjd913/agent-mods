@@ -7,13 +7,13 @@ import assert from "node:assert/strict";
 const stub = "export const View = class {}; export const div = () => ({}); export const svg = div; export const image = div; export const h_flex = div; export const v_flex = div;" +
   "export const agents = () => []; export const terminals = () => []; export const panes = () => []; export const focused = () => null; export const spaces = () => [];" +
   "export const run = () => {}; export const theme = () => ({}); export const shared = () => null; export const setShared = () => {}; export const setAgentOrder = () => {};" +
-  "export const exec = async () => ({ code: 1, stdout: '' }); export const appHome = () => '/nowhere'; export const checking = () => true; export const openOverlay = () => {}; export const closeOverlay = () => {}; export const props = () => ({}); export const window = () => ({}); export const layout = () => ({});";
+  "export const exec = async () => ({ code: 1, stdout: '' }); export const appHome = () => '/nowhere'; export const checking = () => true; export const openOverlay = () => {}; export const closeOverlay = () => {}; export const props = () => ({}); export const window = () => ({}); export const layout = () => ({}); export const hc = async () => ({ code: 1, stdout: '' });";
 const hooks = `data:text/javascript,${encodeURIComponent(`
 export async function resolve(s, c, n) { return ["gpui-kit","gpui-base","herdr"].includes(s) ? { url: "stub:" + s, shortCircuit: true } : n(s, c); }
 export async function load(u, c, n) { return u.startsWith("stub:") ? { format: "module", source: ${JSON.stringify(stub)}, shortCircuit: true } : n(u, c); }
 `)}`;
 register(hooks);
-const { taskPlan, paneless, subagentList, subagentSubs, subagentTime, SUB_DONE_MS, SUB_RUN_TTL_MS, SUB_MAX } = await import("../mods/agent-groups/main.js");
+const { taskPlan, paneless, subagentList, subagentSubs, subagentTime, SUB_DONE_MS, SUB_RUN_TTL_MS, SUB_MAX, acctInfo, acctLabel, acctWanted, acctDue, ACCT_TTL_MS, ACCT_RETRY_MS, ACCT_BUSY_MS } = await import("../mods/agent-groups/main.js");
 
 const term = (address, name, parent, labels = {}) => ({ address, name, parent, state: "live", labels });
 const agent = (address, seq, tab, tab_name) => ({ address, seq, space: "s1", space_name: "repo", tab, tab_name, pane: address });
@@ -177,4 +177,60 @@ test("subagentSubs: tree 항목과 같은 모양이고 실행 중은 working, �
 test("subagentList: 작업 이름(desc)이 있으면 그것을 이름으로, 없으면 종류를 쓴다", () => {
   const map = { t1: [{ id: "a", type: "general-purpose", desc: "Implement rows (#160)", state: "running", started: NOW - 1000, ended: 0 }, { id: "b", type: "Explore", state: "running", started: NOW - 2000, ended: 0 }] };
   assert.deepEqual(subagentList(map, "t1", NOW).map((r) => r.type), ["Implement rows (#160)", "Explore"]);
+});
+
+// ---- Claude 계정 태그 (#206) ----
+test("acctInfo: hc get 결과에서 argv 앞쪽 환경 부분의 CLAUDE_CONFIG_DIR 하나와 foreground pid만 꺼낸다", () => {
+  const get = (o) => ({ code: 0, stdout: JSON.stringify({ state: "live", ...o }) });
+  assert.deepEqual(acctInfo(get({ argv: ["env", "CLAUDE_CONFIG_DIR=/u/.claude-accounts/a", "claude", "--x"], foreground: { pid: 42 } })), { argv: ["CLAUDE_CONFIG_DIR=/u/.claude-accounts/a"], pid: 42 });
+  assert.deepEqual(acctInfo(get({ argv: ["claude", "CLAUDE_CONFIG_DIR=/late"], foreground: { pid: 1 } })), { argv: [], pid: null }, "after the program it is not env");
+  assert.deepEqual(acctInfo(get({ argv: ["SECRET=x", "claude"] })), { argv: [], pid: null }, "no other token is kept");
+  assert.equal(acctInfo(get({ state: "exited" })), null);
+  assert.equal(acctInfo({ code: 1, stdout: "" }), null);
+  assert.equal(acctInfo({ code: 0, stdout: "nope" }), null);
+  assert.equal(acctInfo(null), null);
+});
+
+test("acctLabel: label --info 답의 이름만 쓰고, 모르면 null이다", () => {
+  assert.equal(acctLabel(JSON.stringify({ label: "기본 계정", dir: null })), "기본 계정");
+  assert.equal(acctLabel(JSON.stringify({ label: "개인", dir: "/u/.claude-accounts/p" })), "개인");
+  assert.equal(acctLabel(JSON.stringify({ label: null, dir: null })), null);
+  assert.equal(acctLabel(JSON.stringify({ label: "  " })), null);
+  assert.equal(acctLabel("broken"), null);
+});
+
+test("acctWanted: PO·리더·팀원 터미널만 태그를 받고, 일반 셸·꺼진 터미널·다른 기계의 터미널은 받지 않는다", () => {
+  assert.equal(acctWanted(all[0]), true, "PO");
+  assert.equal(acctWanted(all[1]), true, "leader");
+  assert.equal(acctWanted(all[2]), true, "team member by name");
+  assert.equal(acctWanted(term("t9", "shell", null)), false);
+  assert.equal(acctWanted(term("t9", "zsh", "t28"), "개발 · #7 계정"), true, "team member by tab name");
+  assert.equal(acctWanted({ ...all[1], state: "exited" }), false);
+  assert.equal(acctWanted({ ...all[1], address: "vps/t7" }), false);
+  assert.equal(acctWanted(null), false);
+});
+
+test("acctDue: 답은 ACCT_TTL_MS, 모름은 ACCT_RETRY_MS 뒤에 다시 묻고, 묻는 중에는 ACCT_BUSY_MS 동안 다시 묻지 않는다", () => {
+  assert.equal(acctDue(undefined, NOW), true);
+  assert.equal(acctDue({ label: "개인", at: NOW - ACCT_TTL_MS + 1, busy: false }, NOW), false);
+  assert.equal(acctDue({ label: "개인", at: NOW - ACCT_TTL_MS, busy: false }, NOW), true);
+  assert.equal(acctDue({ label: null, at: NOW - ACCT_RETRY_MS + 1, busy: false }, NOW), false);
+  assert.equal(acctDue({ label: null, at: NOW - ACCT_RETRY_MS, busy: false }, NOW), true);
+  assert.equal(acctDue({ label: null, at: NOW - 1000, busy: true }, NOW), false, "one request at a time");
+  assert.equal(acctDue({ label: null, at: NOW - ACCT_BUSY_MS, busy: true }, NOW), true, "a stuck request is retried");
+});
+
+test("계정 태그 배선 (#206): 그리는 중에는 묻지 않고 타이머가 묻고, 좁은 줄에서는 숨기며, 함께 복사된 claude-account.cjs를 쓴다", async () => {
+  const fs = await import("node:fs");
+  const src = fs.readFileSync(new URL("../mods/agent-groups/main.js", import.meta.url), "utf8");
+  const render = src.slice(src.indexOf("  render(cx) {"));
+  assert.ok(src.indexOf("  loadAccts(cx) {") < src.indexOf("  render(cx) {"));
+  assert.doesNotMatch(render, /hc\(\["get"|this\.loadAccts\(/, "no account request while drawing");
+  assert.match(render, /this\.acctWant = new Map\(collapsed \? \[\] :/);
+  assert.match(src, /cx\.timer\.every\(ACCT_POLL_MS, \(cx\) => this\.loadAccts\(cx\)\)/);
+  assert.match(src, /`\$\{appHome\(\)\}\/mods\/agent-groups\/claude-account\.cjs`/);
+  assert.match(src, /exec\("node", \[ACCT\(\), "label", "--info", JSON\.stringify\(info\)\]/);
+  assert.match(src, /\.tooltip\("이 세션이 쓰는 Claude 계정"\)/);
+  const inst = fs.readFileSync(new URL("../install.cjs", import.meta.url), "utf8");
+  assert.match(inst, /"agent-groups": \[CLAUDE_ACCOUNT\]/);
 });

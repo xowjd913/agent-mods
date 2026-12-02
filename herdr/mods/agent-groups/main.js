@@ -10,7 +10,7 @@
 
 import { View, div, image, svg } from "gpui-kit";
 import { v_flex, h_flex } from "gpui-base";
-import { agents, terminals, panes, focused, spaces, run, theme, shared, setShared, setAgentOrder, openOverlay, closeOverlay, props, window, layout, exec, appHome, checking } from "herdr";
+import { agents, terminals, panes, focused, spaces, run, theme, shared, setShared, setAgentOrder, openOverlay, closeOverlay, props, window, layout, exec, appHome, checking, hc } from "herdr";
 
 function find(node, id) {
   if (node?.id === id) return node;
@@ -376,6 +376,41 @@ export function taskPlan(agentList, all, tabNames = new Map(), memo = {}) {
   return plan;
 }
 
+// ---- Claude account tags (#206): which Claude account each PO, leader and team member row runs on ("기본 계정", "개인"), a dim tag after its name.
+// Resolved off the render path (a timer): `hc get <address> --json` -> the CLAUDE_CONFIG_DIR= token of the argv env part and the foreground pid
+// (the same extraction as the inbox's acctInfo) -> claude-account.cjs (bundled next to this mod by the installer) `label --info`. Cached per
+// terminal: an answer for ACCT_TTL_MS, an unknown one is asked again after ACCT_RETRY_MS, and one request per terminal at a time.
+const ACCT = () => `${appHome()}/mods/agent-groups/claude-account.cjs`;
+export const ACCT_TTL_MS = 5 * 60 * 1000, ACCT_RETRY_MS = 60 * 1000, ACCT_BUSY_MS = 30000, ACCT_POLL_MS = 10000, ACCT_PER_TICK = 6;
+// What claude-account.cjs needs of a terminal: the single CLAUDE_CONFIG_DIR= token of its argv env part (nothing else) and its foreground pid.
+export function acctInfo(r) {
+  if (!r || Number(r.code) !== 0) return null;
+  let j = null;
+  try { j = JSON.parse(String(r.stdout ?? "")); } catch { return null; }
+  if (!j || typeof j !== "object" || j.state !== "live") return null;
+  const argv = [];
+  for (const t of Array.isArray(j.argv) ? j.argv : []) {
+    if (typeof t !== "string") continue;
+    if (t === "claude" || t.startsWith("-")) break; // the env part ends at the program
+    if (t.startsWith("CLAUDE_CONFIG_DIR=")) { argv.push(t.slice(0, 600)); break; }
+  }
+  const f = j.foreground, pid = Number(f?.pid);
+  return { argv, pid: Number.isInteger(pid) && pid > 1 ? pid : null };
+}
+// The label of a `label --info` answer, or null (unknown).
+export function acctLabel(stdout) {
+  try { const l = JSON.parse(String(stdout ?? "")).label; return typeof l === "string" && l.trim() ? l.trim() : null; } catch { return null; }
+}
+// Only the rows that run Claude get a tag: a PO, a leader, a team member (a plain shell's account would say nothing). Not a terminal on another
+// machine (`vps/t7`): its pid is not a process here, and the account folders are this machine's.
+export const acctWanted = (t, tabName) => Boolean(t) && t.state === "live" && Boolean(t.address) && !String(t.address).includes("/") && (isHubTerm(t) || isLeader(t) || Boolean(memberOf(t.name, tabName, t)));
+// Is the cached entry of this terminal due for a new request?
+export function acctDue(e, now) {
+  if (!e) return true;
+  if (e.busy) return now - e.at >= ACCT_BUSY_MS;
+  return now - e.at >= (e.label === null ? ACCT_RETRY_MS : ACCT_TTL_MS);
+}
+
 export default class Agents extends View {
   init(_props, cx) {
     if (props()?.sortMenu) return;
@@ -393,9 +428,47 @@ export default class Agents extends View {
     // Subagents (#160): the hook's files are read through the inbox helper, since a mod cannot read the folder itself.
     this.subs = {};
     this.subSig = "{}";
+    this.accts = new Map(); // address -> {label, at, busy} (#206)
+    this.acctWant = new Map(); // address -> true, the rows the last render wants a tag for
     if (typeof checking === "function" && checking()) return;
     this.loadSubs(cx);
     cx.timer.every(SUB_POLL_MS, (cx) => this.loadSubs(cx));
+    cx.timer.after(1500, (cx) => this.loadAccts(cx));
+    cx.timer.every(ACCT_POLL_MS, (cx) => this.loadAccts(cx));
+  }
+
+  // #206: asks the account of the wanted terminals that are due (a few per tick); a terminal no longer wanted is dropped from the cache.
+  loadAccts(cx) {
+    const want = this.acctWant ?? new Map();
+    for (const k of [...this.accts.keys()]) if (!want.has(k)) this.accts.delete(k);
+    const now = Date.now();
+    let n = 0;
+    for (const address of want.keys()) {
+      const e = this.accts.get(address);
+      if (!acctDue(e, now)) continue;
+      if (++n > ACCT_PER_TICK) break;
+      this.accts.set(address, { label: e?.label ?? null, at: now, busy: true });
+      cx.spawn(async (cx) => {
+        let label = null;
+        try {
+          const info = acctInfo(await hc(["get", address, "--json"]));
+          if (info) {
+            const r = await exec("node", [ACCT(), "label", "--info", JSON.stringify(info)], { timeout: 8000 });
+            if (r?.code === 0) label = acctLabel(r.stdout);
+          }
+        } catch {}
+        const prev = this.accts.get(address);
+        if (!this.acctWant?.has(address)) { this.accts.delete(address); return; }
+        this.accts.set(address, { label, at: Date.now(), busy: false });
+        if (label !== (prev?.label ?? null)) cx.notify();
+      });
+    }
+  }
+
+  // The account tag of a row (#206): nothing when unknown.
+  acctTag(t, address) {
+    const label = this.accts?.get(address)?.label;
+    return label ? div().id(`acct-${address}`).flex_none().max_w(72).truncate().text_size(10).text_color(t.dim).tooltip("이 세션이 쓰는 Claude 계정").child(label) : null;
   }
 
   // One read at a time; a failed or unreadable one keeps what was shown (the TTL in subagentList retires it).
@@ -536,6 +609,7 @@ export default class Agents extends View {
         .when(l === "└" || l === "├", el => el.border_b(1.5).rounded_bl(6))))
       .when(Boolean(pic), el => el.child(div().mr(8).child(pic)))
       .child(div().flex_1().truncate().text_color(on ? t.foreground : t.muted).child(this.kidLabel?.(k) || k.name || k.template || k.program?.name || k.address))
+      .when(Boolean(this.accts?.get(k.address)?.label), (el) => el.child(div().mr(6).child(this.acctTag(t, k.address))))
       .child(this.status(t, { status: st }, compact));
   }
 
@@ -601,6 +675,8 @@ export default class Agents extends View {
     for (const g of ghosts) this.tabNames.set(g.address, g.tab_name);
     this.migratePins(all);
     this.rememberLeaders(all);
+    // #206: the terminals whose account tag is shown (read by the account timer, not here); none in the narrow rail.
+    this.acctWant = new Map(collapsed ? [] : all.filter((x) => acctWanted(x, this.tabNames.get(x?.address))).map((x) => [x.address, true]));
     const shown = focused()?.agent;
     const now = Date.now();
     this.track([...list, ...ghosts], now);
@@ -764,6 +840,7 @@ export default class Agents extends View {
           })).child(pic)))
         .child(h_flex().flex_1().min_w(0).gap(5).items_center()
           .child(div().min_w(0).max_w(full && more ? 120 : 200).truncate().text_color(idle ? t.muted : t.foreground).child(name))
+          .when(Boolean(this.accts?.get(a.address)?.label), el => el.child(this.acctTag(t, a.address)))
           .when(full && Boolean(more), el => el.child(div().flex_1().min_w(0).truncate().text_color(t.dim).child(`\u00b7 ${more}`))))
         .when(Boolean(machine), el => el.child(div().text_size(10).text_color(t.dim).child(machine)))
         .when(subs.length > 0, el => el.child(fold(a, subs)))
