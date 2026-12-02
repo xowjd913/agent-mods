@@ -4,6 +4,7 @@ const test = require("node:test");
 const assert = require("node:assert/strict");
 const fs = require("node:fs");
 const path = require("node:path");
+const os = require("node:os");
 const I = require("../mods/inbox/inbox.cjs");
 
 const MAIN = fs.readFileSync(path.join(__dirname, "../mods/inbox/main.js"), "utf8");
@@ -152,9 +153,14 @@ test("source wiring: picked room memo, cheap tab unread, draw phases log, utf8 s
 });
 
 test("runShell: multi-byte UTF-8 split across chunks survives", async () => {
-  const r = await I.runShell(`node -e 'const b=Buffer.from("가나다한글","utf8");process.stdout.write(b.subarray(0,4));setTimeout(()=>process.stdout.write(b.subarray(4)),80)'`, { cwd: __dirname, timeout: 10000, bins: [] });
-  assert.ok(String(r.out).includes("가나다한글"), JSON.stringify(r.out));
-  assert.ok(!String(r.out).includes("�"));
+  // The script lives in a temp file and the command has no quotes and no absolute path, so it means the same in cmd.exe and sh (#198).
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "split198-"));
+  try {
+    fs.writeFileSync(path.join(dir, "split.cjs"), 'const b = Buffer.from("가나다한글", "utf8");\nprocess.stdout.write(b.subarray(0, 4));\nsetTimeout(() => process.stdout.write(b.subarray(4)), 80);\n');
+    const r = await I.runShell("node split.cjs", dir, { timeout: 10000, bins: [] }); // runShell(cmd, cwd, opts)
+    assert.ok(String(r.out).includes("가나다한글"), JSON.stringify(r.out));
+    assert.ok(!String(r.out).includes("�"));
+  } finally { fs.rmSync(dir, { recursive: true, force: true }); }
 });
 
 test("real data.json: roomUnread == unreadCount(timeline()) for every room (skipped without the file)", { skip: !fs.existsSync(DATA) }, () => {
