@@ -27,6 +27,7 @@ UI 모드(`inbox` 모드)가 읽는 파일의 규칙입니다. **이 규칙대�
 | `<인박스 폴더>/<에이전트 이름>.jsonl` | 그 에이전트의 보고 줄들 |
 | `<인박스 폴더>/po/<허브 id>.jsonl` | 허브가 데스크 채팅에 올린 말(`say`) |
 | `<인박스 폴더>/profile.json` | (선택) 이름·라벨 설정, [프로필](#9-프로필) |
+| `<인박스 폴더>/session/<터미널 id>.json` | `{path, sid, at}`: 그 터미널의 Claude 세션이 쓰는 대화 기록(`.jsonl`) 경로. 훅이 쓰며(아래 [모델 배지](#데스크가-읽어-주는-값-models-pomodels-194)) 에이전트가 직접 쓸 일은 없습니다 |
 
 공통 규칙:
 
@@ -203,6 +204,20 @@ node herdr/tools/inbox-write.cjs say --hub main --to lead-demo --text "배포는
   ```sh
   printf '%s\n' '{"v":1,"ts":"2026-01-01T09:00:00Z","leader":"lead-demo","terminal":"t12","kind":"done","title":"[lead-demo] 완료","body":"","link":""}' >> ~/.herdr-inbox/lead-demo.jsonl
   ```
+
+### 데스크가 읽어 주는 값: `models`·`poModels` (#194)
+
+`node inbox.cjs collect`(데스크가 부르는 도우미)의 결과에는 `cost`처럼 **이미 만들어진 문자열**로 두 값이 더 있습니다. 화면(`main.js`)은 읽지 않고 그리기만 합니다.
+
+| 필드 | 모양 | 뜻 |
+|---|---|---|
+| `models` | `{<터미널 주소>: "Opus 5.5 · medium"}` | 그 터미널의 세션이 **실제로 돌리는 모델과 노력(effort)**. 리더 카드·말풍선의 이름 옆에 흐린 배지로 보입니다 |
+| `poModels` | `{<PO id>: "Sonnet 5.5 · low"}` | 같은 값을 PO 세션(`po-session/<po id>.json`)에서 읽은 것. 방 머리글의 PO 이름 옆에 보입니다 |
+
+- 출처는 `session/<터미널 id>.json`(또는 `po-session`)이 가리키는 대화 기록의 **마지막 어시스턴트 줄**입니다: `message.model`(예 `claude-sonnet-5-5`)과 그 줄의 `effort`(없으면 `perTurnEffort`). 서브에이전트의 기록은 별도 파일이라 세지 않고, `isSidechain` 줄·`<synthetic>`은 건너뜁니다. 모델 id는 `Sonnet 5.5`처럼 읽기 좋게 줄이고(`claude-`·날짜 꼬리·`[1m]`·`-latest` 제거), 모르는 모양은 `claude-`만 뗀 id 그대로 둡니다. 노력을 모르면 모델만 나옵니다.
+- **훅이 기록을 씁니다**: `po-hook.cjs`가 `Stop`·`UserPromptSubmit`에서, PO가 아닌 터미널(리더·워커)을 포함해 `HC_TERMINAL_ID`가 안전한 이름이고 `transcript_path`가 절대 경로의 `.jsonl`이면 `session/<터미널 id>.json`을 씁니다(`0600`, 임시 파일 뒤 바꿔치기, 같으면 다시 쓰지 않음, `hc`를 부르지 않음, 실패해도 던지지 않음). 읽는 쪽은 7일 넘게 갱신되지 않은 기록과 7일 넘게 안 바뀐 대화 기록을 무시하고, 한 번에 최대 40개 세션만 읽습니다. 긴 세션이 만료되지 않게 같은 내용도 6시간마다 `at`만 새로 씁니다.
+- **없으면 없는 대로**: 기록이 없는 리더, 첫 응답 전의 세션, 읽을 수 없는 기록은 항목이 없고 화면은 배지를 **추측해 그리지 않습니다**. 필드 자체는 항상 있습니다(빈 객체).
+- 대화 기록은 끝 64 KiB에서 읽고, 그 안에 어시스턴트 줄이 없을 때만 1 MiB까지 넓혀 봅니다.
 
 ## 9. 프로필
 

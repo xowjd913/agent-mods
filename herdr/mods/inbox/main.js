@@ -5226,11 +5226,22 @@ export default class Inbox extends View {
     return out;
   }
 
+  // #194: the model badge ("Opus 5.5 · medium") of a leader's session, or "" (no record = no badge, never a guess). The data strings come from inbox.cjs collect()
+  // (models: by terminal address); the leader's LIVE terminal is found by name, else by the recorded address, like the PO of a leader. The terminal list is read at most every 2 s.
+  leaderModel(s) {
+    const now = Date.now();
+    if (!this.modelTerms || now - this.modelTerms.at > 2000) this.modelTerms = { at: now, list: this.liveTerms() };
+    const term = this.modelTerms.list.find((x) => x.name === s.leader) ?? this.modelTerms.list.find((x) => x.address && x.address === s.terminal);
+    return String((term && this.data?.models?.[term.address]) || "");
+  }
+
   // A message header: the leader's name (left out when `bare`, a follow-up line), the kind tag and the time.
   nameRow(t, s, it, extra, waiting, bare) {
+    const model = bare ? "" : this.leaderModel(s);
     return h_flex().gap(6).items_center().min_w(0)
       .when(!bare, (el) => el.child(div().id(`peek-${s.leader}-${it?.ts ?? ""}`).min_w(0).truncate().text_size(fz(12)).font_semibold().text_color(tint(t, s.leader)).cursor_pointer()
         .hover((x) => x.text_color(t.foreground)).on_mouse_down("left", stop).on_click(() => this.peek(s)).tooltip("그 리더 터미널 들여다보기").child(shortName(s.leader))))
+      .when(Boolean(model), (el) => el.child(div().flex_none().max_w(130).truncate().text_size(fz(10)).text_color(t.dim).tooltip("실행 중인 모델(세션 기록의 마지막 응답 기준)").child(model)))
       .when(!bare && Boolean(this.accts?.get(s.leader)?.label), (el) => el.child(div().flex_none().max_w(150).truncate().text_size(fz(10.5)).text_color(t.dim).tooltip("이 리더 세션이 쓰는 Claude 계정").child(`이 세션 계정: ${this.accts.get(s.leader).label}`)))
       .when(!bare && Boolean(it?.linkRef), (el) => el.child(div().min_w(0).max_w(150).truncate().text_size(fz(10.5)).text_color(t.dim).child(it.linkRef)))
       .when(Boolean(it), (el) => el.child(this.kindTag(t, it, it.kind, waiting)))
@@ -5619,6 +5630,7 @@ export default class Inbox extends View {
     const rrow = this.restartRow(t, v, cx); // "PO 새로 시작": the button, its confirm line or its steps (null in the other-PO room)
     const rpo = v.pick && v.pick !== PO_OTHER ? chatTarget(v.terms, [], v.pick).po ?? "" : ""; // (a solo room's terminal too)
     const rcb = rpo && !curRoom?.off ? this.remoteButton(t, v.pick, rpo, String(v.terms.find((x) => x.address === rpo)?.status ?? "")) : null; // "원격 연결 켜기" (#79): in the room header
+    const poModel = curRoom?.off || !v.pick || v.pick === PO_OTHER ? "" : String(this.data?.poModels?.[v.pick] ?? ""); // #194: the PO's model badge (none in an off room)
     const usage = this.usageLine(t, v.pick); // null before the first read (and when there is no cost to show either)
     const panel = this.promptPanel(t, v, cx); // a blocked PO's screen + its keys (null while the room's PO is not waiting on a prompt)
     const room = v_flex().id("chat-area").flex_1().min_w(0).min_h(0)
@@ -5626,6 +5638,7 @@ export default class Inbox extends View {
       .when(!strip, (el) => el.h_full()) // beside the rooms the column must fill the row (h_flex centers children)
       .when(!strip && Boolean(head), (el) => el.child(h_flex().flex_none().h(fz(30)).px(14).gap(6).items_center().border_b(1).border_color(t.border)
         .child(div().min_w(0).truncate().text_size(fz(13)).font_semibold().text_color(t.foreground).child(head))
+        .when(Boolean(poModel), (el) => el.child(div().flex_none().max_w(130).truncate().text_size(fz(10)).text_color(t.dim).tooltip("실행 중인 모델(세션 기록의 마지막 응답 기준)").child(poModel)))
         .child(div().flex_none().text_size(fz(10.5)).text_color(t.dim).child(curRoom?.off ? "PO 꺼짐" : v.pick === PO_OTHER ? "채팅 없음" : v.solo ? "터미널" : `리더 ${v.choices?.length ?? 0}명`))
         .when(Boolean(rcb), (el) => el.child(rcb))))
       .when(strip && Boolean(rcb), (el) => el.child(h_flex().flex_none().min_w(0).px(14).pb(4).justify_end().child(rcb))) // the picker layout has no room header
