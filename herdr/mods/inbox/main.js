@@ -1669,6 +1669,7 @@ function remoteNote(kind, { url = "", why = "" } = {}) {
   if (kind === "on") return `원격 연결 켜짐${u}`;
   if (kind === "already") return `이미 켜져 있음${u}`;
   if (kind === "unknown") return "원격 연결 명령을 보냈지만 5초 안에 화면에서 결과를 확인하지 못했습니다. 터미널에서 확인하세요";
+  if (kind === "restore") return "Claude를 다시 시작했지만 원격 연결이 켜졌는지 화면에서 확인하지 못했습니다. 터미널에서 확인하세요";
   return `켜지 못함: ${why || "알 수 없는 이유"}`;
 }
 // The line pasted into the PO (English: it is read by an agent). `file` is where the note goes (shown with ~).
@@ -1798,7 +1799,81 @@ function restartSubmitCheck(recs, since, expected) {
 function restartClearCheck(recs, since) {
   return (recs ?? []).some((x) => x && Number(x.ms) >= Number(since)) ? "text" : "clean";
 }
+// ---- #188 "Claude 새로 시작": end the Claude program in the PO's terminal and start a FRESH Claude conversation in the SAME terminal (to clear a tangled or oversized context), then send /PO.
+// Works only in a keep-mode POSIX shell terminal whose foreground program is claude (ending claude elsewhere would close the terminal). Everything here is pure.
+const CLAUDE_SHELLS = /^(zsh|bash|sh|dash|fish)$/;
+const CLAUDE_CWD_MAX = 1000;
+// An absolute folder with no control character (a newline would end the typed line early); a drive path is accepted for a shell on Windows.
+const claudeCwdOk = (cwd) => typeof cwd === "string" && cwd.length > 0 && cwd.length <= CLAUDE_CWD_MAX && !/[\x00-\x1f\x7f]/.test(cwd) && /^(\/|[A-Za-z]:[\\/])/.test(cwd);
+// `hc get <t> --json` ({code, stdout}) as {live, status, shell (its own program is a POSIX shell), keep, pid (the claude process in front, or null), cwd (the folder claude runs in,
+// "" when not usable), turn}; null when unreadable.
+function restartClaudeTerm(r) {
+  if (!r || Number(r.code) !== 0) return null;
+  let j = null;
+  try { j = JSON.parse(String(r.stdout ?? "")); } catch { return null; }
+  if (!j || typeof j !== "object") return null;
+  const turn = Number(j.turn);
+  const base = (Array.isArray(j.argv) ? String(j.argv[0] ?? "") : "").split(/[\\/]/).pop().replace(/^-/, "").replace(/\.exe$/i, "").toLowerCase();
+  return {
+    live: String(j.state ?? "") === "live" && (j.exit_code === null || j.exit_code === undefined),
+    status: String(j?.status?.state ?? "").trim().toLowerCase(),
+    shell: CLAUDE_SHELLS.test(base),
+    keep: j.keep === true,
+    pid: termPid(r),
+    cwd: claudeCwdOk(j?.foreground?.cwd) ? j.foreground.cwd : "",
+    turn: Number.isFinite(turn) ? turn : null,
+  };
+}
+// Why the button cannot be pressed / the run cannot start ("" when it can). "working" is allowed (Esc stops the turn first, the confirm line warns). `running` = any restart of
+// this room runs now. `term` (restartClaudeTerm) is checked when given: undefined = not read yet (the button), null = could not be read.
+function restartClaudeBlock({ po = "", status = "", running = false, term } = {}) {
+  const s = String(status || term?.status || "").trim().toLowerCase();
+  if (!po) return "PO 터미널을 찾지 못했습니다";
+  if (running) return "이 PO를 재시작하는 중입니다";
+  if (s === "blocked") return "PO가 질문 중입니다 — 먼저 질문에 답하세요";
+  if (term === undefined) return "";
+  if (term === null) return "PO 터미널의 상태를 읽지 못했습니다";
+  if (!term.live) return "PO 터미널이 실행 중이 아닙니다";
+  if (!term.shell || !term.keep) return "이 터미널은 Claude가 끝나면 터미널이 닫힙니다(셸에서 실행한 터미널만 새로 시작할 수 있습니다)";
+  if (!term.pid) return "Claude가 이 터미널에서 실행 중이 아닙니다";
+  if (!term.cwd) return "Claude가 실행 중인 폴더를 알 수 없어 새로 시작할 수 없습니다";
+  return "";
+}
+// The confirm sentence: what happens, what stays, the warnings (busy PO, a typed draft) and what still waits on the person.
+function restartClaudeConfirm({ status = "", decisions = 0, verifies = 0, remote = false } = {}) {
+  const d = Math.max(0, Number(decisions) || 0), v = Math.max(0, Number(verifies) || 0);
+  const busy = String(status ?? "").trim().toLowerCase() === "working" ? "PO가 지금 일하는 중입니다 — 하던 작업은 먼저 멈춘(Esc) 뒤에 새로 시작합니다. " : "";
+  const wait = d + v ? `결정 대기 ${d}건 · 확인 대기 ${v}건이 있습니다(새로 시작해도 리더 쪽 대기는 그대로입니다).` : "결정·확인 대기는 없습니다.";
+  const rc = remote ? "원격 연결(Remote Control)이 켜져 있어 다시 켭니다." : "";
+  return `${busy}이 터미널의 Claude를 종료(/exit)하고, 같은 터미널에서 Claude를 새로 실행한 뒤 /PO를 보냅니다. 지금 대화는 이어지지 않고 새 대화로 시작합니다(맥락을 비우는 용도). 역할 라벨(role=po)은 그대로 남습니다. ${rc ? `${rc} ` : ""}입력칸에 쓰던 글은 사라집니다. ${wait}`;
+}
+// The line typed into the shell after claude exited ("" when the folder is not usable): cd to the folder claude ran in and start a fresh claude there; when remote control was on,
+// the flag (with the room's name PO) turns it on again, appended last.
+function restartClaudeLine({ cwd = "", remote = false } = {}) {
+  if (!claudeCwdOk(cwd)) return "";
+  return `cd '${cwd.replace(/'/g, "'\\''")}' && claude${remote ? " --remote-control PO" : ""}`;
+}
+// The steps of the strip: Claude 종료 -> 새로 실행 -> (remote only) 원격 연결 확인 -> PO 시작(/PO). `n` done, `fail` = step n failed. Same shape as restartSteps.
+// `unsure` (remote only): the run went on, but the remote step could not be confirmed (it shows as failed although the later step ran).
+function restartClaudeSteps(n = 0, fail = false, remote = false, unsure = false) {
+  const labels = remote ? ["Claude 종료", "새로 실행", "원격 연결 확인", "PO 시작(/PO)"] : ["Claude 종료", "새로 실행", "PO 시작(/PO)"];
+  const k = Math.max(0, Math.min(labels.length, Number(n) || 0));
+  return labels.map((label, i) => ({ label, state: remote && unsure && i === 2 ? "fail" : i < k ? "done" : i === k ? (fail ? "fail" : "active") : "todo" }));
+}
+// The result of one `hc send` to the SHELL (no agent there): exit code 0 and no `error` means the line was typed and run (it prints started:false or null here, so
+// restartSendResult, which wants started:true, does not fit). `detail` goes to diag.log.
+function shellSendResult(r) {
+  const code = r && Number.isFinite(Number(r.code)) ? Number(r.code) : -1;
+  const out = String(r?.stdout ?? "").trim(), err = String(r?.stderr ?? "").trim();
+  let j = null;
+  try { j = JSON.parse(out); } catch {}
+  const detail = `code ${code}; stdout ${cutHead(out, 160)}; stderr ${cutHead(err, 160)}`.replace(/\s+/g, " ");
+  if (code === 0 && j && typeof j === "object" && !j.error) return { ok: true, why: "", detail };
+  const why = j?.error?.message ? `터미널이 받지 않았습니다(${cutHead(String(j.error.message), 80)})` : `hc send가 실패했습니다(종료 코드 ${code})`;
+  return { ok: false, why, detail };
+}
 // chat:end
+const CLAUDE_STOP_MS = 15 * 1000, CLAUDE_EXIT_MS = 20 * 1000, CLAUDE_BACK_MS = 30 * 1000, CLAUDE_READY_MS = 30 * 1000, CLAUDE_POLL_MS = 500, CLAUDE_REMOTE_POLLS = 15; // #188: waits (Esc -> stopped, /exit -> shell, line -> claude back, back -> ready for /PO; the screen is read 1 s apart)
 const STEP_TTL_MS = 4000, STEP_TIMEOUT_MS = 3000, SUB_EVERY = 3; // #171: the step line is read again after 4 s; a `hc get` that takes 3 s gives no line; subagents are read every 3rd status poll
 const NEW_SPACE_OK = () => window()?.platform === "macos"; // the folder picker is osascript, so the "새 스페이스" button exists only on macOS
 // A notice says "터미널(<address>)" for a solo room (there is no PO there); every other notice keeps "PO(<address>)". The same for the few fixed phrases
@@ -2053,6 +2128,7 @@ export default class Inbox extends View {
     this.promptChain = 0; // the newest scheduled re-read of the screen; an older one does nothing
     this.who = new Map(); // room -> the leader the room is narrowed to (#58, "특정 리더만"); like `filt`, not saved
     this.rs = new Map(); // room -> the state of its "PO 새로 시작" (see restartOpen)
+    this.cr = new Map(); // #188: room -> the state of its "Claude 새로 시작" {phase: confirm | run | done | fail, n (steps done, see restartClaudeSteps), gen, remote, why, unsure} (see claudeRow)
     this.ss = new Map(); // #90: solo room (terminal address) -> the state of its "새로 시작" {phase: confirm | run | done | fail, gen, why} (see soloRow)
     this.soloAsk = false; // #90: the "혼자 모드 켜기" confirm line is open
     this.rcChecked = new Set(); // PO terminal addresses whose screen was read for the on-state (see remoteRestore)
@@ -3474,7 +3550,7 @@ export default class Inbox extends View {
   // 새로 시작 / 다시: the click only checks and records the run; everything after runs in cx.spawn.
   restartRun(room, po, id, c) {
     const st = String(this.liveTerms().find((t) => t.address === po)?.status ?? "");
-    const why = restartBlock({ po, status: st });
+    const why = restartBlock({ po, status: st, running: this.cr?.get(room)?.phase === "run" });
     if (why) { this.remoteSet(room, { phase: "fail", kind: "fail", why }, c); return; }
     const g = ++this.rgen;
     this.rs.set(room, { phase: "run", n: 0, gen: g, po, id, since: 0, path: "", note: null, quiet: 0, why: "" });
@@ -3556,14 +3632,20 @@ export default class Inbox extends View {
     const po = chatTarget(v.terms, [], room).po ?? "";
     const r = this.rs.get(room);
     const st = String(v.terms.find((x) => x.address === po)?.status ?? "");
+    const cr = this.cr.get(room);
     const running = Boolean(r && (r.phase === "run" || r.phase === "clear"));
+    const busy = this.restartBusy(room);
     let mineNow = []; try { mineNow = shared(CHAT_KEY) ?? []; } catch {}
-    const why = restartBlock({ po, status: st, running }) || (r ? "" : restartDraft(mineNow, room, Date.now()));
+    const draft = restartDraft(mineNow, room, Date.now());
+    const why = restartBlock({ po, status: st, running: busy }) || (r || cr ? "" : draft);
+    const cwhy = restartClaudeBlock({ po, status: st, running: busy }) || (cr && cr.phase !== "confirm" ? "" : draft); // #188: working is allowed here (Esc stops it first)
     const waiting = (k) => v.asks.filter((a) => a.kind === k).length;
     const box = () => v_flex().id("po-restart").flex_none().min_w(0).mx(10).mb(6).px(10).py(8).gap(6).rounded(8).bg(t.raised).border(1).border_color(t.border).on_mouse_down("left", stop);
+    if (!r && cr) return this.claudeRow(t, room, po, cr, { st, cwhy, decisions: waiting("decision"), verifies: waiting("verify") });
     if (!r) {
       return h_flex().id("po-restart").flex_none().min_w(0).mx(10).mb(4).gap(8).items_center().justify_end()
-        .when(Boolean(why), (el) => el.child(div().min_w(0).truncate().text_size(fz(10.5)).text_color(t.dim).child(why)))
+        .when(Boolean(why), (el) => el.child(div().min_w(0).truncate().text_size(fz(10.5)).text_color(t.dim).child(why))) // every reason of the 새로 시작 button (working is one: the Claude button stays on)
+        .child(this.button(t, "cr-open", "Claude 새로 시작", (c) => this.claudeOpen(room, c), { disabled: cwhy, tip: "이 터미널의 Claude를 종료하고, 같은 터미널에서 새 대화로 다시 실행한 뒤 /PO를 보냅니다(맥락이 꼬였거나 커졌을 때. 역할 라벨·원격 연결 유지)" }))
         .child(this.button(t, "rs-open", "PO 새로 시작", (c) => this.restartOpen(room, c), { disabled: why, tip: "PO에게 인수인계 노트를 쓰게 한 뒤 /clear 하고 /PO로 다시 시작합니다" }));
     }
     if (r.phase === "confirm") {
@@ -3587,6 +3669,163 @@ export default class Inbox extends View {
       .child(h_flex().min_w(0).gap(6).items_center().flex_wrap()
         .when(r.phase === "timeout", (el) => el.child(this.button(t, "rs-retry", "다시", (c) => this.restartRun(room, po, room, c), { primary: true, disabled: why && !running ? why : "", tip: "노트를 다시 요청합니다" })))
         .child(this.button(t, "rs-close", r.phase === "run" || r.phase === "clear" || r.phase === "timeout" ? "취소" : "닫기", (c) => this.restartClose(room, c), { tip: r.phase === "run" || r.phase === "clear" ? "기다리기를 멈춥니다(이미 보낸 요청은 그대로입니다)" : "" })));
+  }
+  // ---- #188 "Claude 새로 시작" (per room, non-solo): end the Claude program in the PO's terminal and start a FRESH Claude conversation in the SAME terminal (to clear a tangled or
+  // oversized context), keeping the labels (the terminal stays) and, when the room had it on, Remote Control; then /PO. State per room in this.cr[room] = {phase: confirm | run | done | fail,
+  // n (steps done), gen, remote, why, unsure}. The click only checks and records the run; claudeFlow is ONE async function in cx.spawn (gen checks, sleepOn, never the click's c).
+  restartBusy(room) { const r = this.rs.get(room); return Boolean(r && (r.phase === "run" || r.phase === "clear")) || this.cr.get(room)?.phase === "run"; } // any restart of this room runs now
+  claudeAlive(room, g) { const r = this.cr.get(room); return Boolean(r) && r.gen === g && r.phase === "run"; }
+  claudeSet(room, g, patch, c) {
+    const r = this.cr.get(room);
+    if (!r || r.gen !== g) return false;
+    this.cr.set(room, { ...r, ...patch });
+    try { c.notify(); } catch {}
+    return true;
+  }
+  claudeFail(room, g, why, c) {
+    if (!this.claudeSet(room, g, { phase: "fail", why }, c)) return;
+    this.diag(`claude fresh start failed: ${cutHead(why, 160)}`);
+    this.say(`Claude 새로 시작을 멈췄습니다: ${why}`, true);
+  }
+  claudeOpen(room, c) { if (!this.cr.get(room)) this.cr.set(room, { phase: "confirm", n: 0, gen: ++this.rgen, remote: false, why: "" }); try { c.notify(); } catch {} }
+  claudeClose(room, c) { this.cr.delete(room); this.rgen++; try { c.notify(); } catch {} }
+  async claudeTerm(po) { try { return restartClaudeTerm(await hc(["get", po, "--json"])); } catch { return null; } } // {live, status, shell, keep, pid, cwd, turn} or null
+  claudeRun(room, po, c) {
+    const st = String(this.liveTerms().find((t) => t.address === po)?.status ?? "");
+    let mineNow = []; try { mineNow = shared(CHAT_KEY) ?? []; } catch {}
+    const why = restartClaudeBlock({ po, status: st, running: this.restartBusy(room) }) || restartDraft(mineNow, room, Date.now());
+    if (why) { this.cr.set(room, { phase: "fail", n: 0, gen: ++this.rgen, remote: false, why }); try { c.notify(); } catch {} return; }
+    const g = ++this.rgen, remote = remoteRooms(this.rc).has(room); // the state the room had when the person pressed (on / already = remote was on)
+    this.cr.set(room, { phase: "run", n: 0, gen: g, remote, why: "" });
+    try { c.notify(); } catch {}
+    c.spawn(async (cx) => {
+      try { await this.claudeFlow(room, g, po, remote, cx); }
+      catch (e) { this.claudeFail(room, g, cutHead(String(e?.message ?? e), 100), cx); }
+    });
+  }
+  async claudeFlow(room, g, po, remote, cx) {
+    const alive = () => this.claudeAlive(room, g);
+    const fail = (why) => this.claudeFail(room, g, why, cx);
+    const wait = async (ms, done) => { // resolves the first terminal read that `done` accepts, or null when time is out / the run ended
+      const t0 = Date.now();
+      while (Date.now() - t0 < ms) {
+        await this.sleepOn(cx, CLAUDE_POLL_MS);
+        if (!alive()) return null;
+        const term = await this.claudeTerm(po);
+        if (!alive()) return null;
+        if (term && done(term)) return term;
+      }
+      return null;
+    };
+    // 1. The terminal must be a keep shell with claude in front and a known folder (the new claude starts there). Nothing is sent before this passes.
+    let term = await this.claudeTerm(po);
+    if (!alive()) return;
+    const no = restartClaudeBlock({ po, term });
+    if (no) { fail(no); return; }
+    const oldPid = term.pid;
+    const line = restartClaudeLine({ cwd: term.cwd, remote });
+    if (!line) { fail("Claude가 실행 중인 폴더를 알 수 없어 아무것도 종료하지 않았습니다"); return; }
+    this.diag(`claude fresh start: terminal read (pid ${oldPid}, remote ${remote ? "on" : "off"})`);
+    // 2. A working PO: ONE Esc (a second one opens the rewind menu), then wait for the turn to stop.
+    if (term.status === "working") {
+      let k = null; try { k = await hc(["keys", po, "esc"]); } catch {}
+      if (!(k && k.code === 0)) { fail("하던 작업을 멈추는 Esc를 보내지 못해 아무것도 종료하지 않았습니다"); return; }
+      this.diag("claude fresh start: Esc sent to stop the running turn");
+      term = await wait(CLAUDE_STOP_MS, (x) => x.status !== "working");
+      if (!alive()) return;
+      const still = term ? restartClaudeBlock({ po, term }) : "하던 작업이 멈추지 않았습니다";
+      if (still) { fail(`${still} — 아무것도 종료하지 않았습니다`); return; }
+    }
+    // 3. /exit (sendLine refuses a held chat line: it would be glued to /exit), then wait for the shell in front.
+    const ex = await this.sendLine(po, "/exit", alive, room);
+    if (!alive()) return;
+    if (!ex.ok) { fail(`/exit를 보내지 못했습니다(${ex.why})`); return; }
+    const out = await wait(CLAUDE_EXIT_MS, (x) => !x.live || !x.pid);
+    if (!alive()) return;
+    if (!out) { fail("Claude가 종료되지 않았습니다. 터미널에서 직접 확인하세요"); return; }
+    if (!out.live) { fail("Claude를 종료하자 터미널이 닫혔습니다"); return; }
+    this.diag("claude fresh start: claude exited, shell in front");
+    if (!this.claudeSet(room, g, { n: 1 }, cx)) return;
+    if (remote) await this.remoteHelper("remote-clear", room); // the saved on-record belongs to the old process
+    // 4. The line goes to the shell (it prints started:false there: shellSendResult), then claude must be back as a NEW process, and ready (not working, not on a question).
+    await this.sleepOn(cx, 300); // the shell draws its prompt
+    if (!alive()) return;
+    let r = null;
+    const text = line; // the same send call as sendLine (one place that sends text); the shell answers started:false, so shellSendResult judges it
+    try { r = await hc(["send", "--json", "--", po, text]); } catch (e) { r = { code: -1, stdout: "", stderr: String(e?.message ?? e) }; }
+    const sent = shellSendResult(r);
+    if (!alive()) return;
+    const hint = `터미널에서 직접 실행하세요: ${line}`;
+    if (!sent.ok) { this.diag(`claude fresh start: line not sent: ${sent.detail}`); fail(`Claude를 새로 실행하지 못했습니다(${sent.why}). ${hint}`); return; }
+    const back = await wait(CLAUDE_BACK_MS, (x) => x.live && x.pid && x.pid !== oldPid);
+    if (!alive()) return;
+    if (!back) { this.diag("claude fresh start: claude did not come back"); fail(`Claude가 새로 실행되지 않았습니다. ${hint}`); return; }
+    this.diag(`claude fresh start: claude is back (pid ${back.pid})`);
+    const ready = await wait(CLAUDE_READY_MS, (x) => x.live && x.pid && x.pid !== oldPid && x.status !== "working" && x.status !== "blocked");
+    if (!alive()) return;
+    if (!ready) {
+      const last = await this.claudeTerm(po);
+      if (!alive()) return;
+      if (last && last.status === "blocked") { this.diag("claude fresh start: new claude waits on a question"); fail("새로 실행한 Claude가 터미널에서 질문을 하고 있습니다(폴더 신뢰 확인 등). 터미널에서 답한 뒤 /PO를 직접 입력하세요"); return; }
+      this.diag("claude fresh start: new claude not ready");
+      fail("새로 실행한 Claude가 준비되지 않아 /PO를 보내지 않았습니다. 터미널을 확인한 뒤 /PO를 직접 입력하세요");
+      return;
+    }
+    if (!this.claudeSet(room, g, { n: 2 }, cx)) return;
+    // 5. Remote Control was on: the flag turns it on again; the screen confirms it (the same reads as 원격 연결 켜기). It is read BEFORE /PO (the screen is not covered by the /PO answer).
+    let unsure = false;
+    if (remote) {
+      let seen = null;
+      for (let i = 0; i < CLAUDE_REMOTE_POLLS && !seen; i++) {
+        await this.sleepOn(cx, 1000);
+        if (!alive()) return;
+        const txt = await this.remoteRead(po);
+        const sc = txt === null ? null : remoteScreen(txt);
+        if (sc && sc.seen) seen = sc;
+      }
+      if (!alive()) return;
+      if (seen) {
+        this.remoteSet(room, { phase: "on", kind: "on", why: "", url: seen.url }, cx);
+        await this.remoteMark(room, po, seen.url);
+        this.diag("claude fresh start: remote control confirmed");
+      } else {
+        unsure = true;
+        this.remoteSet(room, { phase: "unknown", kind: "restore", why: "" }, cx);
+        this.diag("claude fresh start: remote control not confirmed");
+      }
+      if (!alive()) return;
+      if (!this.claudeSet(room, g, { n: 3 }, cx)) return;
+    } else await this.sleepOn(cx, 800); // the new claude draws its input box
+    if (!alive()) return;
+    // 6. /PO is a user-only skill: it goes in as typed text (sendLine), like the PO 새로 시작.
+    const fin = await this.sendLine(po, "/PO", alive, room);
+    if (!alive()) return;
+    if (!fin.ok) { fail(`/PO를 보내지 못했습니다(${fin.why}). Claude는 이미 새로 실행되어 있으니 터미널에서 /PO를 직접 입력하세요`); return; }
+    // Report only (no step depends on it): did the hook see the /PO line?
+    try { await this.sleepOn(cx, 1500); this.diag(`claude fresh start /PO record: ${restartSubmitCheck(await this.poMe(room), fin.at, "/PO")}`); } catch {}
+    this.claudeSet(room, g, { n: remote ? 4 : 3, phase: "done", unsure }, cx);
+    this.say(unsure ? "Claude를 새 대화로 시작했습니다(/PO 전달됨). 원격 연결이 켜졌는지는 확인하지 못했습니다." : `Claude를 새 대화로 시작했습니다(/PO 전달됨${remote ? ", 원격 연결 켜짐" : ""}).`);
+  }
+  // The strip above the chat box during a Claude fresh start: the confirm line, the steps of the run and its result.
+  claudeRow(t, room, po, cr, { st, cwhy, decisions, verifies }) {
+    const box = () => v_flex().id("po-restart").flex_none().min_w(0).mx(10).mb(6).px(10).py(8).gap(6).rounded(8).bg(t.raised).border(1).border_color(t.border).on_mouse_down("left", stop);
+    if (cr.phase === "confirm") {
+      return box()
+        .child(div().min_w(0).text_size(fz(11.5)).text_color(t.foreground).child(restartClaudeConfirm({ status: st, decisions, verifies, remote: remoteRooms(this.rc).has(room) })))
+        .child(h_flex().min_w(0).gap(6).items_center().flex_wrap()
+          .child(this.button(t, "cr-go", "새로 시작", (c) => this.claudeRun(room, po, c), { primary: true, disabled: cwhy, tip: "Claude를 종료(/exit)하고 같은 터미널에서 새 대화로 다시 실행한 뒤 /PO를 보냅니다" }))
+          .child(this.button(t, "cr-cancel", "취소", (c) => this.claudeClose(room, c)))
+          .when(Boolean(cwhy), (el) => el.child(div().min_w(0).text_size(fz(10.5)).text_color(t.blocked).child(cwhy))));
+    }
+    const color = (s) => (s === "done" ? t.working : s === "fail" ? t.blocked : s === "active" ? t.foreground : t.dim);
+    const mark = (s) => (s === "done" ? "✓" : s === "fail" ? "✕" : s === "active" ? "…" : "·");
+    return box()
+      .child(h_flex().min_w(0).gap(10).items_center().flex_wrap()
+        .children(restartClaudeSteps(cr.n, cr.phase === "fail", cr.remote, cr.unsure === true).map((s, i) => div().id(`cr-step-${i}`).flex_none().text_size(fz(11)).text_color(color(s.state)).child(`${mark(s.state)} ${s.label}`))))
+      .when(cr.phase === "run", (el) => el.child(div().min_w(0).text_size(fz(10.5)).text_color(t.dim).child("Claude를 종료하고 새 대화로 다시 실행하는 중입니다…")))
+      .when(cr.phase === "fail", (el) => el.child(div().min_w(0).text_size(fz(11)).text_color(t.blocked).child(cr.why)))
+      .when(cr.phase === "done", (el) => el.child(div().min_w(0).text_size(fz(11)).text_color(cr.unsure ? t.blocked : t.working).child(cr.unsure ? "Claude를 새 대화로 시작했습니다(/PO 전달됨). 원격 연결이 켜졌는지는 확인하지 못했습니다 — 터미널에서 확인하세요." : "Claude를 새 대화로 시작했습니다(/PO 전달됨)")))
+      .when(cr.phase !== "run", (el) => el.child(h_flex().min_w(0).gap(6).items_center().child(this.button(t, "cr-close", "닫기", (c) => this.claudeClose(room, c)))));
   }
   // "혼자 모드 켜기": the same flag file as `install.cjs hook --solo` (written by the helper: the desk cannot write files). It does not install the hook itself.
   soloEnable(c) {
@@ -3621,7 +3860,7 @@ export default class Inbox extends View {
   }
   soloClear(room, po, c) {
     const st = String(this.liveTerms().find((t) => t.address === po)?.status ?? "");
-    const why = soloWords(restartBlock({ po, status: st, running: this.ss.get(room)?.phase === "run" }));
+    const why = soloWords(restartBlock({ po, status: st, running: this.ss.get(room)?.phase === "run" || this.cr?.get(room)?.phase === "run" }));
     if (why) { this.ss.set(room, { phase: "fail", gen: ++this.rgen, why }); try { c.notify(); } catch {} return; }
     const g = ++this.rgen;
     this.ss.set(room, { phase: "run", gen: g, why: "" });
@@ -3660,7 +3899,7 @@ export default class Inbox extends View {
     const r = this.ss.get(room);
     const st = String(v.terms.find((x) => x.address === po)?.status ?? "");
     let mineNow = []; try { mineNow = shared(CHAT_KEY) ?? []; } catch {}
-    const why = soloWords(restartBlock({ po, status: st, running: r?.phase === "run" }) || (r?.phase === "confirm" || !r ? restartDraft(mineNow, room, Date.now()) : ""));
+    const why = soloWords(restartBlock({ po, status: st, running: r?.phase === "run" }) || (this.cr?.get(room)?.phase === "run" ? "Claude를 새로 시작하는 중입니다" : "") || (r?.phase === "confirm" || !r ? restartDraft(mineNow, room, Date.now()) : ""));
     const box = () => v_flex().id("po-restart").flex_none().min_w(0).mx(10).mb(6).px(10).py(8).gap(6).rounded(8).bg(t.raised).border(1).border_color(t.border).on_mouse_down("left", stop);
     if (!r) {
       return h_flex().id("po-restart").flex_none().min_w(0).mx(10).mb(4).gap(8).items_center().justify_end()
@@ -3708,7 +3947,7 @@ export default class Inbox extends View {
   }
   remoteSet(room, patch, c) {
     const r = { ...(this.rc.get(room) ?? {}), at: Date.now(), ...patch };
-    if (patch.kind) { const ms = Date.now(); r.note = { text: remoteNote(patch.kind, r), ms, bad: patch.kind === "fail" || patch.kind === "unknown" }; delete r.kind; }
+    if (patch.kind) { const ms = Date.now(); r.note = { text: remoteNote(patch.kind, r), ms, bad: patch.kind === "fail" || patch.kind === "unknown" || patch.kind === "restore" }; delete r.kind; }
     this.rc.set(room, r);
     if (patch.kind && r.note) this.say(`원격 연결 · ${r.note.text}`, r.note.bad); // the same result also floats over the top of the room for a few seconds (no layout space)
     try { c.notify(); } catch {}
@@ -3717,7 +3956,7 @@ export default class Inbox extends View {
     const st = String(this.liveTerms().find((t) => t.address === po)?.status ?? "");
     const r0 = this.rc.get(room);
     const rs = this.rs.get(room);
-    const why = soloWords(remoteBlock({ po, status: st, running: Boolean(rs && (rs.phase === "run" || rs.phase === "clear")) || this.ss?.get(room)?.phase === "run", sending: r0?.phase === "send" }));
+    const why = soloWords(remoteBlock({ po, status: st, running: Boolean(rs && (rs.phase === "run" || rs.phase === "clear")) || this.ss?.get(room)?.phase === "run" || this.cr?.get(room)?.phase === "run", sending: r0?.phase === "send" }));
     if (why) { this.remoteSet(room, { phase: "fail", kind: "fail", why }, c); return; }
     this.remoteSet(room, { phase: "send", why: "" }, c);
     c.spawn(async (cx) => {
@@ -3754,7 +3993,7 @@ export default class Inbox extends View {
   remoteButton(t, room, po, status) {
     const r = this.rc.get(room);
     const rs = this.rs.get(room);
-    const why = soloWords(remoteBlock({ po, status, running: Boolean(rs && (rs.phase === "run" || rs.phase === "clear")) || this.ss?.get(room)?.phase === "run", sending: r?.phase === "send" }));
+    const why = soloWords(remoteBlock({ po, status, running: Boolean(rs && (rs.phase === "run" || rs.phase === "clear")) || this.ss?.get(room)?.phase === "run" || this.cr?.get(room)?.phase === "run", sending: r?.phase === "send" }));
     const on = r && (r.phase === "on" || r.phase === "already");
     const at = on ? new Date(r.at).toTimeString().slice(0, 5) : "";
     return h_flex().id(`rc-${room}`).flex_none().min_w(0).gap(6).items_center()
