@@ -1220,13 +1220,13 @@ function subBubble(x, now = 0) {
   const started = Number(x?.started) || 0;
   return { head: task || "서브에이전트 작업 중 ··", time: started > 0 ? elapsedText(now - started) : "" };
 }
-// The leader's grey line about its running subagents (the `subRunning` list, newest first): "서브에이전트 3개 실행 중 · 가 · 나 외 1개"; "" when none runs.
+// The leader's grey line about its running subagents (the `subRunning` list, newest first): "서브 3개: 가 · 나 외 1개"; "" when none runs.
 function subSummary(run) {
   const list = Array.isArray(run) ? run : [];
   if (!list.length) return "";
   const names = list.slice(0, SUB_NAMES).map((r) => r.name);
   const rest = list.length - names.length;
-  return `서브에이전트 ${list.length}개 실행 중 · ${names.join(" · ")}${rest > 0 ? ` 외 ${rest}개` : ""}`;
+  return `서브 ${list.length}개: ${names.join(" · ")}${rest > 0 ? ` 외 ${rest}개` : ""}`;
 }
 // Running subagents of one terminal address from `inbox.cjs subagents` ({address: [{id, type, desc, state, started}]}): newest first, stale ones (an hour) dropped.
 const SUB_RUN_TTL = 60 * 60000, SUB_ROWS = 6;
@@ -1252,10 +1252,7 @@ function crewRows(terms, room, subs, now = 0) {
     const r = roleOf(t.name);
     out.push({ who: `m:${t.address}`, name: r.label, role: r.key, glyph: r.glyph, addr: t.address, label: String(t.status).trim().toLowerCase() === "blocked" ? LABEL_BLOCKED : LABEL_WORKING });
   }
-  const sub = [];
-  for (const t of owned) for (const s of subRunning(subs, t.address, now)) sub.push({ ...s, addr: t.address });
-  sub.sort((a, b) => b.started - a.started);
-  for (const s of sub.slice(0, SUB_ROWS)) out.push({ who: `s:${s.addr}#${s.id}`, name: ROLES.sub.label, task: s.task, started: s.started, role: "sub", glyph: ROLES.sub.glyph, addr: "", label: LABEL_WORKING });
+  // #190: running subagents get no rows of their own; the leader's own bubble carries them (subSummary, see typingRow)
   return out;
 }
 // The short task id of a 완료 card: the report's PR / issue number (#171) when its link has one, else the leader's hc name without the agent prefix.
