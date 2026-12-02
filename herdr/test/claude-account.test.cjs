@@ -70,7 +70,7 @@ test("readStore: 손으로 고친 파일이 다른 폴더를 가리키거나 깨
   assert.deepEqual(s.accounts.map((a) => a.id), ["ok"]);
   assert.equal(s.selected, null);
   fs.writeFileSync(file, "{ not json");
-  assert.deepEqual(ca.readStore(ctx), { accounts: [], selected: null });
+  assert.deepEqual(ca.readStore(ctx), { accounts: [], selected: null, rules: [] });
 });
 
 test("select/remove: 선택은 null(기본 계정)로 돌아갈 수 있고, 빼도 폴더는 디스크에 남는다", () => {
@@ -203,6 +203,26 @@ test("schedules claudeAccountDir: 읽기 실패는 경고, Windows 에서 고른
     assert.deepEqual(sch.claudeAccountDir(true), { dir: null, warning: "Windows에서는 아직 지원하지 않습니다(이슈 #121 후속)" });
   } finally { process.env.HOME = saved; if (savedInbox !== undefined) process.env.HERDR_INBOX_DIR = savedInbox; }
   assert.ok(home);
+});
+
+test("schedules claudeAccountDir: 세션 cwd 에 맞는 규칙이 선택 계정보다 먼저 적용된다", () => {
+  const { ctx } = mk();
+  const a = ca.add(ctx, "A");
+  const b = ca.add(ctx, "B");
+  ca.select(ctx, a.id);
+  const proj = path.join(ctx.home, "proj");
+  fs.mkdirSync(proj);
+  ca.ruleAdd(ctx, { path: proj }, b.id);
+  const saved = process.env.HOME, savedInbox = process.env.HERDR_INBOX_DIR;
+  try {
+    process.env.HOME = ctx.home; process.env.USERPROFILE = ctx.home; delete process.env.HERDR_INBOX_DIR;
+    assert.deepEqual(sch.claudeAccountDir(false, proj), { dir: ca.dirFor(ctx, b.id), warning: null });
+    assert.deepEqual(sch.claudeAccountDir(false, path.join(ctx.home, "other")), { dir: ca.dirFor(ctx, a.id), warning: null });
+    assert.deepEqual(sch.claudeAccountDir(false), { dir: ca.dirFor(ctx, a.id), warning: null });
+    assert.deepEqual(sch.claudeAccountDir(true, proj), { dir: null, warning: "Windows에서는 아직 지원하지 않습니다(이슈 #121 후속)" });
+    ca.ruleAdd(ctx, { path: proj }, "default");
+    assert.deepEqual(sch.claudeAccountDir(false, proj), { dir: null, warning: null });
+  } finally { process.env.HOME = saved; if (savedInbox !== undefined) process.env.HERDR_INBOX_DIR = savedInbox; }
 });
 
 test("select: 캐시에 '로그인 안 됨'으로 남은 계정을 고르면 경고를 돌려주고, 로그인된 계정·기본 계정은 경고가 없다", () => {
@@ -502,4 +522,166 @@ test("fingerprint: accountUuid 한 칸만 읽어 해시로 비교하고, 값도 
     const body = fs.readFileSync(path.join(dir, n), "utf8");
     assert.ok(!body.includes("SECRET-UUID-1") && !body.includes(hash) && !body.includes("example.org"), `${n} 에 계정 식별값이 없다`);
   }
+});
+
+// ---- #206: rules, resolve, sync ----
+const gitOf = (map) => (cmd, args) => {
+  if (cmd !== "git") return { status: 1, stdout: "", stderr: "" };
+  const url = map[args[1]];
+  return url ? { status: 0, stdout: url + "\n", stderr: "" } : { status: 1, stdout: "", stderr: "" };
+};
+
+test("parseRemote: https, ssh://, scp 형식과 ssh 별칭(host alias)을 owner/repo 로 읽는다", () => {
+  const want = { owner: "Acme", repo: "app" };
+  for (const u of ["https://github.com/Acme/app.git", "https://user@github.com/Acme/app", "ssh://git@github.com/Acme/app.git", "git@github.com:Acme/app.git", "git@github-personal:Acme/app.git", "https://github.com/Acme/app/"]) assert.deepEqual(ca.parseRemote(u), want, u);
+  for (const u of ["", "https://github.com/Acme", "/local/path/repo", "C:\\work\\repo", "git@github.com:solo"]) assert.equal(ca.parseRemote(u), null, u);
+});
+
+test("resolve: 규칙이 없으면 선택한 계정(없으면 기본)으로 돌아간다", () => {
+  const { home, ctx } = mk();
+  assert.deepEqual(ca.resolve(ctx, home), { ok: true, matched: false, source: "selected", rule: null, id: null, dir: null, label: "기본" });
+  const a = ca.add(ctx, "A");
+  ca.select(ctx, a.id);
+  const r = ca.resolve(ctx, home);
+  assert.deepEqual([r.matched, r.source, r.id, r.dir, r.label], [false, "selected", a.id, ca.dirFor(ctx, a.id), "A"]);
+  assert.equal(ca.resolve(ctx, undefined).id, a.id);
+});
+
+test("resolve: 가장 긴 경로 접두사가 이기고, 구분자 경계에서만 맞는다(/a/b 는 /a/bc 에 맞지 않는다)", () => {
+  const { home, ctx } = mk();
+  const A = ca.add(ctx, "A"), B = ca.add(ctx, "B"), C = ca.add(ctx, "C");
+  for (const d of ["w/p/sub", "w/pp", "w/q"]) fs.mkdirSync(path.join(home, d), { recursive: true });
+  ca.ruleAdd(ctx, { path: path.join(home, "w") }, A.id);
+  ca.ruleAdd(ctx, { path: path.join(home, "w", "p") }, B.id);
+  ca.ruleAdd(ctx, { path: path.join(home, "w", "p", "sub") }, "default");
+  assert.equal(ca.resolve(ctx, path.join(home, "w", "q")).id, A.id);
+  assert.equal(ca.resolve(ctx, path.join(home, "w", "p")).id, B.id);
+  assert.equal(ca.resolve(ctx, path.join(home, "w", "pp")).id, A.id, "w/pp 는 w/p 규칙에 맞지 않는다");
+  const sub = ca.resolve(ctx, path.join(home, "w", "p", "sub"));
+  assert.deepEqual([sub.matched, sub.id, sub.dir, sub.label], [true, null, null, "기본"]);
+  assert.deepEqual(sub.rule, { path: ca.readStore(ctx).rules.find((r) => r.account === "default").path, account: "default" });
+  assert.equal(ca.resolve(ctx, path.join(home, "elsewhere")).matched, false);
+  assert.ok(C);
+});
+
+test("resolve: ~ 규칙은 홈으로 풀고, 심볼릭 링크로 들어온 경로도 실제 경로로 맞춘다", () => {
+  const { home, ctx } = mk();
+  const A = ca.add(ctx, "A");
+  fs.mkdirSync(path.join(home, "real"));
+  fs.symlinkSync(path.join(home, "real"), path.join(home, "alias"));
+  ca.ruleAdd(ctx, { path: "~/real" }, A.id);
+  assert.equal(ca.resolve(ctx, path.join(home, "real")).id, A.id);
+  assert.equal(ca.resolve(ctx, path.join(home, "alias")).id, A.id);
+});
+
+test("resolve: 저장소 규칙은 owner/repo 가 owner 보다 먼저, 경로 규칙은 저장소 규칙보다 먼저", () => {
+  const remotes = {};
+  const { home, ctx } = mk({ run: (c, a, o) => gitOf(remotes)(c, a, o) });
+  const A = ca.add(ctx, "A"), B = ca.add(ctx, "B"), C = ca.add(ctx, "C");
+  for (const d of ["r1", "r2", "r3", "r4"]) fs.mkdirSync(path.join(home, d));
+  remotes[path.join(home, "r1")] = "git@github-personal:Acme/App.git";
+  remotes[path.join(home, "r2")] = "https://github.com/acme/other.git";
+  remotes[path.join(home, "r3")] = "https://github.com/zed/x";
+  remotes[path.join(home, "r4")] = "https://github.com/acme/app";
+  ca.ruleAdd(ctx, { repo: "acme" }, A.id);
+  ca.ruleAdd(ctx, { repo: "ACME/app" }, B.id);
+  assert.equal(ca.resolve(ctx, path.join(home, "r1")).id, B.id, "owner/repo 가 이긴다(대소문자 무시)");
+  const r2 = ca.resolve(ctx, path.join(home, "r2"));
+  assert.deepEqual([r2.id, r2.rule], [A.id, { repo: "acme", account: A.id }]);
+  assert.equal(ca.resolve(ctx, path.join(home, "r3")).matched, false);
+  ca.ruleAdd(ctx, { path: path.join(home, "r4") }, C.id);
+  assert.equal(ca.resolve(ctx, path.join(home, "r4")).id, C.id, "경로 규칙이 저장소 규칙보다 먼저");
+});
+
+test("resolve: 등록되지 않은 계정의 규칙은 건너뛰고, 깨진 git 호출이 있어도 던지지 않는다", () => {
+  const { home, ctx } = mk({ run: () => { throw new Error("boom"); } });
+  const A = ca.add(ctx, "A");
+  ca.select(ctx, A.id);
+  const file = path.join(home, ".herdr-inbox", "claude-accounts.json");
+  const j = read(file);
+  j.rules = [{ path: home, account: "ghost" }, { repo: "acme", account: "ghost" }, { repo: "acme/x", account: A.id }];
+  fs.writeFileSync(file, JSON.stringify(j));
+  const r = ca.resolve(ctx, home);
+  assert.deepEqual([r.matched, r.source, r.id], [false, "selected", A.id]);
+});
+
+test("rule add/remove: 같은 대상은 교체하고, 한 번에 path/repo 하나만 받고, 계정을 지우면 그 규칙도 지운다", () => {
+  const { home, ctx } = mk();
+  const A = ca.add(ctx, "A"), B = ca.add(ctx, "B");
+  assert.equal(ca.ruleAdd(ctx, { path: home, repo: "a" }, A.id).ok, false);
+  assert.equal(ca.ruleAdd(ctx, {}, A.id).ok, false);
+  assert.equal(ca.ruleAdd(ctx, { path: "relative/dir" }, A.id).ok, false);
+  assert.equal(ca.ruleAdd(ctx, { repo: "a/b/c" }, A.id).ok, false);
+  assert.equal(ca.ruleAdd(ctx, { repo: "acme" }, "nope").ok, false);
+  assert.equal(ca.ruleAdd(ctx, { repo: "acme" }, A.id).ok, true);
+  const r = ca.ruleAdd(ctx, { repo: "ACME" }, B.id);
+  assert.deepEqual(r.rules, [{ repo: "ACME", account: B.id }], "같은 키(대소문자 무시)는 교체");
+  ca.ruleAdd(ctx, { path: home }, A.id);
+  ca.ruleAdd(ctx, { repo: "x/y" }, "default");
+  assert.equal(ca.list(ctx).rules.length, 3);
+  assert.equal(ca.ruleRemove(ctx, { repo: "x/y" }).ok, true);
+  assert.equal(ca.ruleRemove(ctx, { repo: "x/y" }).ok, false);
+  assert.equal(ca.remove(ctx, B.id).ok, true);
+  assert.deepEqual(ca.list(ctx).rules.map((x) => x.account), [A.id], "지운 계정의 규칙은 함께 사라진다");
+  assert.deepEqual(ca.readStore(ctx).rules.length, 1);
+});
+
+test("CLI: rule add/remove, resolve, list(rules), sync 가 JSON 한 줄을 내고 규칙 모양을 지킨다", () => {
+  const { spawnSync } = require("child_process");
+  const { home } = mk();
+  const run = (...a) => {
+    const r = spawnSync(process.execPath, [path.join(__dirname, "..", "claude-account", "claude-account.cjs"), ...a], { encoding: "utf8", env: { ...process.env, HOME: home, USERPROFILE: home, HERDR_INBOX_DIR: "" } });
+    return { code: r.status, out: r.stdout, json: JSON.parse(r.stdout.trim().split("\n").pop()) };
+  };
+  const a = run("add", "--label", "A").json;
+  assert.equal(a.ok, true);
+  assert.equal(run("rule", "add", "--path", home, "--account", a.id).code, 0);
+  assert.equal(run("rule", "add", "--repo", "acme", "--account", "default").code, 0);
+  assert.equal(run("rule", "add", "--path", home, "--repo", "x", "--account", a.id).code, 1);
+  const l = run("list").json;
+  assert.equal(l.rules.length, 2);
+  for (const r of l.rules) assert.equal(["path", "repo"].filter((k) => k in r).length, 1);
+  const res = run("resolve", "--cwd", home);
+  assert.equal(res.out.trim().split("\n").length, 1);
+  assert.equal(res.code, 0);
+  assert.deepEqual([res.json.ok, res.json.matched, res.json.source, res.json.id, res.json.label], [true, true, "rule", a.id, "A"]);
+  assert.equal(res.json.dir, path.join(home, ".claude-accounts", a.id));
+  const none = run("resolve", "--cwd", path.join(os.tmpdir(), "no-such-dir-206"));
+  assert.equal(none.code, 0);
+  assert.deepEqual([none.json.matched, none.json.source, none.json.id, none.json.dir], [false, "selected", null, null]);
+  assert.equal(run("rule", "remove", "--repo", "acme").code, 0);
+  assert.equal(run("rule", "remove", "--repo", "acme").code, 1);
+  const s = run("sync").json;
+  assert.equal(s.ok, true);
+  assert.equal(s.accounts[0].id, a.id);
+});
+
+test("sync: 빠진 링크는 만들고, 진짜 파일·다른 곳을 가리키는 링크는 diverged 로 두고, ~/.claude 안의 끊어진 링크만 고친다", () => {
+  const { home, ctx } = mk();
+  const def = path.join(home, ".claude");
+  fs.mkdirSync(path.join(def, "hooks"), { recursive: true });
+  fs.mkdirSync(path.join(def, "skills"));
+  fs.writeFileSync(path.join(def, "settings.json"), "{}");
+  fs.writeFileSync(path.join(def, "CLAUDE.md"), "x");
+  const A = ca.add(ctx, "A");
+  const dir = A.dir || ca.dirFor(ctx, A.id);
+  for (const n of fs.readdirSync(dir)) fs.rmSync(path.join(dir, n), { recursive: true, force: true });
+  fs.writeFileSync(path.join(dir, "settings.json"), "mine");                      // 진짜 파일: 건드리지 않는다
+  const elsewhere = path.join(home, "else"); fs.mkdirSync(elsewhere);
+  fs.symlinkSync(elsewhere, path.join(dir, "skills"));                             // 다른 곳을 가리키는 링크
+  fs.symlinkSync(path.join(def, "gone"), path.join(dir, "CLAUDE.md"));             // ~/.claude 안의 끊어진 링크
+  const r = ca.sync(ctx);
+  assert.equal(r.ok, true);
+  const rep = r.accounts[0];
+  assert.equal(rep.id, A.id);
+  assert.ok(rep.linked.includes("hooks") && rep.linked.includes("CLAUDE.md"));
+  assert.deepEqual(rep.diverged.sort(), ["settings.json", "skills"]);
+  assert.ok(rep.missing.includes("themes"), "themes 도 공통 목록에 있고, 원본이 없으면 missing");
+  assert.equal(fs.readFileSync(path.join(dir, "settings.json"), "utf8"), "mine");
+  assert.equal(fs.readlinkSync(path.join(dir, "skills")), elsewhere);
+  assert.equal(fs.readFileSync(path.join(dir, "CLAUDE.md"), "utf8"), "x", "끊어진 링크가 고쳐졌다");
+  assert.ok(fs.lstatSync(path.join(dir, "hooks")).isSymbolicLink());
+  const again = ca.sync(ctx).accounts[0];
+  assert.deepEqual(again.diverged.sort(), ["settings.json", "skills"]);
+  assert.ok(again.linked.includes("hooks"));
 });
