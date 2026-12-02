@@ -294,3 +294,17 @@ test("main.js wiring: the alias hides merged-away rooms, merges their history, r
   assert.match(MAIN, /같은 폴더의 새 PO가 이 방으로 합쳐져/);
   assert.ok(/"room-folders"\) process\.stdout\.write/.test(fs.readFileSync(path.join(__dirname, "../mods/inbox/inbox.cjs"), "utf8")));
 });
+
+test("Windows paths: transcriptCwd and mergeRooms accept C:\\x, C:/x and \\\\server\\x; the same drive folder in another spelling is one folder", () => {
+  assert.equal(I.transcriptCwd(JSON.stringify({ cwd: "C:\\Users\\me\\repo" })), "C:\\Users\\me\\repo");
+  assert.equal(I.transcriptCwd(JSON.stringify({ cwd: "\\\\srv\\share\\repo" })), "\\\\srv\\share\\repo");
+  assert.equal(I.transcriptCwd(JSON.stringify({ cwd: "relative\\repo" })), "");
+  const W = "C:\\Users\\me\\Proj";
+  assert.deepEqual(I.mergeRooms({ ids: ["a", "b"], folderById: { a: W, b: W }, liveIds: ["a"] }), { b: "a" });
+  assert.deepEqual(I.mergeRooms({ ids: ["a", "b"], folderById: { a: W, b: W + "\\" }, liveIds: ["a"] }), { b: "a" }, "trailing backslash");
+  assert.deepEqual(I.mergeRooms({ ids: ["a", "b"], folderById: { a: W, b: "c:/users/me/proj/" }, liveIds: ["a"] }), { b: "a" }, "case and slash kind on a drive path");
+  assert.deepEqual(I.mergeRooms({ ids: ["a", "b"], folderById: { a: "\\\\srv\\x", b: "\\\\srv\\x" }, liveIds: ["a"] }), { b: "a" });
+  assert.deepEqual(I.mergeRooms({ ids: ["a", "b"], folderById: { a: W, b: "D:\\Users\\me\\Proj" }, liveIds: ["a"] }), {}, "another drive");
+  assert.deepEqual(I.mergeRooms({ ids: ["a", "b"], folderById: { a: "/Users/me/Proj", b: "/users/me/proj" }, liveIds: ["a"] }), {}, "POSIX paths stay case-sensitive");
+  assert.match(MAIN, /folder\.split\(\/\[\\\\\/\]\/\)\.filter\(Boolean\)\.pop\(\)/); // reopenRow's folder name on any OS
+});

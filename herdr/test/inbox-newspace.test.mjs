@@ -20,3 +20,15 @@ test("reopenSpaceArgs: 아는 폴더로 같은 space.new 인자를 만든다(선
 test("reopenSpaceArgs: 빈 값·상대 경로·루트·문자열이 아닌 값은 null", () => {
   for (const bad of ["", "  ", "rel/dir", "/", undefined, null, 5]) assert.equal(reopenSpaceArgs(bad), null, String(bad));
 });
+
+test("reopenSpaceArgs: Windows absolute paths work (C:\\x, C:/x, \\\\server\\x); relative ones do not", async () => {
+  const { reopenSpaceArgs } = await import("../mods/inbox/newspace.js");
+  const a = reopenSpaceArgs("C:\\Users\\me\\MascozPublisher\\");
+  assert.equal(a.name, "MascozPublisher");
+  assert.equal(a.folder, "C:\\Users\\me\\MascozPublisher");
+  assert.equal(a.tab, "PO · MascozPublisher");
+  assert.equal(reopenSpaceArgs("C:/Users/me/Repo").name, "Repo");
+  assert.equal(reopenSpaceArgs("\\\\srv\\share\\Repo").name, "Repo");
+  assert.equal(reopenSpaceArgs("Users\\me\\Repo"), null);
+  assert.equal(reopenSpaceArgs("C:\\"), null);
+});
