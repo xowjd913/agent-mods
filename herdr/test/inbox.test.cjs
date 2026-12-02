@@ -2555,18 +2555,45 @@ test("usageLine: main.js 배선 — 파일만 읽고(exec·네트워크 없음),
   const fn = src.slice(src.indexOf("  loadUsage(cx) {"), src.indexOf('  usageLine(t, pick = "") {'));
   assert.match(fn, /readTextFile\(`\$\{home\(\)\}\/\$\{USAGE_FILE\}`\)/);
   assert.doesNotMatch(fn, /exec\(|fetch\(/);
-  assert.match(fn, /JSON\.stringify\(\[rows, usageTip\(rows, Date\.now\(\)\)\]\)/);
+  assert.match(fn, /JSON\.stringify\(\[rows, usageTip\(rows, Date\.now\(\)\), /);
   assert.match(src, /cx\.timer\.every\(USAGE_REFRESH_MS, \(cx\) => this\.loadUsage\(cx\)\)/);
   assert.match(fn, /if \(sig === this\.usageSig\) return;/);
   const line = src.slice(src.indexOf('  usageLine(t, pick = "") {'), src.indexOf("  // ---- redraw gating"));
   assert.match(line, /u\.percent >= USAGE_WARN/);
-  assert.match(line, /\.tooltip\(usageTip\(rows, Date\.now\(\)\)\)/);
+  assert.match(line, /\.tooltip\(usageTip\(rows, Date\.now\(\), file\)\)/);
   assert.match(line, /"Unknown"/);
   // 방 제목 줄 다음, 걸러내기 줄 앞
   const room = src.slice(src.indexOf("const room = v_flex()"));
   assert.ok(room.indexOf("child(head)") < room.indexOf("el.child(usage)") && room.indexOf("el.child(usage)") < room.indexOf("el.child(bar)"));
 });
 
+test("usageFileName/usageTip (#206): 다른 계정 폴더의 사용률 파일을 ~로 줄여 툴팁에 쓰고, 기본은 ~/.claude 파일이다", () => {
+  assert.equal(I.usageFileName("/Users/a/.claude-accounts/개인"), "~/.claude-accounts/개인/usage-limits.json");
+  assert.equal(I.usageFileName("/home/b/acc/"), "~/acc/usage-limits.json");
+  assert.equal(I.usageFileName("/opt/acc"), "/opt/acc/usage-limits.json");
+  assert.match(I.usageTip(null, 0), /~\/\.claude\/usage-limits\.json이 없거나/);
+  assert.match(I.usageTip(null, 0, "~/acc/usage-limits.json"), /~\/acc\/usage-limits\.json이 없거나/);
+});
+test("PO 계정 (#206): PO 터미널도 hub:<주소> 키로 계정을 읽고, 고른 PO의 계정을 사용률 줄에 보이며, 그 계정 폴더의 사용률 파일을 읽는다", () => {
+  const src = mainSrc();
+  const acc = src.slice(src.indexOf("  loadAccounts(cx) {"), src.indexOf("  poAcct(pick) {"));
+  assert.match(acc, /isAgentName\(t\.name\) \? t\.name : isHubTerm\(t\) \? acctHubKey\(t\.address\) : ""/);
+  assert.match(acc, /\(\{ label, dir \} = acctAnswer\(r\.stdout\)\)/);
+  assert.match(acc, /k\.startsWith\("hub:"\) && !hubs\.has\(k\)/, "a gone PO's entry is dropped");
+  assert.match(acc, /this\.loadUsage\(cx\)/);
+  assert.match(src, /const acctHubKey = \(address\) => `hub:\$\{address\}`/);
+  const po = src.slice(src.indexOf("  poAcct(pick) {"), src.indexOf("  poAcct(pick) {") + 600);
+  assert.match(po, /poList\(list\)\.find\(\(x\) => x\.id === pick\)/);
+  assert.match(po, /return e\?\.label \? e : null;/, "unknown account: nothing shown");
+  const use = src.slice(src.indexOf("  loadUsage(cx) {"), src.indexOf('  usageLine(t, pick = "") {'));
+  assert.match(use, /readTextFile\(`\$\{dir\}\/usage-limits\.json`\)/);
+  assert.match(use, /\.slice\(0, USAGE_DIRS_MAX\)/);
+  const line = src.slice(src.indexOf('  usageLine(t, pick = "") {'), src.indexOf("  // ---- redraw gating"));
+  assert.match(line, /const acct = this\.poAcct\(pick\);/);
+  assert.match(line, /acct\?\.dir \? this\.usageBy\?\.get\(acct\.dir\) : this\.usage/);
+  assert.match(line, /\.tooltip\("이 PO 세션이 쓰는 Claude 계정"\)\.child\(`PO 계정: \$\{acct\.label\}`\)/);
+  assert.match(line, /if \(rows === undefined\) return cost \|\| acct \?/);
+});
 // ---- PO 새로 시작: hc send로 보낸다 — 화면(칸 너비)에 기대지 않는다 (#41, 3차 사용자 확인 실패: PO 칸 2열) ----
 const sendOk = (extra = {}) => ({ code: 0, stdout: JSON.stringify({ started: true, status: "idle", turn: 6, ...extra }), stderr: "" });
 test("restartSendResult: 종료 코드 0과 started === true일 때만 성공이고, 그 밖에는 한국어 이유와 diag용 요약을 준다", () => {

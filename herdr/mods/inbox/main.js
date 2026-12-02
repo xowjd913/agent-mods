@@ -2135,6 +2135,15 @@ function acctInfo(r) {
   return { argv, pid: Number.isInteger(pid) && pid > 1 ? pid : null };
 }
 const ACCT_TTL_MS = 5 * 60 * 1000, ACCT_RETRY_MS = 60 * 1000;
+const acctHubKey = (address) => `hub:${address}`; // #206: a PO terminal's key in the account cache (leaders are keyed by name)
+// The answer of `claude-account.cjs label --info`: {label, dir} with label null when unknown and dir a path string or null (the default account).
+function acctAnswer(stdout) {
+  let j = null;
+  try { j = JSON.parse(String(stdout ?? "")); } catch { return { label: null, dir: null }; }
+  const label = typeof j?.label === "string" && j.label ? j.label : null;
+  return { label, dir: label && typeof j.dir === "string" && j.dir ? j.dir : null };
+}
+const USAGE_DIRS_MAX = 8; // #206: at most this many other account folders' usage files are read per minute
 
 // #80: the text-size factor (see fontScale). `fz(n)` is a size written for 13 px made right for the setting now. The setting has no change event,
 // so it is read again at each draw (at most once a second) and by a 2-second timer that redraws only when the factor moved. #126: the settings
@@ -2206,8 +2215,8 @@ function revealFile(path) {
 }
 
 // usageLine:begin
-// The Claude usage line under the room title: "Claude 5h ▬ 54% · 7d ▬ 34%". It reads ~/.claude/usage-limits.json (written by the Claude Code
-// status line; no network, no exec). The parsing is parseUsage of the usage-status mod plus the reset time; the mods cannot require each
+// The Claude usage line under the room title: "Claude 5h ▬ 54% · 7d ▬ 34%". It reads ~/.claude/usage-limits.json, or the usage-limits.json of the
+// account folder the picked PO runs on (#206) (written by the Claude Code status line; no network, no exec). The parsing is parseUsage of the usage-status mod plus the reset time; the mods cannot require each
 // other, so it is a copy (a test keeps the rows of both equal). A file not updated for USAGE_STALE_MS is Unknown (null).
 const USAGE_FILE = ".claude/usage-limits.json", USAGE_REFRESH_MS = 60 * 1000, USAGE_STALE_MS = 10 * 60 * 1000;
 const USAGE_WARN = 80, USAGE_LABEL = { five_hour: "5h", seven_day: "7d" };
@@ -2238,11 +2247,15 @@ function usageLeft(ms, now) {
   return unit.filter(([n]) => n > 0).map(([n, u]) => n + u).join(" ");
 }
 // The tooltip: the time left until the reset of every row that has one ("5h 초기화까지 2시간 15분 · 7d 초기화까지 5일 4시간 41분"), or why there are no numbers.
-// It is computed when the line is drawn, so it is as fresh as the last redraw.
-function usageTip(rows, now) {
-  if (!rows) return "사용률을 알 수 없습니다: ~/.claude/usage-limits.json이 없거나 10분 넘게 갱신되지 않았습니다";
+// It is computed when the line is drawn, so it is as fresh as the last redraw. `file`: the file named when there are no numbers (#206: another account's folder).
+function usageTip(rows, now, file = "~/.claude/usage-limits.json") {
+  if (!rows) return `사용률을 알 수 없습니다: ${file}이 없거나 10분 넘게 갱신되지 않았습니다`;
   const parts = rows.filter((r) => r.resetsAt).map((r) => { const left = usageLeft(r.resetsAt, now); return left ? `${r.label} 초기화까지 ${left}` : `${r.label} 초기화 시각이 지났습니다`; });
   return parts.length ? parts.join(" · ") : "초기화 시각 정보가 없습니다";
+}
+// #206: the usage file of an account folder as the tooltip names it (the home part as "~").
+function usageFileName(dir) {
+  return `${String(dir ?? "").replace(/\/+$/, "")}/usage-limits.json`.replace(/^\/(?:Users|home)\/[^/]+(?=\/)/, "~");
 }
 // usageLine:end
 
@@ -2497,41 +2510,68 @@ export default class Inbox extends View {
 
   // "이 세션 계정" (#121): which Claude account each live leader runs on, read from its terminal (`hc get`: the env part of argv, else the process env) and
   // resolved by claude-account.cjs. Cached by terminal; an unknown answer is asked again sooner. Nothing secret is read: only the one variable.
+  // #206: the PO (hub) terminals too, keyed `hub:<address>` (a leader is keyed by its name, which never has a colon), for "PO 계정" and the
+  // usage line of an account other than the default one; `dir` is that account's folder path (null = default), never anything read from it.
   loadAccounts(cx) {
     let list = [];
     try { list = terminals() ?? []; } catch {}
     this.accts ??= new Map();
     const now = Date.now();
+    const hubs = new Set();
     for (const t of list) {
-      if (!isAgentName(t?.name) || !t.address) continue;
-      const e = this.accts.get(t.name);
+      if (!t?.address) continue;
+      const key = isAgentName(t.name) ? t.name : isHubTerm(t) ? acctHubKey(t.address) : "";
+      if (!key) continue;
+      if (key !== t.name) hubs.add(key);
+      const e = this.accts.get(key);
       if (e && e.busy && now - e.at < 30000) continue;
       if (e && e.addr === t.address && !e.busy && now - e.at < (e.label === null ? ACCT_RETRY_MS : ACCT_TTL_MS)) continue;
-      this.accts.set(t.name, { addr: t.address, label: e?.addr === t.address ? e.label : null, at: now, busy: true });
+      this.accts.set(key, { addr: t.address, label: e?.addr === t.address ? e.label : null, dir: e?.addr === t.address ? e.dir ?? null : null, at: now, busy: true });
       cx.spawn(async (cx) => {
-        let label = null;
+        let label = null, dir = null;
         try {
           const info = acctInfo(await hc(["get", t.address, "--json"]));
           if (info) {
             const r = await exec("node", [ACCT(), "label", "--info", JSON.stringify(info)], { timeout: 8000 });
-            if (r.code === 0) { const l = JSON.parse(r.stdout).label; label = typeof l === "string" && l ? l : null; }
+            if (r.code === 0) ({ label, dir } = acctAnswer(r.stdout));
           }
         } catch {}
-        const prev = this.accts.get(t.name);
-        this.accts.set(t.name, { addr: t.address, label, at: Date.now(), busy: false });
+        const prev = this.accts.get(key);
+        this.accts.set(key, { addr: t.address, label, dir, at: Date.now(), busy: false });
+        if (dir && dir !== (prev?.dir ?? null) && key !== t.name) this.loadUsage(cx); // a PO on another account: read that account's usage file now
         if (label !== (prev?.label ?? null)) this.softNotify(cx);
       });
     }
+    for (const k of [...this.accts.keys()]) if (k.startsWith("hub:") && !hubs.has(k)) this.accts.delete(k); // a PO that is gone: its usage file is no longer read
+  }
+
+  // #206: the account entry ({label, dir}) of the picked room's live PO terminal, or null (unknown, no PO, "PO 모름").
+  poAcct(pick) {
+    if (!pick || pick === PO_OTHER || !this.accts) return null;
+    let list = [];
+    try { list = terminals() ?? []; } catch {}
+    const p = poList(list).find((x) => x.id === pick);
+    const e = p ? this.accts.get(acctHubKey(p.address)) : null;
+    return e?.label ? e : null;
   }
 
   // Reads the usage file (a file read only) and redraws only when what the line shows (the rows or the tooltip text) changed: a redraw drops a drag-select.
+  // #206: also the usage-limits.json of each other account folder a live PO runs on (this.usageBy, by folder); only that one file of the folder.
   loadUsage(cx) {
     cx.spawn(async (cx) => {
       let raw = null;
       try { raw = await readTextFile(`${home()}/${USAGE_FILE}`); } catch {}
       const rows = parseUsage(raw, Date.now());
-      const sig = JSON.stringify([rows, usageTip(rows, Date.now())]);
+      const dirs = [...new Set([...(this.accts ?? new Map())].filter(([k, e]) => k.startsWith("hub:") && e?.dir).map(([, e]) => e.dir))].slice(0, USAGE_DIRS_MAX);
+      const by = new Map();
+      for (const dir of dirs) {
+        let r = null;
+        try { r = await readTextFile(`${dir}/usage-limits.json`); } catch {}
+        by.set(dir, parseUsage(r, Date.now()));
+      }
+      const sig = JSON.stringify([rows, usageTip(rows, Date.now()), [...by].map(([d, r]) => [d, r, usageTip(r, Date.now())])]);
       this.usage = rows;
+      this.usageBy = by;
       if (sig === this.usageSig) return;
       this.usageSig = sig;
       this.softNotify(cx);
@@ -2541,15 +2581,19 @@ export default class Inbox extends View {
   // The usage line under the room title ("Claude 5h ▬ 54% · 7d ▬ 34%"); 80% and over is drawn in the warning color, the tooltip has the
   // time left until each reset. Nothing before the first read.
   usageLine(t, pick = "") {
-    const rows = this.usage;
+    // #206: the picked PO's Claude account ("PO 계정: 개인"); a PO on an account other than the default reads that account folder's usage file.
+    const acct = this.poAcct(pick);
+    const rows = acct?.dir ? this.usageBy?.get(acct.dir) : this.usage;
+    const file = acct?.dir ? usageFileName(acct.dir) : undefined;
     // The picked PO's session cost ("이 세션 약 4,300원"), from the helper's data; nothing when the PO has no recorded session (or is the "PO 모름" room).
     const c = pick && pick !== PO_OTHER ? this.data?.cost?.[pick] : null;
     const cost = costLabel(c);
-    const withCost = (el) => (cost ? el.child(div().flex_none().child("·")).child(div().id("inbox-cost").flex_none().tooltip(costTip(c)).child(`이 세션 ${cost}`)) : el);
-    if (rows === undefined) return cost ? withCost(h_flex().id("inbox-usage").flex_none().h(fz(22)).px(this.compact ? 10 : 14).gap(6).items_center().overflow_hidden().text_size(fz(11)).text_color(t.dim)) : null;
+    const withAcct = (el) => (acct ? el.child(div().flex_none().child("·")).child(div().id("inbox-po-acct").flex_none().max_w(140).truncate().tooltip("이 PO 세션이 쓰는 Claude 계정").child(`PO 계정: ${acct.label}`)) : el);
+    const withCost = (el) => withAcct(cost ? el.child(div().flex_none().child("·")).child(div().id("inbox-cost").flex_none().tooltip(costTip(c)).child(`이 세션 ${cost}`)) : el);
+    if (rows === undefined) return cost || acct ? withCost(h_flex().id("inbox-usage").flex_none().h(fz(22)).px(this.compact ? 10 : 14).gap(6).items_center().overflow_hidden().text_size(fz(11)).text_color(t.dim)) : null;
     const track = this.narrow ? 28 : USAGE_TRACK_W;
     const line = h_flex().id("inbox-usage").flex_none().h(fz(22)).px(this.compact ? 10 : 14).gap(6).items_center().overflow_hidden().text_size(fz(11)).text_color(t.dim)
-      .tooltip(usageTip(rows, Date.now())).child(div().flex_none().child("Claude"));
+      .tooltip(usageTip(rows, Date.now(), file)).child(div().flex_none().child("Claude"));
     if (!rows) return withCost(line.child(div().flex_none().text_color(t.muted).child("Unknown")));
     return withCost(rows.reduce((el, u, i) => {
       const warn = u.percent >= USAGE_WARN;
