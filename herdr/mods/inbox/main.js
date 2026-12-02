@@ -153,6 +153,7 @@ function findPo(terms, leaderName, address) {
 }
 
 
+const SEED_EVERY_MS = 60000; // #200: the session records of already-open sessions are looked for at most this often
 // chat:begin
 // Cutting and passing on text (#113): JS strings are UTF-16, so a plain slice(0, n) can split an emoji (a surrogate pair) and leave a lone
 // half, which is not valid UTF-8: a TextView / element id that carries one makes the whole view fail ("invalid utf-8 sequence").
@@ -2260,6 +2261,7 @@ export default class Inbox extends View {
     this.goneAt = new Map(); // #192: PO terminal address -> {n (reads in a row that saw Claude gone), at, busy} (see loadGone)
     this.roomFolders = new Map(); // #192: po id -> the folder of its last session (see loadRoomFolders); rooms of one folder are merged (see roomAlias)
     this.folderAt = 0; this.folderBusy = false;
+    this.seedAt = 0; this.seedBusy = false; // #200: see loadSeeds
     this.aliasMemo = null; this.poMemo = null;
     this.roomLabels = new Map(); // #192: room id -> its label while the PO was live (an off room keeps its name)
     this.archOpen = false; // #192: the 보관함 of the room list is open
@@ -2910,7 +2912,7 @@ export default class Inbox extends View {
     try {
       const terms = this.liveTerms(), now = Date.now();
       this.syncTyping(terms, now);
-      try { this.loadSteps?.(cx, terms); this.loadGone?.(cx, terms); this.loadRoomFolders?.(cx, terms); if (++this.subTick % SUB_EVERY === 1) this.loadSubs?.(cx); } catch {} // #171: the step lines and subagents never break the poll
+      try { this.loadSteps?.(cx, terms); this.loadGone?.(cx, terms); this.loadRoomFolders?.(cx, terms); this.loadSeeds?.(cx, terms); if (++this.subTick % SUB_EVERY === 1) this.loadSubs?.(cx); } catch {} // #171: the step lines and subagents never break the poll
       sig = `${statusSig(terms, remoteRooms(this.rc))}\n~${graceKey(this.typingAt, now)}`; // the grace running out changes this, so the dots are redrawn away
     } catch { return; }
     if (sig === this.sig) return;
@@ -2990,6 +2992,24 @@ export default class Inbox extends View {
         }
       } catch {}
       finally { this.folderBusy = false; }
+    });
+  }
+  // #200: a session opened before the hook ran has no model badge until its first prompt or reply. When a leader or PO terminal is open without one, ask the helper (at most once
+  // per 60 s, off the render path) to write the missing session records from the claude process; the data is read again when it wrote any.
+  loadSeeds(cx, terms) {
+    const now = Date.now();
+    if (this.seedBusy || now - this.seedAt < SEED_EVERY_MS) return;
+    const models = this.data?.models ?? {};
+    if (!this.data || !terms.some((t) => t?.address && (isAgentTerm(t) || isHubTerm(t)) && !models[t.address])) return;
+    this.seedBusy = true;
+    this.seedAt = now;
+    cx.spawn(async (cx) => {
+      try {
+        const r = await exec("node", [HELPER(), "seed-sessions"], { timeout: 15000 });
+        const j = r?.code === 0 ? JSON.parse(String(r.stdout ?? "")) : null;
+        if (j && Number(j.seeded) > 0) this.load(cx);
+      } catch {}
+      finally { this.seedBusy = false; }
     });
   }
   // #192: {off id: target id} for the rooms of one project folder (mergeRooms). A room whose PO terminal is open (even with Claude gone) counts as live, so only closed rooms merge. Cached per data/folders/live set.
@@ -5630,7 +5650,7 @@ export default class Inbox extends View {
     const rrow = this.restartRow(t, v, cx); // "PO 새로 시작": the button, its confirm line or its steps (null in the other-PO room)
     const rpo = v.pick && v.pick !== PO_OTHER ? chatTarget(v.terms, [], v.pick).po ?? "" : ""; // (a solo room's terminal too)
     const rcb = rpo && !curRoom?.off ? this.remoteButton(t, v.pick, rpo, String(v.terms.find((x) => x.address === rpo)?.status ?? "")) : null; // "원격 연결 켜기" (#79): in the room header
-    const poModel = curRoom?.off || !v.pick || v.pick === PO_OTHER ? "" : String(this.data?.poModels?.[v.pick] ?? ""); // #194: the PO's model badge (none in an off room)
+    const poModel = curRoom?.off || !v.pick || v.pick === PO_OTHER ? "" : String(this.data?.poModels?.[v.pick] || (rpo && this.data?.models?.[rpo]) || ""); // #194: the PO's model badge (none in an off room); #200: a PO opened before the hook ran has only its terminal's session record
     const usage = this.usageLine(t, v.pick); // null before the first read (and when there is no cost to show either)
     const panel = this.promptPanel(t, v, cx); // a blocked PO's screen + its keys (null while the room's PO is not waiting on a prompt)
     const room = v_flex().id("chat-area").flex_1().min_w(0).min_h(0)
