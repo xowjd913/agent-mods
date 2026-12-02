@@ -883,7 +883,7 @@ test("collect: po/<id>.jsonl을 PO별로 읽고, 옛 po.jsonl과 잘못된 파�
   const { at, ...rest } = none;
   assert.match(at, /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$/);
   assert.ok(Math.abs(Date.parse(at) - Date.now()) < 60 * 1000, "at is the current time");
-  assert.deepEqual(rest, { dir: path.join(dir, "none"), root: I.appRoot(), leaders: [], po: {}, solo: {}, soloOn: false, imgd: {}, cost: {}, names: I.plainNames(), profileError: "" });
+  assert.deepEqual(rest, { dir: path.join(dir, "none"), root: I.appRoot(), leaders: [], po: {}, solo: {}, soloOn: false, imgd: {}, cost: {}, models: {}, poModels: {}, names: I.plainNames(), profileError: "" }); // models / poModels: #194
 });
 
 test("chat 블록: main.js가 inbox.cjs와 한 글자도 다르지 않은 같은 블록을 쓴다", () => {

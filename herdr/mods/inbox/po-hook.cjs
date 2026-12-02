@@ -8,6 +8,8 @@
 //   transcript to hold the prompt, and once more at Stop. A picture that cannot be found stays a small "picture" chip on the desk.
 // SubagentStart / SubagentStop (#160) are not a PO matter: they are recorded for ANY terminal by ./subagents.cjs (one small file per subagent, no `hc`
 // call, no PO gate) so agent-groups can show the subagents a leader runs under that leader's row.
+// Stop and UserPromptSubmit of ANY terminal (#194) also record the session's transcript path in <inbox dir>/session/<terminal id>.json (./session.cjs; no PO gate, no `hc` call)
+// so the desk can read the model a leader or worker runs on.
 // It also records the session's transcript path in <inbox dir>/po-session/<po id>.json (the desk sums that session's cost from it).
 // appended to <inbox dir>/po/<po id>.jsonl (HERDR_INBOX_DIR, else ~/.herdr-inbox). Installed by `install.cjs hook`.
 // Rules: exit 0 always and print nothing (the hook must never change, block or slow a session); do nothing unless the terminal
@@ -97,6 +99,8 @@ function run(env = process.env, payload = readPayload(), I = null, get = termina
   if (!id) return null;
   // Subagent events (#160): before anything heavy (inbox.cjs is not even loaded), and outside the PO gate: a leader or a worker runs subagents too.
   if (payload?.hook_event_name === "SubagentStart" || payload?.hook_event_name === "SubagentStop") { require("./subagents.cjs").record(env, payload, now); return null; }
+  // #194: which transcript this terminal's session writes (Stop / UserPromptSubmit of ANY terminal), so the desk can show the model a leader runs on. Same place as above: before the PO gate.
+  try { require("./session.cjs").record(env, payload, now); } catch {}
   I ??= require("./inbox.cjs");
   // The cheap checks come before the `hc` call: most hook runs are other events or lines with nothing to write.
   const line = I.hookLine(payload, now);
