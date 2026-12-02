@@ -115,7 +115,7 @@ test("restartClaudeBlock / restartClaudeConfirm: a gone Claude (shell in front) 
 
 test("main.js wiring: archive key, off hints, divider row, gone detection, gone path of the Claude restart", () => {
   assert.match(MAIN, /const ARCHIVE_KEY = "inbox\.archive"/);
-  assert.match(MAIN, /ROOM_OFF_HINT = "PO가 꺼져 있습니다\. Claude를 새로 시작하면 이어서 대화할 수 있어요"/);
+  assert.match(MAIN, /ROOM_OFF_HINT = "PO가 꺼져 있습니다\. 'Claude 새로 시작'을 누르면 이어서 대화할 수 있어요"/);
   assert.match(MAIN, /if \(e\.who === "sep"\) return this\.sepRow\(t, e\)/);
   assert.match(MAIN, /this\.loadGone\?\.\(cx, terms\)/);
   assert.match(MAIN, /this\.roomLife\(pos, leaders, reps, asks, hasOther, now\)/);
@@ -129,4 +129,55 @@ test("main.js wiring: archive key, off hints, divider row, gone detection, gone 
   assert.match(flow, /restartClaudeBlock\(\{ po, term, gone \}\)/);
   assert.match(flow, /if \(!gone\) \{\n\s+const ex = await this\.sendLine\(po, "\/exit"/); // nothing is /exit-ed when Claude is already gone
   assert.match(flow, /this\.goneAt\.delete\(po\)/);
+});
+
+test("transcriptCwd: the first line with an absolute cwd wins; cut, relative and cwd-less lines are skipped", () => {
+  const text = [
+    '{"type":"file-history-snapshot"}',
+    '{"type":"user","cwd":"relative/dir"}',
+    'not json "cwd": ',
+    '{"type":"user","cwd":"/Users/me/repo","sessionId":"s"}',
+    '{"type":"user","cwd":"/elsewhere"}',
+  ].join("\n");
+  assert.equal(I.transcriptCwd(text), "/Users/me/repo");
+  assert.equal(I.transcriptCwd(""), "");
+  assert.equal(I.transcriptCwd(null), "");
+  assert.equal(I.transcriptCwd('{"cwd":7}\n{"cwd":""}'), "");
+});
+
+test("roomFolder: the transcript's cwd only when it is an existing directory; {} for no record, no file or a missing folder", () => {
+  const os = require("node:os");
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "room-folder-"));
+  try {
+    const repo = path.join(dir, "repo");
+    fs.mkdirSync(repo);
+    const transcript = path.join(dir, "t.jsonl");
+    fs.writeFileSync(transcript, JSON.stringify({ type: "user", cwd: repo }) + "\n");
+    assert.deepEqual(I.roomFolder(dir, "devnotes"), {}, "no session record");
+    I.writePoSession(dir, "devnotes", { transcript_path: transcript, session_id: "s1" });
+    assert.deepEqual(I.roomFolder(dir, "devnotes"), { folder: repo });
+    fs.writeFileSync(transcript, JSON.stringify({ type: "user", cwd: path.join(dir, "gone") }) + "\n");
+    assert.deepEqual(I.roomFolder(dir, "devnotes"), {}, "the folder no longer exists");
+    fs.rmSync(transcript);
+    assert.deepEqual(I.roomFolder(dir, "devnotes"), {}, "the transcript is gone");
+  } finally { fs.rmSync(dir, { recursive: true, force: true }); }
+});
+
+test("main.js wiring: closed off room gets the 새 세션 시작 row; a gone room gets only Claude 새로 시작", () => {
+  assert.match(MAIN, /import \{ newSpaceArgs, reopenSpaceArgs, PICK_FOLDER \} from "\.\/newspace\.js"/);
+  assert.match(MAIN, /if \(!po && offRoom\) return this\.reopenRow\(t, room\)/);
+  const row = MAIN.slice(MAIN.indexOf("  reopenRow(t, room) {"), MAIN.indexOf("  restartRow(t, v, cx) {"));
+  assert.match(row, /"po-reopen", "새 세션 시작", \(\) => \{ this\.reopenSpace\(room\); \}, \{ primary: true/);
+  assert.match(row, /폴더: \$\{name\}에서 새로 엽니다/);
+  const reopen = MAIN.slice(MAIN.indexOf("  async reopenSpace(room) {"), MAIN.indexOf("  // The button at the top of the room list"));
+  assert.match(reopen, /if \(this\.pickingSpace\) return;/);
+  assert.match(reopen, /reopenSpaceArgs\(this\.roomFolders\.get\(room\)\?\.folder\) \?\? newSpaceArgs\(await exec\("osascript", PICK_FOLDER/);
+  assert.match(reopen, /run\("space\.new", args\)/);
+  assert.match(reopen, /finally \{ this\.pickingSpace = false; \}/);
+  const load = MAIN.slice(MAIN.indexOf("  loadRoomFolder(cx, terms) {"), MAIN.indexOf("  claudeIsGone(address)"));
+  assert.match(load, /"room-folder", room/); // the helper runs off the render path (polled, cached per room)
+  assert.match(MAIN, /this\.loadRoomFolder\?\.\(cx, terms\)/);
+  const restart = MAIN.slice(MAIN.indexOf("  restartRow(t, v, cx) {"), MAIN.indexOf("  // ---- #188"));
+  assert.match(restart, /\.when\(!gone, \(el\) => el\.child\(this\.button\(t, "rs-open", "PO 새로 시작"/);
+  assert.match(restart, /\{ primary: gone, disabled: cwhy/);
 });
