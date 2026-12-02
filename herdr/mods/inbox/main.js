@@ -929,12 +929,20 @@ const escHtml = (s) => String(s ?? "").replace(/&/g, "&amp;").replace(/</g, "&lt
 function chatHtml(text) { return tlMemoGet("h", text, chatHtmlRaw); }
 function chatHtmlRaw(text) {
   return unwrapTags(text).replace(/\r\n?/g, "\n").split("\n").map((line) => {
-    let out = "", at = 0;
+    const marks = [];
     for (const m of line.matchAll(/https?:\/\/[^\s<>"]+/g)) {
       const url = m[0].replace(/[.,!?:;)\]]+$/, "");
-      if (!url) continue;
-      out += `${escHtml(line.slice(at, m.index))}<a href="${escHtml(url)}">${escHtml(url)}</a>`;
-      at = m.index + url.length;
+      if (url) marks.push({ start: m.index, end: m.index + url.length, html: `<a href="${escHtml(url)}">${escHtml(url)}</a>` });
+    }
+    for (const sp of pathSpans(line)) {
+      const url = pathUrl(sp.path);
+      if (url) marks.push({ start: sp.start, end: sp.end, html: `${sp.ticks}<a href="${escHtml(url)}">${escHtml(sp.text)}</a>${sp.ticks}` });
+    }
+    let out = "", at = 0;
+    for (const mk of marks.sort((x, y) => x.start - y.start)) {
+      if (mk.start < at) continue;
+      out += escHtml(line.slice(at, mk.start)) + mk.html;
+      at = mk.end;
     }
     return `<p>${out + escHtml(line.slice(at)) || "&nbsp;"}</p>`;
   }).join("");
@@ -1543,6 +1551,80 @@ const moreLabel = (more) => `더 보기 · ${String(Math.max(0, Number(more) || 
 const MD_ITEM = /^\s*(?:[-*+]|(\d{1,9})[.)])\s+\S/;
 // A first line like "[lead-po-inbox] 최종 확인 요청": a [tag], a blank, a short title.
 const MD_HEAD = /^\s*\[(?![ xX✓✔]?\])[^\]\n]{1,60}\][ \t]+\S[^\n]{0,60}$/; // not a checkbox line: "[ ] 할 일", "[x] 끝"
+// pathLink:begin
+// #202: a file or folder path in a bubble becomes a link (file:/// URL, percent-encoded) that onLink opens. Copied verbatim into inbox/main.js and inbox.cjs
+// (a test keeps both the same). Recognized: /a/b (2+ segments), ~/x, C:\x or C:/x, each with an optional :line[:col] that is shown but not opened; a path with
+// spaces only as the whole content of a `code` span. Never: relative paths, fenced code, inside a URL or an existing [..](..) link, [file: ..]/[image: ..] lines.
+const PATH_CODE_LINK = true; // a `code` path keeps its code look as [`path`](url); false draws plain link text
+const PATH_BAD = "<>\"'`|*?\\[\\](){}:;,，、。：；！？（）［］【】「」『』“”‘’…·"; // never inside a bare path: ends it
+const PATH_SEG = `[^\\s/\\\\${PATH_BAD}]+`;
+const PATH_BODY = `(?:[A-Za-z]:[\\\\/]${PATH_SEG}(?:[\\\\/]${PATH_SEG})*[\\\\/]?|~(?:/${PATH_SEG})+/?|(?:/${PATH_SEG}){2,}/?)`;
+const PATH_LINE = "(?::\\d{1,7}(?::\\d{1,7})?)?";
+const PATH_BARE = new RegExp(`(?<![^\\s(\\[{"'“‘=*|「『（［【])${PATH_BODY}${PATH_LINE}`, "g");
+const PATH_ONLY = new RegExp(`^${PATH_BODY}$`);
+const PATH_CSEG = `[^/\\\\<>"|*?:\\[\\]\\x00-\\x1f]+`; // inside a code span a space and ( ) , are fine
+const PATH_CODE = new RegExp(`^(?:[A-Za-z]:[\\\\/]${PATH_CSEG}(?:[\\\\/]${PATH_CSEG})*[\\\\/]?|~(?:/${PATH_CSEG})+/?|(?:/${PATH_CSEG}){2,}/?)${PATH_LINE}$`);
+const PATH_KEEP = /(`+[^`\n]*`+|\[[^\]\n]*\]\([^)\n]*\)|<?https?:\/\/[^\s<>"]*>?|www\.[^\s<>"]*)/;
+const PATH_PARTICLE = /^(?:에서|에는|에도|에게|으로|부터|까지|처럼|보다|이다|입니다|이고|이며|이라|이나|에|은|는|이|가|을|를|의|와|과|로|도|만|랑|나)+$/; // a Korean particle glued to a path
+// The paths of one line: [{start, end, path (without :line), text (shown), ticks ("" or the backticks around a code span)}], in order. Pure.
+function pathSpans(line) {
+  const out = [];
+  if (!/[/\\]/.test(line) || /^\s*(?:[-*]\s+)?\[(?:file|image): /.test(line)) return out;
+  let at = 0;
+  line.split(PATH_KEEP).forEach((seg, i) => {
+    if (i % 2) {
+      const c = /^(`+)([^`]+)\1$/.exec(seg), t = c ? c[2].trim() : "";
+      if (c && PATH_CODE.test(t)) out.push({ start: at, end: at + seg.length, path: t.replace(/:\d{1,7}(?::\d{1,7})?$/, ""), text: t, ticks: c[1] });
+    } else {
+      for (const m of seg.matchAll(PATH_BARE)) {
+        const sfx = /:\d{1,7}(?::\d{1,7})?$/.exec(m[0])?.[0] ?? "";
+        let p = m[0].slice(0, m[0].length - sfx.length);
+        if (!sfx) {
+          p = p.replace(/[.!]+$/, "");
+          const h = /^(.*[A-Za-z0-9_-])([가-힣]+)$/.exec(p);
+          if (h && PATH_PARTICLE.test(h[2])) p = h[1];
+        }
+        if (PATH_ONLY.test(p)) out.push({ start: at + m.index, end: at + m.index + p.length + sfx.length, path: p, text: p + sfx, ticks: "" });
+      }
+    }
+    at += seg.length;
+  });
+  return out;
+}
+// The link URL of a path ("" when it cannot be encoded): file:///Users/x%20y/a.md, file:///C:/Users/x, file:///~/x. ( ) ' ! * are encoded too so the Markdown destination stays whole.
+function pathUrl(p) {
+  try {
+    const enc = (s) => encodeURIComponent(s).replace(/[!'()*]/g, (c) => `%${c.charCodeAt(0).toString(16).toUpperCase()}`);
+    const drive = /^[A-Za-z]:[\\/]/.test(p);
+    const parts = (drive ? p : p.replace(/^\//, "")).split(drive ? /[\\/]/ : "/");
+    const head = drive ? `${parts.shift()}/` : "";
+    return `file:///${head}${parts.map(enc).join("/")}`;
+  } catch { return ""; }
+}
+// The path a pathUrl link carries ("" for any other URL): /Users/x, C:/Users/x, ~/x.
+function pathFromUrl(url) {
+  const m = /^file:\/\/\/(.*)$/is.exec(String(url ?? ""));
+  if (!m) return "";
+  const parts = m[1].split("/").map((s) => { try { return decodeURIComponent(s); } catch { return s; } });
+  const p = parts.join("/");
+  if (/[\0\r\n]/.test(p)) return "";
+  return /^[A-Za-z]:$/.test(parts[0]) || parts[0] === "~" ? p : `/${p}`;
+}
+// A Markdown source line with its paths written as links; a line without a path comes back as it is. Link text is backslash-escaped where Markdown would act on it.
+function linkPathsMd(line) {
+  const spans = pathSpans(line);
+  if (!spans.length) return line;
+  let out = "", at = 0;
+  for (const sp of spans) {
+    const url = pathUrl(sp.path);
+    if (!url) continue;
+    const label = sp.ticks && PATH_CODE_LINK ? `${sp.ticks}${sp.text}${sp.ticks}` : sp.text.replace(/[\\[\]*_`<&~]/g, "\\$&");
+    out += `${line.slice(at, sp.start)}[${label}](${url})`;
+    at = sp.end;
+  }
+  return out + line.slice(at);
+}
+// pathLink:end
 // A message text as Markdown for a TextView.markdown(...).raw_html(false): wrapper tags removed first (they would print literally), a line that
 // is only 【...】 made bold, images switched off (![x](y) -> a plain link), single line breaks kept as line breaks (Markdown would join them), and
 // the list marks people type ("•", "1)") written as real Markdown items with a blank line before the list and after it (#66), so the view draws
@@ -1550,7 +1632,7 @@ const MD_HEAD = /^\s*\[(?![ xX✓✔]?\])[^\]\n]{1,60}\][ \t]+\S[^\n]{0,60}$/; /
 // Never produces HTML: the view shows tags as text. Pure.
 // A single "~" is written "\~" so the view does not strike text through between two of them ("3~4.5일 ... 1.5~2일" is a range, not a
 // strikethrough); "~~text~~" stays a strikethrough. `code` spans and links/URLs are left as they are (an escape would show inside them). Pure.
-const TILDE_KEEP = /(`+[^`\n]*`+|\]\([^)\n]*\)|<?(?:https?:\/\/|www\.)[^\s<>)]*>?)/;
+const TILDE_KEEP = /(\[[^\]\n]*\]\(file:\/\/\/[^)\n]*\)|`+[^`\n]*`+|\]\([^)\n]*\)|<?(?:https?:\/\/|www\.)[^\s<>)]*>?)/;
 function escTilde(ln) {
   if (!ln.includes("~")) return ln;
   return ln.split(TILDE_KEEP).map((seg, i) => (i % 2 ? seg : seg.replace(/(?<![~\\])~(?!~)/g, "\\~"))).join("");
@@ -1568,7 +1650,7 @@ function mdTextRaw(text) {
     const ln = src[i];
     if (/^\s*(?:```|~~~)/.test(ln)) { fence = !fence; inList = false; rows.push({ s: ln, flow: false }); continue; }
     if (fence) { rows.push({ s: ln, flow: false }); continue; }
-    let s = escTilde(norm(ln));
+    let s = escTilde(linkPathsMd(norm(ln)));
     if (head && i === first) s = `**${s.trim()}**`;
     else if (/^\s*【[^】\n]*】[:：]?\s*$/.test(s)) s = `**${s.trim()}**`;
     const m = MD_ITEM.exec(s);
@@ -2064,6 +2146,14 @@ function openUrl(url, cx) {
   if (p === "macos") exec("open", [url]);
   else if (p === "windows") exec("powershell.exe", ["-NoProfile", "-Command", `Start-Process '${url.replace(/'/g, "''")}'`]);
   else exec("xdg-open", [url]);
+}
+
+// A click on a link of a bubble (#202): http(s) opens in the browser, a path link (file:///..) goes to the helper, which opens the file (never runs it) or
+// its folder; any other link does nothing.
+function onLink(url, cx) {
+  if (/^https?:\/\//i.test(url)) { openUrl(url, cx); return; }
+  const target = pathFromUrl(url);
+  if (target) Promise.resolve(exec("node", [HELPER(), "open-path", target], { timeout: 12000 })).catch(() => {});
 }
 
 // Opens a local file (a picture of a bubble) with the system's viewer.
@@ -5098,7 +5188,7 @@ export default class Inbox extends View {
       this.tvN = (this.tvN ?? 0) + 1;
       const vid = wellFormed(vid0), s = wellFormed(s0); // a lone half of an emoji makes TextView.markdown throw and the whole view with it (#113)
       try {
-        const tv = TextView.markdown(vid, s).raw_html(false).selectable(true).on_link_click((url, c) => openUrl(url, c)).on_selection_change((sel, c) => this.onSel(vid, sel, c));
+        const tv = TextView.markdown(vid, s).raw_html(false).selectable(true).on_link_click((url, c) => onLink(url, c)).on_selection_change((sel, c) => this.onSel(vid, sel, c));
         return bold ? tv.font_weight(700) : tv;
       } catch (e) {
         // One entry the Markdown view refuses is drawn as plain text; the rest of the list stays.
@@ -5121,7 +5211,7 @@ export default class Inbox extends View {
   text(id, html) {
     this.tvN = (this.tvN ?? 0) + 1;
     id = wellFormed(id); html = wellFormed(html); // see md(): a lone half of an emoji must not reach the TextView (#113)
-    return TextView.html(id, html).selectable(true).on_link_click((url, c) => openUrl(url, c)).on_selection_change((sel, c) => this.onSel(id, sel, c));
+    return TextView.html(id, html).selectable(true).on_link_click((url, c) => onLink(url, c)).on_selection_change((sel, c) => this.onSel(id, sel, c));
   }
 
   // A small "복사" under a bubble: its whole text (wrapper tags removed) goes on the clipboard, so a message can be copied even when a drag-select
