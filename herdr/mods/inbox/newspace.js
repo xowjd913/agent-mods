@@ -8,8 +8,8 @@ export function newSpaceArgs(r) {
 }
 // #192: the same space.new args for a known folder path (an off room's folder, no picker). Null for an empty or non-absolute path.
 export function reopenSpaceArgs(folder) {
-  const path = String(folder ?? "").trim().replace(/\/+$/, "");
-  const name = path.split("/").filter(Boolean).pop();
-  if (!path.startsWith("/") || !name) return null;
+  const path = String(folder ?? "").trim().replace(/[\\/]+$/, "");
+  const name = path.split(/[\\/]/).filter(Boolean).pop();
+  if (!/^(\/|[A-Za-z]:[\\/]|\\\\)/.test(path) || !name) return null; // "/x", "C:\x", "C:/x" or "\\server\x"
   return { name, folder: path, tab: `PO · ${name}`, argv: ["claude", "--remote-control", "PO"], task: "/PO" };
 }

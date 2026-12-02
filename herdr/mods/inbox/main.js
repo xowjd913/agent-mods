@@ -335,6 +335,13 @@ function offRooms({ histIds = [], liveIds = [], archive = {}, now = 0, lastMsByI
   }
   return out;
 }
+// An absolute folder path of any OS: "/x", "C:\x" or "C:/x", "\\server\x" (the sandbox has no node:path).
+const isAbsFolder = (p) => typeof p === "string" && /^(\/|[A-Za-z]:[\\/]|\\\\)/.test(p);
+// The key two spellings of one folder share: no trailing slash; a drive-letter path ignores case and the slash kind.
+const folderKey = (p) => {
+  const s = p.replace(/[\\/]+$/, "");
+  return /^[A-Za-z]:/.test(p) ? (s.replace(/\\/g, "/") || p.slice(0, 2)).toLowerCase() : s || p.slice(0, 1);
+};
 // #192: rooms of one project folder become ONE room: {fromId: intoId} for every OFF room that shares its folder with another room. Two LIVE rooms are never merged and a live room is never
 // merged away; the target is the live room with the newest activity (else the off room with the newest; a tie takes the smaller id). Ids without an absolute folder and "PO 모름" never merge. No chains.
 function mergeRooms({ ids = [], folderById = {}, liveIds = [], lastMsById = {} } = {}) {
@@ -342,8 +349,8 @@ function mergeRooms({ ids = [], folderById = {}, liveIds = [], lastMsById = {} }
   const groups = new Map();
   for (const id of new Set(ids ?? [])) {
     const folder = folderById?.[id];
-    if (!id || id === PO_OTHER || typeof folder !== "string" || !folder.startsWith("/")) continue;
-    const key = folder.replace(/\/+$/, "") || "/";
+    if (!id || id === PO_OTHER || !isAbsFolder(folder)) continue;
+    const key = folderKey(folder);
     groups.set(key, [...(groups.get(key) ?? []), id]);
   }
   const alias = {};
@@ -2935,7 +2942,7 @@ export default class Inbox extends View {
         const r = await exec("node", [HELPER(), "room-folders"], { timeout: 8000 });
         const j = r?.code === 0 ? JSON.parse(String(r.stdout ?? "")) : null;
         if (j && typeof j === "object" && !Array.isArray(j)) {
-          const next = new Map(Object.entries(j).filter(([, f]) => typeof f === "string" && f.startsWith("/")));
+          const next = new Map(Object.entries(j).filter(([, f]) => isAbsFolder(f)));
           const same = next.size === this.roomFolders.size && [...next].every(([id, f]) => this.roomFolders.get(id) === f);
           if (!same) { this.roomFolders = next; this.softNotify(cx); }
         }
@@ -3836,7 +3843,7 @@ export default class Inbox extends View {
   // #192: an off room whose PO terminal is closed: "새 세션 시작" opens a new space (the room's last folder, else the folder picker) and starts /PO there.
   reopenRow(t, room) {
     const folder = this.roomFolders.get(room) ?? "";
-    const name = folder.split("/").filter(Boolean).pop() ?? "";
+    const name = folder.split(/[\\/]/).filter(Boolean).pop() ?? "";
     const noPicker = !name && !NEW_SPACE_OK();
     return h_flex().id("po-reopen").flex_none().min_w(0).mx(10).mb(4).gap(8).items_center().justify_end()
       .child(div().id("po-reopen-folder").min_w(0).truncate().text_size(fz(10.5)).text_color(t.dim).child(name ? `폴더: ${name}에서 새로 엽니다` : "폴더를 골라서 새로 엽니다"))
