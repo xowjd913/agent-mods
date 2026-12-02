@@ -512,6 +512,47 @@ test("Claude 계정: 진행 중에는 버튼이 왜 꺼졌는지 글자로 보�
   assert.equal(seen.at(-1), "로그인 중…");
 });
 
+test("Claude 계정 규칙: 규칙 줄(대상·계정)과 안내를 보여 주고, 지우기·계정 바꾸기는 rule 명령으로 간다", async () => {
+  const withRules = { ...CLIST, rules: [{ path: "/w/app", account: "work" }, { repo: "acme/tools", account: "default" }, { repo: "ghost", account: "gone" }] };
+  const { h, cx, v } = await open({ claude: (a) => a[0] === "list" ? ok(withRules) : claudeBase(a) });
+  v.render(cx);
+  for (const s of ["Claude 계정 규칙", "/w/app", "acme/tools", "회사", "기본 계정"]) assert.ok(h.texts.includes(s), s);
+  assert.ok(h.texts.some((s) => s.includes("이 폴더나 저장소에서 여는 새 세션은 고른 계정으로 엽니다")));
+  h.clicks["cl-rule-del-0"]({}, cx);
+  await cx.settle();
+  assert.deepEqual(claudeChanges(h), [["rule", "remove", "--path", "/w/app"]]);
+  h.clicks["cl-rule-del-1"]({}, cx);
+  await cx.settle();
+  assert.deepEqual(claudeChanges(h).at(-1), ["rule", "remove", "--repo", "acme/tools"]);
+  v.dd = "cl-rule-acct-1";
+  v.render(cx);
+  h.clicks["cl-rule-acct-1-i1"]({}, cx);   // 열린 계정 목록에서 회사를 고르면 같은 대상으로 rule add 가 다시 간다
+  await cx.settle();
+  assert.deepEqual(claudeChanges(h).at(-1), ["rule", "add", "--repo", "acme/tools", "--account", "work"]);
+});
+
+test("Claude 계정 규칙: 추가는 경로면 --path, 아니면 --repo 로 보내고, 대상·계정이 비면 부르지 않는다", async () => {
+  const { h, cx, v } = await open({});
+  v.render(cx);
+  v.addClaudeRule(cx);
+  assert.deepEqual(claudeChanges(h), []);
+  v.clRuleInput.set_value("~/work/app");
+  v.addClaudeRule(cx);
+  assert.deepEqual(claudeChanges(h), [], "계정을 아직 안 골랐다");
+  v.clRuleAcct = "work";
+  v.addClaudeRule(cx);
+  await cx.settle();
+  assert.deepEqual(claudeChanges(h), [["rule", "add", "--path", "~/work/app", "--account", "work"]]);
+  assert.equal(v.clRuleInput.value(), "");
+  v.clRuleInput.set_value("Acme/tools");
+  v.clRuleAcct = "default";
+  v.addClaudeRule(cx);
+  await cx.settle();
+  assert.deepEqual(claudeChanges(h).at(-1), ["rule", "add", "--repo", "Acme/tools", "--account", "default"]);
+  assert.deepEqual(["C:\\w", "/a", "~/a"].map((x) => v.clRuleTarget(x)[0]), ["--path", "--path", "--path"]);
+  assert.equal(v.clRuleTarget("acme")[0], "--repo");
+});
+
 test("오른쪽 여백: 계정 목록은 스크롤바에 컨트롤이 붙지 않게 설정 창 칸들과 같은 오른쪽 여백을 쓴다(#126)", async () => {
   const { h, cx, v } = await open({});
   v.render(cx);

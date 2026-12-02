@@ -96,6 +96,8 @@ export default class Accounts extends View {
     this.clLogin = null;   // claude-account login status (진행 중일 때만)
     this.clPolling = false;
     this.clInput = this.input("계정 이름(예: 회사, 개인)");
+    this.clRuleInput = this.input("폴더 경로 또는 owner/repo");
+    this.clRuleAcct = null; // 규칙에 쓸 계정: 계정 id 또는 "default"(기본 계정)
     this.ruleInput = this.input("owner/* 또는 owner/repo");
     this.targetInput = this.input("폴더 경로 또는 owner/repo");
     if (checking()) return;
@@ -455,6 +457,57 @@ export default class Accounts extends View {
     this.claudeRun(cx, ["select", ...(id ? ["--id", id] : [])], { ok, after: (_r, j) => { if (j?.ok && j.warning) this.note = { text: `${ok} ${j.warning}`, bad: true }; } });
   }
 
+  // ---- Claude 계정 규칙(#206): 폴더·저장소마다 새 세션이 쓸 계정. 맞는 규칙이 없으면 위의 "새 세션에 사용" 계정을 쓴다 ----
+  // 폴더 경로(/, ~ 또는 드라이브 글자로 시작)면 --path, 아니면 owner 나 owner/repo 로 보고 --repo.
+  clRuleTarget(text) {
+    const v = String(text ?? "").trim();
+    if (!v) return null;
+    return /^([/~\\]|[A-Za-z]:[\\/])/.test(v) ? ["--path", v] : ["--repo", v];
+  }
+
+  clRuleSet(cx, target, account) {
+    if (account !== "default" && isWin()) { this.note = { text: CL_WIN_NOTE, bad: true }; cx.notify(); return; }
+    this.claudeRun(cx, ["rule", "add", ...target, "--account", account], { ok: "규칙을 저장했습니다. 새로 여는 세션부터 적용됩니다." });
+  }
+
+  addClaudeRule(cx) {
+    const target = this.clRuleTarget(this.clRuleInput.value());
+    if (!target) { this.note = { text: "폴더 경로나 owner/repo 를 적으세요.", bad: true }; cx.notify(); return; }
+    if (!this.clRuleAcct) { this.note = { text: "쓸 계정을 고르세요.", bad: true }; cx.notify(); return; }
+    this.clRuleInput.set_value("");
+    this.clRuleSet(cx, target, this.clRuleAcct);
+  }
+
+  claudeRuleItems() {
+    return (this.cl?.accounts ?? []).map((a) => ({ value: a.id ?? "default", label: a.id ? a.label : "기본 계정" }));
+  }
+
+  claudeRuleRow(t, r, i) {
+    const target = r.path !== undefined ? ["--path", r.path] : ["--repo", r.repo];
+    const items = this.claudeRuleItems();
+    if (!items.some((it) => it.value === r.account)) items.push({ value: r.account, label: r.account, hint: "목록에 없음" });
+    return h_flex().id(`cl-rule-${i}`).flex_none().px(8).h(32).gap(4).items_center().rounded(6).hover((s) => s.bg(t.hover))
+      .child(div().flex_none().text_size(11).text_color(t.dim).child(r.path !== undefined ? "폴더" : "저장소"))
+      .child(div().flex_1().min_w(0).truncate().text_size(12.5).text_color(t.foreground).child(r.path ?? r.repo))
+      .child(this.dropdown(t, `cl-rule-acct-${i}`, { items, value: r.account, w: 120, onPick: (v, cx) => this.clRuleSet(cx, target, v) }))
+      .child(this.iconButton(t, `cl-rule-del-${i}`, "✕", "규칙 지우기", (cx) => this.claudeRun(cx, ["rule", "remove", ...target], { ok: "규칙을 지웠습니다." })));
+  }
+
+  claudeRulesBlock(t) {
+    const out = [];
+    const rules = this.cl?.rules ?? [];
+    out.push(this.heading(t, "Claude 계정 규칙", false, "폴더나 저장소마다 새 세션이 쓸 계정을 정합니다. 폴더 규칙(더 깊은 폴더가 먼저)이 저장소 규칙(owner/repo가 owner보다 먼저)보다 먼저 맞고, 맞는 규칙이 없으면 위의 '새 세션에 사용' 계정을 씁니다."));
+    out.push(div().px(8).text_size(11).text_color(t.dim).child("이 폴더나 저장소에서 여는 새 세션은 고른 계정으로 엽니다. 맞는 규칙이 없으면 위의 '새 세션에 사용' 계정을 씁니다."));
+    if (!rules.length) out.push(div().px(8).text_size(12).text_color(t.dim).child("규칙이 없습니다."));
+    rules.forEach((r, i) => out.push(this.claudeRuleRow(t, r, i)));
+    out.push(h_flex().px(8).pt(6).pb(10).gap(6).items_center()
+      .child(div().flex_1().min_w(0).child(this.textInput(t, this.clRuleInput)))
+      .child(this.dropdown(t, "cl-rule-new-acct", { items: this.claudeRuleItems(), value: this.clRuleAcct, placeholder: "계정", w: 110,
+        onPick: (v, cx) => { this.clRuleAcct = v; cx.notify(); } }))
+      .child(this.button(t, "cl-rule-add", "추가", (cx) => this.addClaudeRule(cx), { primary: true })));
+    return out;
+  }
+
   // 이름을 받아 계정 폴더를 만들고 바로 로그인 터미널을 연다. 로그인을 시작하지 못해도 계정은 목록에 남아 "로그인" 단추로 다시 시도할 수 있다.
   addClaude(cx) {
     if (isWin()) { this.note = { text: CL_WIN_NOTE, bad: true }; cx.notify(); return; }
@@ -578,6 +631,7 @@ export default class Accounts extends View {
           .child(this.button(t, "cl-add-no", "취소", (cx) => { this.clAsk = false; cx.notify(); }))));
     }
     for (const a of this.cl.accounts) out.push(this.claudeRow(t, a, canAct));
+    out.push(...this.claudeRulesBlock(t));
     return out;
   }
 
