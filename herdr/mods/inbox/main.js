@@ -2161,7 +2161,7 @@ function acctAnswer(stdout) {
   const label = typeof j?.label === "string" && j.label ? j.label : null;
   return { label, dir: label && typeof j.dir === "string" && j.dir ? j.dir : null };
 }
-const USAGE_DIRS_MAX = 8; // #206: at most this many other account folders' usage files are read per minute
+const USAGE_DIRS_MAX = 12; // #206: at most this many other account folders' usage files are read per minute (the store accounts, at most USAGE_ACCTS_MAX, then the live POs' folders)
 
 // #80: the text-size factor (see fontScale). `fz(n)` is a size written for 13 px made right for the setting now. The setting has no change event,
 // so it is read again at each draw (at most once a second) and by a 2-second timer that redraws only when the factor moved. #126: the settings
@@ -2274,6 +2274,60 @@ function usageTip(rows, now, file = "~/.claude/usage-limits.json") {
 // #206: the usage file of an account folder as the tooltip names it (the home part as "~").
 function usageFileName(dir) {
   return `${String(dir ?? "").replace(/\/+$/, "")}/usage-limits.json`.replace(/^\/(?:Users|home)\/[^/]+(?=\/)/, "~");
+}
+// #206: every logged-in Claude account on the line ("Claude 기본 5h ▬ 2% · 7d ▬ 25% | 개인 5h 4%·7d 10%"). The accounts come from the store of
+// claude-account.cjs (~/.herdr-inbox/claude-accounts.json: ids, labels, dirs only) and the login state from its cache (claude-accounts-cache.json: loggedIn per
+// account, what the 계정 panel shows; never a token). With no account in the store the list is [] and the line stays the one-account line above.
+const USAGE_STORE = ".herdr-inbox/claude-accounts.json", USAGE_LOGIN_CACHE = ".herdr-inbox/claude-accounts-cache.json", USAGE_ACCTS_MAX = 8;
+const USAGE_ACCT_ID = /^[a-z0-9][a-z0-9-]{0,18}$/;
+const USAGE_STATE_TEXT = { login: "로그인 필요", none: "사용률 없음" };
+// The store's text -> [{id, name, label, dir, selected}]: the default account first (id null, short name "기본", <home>/.claude), then each account whose dir is
+// exactly <home>/.claude-accounts/<id> (the same check as claude-account.cjs, so a hand-edited store cannot point the line at another folder). `selected`:
+// the account picked for new sessions. [] when no account is valid.
+function usageAccounts(storeRaw, home) {
+  let s = null;
+  try { s = JSON.parse(String(storeRaw ?? "")); } catch {}
+  const h = String(home ?? "").replace(/[\\/]+$/, "");
+  if (!h || !s || !Array.isArray(s.accounts)) return [];
+  const seen = new Set(), out = [];
+  for (const a of s.accounts) {
+    if (out.length >= USAGE_ACCTS_MAX) break;
+    if (!a || typeof a.id !== "string" || !USAGE_ACCT_ID.test(a.id) || seen.has(a.id) || typeof a.dir !== "string") continue;
+    if (a.dir !== `${h}/.claude-accounts/${a.id}` && a.dir !== `${h}\\.claude-accounts\\${a.id}`) continue;
+    const label = String(a.label ?? "").replace(/[\u0000-\u001f\u007f]/g, "").replace(/\s+/g, " ").trim().slice(0, 40);
+    if (!label) continue;
+    seen.add(a.id);
+    out.push({ id: a.id, name: label, label, dir: a.dir });
+  }
+  if (!out.length) return [];
+  const sel = typeof s.selected === "string" && seen.has(s.selected) ? s.selected : null;
+  return [{ id: null, name: "기본", label: "기본 계정", dir: `${h}/.claude` }, ...out].map((a) => ({ ...a, selected: a.id === sel }));
+}
+// The login cache's text -> {"default"|id: loggedIn (true|false)}; {} when there is none.
+function usageLogins(cacheRaw) {
+  let c = null;
+  try { c = JSON.parse(String(cacheRaw ?? "")); } catch {}
+  const out = {};
+  if (c && typeof c === "object") for (const [k, v] of Object.entries(c)) if (v && typeof v.loggedIn === "boolean") out[k] = v.loggedIn;
+  return out;
+}
+// One account's segment: its rows (parseUsage of its usage file) or, without fresh numbers, a state: "login" when the 계정 panel last saw it logged out, else "none".
+function usageSegment(acct, raw, logins, now) {
+  const rows = parseUsage(raw, now);
+  const out = logins && logins[acct.id ?? "default"] === false;
+  return { ...acct, rows, state: rows ? "ok" : out ? "login" : "none" };
+}
+// The compact text of a segment: "기본 5h 2%·7d 25%", "개인 로그인 필요", "개인 사용률 없음".
+function usageSegText(seg) {
+  return `${seg.name} ${seg.rows ? seg.rows.map((r) => `${r.label} ${r.percent}%`).join("·") : USAGE_STATE_TEXT[seg.state] ?? USAGE_STATE_TEXT.none}`;
+}
+// The tooltip of the multi-account line: one line per account with its numbers, the time left until each reset and its file.
+function usageAccountsTip(segs, now) {
+  return (segs ?? []).map((s) => {
+    const body = s.rows ? `${s.rows.map((r) => `${r.label} ${r.percent}%`).join(" · ")} · ${usageTip(s.rows, now)}`
+      : s.state === "login" ? "로그인되지 않은 계정입니다(계정 패널 기준)" : "사용률을 알 수 없습니다: 이 계정 세션이 아직 기록하지 않았거나 10분 넘게 갱신되지 않았습니다";
+    return `${s.label}${s.selected ? "(새 세션에 사용)" : ""}: ${body} — ${usageFileName(s.dir)}`;
+  }).join("\n");
 }
 // usageLine:end
 
@@ -2575,21 +2629,31 @@ export default class Inbox extends View {
 
   // Reads the usage file (a file read only) and redraws only when what the line shows (the rows or the tooltip text) changed: a redraw drops a drag-select.
   // #206: also the usage-limits.json of each other account folder a live PO runs on (this.usageBy, by folder); only that one file of the folder.
+  // #206: and every account of the claude-account store (its ids/labels/dirs file and its login cache, both without secrets) for the all-accounts line (this.usageSegs, [] = one account).
   loadUsage(cx) {
     cx.spawn(async (cx) => {
-      let raw = null;
+      let raw = null, store = null, cache = null;
       try { raw = await readTextFile(`${home()}/${USAGE_FILE}`); } catch {}
-      const rows = parseUsage(raw, Date.now());
-      const dirs = [...new Set([...(this.accts ?? new Map())].filter(([k, e]) => k.startsWith("hub:") && e?.dir).map(([, e]) => e.dir))].slice(0, USAGE_DIRS_MAX);
-      const by = new Map();
+      try { store = await readTextFile(`${home()}/${USAGE_STORE}`); } catch {}
+      const now = Date.now();
+      const rows = parseUsage(raw, now);
+      const accts = usageAccounts(store, home());
+      if (accts.length) try { cache = await readTextFile(`${home()}/${USAGE_LOGIN_CACHE}`); } catch {}
+      const hubDirs = [...(this.accts ?? new Map())].filter(([k, e]) => k.startsWith("hub:") && e?.dir).map(([, e]) => e.dir);
+      const dirs = [...new Set([...accts.filter((a) => a.id).map((a) => a.dir), ...hubDirs])].slice(0, USAGE_DIRS_MAX);
+      const by = new Map(), raws = new Map();
       for (const dir of dirs) {
         let r = null;
         try { r = await readTextFile(`${dir}/usage-limits.json`); } catch {}
-        by.set(dir, parseUsage(r, Date.now()));
+        raws.set(dir, r);
+        by.set(dir, parseUsage(r, now));
       }
-      const sig = JSON.stringify([rows, usageTip(rows, Date.now()), [...by].map(([d, r]) => [d, r, usageTip(r, Date.now())])]);
+      const logins = usageLogins(cache);
+      const segs = accts.map((a) => usageSegment(a, a.id ? raws.get(a.dir) : raw, logins, now));
+      const sig = JSON.stringify([rows, usageTip(rows, Date.now()), [...by].map(([d, r]) => [d, r, usageTip(r, Date.now())]), segs, usageAccountsTip(segs, now)]);
       this.usage = rows;
       this.usageBy = by;
+      this.usageSegs = segs;
       if (sig === this.usageSig) return;
       this.usageSig = sig;
       this.softNotify(cx);
@@ -2608,6 +2672,7 @@ export default class Inbox extends View {
     const cost = costLabel(c);
     const withAcct = (el) => (acct ? el.child(div().flex_none().child("·")).child(div().id("inbox-po-acct").flex_none().max_w(140).truncate().tooltip("이 PO 세션이 쓰는 Claude 계정").child(`PO 계정: ${acct.label}`)) : el);
     const withCost = (el) => withAcct(cost ? el.child(div().flex_none().child("·")).child(div().id("inbox-cost").flex_none().tooltip(costTip(c)).child(`이 세션 ${cost}`)) : el);
+    if (this.usageSegs?.length) return withCost(this.usageAllLine(t, this.usageSegs, acct));
     if (rows === undefined) return cost || acct ? withCost(h_flex().id("inbox-usage").flex_none().h(fz(22)).px(this.compact ? 10 : 14).gap(6).items_center().overflow_hidden().text_size(fz(11)).text_color(t.dim)) : null;
     const track = this.narrow ? 28 : USAGE_TRACK_W;
     const line = h_flex().id("inbox-usage").flex_none().h(fz(22)).px(this.compact ? 10 : 14).gap(6).items_center().overflow_hidden().text_size(fz(11)).text_color(t.dim)
@@ -2622,6 +2687,31 @@ export default class Inbox extends View {
           .child(div().h(USAGE_TRACK_H).w(usageFill(u.percent, track)).rounded(USAGE_TRACK_H).bg(warn ? t.blocked : t.foreground)))
         .child(div().flex_none().text_color(warn ? t.blocked : t.muted).child(`${u.percent}%`));
     }, line));
+  }
+
+  // #206: the line with every account of the store, one segment each ("기본 5h ▬ 2% · 7d ▬ 25% | 개인 5h 4%·7d 10%"). The picked PO's account is
+  // emphasized (its name in the text color, bars unless the dock is narrow); the others are numbers only. Without fresh numbers a segment shows its state
+  // ("로그인 필요" in the warning color, "사용률 없음"). The tooltip lists every account with its reset times and file.
+  usageAllLine(t, segs, acct) {
+    const hot = acct ? segs.find((s) => (acct.dir ? s.dir === acct.dir : s.id === null)) ?? null : null;
+    const track = this.narrow ? 0 : 28;
+    const line = h_flex().id("inbox-usage").flex_none().h(fz(22)).px(this.compact ? 10 : 14).gap(6).items_center().overflow_hidden().text_size(fz(11)).text_color(t.dim)
+      .tooltip(usageAccountsTip(segs, Date.now())).child(div().flex_none().child("Claude"));
+    return segs.reduce((el, s, i) => {
+      const on = s === hot;
+      let seg = h_flex().flex_none().gap(4).items_center()
+        .child(div().flex_none().max_w(90).truncate().text_color(on ? t.foreground : t.dim).when(on, (x) => x.font_semibold()).child(s.name));
+      if (!s.rows) seg = seg.child(div().flex_none().text_color(s.state === "login" ? t.blocked : t.muted).child(USAGE_STATE_TEXT[s.state] ?? USAGE_STATE_TEXT.none));
+      else seg = s.rows.reduce((x, u, j) => {
+        const warn = u.percent >= USAGE_WARN;
+        return x.when(j > 0, (y) => y.child(div().flex_none().child("·")))
+          .child(div().flex_none().child(u.label))
+          .when(on && track > 0, (y) => y.child(div().flex_none().w(track).h(USAGE_TRACK_H).rounded(USAGE_TRACK_H).bg(t.border)
+            .child(div().h(USAGE_TRACK_H).w(usageFill(u.percent, track)).rounded(USAGE_TRACK_H).bg(warn ? t.blocked : t.foreground))))
+          .child(div().flex_none().text_color(warn ? t.blocked : on ? t.muted : t.dim).child(`${u.percent}%`));
+      }, seg);
+      return el.when(i > 0, (x) => x.child(div().flex_none().text_color(t.border).child("|"))).child(seg);
+    }, line);
   }
 
   // ---- redraw gating (a drag-select must not be rebuilt under the pointer) and the pin to the newest

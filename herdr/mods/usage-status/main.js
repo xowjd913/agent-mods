@@ -1,5 +1,7 @@
 // Herdr 0.1.16 기본 workspace-status 모드를 복제하고 오른쪽에 Claude 사용률을 붙였다.
 // 사용률은 ~/.claude/usage-limits.json(Claude Code 상태 줄이 기록)만 읽는다. 네트워크 호출과 exec는 없다.
+// #206: with more Claude accounts (~/.herdr-inbox/claude-accounts.json) it also reads each account folder's usage-limits.json and shows numbers only,
+//   e.g. "기본 5h 2% 7d 25% | 개인 5h 4% 7d 10%". Login state comes only from the 계정 panel's cache (loggedIn); no token or credential file is read.
 import { View, div, svg } from "gpui-kit";
 import { h_flex } from "gpui-base";
 import { spaces, agents, theme, run, window, keys, home, readTextFile } from "herdr";
@@ -11,6 +13,11 @@ const LABEL = { five_hour: "5h", seven_day: "7d" };
 const TRACK_W = 44; // 선 막대 전체 폭(px). 아래 상태 줄이 좁아서 짧게 잡았다.
 const TRACK_H = 3; // 선 두께(px)
 const MIN_FILL = 2; // 0보다 크면 최소 이만큼은 보이게 한다(px).
+const STORE_FILE = ".herdr-inbox/claude-accounts.json"; // claude-account.cjs account list (id, label, dir only)
+const LOGIN_CACHE = ".herdr-inbox/claude-accounts-cache.json"; // login state left by the 계정 panel (loggedIn)
+const ACCTS_MAX = 8; // read at most this many accounts besides the default one
+const ACCT_ID = /^[a-z0-9][a-z0-9-]{0,18}$/;
+const STATE_TEXT = { login: "로그인 필요", none: "사용률 없음" };
 
 // 채운 선의 폭(px). 0 이하·NaN은 0, 0보다 크면 최소 MIN_FILL, 100%를 넘어도 track을 넘치지 않는다.
 export function fillWidth(percent, track = TRACK_W) {
@@ -46,17 +53,97 @@ export function parseUsage(raw, now) {
   return usageState(raw, now).rows ?? null;
 }
 
+// The store's text -> [{id, name, label, dir, selected}]: the default account first (id null, short name "기본", <home>/.claude), then each account whose
+// dir is exactly <home>/.claude-accounts/<id> (same check as claude-account.cjs). selected = the account picked for new sessions. [] when no account is
+// valid, which keeps the old single-account view. Mirrors inbox.cjs usageAccounts (a test compares them).
+export function accountList(storeRaw, homeDir) {
+  let s = null;
+  try { s = JSON.parse(String(storeRaw ?? "")); } catch {}
+  const h = String(homeDir ?? "").replace(/[\\/]+$/, "");
+  if (!h || !s || !Array.isArray(s.accounts)) return [];
+  const seen = new Set(), out = [];
+  for (const a of s.accounts) {
+    if (out.length >= ACCTS_MAX) break;
+    if (!a || typeof a.id !== "string" || !ACCT_ID.test(a.id) || seen.has(a.id) || typeof a.dir !== "string") continue;
+    if (a.dir !== `${h}/.claude-accounts/${a.id}` && a.dir !== `${h}\\.claude-accounts\\${a.id}`) continue;
+    const label = String(a.label ?? "").replace(/[\u0000-\u001f\u007f]/g, "").replace(/\s+/g, " ").trim().slice(0, 40);
+    if (!label) continue;
+    seen.add(a.id);
+    out.push({ id: a.id, name: label, label, dir: a.dir });
+  }
+  if (!out.length) return [];
+  const sel = typeof s.selected === "string" && seen.has(s.selected) ? s.selected : null;
+  return [{ id: null, name: "기본", label: "기본 계정", dir: `${h}/.claude` }, ...out].map((a) => ({ ...a, selected: a.id === sel }));
+}
+
+// The login cache's text -> {"default"|id: loggedIn}.
+export function loginMap(cacheRaw) {
+  let c = null;
+  try { c = JSON.parse(String(cacheRaw ?? "")); } catch {}
+  const out = {};
+  if (c && typeof c === "object") for (const [k, v] of Object.entries(c)) if (v && typeof v.loggedIn === "boolean") out[k] = v.loggedIn;
+  return out;
+}
+
+// Time left until a reset, e.g. "2시간 15분" (zero units dropped); "" when unknown or past.
+export function timeLeft(ms, now) {
+  const mins = Math.floor((ms - now) / 60000);
+  if (!ms || !Number.isFinite(mins) || mins < 0) return "";
+  if (mins === 0) return "1분 미만";
+  return [[Math.floor(mins / 1440), "일"], [Math.floor(mins / 60) % 24, "시간"], [mins % 60, "분"]].filter(([n]) => n > 0).map(([n, u]) => n + u).join(" ");
+}
+
+// One account's segment: its rows, or without fresh numbers a state: "login" when the 계정 panel last saw it logged out, else "none". resets: reset times (ms) for the tooltip.
+export function accountSegment(acct, raw, logins, now) {
+  const rows = parseUsage(raw, now);
+  const resets = {};
+  if (rows) try { for (const l of JSON.parse(raw).limits) if (LABEL[l?.kind]) resets[LABEL[l.kind]] = Math.max(0, Date.parse(l.resetsAt ?? "") || 0); } catch {}
+  const out = logins && logins[acct.id ?? "default"] === false;
+  return { ...acct, rows, resets, state: rows ? "ok" : out ? "login" : "none" };
+}
+
+// Compact text of a segment: "기본 5h 2%·7d 25%", "개인 로그인 필요", "개인 사용률 없음" (same as inbox usageSegText).
+export function segmentText(seg) {
+  return `${seg.name} ${seg.rows ? seg.rows.map((r) => `${r.label} ${r.percent}%`).join("·") : STATE_TEXT[seg.state] ?? STATE_TEXT.none}`;
+}
+
+// Tooltip: one line per account (numbers, time left until each reset, the file read).
+export function segmentsTip(segs, now) {
+  const file = (d) => `${String(d ?? "").replace(/\/+$/, "")}/usage-limits.json`.replace(/^\/(?:Users|home)\/[^/]+(?=\/)/, "~");
+  return (segs ?? []).map((s) => {
+    let body;
+    if (s.rows) {
+      const left = s.rows.filter((r) => s.resets?.[r.label]).map((r) => { const l = timeLeft(s.resets[r.label], now); return l ? `${r.label} 초기화까지 ${l}` : `${r.label} 초기화 시각이 지났습니다`; });
+      body = `${s.rows.map((r) => `${r.label} ${r.percent}%`).join(" · ")} · ${left.length ? left.join(" · ") : "초기화 시각 정보가 없습니다"}`;
+    } else body = s.state === "login" ? "로그인되지 않은 계정입니다(계정 패널 기준)" : "사용률을 알 수 없습니다: 이 계정 세션이 아직 기록하지 않았거나 10분 넘게 갱신되지 않았습니다";
+    return `${s.label}${s.selected ? "(새 세션에 사용)" : ""}: ${body} — ${file(s.dir)}`;
+  }).join("\n");
+}
+
 export default class UsageStatus extends View {
   init(_props, cx) {
     this.usage = null;
     this.why = { state: "missing" };
+    this.segs = []; // #206: per-account segments; [] keeps the old single-account view
     cx.spawn(async (cx) => {
       for (;;) {
-        let raw = null;
+        let raw = null, store = null, cache = null;
         try { raw = await readTextFile(`${home()}/.claude/usage-limits.json`); } catch {}
-        const u = usageState(raw, Date.now());
+        try { store = await readTextFile(`${home()}/${STORE_FILE}`); } catch {}
+        const now = Date.now();
+        const u = usageState(raw, now);
         this.usage = u.rows ?? null;
         this.why = u;
+        const accts = accountList(store, home());
+        if (accts.length) try { cache = await readTextFile(`${home()}/${LOGIN_CACHE}`); } catch {}
+        const logins = loginMap(cache);
+        const segs = [];
+        for (const a of accts) {
+          let r = raw;
+          if (a.id) { r = null; try { r = await readTextFile(`${a.dir}/usage-limits.json`); } catch {} }
+          segs.push(accountSegment(a, r, logins, now));
+        }
+        this.segs = segs;
         cx.notify();
         await cx.sleep(REFRESH_MS);
       }
@@ -74,7 +161,20 @@ export default class UsageStatus extends View {
     return key ? `${key}  commands` : "commands";
   }
 
+  // #206: with several accounts, numbers only and no bars, kept narrow. The account picked for new sessions (계정 panel "새 세션에 사용") is emphasized:
+  // the bottom bar has no session context, so the account the next session will use is the most useful reference.
+  accountsView(t) {
+    const row = h_flex().id("usage-accounts").gap(6).items_center().tooltip(segmentsTip(this.segs, Date.now())).child(div().text_color(t.dim).child("Claude"));
+    return this.segs.reduce((el, s, i) => {
+      let seg = h_flex().gap(4).items_center().child(div().max_w(80).truncate().text_color(s.selected ? t.foreground : t.dim).when(s.selected, (x) => x.font_semibold()).child(s.name));
+      if (!s.rows) seg = seg.child(div().text_color(s.state === "login" ? t.blocked : t.dim).child(STATE_TEXT[s.state] ?? STATE_TEXT.none));
+      else seg = s.rows.reduce((x, u) => x.child(div().text_color(t.dim).child(u.label)).child(div().text_color(u.percent >= WARN ? t.blocked : t.muted).child(`${u.percent}%`)), seg);
+      return el.when(i > 0, (x) => x.child(div().text_color(t.border).child("|"))).child(seg);
+    }, row);
+  }
+
   usageView(t) {
+    if (this.segs?.length) return this.accountsView(t);
     const row = h_flex().gap(8).items_center().child(div().text_color(t.dim).child("Claude"));
     if (!this.usage) {
       const hint = unknownHint(this.why);
