@@ -646,7 +646,8 @@ test("rule add/remove: 같은 대상은 교체하고, 한 번에 path/repo 하�
   assert.deepEqual(ca.readStore(ctx).rules.length, 1);
 });
 
-test("CLI: rule add/remove, resolve, list(rules), sync 가 JSON 한 줄을 내고 규칙 모양을 지킨다", () => {
+// 윈도우에서는 계정 추가(add)가 지원되지 않아(WIN_NOTE) 실제 플랫폼으로 도는 이 CLI 테스트는 건너뛴다.
+test("CLI: rule add/remove, resolve, list(rules), sync 가 JSON 한 줄을 내고 규칙 모양을 지킨다", { skip: process.platform === "win32" && "계정 추가는 윈도우를 지원하지 않는다" }, () => {
   const { spawnSync } = require("child_process");
   const { home } = mk();
   const run = (...a) => {
