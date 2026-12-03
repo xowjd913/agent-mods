@@ -19,7 +19,7 @@
 
 import { View, div, svg, image } from "gpui-kit";
 import { v_flex, h_flex, InputState, Input, TextareaState, Textarea, TextView, ScrollHandle } from "gpui-base";
-import { newSpaceArgs, reopenSpaceArgs, PICK_FOLDER } from "./newspace.js";
+import { newSpaceArgs, reopenSpaceArgs, withAccount, PICK_FOLDER } from "./newspace.js";
 import { settings, theme, exec, appHome, checking, window, run, hc, terminals, panes, focused, setBadge, shared, layouts, setShared, props, openOverlay, closeOverlay, watchFolder, pickFiles, home, readTextFile } from "herdr";
 
 const HELPER = () => `${appHome()}/mods/inbox/inbox.cjs`;
@@ -2083,10 +2083,28 @@ function restartClaudeConfirm({ status = "", decisions = 0, verifies = 0, remote
   return `${busy}이 터미널의 Claude를 종료(/exit)하고, 같은 터미널에서 Claude를 새로 실행한 뒤 /PO를 보냅니다. 지금 대화는 이어지지 않고 새 대화로 시작합니다(맥락을 비우는 용도). 역할 라벨(role=po)은 그대로 남습니다. ${rc ? `${rc} ` : ""}입력칸에 쓰던 글은 사라집니다. ${wait}`;
 }
 // The line typed into the shell after claude exited ("" when the folder is not usable): cd to the folder claude ran in and start a fresh claude there; when remote control was on,
-// the flag (with the room's name PO) turns it on again, appended last.
-function restartClaudeLine({ cwd = "", remote = false } = {}) {
+// the flag (with the room's name PO) turns it on again, appended last. #206: `dir` (a folder claudeAcctDir accepted) starts it on that Claude account
+// (CLAUDE_CONFIG_DIR for this one command, quoted like the folder); without it the plain `claude` runs on the default account.
+function restartClaudeLine({ cwd = "", remote = false, dir = null } = {}) {
   if (!claudeCwdOk(cwd)) return "";
-  return `cd '${cwd.replace(/'/g, "'\\''")}' && claude${remote ? " --remote-control PO" : ""}`;
+  const q = (s) => `'${s.replace(/'/g, "'\\''")}'`;
+  const env = typeof dir === "string" && claudeCwdOk(dir) ? `CLAUDE_CONFIG_DIR=${q(dir)} ` : "";
+  return `cd ${q(cwd)} && ${env}claude${remote ? " --remote-control PO" : ""}`;
+}
+// #206: the account folder a new PO session should use, from the answer of `claude-account.cjs resolve --cwd <folder>` (its stdout): the dir only when it is exactly
+// <home>/.claude-accounts/<id> with a valid id (the same check as `herdr-team.sh spawn`), else null = the default account (also for a broken or failed answer).
+const CLAUDE_ACCT_ID = /^[a-z0-9][a-z0-9-]{0,18}$/;
+function claudeAcctDir(stdout, home) {
+  let j = null;
+  try { j = JSON.parse(String(stdout ?? "")); } catch { return null; }
+  const dir = j && j.ok === true && typeof j.dir === "string" ? j.dir : "";
+  const h = String(home ?? "").replace(/[\\/]+$/, "");
+  if (!dir || !h || !claudeCwdOk(dir)) return null;
+  for (const sep of ["/", "\\"]) {
+    const root = `${h}${sep}.claude-accounts${sep}`;
+    if (dir.startsWith(root) && CLAUDE_ACCT_ID.test(dir.slice(root.length))) return dir;
+  }
+  return null;
 }
 // The steps of the strip: Claude 종료 -> 새로 실행 -> (remote only) 원격 연결 확인 -> PO 시작(/PO). `n` done, `fail` = step n failed. Same shape as restartSteps.
 // `unsure` (remote only): the run went on, but the remote step could not be confirmed (it shows as failed although the later step ran).
@@ -2135,6 +2153,15 @@ function acctInfo(r) {
   return { argv, pid: Number.isInteger(pid) && pid > 1 ? pid : null };
 }
 const ACCT_TTL_MS = 5 * 60 * 1000, ACCT_RETRY_MS = 60 * 1000;
+const acctHubKey = (address) => `hub:${address}`; // #206: a PO terminal's key in the account cache (leaders are keyed by name)
+// The answer of `claude-account.cjs label --info`: {label, dir} with label null when unknown and dir a path string or null (the default account).
+function acctAnswer(stdout) {
+  let j = null;
+  try { j = JSON.parse(String(stdout ?? "")); } catch { return { label: null, dir: null }; }
+  const label = typeof j?.label === "string" && j.label ? j.label : null;
+  return { label, dir: label && typeof j.dir === "string" && j.dir ? j.dir : null };
+}
+const USAGE_DIRS_MAX = 12; // #206: at most this many other account folders' usage files are read per minute (the store accounts, at most USAGE_ACCTS_MAX, then the live POs' folders)
 
 // #80: the text-size factor (see fontScale). `fz(n)` is a size written for 13 px made right for the setting now. The setting has no change event,
 // so it is read again at each draw (at most once a second) and by a 2-second timer that redraws only when the factor moved. #126: the settings
@@ -2206,8 +2233,8 @@ function revealFile(path) {
 }
 
 // usageLine:begin
-// The Claude usage line under the room title: "Claude 5h ▬ 54% · 7d ▬ 34%". It reads ~/.claude/usage-limits.json (written by the Claude Code
-// status line; no network, no exec). The parsing is parseUsage of the usage-status mod plus the reset time; the mods cannot require each
+// The Claude usage line under the room title: "Claude 5h ▬ 54% · 7d ▬ 34%". It reads ~/.claude/usage-limits.json, or the usage-limits.json of the
+// account folder the picked PO runs on (#206) (written by the Claude Code status line; no network, no exec). The parsing is parseUsage of the usage-status mod plus the reset time; the mods cannot require each
 // other, so it is a copy (a test keeps the rows of both equal). A file not updated for USAGE_STALE_MS is Unknown (null).
 const USAGE_FILE = ".claude/usage-limits.json", USAGE_REFRESH_MS = 60 * 1000, USAGE_STALE_MS = 10 * 60 * 1000;
 const USAGE_WARN = 80, USAGE_LABEL = { five_hour: "5h", seven_day: "7d" };
@@ -2238,11 +2265,69 @@ function usageLeft(ms, now) {
   return unit.filter(([n]) => n > 0).map(([n, u]) => n + u).join(" ");
 }
 // The tooltip: the time left until the reset of every row that has one ("5h 초기화까지 2시간 15분 · 7d 초기화까지 5일 4시간 41분"), or why there are no numbers.
-// It is computed when the line is drawn, so it is as fresh as the last redraw.
-function usageTip(rows, now) {
-  if (!rows) return "사용률을 알 수 없습니다: ~/.claude/usage-limits.json이 없거나 10분 넘게 갱신되지 않았습니다";
+// It is computed when the line is drawn, so it is as fresh as the last redraw. `file`: the file named when there are no numbers (#206: another account's folder).
+function usageTip(rows, now, file = "~/.claude/usage-limits.json") {
+  if (!rows) return `사용률을 알 수 없습니다: ${file}이 없거나 10분 넘게 갱신되지 않았습니다`;
   const parts = rows.filter((r) => r.resetsAt).map((r) => { const left = usageLeft(r.resetsAt, now); return left ? `${r.label} 초기화까지 ${left}` : `${r.label} 초기화 시각이 지났습니다`; });
   return parts.length ? parts.join(" · ") : "초기화 시각 정보가 없습니다";
+}
+// #206: the usage file of an account folder as the tooltip names it (the home part as "~").
+function usageFileName(dir) {
+  return `${String(dir ?? "").replace(/\/+$/, "")}/usage-limits.json`.replace(/^\/(?:Users|home)\/[^/]+(?=\/)/, "~");
+}
+// #206: every logged-in Claude account on the line ("Claude 기본 5h ▬ 2% · 7d ▬ 25% | 개인 5h 4%·7d 10%"). The accounts come from the store of
+// claude-account.cjs (~/.herdr-inbox/claude-accounts.json: ids, labels, dirs only) and the login state from its cache (claude-accounts-cache.json: loggedIn per
+// account, what the 계정 panel shows; never a token). With no account in the store the list is [] and the line stays the one-account line above.
+const USAGE_STORE = ".herdr-inbox/claude-accounts.json", USAGE_LOGIN_CACHE = ".herdr-inbox/claude-accounts-cache.json", USAGE_ACCTS_MAX = 8;
+const USAGE_ACCT_ID = /^[a-z0-9][a-z0-9-]{0,18}$/;
+const USAGE_STATE_TEXT = { login: "로그인 필요", none: "사용률 없음" };
+// The store's text -> [{id, name, label, dir, selected}]: the default account first (id null, short name "기본", <home>/.claude), then each account whose dir is
+// exactly <home>/.claude-accounts/<id> (the same check as claude-account.cjs, so a hand-edited store cannot point the line at another folder). `selected`:
+// the account picked for new sessions. [] when no account is valid.
+function usageAccounts(storeRaw, home) {
+  let s = null;
+  try { s = JSON.parse(String(storeRaw ?? "")); } catch {}
+  const h = String(home ?? "").replace(/[\\/]+$/, "");
+  if (!h || !s || !Array.isArray(s.accounts)) return [];
+  const seen = new Set(), out = [];
+  for (const a of s.accounts) {
+    if (out.length >= USAGE_ACCTS_MAX) break;
+    if (!a || typeof a.id !== "string" || !USAGE_ACCT_ID.test(a.id) || seen.has(a.id) || typeof a.dir !== "string") continue;
+    if (a.dir !== `${h}/.claude-accounts/${a.id}` && a.dir !== `${h}\\.claude-accounts\\${a.id}`) continue;
+    const label = String(a.label ?? "").replace(/[\u0000-\u001f\u007f]/g, "").replace(/\s+/g, " ").trim().slice(0, 40);
+    if (!label) continue;
+    seen.add(a.id);
+    out.push({ id: a.id, name: label, label, dir: a.dir });
+  }
+  if (!out.length) return [];
+  const sel = typeof s.selected === "string" && seen.has(s.selected) ? s.selected : null;
+  return [{ id: null, name: "기본", label: "기본 계정", dir: `${h}/.claude` }, ...out].map((a) => ({ ...a, selected: a.id === sel }));
+}
+// The login cache's text -> {"default"|id: loggedIn (true|false)}; {} when there is none.
+function usageLogins(cacheRaw) {
+  let c = null;
+  try { c = JSON.parse(String(cacheRaw ?? "")); } catch {}
+  const out = {};
+  if (c && typeof c === "object") for (const [k, v] of Object.entries(c)) if (v && typeof v.loggedIn === "boolean") out[k] = v.loggedIn;
+  return out;
+}
+// One account's segment: its rows (parseUsage of its usage file) or, without fresh numbers, a state: "login" when the 계정 panel last saw it logged out, else "none".
+function usageSegment(acct, raw, logins, now) {
+  const rows = parseUsage(raw, now);
+  const out = logins && logins[acct.id ?? "default"] === false;
+  return { ...acct, rows, state: rows ? "ok" : out ? "login" : "none" };
+}
+// The compact text of a segment: "기본 5h 2%·7d 25%", "개인 로그인 필요", "개인 사용률 없음".
+function usageSegText(seg) {
+  return `${seg.name} ${seg.rows ? seg.rows.map((r) => `${r.label} ${r.percent}%`).join("·") : USAGE_STATE_TEXT[seg.state] ?? USAGE_STATE_TEXT.none}`;
+}
+// The tooltip of the multi-account line: one line per account with its numbers, the time left until each reset and its file.
+function usageAccountsTip(segs, now) {
+  return (segs ?? []).map((s) => {
+    const body = s.rows ? `${s.rows.map((r) => `${r.label} ${r.percent}%`).join(" · ")} · ${usageTip(s.rows, now)}`
+      : s.state === "login" ? "로그인되지 않은 계정입니다(계정 패널 기준)" : "사용률을 알 수 없습니다: 이 계정 세션이 아직 기록하지 않았거나 10분 넘게 갱신되지 않았습니다";
+    return `${s.label}${s.selected ? "(새 세션에 사용)" : ""}: ${body} — ${usageFileName(s.dir)}`;
+  }).join("\n");
 }
 // usageLine:end
 
@@ -2497,41 +2582,78 @@ export default class Inbox extends View {
 
   // "이 세션 계정" (#121): which Claude account each live leader runs on, read from its terminal (`hc get`: the env part of argv, else the process env) and
   // resolved by claude-account.cjs. Cached by terminal; an unknown answer is asked again sooner. Nothing secret is read: only the one variable.
+  // #206: the PO (hub) terminals too, keyed `hub:<address>` (a leader is keyed by its name, which never has a colon), for "PO 계정" and the
+  // usage line of an account other than the default one; `dir` is that account's folder path (null = default), never anything read from it.
   loadAccounts(cx) {
     let list = [];
     try { list = terminals() ?? []; } catch {}
     this.accts ??= new Map();
     const now = Date.now();
+    const hubs = new Set();
     for (const t of list) {
-      if (!isAgentName(t?.name) || !t.address) continue;
-      const e = this.accts.get(t.name);
+      if (!t?.address) continue;
+      const key = isAgentName(t.name) ? t.name : isHubTerm(t) ? acctHubKey(t.address) : "";
+      if (!key) continue;
+      if (key !== t.name) hubs.add(key);
+      const e = this.accts.get(key);
       if (e && e.busy && now - e.at < 30000) continue;
       if (e && e.addr === t.address && !e.busy && now - e.at < (e.label === null ? ACCT_RETRY_MS : ACCT_TTL_MS)) continue;
-      this.accts.set(t.name, { addr: t.address, label: e?.addr === t.address ? e.label : null, at: now, busy: true });
+      this.accts.set(key, { addr: t.address, label: e?.addr === t.address ? e.label : null, dir: e?.addr === t.address ? e.dir ?? null : null, at: now, busy: true });
       cx.spawn(async (cx) => {
-        let label = null;
+        let label = null, dir = null;
         try {
           const info = acctInfo(await hc(["get", t.address, "--json"]));
           if (info) {
             const r = await exec("node", [ACCT(), "label", "--info", JSON.stringify(info)], { timeout: 8000 });
-            if (r.code === 0) { const l = JSON.parse(r.stdout).label; label = typeof l === "string" && l ? l : null; }
+            if (r.code === 0) ({ label, dir } = acctAnswer(r.stdout));
           }
         } catch {}
-        const prev = this.accts.get(t.name);
-        this.accts.set(t.name, { addr: t.address, label, at: Date.now(), busy: false });
+        const prev = this.accts.get(key);
+        this.accts.set(key, { addr: t.address, label, dir, at: Date.now(), busy: false });
+        if (dir && dir !== (prev?.dir ?? null) && key !== t.name) this.loadUsage(cx); // a PO on another account: read that account's usage file now
         if (label !== (prev?.label ?? null)) this.softNotify(cx);
       });
     }
+    for (const k of [...this.accts.keys()]) if (k.startsWith("hub:") && !hubs.has(k)) this.accts.delete(k); // a PO that is gone: its usage file is no longer read
+  }
+
+  // #206: the account entry ({label, dir}) of the picked room's live PO terminal, or null (unknown, no PO, "PO 모름").
+  poAcct(pick) {
+    if (!pick || pick === PO_OTHER || !this.accts) return null;
+    let list = [];
+    try { list = terminals() ?? []; } catch {}
+    const p = poList(list).find((x) => x.id === pick);
+    const e = p ? this.accts.get(acctHubKey(p.address)) : null;
+    return e?.label ? e : null;
   }
 
   // Reads the usage file (a file read only) and redraws only when what the line shows (the rows or the tooltip text) changed: a redraw drops a drag-select.
+  // #206: also the usage-limits.json of each other account folder a live PO runs on (this.usageBy, by folder); only that one file of the folder.
+  // #206: and every account of the claude-account store (its ids/labels/dirs file and its login cache, both without secrets) for the all-accounts line (this.usageSegs, [] = one account).
   loadUsage(cx) {
     cx.spawn(async (cx) => {
-      let raw = null;
+      let raw = null, store = null, cache = null;
       try { raw = await readTextFile(`${home()}/${USAGE_FILE}`); } catch {}
-      const rows = parseUsage(raw, Date.now());
-      const sig = JSON.stringify([rows, usageTip(rows, Date.now())]);
+      try { store = await readTextFile(`${home()}/${USAGE_STORE}`); } catch {}
+      const now = Date.now();
+      const rows = parseUsage(raw, now);
+      const accts = usageAccounts(store, home());
+      if (accts.length) try { cache = await readTextFile(`${home()}/${USAGE_LOGIN_CACHE}`); } catch {}
+      const hubDirs = [...(this.accts ?? new Map())].filter(([k, e]) => k.startsWith("hub:") && e?.dir).map(([, e]) => e.dir);
+      const dirs = [...new Set([...accts.filter((a) => a.id).map((a) => a.dir), ...hubDirs])].slice(0, USAGE_DIRS_MAX);
+      const by = new Map(), raws = new Map();
+      for (const dir of dirs) {
+        let r = null;
+        try { r = await readTextFile(`${dir}/usage-limits.json`); } catch {}
+        raws.set(dir, r);
+        by.set(dir, parseUsage(r, now));
+      }
+      const logins = usageLogins(cache);
+      const segs = accts.map((a) => usageSegment(a, a.id ? raws.get(a.dir) : raw, logins, now));
+      const sig = JSON.stringify([rows, usageTip(rows, Date.now()), [...by].map(([d, r]) => [d, r, usageTip(r, Date.now())]), segs, usageAccountsTip(segs, now)]);
       this.usage = rows;
+      this.usageBy = by;
+      this.usageSegs = segs;
       if (sig === this.usageSig) return;
       this.usageSig = sig;
       this.softNotify(cx);
@@ -2541,15 +2663,20 @@ export default class Inbox extends View {
   // The usage line under the room title ("Claude 5h ▬ 54% · 7d ▬ 34%"); 80% and over is drawn in the warning color, the tooltip has the
   // time left until each reset. Nothing before the first read.
   usageLine(t, pick = "") {
-    const rows = this.usage;
+    // #206: the picked PO's Claude account ("PO 계정: 개인"); a PO on an account other than the default reads that account folder's usage file.
+    const acct = this.poAcct(pick);
+    const rows = acct?.dir ? this.usageBy?.get(acct.dir) : this.usage;
+    const file = acct?.dir ? usageFileName(acct.dir) : undefined;
     // The picked PO's session cost ("이 세션 약 4,300원"), from the helper's data; nothing when the PO has no recorded session (or is the "PO 모름" room).
     const c = pick && pick !== PO_OTHER ? this.data?.cost?.[pick] : null;
     const cost = costLabel(c);
-    const withCost = (el) => (cost ? el.child(div().flex_none().child("·")).child(div().id("inbox-cost").flex_none().tooltip(costTip(c)).child(`이 세션 ${cost}`)) : el);
-    if (rows === undefined) return cost ? withCost(h_flex().id("inbox-usage").flex_none().h(fz(22)).px(this.compact ? 10 : 14).gap(6).items_center().overflow_hidden().text_size(fz(11)).text_color(t.dim)) : null;
+    const withAcct = (el) => (acct ? el.child(div().flex_none().child("·")).child(div().id("inbox-po-acct").flex_none().max_w(140).truncate().tooltip("이 PO 세션이 쓰는 Claude 계정").child(`PO 계정: ${acct.label}`)) : el);
+    const withCost = (el) => withAcct(cost ? el.child(div().flex_none().child("·")).child(div().id("inbox-cost").flex_none().tooltip(costTip(c)).child(`이 세션 ${cost}`)) : el);
+    if (this.usageSegs?.length) return withCost(this.usageAllLine(t, this.usageSegs, acct));
+    if (rows === undefined) return cost || acct ? withCost(h_flex().id("inbox-usage").flex_none().h(fz(22)).px(this.compact ? 10 : 14).gap(6).items_center().overflow_hidden().text_size(fz(11)).text_color(t.dim)) : null;
     const track = this.narrow ? 28 : USAGE_TRACK_W;
     const line = h_flex().id("inbox-usage").flex_none().h(fz(22)).px(this.compact ? 10 : 14).gap(6).items_center().overflow_hidden().text_size(fz(11)).text_color(t.dim)
-      .tooltip(usageTip(rows, Date.now())).child(div().flex_none().child("Claude"));
+      .tooltip(usageTip(rows, Date.now(), file)).child(div().flex_none().child("Claude"));
     if (!rows) return withCost(line.child(div().flex_none().text_color(t.muted).child("Unknown")));
     return withCost(rows.reduce((el, u, i) => {
       const warn = u.percent >= USAGE_WARN;
@@ -2560,6 +2687,31 @@ export default class Inbox extends View {
           .child(div().h(USAGE_TRACK_H).w(usageFill(u.percent, track)).rounded(USAGE_TRACK_H).bg(warn ? t.blocked : t.foreground)))
         .child(div().flex_none().text_color(warn ? t.blocked : t.muted).child(`${u.percent}%`));
     }, line));
+  }
+
+  // #206: the line with every account of the store, one segment each ("기본 5h ▬ 2% · 7d ▬ 25% | 개인 5h 4%·7d 10%"). The picked PO's account is
+  // emphasized (its name in the text color, bars unless the dock is narrow); the others are numbers only. Without fresh numbers a segment shows its state
+  // ("로그인 필요" in the warning color, "사용률 없음"). The tooltip lists every account with its reset times and file.
+  usageAllLine(t, segs, acct) {
+    const hot = acct ? segs.find((s) => (acct.dir ? s.dir === acct.dir : s.id === null)) ?? null : null;
+    const track = this.narrow ? 0 : 28;
+    const line = h_flex().id("inbox-usage").flex_none().h(fz(22)).px(this.compact ? 10 : 14).gap(6).items_center().overflow_hidden().text_size(fz(11)).text_color(t.dim)
+      .tooltip(usageAccountsTip(segs, Date.now())).child(div().flex_none().child("Claude"));
+    return segs.reduce((el, s, i) => {
+      const on = s === hot;
+      let seg = h_flex().flex_none().gap(4).items_center()
+        .child(div().flex_none().max_w(90).truncate().text_color(on ? t.foreground : t.dim).when(on, (x) => x.font_semibold()).child(s.name));
+      if (!s.rows) seg = seg.child(div().flex_none().text_color(s.state === "login" ? t.blocked : t.muted).child(USAGE_STATE_TEXT[s.state] ?? USAGE_STATE_TEXT.none));
+      else seg = s.rows.reduce((x, u, j) => {
+        const warn = u.percent >= USAGE_WARN;
+        return x.when(j > 0, (y) => y.child(div().flex_none().child("·")))
+          .child(div().flex_none().child(u.label))
+          .when(on && track > 0, (y) => y.child(div().flex_none().w(track).h(USAGE_TRACK_H).rounded(USAGE_TRACK_H).bg(t.border)
+            .child(div().h(USAGE_TRACK_H).w(usageFill(u.percent, track)).rounded(USAGE_TRACK_H).bg(warn ? t.blocked : t.foreground))))
+          .child(div().flex_none().text_color(warn ? t.blocked : on ? t.muted : t.dim).child(`${u.percent}%`));
+      }, seg);
+      return el.when(i > 0, (x) => x.child(div().flex_none().text_color(t.border).child("|"))).child(seg);
+    }, line);
   }
 
   // ---- redraw gating (a drag-select must not be rebuilt under the pointer) and the pin to the newest
@@ -4113,6 +4265,15 @@ export default class Inbox extends View {
   }
   claudeOpen(room, c) { if (!this.cr.get(room)) this.cr.set(room, { phase: "confirm", n: 0, gen: ++this.rgen, remote: false, why: "" }); try { c.notify(); } catch {} }
   claudeClose(room, c) { this.cr.delete(room); this.rgen++; try { c.notify(); } catch {} }
+  // #206: the Claude account folder a new PO session in `cwd` starts on: `claude-account.cjs resolve --cwd` (folder/repo rules, else the account
+  // selected for new sessions), kept only when claudeAcctDir accepts it. null = the default account, also when node or the tool fails (the old behavior).
+  async acctDirFor(cwd) {
+    if (typeof cwd !== "string" || !cwd) return null;
+    try {
+      const r = await exec("node", [ACCT(), "resolve", "--cwd", cwd], { timeout: 8000 });
+      return r && r.code === 0 ? claudeAcctDir(r.stdout, home()) : null;
+    } catch { return null; }
+  }
   async claudeTerm(po) { try { return restartClaudeTerm(await hc(["get", po, "--json"])); } catch { return null; } } // {live, status, shell, keep, pid, cwd, turn} or null
   claudeRun(room, po, c) {
     const st = String(this.liveTerms().find((t) => t.address === po)?.status ?? "");
@@ -4148,9 +4309,11 @@ export default class Inbox extends View {
     const no = restartClaudeBlock({ po, term, gone });
     if (no) { fail(no); return; }
     const oldPid = term.pid;
-    const line = restartClaudeLine({ cwd: term.cwd, remote });
+    const dir = await this.acctDirFor(term.cwd); // #206: the folder/repo account rule (else the selected account) for the folder the new claude starts in
+    if (!alive()) return;
+    const line = restartClaudeLine({ cwd: term.cwd, remote, dir });
     if (!line) { fail("Claude가 실행 중인 폴더를 알 수 없어 아무것도 종료하지 않았습니다"); return; }
-    this.diag(`claude fresh start: terminal read (pid ${oldPid}, remote ${remote ? "on" : "off"})`);
+    this.diag(`claude fresh start: terminal read (pid ${oldPid}, remote ${remote ? "on" : "off"}, account ${dir ? "folder" : "default"})`);
     // 2. A working PO: ONE Esc (a second one opens the rewind menu), then wait for the turn to stop.
     if (term.status === "working") {
       let k = null; try { k = await hc(["keys", po, "esc"]); } catch {}
@@ -5110,7 +5273,7 @@ export default class Inbox extends View {
     this.pickingSpace = true;
     try {
       const args = newSpaceArgs(await exec("osascript", PICK_FOLDER, { timeout: 600000 }));
-      if (args) run("space.new", args);
+      if (args) run("space.new", withAccount(args, await this.acctDirFor(args.folder)));
     } catch (e) { this.diag(`new space failed: ${cutHead(String(e?.message ?? e), 160)}`); }
     finally { this.pickingSpace = false; }
   }
@@ -5121,7 +5284,7 @@ export default class Inbox extends View {
     this.pickingSpace = true;
     try {
       const args = reopenSpaceArgs(this.roomFolders.get(room)) ?? newSpaceArgs(await exec("osascript", PICK_FOLDER, { timeout: 600000 }));
-      if (args) run("space.new", args);
+      if (args) run("space.new", withAccount(args, await this.acctDirFor(args.folder)));
     } catch (e) { this.diag(`reopen space failed: ${cutHead(String(e?.message ?? e), 160)}`); }
     finally { this.pickingSpace = false; }
   }

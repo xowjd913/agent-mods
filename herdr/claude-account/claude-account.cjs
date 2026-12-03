@@ -18,12 +18,14 @@ const LOGIN_NAME = "claude-login.json";
 const WIN_NOTE = "Windows에서는 아직 지원하지 않습니다(이슈 #121 후속)";
 const ID_RE = /^[a-z0-9][a-z0-9-]{0,18}$/;
 const LABEL_MAX = 40;
-const DEFAULT_LABEL = "기본";
+const DEFAULT_LABEL = "기본 계정"; // the panel's name for the default account; also what a session on it shows
 const STATUS_TTL = 5 * 60 * 1000;
 const LOGIN_TIMEOUT = 15 * 60 * 1000;
 const RUNNING = new Set(["starting", "waiting"]);
 // Shared with the default config dir by link. Never shared: .claude.json (the login), projects, sessions, caches, usage-limits.json.
-const SHARED = ["CLAUDE.md", "settings.json", "skills", "hooks", "plugins", "output-styles", "keybindings.json", "my-mods", "dev-mods", "po-slack-webhook"];
+const SHARED = ["CLAUDE.md", "settings.json", "skills", "hooks", "plugins", "output-styles", "themes", "keybindings.json", "my-mods", "dev-mods", "po-slack-webhook"];
+const REPO_RE = /^[A-Za-z0-9][A-Za-z0-9._-]*(?:\/[A-Za-z0-9._-]+)?$/; // owner or owner/repo
+const GIT_TIMEOUT = 2000;
 
 function makeCtx(over = {}) {
   return {
@@ -68,12 +70,42 @@ function cleanAccounts(ctx, list) {
   }
   return out;
 }
+// ---- rules: a folder (path) or a GitHub owner / owner/repo (repo) -> an account id or "default" ----
+function caseFold(ctx, s) { return ctx.platform === "darwin" || ctx.platform === "win32" ? s.toLowerCase() : s; }
+function homePrefix(p) { return p === "~" || /^~[\\/]/.test(p); }
+// The rule's path as it is stored: "~" prefix kept, otherwise an absolute normalized path without a trailing separator.
+function normRulePath(p) {
+  const s = String(p ?? "").trim();
+  if (!s) return null;
+  if (homePrefix(s)) { const t = s.replace(/[\\/]+$/, ""); return t || "~"; }
+  return path.isAbsolute(s) ? normDir(s) : null;
+}
+function normRepoKey(r) {
+  const s = String(r ?? "").trim().replace(/\/\*$/, "");
+  return REPO_RE.test(s) ? s : null;
+}
+function ruleKey(ctx, rule) { return rule.path !== undefined ? `p:${caseFold(ctx, rule.path)}` : `r:${rule.repo.toLowerCase()}`; }
+function cleanRules(ctx, list) {
+  const seen = new Set(), out = [];
+  for (const r of Array.isArray(list) ? list : []) {
+    if (!r || typeof r !== "object" || typeof r.account !== "string" || (r.account !== "default" && !ID_RE.test(r.account))) continue;
+    const hasP = typeof r.path === "string", hasR = typeof r.repo === "string";
+    if (hasP === hasR) continue;
+    const rule = hasP ? { path: normRulePath(r.path), account: r.account } : { repo: normRepoKey(r.repo), account: r.account };
+    if (!(hasP ? rule.path : rule.repo)) continue;
+    const k = ruleKey(ctx, rule);
+    if (seen.has(k)) continue;
+    seen.add(k);
+    out.push(rule);
+  }
+  return out;
+}
 function readStore(ctx) {
   let raw = null;
   try { raw = JSON.parse(fs.readFileSync(storeFile(ctx), "utf8")); } catch { /* none or broken: empty store */ }
   const accounts = cleanAccounts(ctx, raw?.accounts);
   const selected = typeof raw?.selected === "string" && accounts.some((a) => a.id === raw.selected) ? raw.selected : null;
-  return { accounts, selected };
+  return { accounts, selected, rules: cleanRules(ctx, raw?.rules) };
 }
 function writeAtomic(file, data) {
   fs.mkdirSync(path.dirname(file), { recursive: true });
@@ -82,7 +114,10 @@ function writeAtomic(file, data) {
   fs.renameSync(tmp, file);
 }
 function writeStore(ctx, store) {
-  writeAtomic(storeFile(ctx), { accounts: cleanAccounts(ctx, store.accounts), selected: store.selected ?? null });
+  const out = { accounts: cleanAccounts(ctx, store.accounts), selected: store.selected ?? null };
+  const rules = cleanRules(ctx, store.rules);
+  if (rules.length) out.rules = rules; // no rules = the key stays out, so a store without rules keeps its old shape
+  writeAtomic(storeFile(ctx), out);
 }
 function findAccount(store, id) { return store.accounts.find((a) => a.id === id) || null; }
 // The dir the desk selection names, or null (= default account = CLAUDE_CONFIG_DIR unset).
@@ -102,11 +137,20 @@ function newId(ctx, label, store) {
 // ---- seeding ----
 // Link the shared items of the default config dir into a new account dir. A symlink first; where that is not allowed (Windows without
 // developer mode) a junction for folders and a copy for files. Items the default dir does not have are skipped; existing targets are left.
-function seed(ctx, dir, opts = {}) {
-  const src = opts.from || defaultDir(ctx);
+// Make one link: a symlink first; where that is not allowed (Windows without developer mode) a junction for folders and a copy for files.
+// Returns "linked" | "junctions" | "copied" | "failed".
+function makeLink(ctx, from, to, isDir) {
   const win = ctx.platform === "win32";
   const sym = ctx.symlink || ((t, p, type) => fs.symlinkSync(t, p, type));
   const cp = ctx.copy || ((a, b) => fs.copyFileSync(a, b));
+  try { sym(from, to, win ? (isDir ? "dir" : "file") : undefined); return "linked"; } catch { /* try the fallback */ }
+  try {
+    if (isDir) { sym(from, to, "junction"); return "junctions"; }
+    cp(from, to); return "copied";
+  } catch { return "failed"; }
+}
+function seed(ctx, dir, opts = {}) {
+  const src = opts.from || defaultDir(ctx);
   fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
   try { fs.chmodSync(dir, 0o700); } catch { /* Windows has no mode bits */ }
   const report = { linked: [], junctions: [], copied: [], skipped: [], failed: [] };
@@ -115,15 +159,136 @@ function seed(ctx, dir, opts = {}) {
     let st;
     try { st = fs.statSync(from); } catch { report.skipped.push(name); continue; }
     try { fs.lstatSync(to); report.skipped.push(name); continue; } catch { /* free */ }
-    const isDir = st.isDirectory();
-    try { sym(from, to, win ? (isDir ? "dir" : "file") : undefined); report.linked.push(name); continue; } catch { /* try the fallback */ }
-    try {
-      if (isDir) { sym(from, to, "junction"); report.junctions.push(name); }
-      else { cp(from, to); report.copied.push(name); }
-    } catch (e) { report.failed.push(name); }
+    report[makeLink(ctx, from, to, st.isDirectory())].push(name);
   }
   return report;
 }
+
+// ---- sync: keep the shared setup linked in every registered account folder (re-run on every install) ----
+// Missing links are created. An existing regular file/dir is never touched (Claude Code can rewrite settings.json as a real file) and is
+// reported as diverged, and so is a link that points elsewhere. Only a broken link that points into the default dir is replaced.
+function linkTarget(to) {
+  let t = fs.readlinkSync(to);
+  if (/^\\\\\?\\/.test(t)) t = t.slice(4); // Windows junctions read back with a \\?\ prefix
+  return path.resolve(path.dirname(to), t);
+}
+function samePath(ctx, a, b) {
+  const f = (p) => { let r = path.resolve(p); try { r = fs.realpathSync(r); } catch { /* not there */ } return caseFold(ctx, r); };
+  return f(a) === f(b);
+}
+function inside(ctx, child, parent) {
+  const c = caseFold(ctx, path.resolve(child)), p = caseFold(ctx, path.resolve(parent));
+  return c === p || c.startsWith(p.endsWith(path.sep) ? p : p + path.sep);
+}
+function syncAccount(ctx, a) {
+  const src = defaultDir(ctx);
+  const rep = { id: a.id, linked: [], diverged: [], missing: [], failed: [] };
+  try { fs.mkdirSync(a.dir, { recursive: true, mode: 0o700 }); } catch { rep.failed.push(...SHARED); return rep; }
+  for (const name of SHARED) {
+    const from = path.join(src, name), to = path.join(a.dir, name);
+    let srcStat = null;
+    try { srcStat = fs.statSync(from); } catch { /* the default dir has no such item */ }
+    let l = null;
+    try { l = fs.lstatSync(to); } catch { /* free */ }
+    if (!l) {
+      if (!srcStat) { rep.missing.push(name); continue; }
+      (makeLink(ctx, from, to, srcStat.isDirectory()) === "failed" ? rep.failed : rep.linked).push(name);
+      continue;
+    }
+    if (!l.isSymbolicLink()) { rep.diverged.push(name); continue; }
+    let target;
+    try { target = linkTarget(to); } catch { rep.diverged.push(name); continue; }
+    let alive = true;
+    try { fs.statSync(to); } catch { alive = false; }
+    if (alive) { (samePath(ctx, target, from) ? rep.linked : rep.diverged).push(name); continue; }
+    if (!inside(ctx, target, src)) { rep.diverged.push(name); continue; } // broken, and not ours to fix
+    if (!srcStat) { rep.missing.push(name); continue; }
+    try { fs.unlinkSync(to); } catch { rep.failed.push(name); continue; }
+    (makeLink(ctx, from, to, srcStat.isDirectory()) === "failed" ? rep.failed : rep.linked).push(name);
+  }
+  return rep;
+}
+function sync(ctx) {
+  const store = readStore(ctx);
+  return { ok: true, accounts: store.accounts.map((a) => syncAccount(ctx, a)) };
+}
+
+// ---- which account a folder gets: rules first, then the desk's "새 세션에 사용" choice ----
+// A path made comparable: ~ expanded, absolute, symlinks resolved when the path exists, case folded on macOS/Windows.
+function comparablePath(ctx, p) {
+  let s = String(p ?? "").trim();
+  if (homePrefix(s)) s = path.join(homeDir(ctx), s.slice(1));
+  let r = path.resolve(s);
+  try { r = fs.realpathSync(r); } catch { /* not there yet: the resolved path is used */ }
+  return caseFold(ctx, r);
+}
+// owner/repo of a git remote url (https, ssh://, scp-like with a host alias such as git@github-personal:owner/repo.git), or null.
+function parseRemote(url) {
+  let s = String(url ?? "").trim();
+  if (!s) return null;
+  let rest = null;
+  const m = /^[A-Za-z][A-Za-z0-9+.-]*:\/\/(?:[^@/]*@)?[^/]+\/(.+)$/.exec(s);
+  if (m) rest = m[1];
+  else {
+    const sc = /^(?:[^@/:\s]+@)?[^/:\s]+:(?!\/)(.+)$/.exec(s);
+    if (sc && !/^[A-Za-z]:[\\/]/.test(s)) rest = sc[1];
+  }
+  if (!rest) return null;
+  const parts = rest.replace(/[?#].*$/, "").replace(/\/+$/, "").replace(/\.git$/i, "").split("/").filter(Boolean);
+  if (parts.length < 2 || !/^[A-Za-z0-9._-]+$/.test(parts[0]) || !/^[A-Za-z0-9._-]+$/.test(parts[1])) return null;
+  return { owner: parts[0], repo: parts[1] };
+}
+// The repo a folder belongs to, from its origin remote only (no network, short timeout). Any failure = no repo.
+function repoOf(ctx, cwd) {
+  try {
+    const r = ctx.run("git", ["-C", cwd, "config", "--get", "remote.origin.url"], { timeout: GIT_TIMEOUT });
+    return r.status === 0 ? parseRemote(r.stdout.split("\n")[0]) : null;
+  } catch { return null; }
+}
+function underPath(child, parent) {
+  if (child === parent) return true;
+  return child.startsWith(parent.endsWith(path.sep) ? parent : parent + path.sep);
+}
+// Returns { ok, matched, source: "rule"|"selected", rule, id, dir, label }. dir null = the default account (CLAUDE_CONFIG_DIR stays unset).
+// Never throws: a store or rule it cannot use falls back to the selected account.
+function resolve(ctx, cwd) {
+  const fallback = (store) => {
+    const a = findAccount(store, store.selected);
+    return { ok: true, matched: false, source: "selected", rule: null, id: a ? a.id : null, dir: a ? a.dir : null, label: a ? a.label : DEFAULT_LABEL };
+  };
+  let store = { accounts: [], selected: null, rules: [] };
+  try {
+    store = readStore(ctx);
+    const hit = (rule) => {
+      if (rule.account === "default") return { ok: true, matched: true, source: "rule", rule: { ...rule }, id: null, dir: null, label: DEFAULT_LABEL };
+      const a = findAccount(store, rule.account);
+      return a ? { ok: true, matched: true, source: "rule", rule: { ...rule }, id: a.id, dir: a.dir, label: a.label } : null; // an unregistered account: no match
+    };
+    const usable = store.rules.filter((r) => r.account === "default" || findAccount(store, r.account));
+    if (typeof cwd === "string" && cwd.trim()) {
+      const here = comparablePath(ctx, cwd);
+      let best = null, bestLen = -1;
+      for (const r of usable) {
+        if (r.path === undefined) continue;
+        const rp = comparablePath(ctx, r.path);
+        if (underPath(here, rp) && rp.length > bestLen) { best = r; bestLen = rp.length; }
+      }
+      if (best) return hit(best);
+      const repoRules = usable.filter((r) => r.repo !== undefined);
+      if (repoRules.length) {
+        const id = repoOf(ctx, cwd);
+        if (id) {
+          const full = `${id.owner}/${id.repo}`.toLowerCase(), owner = id.owner.toLowerCase();
+          const r = repoRules.find((x) => x.repo.toLowerCase() === full) || repoRules.find((x) => x.repo.toLowerCase() === owner);
+          if (r) return hit(r);
+        }
+      }
+    }
+  } catch { /* fall back below */ }
+  return fallback(store);
+}
+// The account dir a new session in cwd should use, or null (default account).
+function dirForCwd(ctx, cwd) { return resolve(ctx, cwd).dir; }
 
 // ---- argv / env ----
 // The env part of an `env ... claude ...` argv for the account selected on the desk (or for an explicit dir): [] for the default account.
@@ -151,14 +316,38 @@ function envTokenDir(argv) {
 }
 // One variable of `ps eww` output (the process env), nothing else of the line. A path may hold spaces, so the value runs up to the
 // next ` NAME=` token (or the end), never up to the next space.
+// #206: a terminal's pid is its shell (Herdr runs `zsh -lic ... claude`), and "Claude 새로 시작" types `CLAUDE_CONFIG_DIR=... claude` into that
+// shell, so the variable lives only in the claude child. The nearest claude process under the pid (breadth first, a few levels) is read;
+// the pid itself only when no claude runs under it. Returns the claude pid or null.
+function claudeUnder(ctx, pid) {
+  const r = ctx.run("ps", ["-A", "-o", "pid=,ppid=,comm="]);
+  if (!r || r.status !== 0) return null;
+  const kids = new Map(), comm = new Map();
+  for (const line of String(r.stdout).split(/\r?\n/)) {
+    const m = /^\s*(\d+)\s+(\d+)\s+(.+?)\s*$/.exec(line);
+    if (!m) continue;
+    const [c, p] = [Number(m[1]), Number(m[2])];
+    comm.set(c, m[3]);
+    if (!kids.has(p)) kids.set(p, []);
+    kids.get(p).push(c);
+  }
+  let level = kids.get(pid) ?? [];
+  for (let depth = 0; depth < 4 && level.length; depth++) {
+    const hit = level.find((c) => /^claude(\.exe)?$/i.test(path.basename(comm.get(c) ?? "")));
+    if (hit) return hit;
+    level = level.flatMap((c) => kids.get(c) ?? []);
+  }
+  return null;
+}
 function psConfigDir(ctx, pid) {
   if (!Number.isInteger(pid) || pid <= 0 || ctx.platform === "win32") return undefined;
-  const r = ctx.run("ps", ["eww", "-p", String(pid), "-o", "command="]);
+  const target = claudeUnder(ctx, pid) ?? pid;
+  const r = ctx.run("ps", ["eww", "-p", String(target), "-o", "command="]);
   if (r.status !== 0) return undefined;
   const m = /(?:^|\s)CLAUDE_CONFIG_DIR=(.*?)(?=\s+[A-Za-z_][A-Za-z0-9_]*=|\s*$)/.exec(r.stdout.replace(/\r?\n/g, " "));
   return m ? m[1] : null;
 }
-// The label of a dir: "기본" for none, the account's label, else the folder name (never anything of the contents).
+// The label of a dir: DEFAULT_LABEL for none, the account's label, else the folder name (never anything of the contents).
 function labelForDir(store, dir) {
   if (dir === null) return DEFAULT_LABEL;
   if (typeof dir !== "string" || !dir.trim()) return DEFAULT_LABEL;
@@ -167,14 +356,21 @@ function labelForDir(store, dir) {
   if (a) return a.label;
   return path.basename(n).replace(/[\u0000-\u001f\u007f]/g, "").slice(0, 40) || DEFAULT_LABEL;
 }
+// The normalized dir of a CLAUDE_CONFIG_DIR value, or null for the default account (unset or blank).
+function sessionDir(dir) { return typeof dir === "string" && dir.trim() ? normDir(dir.trim()) : null; }
 // info = `hc get --json` of the terminal. argv first; the process env (ps) only when the argv does not carry the variable.
-// Returns the label, or null when it cannot be told (Windows without argv, no pid).
-function sessionLabel(ctx, store, info) {
-  const fromArgv = envTokenDir(info?.argv);
-  if (typeof fromArgv === "string") return labelForDir(store, fromArgv);
-  const viaPs = psConfigDir(ctx, info?.pid);
-  return viaPs === undefined ? null : labelForDir(store, viaPs);
+// Returns { label, dir } (dir: the normalized path, null = the default account; a path only, never anything read from it),
+// or null when it cannot be told (Windows without argv, no pid).
+function sessionAccount(ctx, store, info) {
+  let raw = envTokenDir(info?.argv);
+  if (typeof raw !== "string") {
+    raw = psConfigDir(ctx, info?.pid);
+    if (raw === undefined) return null;
+  }
+  return { label: labelForDir(store, raw), dir: sessionDir(raw) };
 }
+// The label only (see sessionAccount), or null.
+function sessionLabel(ctx, store, info) { return sessionAccount(ctx, store, info)?.label ?? null; }
 
 // ---- login status ----
 // `claude auth status --json` reduced to the two fields the desk shows.
@@ -244,7 +440,7 @@ function list(ctx) {
     const key = id || "default";
     return { id, label, folder: dir ? path.basename(dir) : null, status: cachedStatus(ctx, key), usage: usageOf(ctx, dir), selected: (store.selected ?? null) === id };
   };
-  return { selected: store.selected, accounts: [row(null, "기본 계정", null), ...store.accounts.map((a) => row(a.id, a.label, a.dir))] };
+  return { selected: store.selected, accounts: [row(null, DEFAULT_LABEL, null), ...store.accounts.map((a) => row(a.id, a.label, a.dir))], rules: store.rules };
 }
 function status(ctx, id, force) {
   const store = readStore(ctx);
@@ -260,7 +456,7 @@ function add(ctx, label) {
   const l = validLabel(label);
   if (!l.ok) return { ok: false, message: l.message };
   const store = readStore(ctx);
-  if (l.label === DEFAULT_LABEL || l.label === "기본 계정" || store.accounts.some((a) => a.label.toLowerCase() === l.label.toLowerCase())) return { ok: false, message: "같은 이름의 계정이 이미 있습니다." };
+  if (l.label === "기본" || l.label === DEFAULT_LABEL || store.accounts.some((a) => a.label.toLowerCase() === l.label.toLowerCase())) return { ok: false, message: "같은 이름의 계정이 이미 있습니다." };
   const id = newId(ctx, l.label, store);
   const dir = dirFor(ctx, id);
   const report = seed(ctx, dir);
@@ -286,9 +482,43 @@ function remove(ctx, id) {
   if (lg.id === id && RUNNING.has(lg.state)) return { ok: false, message: "이 계정의 로그인이 진행 중입니다. 먼저 그만두세요." };
   store.accounts = store.accounts.filter((x) => x.id !== id);
   if (store.selected === id) store.selected = null;
+  store.rules = store.rules.filter((r) => r.account !== id);
   writeStore(ctx, store);
   dropCache(ctx, id);
   return { ok: true, keptFolder: a.dir }; // the folder stays on disk
+}
+// ---- rule management ----
+// target = { path } or { repo } (exactly one). Returns { ok, rules } or { ok:false, message }.
+function targetOf(t) {
+  const hasP = t && t.path !== undefined && t.path !== null, hasR = t && t.repo !== undefined && t.repo !== null;
+  if (hasP === hasR) return { message: "--path 나 --repo 중 하나만 적으세요." };
+  if (hasP) { const p = normRulePath(t.path); return p ? { rule: { path: p } } : { message: "경로는 절대 경로나 ~ 로 시작해야 합니다." }; }
+  const r = normRepoKey(t.repo);
+  return r ? { rule: { repo: r } } : { message: "저장소는 owner 나 owner/repo 모양으로 적으세요." };
+}
+function ruleAdd(ctx, t, account) {
+  const g = targetOf(t);
+  if (!g.rule) return { ok: false, message: g.message };
+  if (account !== "default" && !(typeof account === "string" && ID_RE.test(account))) return { ok: false, message: "계정을 고르세요." };
+  const store = readStore(ctx);
+  if (account !== "default" && !findAccount(store, account)) return { ok: false, message: "목록에 없는 계정입니다." };
+  const rule = { ...g.rule, account };
+  const k = ruleKey(ctx, rule);
+  const i = store.rules.findIndex((r) => ruleKey(ctx, r) === k);
+  if (i >= 0) store.rules[i] = rule; else store.rules.push(rule);
+  writeStore(ctx, store);
+  return { ok: true, rules: readStore(ctx).rules };
+}
+function ruleRemove(ctx, t) {
+  const g = targetOf(t);
+  if (!g.rule) return { ok: false, message: g.message };
+  const store = readStore(ctx);
+  const k = ruleKey(ctx, g.rule);
+  const n = store.rules.length;
+  store.rules = store.rules.filter((r) => ruleKey(ctx, r) !== k);
+  if (store.rules.length === n) return { ok: false, message: "그 규칙이 없습니다." };
+  writeStore(ctx, store);
+  return { ok: true, rules: store.rules };
 }
 function logout(ctx, id) {
   const a = findAccount(readStore(ctx), id);
@@ -400,22 +630,37 @@ function main(argv, over = {}) {
       if (sub === "cancel") return out(loginCancel(ctx));
       break;
     }
+    case "resolve": {
+      process.stdout.write(JSON.stringify(resolve(ctx, flag(rest, "--cwd"))) + "\n");
+      return 0;
+    }
+    case "sync": return out(sync(ctx));
+    case "rule": {
+      const [sub, ...a] = rest;
+      const target = { path: flag(a, "--path"), repo: flag(a, "--repo") };
+      if (sub === "add") return out(ruleAdd(ctx, target, flag(a, "--account")));
+      if (sub === "remove") return out(ruleRemove(ctx, target));
+      break;
+    }
     case "label": {
-      // `label --info <json>`: {argv, pid} of a terminal (from `hc get --json`; the desk reads it, this tool has no hc). The account its claude runs on, or null.
+      // `label --info <json>`: {argv, pid} of a terminal (from `hc get --json`; the desk reads it, this tool has no hc). The account its claude
+      // runs on as {label, dir} (dir: the account folder path so the desk can read that account's usage-limits.json; null = default), label null when unknown.
       let info = null;
       try { info = JSON.parse(flag(rest, "--info") ?? "null"); } catch { /* none */ }
-      process.stdout.write(JSON.stringify({ label: info && typeof info === "object" ? sessionLabel(ctx, readStore(ctx), info) : null }) + "\n");
+      const acct = info && typeof info === "object" ? sessionAccount(ctx, readStore(ctx), info) : null;
+      process.stdout.write(JSON.stringify(acct ?? { label: null, dir: null }) + "\n");
       return 0;
     }
     default: break;
   }
-  process.stderr.write("usage: claude-account list|status|add|select|remove|logout|login start|status|cancel|label --info <json>\n");
+  process.stderr.write("usage: claude-account list|status|add|select|remove|logout|login start|status|cancel|resolve --cwd <path>|sync|rule add|remove (--path <p> | --repo <o[/r]>) [--account <id|default>]|label --info <json>\n");
   return 2;
 }
 
 module.exports = {
   SHARED, WIN_NOTE, ID_RE, DEFAULT_LABEL, normDir, dirFor, validLabel, cleanAccounts, readStore, writeStore, selectedDir, newId,
-  seed, envArgs, loginArgv, claudeEnv, envTokenDir, psConfigDir, labelForDir, sessionLabel, reduceStatus, fingerprint, sameAs,
+  seed, envArgs, loginArgv, claudeEnv, envTokenDir, psConfigDir, claudeUnder, labelForDir, sessionDir, sessionAccount, sessionLabel, reduceStatus, fingerprint, sameAs,
+  parseRemote, repoOf, resolve, dirForCwd, comparablePath, cleanRules, ruleAdd, ruleRemove, makeLink, sync, syncAccount,
   parseUsage, usageOf, parseLoginUrl, list, status, add, select, remove, logout, loginStart, loginStatus, loginCancel, makeCtx, main,
 };
 if (require.main === module) process.exitCode = main(process.argv.slice(2));

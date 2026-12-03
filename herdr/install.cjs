@@ -62,7 +62,7 @@ const SRC = path.join(__dirname, "mods");
 // 모드 폴더 밖에 있지만 모드와 함께 복사할 파일. gh-accounts 패널은 설치·확인·계정 추가에 gh-account 도구를 쓴다.
 const CLAUDE_ACCOUNT = ["claude-account/claude-account.cjs", "claude-account.cjs"]; // 책상에서 고른 Claude 계정(#121)
 const INBOX_PROFILE = ["mods/inbox/profile.cjs", "profile.cjs"]; // work: collect.cjs reads the inbox profile (names, labels); settings: rules.cjs (규칙 칸) validates and writes it
-const BUNDLE = { "gh-accounts": [["gh-account/gh-account.cjs", "gh-account.cjs"], CLAUDE_ACCOUNT], schedules: [CLAUDE_ACCOUNT], inbox: [CLAUDE_ACCOUNT], work: [INBOX_PROFILE], settings: [INBOX_PROFILE] };
+const BUNDLE = { "gh-accounts": [["gh-account/gh-account.cjs", "gh-account.cjs"], CLAUDE_ACCOUNT], schedules: [CLAUDE_ACCOUNT], inbox: [CLAUDE_ACCOUNT], "agent-groups": [CLAUDE_ACCOUNT], work: [INBOX_PROFILE], settings: [INBOX_PROFILE] };
 
 function log(msg) { process.stdout.write(msg + "\n"); }
 
@@ -159,6 +159,25 @@ function installMods(home, opts = {}) {
     result.installed.push(mod);
   }
   return result;
+}
+
+// 1-1) Claude 계정 폴더마다 공통 설정(CLAUDE.md, settings.json, skills ...) 링크를 맞춘다(#206). 설치할 때마다 다시 맞춘다.
+// claude-account 도구를 함께 복사한 모드를 설치했을 때만 하고, 실패해도 설치를 실패시키지 않는다. 계정 폴더는 HOME(또는 over.home) 아래에 있다.
+function syncClaudeAccounts(installed, over = {}) {
+  const wanted = (installed || []).some((m) => (BUNDLE[m] || []).includes(CLAUDE_ACCOUNT));
+  if (!wanted) return null;
+  try {
+    const ca = require("./claude-account/claude-account.cjs");
+    const r = ca.sync(ca.makeCtx(over));
+    if (!r.accounts.length) return r;
+    const diverged = [];
+    for (const a of r.accounts) for (const n of a.diverged) diverged.push(`${a.id}/${n}`);
+    log(`Claude 계정 폴더 ${r.accounts.length}개에 공통 설정을 연결했습니다${diverged.length ? ` (계정 폴더에 따로 있어 그대로 둔 것: ${diverged.join(", ")})` : ""}`);
+    return r;
+  } catch (e) {
+    log(`Claude 계정 폴더의 공통 설정 연결은 건너뜁니다: ${String(e && e.message || e).split("\n")[0]}`);
+    return null;
+  }
 }
 
 // 2) 레이아웃
@@ -641,7 +660,7 @@ function hookSettings(home, file, remove = false, now = Date.now()) {
   return { status: remove ? "removed" : "installed", file, ...(backup ? { backup } : {}) };
 }
 
-// ---- statusLine: one `statusLine` entry in Claude Code's settings.json that runs usage-status/usage-writer.cjs (writes ~/.claude/usage-limits.json).
+// ---- statusLine: one `statusLine` entry in Claude Code's settings.json that runs usage-status/usage-writer.cjs (writes $CLAUDE_CONFIG_DIR/usage-limits.json, ~/.claude/usage-limits.json when unset).
 // Opt-in only. Our entry is told apart by its command shape: node "<home>/mods/usage-status/usage-writer.cjs" [--chain "<settings dir>/usage-writer-chain.json"].
 // An existing status line of the user is never replaced silently: without --wrap it is left alone and the user gets instructions; with --wrap
 // the old object is kept in the chain file and the writer runs its command after recording, so the user's status line keeps working.
@@ -746,7 +765,7 @@ function soloSetting(on, dir) {
 
 module.exports = {
   CORE, EXTRAS, ALL, MODS, MARK, LEGACY_MARK, LAYOUT_NAME, SOURCE_FILE,
-  parseArgs, installMods, applyLayout, deriveUiLayout, pendingLayout, removeMods, listMods,
+  parseArgs, installMods, syncClaudeAccounts, applyLayout, deriveUiLayout, pendingLayout, removeMods, listMods,
   HOOK_EVENTS, HOOK_SCRIPT, isOurHook, settingsPath, hookScript, hookCommand, mergeHook, hookSettings, soloSetting,
   isOurStatusLine, writerScript, writerCommand, statusLineSettings, CHAIN_FILE,
 };
@@ -774,6 +793,7 @@ if (require.main === module) {
   }
   if (args.cmd === "mods") {
     const r = installMods(args.home, args);
+    syncClaudeAccounts(r.installed);
     if (args.statusline) runStatusLine(args);
     else if (r.installed.includes("usage-status")) {
       const cur = readSettings(args.settings || settingsPath());

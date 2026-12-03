@@ -2555,18 +2555,45 @@ test("usageLine: main.js 배선 — 파일만 읽고(exec·네트워크 없음),
   const fn = src.slice(src.indexOf("  loadUsage(cx) {"), src.indexOf('  usageLine(t, pick = "") {'));
   assert.match(fn, /readTextFile\(`\$\{home\(\)\}\/\$\{USAGE_FILE\}`\)/);
   assert.doesNotMatch(fn, /exec\(|fetch\(/);
-  assert.match(fn, /JSON\.stringify\(\[rows, usageTip\(rows, Date\.now\(\)\)\]\)/);
+  assert.match(fn, /JSON\.stringify\(\[rows, usageTip\(rows, Date\.now\(\)\), /);
   assert.match(src, /cx\.timer\.every\(USAGE_REFRESH_MS, \(cx\) => this\.loadUsage\(cx\)\)/);
   assert.match(fn, /if \(sig === this\.usageSig\) return;/);
   const line = src.slice(src.indexOf('  usageLine(t, pick = "") {'), src.indexOf("  // ---- redraw gating"));
   assert.match(line, /u\.percent >= USAGE_WARN/);
-  assert.match(line, /\.tooltip\(usageTip\(rows, Date\.now\(\)\)\)/);
+  assert.match(line, /\.tooltip\(usageTip\(rows, Date\.now\(\), file\)\)/);
   assert.match(line, /"Unknown"/);
   // 방 제목 줄 다음, 걸러내기 줄 앞
   const room = src.slice(src.indexOf("const room = v_flex()"));
   assert.ok(room.indexOf("child(head)") < room.indexOf("el.child(usage)") && room.indexOf("el.child(usage)") < room.indexOf("el.child(bar)"));
 });
 
+test("usageFileName/usageTip (#206): 다른 계정 폴더의 사용률 파일을 ~로 줄여 툴팁에 쓰고, 기본은 ~/.claude 파일이다", () => {
+  assert.equal(I.usageFileName("/Users/a/.claude-accounts/개인"), "~/.claude-accounts/개인/usage-limits.json");
+  assert.equal(I.usageFileName("/home/b/acc/"), "~/acc/usage-limits.json");
+  assert.equal(I.usageFileName("/opt/acc"), "/opt/acc/usage-limits.json");
+  assert.match(I.usageTip(null, 0), /~\/\.claude\/usage-limits\.json이 없거나/);
+  assert.match(I.usageTip(null, 0, "~/acc/usage-limits.json"), /~\/acc\/usage-limits\.json이 없거나/);
+});
+test("PO 계정 (#206): PO 터미널도 hub:<주소> 키로 계정을 읽고, 고른 PO의 계정을 사용률 줄에 보이며, 그 계정 폴더의 사용률 파일을 읽는다", () => {
+  const src = mainSrc();
+  const acc = src.slice(src.indexOf("  loadAccounts(cx) {"), src.indexOf("  poAcct(pick) {"));
+  assert.match(acc, /isAgentName\(t\.name\) \? t\.name : isHubTerm\(t\) \? acctHubKey\(t\.address\) : ""/);
+  assert.match(acc, /\(\{ label, dir \} = acctAnswer\(r\.stdout\)\)/);
+  assert.match(acc, /k\.startsWith\("hub:"\) && !hubs\.has\(k\)/, "a gone PO's entry is dropped");
+  assert.match(acc, /this\.loadUsage\(cx\)/);
+  assert.match(src, /const acctHubKey = \(address\) => `hub:\$\{address\}`/);
+  const po = src.slice(src.indexOf("  poAcct(pick) {"), src.indexOf("  poAcct(pick) {") + 600);
+  assert.match(po, /poList\(list\)\.find\(\(x\) => x\.id === pick\)/);
+  assert.match(po, /return e\?\.label \? e : null;/, "unknown account: nothing shown");
+  const use = src.slice(src.indexOf("  loadUsage(cx) {"), src.indexOf('  usageLine(t, pick = "") {'));
+  assert.match(use, /readTextFile\(`\$\{dir\}\/usage-limits\.json`\)/);
+  assert.match(use, /\.slice\(0, USAGE_DIRS_MAX\)/);
+  const line = src.slice(src.indexOf('  usageLine(t, pick = "") {'), src.indexOf("  // ---- redraw gating"));
+  assert.match(line, /const acct = this\.poAcct\(pick\);/);
+  assert.match(line, /acct\?\.dir \? this\.usageBy\?\.get\(acct\.dir\) : this\.usage/);
+  assert.match(line, /\.tooltip\("이 PO 세션이 쓰는 Claude 계정"\)\.child\(`PO 계정: \$\{acct\.label\}`\)/);
+  assert.match(line, /if \(rows === undefined\) return cost \|\| acct \?/);
+});
 // ---- PO 새로 시작: hc send로 보낸다 — 화면(칸 너비)에 기대지 않는다 (#41, 3차 사용자 확인 실패: PO 칸 2열) ----
 const sendOk = (extra = {}) => ({ code: 0, stdout: JSON.stringify({ started: true, status: "idle", turn: 6, ...extra }), stderr: "" });
 test("restartSendResult: 종료 코드 0과 started === true일 때만 성공이고, 그 밖에는 한국어 이유와 diag용 요약을 준다", () => {
@@ -3459,4 +3486,59 @@ test("원격 연결 켜기 #109: 켜짐·이미 켜짐이 확인되면 그 터�
   // the record is only ever written from the process behind a screen that showed it on, never from a send alone
   const cli = fs.readFileSync(path.join(__dirname, "../mods/inbox/inbox.cjs"), "utf8");
   assert.match(cli, /cmd === "remote-check"/); assert.match(cli, /cmd === "remote-mark"/); assert.match(cli, /cmd === "remote-clear"/);
+});
+
+// #206: every logged-in Claude account on the inbox usage line
+test("#206 모든 계정: usageAccounts는 계정이 없으면 []이고, 있으면 기본 계정을 먼저, 폴더·id가 틀린 계정은 뺀다", () => {
+  const H = "/Users/u";
+  assert.deepEqual(I.usageAccounts("", H), []);
+  assert.deepEqual(I.usageAccounts("{broken", H), []);
+  assert.deepEqual(I.usageAccounts(JSON.stringify({ accounts: [] }), H), []);
+  const store = JSON.stringify({ selected: "acct-b", accounts: [
+    { id: "acct-b", label: " 개인\n ", dir: `${H}/.claude-accounts/acct-b` },
+    { id: "evil", label: "남", dir: "/tmp/elsewhere" },
+    { id: "Bad ID", label: "x", dir: `${H}/.claude-accounts/Bad ID` },
+    { id: "acct-b", label: "중복", dir: `${H}/.claude-accounts/acct-b` },
+  ] });
+  assert.deepEqual(I.usageAccounts(store, H + "/"), [
+    { id: null, name: "기본", label: "기본 계정", dir: `${H}/.claude`, selected: false },
+    { id: "acct-b", name: "개인", label: "개인", dir: `${H}/.claude-accounts/acct-b`, selected: true },
+  ]);
+  // only invalid accounts -> the old single-account line
+  assert.deepEqual(I.usageAccounts(JSON.stringify({ accounts: [{ id: "evil", label: "x", dir: "/tmp/x" }] }), H), []);
+  // selected null or unknown -> the default account is the one for new sessions
+  const def = I.usageAccounts(JSON.stringify({ selected: "gone", accounts: [{ id: "a1", label: "A", dir: `${H}/.claude-accounts/a1` }] }), H);
+  assert.deepEqual(def.map((a) => a.selected), [true, false]);
+});
+
+test("#206 모든 계정: usageLogins·usageSegment 상태(ok·login·none), 숫자가 있으면 캐시보다 숫자가 먼저다", () => {
+  const NOW = Date.parse("2026-11-17T05:10:00Z");
+  const raw = JSON.stringify({ updatedAt: "2026-11-17T05:05:00Z", limits: [{ kind: "five_hour", percentUsed: 2 }, { kind: "seven_day", percentUsed: 25 }] });
+  const logins = I.usageLogins(JSON.stringify({ default: { loggedIn: true, authMethod: "x" }, "acct-b": { loggedIn: false }, junk: 3 }));
+  assert.deepEqual(logins, { default: true, "acct-b": false });
+  assert.deepEqual(I.usageLogins("nope"), {});
+  const def = { id: null, name: "기본", label: "기본 계정", dir: "/Users/u/.claude", selected: true };
+  const b = { id: "acct-b", name: "개인", label: "개인", dir: "/Users/u/.claude-accounts/acct-b", selected: false };
+  assert.equal(I.usageSegment(def, raw, logins, NOW).state, "ok");
+  assert.equal(I.usageSegment(b, raw, logins, NOW).state, "ok"); // fresh numbers win over a stale logged-out cache
+  assert.equal(I.usageSegment(b, null, logins, NOW).state, "login");
+  assert.equal(I.usageSegment(b, null, {}, NOW).state, "none");
+  assert.equal(I.usageSegment(def, "{bad", logins, NOW).state, "none");
+  assert.equal(I.usageSegText(I.usageSegment(def, raw, logins, NOW)), "기본 5h 2%·7d 25%");
+  assert.equal(I.usageSegText(I.usageSegment(b, null, logins, NOW)), "개인 로그인 필요");
+  assert.equal(I.usageSegText(I.usageSegment(b, null, {}, NOW)), "개인 사용률 없음");
+  const tip = I.usageAccountsTip([I.usageSegment(def, raw, logins, NOW), I.usageSegment(b, null, logins, NOW)], NOW).split("\n");
+  assert.equal(tip.length, 2);
+  assert.match(tip[0], /^기본 계정\(새 세션에 사용\): 5h 2% · 7d 25% · .* — .*\.claude\/usage-limits\.json$/);
+  assert.match(tip[1], /^개인: 로그인되지 않은 계정입니다\(계정 패널 기준\) — .*acct-b\/usage-limits\.json$/);
+});
+
+test("#206 모든 계정: main.js는 계정이 있을 때만 계정별 줄을 그리고, 없으면 예전 줄 그대로다", () => {
+  const src = mainSrc();
+  assert.match(src, /readTextFile\(`\$\{home\(\)\}\/\$\{USAGE_STORE\}`\)/);
+  assert.match(src, /usageAccounts\(/);
+  // the multi-account branch runs only with segments; with none the old rows path is untouched
+  assert.match(src, /if \(this\.usageSegs\?\.length\) return withCost\(this\.usageAllLine\(t, this\.usageSegs, acct\)\);\n\s*if \(rows === undefined\)/);
+  assert.match(src, /usageAllLine\(t, segs, acct\) \{/);
+  assert.match(src, /\.tooltip\(usageAccountsTip\(/);
 });

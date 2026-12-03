@@ -73,3 +73,44 @@ test("unknownHint: 파일이 없으면 기록기를 켜는 법을, 오래됐으�
   assert.equal(unknownHint({ state: "invalid" }), "");
   assert.equal(unknownHint({ rows: [] }), "");
 });
+
+// #206: every Claude account on the bottom bar
+const us = await import("../mods/usage-status/main.js");
+const H = "/Users/u";
+const STORE = JSON.stringify({ selected: "acct-b", accounts: [
+  { id: "acct-b", label: "개인", dir: `${H}/.claude-accounts/acct-b` }, { id: "evil", label: "x", dir: "/tmp/x" }] });
+
+test("#206 accountList·loginMap: 받은편지함 복사본과 같은 결과, 계정이 없으면 [](예전 한 계정 모양)", () => {
+  const inbox = createRequire(import.meta.url)("../mods/inbox/inbox.cjs");
+  for (const s of ["", "{bad", JSON.stringify({ accounts: [] }), STORE, JSON.stringify({ accounts: [{ id: "a1", label: "A", dir: `${H}/.claude-accounts/a1` }] })])
+    assert.deepEqual(us.accountList(s, H), inbox.usageAccounts(s, H));
+  assert.deepEqual(us.accountList("", H), []);
+  const c = JSON.stringify({ default: { loggedIn: true }, "acct-b": { loggedIn: false } });
+  assert.deepEqual(us.loginMap(c), inbox.usageLogins(c));
+});
+
+test("#206 accountSegment·segmentText: 상태와 글이 받은편지함 usageSegText와 같다", () => {
+  const inbox = createRequire(import.meta.url)("../mods/inbox/inbox.cjs");
+  const raw = JSON.stringify({ updatedAt: "2026-11-17T05:05:00Z", limits: [
+    { kind: "five_hour", percentUsed: 2, resetsAt: "2026-11-17T07:25:00Z" }, { kind: "seven_day", percentUsed: 25 }] });
+  const accts = us.accountList(STORE, H);
+  const logins = { "acct-b": false };
+  for (const [a, r, l] of [[accts[0], raw, logins], [accts[1], null, logins], [accts[1], null, {}], [accts[1], raw, logins]]) {
+    const seg = us.accountSegment(a, r, l, NOW);
+    assert.equal(us.segmentText(seg), inbox.usageSegText(inbox.usageSegment(a, r, l, NOW)));
+  }
+  assert.equal(us.segmentText(us.accountSegment(accts[0], raw, logins, NOW)), "기본 5h 2%·7d 25%");
+  assert.equal(us.segmentText(us.accountSegment(accts[1], null, logins, NOW)), "개인 로그인 필요");
+  assert.equal(us.segmentText(us.accountSegment(accts[1], null, {}, NOW)), "개인 사용률 없음");
+  const tip = us.segmentsTip([us.accountSegment(accts[0], raw, logins, NOW), us.accountSegment(accts[1], null, {}, NOW)], NOW).split("\n");
+  assert.equal(tip[0], "기본 계정: 5h 2% · 7d 25% · 5h 초기화까지 2시간 15분 — ~/.claude/usage-limits.json");
+  assert.equal(tip[1], "개인(새 세션에 사용): 사용률을 알 수 없습니다: 이 계정 세션이 아직 기록하지 않았거나 10분 넘게 갱신되지 않았습니다 — ~/.claude-accounts/acct-b/usage-limits.json");
+});
+
+test("#206 usageView: 계정이 없으면 예전 그리기 그대로, 있으면 계정별 숫자 줄", async () => {
+  const fs = await import("node:fs");
+  const src = fs.readFileSync(new URL("../mods/usage-status/main.js", import.meta.url), "utf8");
+  assert.match(src, /usageView\(t\) \{\n\s*if \(this\.segs\?\.length\) return this\.accountsView\(t\);\n\s*const row = h_flex\(\)\.gap\(8\)/);
+  assert.match(src, /this\.segs = \[\];/);
+  assert.doesNotMatch(src.slice(src.indexOf("accountsView(t) {"), src.indexOf("usageView(t) {")), /fillWidth|bar\(/);
+});
