@@ -1190,7 +1190,7 @@ test("#66 mdText: a first line '[이름] 종류' over more text is a bold header
 });
 
 test("#66 the person's own bubble draws through the same Markdown path as the PO bubbles (list, `code`, bold header)", () => {
-  assert.match(MAIN, /when\(Boolean\(bp\.text\), \(el\) => el\.child\(this\.md\(`\$\{id\}-t`, words\)\)\)/);
+  assert.match(MAIN, /when\(Boolean\(bp\.text\), \(el\) => el\.child\(this\.steadyText\(`\$\{id\}-t`, [^\n]*?, this\.md\(`\$\{id\}-t`, words\)\)\)\)/); // #208: in a box that keeps its height
   assert.ok(!/chatHtml\(words\)/.test(MAIN));
   assert.match(MAIN, /this\.mdFolded\(id, e\.text, t\)/);
 });

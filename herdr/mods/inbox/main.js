@@ -1814,6 +1814,15 @@ function sizeFollow(o) {
   if (!(prev > 0) || !Number.isFinite(h)) return { go: false, drop: false };
   return { go: Math.abs(h - prev) > ROW_MOVE && Boolean(o?.pinned) && !o?.reading && !o?.quiet, drop: prev - h > ROW_DROP_LOG };
 }
+// #208: the person's own bubble draws its whole text (#178), and its TextView can lay out (near) empty for a frame on a redraw and come back: a 1440px
+// bubble reported 60px every few seconds, so the pinned list showed the messages above it and moved twice (the jump up and back). The same words in a
+// bubble of the same width and text size cannot get shorter, so its text box keeps the tallest height seen for that (words, width, size) as its min height.
+// `prev` = the floor so far (0/missing = none), `h` = the height just reported -> the new floor (never lower; an odd h keeps prev).
+const TEXT_FLOOR_MAX = 800;
+function textFloor(prev, h) {
+  const p = Number(prev) > 0 ? Number(prev) : 0, n = Number(h);
+  return Number.isFinite(n) && n > p ? n : p;
+}
 
 // A TextView selection event -> {start, end} (UTF-16 offsets into the Markdown source), or null when it carries no usable range.
 // `len` is the length of the string the view was given: a range past it belongs to an older text and is dropped.
@@ -5717,7 +5726,7 @@ export default class Inbox extends View {
               .child(this.fileBadge(t, x.name))
               .child(div().min_w(0).max_w(220).truncate().text_size(fz(11)).text_color(t.muted).child(x.name))))
             .when(bp.chips.length > 0, (el) => el.child(h_flex().gap(4).flex_wrap().children(bp.chips.map((n) => div().flex_none().px(6).h(fz(17)).rounded(5).flex().items_center().bg(t.raised).text_size(fz(10.5)).text_color(t.muted).child(`사진 #${n}`)))))
-            .when(Boolean(bp.text), (el) => el.child(this.md(`${id}-t`, words)))))
+            .when(Boolean(bp.text), (el) => el.child(this.steadyText(`${id}-t`, cap == null ? "" : `${id}|${width}|${cap}|${fz(12.5)}`, this.md(`${id}-t`, words)))))) // #208: never a one-frame collapse
         .when(Boolean(note), (el) => el.child(h_flex().max_w("100%").min_w(0).gap(6).items_center().flex_wrap().justify_end()
           .child(div().min_w(0).text_size(fz(10.5)).text_color(bad ? t.blocked : t.dim).child(note))
           .children(Boolean(e.id) ? acts.map((k, i) => this.button(t, `ma-${k}-${e.id}`, ACT[k][0], ACT[k][2], { primary: i === 0, tip: ACT[k][1] })) : [])));
@@ -5992,6 +6001,17 @@ export default class Inbox extends View {
   // #204: a 자세히/접기 click: the row is about to change height on purpose, so neither the size re-anchor nor the 250ms poll may pull the view to the end
   // from the old layout (the pin is read afresh once the new content height lands, see pinTick).
   holdReading() { try { this.reading = { ch: this.scroll.content_size().height, at: Date.now() }; } catch {} }
+  // #208: a text box that never lays out shorter than the tallest height seen for the same `key` (the bubble's words, width and text size): a TextView that
+  // comes back (near) empty for a frame no longer shrinks the row, so the pinned list does not jump. A new width or size is a new key, measured afresh.
+  // No key (before the first size report the bubble's width is a percentage of a column not known yet): the text is drawn as it is.
+  steadyText(id, key, el) {
+    if (!key) return el;
+    const floors = (this.textH ??= new Map());
+    if (floors.size > TEXT_FLOOR_MAX && !floors.has(key)) floors.clear(); // bounded: a room never holds that many own bubbles
+    const min = floors.get(key) ?? 0;
+    return div().id(`${id}-floor`).min_w(0).when(min > 0, (x) => x.min_h(min)).child(el)
+      .on_size_change((size) => { try { const n = textFloor(floors.get(key), size?.height); if (n > 0) floors.set(key, n); } catch {} });
+  }
   // #204: the row's element (it carries its own stable id) reports its height after every layout that changed it: its size-change event -> rowSize.
   track(el, key) { return el.on_size_change((size, c) => this.rowSize(key, size?.height, c)); }
   // #204: a row's height changed. While the view is pinned (and not held by a 더 보기/자세히 click or a drag/selection) go back to the end sentinel NOW: a tall row that
