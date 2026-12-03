@@ -19,7 +19,7 @@
 
 import { View, div, svg, image } from "gpui-kit";
 import { v_flex, h_flex, InputState, Input, TextareaState, Textarea, TextView, ScrollHandle } from "gpui-base";
-import { newSpaceArgs, reopenSpaceArgs, PICK_FOLDER } from "./newspace.js";
+import { newSpaceArgs, reopenSpaceArgs, withAccount, PICK_FOLDER } from "./newspace.js";
 import { settings, theme, exec, appHome, checking, window, run, hc, terminals, panes, focused, setBadge, shared, layouts, setShared, props, openOverlay, closeOverlay, watchFolder, pickFiles, home, readTextFile } from "herdr";
 
 const HELPER = () => `${appHome()}/mods/inbox/inbox.cjs`;
@@ -2083,10 +2083,28 @@ function restartClaudeConfirm({ status = "", decisions = 0, verifies = 0, remote
   return `${busy}이 터미널의 Claude를 종료(/exit)하고, 같은 터미널에서 Claude를 새로 실행한 뒤 /PO를 보냅니다. 지금 대화는 이어지지 않고 새 대화로 시작합니다(맥락을 비우는 용도). 역할 라벨(role=po)은 그대로 남습니다. ${rc ? `${rc} ` : ""}입력칸에 쓰던 글은 사라집니다. ${wait}`;
 }
 // The line typed into the shell after claude exited ("" when the folder is not usable): cd to the folder claude ran in and start a fresh claude there; when remote control was on,
-// the flag (with the room's name PO) turns it on again, appended last.
-function restartClaudeLine({ cwd = "", remote = false } = {}) {
+// the flag (with the room's name PO) turns it on again, appended last. #206: `dir` (a folder claudeAcctDir accepted) starts it on that Claude account
+// (CLAUDE_CONFIG_DIR for this one command, quoted like the folder); without it the plain `claude` runs on the default account.
+function restartClaudeLine({ cwd = "", remote = false, dir = null } = {}) {
   if (!claudeCwdOk(cwd)) return "";
-  return `cd '${cwd.replace(/'/g, "'\\''")}' && claude${remote ? " --remote-control PO" : ""}`;
+  const q = (s) => `'${s.replace(/'/g, "'\\''")}'`;
+  const env = typeof dir === "string" && claudeCwdOk(dir) ? `CLAUDE_CONFIG_DIR=${q(dir)} ` : "";
+  return `cd ${q(cwd)} && ${env}claude${remote ? " --remote-control PO" : ""}`;
+}
+// #206: the account folder a new PO session should use, from the answer of `claude-account.cjs resolve --cwd <folder>` (its stdout): the dir only when it is exactly
+// <home>/.claude-accounts/<id> with a valid id (the same check as `herdr-team.sh spawn`), else null = the default account (also for a broken or failed answer).
+const CLAUDE_ACCT_ID = /^[a-z0-9][a-z0-9-]{0,18}$/;
+function claudeAcctDir(stdout, home) {
+  let j = null;
+  try { j = JSON.parse(String(stdout ?? "")); } catch { return null; }
+  const dir = j && j.ok === true && typeof j.dir === "string" ? j.dir : "";
+  const h = String(home ?? "").replace(/[\\/]+$/, "");
+  if (!dir || !h || !claudeCwdOk(dir)) return null;
+  for (const sep of ["/", "\\"]) {
+    const root = `${h}${sep}.claude-accounts${sep}`;
+    if (dir.startsWith(root) && CLAUDE_ACCT_ID.test(dir.slice(root.length))) return dir;
+  }
+  return null;
 }
 // The steps of the strip: Claude 종료 -> 새로 실행 -> (remote only) 원격 연결 확인 -> PO 시작(/PO). `n` done, `fail` = step n failed. Same shape as restartSteps.
 // `unsure` (remote only): the run went on, but the remote step could not be confirmed (it shows as failed although the later step ran).
@@ -4157,6 +4175,15 @@ export default class Inbox extends View {
   }
   claudeOpen(room, c) { if (!this.cr.get(room)) this.cr.set(room, { phase: "confirm", n: 0, gen: ++this.rgen, remote: false, why: "" }); try { c.notify(); } catch {} }
   claudeClose(room, c) { this.cr.delete(room); this.rgen++; try { c.notify(); } catch {} }
+  // #206: the Claude account folder a new PO session in `cwd` starts on: `claude-account.cjs resolve --cwd` (folder/repo rules, else the account
+  // selected for new sessions), kept only when claudeAcctDir accepts it. null = the default account, also when node or the tool fails (the old behavior).
+  async acctDirFor(cwd) {
+    if (typeof cwd !== "string" || !cwd) return null;
+    try {
+      const r = await exec("node", [ACCT(), "resolve", "--cwd", cwd], { timeout: 8000 });
+      return r && r.code === 0 ? claudeAcctDir(r.stdout, home()) : null;
+    } catch { return null; }
+  }
   async claudeTerm(po) { try { return restartClaudeTerm(await hc(["get", po, "--json"])); } catch { return null; } } // {live, status, shell, keep, pid, cwd, turn} or null
   claudeRun(room, po, c) {
     const st = String(this.liveTerms().find((t) => t.address === po)?.status ?? "");
@@ -4192,9 +4219,11 @@ export default class Inbox extends View {
     const no = restartClaudeBlock({ po, term, gone });
     if (no) { fail(no); return; }
     const oldPid = term.pid;
-    const line = restartClaudeLine({ cwd: term.cwd, remote });
+    const dir = await this.acctDirFor(term.cwd); // #206: the folder/repo account rule (else the selected account) for the folder the new claude starts in
+    if (!alive()) return;
+    const line = restartClaudeLine({ cwd: term.cwd, remote, dir });
     if (!line) { fail("Claude가 실행 중인 폴더를 알 수 없어 아무것도 종료하지 않았습니다"); return; }
-    this.diag(`claude fresh start: terminal read (pid ${oldPid}, remote ${remote ? "on" : "off"})`);
+    this.diag(`claude fresh start: terminal read (pid ${oldPid}, remote ${remote ? "on" : "off"}, account ${dir ? "folder" : "default"})`);
     // 2. A working PO: ONE Esc (a second one opens the rewind menu), then wait for the turn to stop.
     if (term.status === "working") {
       let k = null; try { k = await hc(["keys", po, "esc"]); } catch {}
@@ -5154,7 +5183,7 @@ export default class Inbox extends View {
     this.pickingSpace = true;
     try {
       const args = newSpaceArgs(await exec("osascript", PICK_FOLDER, { timeout: 600000 }));
-      if (args) run("space.new", args);
+      if (args) run("space.new", withAccount(args, await this.acctDirFor(args.folder)));
     } catch (e) { this.diag(`new space failed: ${cutHead(String(e?.message ?? e), 160)}`); }
     finally { this.pickingSpace = false; }
   }
@@ -5165,7 +5194,7 @@ export default class Inbox extends View {
     this.pickingSpace = true;
     try {
       const args = reopenSpaceArgs(this.roomFolders.get(room)) ?? newSpaceArgs(await exec("osascript", PICK_FOLDER, { timeout: 600000 }));
-      if (args) run("space.new", args);
+      if (args) run("space.new", withAccount(args, await this.acctDirFor(args.folder)));
     } catch (e) { this.diag(`reopen space failed: ${cutHead(String(e?.message ?? e), 160)}`); }
     finally { this.pickingSpace = false; }
   }

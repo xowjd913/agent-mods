@@ -77,6 +77,43 @@ test("restartClaudeConfirm: 새 대화로 시작·유지되는 것·바쁨·원�
   assert.match(I.restartClaudeConfirm({ decisions: -4, verifies: "x" }), /대기는 없습니다/, "bad counts count as none");
 });
 
+test("restartClaudeLine #206: 계정 폴더가 있으면 CLAUDE_CONFIG_DIR를 따옴표로 감싸 claude 앞에 붙이고, 없거나 쓸 수 없으면 그냥 claude", () => {
+  const d = "/Users/me/.claude-accounts/work";
+  assert.equal(I.restartClaudeLine({ cwd: "/work/app", dir: d }), "cd '/work/app' && CLAUDE_CONFIG_DIR='/Users/me/.claude-accounts/work' claude");
+  assert.equal(I.restartClaudeLine({ cwd: "/work/app", remote: true, dir: d }), "cd '/work/app' && CLAUDE_CONFIG_DIR='/Users/me/.claude-accounts/work' claude --remote-control PO");
+  assert.equal(I.restartClaudeLine({ cwd: "/work/app", dir: "/Users/it's me/.claude-accounts/a" }), "cd '/work/app' && CLAUDE_CONFIG_DIR='/Users/it'\\''s me/.claude-accounts/a' claude", "quote escaped like cwd");
+  for (const bad of [null, "", "rel/dir", "/a\nb", 5]) assert.equal(I.restartClaudeLine({ cwd: "/work/app", dir: bad }), "cd '/work/app' && claude", String(bad));
+  assert.equal(I.restartClaudeLine({ cwd: "", dir: d }), "", "no folder: no line, even with an account");
+});
+
+test("claudeAcctDir #206: <home>/.claude-accounts/<id>만 받고, 그 밖·깨진 답·실패는 null(기본 계정)", () => {
+  const H = "/Users/me", ok = (o) => JSON.stringify({ ok: true, matched: false, source: "selected", rule: null, id: "x", label: "x", ...o });
+  assert.equal(I.claudeAcctDir(ok({ dir: "/Users/me/.claude-accounts/work" }), H), "/Users/me/.claude-accounts/work");
+  assert.equal(I.claudeAcctDir(ok({ dir: "/Users/me/.claude-accounts/a-1" }), "/Users/me/"), "/Users/me/.claude-accounts/a-1", "home with a trailing slash");
+  assert.equal(I.claudeAcctDir(ok({ dir: "C:\\Users\\me\\.claude-accounts\\work" }), "C:\\Users\\me"), "C:\\Users\\me\\.claude-accounts\\work", "Windows separators");
+  assert.equal(I.claudeAcctDir(ok({ dir: "/Users/me/.claude-accounts/" + "a".repeat(19) }), H), "/Users/me/.claude-accounts/" + "a".repeat(19));
+  for (const dir of [null, "", "/Users/me/.claude-accounts/" + "a".repeat(20), "/Users/me/.claude-accounts/-x", "/Users/me/.claude-accounts/Work", "/Users/me/.claude-accounts/a/b",
+    "/Users/me/.claude-accounts/../x", "/Users/other/.claude-accounts/work", "/Users/me/.claude", "/Users/me/.claude-accounts/a\nb", "/tmp/x", 7]) {
+    assert.equal(I.claudeAcctDir(ok({ dir }), H), null, String(dir));
+  }
+  assert.equal(I.claudeAcctDir(ok({ ok: false, dir: "/Users/me/.claude-accounts/work" }), H), null, "ok false");
+  assert.equal(I.claudeAcctDir("not json", H), null);
+  assert.equal(I.claudeAcctDir("", H), null);
+  assert.equal(I.claudeAcctDir(undefined, H), null);
+  assert.equal(I.claudeAcctDir(ok({ dir: "/Users/me/.claude-accounts/work" }), ""), null, "no home");
+  assert.equal(I.CLAUDE_ACCT_ID.source, "^[a-z0-9][a-z0-9-]{0,18}$", "the same id rule as claude-account.cjs / herdr-team.sh");
+});
+
+test("Claude 새로 시작 #206: 줄을 만들기 바로 전에 PO 폴더의 계정을 resolve로 정하고, 실패하면 기본 계정", () => {
+  const fn = cut("  async acctDirFor(cwd) {", "\n  async claudeTerm(");
+  assert.match(fn, /exec\("node", \[ACCT\(\), "resolve", "--cwd", cwd\], \{ timeout: 8000 \}\)/);
+  assert.match(fn, /claudeAcctDir\(r\.stdout, home\(\)\)/);
+  assert.match(fn, /catch \{ return null; \}/);
+  assert.match(MAIN, /const dir = await this\.acctDirFor\(term\.cwd\);[^\n]*\n\s*if \(!alive\(\)\) return;\n\s*const line = restartClaudeLine\(\{ cwd: term\.cwd, remote, dir \}\);/);
+  const ACC = fs.readFileSync(path.join(__dirname, "../claude-account/claude-account.cjs"), "utf8");
+  assert.match(ACC, new RegExp(`const ID_RE = /${I.CLAUDE_ACCT_ID.source.replace(/[\\[\]{}()^$.*+?|-]/g, "\\$&")}/;`), "ID rule matches claude-account.cjs");
+});
+
 test("restartClaudeLine: cd + claude(새 대화), --remote-control PO는 마지막, 따옴표·공백 경로는 안전하게 감싼다", () => {
   assert.equal(I.restartClaudeLine({ cwd: "/work/app" }), "cd '/work/app' && claude");
   assert.equal(I.restartClaudeLine({ cwd: "/work/app", remote: true }), "cd '/work/app' && claude --remote-control PO");
