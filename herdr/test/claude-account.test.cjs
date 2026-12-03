@@ -281,6 +281,7 @@ test("sessionLabel: argv 에 변수가 있으면 ps 를 부르지 않고, 없으
   const secret = "ANTHROPIC_API_KEY=sk-ant-SECRET";
   ctx.run = (cmd, args) => {
     assert.equal(cmd, "ps");
+    if (args[0] === "-A") return { status: 0, stdout: "   42     1 zsh\n", stderr: "" }; // #206: claude 자식이 없으면 그 pid 자신을 읽는다
     assert.deepEqual(args, ["eww", "-p", "42", "-o", "command="]);
     return { status: 0, stdout: `claude --model x ${secret} CLAUDE_CONFIG_DIR=/h/.claude-accounts/zzz HOME=/h`, stderr: "" };
   };
@@ -524,6 +525,23 @@ test("psConfigDir: 공백이 든 경로도 통째로 읽고, 다음 변수나 �
   assert.equal(ca.psConfigDir(out("claude CLAUDE_CONFIG_DIR=/Users/a b/c\n"), 123), "/Users/a b/c");
   assert.equal(ca.psConfigDir(out("claude HOME=/h PATH=/bin\n"), 123), null);
   assert.equal(ca.psConfigDir(out("claude XCLAUDE_CONFIG_DIR=/no\n"), 123), null);
+});
+
+test("psConfigDir #206: 셸 pid 아래에서 도는 claude 자식의 환경을 읽는다(새로 시작은 셸에 CLAUDE_CONFIG_DIR=... claude 를 친다)", () => {
+  const calls = [];
+  const env = { 100: "/bin/zsh HOME=/h PATH=/bin", 200: "claude --remote-control PO HOME=/h CLAUDE_CONFIG_DIR=/h/.claude-accounts/acct-1 PATH=/bin", 300: "node mcp CLAUDE_CONFIG_DIR=/other" };
+  const run = (cmd, args) => {
+    calls.push(args.join(" "));
+    if (args[0] === "-A") return { status: 0, stdout: "  100     1 /bin/zsh\n  200   100 claude\n  300   200 node\n  400   100 sleep\n", stderr: "" };
+    return { status: 0, stdout: env[args[2]] ?? "", stderr: "" };
+  };
+  const { ctx } = mk({ run });
+  assert.equal(ca.psConfigDir(ctx, 100), "/h/.claude-accounts/acct-1");
+  assert.ok(calls.includes("eww -p 200 -o command="), "claude 자식을 읽는다");
+  assert.equal(ca.claudeUnder(ctx, 400), null, "claude 가 없으면 null");
+  assert.equal(ca.psConfigDir(ctx, 400), null, "claude 자식이 없으면 그 pid 자신을 읽는다(변수 없음 = 기본 계정)");
+  const deep = mk({ run: (c, a) => a[0] === "-A" ? { status: 0, stdout: "10 1 zsh\n11 10 sh\n12 11 /usr/local/bin/claude.exe\n", stderr: "" } : { status: 0, stdout: "", stderr: "" } }).ctx;
+  assert.equal(ca.claudeUnder(deep, 10), 12, "몇 단계 아래의 claude 도 찾는다");
 });
 
 test("fingerprint: accountUuid 한 칸만 읽어 해시로 비교하고, 값도 해시도 저장·출력 파일에 남지 않는다", () => {

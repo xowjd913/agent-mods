@@ -893,7 +893,7 @@ test("install.sh는 AGENT_MODS_REF를 받고 이상한 값은 거절하며, 복�
   assert.match(fs.readFileSync(path.join(__dirname, "..", "install.ps1"), "utf8"), /\$env:AGENT_MODS_REF/);
 });
 
-test("syncClaudeAccounts: claude-account 를 복사한 모드를 깔면 등록된 계정 폴더에 공통 설정을 연결하고 한 줄로 알린다", () => {
+test("syncClaudeAccounts: claude-account 를 복사한 모드를 깔면 등록된 계정 폴더에 공통 설정을 연결하고 한 줄로 알린다", { skip: process.platform === "win32" && "계정 추가는 윈도우를 지원하지 않는다" }, () => {
   const ca = require("../claude-account/claude-account.cjs");
   const uh = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "herdr-sync-home-")));
   const ctx = ca.makeCtx({ home: uh, env: { HOME: uh } });
@@ -916,7 +916,7 @@ test("syncClaudeAccounts: claude-account 를 복사한 모드를 깔면 등록�
   assert.equal(fs.readFileSync(path.join(dir, "settings.json"), "utf8"), "mine");
 });
 
-test("CLI: mods 설치는 HOME 의 계정 폴더에 공통 설정을 연결하고, 계정이 없으면 조용하다", () => {
+test("CLI: mods 설치는 HOME 의 계정 폴더에 공통 설정을 연결하고, 계정이 없으면 조용하다", { skip: process.platform === "win32" && "계정 추가는 윈도우를 지원하지 않는다" }, () => {
   const ca = require("../claude-account/claude-account.cjs");
   const uh = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "herdr-sync-cli-")));
   const home = tempHome();

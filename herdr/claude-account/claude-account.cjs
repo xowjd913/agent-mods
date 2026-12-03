@@ -316,9 +316,33 @@ function envTokenDir(argv) {
 }
 // One variable of `ps eww` output (the process env), nothing else of the line. A path may hold spaces, so the value runs up to the
 // next ` NAME=` token (or the end), never up to the next space.
+// #206: a terminal's pid is its shell (Herdr runs `zsh -lic ... claude`), and "Claude 새로 시작" types `CLAUDE_CONFIG_DIR=... claude` into that
+// shell, so the variable lives only in the claude child. The nearest claude process under the pid (breadth first, a few levels) is read;
+// the pid itself only when no claude runs under it. Returns the claude pid or null.
+function claudeUnder(ctx, pid) {
+  const r = ctx.run("ps", ["-A", "-o", "pid=,ppid=,comm="]);
+  if (!r || r.status !== 0) return null;
+  const kids = new Map(), comm = new Map();
+  for (const line of String(r.stdout).split(/\r?\n/)) {
+    const m = /^\s*(\d+)\s+(\d+)\s+(.+?)\s*$/.exec(line);
+    if (!m) continue;
+    const [c, p] = [Number(m[1]), Number(m[2])];
+    comm.set(c, m[3]);
+    if (!kids.has(p)) kids.set(p, []);
+    kids.get(p).push(c);
+  }
+  let level = kids.get(pid) ?? [];
+  for (let depth = 0; depth < 4 && level.length; depth++) {
+    const hit = level.find((c) => /^claude(\.exe)?$/i.test(path.basename(comm.get(c) ?? "")));
+    if (hit) return hit;
+    level = level.flatMap((c) => kids.get(c) ?? []);
+  }
+  return null;
+}
 function psConfigDir(ctx, pid) {
   if (!Number.isInteger(pid) || pid <= 0 || ctx.platform === "win32") return undefined;
-  const r = ctx.run("ps", ["eww", "-p", String(pid), "-o", "command="]);
+  const target = claudeUnder(ctx, pid) ?? pid;
+  const r = ctx.run("ps", ["eww", "-p", String(target), "-o", "command="]);
   if (r.status !== 0) return undefined;
   const m = /(?:^|\s)CLAUDE_CONFIG_DIR=(.*?)(?=\s+[A-Za-z_][A-Za-z0-9_]*=|\s*$)/.exec(r.stdout.replace(/\r?\n/g, " "));
   return m ? m[1] : null;
@@ -635,7 +659,7 @@ function main(argv, over = {}) {
 
 module.exports = {
   SHARED, WIN_NOTE, ID_RE, DEFAULT_LABEL, normDir, dirFor, validLabel, cleanAccounts, readStore, writeStore, selectedDir, newId,
-  seed, envArgs, loginArgv, claudeEnv, envTokenDir, psConfigDir, labelForDir, sessionDir, sessionAccount, sessionLabel, reduceStatus, fingerprint, sameAs,
+  seed, envArgs, loginArgv, claudeEnv, envTokenDir, psConfigDir, claudeUnder, labelForDir, sessionDir, sessionAccount, sessionLabel, reduceStatus, fingerprint, sameAs,
   parseRemote, repoOf, resolve, dirForCwd, comparablePath, cleanRules, ruleAdd, ruleRemove, makeLink, sync, syncAccount,
   parseUsage, usageOf, parseLoginUrl, list, status, add, select, remove, logout, loginStart, loginStatus, loginCancel, makeCtx, main,
 };
