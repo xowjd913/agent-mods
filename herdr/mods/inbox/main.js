@@ -55,6 +55,7 @@ const hubTag = () => `${NAMES.labelRole}=${NAMES.hubRole}`;
 const NO_PO = () => `이 리더의 PO 터미널을 찾지 못했습니다(리더 터미널의 부모가 ${hubTag()} 라벨이어야 합니다).`;
 const OTHER_LABEL = "PO 모름";
 const ARCHIVE_KEY = "inbox.archive"; // #192: {po id: archivedAtMs, negative = restored at}: the rooms put away in the 보관함 (shared: every copy agrees)
+const SLASH_TTL_MS = 60000; // #212: how long a loaded "/" command list is reused
 const ROOM_OFF_HINT = "PO가 꺼져 있습니다. 'Claude 새로 시작'을 누르면 이어서 대화할 수 있어요";
 const ROOM_CLOSED_HINT = "PO가 꺼져 있습니다. '새 세션 시작'을 누르면 같은 폴더의 새 PO가 이 방으로 합쳐져 이어서 대화할 수 있어요";
 const ROOM_OFF_WHY = "PO가 꺼져 있어 보낼 수 없습니다";
@@ -252,6 +253,17 @@ function mentionQuery(text, cursor, tokens = []) {
   const start = before.length - m[2].length - 1;
   if (tokens.some((t) => start >= t.range.start && start < t.range.end)) return null;
   return { start, end: cursor, query: m[2] };
+}
+// #212: the "/command" being typed at the start of the box (offsets into the box text), or null. Only the first word counts: a "/" later in the text is a path.
+function slashQuery(text, cursor) {
+  const m = /^(\s*)\/(\S*)$/.exec(String(text ?? "").slice(0, cursor));
+  return m ? { start: m[1].length, end: cursor, query: m[2] } : null;
+}
+// #212: the menu rows for a typed "/query": names that start with it first, then those that contain it (case-insensitive), at most `max`.
+function slashMenu(cmds, query = "", max = 8) {
+  const q = String(query ?? "").toLowerCase();
+  const rows = (cmds ?? []).map((c) => ({ id: c.name, label: c.name, sub: c.desc ?? "", kind: "slash", at: c.name.toLowerCase().indexOf(q) })).filter((r) => r.at >= 0);
+  return [...rows.filter((r) => r.at === 0), ...rows.filter((r) => r.at > 0)].slice(0, max).map(({ at, ...r }) => r);
 }
 // ---- The PO picker. A PO terminal carries the labels role=po and po=<id>; the id is lowercase [a-z0-9-], 1-40 long (never the terminal
 // address, which changes on a restart). Everything in the window is for the one picked PO.
@@ -2461,7 +2473,9 @@ export default class Inbox extends View {
     this.more = new Set(); // bubble ids the person opened with "더 보기" (#47: long messages start folded)
     this.chat = TextareaState.new({ value: "", rows: 1, placeholder: "PO에게 말하기 — Enter로 보내기, Shift+Enter로 줄바꿈, @로 리더 부르기, 그림은 붙여넣기" });
     try { this.chat.set_auto_grow(1, INPUT_MAX_LINES); } catch {}
-    this.menu = null; // the open "@" menu: {start, end, query, items, sel}
+    this.menu = null; // the open "@" or "/" menu: {start, end, query, kind: "mention"|"slash", items, sel}
+    this.slashCache = new Map(); // #212: room id -> {at, list} the "/" commands of its PO (see slashList)
+    this.slashBusy = new Set();
     this.changedAt = 0; // the last edit of the box (ms)
     this.roomDrafts = new Map(); // #66: room id -> the unsent chat draft {text, content, range, pics} of a room that is not shown now (see swapDraft)
     this.draftRoom = null; // the room the chat box belongs to now
@@ -4797,30 +4811,63 @@ export default class Inbox extends View {
   // ---- PO chat: the text goes to the PO's prompt through deliver(), the same path as a panel answer.
   liveTerms() { try { return terminals() ?? []; } catch { return []; } }
 
-  // Opens, updates or closes the "@" menu from the text before the cursor.
+  // Opens, updates or closes the box menu from the text before the cursor: the "/" command list (#212) when the first word is being typed, else the "@" leader list.
   syncMenu(c) {
     let next = null;
     try {
       const content = this.chat.content();
-      const q = mentionQuery(content.text, this.chat.selected_range().end, content.tokens);
-      const items = q && !soloMode(this.liveTerms()) ? leaderMenu(this.liveTerms(), namesMemo(), q.query, 8, this.view().pick) : []; // #90: no "@" menu in solo mode (no leaders)
-      if (q && items.length) next = { ...q, items, sel: Math.min(this.menu?.sel ?? 0, items.length - 1) };
+      const cursor = this.chat.selected_range().end;
+      const slash = slashQuery(content.text, cursor);
+      if (slash) {
+        const items = slashMenu(this.slashList(c), slash.query);
+        if (items.length) next = { ...slash, kind: "slash", items, sel: Math.min(this.menu?.sel ?? 0, items.length - 1) };
+      } else {
+        const q = mentionQuery(content.text, cursor, content.tokens);
+        const items = q && !soloMode(this.liveTerms()) ? leaderMenu(this.liveTerms(), namesMemo(), q.query, 8, this.view().pick) : []; // #90: no "@" menu in solo mode (no leaders)
+        if (q && items.length) next = { ...q, kind: "mention", items, sel: Math.min(this.menu?.sel ?? 0, items.length - 1) };
+      }
     } catch {}
     const had = Boolean(this.menu);
     this.menu = next;
-    if (had || next) c.notify(); // a keystroke that neither shows nor changes the "@" menu redraws nothing: the box is its own native state (a full redraw per key made the host cut renders off)
+    if (had || next) c.notify(); // a keystroke that neither shows nor changes the menu redraws nothing: the box is its own native state (a full redraw per key made the host cut renders off)
   }
 
-  // Puts the picked mention into the box as a chip ("@lead-x "); a plain "@lead-x " when the chip cannot be made.
+  // #212: the "/" commands of the picked room's PO ([] while they load or when the room cannot chat: PO 모름, PO off, PO terminal not found). Cached per room for SLASH_TTL_MS;
+  // a missing or stale list starts a load (helper `slashcmds`, never blocks typing) that re-syncs the menu when it arrives.
+  slashList(c) {
+    const v = this.view(), room = v.pick;
+    if (!room || room === PO_OTHER || !v.tabs.some((x) => x.id === room && !x.ghost && !x.off)) return [];
+    const hit = this.slashCache.get(room);
+    if (!hit || Date.now() - hit.at > SLASH_TTL_MS) this.loadSlash(room, c);
+    return hit?.list ?? [];
+  }
+  async loadSlash(room, c) {
+    if (this.slashBusy.has(room)) return;
+    this.slashBusy.add(room);
+    try {
+      const cwd = this.roomFolders.get(room) ?? "";
+      const dir = (await this.acctDirFor(cwd)) ?? "";
+      const r = await exec("node", [HELPER(), "slashcmds", dir, cwd], { timeout: 8000 });
+      const list = r && r.code === 0 ? JSON.parse(r.stdout) : null;
+      this.slashCache.set(room, { at: Date.now(), list: Array.isArray(list) ? list : this.slashCache.get(room)?.list ?? [] });
+      this.syncMenu(c);
+    } catch { this.slashCache.set(room, { at: Date.now(), list: this.slashCache.get(room)?.list ?? [] }); }
+    this.slashBusy.delete(room);
+  }
+
+  // Puts the picked mention into the box as a chip ("@lead-x "); a plain "@lead-x " when the chip cannot be made. A "/" pick (#212) is plain text "/name ".
   pickMenu(i, c) {
     const m = this.menu, item = m?.items[i];
     if (!item) return;
     const range = { start: m.start, end: m.end };
-    const token = { id: item.id, text: `@${item.id} `, label: `@${item.label}` };
+    const slash = m.kind === "slash";
+    const token = slash ? { text: `/${item.id} ` } : { id: item.id, text: `@${item.id} `, label: `@${item.label}` };
     this.menu = null;
     this.pickedAt = Date.now();
-    try { this.chat.replace_range_with_token(range, token); }
-    catch {
+    try {
+      if (slash) throw 0;
+      this.chat.replace_range_with_token(range, token);
+    } catch {
       try {
         const text = composeChat(this.chat.content());
         this.chat.set_value(text.slice(0, range.start) + token.text + text.slice(range.end));
@@ -5156,7 +5203,7 @@ export default class Inbox extends View {
       .children(this.menu.items.map((it, i) => h_flex().id(`mn-${it.id}`).h(fz(26)).px(8).gap(8).items_center().rounded(6).cursor_pointer()
         .bg(i === this.menu.sel ? t.selected : t.raised).hover((x) => x.bg(t.hover))
         .on_mouse_down("left", stop).on_click((_e, c) => this.pickMenu(i, c))
-        .child(div().text_size(fz(12.5)).font_semibold().text_color(it.id === "here" ? t.muted : tint(t, it.id)).child(`@${it.label}`))
+        .child(div().text_size(fz(12.5)).font_semibold().text_color(it.id === "here" ? t.muted : it.kind === "slash" ? t.foreground : tint(t, it.id)).child(`${it.kind === "slash" ? "/" : "@"}${it.label}`))
         .child(div().flex_1().min_w(0).truncate().text_size(fz(11)).text_color(t.dim).child(it.id === "here" ? "PO에게 그냥 보내기" : it.sub))));
     const ghost = v.tabs.some((x) => x.id === v.pick && x.ghost);
     const target = v.tabs.find((x) => x.id === v.pick && x.id !== PO_OTHER && !x.ghost);
