@@ -265,17 +265,34 @@ function slashMenu(cmds, query = "", max = 8) {
   const rows = (cmds ?? []).map((c) => ({ id: c.name, label: c.name, sub: c.desc ?? "", kind: "slash", at: c.name.toLowerCase().indexOf(q) })).filter((r) => r.at >= 0);
   return [...rows.filter((r) => r.at === 0), ...rows.filter((r) => r.at > 0)].slice(0, max).map(({ at, ...r }) => r);
 }
-// #212: the built-in command the text starts with when that command opens a panel or picker in the PO terminal (or ends the session), else "".
-// Such a panel takes every key until it is closed, so the desk's next paste + Enter never reaches the input (the /cost case). `own` names the
-// account/project/plugin commands of the room: a command of the same name there is theirs, not the built-in, and is never blocked.
-const SLASH_PANEL = new Set(["model", "cost", "usage", "context", "help", "memory", "resume", "status", "config", "settings", "mcp", "agents", "hooks",
+// #212: the built-in command (lowercase, as typed) the text starts with, else "". The desk sends it like any line and does NOT block it; the PO terminal runs it and
+// shows the result (often a panel that takes every key until it is closed) only there, so the desk opens the terminal preview after such a send. `own` names the
+// account/project/plugin commands of the room: a command of the same name there is theirs, not the built-in. Every SLASH_BUILTIN name is in this set.
+const SLASH_NATIVE = new Set(["clear", "compact", "init", "review", "model", "cost", "usage", "context", "help", "memory", "resume", "status", "config", "settings", "mcp", "agents", "hooks",
   "permissions", "plugin", "plugins", "login", "logout", "doctor", "export", "bug", "feedback", "terminal-setup", "release-notes", "rewind", "theme",
   "statusline", "ide", "upgrade", "privacy-settings", "output-style", "todos", "tasks", "skills", "keybindings", "add-dir", "vim", "effort", "fast",
   "sandbox", "remote-control", "exit", "quit"]);
-function slashPanel(text, own = []) {
+function slashNative(text, own = []) {
   const m = /^\s*\/([^\s/]+)(?:\s|$)/.exec(String(text ?? ""));
   const name = m ? m[1].toLowerCase() : "";
-  return name && SLASH_PANEL.has(name) && !(own ?? []).some((n) => String(n).toLowerCase() === name) ? name : "";
+  return name && SLASH_NATIVE.has(name) && !(own ?? []).some((n) => String(n).toLowerCase() === name) ? name : "";
+}
+// The terminal preview of the desk (#212): how many lines of the PO terminal it shows (`hc read --lines`), how often it is read again while open, and the line it
+// says when a send did not get into the PO's input (a window of the terminal may be holding the keys).
+const TERM_PREVIEW_LINES = 40, TERM_PREVIEW_MS = 2000;
+const TERM_STUCK_HINT = "PO 터미널에 창이 떠 있으면 글이 들어가지 않습니다 — 터미널 보기에서 확인하고 Esc 보내기로 닫은 뒤 다시 보내세요.";
+// The last `max` lines of a terminal read: CR and control characters (tab kept) dropped, blank lines at the end cut.
+function termTail(text, max = TERM_PREVIEW_LINES) {
+  const lines = String(text ?? "").replace(/\r\n?/g, "\n").replace(/[\u0000-\u0008\u000b-\u001f\u007f]/g, "").split("\n");
+  while (lines.length && !lines[lines.length - 1].trim()) lines.pop();
+  return lines.slice(-Math.max(1, Number(max) || TERM_PREVIEW_LINES));
+}
+// Why the preview's "Esc 보내기" sends nothing ("" when it can): the terminal must be known and running, and not working (Esc would stop its turn). Same safety as remoteClose.
+function termEscBlock(term) {
+  if (!term) return "PO 터미널의 상태를 읽지 못해 Esc를 보내지 않았습니다";
+  if (!term.live) return "PO 터미널이 실행 중이 아니라 Esc를 보내지 않았습니다";
+  if (term.status === "working") return "PO가 일하는 중이라 Esc를 보내지 않았습니다(Esc가 작업을 멈춥니다)";
+  return "";
 }
 // ---- The PO picker. A PO terminal carries the labels role=po and po=<id>; the id is lowercase [a-z0-9-], 1-40 long (never the terminal
 // address, which changes on a restart). Everything in the window is for the one picked PO.
@@ -2488,6 +2505,11 @@ export default class Inbox extends View {
     this.menu = null; // the open "@" or "/" menu: {start, end, query, kind: "mention"|"slash", items, sel}
     this.slashCache = new Map(); // #212: room id -> {at, list} the "/" commands of its PO (see slashList)
     this.slashBusy = new Set();
+    this.tp = null; // #212: the open terminal preview {room, po, text (null until the first read), failed}; one at a time
+    this.tpGen = 0; // bumped on open/close: the read chain of an older preview stops
+    this.tpEscAt = 0; // when the preview's Esc went out (ms), for its lock (STOP_LOCK_MS)
+    this.tpScroll = null;
+    try { this.tpScroll = ScrollHandle.new(); } catch {}
     this.changedAt = 0; // the last edit of the box (ms)
     this.roomDrafts = new Map(); // #66: room id -> the unsent chat draft {text, content, range, pics} of a room that is not shown now (see swapDraft)
     this.draftRoom = null; // the room the chat box belongs to now
@@ -3838,7 +3860,7 @@ export default class Inbox extends View {
     this.mark(id, "sending");
     const fail = (why, cx) => {
       this.opening.delete(po); this.mark(id, "failed");
-      this.say(`PO(${po})에 보내지 못했습니다: ${why}. 말풍선의 '다시 보내기'를 누르세요.`, true);
+      if (!this.tpShow?.(rec?.po, po, cx)) this.say(`PO(${po})에 보내지 못했습니다: ${why}. 말풍선의 '다시 보내기'를 누르세요.`, true); // #212: a window of the PO terminal may be holding the keys: show the screen
       try { cx.notify(); } catch {}
     };
     try {
@@ -3854,7 +3876,7 @@ export default class Inbox extends View {
             try { rd = await hc(["read", po, "--lines", String(PROMPT_LINES)]); } catch {}
             if (rd && rd.code === 0 && inputHas(String(rd.stdout ?? ""), text) && !this.isBlocked(po)) {
               this.opening.delete(po); this.mark(id, "noenter");
-              this.say(`PO(${po})의 입력창에 글은 들어갔지만 시작되지 않았습니다. 말풍선의 'Enter 누르기'를 누르세요.`, true);
+              if (!this.tpShow?.(rec?.po, po, cx)) this.say(`PO(${po})의 입력창에 글은 들어갔지만 시작되지 않았습니다. 말풍선의 'Enter 누르기'를 누르세요.`, true);
               try { cx.notify(); } catch {}
               return;
             }
@@ -4981,6 +5003,94 @@ export default class Inbox extends View {
     this.enterBox(intent, c);
   }
 
+  // ---- #212: the terminal preview of the desk ("터미널 보기"): the last TERM_PREVIEW_LINES lines of the room's PO terminal (`hc read`), read-only, read again every
+  // TERM_PREVIEW_MS while it is open and the desk is drawn. A built-in command such as /cost shows its result (often a panel that holds every key) only in the terminal, and
+  // a send that never reaches the PO's input has the same cause, so the desk shows that screen and offers ONE Esc (same safety as stopPo). Real herdr rendering is UNVERIFIED.
+  tpOpen(room, po, c) {
+    if (!room || !po || room === PO_OTHER) return;
+    if (!(this.tp?.room === room && this.tp?.po === po)) this.tp = { room, po, text: null, failed: false };
+    this.tpTick(++this.tpGen, c);
+    try { c.notify(); } catch {}
+  }
+  // The recovery path of a send that did not get in: opens the preview with the hint line. true = it opened (the caller then keeps its own failure line back).
+  tpShow(room, po, c) {
+    if (!room || !po || room === PO_OTHER) return false;
+    this.tpOpen(room, po, c);
+    this.say(TERM_STUCK_HINT, true);
+    return true;
+  }
+  tpClose(c) { this.tp = null; this.tpGen++; try { c.notify(); } catch {} }
+  // One read now, then the next after TERM_PREVIEW_MS. The chain ends when the preview closes or is opened again (a new gen). A desk that is not drawn, or another room
+  // on top, skips the read but keeps the chain (it picks up when the room is shown again).
+  tpTick(gen, c) {
+    const tp = this.tp;
+    if (!tp || gen !== this.tpGen) return;
+    const again = (cx) => { try { cx.timer.after(TERM_PREVIEW_MS, (c2) => this.tpTick(gen, c2)); } catch {} };
+    let shown = false; try { shown = this.drawing() && this.view().pick === tp.room; } catch {}
+    if (!shown) { again(c); return; }
+    try {
+      c.spawn(async (cx) => {
+        const raw = await this.remoteRead(tp.po);
+        if (gen !== this.tpGen || this.tp !== tp) return;
+        this.tpApply(tp, raw, cx);
+        again(cx);
+      });
+    } catch { again(c); }
+  }
+  // Takes one read: a failed read keeps the screen already shown (only the first read can show "could not read"); a changed screen redraws and scrolls to its last line.
+  tpApply(tp, raw, cx) {
+    if (this.tp !== tp) return;
+    if (raw === null) { if (tp.text === null && !tp.failed) { tp.failed = true; this.softNotify(cx); } return; }
+    const lines = termTail(raw, TERM_PREVIEW_LINES);
+    const text = lines.join("\n");
+    if (text === tp.text && !tp.failed) return;
+    tp.text = text; tp.failed = false;
+    this.softNotify(cx);
+    try { cx.timer.after(120, (c2) => { if (this.tp === tp) { this.tpPin(lines.length); try { c2.notify(); } catch {} } }); } catch {}
+  }
+  // Shows the last line of the preview (after the new text has been laid out, hence the timer above).
+  tpPin(n) { try { this.tpScroll?.scroll_to_item(Math.max(0, n - 1)); } catch {} }
+  // ONE Esc to the previewed PO terminal. The lock is taken before the first await (a double click sends once) and given back on a refusal; the status is read again first:
+  // not running, unknown or working = no Esc (it would stop the turn). After it the screen is read again.
+  tpEsc(c) {
+    const tp = this.tp;
+    const now = Date.now();
+    if (!tp || stopLocked(this.tpEscAt, now)) return;
+    this.tpEscAt = now;
+    try { c.timer.after(STOP_LOCK_MS + 50, (c2) => this.softNotify(c2)); } catch {} // the button turns live again
+    try { c.notify(); } catch {}
+    try {
+      c.spawn(async (cx) => {
+        const say = (text, bad = false) => { this.say(text, bad); try { cx.notify(); } catch {} };
+        const term = await this.poTerm(tp.po);
+        const why = termEscBlock(term);
+        if (why) { this.tpEscAt = 0; say(why, true); return; }
+        let k = null; try { k = await hc(["keys", tp.po, "esc"]); } catch {}
+        const ok = Boolean(k && k.code === 0);
+        if (!ok) this.tpEscAt = 0;
+        say(ok ? `PO(${tp.po})에 Esc를 한 번 보냈습니다.` : `PO(${tp.po})에 Esc를 보내지 못했습니다.`, !ok);
+        try { await this.sleepOn(cx, 600); } catch { return; }
+        this.tpApply(tp, await this.remoteRead(tp.po), cx);
+      });
+    } catch { this.tpEscAt = 0; }
+  }
+  // The panel above the chat box (null when closed or another room is shown). Monospace, the end of the screen in view.
+  termPreview(t, v) {
+    const tp = this.tp;
+    if (!tp || tp.room !== v.pick || v.pick === PO_OTHER) return null;
+    const lines = tp.text ? tp.text.split("\n") : [];
+    const note = tp.text === null ? (tp.failed ? "화면을 읽지 못했습니다. 잠시 뒤 다시 읽습니다." : "화면을 읽는 중…") : !lines.length ? "화면이 비어 있습니다." : "";
+    const locked = stopLocked(this.tpEscAt, Date.now());
+    return v_flex().id("term-preview").flex_none().min_w(0).max_h(PROMPT_MAX_H).p(10).gap(8).rounded(8).bg(t.raised).border(1).border_color(t.border).on_mouse_down("left", stop)
+      .child(h_flex().min_w(0).gap(6).items_center()
+        .child(div().flex_1().min_w(0).truncate().text_size(fz(11)).font_semibold().text_color(t.muted).child(`PO 터미널 화면 — 끝 ${TERM_PREVIEW_LINES}줄(보기만 합니다, ${TERM_PREVIEW_MS / 1000}초마다 새로 읽음)`))
+        .child(this.button(t, "tp-esc", "Esc 보내기", (c) => this.tpEsc(c), { disabled: locked ? "Esc를 방금 보냈습니다. 잠시 뒤 다시 누를 수 있습니다" : "", tip: "PO 터미널에 Esc를 한 번 보내 떠 있는 창을 닫습니다(PO가 일하는 중이거나 상태를 읽지 못하면 보내지 않습니다)" }))
+        .child(this.button(t, "tp-close", "닫기", (c) => this.tpClose(c), { tip: "터미널 화면 보기를 닫습니다" })))
+      .when(Boolean(note), (el) => el.child(div().min_w(0).text_size(fz(11)).text_color(t.dim).child(note)))
+      .child(v_flex().id("term-preview-lines").min_w(0).min_h(0).max_h(PROMPT_LINES_H).overflow_y_scrollbar().when(Boolean(this.tpScroll), (el) => el.track_scroll(this.tpScroll))
+        .children(lines.map((l, i) => div().id(`tp-l${i}`).flex_none().min_w(0).font_family(this.mono()).text_size(fz(11)).text_color(t.muted).child(l === "" ? " " : l))));
+  }
+
   // #133: one Esc to the room's PO terminal, only after its status is read again and is "working" (never when it cannot be read, is not working or is on a prompt: a short
   // note says why). The lock is taken before the first await, so a double press or a click on top of a key press sends one Esc; a refusal gives it back.
   async stopPo(c) {
@@ -5192,12 +5302,6 @@ export default class Inbox extends View {
     if (sh?.mode === "escape") p = { ...p, text: sh.text }; // "\!text": the backslash is dropped, the rest goes to the PO as a normal message (never a command)
     else if (this.mained && sh) { this.sendShell(c, po, p, pics, sh, v.pick); return; } // #163: UI mode runs "!cmd" itself
     else if (bangCommand(p.text) !== null) { this.sendBang(c, po, p, pics); return; }
-    const panel = slashPanel(p.text, (this.slashCache.get(v.pick)?.list ?? []).filter((x) => x?.src !== "builtin").map((x) => x.name));
-    if (panel) { // #212: kept in the box, nothing pasted: the panel would eat this and every later desk message until it is closed in the terminal
-      this.say(`/${panel}은(는) PO 터미널에 창을 띄워, 닫을 때까지 데스크 글이 들어가지 않습니다. 터미널 모드에서 직접 쓰세요.`, true);
-      c.notify();
-      return;
-    }
     try {
       // The PO reads a picture or file from its file: each path goes in the message as a line it can open with the Read tool.
       const line = [p.text, ...att.lines].filter(Boolean).join("\n");
@@ -5207,6 +5311,8 @@ export default class Inbox extends View {
         this.wipe("chat", this.chat);
         this.pics = [];
         this.menu = null;
+        // #212: a built-in command (/cost, /model ...) shows its result only in the PO terminal and may hold its keys: show that screen here. A room's own command of the same name is not one.
+        if (this.mained && slashNative(p.text, (this.slashCache.get(v.pick)?.list ?? []).filter((x) => x?.src !== "builtin").map((x) => x.name))) this.tpOpen(v.pick, po, c);
       }
     } catch (e) { this.say(`붙여 넣지 못했습니다: ${cutHead(String(e?.message ?? e), 160)}`, true); }
     c.notify();
@@ -5229,14 +5335,17 @@ export default class Inbox extends View {
     const off = Boolean(cur?.off); // #192: no live PO: the input is a static note (the draft stays in this.chat), the hint says how to continue
     const chip = (ctx) => div().h(ctx.line_height).px(5).rounded(5).flex().items_center().bg(t.working + "26").text_color(t.working).text_size(fz(12.5)).font_semibold()
       .child(ctx.token.label ?? ctx.token.text.trim());
+    const tpanel = this.termPreview(t, v); // #212: the PO terminal's screen end above the input (null while closed)
     return v_flex().id("chat-box").flex_none().px(10).pb(10).pt(6).gap(6).border_t(1).border_color(t.border)
       .on_key_down((e, c) => this.inputKey(e, c))
+      .when(Boolean(tpanel), (el) => el.child(tpanel))
       .when(Boolean(menu), (el) => el.child(menu))
       .when(holdShown(this.changedAt, this.heldAt), (el) => el.child(div().text_size(fz(11)).text_color(t.working).child("한 번 더 Enter로 보냅니다")))
       .child(h_flex().id("chat-head").min_w(0).gap(8).items_center()
         .child(div().id("chat-target").flex_1().min_w(0).truncate().text_size(fz(10.5)).text_color(t.dim).child(none ? "PO를 알 수 없는 방이라 여기서는 보낼 곳이 없습니다 — 왼쪽에서 PO 방을 고르세요(쓰던 글은 그대로 있습니다)" : off ? (chatTarget(v.terms, [], v.pick).po ? ROOM_OFF_HINT : ROOM_CLOSED_HINT) : target ? `${v.solo ? "받는 터미널" : "받는 PO"}: ${target.label}` : ghost ? "PO 터미널을 다시 찾는 중입니다 — 쓰던 글은 그대로 있습니다" : v.solo ? "받는 터미널이 없습니다 — 왼쪽에서 방을 고르세요" : "받는 PO가 없습니다 — PO를 고르세요"))
         .when(Boolean(cur?.canArchive && !cur.archived), (el) => el.child(this.button(t, "chat-archive", "보관", (c) => this.archiveRoom(v.pick, c), { tip: "이 방을 보관함으로 옮깁니다(대화 기록은 지우지 않고, 보관함에서 꺼낼 수 있습니다)" })))
         .when(Boolean(cur?.archived), (el) => el.child(this.button(t, "chat-restore", "꺼내기", (c) => this.restoreRoom(v.pick, c), { tip: "보관함에서 꺼내 방 목록으로 되돌립니다" })))
+        .when(Boolean(this.mained && target && !off && this.tp?.room !== v.pick && chatTarget(v.terms, [], v.pick).po), (el) => el.child(this.button(t, "chat-term", "터미널 보기", (c) => this.tpOpen(v.pick, chatTarget(v.terms, [], v.pick).po, c), { tip: "이 PO 터미널의 화면 끝을 여기서 봅니다(보기만 합니다). /cost 같은 명령의 결과나 창이 떠 있는지 확인할 때 씁니다" })))
         .when(stopWorking(v.terms, v.pick), (el) => el.child(this.button(t, "chat-stop", "멈추기", (c) => this.stopPo(c), { tip: "PO의 지금 작업을 멈춥니다(터미널에서 Esc를 누르는 것과 같습니다). 입력칸이 비어 있을 때 Esc 키로도 됩니다" }))))
       .when(this.pics.length > 0 || this.picBusy > 0, (el) => el.child(this.picRow(t, null)))
       .child(h_flex().id("chat-row").gap(6).items_center()
