@@ -2986,6 +2986,9 @@ export default class Inbox extends View {
     // height of a card or a section asks for that spot to stay in view (see reveal).
     this.scroll = null; // the timeline
     try { this.scroll = ScrollHandle.new(); } catch {}
+    this.tscroll = null; // #219: an open thread's list (threadView), so a menu pick can put it back at its end (see holdPick)
+    try { this.tscroll = ScrollHandle.new(); } catch {}
+    this.tLast = 0; // index of the last child of the thread's list
     this.at = new Map(); // spot key -> index of that child in the window's list, rebuilt on every frame
     if (checking()) return;
     this.watch = null; // the pending watchFolder call on the inbox folder (null: not watching)
@@ -5325,6 +5328,7 @@ export default class Inbox extends View {
     const range = { start: m.start, end: m.end };
     const slash = m.kind === "slash";
     const token = slash ? { text: `/${item.id} ` } : { id: item.id, text: `@${item.id} `, label: `@${item.label}` };
+    this.holdPick(c); // #219: read where the list is before the box and the menu change
     this.menu = null;
     this.pickedAt = Date.now();
     try {
@@ -5339,6 +5343,26 @@ export default class Inbox extends View {
     }
     try { this.chat.focus(); } catch {}
     c.notify();
+  }
+
+  // #219: a menu pick (Enter, Tab or a click) edits the box and closes the menu in one go (the list above gets taller), and the list was seen at its
+  // top right after it. A list at its end goes back to its last row once the new layout has landed (even without growth, which pinGo needs); one
+  // read higher up is held where it is (holdPlace). An open thread's list uses its own handle (tscroll / tLast).
+  holdPick(c) {
+    const thread = Boolean(this.mained && this.nav?.thread);
+    const h = thread ? this.tscroll : this.scroll;
+    if (!h) return;
+    let end = !thread && Boolean(this.pin?.pinned);
+    try { const o = h.offset(), vp = h.viewport_size(), ct = h.content_size(); end = o.y + vp.height >= ct.height - PIN_SLACK; } catch {}
+    if (!end) { if (!thread) this.holdPlace(); return; }
+    const go = () => {
+      if (quietNow(this.ui, Date.now())) return;
+      try {
+        if (!thread) { this.reading = null; this.pin = { ...this.pin, pinned: true }; }
+        h.scroll_to_item(thread ? this.tLast ?? 0 : this.lastIdx);
+      } catch {}
+    };
+    try { for (const ms of [60, 220, 500]) c.timer.after(ms, go); } catch {}
   }
 
   // Enter in the box: "send" (once per press, never right after a menu pick) or "newline" (added only if the widget did not add it).
@@ -6902,6 +6926,7 @@ export default class Inbox extends View {
     if (all.length > rows.length) items.unshift({ who: "more", key: `more|${room}`, n: all.length - rows.length, room });
     const inb = this.nav?.section === "inbox"; // opened from the Inbox: the list is beside it (wide) or it replaced the list (a back button)
     const chName = this.chCur(v).sel?.name ?? "";
+    this.tLast = Math.max(0, items.length - 1);
     return v_flex().id("thread-view").flex_1().min_h(0).min_w(0)
       .child(h_flex().id("thread-head").flex_none().min_w(0).px(10).py(6).gap(8).items_center().border_b(1).border_color(t.border)
         .when(!inb, (el) => el.child(this.button(t, "thread-back", "← 채널", (c) => this.closeThread(c), { tip: "채널로 돌아가기" })))
@@ -6913,7 +6938,7 @@ export default class Inbox extends View {
             .child(div().flex_none().font_semibold().text_color(tint(t, lead)).child(shortName(lead)))
             .child(div().min_w(0).truncate().text_color(t.dim).child(state))))
         .child(this.button(t, "thread-peek", "들여다보기", () => this.peek(s), { tip: "그 리더 터미널 들여다보기", disabled: term ? "" : "그 리더 터미널이 지금 없습니다." })))
-      .child(v_flex().id("thread-items").flex_1().min_h(0).overflow_y_scrollbar().pb(10)
+      .child(v_flex().id("thread-items").flex_1().min_h(0).overflow_y_scrollbar().pb(10).when(Boolean(this.tscroll), (el) => el.track_scroll(this.tscroll))
         .children(items.length ? items.map((e) => this.entryRow(t, e, v, cx)) : [div().id("thread-empty").px(14).pt(14).text_size(fz(12)).text_color(t.dim).child("이 리더의 글이 아직 없습니다.")]))
       .child(h_flex().id("thread-to").flex_none().px(12).pt(4).gap(6).items_center() // the addressed leader as a fixed chip (not removable): a send goes to it through the PO
         .child(div().id("thread-to-chip").flex_none().h(fz(20)).px(8).rounded(10).bg(tint(t, lead) + "26").flex().items_center().text_size(fz(11)).font_semibold().text_color(tint(t, lead))
