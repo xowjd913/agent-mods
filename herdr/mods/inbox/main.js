@@ -2224,6 +2224,59 @@ function shellSendResult(r) {
   return { ok: false, why, detail };
 }
 // chat:end
+// #219-threads:begin
+// A leader's thread inside a channel (= a room): its reports, the person's lines to it and the PO's lines about it (leaderEntries), oldest first.
+// `chatLines` = desk chat records (the CHAT_KEY shape) that may not be in `entries` yet: one that names the leader and has no entry of its id is added as the
+// person's line. `seen` = {<leader>: ms the thread was last read}. -> [{lead, items, head, reports, replies, last, unread, waiting, open}], newest activity first:
+// `head` = the leader's newest report entry (null: none), `replies` = items after the first one, `unread` = the leader's / PO's items newer than `seen`
+// (the person's own lines and the made-up waiting entry never count), `open` = the reports a leader still waits on (cards: they stay answerable in the channel).
+function threadsOf(entries, chatLines = [], seen = {}) {
+  const list = [...(entries ?? [])];
+  const ids = new Set(list.filter((e) => e?.who === "me" && e.id).map((e) => e.id));
+  for (const x of chatLines ?? []) {
+    if (!x || (x.id && ids.has(x.id)) || !(x.to || (x.tos ?? []).length)) continue;
+    list.push({ key: `me|${x.ms}|${x.text}`, who: "me", id: x.id || "", at: Number(x.at ?? x.ms) || 0, ms: Number(x.ms) || 0, ts: x.ts, text: x.text, to: x.to || "", ...(x.tos?.length ? { tos: x.tos } : {}), kind: x.kind || "chat", status: x.status || "sent" });
+  }
+  list.sort((a, b) => (Number(a.ms) || 0) - (Number(b.ms) || 0));
+  const out = [];
+  for (const lead of roomLeaders(list).map((x) => x.id)) {
+    const items = leaderEntries(list, lead);
+    const reports = items.filter((e) => entryLeader(e) === lead);
+    const since = Number(seen?.[lead]) || 0;
+    out.push({
+      lead, items, reports: reports.length, replies: Math.max(0, items.length - 1), last: Math.max(0, ...items.map((e) => Number(e.ms) || 0)),
+      head: [...reports].reverse().find((e) => e.it) ?? null,
+      unread: items.filter((e) => e.who !== "me" && !e.wait && (Number(e.ms) || 0) > since).length,
+      open: reports.filter((e) => e.waiting),
+      waiting: reports.find((e) => e.waiting)?.waiting ?? "",
+    });
+  }
+  return out.sort((a, b) => b.last - a.last || (a.lead < b.lead ? -1 : a.lead > b.lead ? 1 : 0));
+}
+// The channel timeline with each leader's reports collapsed into ONE summary row ({who: "thread", lead, thread, key, ms}) placed after the leader's newest
+// report; a report the leader still waits on stays as its own entry (the card keeps its answer buttons) and the summary row sits right under it.
+function threadRows(entries, threads) {
+  const by = new Map((threads ?? []).map((t) => [t.lead, t]));
+  const list = entries ?? [];
+  const lastAt = new Map();
+  list.forEach((e, i) => { const l = entryLeader(e); if (l && by.has(l)) lastAt.set(l, i); });
+  const out = [];
+  list.forEach((e, i) => {
+    const l = entryLeader(e);
+    if (!l || !by.has(l)) { out.push(e); return; }
+    if (e.waiting) out.push(e);
+    if (lastAt.get(l) === i) out.push({ key: `th|${l}`, who: "thread", lead: l, thread: by.get(l), ms: Number(e.ms) || 0 });
+  });
+  return out;
+}
+// What a reply typed inside a leader's thread sends: "@<lead> <text>" (the PO passes it on), unchanged when it already starts with that mention; "" for no text.
+function threadSendText(lead, text) {
+  const s = String(text ?? "").trim(), id = String(lead ?? "");
+  if (!id || !s) return "";
+  const at = `@${id}`;
+  return s.startsWith(at) && (s.length === at.length || /[\s.,!?:;)]/.test(s[at.length])) ? s : `${at} ${s}`;
+}
+// #219-threads:end
 const CLAUDE_STOP_MS = 15 * 1000, CLAUDE_EXIT_MS = 20 * 1000, CLAUDE_BACK_MS = 30 * 1000, CLAUDE_READY_MS = 30 * 1000, CLAUDE_POLL_MS = 500, CLAUDE_REMOTE_POLLS = 15; // #188: waits (Esc -> stopped, /exit -> shell, line -> claude back, back -> ready for /PO; the screen is read 1 s apart)
 const GONE_TTL_MS = 4000, GONE_TIMEOUT_MS = 3000, GONE_READS = 2; // #192: a PO terminal is read again after 4 s; a read of 3 s gives nothing; "Claude gone" must be seen twice in a row
 const STEP_TTL_MS = 4000, STEP_TIMEOUT_MS = 3000, SUB_EVERY = 3; // #171: the step line is read again after 4 s; a `hc get` that takes 3 s gives no line; subagents are read every 3rd status poll
