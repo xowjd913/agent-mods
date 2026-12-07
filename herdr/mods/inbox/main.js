@@ -24,6 +24,7 @@ import { settings, theme, exec, appHome, checking, window, run, hc, layout, term
 
 const HELPER = () => `${appHome()}/mods/inbox/inbox.cjs`;
 const ACCT = () => `${appHome()}/mods/inbox/claude-account.cjs`; // which Claude account a session runs on (#121); bundled by the installer
+const AGENTS = () => `${appHome()}/mods/inbox/agents.cjs`, LAUNCH = () => `${appHome()}/mods/inbox/agent-launch.cjs`; // #224: agent templates and their launch; bundled by the installer
 const ICON = (name) => `mods/workspace-chrome/${name}.svg`;
 const LOAD_TIMEOUT = 20000, LOAD_STALL_MS = 30000, WINDOW_REFRESH_MS = 5000, PANE_REFRESH_MS = 30000, STATUS_POLL_MS = 1500, WATCH_DEBOUNCE_MS = 250;
 const KIND = { done: ["완료", "working"], decision: ["결정", "blocked"], verify: ["확인", "blocked"], stop: ["중단", "idle"], resume: ["재개", "dim"], other: ["알림", "dim"], start: ["시작", "dim"] };
@@ -2899,6 +2900,69 @@ const TERM_FOCUS_LATE_MS = 150;
 const MENU_CTX = "InboxMenu";
 const MENU_BINDINGS = ["up", "down"].flatMap((k) => [`${MENU_CTX} > Input`, MENU_CTX].map((context) => ({ keystroke: k, action: `inbox_menu_${k}`, context })));
 
+// ---- #224: agent templates (pure) ----
+// The templates live in <inbox dir>/agents.json and are read and written by agents.cjs; a channel line "@<template> <task>" starts a leader through agent-launch.cjs.
+// These pure pieces build the "@" menu rows, read a sent line (the same rule as agents.cjs resolveMention: "@name" at the start, a live leader of that name wins),
+// and make the launch input, the save input and the notes. A test compares them with agents.cjs.
+const TPL_EFFORTS = ["low", "medium", "high", "xhigh", "max"]; // = agents.cjs EFFORTS
+const TPL_PERMS = ["default", "acceptEdits", "plan", "auto"]; // = agents.cjs PERMS
+const TPL_TTL_MS = 30000, TPL_LAUNCH_MS = 150000; // the list is read again after TTL; a launch runs `hc ls` and `hc run` (each up to 120 s in agent-launch.cjs)
+const TPL_NO_TASK = "할 일을 함께 적어 주세요"; // = agents.cjs NO_TASK
+const TPL_NO_CWD = "채널에 스페이스(폴더)가 없어 리더를 띄울 수 없습니다";
+const tplHandle = (v) => String(v ?? "").trim().toLowerCase();
+// The "@" menu with the templates after the live leaders (`items` = leaderMenu's rows): names starting with `query` (case and a leading "@" ignored), a name a row
+// already has left out, at most `limit` rows in all. A template row: {id: name, label: name, sub: "템플릿 · <title or role>", kind: "template"}.
+function tplMenu(items, templates, query = "", limit = 12) {
+  const base = Array.isArray(items) ? items : [];
+  const q = tplHandle(query).replace(/^@/, "");
+  const have = new Set(base.map((x) => tplHandle(x?.id)));
+  const rows = (Array.isArray(templates) ? templates : [])
+    .filter((x) => x && typeof x.name === "string" && x.name && !have.has(tplHandle(x.name)) && tplHandle(x.name).startsWith(q))
+    .map((x) => ({ id: x.name, label: x.name, sub: ["템플릿", String(x.title || x.role || "").trim()].filter(Boolean).join(" · "), kind: "template" }));
+  return [...base, ...rows].slice(0, Math.max(base.length, limit));
+}
+// What a sent channel line addresses (agents.cjs resolveMention; leading white space is skipped, "@here" is never a template).
+// -> {kind: "leader", name, text} | {kind: "template", template, task, error?} | {kind: "none"}
+function tplMention(raw, templates, leaders = []) {
+  const s = String(raw ?? "").trimStart();
+  const m = /^@(\S+)(?:\s|$)/.exec(s);
+  if (!m) return { kind: "none" };
+  const handle = m[1].toLowerCase(), rest = s.slice(m[0].length).trim();
+  const leader = (Array.isArray(leaders) ? leaders : []).find((n) => typeof n === "string" && n && n.toLowerCase() === handle);
+  if (leader) return { kind: "leader", name: leader, text: rest };
+  const template = handle === "here" ? null : (Array.isArray(templates) ? templates : []).find((x) => x && tplHandle(x.name) === handle);
+  if (template) return { kind: "template", template, task: rest, ...(rest ? {} : { error: TPL_NO_TASK }) };
+  return { kind: "none" };
+}
+// The input of `agent-launch.cjs launch`, or {error} (Korean, shown as is). `space` = the channel's space, else the PO terminal's; `cwd` = the folder the leader starts in.
+function tplLaunchInput({ template, task, channel, cwd, space } = {}) {
+  const what = String(task ?? "").trim();
+  if (!what) return { error: TPL_NO_TASK };
+  if (!template?.id) return { error: "템플릿을 알 수 없습니다" };
+  if (!channel?.id) return { error: "채널을 알 수 없습니다" };
+  const dir = String(cwd ?? "").trim();
+  if (!dir) return { error: TPL_NO_CWD };
+  const sp = String(space || channel.space || "").trim();
+  return { input: { template: template.id, task: what, channel: { id: String(channel.id), name: String(channel.name ?? ""), space: sp || null }, cwd: dir, ...(sp ? { space: sp } : {}) } };
+}
+// The input of `agents.cjs template-save` from the editor's fields (strings): an empty title or perm clears it, an empty account is the default account (null).
+function tplPayload(f = {}) {
+  const s = (v) => String(v ?? "").trim();
+  return { ...(s(f.id) ? { id: s(f.id) } : {}), name: tplHandle(f.name), title: s(f.title), role: s(f.role), model: s(f.model), effort: s(f.effort), perm: s(f.perm), account: s(f.account) || null };
+}
+// The second line of a template row: model · effort (· perm) · account.
+const tplFacts = (x) => [x?.model, x?.effort, x?.perm, x?.account || "기본 계정"].filter(Boolean).join(" · ");
+// The note of a finished launch (`out` = agent-launch.cjs's answer, null when it could not be read). -> {text, bad}
+function tplNote(out, name) {
+  const who = `@${name}`;
+  if (!out || out.ok !== true) return { text: `${who} 리더를 띄우지 못했습니다: ${String(out?.error || "알 수 없는 오류")}`, bad: true };
+  const id = String(out.name || out.address || "");
+  const head = `${who} 리더를 띄웠습니다${id ? ` (${id})` : ""}`;
+  if (out.firstMessageSent !== false) return { text: head, bad: false };
+  return { text: `${head}\n첫 메시지는 아직 전해지지 않았습니다${out.reason ? `: ${out.reason}` : ""}${out.hint ? ` — ${out.hint}` : ""}`, bad: false };
+}
+// ---- #224 end (pure) ----
+
 export default class Inbox extends View {
   init(_props, cx) {
     const mode = safeProps().mode;
@@ -2910,6 +2974,7 @@ export default class Inbox extends View {
     this.nav = { section: "channel", channel: null, thread: null }; // #219: what the UI mode shows (the sidebar's choice): a channel's room, the Agents panel or the Inbox view; `thread` = the leader whose thread is open in the channel
     this.chDlg = null; // #219: the open new-channel dialog {name, space, error, busy}; the edit dialog {mode: "edit", ch, name, desc, error, busy}; the delete confirm {mode: "del", ch, error, busy}
     this.chMenu = null; // #219: the channel row whose right-click menu is open: {id}
+    this.tpl = { at: 0, list: [], busy: false, error: "", edit: null, run: null }; // #224: the cached templates (agents.json), the open editor and the open "띄우기" box
     this.chTick = 0; // #219: counts the channel-file writes of chRun; a load that began before one keeps the newer channel list
     this.roomCol = null; // #219: the room column full() built this draw (the body of a channel)
     this.badged = ""; // what this app's icon badge shows: only changes are sent, and a 0 at start leaves other mods' badges alone
@@ -4022,6 +4087,7 @@ export default class Inbox extends View {
         this.error = err;
         rememberLeaders();
         this.loadAccounts(cx);
+        this.tplList(cx); // #224: reads agents.json again once the cached list is stale
         this.markSeen();
         this.chMigrate(cx);
         this.remoteRestore(cx);
@@ -5421,7 +5487,8 @@ export default class Inbox extends View {
         if (items.length) next = { ...slash, kind: "slash", items, sel: Math.min(this.menu?.sel ?? 0, items.length - 1) };
       } else {
         const q = mentionQuery(content.text, cursor, content.tokens);
-        const items = q && !soloMode(this.liveTerms()) ? leaderMenu(this.liveTerms(), namesMemo(), q.query, 8, this.view().pick) : []; // #90: no "@" menu in solo mode (no leaders)
+        const live = q && !soloMode(this.liveTerms()) ? leaderMenu(this.liveTerms(), namesMemo(), q.query, 8, this.view().pick) : null; // #90: no "@" menu in solo mode (no leaders)
+        const items = live ? this.tplItems?.(live, q, content.text, c) ?? live : []; // #224: the templates after the leaders
         if (q && items.length) next = { ...q, kind: "mention", items, sel: Math.min(this.menu?.sel ?? 0, items.length - 1) };
       }
     } catch {}
@@ -5940,6 +6007,7 @@ export default class Inbox extends View {
     const known = v.pick === PO_OTHER ? [] : terms.filter((t) => isAgentName(t?.name) && leaderOwner(terms, t.name, t.address) === v.pick).map((t) => t.name);
     const th = v.pick === PO_OTHER ? "" : this.nav?.thread || ""; // #219: a send from an open leader thread is an "@<leader> text" line (the PO passes it on)
     if (th0 && v.pick !== PO_OTHER && (!th || !this.threadInRoom(terms, v.pick))) { this.say("이 스레드는 지금 방의 것이 아니어서 닫혔습니다. 채널에서 다시 보내세요.", true); c.notify(); return; } // never "@<leader> ..." to another room's PO
+    if (!th && this.tplSend?.(v, known, c)) return; // #224: "@<template> <task>" (no live leader of that name) starts a leader; nothing goes to the PO
     let p, cmdLine = false;
     try { const raw = composeChat(this.chat.content()); cmdLine = Boolean(th) && threadCommand(raw); p = parseMention(th ? threadSendText(th, raw) || raw : raw, known); } catch { p = { empty: true }; }
     const att = attachParts(this.pics);
@@ -6370,8 +6438,193 @@ export default class Inbox extends View {
     });
     return v_flex().id("nav-body").flex_1().min_w(0).min_h(0).h_full()
       .child(this.navHead(t, sel ? `# ${sel.name}` : "에이전트", `에이전트 ${list.length}명`))
-      .child(rows.length ? body.children(rows) : body.child(div().p(6).text_size(fz(12)).text_color(t.dim).child(sel?.po ? "이 채널에는 지금 열려 있는 에이전트가 없습니다." : "이 채널에는 PO가 없어 에이전트도 없습니다.")));
+      .child((rows.length ? body.children(rows) : body.child(div().p(6).text_size(fz(12)).text_color(t.dim).child(sel?.po ? "이 채널에는 지금 열려 있는 에이전트가 없습니다." : "이 채널에는 PO가 없어 에이전트도 없습니다."))).child(this.tplSection(t, v, sel))); // #224: the templates under the live leaders
   }
+  // ---- #224: agent templates (view): the 템플릿 part of the Agents panel, its inline editor, the "띄우기" box and the "@<template>" launch ----
+  // The cached templates; a stale list starts a read (agents.cjs list) that never blocks drawing or typing. `c` = a context that can spawn.
+  tplList(c) {
+    const s = this.tpl;
+    if (!s.busy && Date.now() - s.at > TPL_TTL_MS) this.tplCall(["list"], c, null);
+    return s.list;
+  }
+  // Runs one agents.cjs command; an answer with the store replaces the cached list, then `done(out)` runs. Redraws only when something changed.
+  tplCall(args, c, done) {
+    const s = this.tpl, read = args[0] === "list";
+    if (read) { if (s.busy) return; s.busy = true; }
+    try {
+      c.spawn(async (cx) => {
+        let out = {};
+        try { const r = await exec("node", [AGENTS(), ...args], { timeout: 8000 }); out = JSON.parse(String(r.stdout || "").trim() || "{}"); } catch (e) { out = { ok: false, error: `에이전트 파일을 처리하지 못했습니다: ${cutHead(String(e?.message ?? e), 120)}` }; }
+        const before = JSON.stringify([s.list, s.error]);
+        if (out.ok && Array.isArray(out.store?.templates)) { s.list = out.store.templates; s.error = ""; } else if (read) s.error = String(out.error || "템플릿을 읽지 못했습니다.");
+        s.at = Date.now();
+        if (read) s.busy = false;
+        try { done?.(out); } catch {}
+        if (done || JSON.stringify([s.list, s.error]) !== before) { try { cx.notify(); } catch {} }
+      });
+    } catch { if (read) s.busy = false; }
+  }
+  // Opens the editor for template `x` (null: a new one). The fields are the agents.cjs template fields.
+  tplOpen(x, c) {
+    if (this.tpl.edit?.busy) return;
+    const mk = (value, placeholder) => { const st = InputState.new({ value: String(value ?? ""), placeholder }); st.on("submit", (_e, cx) => this.tplSave(cx)); return st; };
+    this.tpl.edit = {
+      id: x?.id ?? "", name: mk(x?.name, "예: reviewer (영문 소문자·숫자·-)"), title: mk(x?.title, "예: 코드 리뷰어 (선택)"), role: mk(x?.role, "이 리더가 맡는 일"),
+      model: mk(x?.model ?? "sonnet", "예: sonnet, opus, opus[1m]"), account: mk(x?.account, "비우면 기본 계정"), effort: x?.effort ?? "medium", perm: x?.perm ?? "", del: false, error: "", busy: false,
+    };
+    this.tpl.run = null;
+    try { c.timer.after(50, () => { try { this.tpl.edit?.name.focus(); } catch {} }); } catch {}
+    c.notify();
+  }
+  tplClose(c) {
+    if (this.tpl.edit?.busy || this.tpl.run?.busy) return;
+    this.tpl.edit = null;
+    this.tpl.run = null;
+    c.notify();
+  }
+  tplSave(c) {
+    const e = this.tpl.edit;
+    if (!e || e.busy) return;
+    const body = tplPayload({ id: e.id, name: e.name.value(), title: e.title.value(), role: e.role.value(), model: e.model.value(), effort: e.effort, perm: e.perm, account: e.account.value() });
+    e.busy = true;
+    e.error = "";
+    c.notify();
+    this.tplCall(["template-save", JSON.stringify(body)], c, (out) => { if (out.ok) { if (this.tpl.edit === e) this.tpl.edit = null; } else { e.error = String(out.error || "템플릿을 저장하지 못했습니다."); e.busy = false; } });
+  }
+  // Delete asks once more on the same button.
+  tplDelete(c) {
+    const e = this.tpl.edit;
+    if (!e?.id || e.busy) return;
+    if (!e.del) { e.del = true; c.notify(); return; }
+    e.busy = true;
+    e.error = "";
+    c.notify();
+    this.tplCall(["template-delete", e.id], c, (out) => { if (out.ok) { if (this.tpl.edit === e) this.tpl.edit = null; } else { e.error = String(out.error || "템플릿을 지우지 못했습니다."); e.busy = false; e.del = false; } });
+  }
+  // The "띄우기" box under a row: the task for a leader of template `x` in the channel on screen.
+  tplRunOpen(x, c) {
+    if (this.tpl.run?.busy) return;
+    const task = InputState.new({ value: "", placeholder: "이 리더에게 맡길 일" });
+    task.on("submit", (_e, cx) => this.tplRunGo(cx));
+    this.tpl.run = { id: x.id, task, error: "", busy: false };
+    this.tpl.edit = null;
+    try { c.timer.after(50, () => { try { this.tpl.run?.task.focus(); } catch {} }); } catch {}
+    c.notify();
+  }
+  tplRunGo(c) {
+    const r = this.tpl.run, v = this.view();
+    const x = this.tpl.list.find((y) => y.id === r?.id);
+    if (!r || r.busy || !x) return;
+    const { sel } = this.chCur(v);
+    if (!sel) { r.error = "채널을 먼저 고르세요."; c.notify(); return; }
+    const pre = tplLaunchInput({ template: x, task: r.task.value(), channel: sel, cwd: "-", space: "" });
+    if (pre.error) { r.error = pre.error; c.notify(); return; } // the task (and the template) first; the folder is checked in tplLaunch
+    if (this.tplLaunch(x, r.task.value(), sel, v.terms, c)) this.tpl.run = null;
+    else { r.error = this.msg?.text ?? ""; c.notify(); }
+  }
+  // The "@" menu rows with the templates added (none in "PO 모름", in an open leader thread, or when the "@" is not at the start of the line: only a line that
+  // starts with "@<template>" launches).
+  tplItems(items, q, text, c) {
+    if (this.view().pick === PO_OTHER || this.nav?.thread || String(text ?? "").slice(0, q.start).trim()) return items;
+    return tplMenu(items, this.tplList(c), q.query);
+  }
+  // The send hook: a box line "@<template> <task>" whose name no live leader of the room has (`known`) starts a leader of that template in this room's channel.
+  // True when the line was taken (started, or refused with a note); false lets the normal send go on.
+  tplSend(v, known, c) {
+    if (!v || v.pick === PO_OTHER || v.solo) return false;
+    let raw = "";
+    try { raw = composeChat(this.chat.content()); } catch { return false; }
+    const m = tplMention(raw, this.tpl.list, known);
+    if (m.kind !== "template") return false;
+    if (m.error) { this.say(m.error, true); c.notify(); return true; }
+    if (this.pics.length) { this.say("템플릿으로 리더를 띄울 때는 그림·파일을 함께 보낼 수 없습니다.", true); c.notify(); return true; }
+    const { rows, sel } = this.chCur(v);
+    const ch = (sel?.po === v.pick ? sel : rows.find((x) => x.po === v.pick)) ?? { id: v.pick, name: v.tabs.find((x) => x.id === v.pick)?.label ?? v.pick, space: null, po: v.pick };
+    if (this.tplLaunch(m.template, m.task, ch, v.terms, c)) { this.wipe("chat", this.chat); this.menu = null; c.notify(); }
+    return true;
+  }
+  // Starts a leader of template `x` with `task` in channel `ch` (agent-launch.cjs, off the UI thread). The folder is the PO terminal's (else its pane's, else the room's
+  // last session folder); the space is the channel's, else the PO terminal's. While it runs and when it ends, a note bubble stands in the channel's room (the '!' command's
+  // kind: in-app only, never sent). False (with a toast) when it cannot start.
+  tplLaunch(x, task, ch, terms, c) {
+    const room = ch?.po || "";
+    const po = room ? chatTarget(terms, [], room).po : null;
+    let cwd = "";
+    try { cwd = (po && ((terms ?? []).find((t) => t.address === po)?.cwd || (panes() ?? []).find((p) => p.terminal === po)?.cwd)) || (room && this.roomFolders.get(room)) || ""; } catch {}
+    const p = tplLaunchInput({ template: x, task, channel: ch, cwd, space: ch?.space || (room ? poSpaceId(terms, room) : "") });
+    if (p.error) { this.say(p.error, true); try { c.notify(); } catch {} return false; }
+    const head = `@${x.name} ${cutHead(p.input.task, 200)}`;
+    const runId = room ? this.record({ text: `${head}\n⏳ 리더를 띄우는 중…`, po: room, kind: "shell", to: "", tos: [] }, "sent") : "";
+    this.say(`@${x.name} 리더를 띄우는 중입니다…`);
+    this.sentAt2 = Date.now();
+    const finish = (cx, out) => {
+      const n = tplNote(out, x.name);
+      this.dropRun(runId);
+      if (room) { this.record({ text: `${head}\n${n.text}`, po: room, kind: "shell", to: "", tos: [] }, "sent"); this.sentAt2 = Date.now(); }
+      this.say(n.text.split("\n")[0], n.bad);
+      if (!n.bad) { try { this.load(cx); } catch {} }
+      try { cx.notify(); } catch {}
+    };
+    try {
+      c.spawn((cx) => (async () => {
+        let out = null;
+        try { const r = await exec("node", [LAUNCH(), "launch", JSON.stringify(p.input)], { timeout: TPL_LAUNCH_MS }); out = JSON.parse(String(r.stdout || "").trim().split("\n").pop() || "null"); } catch (e) { out = { ok: false, error: cutHead(String(e?.message ?? e), 160) }; }
+        finish(cx, out);
+      })().catch(() => finish(cx, null)));
+    } catch { this.dropRun(runId); this.say("리더를 띄우지 못했습니다.", true); return false; }
+    try { c.notify(); } catch {}
+    return true;
+  }
+  // The 템플릿 part under the live leaders: a header with "+ 템플릿", one row per template (@name, title, model · effort · account, 띄우기 / 편집), the inline editor.
+  // Only the panel's own styles (the agent row, the dialog card, field, chip and button) are used.
+  tplSection(t, v, sel) {
+    const s = this.tpl, e = s.edit;
+    const field = (state) => Input.new(state).h(fz(30)).px(8).items_center().rounded(6).border(1).border_color(t.input).bg(t.background).text_size(fz(12)).text_color(t.foreground);
+    const label = (text) => div().text_size(fz(11)).text_color(t.dim).child(text);
+    const chip = (id, text, on, fn) => div().id(id).flex_none().max_w(200).truncate().h(fz(24)).px(10).rounded(12).flex().items_center().cursor_pointer().text_size(fz(11.5)).on_mouse_down("left", stop)
+      .bg(on ? t.selected : t.raised).border(1).border_color(on ? t.foreground + "40" : t.border).text_color(on ? t.foreground : t.muted)
+      .hover((x) => x.bg(t.hover).text_color(t.foreground)).on_click((_e, c) => { fn(); c.notify(); }).child(text);
+    const card = (id) => v_flex().id(id).flex_none().p(16).gap(10).rounded(10).bg(t.chrome).border(1).border_color(t.border).on_mouse_down("left", stop);
+    const editor = () => card("tpl-edit")
+      .child(div().text_size(fz(14)).font_semibold().text_color(t.foreground).child(e.id ? "템플릿 편집" : "새 템플릿"))
+      .child(label("이름 (채널에서 @이름으로 부릅니다)")).child(field(e.name))
+      .child(label("제목 (선택)")).child(field(e.title))
+      .child(label("역할")).child(field(e.role))
+      .child(label("모델")).child(field(e.model))
+      .child(label("노력")).child(h_flex().gap(5).flex_wrap().children(TPL_EFFORTS.map((x) => chip(`tpl-ef-${x}`, x, e.effort === x, () => { e.effort = x; }))))
+      .child(label("권한")).child(h_flex().gap(5).flex_wrap().child(chip("tpl-pm-none", "지정 안 함", !e.perm, () => { e.perm = ""; })).children(TPL_PERMS.map((x) => chip(`tpl-pm-${x}`, x, e.perm === x, () => { e.perm = x; }))))
+      .child(label("계정 (선택)")).child(field(e.account))
+      .when(Boolean(e.error), (el) => el.child(div().text_size(fz(11)).text_color(t.blocked).child(e.error)))
+      .child(h_flex().gap(8).items_center()
+        .when(Boolean(e.id), (el) => el.child(this.button(t, "tpl-del", e.del ? "한 번 더 눌러 삭제" : "삭제", (c) => this.tplDelete(c), { tip: "이 템플릿을 지웁니다(이미 띄운 리더는 그대로입니다)" })))
+        .child(div().flex_1())
+        .child(this.button(t, "tpl-cancel", "취소", (c) => this.tplClose(c)))
+        .child(this.button(t, "tpl-ok", e.busy ? "저장 중…" : "저장", (c) => this.tplSave(c), { primary: true })));
+    const runBox = (x) => card(`tpl-run-${x.id}`)
+      .child(label(sel ? `할 일 — # ${sel.name} 채널에 @${x.name} 리더를 띄웁니다` : "채널을 먼저 고르세요")).child(field(s.run.task))
+      .when(Boolean(s.run.error), (el) => el.child(div().text_size(fz(11)).text_color(t.blocked).child(s.run.error)))
+      .child(h_flex().gap(8).justify_end()
+        .child(this.button(t, "tpl-run-cancel", "취소", (c) => this.tplClose(c)))
+        .child(this.button(t, "tpl-run-ok", "띄우기", (c) => this.tplRunGo(c), { primary: true, disabled: sel ? "" : "채널을 먼저 고르세요" })));
+    const row = (x) => h_flex().id(`tpl-${x.id}`).flex_none().min_h(fz(48)).px(8).py(6).gap(10).items_center().rounded(8).bg(t.raised).hover((el) => el.bg(t.hover))
+      .child(this.circle(t, tint(t, x.name), initial(x.name)))
+      .child(v_flex().flex_1().min_w(0).gap(2)
+        .child(h_flex().gap(6).items_center().child(div().flex_none().text_size(fz(12.5)).font_semibold().text_color(t.foreground).child(`@${x.name}`))
+          .when(Boolean(x.title), (el) => el.child(div().min_w(0).truncate().text_size(fz(11)).text_color(t.muted).child(x.title))))
+        .child(div().min_w(0).truncate().text_size(fz(11)).text_color(t.dim).child(tplFacts(x))))
+      .child(this.button(t, `tpl-go-${x.id}`, "띄우기", (c) => this.tplRunOpen(x, c), { tip: `할 일을 적고 지금 채널에 @${x.name} 리더를 띄웁니다. 채널 입력창에 "@${x.name} 할 일"로 보내도 됩니다` }))
+      .child(this.button(t, `tpl-ed-${x.id}`, "편집", (c) => this.tplOpen(x, c)));
+    const list = s.list.flatMap((x) => [e?.id === x.id ? editor() : row(x), ...(s.run?.id === x.id ? [runBox(x)] : [])]);
+    return v_flex().id("tpl-section").flex_none().pt(10).gap(4)
+      .child(h_flex().gap(6).items_center().px(2)
+        .child(label(`템플릿 ${s.list.length}개`)).child(div().flex_1())
+        .child(this.button(t, "tpl-new", "+ 템플릿", (c) => this.tplOpen(null, c), { tip: "리더 템플릿을 만듭니다. 채널에서 \"@이름 할 일\"로 보내면 그 템플릿으로 리더를 띄웁니다" })))
+      .when(Boolean(s.error), (el) => el.child(div().p(6).text_size(fz(11)).text_color(t.blocked).child(s.error)))
+      .when(Boolean(e && !e.id), (el) => el.child(editor()))
+      .children(list)
+      .when(!s.list.length && !e, (el) => el.child(div().p(6).text_size(fz(12)).text_color(t.dim).child("템플릿이 없습니다. '+ 템플릿'으로 만든 뒤 채널에서 \"@이름 할 일\"로 리더를 띄웁니다.")));
+  }
+  // ---- #224 end (view) ----
   // The Inbox (#219: a to-do list): {rows, past, unread}. `rows` = the leaders waiting on the person or live (inboxSplit; liveness = the Agents panel's leaders),
   // `past` = the newest finished threads (the "지난 스레드" fold), `unread` = what `rows` hold unread (the 받은함 pill). Each channel's timeline and threads come from
   // the per-room caches the channel view also uses (roomTl / roomThreads), so a poll that changed one room's data rebuilds that room only and a frame or a poll
