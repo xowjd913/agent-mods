@@ -6380,7 +6380,7 @@ export default class Inbox extends View {
       .when(f.archOpen, (el) => el.children(f.kept.map((x) => this.navRow(t, { id: `arch-${x.id}`, on: sec === "channel" && f.sel?.id === x.id, faded: true, icon: OWN("hash"), title: x.label,
         click: (cx) => this.openChannel({ id: x.id, po: x.id }, cx), badges: this.navBadges(t, channelStat({ po: x.id }, v.tabs)), tip: `보관한 방 · po=${x.id}` }))))
       .child(div().flex_1().min_h(0))
-      .when(Boolean(this.navPo(t, v)), (el) => el.child(this.navPo(t, v)));
+      .children([this.navPo(t, v)].filter(Boolean)); // #225: built once; nothing when there is no PO
   }
   // #225: the bottom row of the wide sidebar: the picked PO (avatar, name, status). A click goes to the next live PO (the picker's own pickPo); none when there is no PO.
   navPo(t, v) {
