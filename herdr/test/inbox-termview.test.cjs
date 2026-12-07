@@ -189,3 +189,124 @@ test("복구: 터미널 보기를 못 여는 환경이면 예전 실패 안내�
   const log = await send({ screen: "● Done.\n╭──╮\n│ ❯ │\n╰──╯\n", withShow: false });
   assert.match(log.say.at(-1).t, /보내지 못했습니다/);
 });
+
+// --- #212: the real PO terminal (area under the desk, else a floating window, else the preview above) ---
+const INSTALL = require("../install.cjs");
+const TERMS = [{ address: "t7", name: "po", labels: { role: "po", po: "demo" }, where: "main / PO · Demo" }, { address: "t9", name: "x" }];
+
+test("termWindowSpec: 막대 + {terminal: 주소} 블록의 window 오버레이, 주소가 없으면 null", () => {
+  const spec = I.termWindowSpec(TERMS[0], "Demo");
+  assert.equal(spec.kind, "window");
+  assert.equal(spec.key, "inbox-po-term");
+  assert.equal(spec.width, 0.6); assert.equal(spec.height, 0.7);
+  assert.equal(spec.layout.type, "column");
+  const [bar, term] = spec.layout.children;
+  assert.deepEqual(bar.content, { mod: "inbox", props: { mode: "termbar", po: "t7", title: "Demo" } });
+  assert.deepEqual(bar.size, { px: I.TERM_BAR_PX });
+  assert.deepEqual(term.content, { terminal: "t7" });
+  assert.equal(I.termWindowSpec(null), null);
+  assert.equal(I.termWindowSpec({ address: " " }), null);
+  assert.equal(I.termWindowSpec({ address: "t1" }).layout.children[0].content.props.title, "t1", "no title: the address");
+});
+
+test("termViewPlan: 영역 > 창 > 미리보기, 터미널이 목록에 없으면 항상 미리보기", () => {
+  assert.deepEqual(I.termViewPlan(TERMS, "t7", "demo", { area: true, overlay: true }), { mode: "area", terminal: "t7", id: "inbox-term" });
+  const w = I.termViewPlan(TERMS, "t7", "demo", { overlay: true });
+  assert.equal(w.mode, "window");
+  assert.equal(w.spec.layout.children[0].content.props.title, "Demo", "the picker label names the PO");
+  assert.equal(I.termViewPlan(TERMS, "t7", "demo", {}).mode, "preview");
+  assert.equal(I.termViewPlan(TERMS, "t7", "demo").mode, "preview");
+  for (const po of ["", null, "t404"]) assert.equal(I.termViewPlan(TERMS, po, "demo", { area: true, overlay: true }).mode, "preview");
+  assert.equal(I.termViewPlan(null, "t7", "demo", { area: true, overlay: true }).mode, "preview");
+});
+
+test("termAreaPresent: 레이아웃 트리에서 inbox-term 칸을 찾는다", () => {
+  const tree = { id: "root", type: "row", children: [{ id: "a", type: "column", children: [{ id: "inbox-term", type: "column" }] }] };
+  assert.equal(I.termAreaPresent(tree), true);
+  assert.equal(I.termAreaPresent({ id: "root", children: [{ id: "main" }] }), false);
+  assert.equal(I.termAreaPresent(null), false);
+  assert.equal(I.termAreaPresent(undefined), false);
+});
+
+test("main.js와 inbox.cjs는 터미널 창 도우미를 똑같이 정의한다", () => {
+  const cjs = fs.readFileSync(path.join(__dirname, "../mods/inbox/inbox.cjs"), "utf8").replace(/\r\n/g, "\n");
+  const take = (s) => s.slice(s.indexOf("// #212: the interactive PO terminal as a floating window"), s.indexOf("// ---- The PO picker."));
+  assert.ok(take(MAIN).length > 1500);
+  assert.equal(take(MAIN), take(cjs));
+});
+
+const opener = ({ terms = TERMS, tree = { id: "root", children: [{ id: "inbox-term" }] }, overlay = true, failRun = false, failOverlay = false } = {}) => {
+  const log = { run: [], overlay: [], diag: [], say: [], notify: 0 };
+  const g = { ...PREVIEW, termViewPlan: I.termViewPlan, termAreaPresent: I.termAreaPresent, TERM_WINDOW_HINT: I.TERM_WINDOW_HINT, cutHead: I.cutHead, layout: () => tree,
+    run: (c, a) => { log.run.push([c, a]); if (failRun) throw new Error("no"); },
+    ...(overlay ? { openOverlay: (s) => { log.overlay.push(s); if (failOverlay) throw new Error("old"); } } : {}) };
+  const names = Object.keys(g);
+  const m = methodOf(MAIN, "  tpOpen(room, po, c) {", "  tpClose(c) {").replace(/\n\s*\/\/[^\n]*(?=\n)/g, "");
+  const K = new Function(...names, `return (class { ${m} });`)(...names.map((k) => g[k]));
+  const self = Object.assign(Object.create(K.prototype), { tp: { room: "po-a", po: "t7", text: "x", failed: false }, tpGen: 3, liveTerms: () => terms, diag: (t) => log.diag.push(t), say: (t, bad) => log.say.push({ t, bad }),
+    tpTick: () => { log.ticked = true; } });
+  return { self, log, cx: { notify() { log.notify++; } } };
+};
+
+test("tpOpen: 영역이 있으면 agent.focus 뒤 layout.show, 미리보기는 닫는다", () => {
+  const o = opener();
+  assert.equal(o.self.tpOpen("po-a", "t7", o.cx), "area");
+  assert.deepEqual(o.log.run, [["agent.focus", { terminal: "t7" }], ["layout.show", { id: "inbox-term" }]]);
+  assert.equal(o.self.tp, null);
+  assert.equal(o.log.overlay.length, 0);
+  assert.equal(o.log.ticked, undefined);
+});
+
+test("tpOpen: 영역이 없는 예전 -ui 레이아웃은 창, 창도 안 되면 미리보기", () => {
+  const w = opener({ tree: { id: "root", children: [{ id: "main" }] } });
+  assert.equal(w.self.tpOpen("po-a", "t7", w.cx), "window");
+  assert.equal(w.log.overlay.length, 1);
+  assert.deepEqual(w.log.overlay[0].layout.children[1].content, { terminal: "t7" });
+  assert.equal(w.log.run.length, 0);
+  const noOverlay = opener({ tree: {}, overlay: false });
+  assert.equal(noOverlay.self.tpOpen("po-a", "t7", noOverlay.cx), "preview");
+  assert.ok(noOverlay.log.ticked && noOverlay.self.tp);
+  const noTerm = opener({ terms: [] });
+  assert.equal(noTerm.self.tpOpen("po-a", "t7", noTerm.cx), "preview");
+});
+
+test("tpOpen: 영역 열기가 실패하면 창으로, 창 열기도 실패하면 미리보기로 내려간다", () => {
+  const a = opener({ failRun: true });
+  assert.equal(a.self.tpOpen("po-a", "t7", a.cx), "window");
+  assert.ok(a.log.diag.some((d) => /terminal area failed/.test(d)));
+  const b = opener({ failRun: true, failOverlay: true });
+  assert.equal(b.self.tpOpen("po-a", "t7", b.cx), "preview");
+  assert.ok(b.log.diag.some((d) => /terminal window failed/.test(d)));
+});
+
+test("tpShow: 영역·창이면 창 안내, 미리보기면 예전 안내를 말한다", () => {
+  const a = opener();
+  assert.equal(a.self.tpShow("po-a", "t7", a.cx), true);
+  assert.equal(a.log.say.at(-1).t, I.TERM_WINDOW_HINT);
+  const p = opener({ overlay: false, tree: {} });
+  assert.equal(p.self.tpShow("po-a", "t7", p.cx), true);
+  assert.equal(p.log.say.at(-1).t, I.TERM_STUCK_HINT);
+  assert.equal(p.self.tpShow("~", "t7", p.cx), false);
+});
+
+test("termbar: 막대 모드는 init에서 아무것도 준비하지 않고, 닫기는 오버레이가 있으면 닫고 없으면 영역을 숨긴다", () => {
+  assert.match(MAIN, /this\.termbar = mode === "termbar"/);
+  assert.match(MAIN, /if \(p\.overlay\) closeOverlay\(p\.overlay\); else run\("layout\.hide", \{ id: TERM_AREA_ID \}\)/);
+});
+
+test("deriveUiLayout: 데스크 밑에 숨은 inbox-term 영역(막대 + 에이전트 칸)을 넣고, 데스크의 크기는 감싼 칸이 가진다", () => {
+  const base = { id: "root", type: "row", children: [{ id: "main", type: "block", size: { weight: 3 }, content: { tab: "active" } }, { id: "side", type: "block", content: { mod: "work" } }] };
+  const ui = INSTALL.deriveUiLayout(base);
+  const col = ui.children[0];
+  assert.equal(col.id, "main-col");
+  assert.deepEqual(col.size, { weight: 3 });
+  assert.equal(col.children[0].id, "main");
+  assert.equal(col.children[0].size, undefined);
+  assert.deepEqual(col.children[0].content, { mod: "inbox", props: { mode: "main" } });
+  const area = col.children[1];
+  assert.equal(area.id, "inbox-term"); assert.equal(area.hidden, true);
+  assert.deepEqual(area.children.map((c) => c.content), [{ mod: "inbox", props: { mode: "termbar" } }, { agent: "focused" }]);
+  assert.equal(I.termAreaPresent(ui), true);
+  assert.equal(I.termAreaPresent(base), false);
+  assert.equal(base.children[0].id, "main", "the base layout is not changed");
+});
