@@ -7,7 +7,7 @@ const fs = require("fs");
 const os = require("os");
 const path = require("path");
 
-const KINDS = new Set(["start", "done", "decision", "verify", "stop", "resume", "answered", "other"]);
+const KINDS = new Set(["start", "done", "decision", "verify", "stop", "resume", "answered", "other", "say"]); // #226: "say" = a leader's own chat line (herdr-team.sh say), a chat bubble in its thread, never an ask
 const ASK_KINDS = new Set(["decision", "verify"]);
 const MAX_BYTES = 1024 * 1024; // read at most the last 1 MiB of a file: the panel only shows recent lines
 const KEEP = 40; // per leader, newest lines kept for the chat view
@@ -36,6 +36,7 @@ function parseLines(text) {
       body: typeof o.body === "string" ? unwrapTags(o.body) : "",
       link: typeof o.link === "string" ? o.link : "",
       po: cleanPoId(o.po), // the PO id the leader reports under (optional; "" when absent or not a valid id)
+      channel: typeof o.channel === "string" && SAFE_ID.test(o.channel.trim()) ? o.channel.trim() : "", // #226: the channel id a parentless (direct-mode) leader reports under (optional)
     });
   }
   return out;
@@ -272,6 +273,7 @@ function summarize(leader, text) {
     leader: named,
     terminal: items.length ? items[items.length - 1].terminal : "",
     po: [...items].reverse().find((i) => i.po)?.po ?? "", // the newest PO id the leader named, "" when none
+    channel: [...items].reverse().find((i) => i.channel)?.channel ?? "", // #226: the newest channel id the leader named, "" when none
     open,
     ask, // the newest decision/verify even if answered: shown while the wait label is still on
     items: newest,
@@ -1606,9 +1608,15 @@ function poList(terms) {
 // Which PO a leader belongs to: that PO's id, else PO_OTHER. A live leader belongs to the PO that is its terminal's parent (the terminals are
 // the truth: the id a report names may be old); a leader that is not live, to the PO its reports name (`reportPo`),
 // even when that PO is off now (#192: its room stays; only a leader nothing names goes to PO_OTHER).
-function leaderOwner(terms, leaderName, address, reportPo = "") {
+// #226: a leader whose `channel` label (a live leader) or report line (`reportCh`, a leader that is not live) names a channel belongs to that channel's room (its PO, else the
+// channel id itself: a direct-mode room with no PO). The channels are set by the desk on every view (setChannelRooms).
+let CHANNEL_ROOMS = new Map(); // channel id -> room id
+const setChannelRooms = (channels) => { CHANNEL_ROOMS = new Map((channels ?? []).filter((c) => c?.id && !c.deleted).map((c) => [c.id, c.po || c.id])); };
+function leaderOwner(terms, leaderName, address, reportPo = "", reportCh = "") {
   const list = terms ?? [];
   const leader = (leaderName && list.find((t) => t.name === leaderName)) || (address && list.find((t) => t.address === address)) || null;
+  const named = CHANNEL_ROOMS.get(leader ? String(leader.labels?.channel ?? "").trim() : String(reportCh ?? "")); // the channel label wins over the parent PO
+  if (named) return named;
   return (leader ? poId(leader.parent ? list.find((t) => t.address === leader.parent) : null) : cleanPoId(reportPo)) || PO_OTHER;
 }
 // The PO shown when the window opens: the last one picked while it is still live (PO_OTHER while something still belongs there), else
@@ -1770,14 +1778,15 @@ function soloRooms(terms, solo) {
   }
   return out;
 }
-// The PO terminal a line is pasted into: the PO of the leaders it names (they must share one), else the picked PO (`pick`, a PO id).
+// The terminal a line is pasted into: the leader it names (#226: its own live terminal, `lead` = its name), else the picked room's 중재자 (`pick`, a PO id).
 // {po} or {po:null, why:"orphan"|"many"|"none"}.
 function chatTarget(terms, to = [], pick = "") {
   const list = terms ?? [];
-  if (to.length) {
-    const pos = [...new Set(to.map((n) => findPo(list, n)))];
-    if (pos.includes(null)) return { po: null, why: "orphan" };
-    return pos.length > 1 ? { po: null, why: "many" } : { po: pos[0] };
+  if (to.length) { // #226: a line that names a leader goes straight into that leader's own terminal (one leader per line; there is no PO relay)
+    const names = [...new Set(to)];
+    if (names.length > 1) return { po: null, why: "many" };
+    const term = list.find((t) => t?.name === names[0] && t.address);
+    return term ? { po: term.address, lead: term.name } : { po: null, why: "orphan" };
   }
   const p = pick && pick !== PO_OTHER ? poList(list).find((x) => x.id === pick) : null;
   if (p) return { po: p.address };
@@ -3550,9 +3559,9 @@ function channelLeaders(channel, terms, sums, memo, alias = null) {
   for (const t of terms ?? []) {
     if (!isAgentName(t?.name)) continue;
     const s = (sums ?? []).find((l) => l.leader === t.name) ?? (sums ?? []).find((l) => t.address && l.terminal === t.address);
-    const own = leaderOwner(terms, t.name, t.address, s?.po);
+    const own = leaderOwner(terms, t.name, t.address, s?.po, s?.channel);
     if ((alias && Object.hasOwn(alias, own) ? alias[own] : own) !== channel.po) continue; // #192: a merged-away room's leaders belong to its target
-    const rep = (s?.items ?? []).find((it) => it.kind !== "answered");
+    const rep = (s?.items ?? []).find((it) => it.kind !== "answered" && it.kind !== "say");
     out.push({ id: t.name, label: leaderName(t.name, t, memo), address: t.address, waiting: waitingKind(t), working: isWorking(t), title: rep?.title ?? "", ms: Number(rep?.ms) || 0 });
   }
   return out.sort((a, b) => (b.waiting ? 1 : 0) - (a.waiting ? 1 : 0) || a.label.localeCompare(b.label));
@@ -3817,7 +3826,7 @@ function threadsOf(entries, chatLines = [], seen = {}) {
     for (const e of items) if (!e.wait) last = Math.max(last, Number(e.ms) || 0);
     out.push({
       lead, items, reports: reports.length, replies: Math.max(0, items.length - 1), last,
-      head: [...reports].reverse().find((e) => e.it) ?? null,
+      head: [...reports].reverse().find((e) => e.it && e.it.kind !== "say") ?? null, // #226: a leader's chat line is no report head
       unread: reports.filter((e) => !e.wait && (Number(e.ms) || 0) > since).length,
       open: reports.filter((e) => e.waiting),
       waiting: reports.find((e) => e.waiting)?.waiting ?? "",
@@ -3913,7 +3922,7 @@ function inboxLive(channels, terms, sums, alias = null) {
   for (const t of terms ?? []) {
     if (!isAgentName(t?.name)) continue;
     const s = byName.get(t.name) ?? (t.address ? byTerm.get(t.address) : undefined);
-    const own = leaderOwner(terms, t.name, t.address, s?.po);
+    const own = leaderOwner(terms, t.name, t.address, s?.po, s?.channel);
     const po = alias && Object.hasOwn(alias, own) ? alias[own] : own;
     const list = into.get(po);
     if (list) list.push(t.name); else into.set(po, [t.name]);
@@ -3922,12 +3931,39 @@ function inboxLive(channels, terms, sums, alias = null) {
   for (const c of channels ?? []) if (c?.po) for (const name of into.get(c.po) ?? []) out.add(`${c.id}|${name}`);
   return out;
 }
+// #226: a channel with no PO (direct mode: its leaders were started from a template, no parent PO) still has rows. The desk lists such a channel as a room of its own
+// (id = the channel id) once a live leader belongs to it: directChannels gives it `po: <its id>, direct: true` (the channel's PO id is what every thread function keys on).
+function directChannels(channels, terms, sums, alias = null) {
+  const owned = new Set();
+  for (const t of terms ?? []) {
+    if (!isAgentName(t?.name)) continue;
+    const s = (sums ?? []).find((l) => l.leader === t.name) ?? (sums ?? []).find((l) => t.address && l.terminal === t.address);
+    const own = leaderOwner(terms, t.name, t.address, s?.po, s?.channel);
+    owned.add(alias && Object.hasOwn(alias, own) ? alias[own] : own);
+  }
+  return (channels ?? []).map((c) => (c && !c.po && !c.deleted && owned.has(c.id) ? { ...c, po: c.id, direct: true } : c));
+}
+// The room rows (poList's shape, no terminal: address "") of the direct channels directChannels made, so the room list, the pick and the lifecycle know them.
+const directRooms = (channels, leaders = []) => (channels ?? []).filter((c) => c?.direct && c.po).map((c) => ({ id: c.po, address: "", label: String(c.name || c.id), title: "", n: (leaders ?? []).filter((l) => l?.owner === c.po).length, direct: true }));
+// The Inbox filter (#226): 전체 = every row, 기다림 = leaders that wait on the person, 안 읽음 = rows with an unread line.
+const INBOX_FILTERS = ["all", "waiting", "unread"];
+const inboxFilter = (rows, key) => (key === "waiting" ? (rows ?? []).filter((r) => r?.waiting) : key === "unread" ? (rows ?? []).filter((r) => r?.unread > 0) : [...(rows ?? [])]);
+const inboxCounts = (rows) => ({ all: (rows ?? []).length, waiting: inboxFilter(rows, "waiting").length, unread: inboxFilter(rows, "unread").length });
+// The next thread with something unread after `cur` (a row key, "" = from the top) in the list order, wrapping around; null when nothing is unread.
+function nextUnread(rows, cur = "") {
+  const list = (rows ?? []).filter((r) => r?.key);
+  if (!list.some((r) => r.unread > 0)) return null;
+  const at = list.findIndex((r) => r.key === cur);
+  for (let i = 1; i <= list.length; i++) { const r = list[(at + i + list.length) % list.length]; if (r.unread > 0 && r.key !== cur) return r; }
+  return list[at]?.unread > 0 ? list[at] : null;
+}
 // "mention" when the newest item of a leader's thread is a PO line that is addressed to the leader or names it, else "thread".
 const threadSource = (e, lead) => (e?.who === "po" && lead && (e.to === lead || e.about === lead || String(e.text ?? "").includes(`@${lead}`)) ? "mention" : "thread");
 // The Korean source line under a row: "스레드 · #name" or "언급 · #name".
 const threadSourceLine = (source, name) => `${source === "mention" ? "언급" : "스레드"} · #${name}`;
 // The one-line preview of an item: a report's title (else its text), "나: ..." for the person's line, "PO: ..." for the PO's. First meaningful line, markdown marks dropped.
 function threadPreview(e) {
+  if (e?.it?.kind === "say") return cutHead(String(e.it.body ?? "").split("\n").map((x) => x.trim()).find(Boolean) ?? "", 160); // #226: a leader's own chat line
   const one = (s) => cutHead(String(s ?? "").split("\n").map((x) => x.replace(/^[#>*\-\s]+/, "").trim()).find(Boolean) ?? "", 160);
   if (e?.who === "me") return `나: ${one(e.text)}`.trim();
   if (e?.who === "po") return `PO: ${one(e.text)}`.trim();
@@ -4268,7 +4304,7 @@ function openPath(raw, platform = process.platform) {
   if (!ok && action === "open") return { action: "reveal", ok: run("reveal", real) };
   return { action, ok };
 }
-module.exports = { PATH_CODE_LINK, pathSpans, pathUrl, pathFromUrl, linkPathsMd, openPathResolve, openPathPlan, openPathCommand, openPath, ROLES, roleOf, leaderAbove, STEP_MAX, stepLine, stepFromGet, stepTargets, subRunning, elapsedText, subBubble, subSummary, SUB_TASK_MAX, crewRows, taskId, isDoneCard, doneResult, foldRuns, foldLabel, fwdHash, fwdMarks, ROOM_W_MIN, ROOM_W_MAX, ROOM_W_KEY, roomWidth, soloMode, soloTerm, soloRooms, STOP_LOCK_MS, stopBlock, stopLocked, stopKey, stopWorking, hookProved, initial, cutPoint, cutHead, cutTail, wellFormed, CLIP_TEXT_MAX, clipText, bangCommand, shellIntent, SHELL_TIMEOUT_MS, SHELL_OUT_MAX, SHELL_TIMEOUT_NOTE, shellClip, shellBubble, ghAccountLabel, runShell, promptInput, promptParse, DEFAULT_NAMES, setNames, plainNames, loadNames, isAgentName, isHubTerm, isAgentTerm, labelOf, mentionRe, COST_PRICES, COST_BIG_PROMPT, COST_READ_MAX, COST_IDS, COST_CACHE, PO_SESSION_DIR, modelKey, costTokens, costUsd, costFold, costFresh, costRead, subagentFiles, poSessionFile, sessionRecord, writePoSession, readPoSession, modelName, modelBadge, modelOf, readModel, collectModels, seedSessions, SEED_MAX, MODEL_CACHE, transcriptCwd, roomFolder, roomFolders, mergeRooms, mergePoData, poCosts, costLabel, costTip, handoffFile, readHandoff, HANDOFF_MAX, RESTART_STEPS, RESTART_WAIT_MS, RESTART_POLL_MS, RESTART_CLEAR_MS, RESTART_MARK, restartBlock, handoffAsk, restartConfirm, restartSteps, restartNoteFresh, restartPoll, restartSendResult, restartTerm, restartSendBlock, restartClearState, restartDraft, RESTART_DRAFT_MS, restartSubmitCheck, restartClearCheck, restartClaudeTerm, restartClaudeBlock, restartClaudeConfirm, restartClaudeLine, claudeAcctDir, CLAUDE_ACCT_ID, restartClaudeSteps, shellSendResult, claudeCwdOk, RESTART_REC_MS, SEND_PROOF_BACK_MS, USAGE_FILE, USAGE_REFRESH_MS, USAGE_STALE_MS, USAGE_WARN, USAGE_TRACK_W, USAGE_TRACK_H, usageFill, usageLeft, parseUsage, usageTip, usageFileName, USAGE_STORE, USAGE_LOGIN_CACHE, USAGE_ACCTS_MAX, USAGE_STATE_TEXT, usageAccounts, usageLogins, usageSegment, usageSegText, usageAccountsTip, unwrapTags, clipLong, moreLabel, LONG_LINES, LONG_CHARS, mdText, mdBlocks, MD_ITEM, IMG_TOTAL_MAX, pruneImages, diagAppend, DIAG_MAX, appRoot, imgRel, fitImg, bubbleWidth, imgSize, imageDims, imgDir, sniffExt, saveImage, importImage, clipImage, transcriptImages, pendingImagePids, MAX_IMG_BYTES, imgOk, imgLine, splitImgs, bubbleParts, MAX_IMGS, MAX_FILES, fileLine, FILE_LINE, fileOk, fileName, splitFiles, attachParts, sizeText, fileExt, sanitizeFileName, fileDir, saveFile, importFile, pruneFiles, clipFiles, parseUriList, MAX_FILE_BYTES, FILE_TOTAL_MAX, pinStep, CUT_MS, renderCut, PIN_SLACK, JUMP_MIN, jumpShown, INPUT_MAX_LINES, quietNow, ROW_DROP_LOG, ROW_MOVE, ROW_LOG_MS, sizeFollow, TEXT_FLOOR_MAX, textFloor, decisionFoldPlan, dropHeadLine, PO_OTHER, cleanPoId, poId, poProject, poList, poFile, leaderOwner, choosePick, composeChat, parseMention, enterIntent, needsNewline, strayBreak, imeHold, holdShown, strayHeld, editCore, strayAt, withoutAt, replacedAt, enterPending, atTextEnd, HELD_BREAK_MS, TL_GAP_MS, timeline, groupTimeline, unreadCount, roomUnread, tlMemoKey, tlRetime, seenNext, CHAT_FILTERS, filterEntries, filterCounts, decisionClosed, tlKey, tlFollow, atBottom, chatHtml, chatRecord, setChatStatus, mineNote, mineActs, ENTER_TTL_MS, liveStatus, badgeTurn, cleanText, promptTail, promptSame, PROMPT_TIMER, typingNow, workStates, typingLabel, LABEL_BLOCKED, LABEL_WORKING, LABEL_TEAM, LABEL_GRACE, selRangeOf, bubbleCap, chatColW, BUBBLE_SHARE, BUBBLE_SIDE, typingSync, leaderSaid, graceKey, busyAddrs, TYPING_GRACE_MS, statusSig, promptOptions, promptSig, inputHas, keepWaiting, snapBase, snapStep, SNAP_TTL_MS, tlId, CHAT_KINDS, CHAT_STATUS, dockTarget, decisionOptions, poRecommend, decisionLayout, decisionView, mdPlain, decisionHints, mentionQuery, slashQuery, slashMenu, SLASH_NATIVE, slashNative, TERM_PREVIEW_LINES, TERM_PREVIEW_MS, TERM_STUCK_HINT, termTail, termEscBlock, TERM_WIN_KEY, TERM_WIN_W, TERM_WIN_H, TERM_BAR_PX, TERM_WINDOW_HINT, termWindowSpec, termViewPlan, TERM_AREA_ID, termAreaPresent, slashFront, slashCommands, SLASH_BUILTIN, leaderMenu, chatTarget, parsePoLines, hookLine, readPo, markAnswered, waitingKind, leaderName, rememberNames, liveName, parseBody, toParts, escapeHtml, inlineSegs, linkLabel, linkRef, enrich, parseLines, openAsk, summarize, collect, findPo, answerLine, inboxDir, KINDS, pinCall, COST_KRW_RATE, COST_KRW_NOTE, sendFollow, SEND_FOLLOW_MS, settlePick, staleDrafts, PICK_GRACE_MS, DRAFT_GRACE_MS, DRAFT_KEY_MS, draftWiped, swapDraft, ROOM_DRAFTS_MAX, ROOM_ARCHIVE_DAYS, sessionBreaks, offRooms, claudeGone, entryLeader, roomLeaders, settleLeader, aliveLeaders, leaderEntries, roomWorking, REMOTE_CMD, REMOTE_POLLS, REMOTE_POLL_MS, remoteBlock, remoteScreen, remoteNote, SOLO_DIR, soloEnabled, readSolo, setSolo, SOLO_FLAG, soloFile, decisionGroups, groupAnswer, dropChat, REMOTE_DIR, remoteRecFile, termPid, procStart, bridgeState, readRemoteRec, clearRemote, markRemote, checkRemote, remoteRooms, FONT_BASE, FONT_KEY, FONT_MIN, FONT_MAX, fontOverride, fontScale, NOTICE_KINDS, isNotice, noticeText, hcSender, HC_REPORT_MS, hcMatch, hcSame, CHAT_DRAFT_FILE, DRAFT_FOCUS_MS, DRAFT_KEEP_MS, chatDraftPath, chatDraftSnap, chatDraftWrite, chatDraftRead, chatDraftPart, DRAFT_PART_STALE_MS, shellRunningText,
+module.exports = { PATH_CODE_LINK, pathSpans, pathUrl, pathFromUrl, linkPathsMd, openPathResolve, openPathPlan, openPathCommand, openPath, ROLES, roleOf, leaderAbove, STEP_MAX, stepLine, stepFromGet, stepTargets, subRunning, elapsedText, subBubble, subSummary, SUB_TASK_MAX, crewRows, taskId, isDoneCard, doneResult, foldRuns, foldLabel, fwdHash, fwdMarks, ROOM_W_MIN, ROOM_W_MAX, ROOM_W_KEY, roomWidth, soloMode, soloTerm, soloRooms, STOP_LOCK_MS, stopBlock, stopLocked, stopKey, stopWorking, hookProved, initial, cutPoint, cutHead, cutTail, wellFormed, CLIP_TEXT_MAX, clipText, bangCommand, shellIntent, SHELL_TIMEOUT_MS, SHELL_OUT_MAX, SHELL_TIMEOUT_NOTE, shellClip, shellBubble, ghAccountLabel, runShell, promptInput, promptParse, DEFAULT_NAMES, setNames, plainNames, loadNames, isAgentName, isHubTerm, isAgentTerm, labelOf, mentionRe, COST_PRICES, COST_BIG_PROMPT, COST_READ_MAX, COST_IDS, COST_CACHE, PO_SESSION_DIR, modelKey, costTokens, costUsd, costFold, costFresh, costRead, subagentFiles, poSessionFile, sessionRecord, writePoSession, readPoSession, modelName, modelBadge, modelOf, readModel, collectModels, seedSessions, SEED_MAX, MODEL_CACHE, transcriptCwd, roomFolder, roomFolders, mergeRooms, mergePoData, poCosts, costLabel, costTip, handoffFile, readHandoff, HANDOFF_MAX, RESTART_STEPS, RESTART_WAIT_MS, RESTART_POLL_MS, RESTART_CLEAR_MS, RESTART_MARK, restartBlock, handoffAsk, restartConfirm, restartSteps, restartNoteFresh, restartPoll, restartSendResult, restartTerm, restartSendBlock, restartClearState, restartDraft, RESTART_DRAFT_MS, restartSubmitCheck, restartClearCheck, restartClaudeTerm, restartClaudeBlock, restartClaudeConfirm, restartClaudeLine, claudeAcctDir, CLAUDE_ACCT_ID, restartClaudeSteps, shellSendResult, claudeCwdOk, RESTART_REC_MS, SEND_PROOF_BACK_MS, USAGE_FILE, USAGE_REFRESH_MS, USAGE_STALE_MS, USAGE_WARN, USAGE_TRACK_W, USAGE_TRACK_H, usageFill, usageLeft, parseUsage, usageTip, usageFileName, USAGE_STORE, USAGE_LOGIN_CACHE, USAGE_ACCTS_MAX, USAGE_STATE_TEXT, usageAccounts, usageLogins, usageSegment, usageSegText, usageAccountsTip, unwrapTags, clipLong, moreLabel, LONG_LINES, LONG_CHARS, mdText, mdBlocks, MD_ITEM, IMG_TOTAL_MAX, pruneImages, diagAppend, DIAG_MAX, appRoot, imgRel, fitImg, bubbleWidth, imgSize, imageDims, imgDir, sniffExt, saveImage, importImage, clipImage, transcriptImages, pendingImagePids, MAX_IMG_BYTES, imgOk, imgLine, splitImgs, bubbleParts, MAX_IMGS, MAX_FILES, fileLine, FILE_LINE, fileOk, fileName, splitFiles, attachParts, sizeText, fileExt, sanitizeFileName, fileDir, saveFile, importFile, pruneFiles, clipFiles, parseUriList, MAX_FILE_BYTES, FILE_TOTAL_MAX, pinStep, CUT_MS, renderCut, PIN_SLACK, JUMP_MIN, jumpShown, INPUT_MAX_LINES, quietNow, ROW_DROP_LOG, ROW_MOVE, ROW_LOG_MS, sizeFollow, TEXT_FLOOR_MAX, textFloor, decisionFoldPlan, dropHeadLine, PO_OTHER, cleanPoId, poId, poProject, poList, poFile, leaderOwner, setChannelRooms, directChannels, directRooms, INBOX_FILTERS, inboxFilter, inboxCounts, nextUnread, choosePick, composeChat, parseMention, enterIntent, needsNewline, strayBreak, imeHold, holdShown, strayHeld, editCore, strayAt, withoutAt, replacedAt, enterPending, atTextEnd, HELD_BREAK_MS, TL_GAP_MS, timeline, groupTimeline, unreadCount, roomUnread, tlMemoKey, tlRetime, seenNext, CHAT_FILTERS, filterEntries, filterCounts, decisionClosed, tlKey, tlFollow, atBottom, chatHtml, chatRecord, setChatStatus, mineNote, mineActs, ENTER_TTL_MS, liveStatus, badgeTurn, cleanText, promptTail, promptSame, PROMPT_TIMER, typingNow, workStates, typingLabel, LABEL_BLOCKED, LABEL_WORKING, LABEL_TEAM, LABEL_GRACE, selRangeOf, bubbleCap, chatColW, BUBBLE_SHARE, BUBBLE_SIDE, typingSync, leaderSaid, graceKey, busyAddrs, TYPING_GRACE_MS, statusSig, promptOptions, promptSig, inputHas, keepWaiting, snapBase, snapStep, SNAP_TTL_MS, tlId, CHAT_KINDS, CHAT_STATUS, dockTarget, decisionOptions, poRecommend, decisionLayout, decisionView, mdPlain, decisionHints, mentionQuery, slashQuery, slashMenu, SLASH_NATIVE, slashNative, TERM_PREVIEW_LINES, TERM_PREVIEW_MS, TERM_STUCK_HINT, termTail, termEscBlock, TERM_WIN_KEY, TERM_WIN_W, TERM_WIN_H, TERM_BAR_PX, TERM_WINDOW_HINT, termWindowSpec, termViewPlan, TERM_AREA_ID, termAreaPresent, slashFront, slashCommands, SLASH_BUILTIN, leaderMenu, chatTarget, parsePoLines, hookLine, readPo, markAnswered, waitingKind, leaderName, rememberNames, liveName, parseBody, toParts, escapeHtml, inlineSegs, linkLabel, linkRef, enrich, parseLines, openAsk, summarize, collect, findPo, answerLine, inboxDir, KINDS, pinCall, COST_KRW_RATE, COST_KRW_NOTE, sendFollow, SEND_FOLLOW_MS, settlePick, staleDrafts, PICK_GRACE_MS, DRAFT_GRACE_MS, DRAFT_KEY_MS, draftWiped, swapDraft, ROOM_DRAFTS_MAX, ROOM_ARCHIVE_DAYS, sessionBreaks, offRooms, claudeGone, entryLeader, roomLeaders, settleLeader, aliveLeaders, leaderEntries, roomWorking, REMOTE_CMD, REMOTE_POLLS, REMOTE_POLL_MS, remoteBlock, remoteScreen, remoteNote, SOLO_DIR, soloEnabled, readSolo, setSolo, SOLO_FLAG, soloFile, decisionGroups, groupAnswer, dropChat, REMOTE_DIR, remoteRecFile, termPid, procStart, bridgeState, readRemoteRec, clearRemote, markRemote, checkRemote, remoteRooms, FONT_BASE, FONT_KEY, FONT_MIN, FONT_MAX, fontOverride, fontScale, NOTICE_KINDS, isNotice, noticeText, hcSender, HC_REPORT_MS, hcMatch, hcSame, CHAT_DRAFT_FILE, DRAFT_FOCUS_MS, DRAFT_KEEP_MS, chatDraftPath, chatDraftSnap, chatDraftWrite, chatDraftRead, chatDraftPart, DRAFT_PART_STALE_MS, shellRunningText,
   // #219 channels (the #219-nav block + channels.json)
   CHANNEL_NAME_MAX, channelName, cleanChannels, migrateChannels, createChannel, channelOfLeader, channelLeaders, inboxAll, spaceMissing, poSpaceId, channelRows, selectedChannel, channelStat, dedupeChannels, CHANNELS_FILE, channelsFile, readChannels, readChannelsState, writeChannels, withChannelsLock, migrateChannelsFile, addChannelFile,
   // #219: edit, delete and archive of a channel
