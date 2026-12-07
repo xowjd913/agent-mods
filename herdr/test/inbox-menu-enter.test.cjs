@@ -18,7 +18,7 @@ const pickSrc = grab("  // Puts the picked mention into the box", "  // Enter in
 const keysSrc = grab("  // Enter in the box:", "  // Keys the open menu handles");
 const menuSrc = grab("  // Keys the open menu handles", "  // Presses Enter in the PO terminal once");
 const names = ["I", "Date", "enterIntent", "needsNewline", "strayBreak", "imeHold", "strayHeld", "editCore", "strayAt", "withoutAt", "replacedAt", "enterPending", "atTextEnd",
-  "slashQuery", "slashMenu", "mentionQuery", "leaderMenu", "soloMode", "namesMemo", "composeChat", "HELD_BREAK_MS", "IME_TAIL"];
+  "slashQuery", "slashMenu", "mentionQuery", "leaderMenu", "soloMode", "namesMemo", "composeChat", "HELD_BREAK_MS", "IME_TAIL", "MENU_MOVE_DEDUPE_MS"];
 const make = new Function(...names, `return class Desk {
   constructor(box) {
     this.chat = box; this.sent = []; this.menu = null; this.pickedAt = 0; this.sentAt = -1e6; this.heldAt = 0; this.nlAt = 0; this.changedAt = 0; this.keyAt = 0;
@@ -67,7 +67,7 @@ function room(leaders = [{ id: "lead-a", label: "lead-a", sub: "" }, { id: "lead
   const box = new Box();
   const D = make(I, Date_, I.enterIntent, I.needsNewline, I.strayBreak, I.imeHold, I.strayHeld, I.editCore, I.strayAt, I.withoutAt, I.replacedAt, I.enterPending, I.atTextEnd,
     I.slashQuery, I.slashMenu, I.mentionQuery, (_t, _n, q) => [{ id: "here", label: "here", sub: "" }, ...leaders].filter((x) => x.id.startsWith(q)),
-    () => false, () => ({}), (x) => x.text, I.HELD_BREAK_MS, /[ᄀ-ᇿ㄰-㆏ꥠ-꥿가-힯぀-ヿ㐀-鿿]$/);
+    () => false, () => ({}), (x) => x.text, I.HELD_BREAK_MS, /[ᄀ-ᇿ㄰-㆏ꥠ-꥿가-힯぀-ヿ㐀-鿿]$/, 12);
   const d = new D(box);
   box.on("submit", () => {}); // (the submit handler is installed by the constructor; the fake keeps it in box.submits)
   const c = { stop_propagation() { r.stopped++; }, notify() {}, timer: { after() {} } };
@@ -81,7 +81,8 @@ function room(leaders = [{ id: "lead-a", label: "lead-a", sub: "" }, { id: "lead
       if (order === "widget") { box.replace("\n"); r.wait(3); press(); } else { press(); r.wait(3); box.replace("\n"); }
       r.wait(60);
     },
-    key(k) { d.inputKey({ key: k, modifiers: {} }, c); r.wait(10); },
+    key(k) { d.inputKey({ key: k, modifiers: {} }, c); r.wait(20); },
+    action(a) { const name = `inbox_menu_${a}`; d.menuMove(name === "inbox_menu_down", c); r.wait(20); },
   };
   return r;
 }
@@ -208,4 +209,48 @@ test("#219: 소스 — 메뉴가 열려 있을 때의 줄바꿈 변화·submit·
   assert.match(MAIN, /  menuEnter\(c\) \{/);
   assert.match(MAIN, /this\.diag\(`menu key: /);
   assert.match(MAIN, /  menuKey\(e, c\) \{/); // 기존 메서드 머리줄은 그대로
+});
+
+test("#219: 위·아래 호스트 키 바인딩(동작)도 선택을 옮기고 끝에서 돌아 가며, 키 이벤트와 한 번 누름에 두 번 움직이지 않는다", () => {
+  const r = open("@");
+  assert.equal(r.d.menu.items.length, 3); // here, lead-a, lead-b
+  r.action("down");
+  assert.equal(r.d.menu.sel, 1);
+  r.action("down"); r.action("down");
+  assert.equal(r.d.menu.sel, 0);
+  r.action("up");
+  assert.equal(r.d.menu.sel, 2);
+  // 같은 누름의 동작과 키 이벤트: 한 칸만
+  r.d.menuMove(true, r.c);
+  r.d.inputKey({ key: "down", modifiers: {} }, r.c);
+  assert.equal(r.d.menu.sel, 0);
+  r.wait(20);
+  r.enter("widget");
+  assert.equal(r.box.tokens[0].token.id, "here"); // 고른 항목이 들어간다
+  assert.deepEqual(r.d.sent, []);
+  // 목록이 닫혀 있으면 아무것도 움직이지 않는다
+  const n = room();
+  n.type("hello");
+  n.d.menuMove(true, n.c);
+  assert.equal(n.d.menu, null);
+});
+
+test("#219: 소스 — 위·아래 바인딩은 init에서 한 번 깔고, 목록이 열렸을 때만 입력 상자 감싸개가 key_context와 on_action을 갖는다", () => {
+  assert.match(MAIN, /const MENU_CTX = "InboxMenu";/);
+  const ctx = (c) => c.replace(/\$\{MENU_CTX\}/g, "InboxMenu");
+  const fns = new Function(MAIN.slice(MAIN.indexOf("const MENU_CTX"), MAIN.indexOf("const MENU_MOVE_DEDUPE_MS")) + "; return MENU_BINDINGS;")();
+  assert.deepEqual(fns.map((b) => `${b.keystroke}|${b.action}|${b.context}`).sort(), [
+    "down|inbox_menu_down|InboxMenu",
+    "down|inbox_menu_down|InboxMenu > Input",
+    "up|inbox_menu_up|InboxMenu",
+    "up|inbox_menu_up|InboxMenu > Input",
+  ]);
+  assert.match(ctx(MAIN), /globalThis\.__inboxMenuKeys && typeof cx\.bind_keys === "function"/);
+  assert.match(MAIN, /cx\.bind_keys\(MENU_BINDINGS\)/);
+  const init = MAIN.slice(MAIN.indexOf("  init(_props, cx) {"), MAIN.indexOf("  init(_props, cx) {") + 60000);
+  assert.ok(init.includes("cx.bind_keys(MENU_BINDINGS)")); // (init has a cx; bind_keys is illegal from render)
+  const box = MAIN.slice(MAIN.indexOf("  chatBox(t, v) {"), MAIN.indexOf("  poHint(t) {"));
+  assert.doesNotMatch(box, /bind_keys/);
+  assert.match(box, /\.when\(Boolean\(this\.menu\?\.items\?\.length\), \(el\) => el\.key_context\(MENU_CTX\)\.on_action\("inbox_menu_up", [^\n]*\.on_action\("inbox_menu_down", /);
+  assert.match(MAIN, /  menuMove\(down, c\) \{/);
 });

@@ -456,7 +456,7 @@ function loadInbox(over = {}) {
 }
 function initCx() {
   const timers = [];
-  const base = { timers, notify() {}, write_to_clipboard() {}, timer: { every: (ms, fn) => timers.push({ ms, fn }), after: () => {} } };
+  const base = { timers, bound: [], bind_keys(l) { this.bound.push(...l); return l.length; }, notify() {}, write_to_clipboard() {}, timer: { every: (ms, fn) => timers.push({ ms, fn }), after: () => {} } };
   return new Proxy(base, { get: (t, k) => (k in t ? t[k] : anyOf) }); // any other cx method is a no-op
 }
 const anyOf = new Proxy(function () {}, { get: () => anyOf, apply: () => anyOf });
@@ -468,8 +468,9 @@ test("R18: main.js loads and init() runs to the end: the flush timer is set and 
   d.init({}, cx);
   assert.ok(cx.timers.some((t) => t.ms === 2000), "the diag flush timer (2000 ms) is set");
   assert.ok(cx.timers.some((t) => t.ms === 250), "the pin tick is set");
-  assert.equal(d.diagQ.length, 1);
-  assert.match(d.diagQ[0], /init: window$/);
+  assert.ok(d.diagQ.some((l) => /init: window$/.test(l)), "the init line is queued");
+  assert.ok(d.diagQ.every((l) => /init: window$|menu keys: bind_keys installed 4 of 4$/.test(l)), "only the init line and the menu-keys line are queued");
+  assert.equal(cx.bound.length, 4, "the four menu key bindings are installed once at init");
 });
 
 test("R18: md() paints nothing behind bold (no highlight_range), and a line of only bold text gets the bold weight (#66)", () => {
