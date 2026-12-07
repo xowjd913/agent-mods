@@ -26,7 +26,7 @@
 | 필드 | 규칙 |
 |---|---|
 | `id` | `tpl-` + 소문자 16진수 8자. 만들 때 자동으로 정합니다. |
-| `name` | `@` 뒤에 쓰는 이름. `/^[a-z][a-z0-9-]{0,29}$/`. 입력의 대문자는 소문자로 바꿉니다. |
+| `name` | `@` 뒤에 쓰는 이름. `/^[a-z][a-z0-9-]{0,23}$/` (1~24자). `lead-<이름>-<번호>`가 hc의 터미널 이름 한도 32자 안에 들게 하려는 제한입니다. 입력의 대문자는 소문자로 바꿉니다. |
 | `title` | 선택. 화면에 보일 이름. 앞뒤 공백을 자르고, 제어문자·bidi 문자를 공백으로 바꾼 한 줄, 0~40자. 비면 키를 뺍니다. |
 | `role` | 필수. 이 에이전트가 하는 일. 한 줄로 합친 1~200자. |
 | `model` | 필수. `/^[a-z0-9][a-z0-9.\-\[\]]{1,60}$/` (예: `sonnet`, `opus[1m]`, `claude-opus-5-5`). 실제로 있는 모델인지는 확인하지 않습니다. |
@@ -65,12 +65,13 @@
 
 `launchPlan({template, task, channel, taken, accountDir})`는 리더를 띄우는 데 필요한 값만 만드는 순수 함수입니다. 아무것도 실행하지 않습니다.
 
-- `name`: `lead-<템플릿 이름>`. 실행 중인 이름(`taken`)과 겹치면 `-2`, `-3`, …을 붙입니다.
+- `name`: `lead-<템플릿 이름>`. 실행 중인 이름(`taken`)과 겹치면 `-2`, `-3`, …을 붙입니다. 어떤 경우에도 32자를 넘지 않습니다(안 맞으면 앞부분을 자릅니다).
 - `session`: `리더 · <title 또는 name> · <할 일 앞 30자>` (할 일은 한 줄로 합친 뒤 자릅니다).
 - `model`, `effort`, `perm`(없으면 `null`).
 - `env`: 템플릿의 `account`가 `null`이 아니고 `accountDir`가 주어졌을 때만 `{CLAUDE_CONFIG_DIR: accountDir}`, 아니면 `{}`.
 - `labels`: `{role:"leader", "herdr.space": 채널의 space 또는 "", channel: 채널 id, template: 템플릿 id}`.
-- `firstMessage`: 영어 틀 안에 할 일 원문, 역할, 채널 줄을 차례로 넣습니다. 할 일은 글자 그대로 들어갑니다.
+- `taskText`: `hc run`의 할 일 인자. `Request (original, not translated): <할 일 원문>` 다음 줄에 `Channel: <이름> (<id>)`.
+- 첫 메시지의 앞부분(리더가 할 일을 알기 전의 안내)은 별도의 순수 함수 `hcTemplateText(template, command)`가 hc 템플릿 파일 내용으로 만듭니다. 머리말(`name: agent-<이름>`, 표식이 든 `description`, `command`) 다음에 영어 안내 한 문단, 빈 줄, `Role: <역할 원문>`이 옵니다. hc가 이 본문과 빈 줄, `taskText`를 한 메시지로 칩니다(8장).
 - 입력이 틀리면(템플릿·채널 없음, 할 일이 빔) 던지지 않고 `{error}`를 돌려줍니다.
 
 ## 5. 명령줄

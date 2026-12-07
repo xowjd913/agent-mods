@@ -14,9 +14,11 @@ const path = require("path");
 
 const FILE = "agents.json";
 const VERSION = 1;
-const NAME_RE = /^[a-z][a-z0-9-]{0,29}$/;
+const NAME_RE = /^[a-z][a-z0-9-]{0,23}$/; // 1-24 chars: lead-<name>-<n> must stay within hc's 32-char terminal name
 const RESERVED = new Set(["전체", "all", "po"]);
 const LEADER_PREFIX = "lead-";
+const HC_FILE_PREFIX = "agent-"; // the hc template file of @<name> is agent-<name>.md
+const TEMPLATE_MARK = "agent-mods template @"; // in its description
 const TITLE_MAX = 40;
 const ROLE_MAX = 200;
 const MODEL_RE = /^[a-z0-9][a-z0-9.\-[\]]{1,60}$/;
@@ -25,6 +27,7 @@ const PERMS = ["default", "acceptEdits", "plan", "auto"]; // the same allow-list
 const ACCOUNT_RE = /^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/;
 const CHOICES_MAX = 20;
 const SESSION_TASK_MAX = 30;
+const HC_NAME_MAX = 32; // hc terminal names: 1-32 chars of a-z0-9-_
 const LOCK_STALE_MS = 10000;
 const LOCK_TRIES = 40; // x 25 ms = about 1 s
 const TPL_ID_RE = /^tpl-[0-9a-f]{8}$/;
@@ -91,7 +94,7 @@ const handleOf = (v) => String(v ?? "").trim().toLowerCase();
 // Each rule returns {value} or {error} (a short Korean message that names the field).
 function ruleName(v) {
   const s = handleOf(v);
-  if (!NAME_RE.test(s)) return { error: "이름(name)은 영문 소문자로 시작하는 소문자·숫자·하이픈 1~30자여야 합니다" };
+  if (!NAME_RE.test(s)) return { error: "이름(name)은 영문 소문자로 시작하는 소문자·숫자·하이픈 1~24자여야 합니다" };
   if (RESERVED.has(s)) return { error: `이름(name) '${s}'은 예약된 이름입니다` };
   if (s.startsWith(LEADER_PREFIX)) return { error: "이름(name)은 'lead-'로 시작할 수 없습니다 (실행 중인 리더의 이름입니다)" };
   return { value: s };
@@ -267,20 +270,40 @@ function mentionChoices(query, store, leaders) {
 }
 
 // ---- launching (a plan only: the desk carries it out) ----
-// The name of the leader a template starts: lead-<template name>, with -2, -3, ... when a live leader (`taken`) already has it.
+// The name of the leader a template starts: lead-<template name>, with -2, -3, ... when a live leader (`taken`) already has it. Never longer than hc's 32 characters:
+// a base that would not fit with its suffix is cut (a name is at most 24 chars, so only a long base plus a two-digit suffix is ever cut).
 function leaderName(template, taken) {
   const used = new Set(asList(taken).map((n) => n.toLowerCase()));
-  const base = `${LEADER_PREFIX}${template?.name ?? ""}`;
+  const base = `${LEADER_PREFIX}${template?.name ?? ""}`.slice(0, HC_NAME_MAX);
   if (!used.has(base.toLowerCase())) return base;
-  for (let n = 2; ; n++) if (!used.has(`${base}-${n}`.toLowerCase())) return `${base}-${n}`;
+  for (let n = 2; ; n++) {
+    const suffix = `-${n}`;
+    const name = `${base.slice(0, HC_NAME_MAX - suffix.length).replace(/-+$/, "")}${suffix}`;
+    if (!used.has(name.toLowerCase())) return name;
+  }
 }
-// The first message of the new leader. The framing is English; the task and the role are the person's words, inserted as they are.
-function firstMessage(template, task, channel) {
-  const lines = ["Task:", task, "", `Role: ${template.role}`];
-  lines.push("", `Channel: ${channel.name ? `${channel.name} (${channel.id})` : channel.id}`);
-  return lines.join("\n");
+// The text of the hc template file that starts the leader (frontmatter + body); hc types the body, a blank line and the task as the leader's first message. `command` is
+// the shell command line (see agent-launch.cjs). The framing is English; the role is the person's words, inserted as they are. The description is the marker that
+// lets the desk find its own files again (TEMPLATE_MARK).
+function hcTemplateText(template, command) {
+  const name = template.name;
+  return [
+    "---",
+    `name: ${HC_FILE_PREFIX}${name}`,
+    `description: ${TEMPLATE_MARK}${name} (#224)`,
+    `command: ${command}`,
+    "---",
+    `You are a team leader started from the agent template @${name} through the PO 데스크 on behalf of the PO (the sender of this message), mode 알아서해. First run \`sh ~/.claude/skills/leader/leader-start.sh\` and follow its output, including the "읽을 문서" line. This is Herdr. By default (style B) follow GLOBAL/AI/WORK_STYLE.md and create no sessions. Report only to the PO, and every report (start, decision, verify, done, stop, blocker) must be sent with \`sh ~/.claude/skills/leader/herdr-team.sh report --file "$F"\`; text on your own screen is not a report and the PO never sees it. Create every issue per GLOBAL/AI/ISSUE_SETUP_GUIDE.md (type, assignee, labels, milestone, project, dates, parent) and verify it with \`gh issue view <n> --json issueType,assignees,labels,milestone,projectItems\` before reporting.`,
+    "",
+    `Role: ${template.role}`,
+    "",
+  ].join("\n");
 }
-// What starting a leader from `template` for `task` in `channel` needs: {name, session, model, effort, perm, env, labels, firstMessage} or {error}. Pure; throws nothing.
+// The task argument of `hc run` (hc puts it after the template body): the person's words as they are, then the channel.
+function taskText(task, channel) {
+  return `Request (original, not translated): ${task}\nChannel: ${channel.name ? `${channel.name} (${channel.id})` : channel.id}`;
+}
+// What starting a leader from `template` for `task` in `channel` needs: {name, session, model, effort, perm, env, labels, taskText} or {error}. Pure; throws nothing.
 // `taken` = names of the live leaders; `accountDir` = the config folder of template.account, resolved by the caller (CLAUDE_CONFIG_DIR is set only with both).
 function launchPlan(input) {
   try {
@@ -298,7 +321,7 @@ function launchPlan(input) {
       perm: template.perm || null,
       env,
       labels: { role: "leader", "herdr.space": channel.space || "", channel: channel.id, template: template.id },
-      firstMessage: firstMessage(template, what, channel),
+      taskText: taskText(what, channel),
     };
   } catch { return { error: "실행 계획을 만들지 못했습니다" }; }
 }
@@ -341,5 +364,6 @@ module.exports = {
   FILE, NAME_RE, EFFORTS, PERMS, TITLE_MAX, ROLE_MAX, CHOICES_MAX, SESSION_TASK_MAX, LOCK_STALE_MS, BAD, BUSY, NOWRITE, NO_TASK,
   inboxDir, agentsFile, writeJsonAtomic, withFileLock,
   validateTemplate, cleanStore, readStore, saveTemplate, deleteTemplate,
-  resolveMention, mentionChoices, leaderName, launchPlan, runCommand,
+  resolveMention, mentionChoices, leaderName, hcTemplateText, taskText, launchPlan, runCommand,
+  HC_FILE_PREFIX, TEMPLATE_MARK, HC_NAME_MAX,
 };

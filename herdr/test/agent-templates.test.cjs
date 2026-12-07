@@ -33,9 +33,9 @@ test("template: account는 없거나 null이면 기본 계정(null), perm·title
   for (const k of ["title", "perm"]) assert.equal(k in v, false, k);
 });
 test("template: name 규칙(형식, 예약어, lead- 접두, 소문자로 바꿈)", () => {
-  const bad = ["", "1abc", "-abc", "a_b", "a".repeat(31), "한글", "전체", "all", "po", "lead-x", "lead-"];
+  const bad = ["", "1abc", "-abc", "a_b", "a".repeat(25), "한글", "전체", "all", "po", "lead-x", "lead-"];
   for (const name of bad) assert.match(A.validateTemplate(good({ name }), store()).error ?? "", /name/, JSON.stringify(name));
-  assert.equal(A.validateTemplate(good({ name: "a".repeat(30) }), store()).error, undefined);
+  assert.equal(A.validateTemplate(good({ name: "a".repeat(24) }), store()).error, undefined);
   assert.equal(A.validateTemplate(good({ name: " Reviewer " }), store()).value.name, "reviewer");
   assert.equal(A.validateTemplate(good({ name: "leader" }), store()).error, undefined); // lead- 와 다르다
   assert.match(A.validateTemplate({ ...good(), name: undefined }, store()).error, /name/);
@@ -307,6 +307,20 @@ test("mentionChoices: 최대 20개, 리더가 먼저 잘리지 않고 같은 리
 });
 
 // ---- leaderName ----
+test("leaderName: 32자(hc 이름 한도)를 넘지 않는다", () => {
+  const long = { name: "a".repeat(24) };
+  assert.equal(A.leaderName(long, []).length, 29);
+  const taken = [A.leaderName(long, [])];
+  for (let n = 2; n <= 120; n++) {
+    const name = A.leaderName(long, taken);
+    assert.ok(name.length <= 32, `${n}: ${name}`);
+    assert.match(name, /^[a-z0-9_-]{1,32}$/);
+    assert.equal(taken.includes(name), false, name);
+    taken.push(name);
+  }
+  assert.equal(new Set(taken).size, taken.length);
+  assert.equal(A.leaderName(long, [`lead-${"a".repeat(24)}`]), `lead-${"a".repeat(24)}-2`);
+});
 test("leaderName: lead-<이름>, 겹치면 -2, -3 …", () => {
   assert.equal(A.leaderName(TPL, []), "lead-dev");
   assert.equal(A.leaderName(TPL, ["lead-qa"]), "lead-dev");
@@ -344,12 +358,28 @@ test("launchPlan: 세션 이름은 할 일을 30자로 자르고 한 줄로 합�
   const emoji = A.launchPlan({ template: TPL, task: "😀".repeat(40), channel: CH });
   assert.equal(emoji.session.split(" · ")[2], "😀".repeat(30));
 });
-test("launchPlan: firstMessage는 할 일 원문, 역할, 채널 줄 순서", () => {
+test("launchPlan: taskText는 요청 원문과 채널 줄", () => {
   const task = "버튼을 만들어 줘\n  (들여쓰기 그대로)";
-  const m = A.launchPlan({ template: TPL, task, channel: CH }).firstMessage;
-  assert.equal(m, `Task:\n${task}\n\nRole: 구현한다\n\nChannel: 개발방 (ch-1)`);
-  const none = A.launchPlan({ template: TPL, task: "t", channel: { id: "c9" } }).firstMessage;
-  assert.equal(none, "Task:\nt\n\nRole: 구현한다\n\nChannel: c9");
+  const p = A.launchPlan({ template: TPL, task, channel: CH });
+  assert.equal(p.taskText, `Request (original, not translated): ${task}\nChannel: 개발방 (ch-1)`);
+  assert.equal("firstMessage" in p, false);
+  assert.equal(A.launchPlan({ template: TPL, task: "t", channel: { id: "c9" } }).taskText, "Request (original, not translated): t\nChannel: c9");
+  assert.equal(A.taskText("x", { id: "c", name: "" }), "Request (original, not translated): x\nChannel: c");
+});
+test("hcTemplateText: 머리말(name, 표식 description, command), PO 지시 문장, 빈 줄 뒤 Role", () => {
+  const t = A.hcTemplateText({ ...TPL, role: "구현한다 (원문 그대로)" }, "claude --model sonnet --effort high --name '리더 · 개발자'");
+  const [open, name, desc, cmd, close, body, blank, role, end] = t.split("\n");
+  assert.equal(open, "---");
+  assert.equal(name, "name: agent-dev");
+  assert.equal(desc, "description: agent-mods template @dev (#224)");
+  assert.ok(desc.includes(A.TEMPLATE_MARK));
+  assert.equal(cmd, "command: claude --model sonnet --effort high --name '리더 · 개발자'");
+  assert.equal(close, "---");
+  assert.equal(body, "You are a team leader started from the agent template @dev through the PO 데스크 on behalf of the PO (the sender of this message), mode 알아서해. First run `sh ~/.claude/skills/leader/leader-start.sh` and follow its output, including the \"읽을 문서\" line. This is Herdr. By default (style B) follow GLOBAL/AI/WORK_STYLE.md and create no sessions. Report only to the PO, and every report (start, decision, verify, done, stop, blocker) must be sent with `sh ~/.claude/skills/leader/herdr-team.sh report --file \"$F\"`; text on your own screen is not a report and the PO never sees it. Create every issue per GLOBAL/AI/ISSUE_SETUP_GUIDE.md (type, assignee, labels, milestone, project, dates, parent) and verify it with `gh issue view <n> --json issueType,assignees,labels,milestone,projectItems` before reporting.");
+  assert.equal(blank, "");
+  assert.equal(role, "Role: 구현한다 (원문 그대로)");
+  assert.equal(end, "");
+  assert.equal(t.includes("Rules"), false);
 });
 test("launchPlan: 잘못된 입력은 던지지 않고 error", () => {
   const bad = [undefined, {}, { template: null, task: "x", channel: CH }, { template: TPL, task: "  ", channel: CH }, { template: TPL, task: 5, channel: CH }, { template: TPL, task: "x" }, { template: TPL, task: "x", channel: {} }, { template: { name: "x" }, task: "x", channel: CH }];
