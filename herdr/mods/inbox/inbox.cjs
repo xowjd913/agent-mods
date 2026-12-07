@@ -1382,7 +1382,7 @@ function costTip(c) {
   if (!c || !Number.isFinite(c.usd)) return "";
   const unk = Array.isArray(c.unknown) && c.unknown.length;
   return [
-    "이 PO의 현재 세션에서 쓴 금액: API 기준 추정 금액, 구독 청구액 아님",
+    "이 중재자의 현재 세션에서 쓴 금액: API 기준 추정 금액, 구독 청구액 아님",
     unk ? "" : `달러로는 $${c.usd >= 1000 ? Math.round(c.usd).toLocaleString("en-US") : c.usd.toFixed(2)}`,
     c.rate > 0 ? `환율 ${Number(c.rate).toLocaleString("en-US")}원/$ (${c.rateNote || "고정값"})` : "",
     c.sub > 0 ? "서브에이전트 포함" : "메인 세션만",
@@ -1530,7 +1530,7 @@ function slashNative(text, own = []) {
 // The terminal preview of the desk (#212): how many lines of the PO terminal it shows (`hc read --lines`), how often it is read again while open, and the line it
 // says when a send did not get into the PO's input (a window of the terminal may be holding the keys).
 const TERM_PREVIEW_LINES = 40, TERM_PREVIEW_MS = 2000;
-const TERM_STUCK_HINT = "PO 터미널에 창이 떠 있으면 글이 들어가지 않습니다 — 터미널 보기에서 확인하고 Esc 보내기로 닫은 뒤 다시 보내세요.";
+const TERM_STUCK_HINT = "중재자 터미널에 창이 떠 있으면 글이 들어가지 않습니다 — 터미널 보기에서 확인하고 Esc 보내기로 닫은 뒤 다시 보내세요.";
 // The last `max` lines of a terminal read: CR and control characters (tab kept) dropped, blank lines at the end cut.
 function termTail(text, max = TERM_PREVIEW_LINES) {
   const lines = String(text ?? "").replace(/\r\n?/g, "\n").replace(/[\u0000-\u0008\u000b-\u001f\u007f]/g, "").split("\n");
@@ -1539,15 +1539,15 @@ function termTail(text, max = TERM_PREVIEW_LINES) {
 }
 // Why the preview's "Esc 보내기" sends nothing ("" when it can): the terminal must be known and running, and not working (Esc would stop its turn). Same safety as remoteClose.
 function termEscBlock(term) {
-  if (!term) return "PO 터미널의 상태를 읽지 못해 Esc를 보내지 않았습니다";
-  if (!term.live) return "PO 터미널이 실행 중이 아니라 Esc를 보내지 않았습니다";
-  if (term.status === "working") return "PO가 일하는 중이라 Esc를 보내지 않았습니다(Esc가 작업을 멈춥니다)";
+  if (!term) return "중재자 터미널의 상태를 읽지 못해 Esc를 보내지 않았습니다";
+  if (!term.live) return "중재자 터미널이 실행 중이 아니라 Esc를 보내지 않았습니다";
+  if (term.status === "working") return "중재자가 일하는 중이라 Esc를 보내지 않았습니다(Esc가 작업을 멈춥니다)";
   return "";
 }
 // #212: the interactive PO terminal as a floating window (Herdr openOverlay {kind: "window"} with a layout of a small bar + a `{terminal: <address>}` block). Esc goes to a terminal block
 // (agents use it), so the bar (this mod, props {mode: "termbar"}) has the way to close. The block takes the terminal's `address` (terminals() record: "t7", "<machine>/t7").
 const TERM_WIN_KEY = "inbox-po-term", TERM_WIN_W = 0.6, TERM_WIN_H = 0.7, TERM_BAR_PX = 30;
-const TERM_WINDOW_HINT = "PO 터미널 창을 띄웠습니다 — 떠 있는 선택창이 있으면 그 창에서 Esc로 닫은 뒤 글을 다시 보내세요.";
+const TERM_WINDOW_HINT = "중재자 터미널 창을 띄웠습니다 — 떠 있는 선택창이 있으면 그 창에서 Esc로 닫은 뒤 글을 다시 보내세요.";
 // The overlay spec for one terminal record (null without an address: nothing to show). `title` is the bar's PO name.
 function termWindowSpec(term, title = "") {
   const address = String(term?.address ?? "").trim();
@@ -1583,7 +1583,7 @@ function termViewPlan(terms, po, room = "", caps = {}) {
 }
 // ---- The PO picker. A PO terminal carries the labels role=po and po=<id>; the id is lowercase [a-z0-9-], 1-40 long (never the terminal
 // address, which changes on a restart). Everything in the window is for the one picked PO.
-const PO_OTHER = "~"; // the pick that holds leaders and reports no live PO owns ("PO 모름"); not a valid id, so it never clashes
+const PO_OTHER = "~"; // the pick that holds leaders and reports no live PO owns ("중재자 모름"); not a valid id, so it never clashes
 // The project a PO terminal is for: its tab's name "PO · <project>" (`where` is "<space> / <tab>"), else "" (the caller falls back to the id).
 const poProject = (t) => {
   const tab = String(t?.where ?? "").split(" / ").slice(1).join(" / ").trim();
@@ -1678,7 +1678,7 @@ const folderKey = (p) => {
   return /^[A-Za-z]:/.test(p) ? (s.replace(/\\/g, "/") || p.slice(0, 2)).toLowerCase() : s || p.slice(0, 1);
 };
 // #192: rooms of one project folder become ONE room: {fromId: intoId} for every OFF room that shares its folder with another room. Two LIVE rooms are never merged and a live room is never
-// merged away; the target is the live room with the newest activity (else the off room with the newest; a tie takes the smaller id). Ids without an absolute folder and "PO 모름" never merge. No chains.
+// merged away; the target is the live room with the newest activity (else the off room with the newest; a tie takes the smaller id). Ids without an absolute folder and "중재자 모름" never merge. No chains.
 function mergeRooms({ ids = [], folderById = {}, liveIds = [], lastMsById = {} } = {}) {
   const live = new Set(liveIds ?? []);
   const groups = new Map();
@@ -2009,7 +2009,7 @@ function dropChat(list, id) {
 // The small dim note under a bubble that is not (fully) sent: "" when it was sent. `blocked`: the PO still waits on a prompt; `age`: ms since
 // the status last changed (an Enter button older than ENTER_TTL_MS is gone: the pasted line may not be in the input any more).
 const ENTER_TTL_MS = 10 * 60 * 1000;
-const MINE_NOTE = { sending: "보내는 중…", opening: "PO 칸을 여는 중 — 열리면 자동으로 보냅니다", held: "PO가 질문 중이라 붙여 넣기만 했습니다 — 아래 질문에 먼저 답하세요", noenter: "붙여 넣었지만 Enter가 눌리지 않았습니다", gone: "보낸 글이 입력창에 없습니다 — 다시 보내세요", nopane: "보내지 못함 — PO 칸이 열리지 않았습니다", failed: "보내지 못함 — 붙여 넣기 실패" };
+const MINE_NOTE = { sending: "보내는 중…", opening: "중재자 칸을 여는 중 — 열리면 자동으로 보냅니다", held: "중재자가 질문 중이라 붙여 넣기만 했습니다 — 아래 질문에 먼저 답하세요", noenter: "붙여 넣었지만 Enter가 눌리지 않았습니다", gone: "보낸 글이 입력창에 없습니다 — 다시 보내세요", nopane: "보내지 못함 — 중재자 칸이 열리지 않았습니다", failed: "보내지 못함 — 붙여 넣기 실패" };
 function mineNote(status, blocked = true, age = 0) {
   const old = Number(age) > ENTER_TTL_MS;
   if (status === "held" && !blocked) return old ? "오래되어 입력창에 없을 수 있습니다 — 다시 보내세요" : "질문에 답했습니다 — Enter를 눌러 보내거나 다시 보내세요";
@@ -2521,7 +2521,7 @@ function decisionHintsRaw(body) {
 }
 // Who is writing right now: the room's PO (its own terminal is working) and its leaders that have work going on -> [{who, name}] (PO first,
 // then the leaders by shown name). `who` is the timeline owner key ("po" or "l:<hc name>"), the same the entries use. Pure; the dots
-// bubbles read this, never the unread counts. For the "PO 모름" room only leaders count (there is no PO terminal to watch).
+// bubbles read this, never the unread counts. For the "중재자 모름" room only leaders count (there is no PO terminal to watch).
 // A leader's own hc status is "working" only during its own turns: while it waits for a team member it reads "done" or idle. So a leader has
 // work going on when its terminal OR any terminal below it (the `parent` chain) is working or blocked (waiting for a permission), and for
 // TYPING_GRACE_MS after the last such moment (`track`, kept by typingSync) so a short gap does not make the dots flicker. The grace ends
@@ -3223,9 +3223,9 @@ function bubbleCap(colW, minInner = 0) {
   return pic > cap && pic <= room ? pic : cap;
 }
 
-// ---- "PO 새로 시작": the desk asks the PO for a handoff note, then clears it (/clear) and starts it again (/PO). Everything here is pure.
+// ---- "중재자 새로 시작": the desk asks the PO for a handoff note, then clears it (/clear) and starts it again (/PO). Everything here is pure.
 // The note is ~/.herdr-inbox/po/<po id>.handoff.md. Steps (RESTART_STEPS): 노트 요청 -> 노트 작성됨 -> 대화 비움 -> PO 다시 시작. `n` = how many are done.
-const RESTART_STEPS = ["노트 요청", "노트 작성됨", "대화 비움", "PO 다시 시작"];
+const RESTART_STEPS = ["노트 요청", "노트 작성됨", "대화 비움", "중재자 다시 시작"];
 const RESTART_WAIT_MS = 5 * 60 * 1000; // a note that has not appeared by then: 다시 / 취소, nothing is cleared
 const RESTART_POLL_MS = 2000; // how often the note file and the PO's state are looked at
 const RESTART_CLEAR_MS = 20 * 1000; // how long the PO gets to finish /clear (its turn counter goes up) before /PO is given up on
@@ -3233,10 +3233,10 @@ const RESTART_MARK = "[desk:handoff]"; // first words of the request (the PO's o
 // Why the button cannot be pressed ("" when it can): the PO must be idle (not working, not on a prompt), a restart of it must not already run.
 function restartBlock({ po = "", status = "", running = false } = {}) {
   const s = String(status ?? "").trim().toLowerCase();
-  if (!po) return "PO 터미널을 찾지 못했습니다";
-  if (running) return "이 PO를 새로 시작하는 중입니다";
-  if (s === "blocked") return "PO가 질문 중입니다 — 먼저 질문에 답하세요";
-  if (s === "working") return "PO가 작업 중입니다 — 끝난 뒤에 누르세요";
+  if (!po) return "중재자 터미널을 찾지 못했습니다";
+  if (running) return "이 중재자를 새로 시작하는 중입니다";
+  if (s === "blocked") return "중재자가 질문 중입니다 — 먼저 질문에 답하세요";
+  if (s === "working") return "중재자가 작업 중입니다 — 끝난 뒤에 누르세요";
   return "";
 }
 // ---- "원격 연결 켜기" (#79): one click sends `/remote-control` to the room's terminal through the same `hc send` path as 새로 시작 (sendLine). The desk cannot
@@ -3282,7 +3282,7 @@ function handoffAsk(file) {
 function restartConfirm(decisions = 0, verifies = 0) {
   const d = Math.max(0, Number(decisions) || 0), v = Math.max(0, Number(verifies) || 0);
   const wait = d + v ? `결정 대기 ${d}건 · 확인 대기 ${v}건이 있습니다(새로 시작해도 리더 쪽 대기는 그대로입니다).` : "결정·확인 대기는 없습니다.";
-  return `PO에게 인수인계 노트를 쓰게 한 뒤 대화를 비우고(/clear) /PO로 다시 시작합니다. PO 입력칸은 비어 있어야 합니다(남은 글이 있으면 함께 보내집니다). ${wait}`;
+  return `중재자에게 인수인계 노트를 쓰게 한 뒤 대화를 비우고(/clear) /PO로 다시 시작합니다. 중재자 입력칸은 비어 있어야 합니다(남은 글이 있으면 함께 보내집니다). ${wait}`;
 }
 // The four steps for the room: `n` done, `fail` = the step at index n failed (so it shows as stopped).
 function restartSteps(n = 0, fail = false) {
@@ -3317,10 +3317,10 @@ function restartSendResult(r) {
   }
   const kind = String(j?.error?.kind ?? "");
   // exit 0 and started:false with no error: `hc send` waited and gave up (a person's unfinished draft in the PO's input) — the text may or may not be in the box
-  if (code === 0 && j && j.started === false && !j.error) return { ok: false, notStarted: true, turn: null, status: "", why: "PO가 받아 시작하지 않았습니다(입력창에 쓰던 글이 있는지 확인하세요)", detail };
-  const why = kind === "blocked" ? "PO가 질문 중이라 받지 않았습니다"
-    : kind === "status_mismatch" ? "PO가 일하는 중이라 받지 않았습니다"
-    : j?.error?.message ? `PO가 받지 않았습니다(${cutHead(String(j.error.message), 80)})`
+  if (code === 0 && j && j.started === false && !j.error) return { ok: false, notStarted: true, turn: null, status: "", why: "중재자가 받아 시작하지 않았습니다(입력창에 쓰던 글이 있는지 확인하세요)", detail };
+  const why = kind === "blocked" ? "중재자가 질문 중이라 받지 않았습니다"
+    : kind === "status_mismatch" ? "중재자가 일하는 중이라 받지 않았습니다"
+    : j?.error?.message ? `중재자가 받지 않았습니다(${cutHead(String(j.error.message), 80)})`
     : `hc send가 실패했습니다(종료 코드 ${code})`;
   return { ok: false, turn: null, status: "", why, detail };
 }
@@ -3344,26 +3344,26 @@ function termPid(r) {
 }
 // Why nothing is sent now ("" when it can be): the terminal must be known and running, not on a prompt, not working (idle or done are both fine).
 function restartSendBlock(term) {
-  if (!term) return "PO 터미널의 상태를 읽지 못했습니다";
-  if (!term.live) return "PO 터미널이 실행 중이 아닙니다";
-  if (term.status === "blocked") return "PO가 질문 중입니다";
-  if (term.status === "working") return "PO가 일하는 중입니다";
+  if (!term) return "중재자 터미널의 상태를 읽지 못했습니다";
+  if (!term.live) return "중재자 터미널이 실행 중이 아닙니다";
+  if (term.status === "blocked") return "중재자가 질문 중입니다";
+  if (term.status === "working") return "중재자가 일하는 중입니다";
   return "";
 }
 // #133: Esc in the chat box stops the PO's running turn (the way Esc does in its terminal). One Esc only: a second one in a row opens Claude Code's rewind menu,
 // so a press locks the key and the button for STOP_LOCK_MS. Why no Esc goes out now ("" when one can): the terminal must be known, running and working.
 const STOP_LOCK_MS = 2500;
 function stopBlock(term) {
-  if (!term) return "PO 터미널의 상태를 읽지 못해 Esc를 보내지 않았습니다";
-  if (!term.live) return "PO 터미널이 실행 중이 아니라 Esc를 보내지 않았습니다";
-  if (term.status === "blocked") return "PO가 질문 중이라 Esc를 보내지 않았습니다(질문 카드의 Esc를 쓰세요)";
-  if (term.status !== "working") return "PO가 일하는 중이 아니라 Esc를 보내지 않았습니다";
+  if (!term) return "중재자 터미널의 상태를 읽지 못해 Esc를 보내지 않았습니다";
+  if (!term.live) return "중재자 터미널이 실행 중이 아니라 Esc를 보내지 않았습니다";
+  if (term.status === "blocked") return "중재자가 질문 중이라 Esc를 보내지 않았습니다(질문 카드의 Esc를 쓰세요)";
+  if (term.status !== "working") return "중재자가 일하는 중이 아니라 Esc를 보내지 않았습니다";
   return "";
 }
 const stopLocked = (at, now) => Number(at) > 0 && Number(now) - Number(at) >= 0 && Number(now) - Number(at) < STOP_LOCK_MS;
 // Is the Esc key of the chat box a stop? Only with no menu open, an empty box (text is never touched), the room's PO working now and no press just before.
 const stopKey = (key, o) => String(key ?? "").toLowerCase() === "escape" && !o.menu && !String(o.text ?? "").trim() && Boolean(o.working) && !stopLocked(o.at, o.now);
-// The room's PO terminal is working right now (its own hc status), from the live terminals: false for "PO 모름" and for no PO.
+// The room's PO terminal is working right now (its own hc status), from the live terminals: false for "중재자 모름" and for no PO.
 function stopWorking(terms, pick) {
   const po = pick && pick !== PO_OTHER ? chatTarget(terms, [], pick).po : null;
   return Boolean(po) && String((terms ?? []).find((t) => t?.address === po)?.status ?? "").trim().toLowerCase() === "working";
@@ -3381,7 +3381,7 @@ function restartClearState(sent, term) {
 const RESTART_DRAFT_MS = 10 * 60 * 1000;
 function restartDraft(mine, room, now) {
   return (mine ?? []).some((m) => m && m.po === room && (m.status === "held" || m.status === "noenter") && Number(now) - (Number(m.at ?? m.ms) || 0) < RESTART_DRAFT_MS)
-    ? "먼저 PO 입력칸에 남은 글을 보내거나 지우세요(남아 있으면 함께 보내집니다). 채팅 말풍선의 Enter 버튼으로 보낼 수 있습니다" : "";
+    ? "먼저 중재자 입력칸에 남은 글을 보내거나 지우세요(남아 있으면 함께 보내집니다). 채팅 말풍선의 Enter 버튼으로 보낼 수 있습니다" : "";
 }
 // What the PO's hook recorded as submitted (UserPromptSubmit -> kind "me" lines of po/<id>.jsonl) is the proof of what `hc send` really sent.
 // The step-1 request must come back as exactly itself: a draft left in the input box is sent in front of it ("<draft><request>"), and the run stops.
@@ -3433,12 +3433,12 @@ const claudeGone = (term) => Boolean(term && term.live && term.shell && !term.pi
 // `gone` (#192, claudeGone(term)): Claude is already gone from the shell, so no claude in front is expected.
 function restartClaudeBlock({ po = "", status = "", running = false, term, gone = false } = {}) {
   const s = String(status || term?.status || "").trim().toLowerCase();
-  if (!po) return "PO 터미널을 찾지 못했습니다";
-  if (running) return "이 PO를 재시작하는 중입니다";
-  if (s === "blocked") return "PO가 질문 중입니다 — 먼저 질문에 답하세요";
+  if (!po) return "중재자 터미널을 찾지 못했습니다";
+  if (running) return "이 중재자를 재시작하는 중입니다";
+  if (s === "blocked") return "중재자가 질문 중입니다 — 먼저 질문에 답하세요";
   if (term === undefined) return "";
-  if (term === null) return "PO 터미널의 상태를 읽지 못했습니다";
-  if (!term.live) return "PO 터미널이 실행 중이 아닙니다";
+  if (term === null) return "중재자 터미널의 상태를 읽지 못했습니다";
+  if (!term.live) return "중재자 터미널이 실행 중이 아닙니다";
   if (!term.shell || !term.keep) return "이 터미널은 Claude가 끝나면 터미널이 닫힙니다(셸에서 실행한 터미널만 새로 시작할 수 있습니다)";
   if (!term.pid && !gone) return "Claude가 이 터미널에서 실행 중이 아닙니다";
   if (!term.cwd) return "Claude가 실행 중인 폴더를 알 수 없어 새로 시작할 수 없습니다";
@@ -3447,7 +3447,7 @@ function restartClaudeBlock({ po = "", status = "", running = false, term, gone 
 // The confirm sentence: what happens, what stays, the warnings (busy PO, a typed draft) and what still waits on the person.
 function restartClaudeConfirm({ status = "", decisions = 0, verifies = 0, remote = false, gone = false } = {}) {
   const d = Math.max(0, Number(decisions) || 0), v = Math.max(0, Number(verifies) || 0);
-  const busy = String(status ?? "").trim().toLowerCase() === "working" ? "PO가 지금 일하는 중입니다 — 하던 작업은 먼저 멈춘(Esc) 뒤에 새로 시작합니다. " : "";
+  const busy = String(status ?? "").trim().toLowerCase() === "working" ? "중재자가 지금 일하는 중입니다 — 하던 작업은 먼저 멈춘(Esc) 뒤에 새로 시작합니다. " : "";
   const wait = d + v ? `결정 대기 ${d}건 · 확인 대기 ${v}건이 있습니다(새로 시작해도 리더 쪽 대기는 그대로입니다).` : "결정·확인 대기는 없습니다.";
   const rc = remote ? "원격 연결(Remote Control)이 켜져 있어 다시 켭니다." : "";
   if (gone) return `Claude가 꺼진 이 터미널에서 Claude를 새로 실행한 뒤 /PO를 보냅니다. 이 방의 대화 기록은 그대로 두고 "새 세션 시작" 구분선 아래로 이어집니다. 역할 라벨(role=po)은 그대로 남습니다. ${rc ? `${rc} ` : ""}입력칸에 쓰던 글은 사라집니다. ${wait}`;
@@ -3477,10 +3477,10 @@ function claudeAcctDir(stdout, home) {
   }
   return null;
 }
-// The steps of the strip: Claude 종료 -> 새로 실행 -> (remote only) 원격 연결 확인 -> PO 시작(/PO). `n` done, `fail` = step n failed. Same shape as restartSteps.
+// The steps of the strip: Claude 종료 -> 새로 실행 -> (remote only) 원격 연결 확인 -> 중재자 시작(/PO). `n` done, `fail` = step n failed. Same shape as restartSteps.
 // `unsure` (remote only): the run went on, but the remote step could not be confirmed (it shows as failed although the later step ran).
 function restartClaudeSteps(n = 0, fail = false, remote = false, unsure = false) {
-  const labels = remote ? ["Claude 종료", "새로 실행", "원격 연결 확인", "PO 시작(/PO)"] : ["Claude 종료", "새로 실행", "PO 시작(/PO)"];
+  const labels = remote ? ["Claude 종료", "새로 실행", "원격 연결 확인", "중재자 시작(/PO)"] : ["Claude 종료", "새로 실행", "중재자 시작(/PO)"];
   const k = Math.max(0, Math.min(labels.length, Number(n) || 0));
   return labels.map((label, i) => ({ label, state: remote && unsure && i === 2 ? "fail" : i < k ? "done" : i === k ? (fail ? "fail" : "active") : "todo" }));
 }
@@ -3584,7 +3584,7 @@ const spaceMissing = (channel, liveIds) => Boolean(channel?.space) && Array.isAr
 // The space id a PO terminal runs in (its `herdr.space` label), "" when unknown.
 const poSpaceId = (terms, id) => String((terms ?? []).find((t) => id && poId(t) === id)?.labels?.["herdr.space"] ?? "");
 // The rows of the channel list: the channels, plus a plain row for every live room (`rooms` = the view's tabs) no channel has yet (a room whose migration is not written
-// yet, or "PO 모름"), so no room is ever hidden. A room in the 보관함 has no row, and neither has a channel whose PO it is (it shows under 보관함 only).
+// yet, or "중재자 모름"), so no room is ever hidden. A room in the 보관함 has no row, and neither has a channel whose PO it is (it shows under 보관함 only).
 // `gone` = room ids of deleted channels whose PO is not running (deletedRooms): they get no plain row either. A channel with no PO that sits in the 보관함 has no row.
 function channelRows(channels, rooms, gone = []) {
   const hidden = new Set((rooms ?? []).filter((r) => r?.archived).map((r) => r.id));
@@ -3687,7 +3687,7 @@ function channelMenuItems(channel, o = {}) {
   const out = [{ id: "edit", label: "편집" }];
   if (channel.archived) out.push({ id: "restore", label: "꺼내기" });
   else if (!channel.po || o.canArchive) out.push({ id: "archive", label: "보관" });
-  out.push(o.live ? { id: "delete", label: "삭제", disabled: "실행 중인 PO가 연결돼 있어 지울 수 없습니다. PO를 끝낸 뒤 지우세요" } : { id: "delete", label: "삭제" });
+  out.push(o.live ? { id: "delete", label: "삭제", disabled: "실행 중인 중재자가 연결돼 있어 지울 수 없습니다. 중재자를 끝낸 뒤 지우세요" } : { id: "delete", label: "삭제" });
   return out;
 }
 // #219-nav:end
@@ -3961,12 +3961,12 @@ function nextUnread(rows, cur = "") {
 const threadSource = (e, lead) => (e?.who === "po" && lead && (e.to === lead || e.about === lead || String(e.text ?? "").includes(`@${lead}`)) ? "mention" : "thread");
 // The Korean source line under a row: "스레드 · #name" or "언급 · #name".
 const threadSourceLine = (source, name) => `${source === "mention" ? "언급" : "스레드"} · #${name}`;
-// The one-line preview of an item: a report's title (else its text), "나: ..." for the person's line, "PO: ..." for the PO's. First meaningful line, markdown marks dropped.
+// The one-line preview of an item: a report's title (else its text), "나: ..." for the person's line, "중재자: ..." for the PO's. First meaningful line, markdown marks dropped.
 function threadPreview(e) {
   if (e?.it?.kind === "say") return cutHead(String(e.it.body ?? "").split("\n").map((x) => x.trim()).find(Boolean) ?? "", 160); // #226: a leader's own chat line
   const one = (s) => cutHead(String(s ?? "").split("\n").map((x) => x.replace(/^[#>*\-\s]+/, "").trim()).find(Boolean) ?? "", 160);
   if (e?.who === "me") return `나: ${one(e.text)}`.trim();
-  if (e?.who === "po") return `PO: ${one(e.text)}`.trim();
+  if (e?.who === "po") return `중재자: ${one(e.text)}`.trim();
   return one(e?.it?.title) || one(e?.it?.head) || one(e?.it?.lead) || one(e?.it?.text) || one(e?.it?.body);
 }
 // #219-threads:end
@@ -4178,7 +4178,7 @@ function shellBubble(r) {
   const clip = shellClip(r.out);
   const fence = (x) => String(x).replace(/```/g, "ˋˋˋ");
   const lines = [`$ ${fence(String(r.cmd ?? "").trim())}`];
-  lines.push(r.fellBack ? `폴더: ${r.dir} (PO 터미널의 작업 폴더를 알 수 없어 홈에서 실행)` : `폴더: ${r.dir}`);
+  lines.push(r.fellBack ? `폴더: ${r.dir} (중재자 터미널의 작업 폴더를 알 수 없어 홈에서 실행)` : `폴더: ${r.dir}`);
   if (r.account) lines.push(r.account);
   const body = `\n\`\`\`\n${clip.text ? fence(clip.text) : "(출력 없음)"}\n\`\`\``; // no output is still boxed, so every result looks alike
   const tail = [];

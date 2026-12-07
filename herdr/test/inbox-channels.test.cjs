@@ -199,7 +199,7 @@ test("#219 main.js: the sidebar rows, the missing-space badge and the create dia
   assert.match(body("openInboxItem"), /section: "inbox", channel: r\.channel, thread: r\.lead/); // #219: the Inbox row opens that leader's thread in the Inbox section
   const dlg = body("chDialog");
   assert.match(dlg, /스페이스 없음/);
-  assert.match(dlg, /PO나 스페이스를 새로 시작하지 않습니다/);
+  assert.match(dlg, /중재자나 스페이스를 새로 시작하지 않습니다/);
   assert.match(body("chCreate"), /"channel-add"/);
   assert.match(body("chMigrate"), /"channels-migrate"/);
   assert.match(body("channelEmpty"), /입력칸도 없습니다/);
@@ -441,7 +441,7 @@ test("channelMenuItems: 편집, 보관 or 꺼내기, 삭제 (not while the PO ru
   assert.deepEqual(ids(rec("a", "A")), ["edit", "archive", "delete"]);
   assert.deepEqual(ids(rec("a", "A", { archived: true })), ["edit", "restore", "delete"]);
   assert.deepEqual(ids(rec("a", "A", { po: "p" }), { live: true }), ["edit", "delete"]);
-  assert.match(I.channelMenuItems(rec("a", "A", { po: "p" }), { live: true }).at(-1).disabled, /PO/);
+  assert.match(I.channelMenuItems(rec("a", "A", { po: "p" }), { live: true }).at(-1).disabled, /중재자/);
   assert.deepEqual(ids(rec("a", "A", { po: "p" }), { canArchive: true }), ["edit", "archive", "delete"]);
   assert.equal(I.channelMenuItems(rec("a", "A", { po: "p" }), { canArchive: true }).at(-1).disabled, undefined);
   assert.deepEqual(I.channelMenuItems(null), []);

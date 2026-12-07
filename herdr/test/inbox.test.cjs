@@ -212,9 +212,9 @@ test("main.js: 보고 기록이 없어도 라벨만으로 카드를 만들고 �
   assert.match(src, /setShared\(SENT_KEY/);
   assert.match(src, /shared\(SENT_KEY\)/);
   assert.ok(!/this\.sent\b/.test(src)); // 창 안에만 있던 표시는 없다
-  assert.match(src, /PO에 보냄 — 리더가 받으면 사라집니다/); // 보낸 표시(Enter까지 누른 경우)
-  assert.match(src, /PO에 넣음 — PO가 질문 중입니다\. 방의 질문에 먼저 답하세요/); // 막힌 PO에는 붙여넣기만(아직 질문 중)
-  assert.match(src, /PO에 넣음 — 말풍선의 'Enter 누르기'로 보내세요/); // 질문에 답한 뒤에는 말풍선 버튼으로
+  assert.match(src, /중재자에 보냄 — 리더가 받으면 사라집니다/); // 보낸 표시(Enter까지 누른 경우)
+  assert.match(src, /중재자에 넣음 — 중재자가 질문 중입니다\. 방의 질문에 먼저 답하세요/); // 막힌 PO에는 붙여넣기만(아직 질문 중)
+  assert.match(src, /중재자에 넣음 — 말풍선의 'Enter 누르기'로 보내세요/); // 질문에 답한 뒤에는 말풍선 버튼으로
 });
 
 // ---- 읽기 쉬운 본문(parseBody)
@@ -749,7 +749,7 @@ test("poProject·poList: 칩 이름은 탭 이름 'PO · <프로젝트>'의 프�
 test("main.js: 칩 줄에 PO 머리말, 이름 'PO 모름', 세션 제목은 툴팁", () => {
   const src = fs.readFileSync(path.join(__dirname, "..", "mods", "inbox", "main.js"), "utf8").replace(/\r\n/g, "\n");
   assert.match(src, /const OTHER_LABEL = "중재자 모름"/);
-  assert.match(src, /child\(v\.solo \? "터미널" : "PO"\)\)\n\s+\.children\(this\.roomRows\(v\)/); // #90: "터미널" in solo mode
+  assert.match(src, /child\(v\.solo \? "터미널" : "중재자"\)\)\n\s+\.children\(this\.roomRows\(v\)/); // #90: "터미널" in solo mode
   assert.match(src, /세션: \$\{x\.title\}/);
   assert.doesNotMatch(src, /label: "기타"|OTHER_LABEL = "기타"/);
 });
@@ -1044,7 +1044,7 @@ test("main.js: 채팅 입력은 Textarea, Enter는 붙여넣고 hc keys enter까
   assert.ok(!/hc\(\["send"/.test(src.replaceAll('hc(["send", "--json", "--", po, text])', "")));
   assert.match(src, /=== "blocked"/);
   assert.match(src, /enterIntent\(e\?\.key, Boolean\(e\?\.modifiers\?\.shift\)\)/);
-  assert.match(src, /PO에 보내기/);
+  assert.match(src, /중재자에 보내기/);
   const body = deliverOf(src);
   assert.ok(body.indexOf('run("terminal.paste"') > 0 && body.indexOf("this.submitPo(") > body.indexOf('run("terminal.paste"')); // 붙여넣은 뒤에 Enter
   assert.match(src, /import \{[^}]*\bhc\b[^}]*\} from "herdr"/);
@@ -2205,9 +2205,9 @@ test("main.js: 방 목록 원격 표시(#119) — 켜짐일 때만 강조색 글
   const on = roomSub.call(self, t, { id: "pa", remote: true });
   assert.deepEqual(on.calls.find((c) => c[0] === "text_color"), ["text_color", "#ACC"]); // 강조색
   assert.deepEqual(on.calls.find((c) => c[0] === "tooltip"), ["tooltip", "원격 연결 켜짐"]);
-  assert.deepEqual(on.calls.find((c) => c[0] === "child"), ["child", "PO · 원격"]);
+  assert.deepEqual(on.calls.find((c) => c[0] === "child"), ["child", "중재자 · 원격"]);
   const off = sub(t, { id: "pa", remote: false });
-  assert.deepEqual(off.calls.find((c) => c[0] === "child"), ["child", "PO"]);
+  assert.deepEqual(off.calls.find((c) => c[0] === "child"), ["child", "중재자"]);
   assert.deepEqual(off.calls.find((c) => c[0] === "text_color"), ["text_color", "#DIM"]);
   assert.ok(!kinds(off).includes("tooltip")); // 꺼짐에는 툴팁이 없다
   const other = sub(t, { id: I.PO_OTHER, remote: true });
@@ -2220,7 +2220,7 @@ test("main.js: 방 목록 원격 표시(#119) — 세 보기가 같은 표시를
   const src = mainSrc();
   assert.equal((src.match(/this\.roomRemote\(t, x, "원격"\)/g) ?? []).length, 2); // 고르개·좁은 목록
   assert.equal((src.match(/this\.roomSub\(t, x\)/g) ?? []).length, 1); // 방 칸(넓은 목록)
-  assert.match(methodOf(src, "  roomSub(t, x) {", "\n  }\n"), /this\.roomRemote\(t, x, "PO · 원격"\)/); // 같은 표시를 쓴다
+  assert.match(methodOf(src, "  roomSub(t, x) {", "\n  }\n"), /this\.roomRemote\(t, x, "중재자 · 원격"\)/); // 같은 표시를 쓴다
   assert.match(src, /const remote = remoteRooms\(this\.rc\)/);
   assert.match(src, /remote: remote\.has\(p\.id\)/);
   assert.match(methodOf(src, "  pollStatus(cx) {", "  refreshMs()"), /statusSig\(terms, remoteRooms\(this\.rc\)\)/);
@@ -2466,7 +2466,7 @@ test("main.js: PO 새로 시작 배선 — 방별 상태, 버튼은 막힌 이�
   const src = mainSrc();
   assert.match(src, /this\.rs = new Map\(\)/);
   assert.match(src, /restartRow\(t, v, cx\) \{/);
-  assert.match(src, /"PO 새로 시작", \(c\) => this\.restartOpen\(room, c\), \{ disabled: why/);
+  assert.match(src, /"중재자 새로 시작", \(c\) => this\.restartOpen\(room, c\), \{ disabled: why/);
   assert.match(src, /restartConfirm\(waiting\("decision"\), waiting\("verify"\)\)/);
   assert.match(src, /"새로 시작", \(c\) => this\.restartRun\(room, po, room, c\)/);
   assert.match(src, /"다시", \(c\) => this\.restartRun\(/);
@@ -2590,7 +2590,7 @@ test("PO 계정 (#206): PO 터미널도 hub:<주소> 키로 계정을 읽고, �
   const line = src.slice(src.indexOf('  usageLine(t, pick = "") {'), src.indexOf("  // ---- redraw gating"));
   assert.match(line, /const acct = this\.poAcct\(pick\);/);
   assert.match(line, /acct\?\.dir \? this\.usageBy\?\.get\(acct\.dir\) : this\.usage/);
-  assert.match(line, /\.tooltip\("이 PO 세션이 쓰는 Claude 계정"\)\.child\(`PO 계정: \$\{acct\.label\}`\)/);
+  assert.match(line, /\.tooltip\("이 중재자 세션이 쓰는 Claude 계정"\)\.child\(`중재자 계정: \$\{acct\.label\}`\)/);
   assert.match(line, /if \(rows === undefined\) return cost \|\| acct \?/);
 });
 // ---- PO 새로 시작: hc send로 보낸다 — 화면(칸 너비)에 기대지 않는다 (#41, 3차 사용자 확인 실패: PO 칸 2열) ----
@@ -2807,7 +2807,7 @@ test("새로 시작: 요청의 훅 기록이 제때 오지 않으면 보수적�
   await w.settle(20000);
   const r = w.self.rs.get("r");
   assert.equal(r.phase, "fail");
-  assert.match(r.why, /PO 기록으로 확인하지 못해 \/clear를 보내지 않았습니다/);
+  assert.match(r.why, /중재자 기록으로 확인하지 못해 \/clear를 보내지 않았습니다/);
   assert.equal(w.log.sends.length, 1);
 });
 test("새로 시작: /clear 뒤에 PO의 새 'me' 기록이 생기면(글로 들어감) turn이 올라도 /PO를 보내지 않는다", async () => {
@@ -2850,7 +2850,7 @@ test("새로 시작: 노트 요청 send가 실패하면 아무것도 더 보내�
   await w.settle(5000);
   const r = w.self.rs.get("r");
   assert.equal(r.phase, "fail"); assert.equal(r.n, 0);
-  assert.match(r.why, /노트를 요청하지 못했습니다\(PO가 질문 중이라 받지 않았습니다\)/);
+  assert.match(r.why, /노트를 요청하지 못했습니다\(중재자가 질문 중이라 받지 않았습니다\)/);
   assert.deepEqual(w.log.sends, []);
   assert.ok(w.log.diag.some((d) => /restart send failed: code 1; stdout .*blocked/.test(d)), w.log.diag.join("|"));
   assert.ok(!w.log.diag.some((d) => /row \d+:/.test(d)), "no screen dump");

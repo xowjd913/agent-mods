@@ -145,7 +145,7 @@ test("poRecommend: 다른 리더에게 간 글은 제외하고, 가장 최근 �
 });
 test("poRecommend: main.js의 사본이 inbox.cjs와 같고, 카드가 배지를 그린다", () => {
   assert.equal(cut(MAIN, "poRecommend"), cut(CJS, "poRecommend"));
-  assert.match(MAIN, /"PO 추천"/);
+  assert.match(MAIN, /"중재자 추천"/);
   assert.match(MAIN, /poRec === o\.n/);
 });
 

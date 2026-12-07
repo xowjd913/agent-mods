@@ -115,7 +115,7 @@ test("restartClaudeBlock / restartClaudeConfirm: a gone Claude (shell in front) 
 
 test("main.js wiring: archive key, off hints, divider row, gone detection, gone path of the Claude restart", () => {
   assert.match(MAIN, /const ARCHIVE_KEY = "inbox\.archive"/);
-  assert.match(MAIN, /ROOM_OFF_HINT = "PO가 꺼져 있습니다\. 'Claude 새로 시작'을 누르면 이어서 대화할 수 있어요"/);
+  assert.match(MAIN, /ROOM_OFF_HINT = "중재자가 꺼져 있습니다\. 'Claude 새로 시작'을 누르면 이어서 대화할 수 있어요"/);
   assert.match(MAIN, /if \(e\.who === "sep"\) return this\.sepRow\(t, e\)/);
   assert.match(MAIN, /this\.loadGone\?\.\(cx, terms\)/);
   assert.match(MAIN, /this\.roomLife\(pos, leaders, reps, asks, hasOther, now, alias\)/);
@@ -180,7 +180,7 @@ test("main.js wiring: closed off room gets the 새 세션 시작 row; a gone roo
   assert.match(load, /"room-folders"\]/); // ONE helper call for every room, off the render path (polled, cached)
   assert.match(MAIN, /this\.loadRoomFolders\?\.\(cx, terms\)/);
   const restart = MAIN.slice(MAIN.indexOf("  restartRow(t, v, cx) {"), MAIN.indexOf("  // ---- #188"));
-  assert.match(restart, /\.when\(!gone, \(el\) => el\.child\(this\.button\(t, "rs-open", "PO 새로 시작"/);
+  assert.match(restart, /\.when\(!gone, \(el\) => el\.child\(this\.button\(t, "rs-open", "중재자 새로 시작"/);
   assert.match(restart, /\{ primary: gone, disabled: cwhy/);
 });
 
@@ -293,7 +293,7 @@ test("main.js wiring: the alias hides merged-away rooms, merges their history, r
   const life = MAIN.slice(MAIN.indexOf("  roomLife(pos, leaders"), MAIN.indexOf("  roomLife(pos, leaders") + 1800);
   assert.match(life, /note\(into\(id\)/);
   assert.match(life, /\.map\(into\)\)\]\.filter/);
-  assert.match(MAIN, /같은 폴더의 새 PO가 이 방으로 합쳐져/);
+  assert.match(MAIN, /같은 폴더의 새 중재자가 이 방으로 합쳐져/);
   assert.ok(/"room-folders"\) process\.stdout\.write/.test(fs.readFileSync(path.join(__dirname, "../mods/inbox/inbox.cjs"), "utf8")));
 });
 

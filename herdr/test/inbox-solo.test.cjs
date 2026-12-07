@@ -174,7 +174,7 @@ test("main.js: solo mode hides every leader part (chips, @ menu, cards, permissi
   assert.match(src, /if \(v\.solo \|\| !v\.pick \|\| !v\.raw\.length\) return null;/); // the filter chips
   assert.match(src, /if \(v\.solo\) return v\.pick \? this\.soloRow\(t, v\) : null;/); // the restart row: a solo room gets its own (just /clear)
   assert.match(src, /const po = v\.pick && v\.pick !== PO_OTHER \? chatTarget\(v\.terms, \[\], v\.pick\)\.po : \"\";/); // the permission-question panel works in a solo room too (the room is its terminal)
-  assert.match(src, /child\(soloWords\(\"PO가 질문 중입니다 — 화면 끝\"\)\)/); // and says 터미널
+  assert.match(src, /child\(soloWords\(\"중재자가 질문 중입니다 — 화면 끝\"\)\)/); // and says 터미널
   assert.match(src, /const rpo = v\.pick && v\.pick !== PO_OTHER \? chatTarget/); // the remote button works in a solo room too (chatTarget gives the room's terminal)
   assert.match(src, /soloWords\(this\.msg\.text\)/); // notices say 터미널, not PO
   assert.equal(/\bsolo\b/.test(src.slice(src.indexOf("  badge() {"), src.indexOf("  // The \"pasted into the PO\""))), false); // the badge counts leaders as before
@@ -184,8 +184,8 @@ test("soloWords: PO(x) becomes 터미널(x) in notices only while solo", () => {
   const src = fs.readFileSync(path.join(__dirname, "../mods/inbox/main.js"), "utf8");
   const fn = src.slice(src.indexOf("const soloWords = "), src.indexOf("// The pending-question card"));
   const make = (solo) => new Function("soloMode", "terminals", `${fn}; return soloWords;`)(() => solo, () => []);
-  assert.equal(make(true)("PO(abc)에 붙여넣었어요"), "터미널(abc)에 붙여넣었어요");
-  assert.equal(make(false)("PO(abc)에 붙여넣었어요"), "PO(abc)에 붙여넣었어요");
+  assert.equal(make(true)("중재자(abc)에 붙여넣었어요"), "터미널(abc)에 붙여넣었어요");
+  assert.equal(make(false)("중재자(abc)에 붙여넣었어요"), "중재자(abc)에 붙여넣었어요");
 });
 
 test("soloWords: the fixed phrases of the shared blocks read 터미널 in a solo room", () => {
@@ -193,7 +193,7 @@ test("soloWords: the fixed phrases of the shared blocks read 터미널 in a solo
   const fn = src.slice(src.indexOf("const soloWords = "), src.indexOf("// The pending-question card"));
   const make = (solo) => new Function("soloMode", "terminals", `${fn}; return soloWords;`)(() => solo, () => []);
   const sw = make(true), po = make(false);
-  for (const [a, b] of [["PO 터미널을 찾지 못했습니다", "터미널을 찾지 못했습니다"], ["이 PO를 새로 시작하는 중입니다", "이 터미널을 새로 시작하는 중입니다"], ["PO가 작업 중입니다 — 끝난 뒤에 누르세요", "터미널이 작업 중입니다 — 끝난 뒤에 누르세요"], ["이 PO의 화면을 엽니다", "이 터미널의 화면을 엽니다"], ["PO 화면을 다시 읽습니다", "터미널 화면을 다시 읽습니다"]]) {
+  for (const [a, b] of [["중재자 터미널을 찾지 못했습니다", "터미널을 찾지 못했습니다"], ["이 중재자를 새로 시작하는 중입니다", "이 터미널을 새로 시작하는 중입니다"], ["중재자가 작업 중입니다 — 끝난 뒤에 누르세요", "터미널이 작업 중입니다 — 끝난 뒤에 누르세요"], ["이 중재자의 화면을 엽니다", "이 터미널의 화면을 엽니다"], ["중재자 화면을 다시 읽습니다", "터미널 화면을 다시 읽습니다"]]) {
     assert.equal(sw(a), b); assert.equal(po(a), a);
   }
 });

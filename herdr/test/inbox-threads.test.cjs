@@ -270,7 +270,7 @@ test("inboxThreads: 나의 말과 PO 말이 가장 새 것이면 미리보기에
   assert.equal(out[0].source, "thread");
   const po = { p1: [{ ts: new Date(T(8)).toISOString(), ms: T(8), kind: "say", text: "lead-a 에게 전했습니다", to: "lead-a" }] };
   out = I.inboxThreads(CH, leaders, po, mine, {}, {}, T(30));
-  assert.equal(out[0].preview, "PO: lead-a 에게 전했습니다");
+  assert.equal(out[0].preview, "중재자: lead-a 에게 전했습니다");
   assert.equal(out[0].source, "mention");
   assert.equal(out.length, 1); // the PO's / the person's own lines that name no leader get no row of their own
 });
