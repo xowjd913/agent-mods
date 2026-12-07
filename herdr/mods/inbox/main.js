@@ -6495,22 +6495,27 @@ export default class Inbox extends View {
       .when(f.archOpen, (el) => el.children(f.kept.map((x) => this.navRow(t, { id: `arch-${x.id}`, on: sec === "channel" && f.sel?.id === x.id, faded: true, icon: OWN("hash"), title: x.label,
         click: (cx) => this.openChannel({ id: x.id, po: x.id }, cx), badges: this.navBadges(t, channelStat({ po: x.id }, v.tabs)), tip: `보관한 방 · po=${x.id}` }))))
       .child(div().flex_1().min_h(0))
-      .children([this.navPo(t, v)].filter(Boolean)); // #225: built once; nothing when there is no PO
+      .children([this.navPo(t, v)].filter(Boolean)); // #225: built once; nothing when no channel is selected
   }
-  // #225: the bottom row of the wide sidebar: the picked PO (avatar, name, status). A click goes to the next live PO (the picker's own pickPo); none when there is no PO.
+  // #225/#226: the bottom row of the wide sidebar: the selected channel's 중재자 (avatar, name, status). A click opens that channel's 중재자 room; a channel with no
+  // 중재자 gets the NO_MEDIATOR notice instead. Nothing when no channel is selected. (Internally the room is still the channel's `po`.)
   navPo(t, v) {
-    const cur = v.tabs.find((x) => x.id === v.pick && x.id !== PO_OTHER);
-    if (!cur) return null;
-    const live = v.tabs.filter((x) => x.id !== PO_OTHER && !x.off && !x.archived);
-    const next = live.length > 1 ? live[(live.findIndex((x) => x.id === cur.id) + 1) % live.length] : null;
-    const status = cur.off ? "쉬는 중" : cur.blocked || cur.n > 0 ? "기다림" : cur.working ? "일하는 중" : "쉬는 중";
-    const color = cur.off ? t.dim : cur.blocked || cur.n > 0 ? t.blocked : cur.working ? t.working : t.dim;
+    const sel = this.chCur(v).sel;
+    if (!sel) return null;
+    const cur = sel.po ? v.tabs.find((x) => x.id === sel.po) : null;
+    const status = !sel.po ? "없음" : !cur || cur.off ? "쉬는 중" : cur.blocked || cur.n > 0 ? "기다림" : cur.working ? "일하는 중" : "쉬는 중";
+    const color = !sel.po || !cur || cur.off ? t.dim : cur.blocked || cur.n > 0 ? t.blocked : cur.working ? t.working : t.dim;
     return h_flex().id("nav-po").flex_none().h(fz(46)).px(8).gap(8).items_center().rounded(6).cursor_pointer().on_mouse_down("left", stop).hover((s) => s.bg(t.hover))
-      .on_click((_e, c) => { if (next) this.pickPo(next.id, c); }).tooltip(`po=${cur.id}${next ? " · 눌러서 다음 PO로" : ""}`)
-      .child(this.msgAvatar(t, color, initial(cur.label)))
+      .on_click((_e, c) => this.openMediator(sel, c)).tooltip(sel.po ? `# ${sel.name}의 중재자 방 열기 · po=${sel.po}` : NO_MEDIATOR)
+      .child(this.msgAvatar(t, color, initial("중재자")))
       .child(v_flex().flex_1().min_w(0).gap(1)
-        .child(div().min_w(0).truncate().text_size(fz(12.5)).font_semibold().text_color(t.foreground).child(cur.label))
+        .child(div().min_w(0).truncate().text_size(fz(12.5)).font_semibold().text_color(t.foreground).child("중재자"))
         .child(div().min_w(0).truncate().text_size(fz(10.5)).text_color(color).child(status)));
+  }
+  // The 중재자 row's click: the channel's 중재자 room (the channel view, its PO room) on screen; a channel with no 중재자 says so.
+  openMediator(ch, c) {
+    if (!ch?.po) { this.say(NO_MEDIATOR, true); c.notify(); return; }
+    this.openChannel(ch, c);
   }
   // The narrow sidebar (SLIM_W): one cell per row, the initial in a circle and the pills under it.
   navSlim(t, v) {

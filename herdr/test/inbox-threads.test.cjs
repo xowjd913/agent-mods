@@ -343,5 +343,12 @@ test("#225 새 id와 상태 필드가 소스에 있다", () => {
   for (const id of ["inbox-filter", "inbox-next", "nav-po", "ch-fold", "ch-add"]) assert.ok(MAIN.includes(`"${id}"`), id);
   assert.match(MAIN, /this\.chFold = false/);
   assert.match(MAIN, /inbf-\$\{k\}/);
+  // #226: the sidebar's bottom row is the channel's 중재자 (not "the picked PO"); a channel without one gets the NO_MEDIATOR notice
+  const np = MAIN.slice(MAIN.indexOf("  navPo(t, v) {"), MAIN.indexOf("  // The narrow sidebar (SLIM_W)"));
+  assert.match(np, /child\("중재자"\)/);
+  assert.match(np, /this\.openMediator\(sel, c\)/);
+  assert.match(np, /this\.chCur\(v\)\.sel/);
+  assert.match(np, /this\.say\(NO_MEDIATOR, true\)/);
+  assert.doesNotMatch(np, /pickPo/);
   assert.match(MAIN, /\.slice\(0, 3\)\.map\(\(x\) => div\(\)/); // leader avatars in the channel header
 });
