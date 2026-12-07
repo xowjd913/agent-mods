@@ -195,8 +195,8 @@ test("기본 설치 뒤 --extras로 다시 설치하면 추가 모드 블록만 
 
 // 예전 설치: 모든 모드에 예전 표시·기록, layouts/agent-groups.json, 레이아웃 이름 기록 없음.
 // full이면 예전 --extras 설치처럼 모든 블록이 바뀐 레이아웃을 만든다.
-// 예전 설치기에는 path-menu·gh-accounts·inbox·settings가 없었다.
-const LEGACY_MODS = inst.ALL.filter((m) => !["path-menu", "gh-accounts", "inbox", "settings", "memo"].includes(m));
+// 예전 설치기에는 path-menu·gh-accounts·inbox·settings·memo·resource-monitor가 없었다.
+const LEGACY_MODS = inst.ALL.filter((m) => !["path-menu", "gh-accounts", "inbox", "settings", "memo", "resource-monitor"].includes(m));
 function legacyHome(full) {
   const home = tempHome();
   for (const m of LEGACY_MODS) {
@@ -935,4 +935,34 @@ test("CLI: mods 설치는 HOME 의 계정 폴더에 공통 설정을 연결하�
   assert.equal(r.status, 0);
   assert.match(r.stdout, /Claude 계정 폴더 1개에 공통 설정을 연결했습니다/);
   assert.ok(fs.lstatSync(path.join(ca.dirFor(ctx, a.id), "CLAUDE.md")).isSymbolicLink());
+});
+
+// #214 resource-monitor: 상태 줄을 가로로 나눠 오른쪽에 붙이고, 제거하면 원래 블록 하나로 돌아온다. 상태 줄 높이(size)는 줄 쪽에 남는다.
+const statusNode = (l) => l.children[1].children[2];
+test("resource-monitor는 상태 줄 오른쪽에 붙고 제거하면 원래 모양으로 돌아온다", () => {
+  for (const mod of ["workspace-status", "usage-status"]) {
+    const l = clonedMain();
+    Object.assign(statusNode(l), { size: { px: 28 }, window_drag: true });
+    statusNode(l).content.mod = mod;
+    const before = JSON.stringify(l);
+    assert.equal(inst.addStatusSide(l, "status-resources", "resource-monitor"), null);
+    const row = statusNode(l);
+    assert.equal(row.id, "status");
+    assert.equal(row.type, "row");
+    assert.deepEqual(row.size, { px: 28 });
+    assert.deepEqual(row.children.map((k) => k.content.mod), [mod, "resource-monitor"]);
+    assert.equal(row.children[0].id, "status-main");
+    assert.equal(row.children[0].window_drag, true);
+    assert.equal(inst.dropStatusSide(l, "resource-monitor"), 1);
+    assert.deepEqual(JSON.parse(JSON.stringify(l)), JSON.parse(before));
+  }
+});
+
+test("resource-monitor를 붙인 뒤에도 usage-status 교체와 되돌리기가 안쪽 블록에서 맞는다", () => {
+  const l = clonedMain();
+  inst.addStatusSide(l, "status-resources", "resource-monitor");
+  assert.equal(statusNode(l).children[0].content.mod, "workspace-status");
+  assert.equal(inst.dropStatusSide(l, "resource-monitor"), 1);
+  assert.equal(inst.dropStatusSide(l, "resource-monitor"), 0);
+  assert.equal(inst.addStatusSide({ id: "root", type: "row", children: [] }, "status-resources", "resource-monitor"), "상태 줄(workspace-status) 블록을 찾지 못했습니다.");
 });
