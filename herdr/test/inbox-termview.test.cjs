@@ -236,8 +236,8 @@ test("main.js와 inbox.cjs는 터미널 창 도우미를 똑같이 정의한다"
 });
 
 const opener = ({ terms = TERMS, tree = { id: "root", children: [{ id: "inbox-term" }] }, overlay = true, failRun = false, failOverlay = false } = {}) => {
-  const log = { run: [], overlay: [], diag: [], say: [], notify: 0 };
-  const g = { ...PREVIEW, termViewPlan: I.termViewPlan, termAreaPresent: I.termAreaPresent, TERM_WINDOW_HINT: I.TERM_WINDOW_HINT, cutHead: I.cutHead, layout: () => tree,
+  const log = { run: [], overlay: [], diag: [], say: [], notify: 0, keys: [] };
+  const g = { ...PREVIEW, termViewPlan: I.termViewPlan, termAreaPresent: I.termAreaPresent, TERM_WINDOW_HINT: I.TERM_WINDOW_HINT, cutHead: I.cutHead, layout: () => tree, termKeys: (t) => log.keys.push(t),
     run: (c, a) => { log.run.push([c, a]); if (failRun) throw new Error("no"); },
     ...(overlay ? { openOverlay: (s) => { log.overlay.push(s); if (failOverlay) throw new Error("old"); } } : {}) };
   const names = Object.keys(g);
@@ -252,6 +252,7 @@ test("tpOpen: 영역이 있으면 agent.focus 뒤 layout.show, 미리보기는 �
   const o = opener();
   assert.equal(o.self.tpOpen("po-a", "t7", o.cx), "area");
   assert.deepEqual(o.log.run, [["agent.focus", { terminal: "t7" }], ["layout.show", { id: "inbox-term" }]]);
+  assert.deepEqual(o.log.keys, ["t7"]); // the keyboard goes to the shown terminal
   assert.equal(o.self.tp, null);
   assert.equal(o.log.overlay.length, 0);
   assert.equal(o.log.ticked, undefined);
@@ -309,4 +310,17 @@ test("deriveUiLayout: 데스크 밑에 숨은 inbox-term 영역(막대 + 에이�
   assert.equal(I.termAreaPresent(ui), true);
   assert.equal(I.termAreaPresent(base), false);
   assert.equal(base.children[0].id, "main", "the base layout is not changed");
+});
+
+test("termKeys: 터미널 칸·창을 열면 pane.focus로 키보드를 그 PO 터미널에 준다(그려진 뒤 한 번 더)", () => {
+  const src = MAIN.slice(MAIN.indexOf("function termKeys(terminal) {"), MAIN.indexOf("const TERM_FOCUS_LATE_MS"));
+  const calls = [], later = [];
+  const f = new Function("run", "setTimeout", "TERM_FOCUS_LATE_MS", `${src}; return termKeys;`)((c, a) => calls.push([c, a]), (fn, ms) => later.push([fn, ms]), 150);
+  f("");
+  assert.equal(calls.length, 0);
+  f("t7");
+  assert.deepEqual(calls, [["pane.focus", { terminal: "t7" }]]);
+  assert.equal(later.length, 1); later[0][0]();
+  assert.equal(calls.length, 2);
+  assert.ok(/termbar-type/.test(MAIN) && /termKeys\(plan\.spec/.test(MAIN));
 });

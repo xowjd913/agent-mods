@@ -2508,6 +2508,16 @@ function rememberLeaders() {
 // One view, three places: the right Dock panel (no props; "창 열기", "옆에 열기"), a pane beside a terminal (`pane.split {mod: "inbox",
 // props: {mode: "pane"}}`, closed by the pane's own header) and the floating window (an overlay, props().mode === "window"). Same
 // timeline and chat box everywhere; the rooms are the full list from WIDE_MIN wide (a narrow window: a strip), else the slim column.
+// #212: gives the keyboard to the PO terminal shown under the desk (or in its window), so typing, arrows and Esc go to it as in a normal terminal:
+// `pane.focus {terminal}` prefers a visible layout terminal block showing it. Run a moment later too: the area/window is drawn after the call that showed it.
+function termKeys(terminal) {
+  if (!terminal) return;
+  const go = () => { try { run("pane.focus", { terminal }); } catch {} };
+  go();
+  try { setTimeout(go, TERM_FOCUS_LATE_MS); } catch {}
+}
+const TERM_FOCUS_LATE_MS = 150;
+
 export default class Inbox extends View {
   init(_props, cx) {
     const mode = safeProps().mode;
@@ -5062,11 +5072,12 @@ export default class Inbox extends View {
     let plan = null;
     try { plan = termViewPlan(this.liveTerms(), po, room, { area: termAreaPresent(layout()), overlay: typeof openOverlay === "function" }); } catch {}
     if (plan?.mode === "area") {
-      try { run("agent.focus", { terminal: plan.terminal }); run("layout.show", { id: plan.id }); this.tp = null; this.tpGen++; return "area"; } catch (e) { this.diag(`terminal area failed: ${cutHead(String(e?.message ?? e), 160)}`); plan = termViewPlan(this.liveTerms(), po, room, { overlay: typeof openOverlay === "function" }); }
+      try { run("agent.focus", { terminal: plan.terminal }); run("layout.show", { id: plan.id }); this.tp = null; this.tpGen++; termKeys(plan.terminal); return "area"; } catch (e) { this.diag(`terminal area failed: ${cutHead(String(e?.message ?? e), 160)}`); plan = termViewPlan(this.liveTerms(), po, room, { overlay: typeof openOverlay === "function" }); }
     }
     if (plan?.mode !== "window") return "";
     try { openOverlay(plan.spec); } catch (e) { this.diag(`terminal window failed: ${cutHead(String(e?.message ?? e), 160)}`); return ""; }
     this.tp = null; this.tpGen++;
+    termKeys(plan.spec?.layout?.children?.[1]?.content?.terminal ?? ""); // a window does not take the keyboard when it opens
     return "window";
   }
   // The recovery path of a send that did not get in: opens the terminal (the window, else the preview) with a hint line. true = it opened (the caller then keeps its own failure line back).
@@ -6080,8 +6091,10 @@ export default class Inbox extends View {
   // #212: the bar of the PO terminal window: the PO's name and a close button (a press on the button must not drag the window).
   termBar() {
     const t = theme(), p = safeProps();
+    const typeIn = () => termKeys(p.po || focused()?.agent || "");
     return h_flex().w_full().h_full().px(10).gap(8).items_center().bg(t.raised)
       .child(div().flex_1().min_w(0).truncate().text_size(fz(12)).font_semibold().text_color(t.muted).child(p.title || p.po ? `PO 터미널 — ${String(p.title ?? p.po)}` : "PO 터미널"))
+      .child(this.button(t, "termbar-type", "입력하기", typeIn, { tip: "키보드를 이 PO 터미널로 옮깁니다(터미널을 눌러도 됩니다). 데스크로 돌아가려면 채팅칸을 누르세요" }))
       .child(this.button(t, "termbar-close", "닫기", () => { try { if (p.overlay) closeOverlay(p.overlay); else run("layout.hide", { id: TERM_AREA_ID }); } catch {} }, { tip: "이 터미널 화면을 닫습니다(터미널은 꺼지지 않습니다)" }));
   }
 
