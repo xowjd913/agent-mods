@@ -186,7 +186,11 @@ export default class Schedules extends View {
         const at = d?.at ?? null;
         if (at === this.rev) return;
         this.rev = at;
-        if (d?.name) this.setMsg(cx, `"${d.name}"을(를) 저장했습니다.`);
+        // 폴더 신뢰 경고가 있으면 저장은 됐지만 실행이 멈출 수 있어, 눌러 닫을 때까지 남기는 줄로 알린다.
+        if (d?.name) {
+          if (d.warning) this.setMsg(cx, `"${d.name}"을(를) 저장했습니다. 주의: ${d.warning}`, true);
+          else this.setMsg(cx, `"${d.name}"을(를) 저장했습니다.`);
+        }
         this.busy = false;
         this.reload(cx);
       });
@@ -573,7 +577,7 @@ export default class Schedules extends View {
     cx.spawn(async (cx) => {
       const d = await helper(["validate", "--b64", toBase64(JSON.stringify(spec))], 15000);
       if (seq !== this.seq || !this.f) return;
-      this.preview = d.ok === undefined ? { errors: [d.error || "검사하지 못했습니다."], next: [] } : { errors: d.errors ?? [], next: d.next ?? [], summary: d.summary };
+      this.preview = d.ok === undefined ? { errors: [d.error || "검사하지 못했습니다."], next: [] } : { errors: d.errors ?? [], next: d.next ?? [], summary: d.summary, warnings: d.warnings ?? [] };
       cx.notify();
     });
   }
@@ -588,7 +592,7 @@ export default class Schedules extends View {
       this.saving = false;
       if (!this.f) return;
       if (!d.ok) { this.seq++; this.preview = { errors: d.errors ?? [d.error || "저장하지 못했습니다."], next: [] }; cx.notify(); return; }
-      setShared("schedules.done", { at: Date.now(), name: d.automation.name });
+      setShared("schedules.done", { at: Date.now(), name: d.automation.name, warning: (d.warnings ?? [])[0] ?? null });
       this.close();
     });
   }
@@ -751,7 +755,8 @@ export default class Schedules extends View {
       .when(errors.length > 0, (el) => el.children(errors.map((e) => div().text_size(12).text_color(t.blocked).child(e))))
       .when(errors.length === 0 && (p.next ?? []).length > 0, (el) => el
         .child(div().text_size(12).font_semibold().text_color(t.foreground).child(`다음 실행${p.summary ? ` · ${p.summary}` : ""}`))
-        .child(div().text_size(12).text_color(t.muted).child((p.next ?? []).map(when).join("  ·  "))));
+        .child(div().text_size(12).text_color(t.muted).child((p.next ?? []).map(when).join("  ·  "))))
+      .when(errors.length === 0 && (p.warnings ?? []).length > 0, (el) => el.children((p.warnings ?? []).map((w) => div().text_size(11.5).text_color(t.blocked).child(`주의: ${w}`))));
   }
 
   dialogScreen(t) {
@@ -842,6 +847,7 @@ export default class Schedules extends View {
       .child(h_flex().pl(16).gap(6).items_center().text_size(11).text_color(t.dim)
         .child(svg(ICON("folder")).size(11).flex_none())
         .child(div().flex_1().min_w(0).truncate().text_color(unlinked ? t.blocked : t.dim).child(folder)))
+      .when((a.warnings ?? []).length > 0, (el) => el.child(div().pl(16).min_w(0).text_size(11).text_color(t.blocked).child(`주의: ${a.warnings[0]}`)))
       .child(h_flex().pl(16).gap(8).items_center().text_size(11).text_color(t.dim)
         .child(div().flex_none().child(a.enabled ? `다음 ${when(a.nextRun)}` : "꺼져 있음"))
         .child(div().id(`last-${a.id}`).flex_1().min_w(0).truncate().text_color(color)
