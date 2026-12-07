@@ -1,7 +1,7 @@
 // 설정 창: 탭 줄의 `설정` 버튼이 연다. 창은 하나(key "settings")이고 다시 누르면 그 창으로 간다.
 // 창은 블록 셋으로 이뤄진다(제목 줄 · 왼쪽 칸 목록 · 오른쪽 내용). 이 모드가 제목 줄·칸 목록·`모드` 칸을 그리고,
 // `계정` 칸은 계정 패널(gh-accounts)을 고치지 않고 그대로 블록으로 넣는다. 그래서 계정 패널의 기능은 그대로다.
-// `UI 모드 글자 크기` 칸(#103·#126)은 UI 모드(inbox)의 글자 크기를 Herdr 글자 크기에 맞출지(기본) 10~24px로 따로 정할지 고른다.
+// `대화 글자 크기` 칸(#103·#126)은 대화(inbox)의 글자 크기를 Herdr 글자 크기에 맞출지(기본) 10~24px로 따로 정할지 고른다.
 // 고른 값은 herdr 공유 값(settings.uiFontSize, Herdr가 저장한다)에 올려 inbox가 다시 시작하지 않아도 따른다. Claude 계정(#123)은 `계정` 칸(gh-accounts)에 들어 있다.
 // `규칙` 칸(#126)은 PO 규칙 / 규칙 없음 중 하나를 고르고 이름 규칙 몇 가지를 고친다. 쓰기는 모두 같은 폴더의 rules.cjs(node)가 하고
 // (프로필 파일을 inbox의 loadProfile로 검사한 뒤 백업하고 한 번에 바꾼다), 이 창은 herdr `exec`로 부르기만 한다.
@@ -41,7 +41,7 @@ const SECTIONS = [
   { id: "accounts", label: "계정", hint: "GitHub 계정(저장소별)과 Claude 계정" },
   { id: "mods", label: "모드", hint: "설치된 모드를 설치·제거" },
   { id: "rules", label: "규칙", hint: "리더·PO 이름 규칙 고르기" },
-  { id: "fontsize", label: "UI 모드 글자 크기", hint: "UI 모드 글자를 Herdr 크기에 맞추거나 따로 정하기" },
+  { id: "fontsize", label: "대화 글자 크기", hint: "대화 글자를 Herdr 크기에 맞추거나 따로 정하기" },
   { id: "resources", label: "리소스 모니터", hint: "아래 상태 줄 CPU·메모리 표시의 갱신 간격" },
 ];
 
@@ -59,7 +59,7 @@ const MODS = [
   { name: "agent-groups", desc: "왼쪽 사이드바 에이전트 목록을 작업별로 묶는다" },
   { name: "leader-tabs", desc: "칸 머리줄에 리더 탭을 보여 준다" },
   { name: "path-menu", desc: "터미널 경로를 Cmd·Ctrl+클릭하면 폴더 열기·파일 열기·경로 복사 메뉴를 띄운다" },
-  { name: "inbox", desc: "UI 모드 패널: 리더 결과 보고를 채팅처럼 보고, 결정을 PO에게 답한다" },
+  { name: "inbox", desc: "대화 패널: 리더 결과 보고를 채팅처럼 보고, 결정을 PO에게 답한다" },
   { name: "memo", desc: "메모 패널: 폴더 안의 .md 파일로 메모를 쓰고, 눌러서 PO에게 보낸다" },
 ];
 // install.cjs의 MODS[이름].deps 중 비어 있지 않은 것(테스트가 install.cjs와 같은지 본다). 설치기는 남는 모드가 지우려는 모드를 쓰면 아무것도 지우지 않으므로, 누르기 전에 미리 알린다.
@@ -163,7 +163,7 @@ const RULE_WHY = {
   script: "프로필 파일이 없고 PO 배치 스크립트가 있어 PO 규칙으로 봅니다",
   "no-script": "프로필 파일이 없고 PO 배치 스크립트도 없어 규칙 없음으로 봅니다",
 };
-// UI 모드 글자 크기 칸. inbox의 FONT_BASE·FONT_KEY·fontOverride·fontScale과 같은 규칙이다(테스트가 둘이 같은지 본다).
+// 대화 글자 크기 칸. inbox의 FONT_BASE·FONT_KEY·fontOverride·fontScale과 같은 규칙이다(테스트가 둘이 같은지 본다).
 const FONT_BASE = 13;
 const FONT_KEY = "settings.uiFontSize", FONT_MIN = 10, FONT_MAX = 24;
 const fontOverride = (v) => { const n = typeof v === "number" ? v : NaN; return Number.isFinite(n) && n >= FONT_MIN && n <= FONT_MAX ? Math.round(n) : null; };
@@ -216,7 +216,7 @@ export default class Settings extends View {
 
   herdrFont() { try { const n = Number(settings()?.font_size); return Number.isFinite(n) && n > 0 ? n : null; } catch { return null; } }
 
-  // 글자 크기를 정한다: 10~24px(그 밖은 무시), null이면 Herdr 글자 크기를 따른다. 공유 값이라 열려 있는 UI 모드가 다시 시작하지 않아도 따른다.
+  // 글자 크기를 정한다: 10~24px(그 밖은 무시), null이면 Herdr 글자 크기를 따른다. 공유 값이라 열려 있는 대화 화면이 다시 시작하지 않아도 따른다.
   setFont(v, cx) {
     const next = v === null ? null : fontOverride(v);
     if (v !== null && next === null) return;
@@ -537,7 +537,7 @@ export default class Settings extends View {
       .when(Boolean(note), (el) => el.child(note));
   }
 
-  // UI 모드 글자 크기 칸: Herdr 글자 크기를 따르거나(기본) 10~24px로 정한다. 값은 공유 값(FONT_KEY)이 쥐고 있어 이 창은 상태를 따로 두지 않는다.
+  // 대화 글자 크기 칸: Herdr 글자 크기를 따르거나(기본) 10~24px로 정한다. 값은 공유 값(FONT_KEY)이 쥐고 있어 이 창은 상태를 따로 두지 않는다.
   fontBody(t) {
     const st = (() => { try { return settings(); } catch { return null; } })();
     const over = fontOverride(shared(FONT_KEY));
@@ -551,15 +551,15 @@ export default class Settings extends View {
       if (!ok) return el.opacity(0.4).text_color(t.dim).child(label);
       return el.cursor_pointer().text_color(t.muted).hover((x) => x.bg(t.hover).text_color(t.foreground)).on_click((_e, cx) => this.setFont(over + d, cx)).child(label);
     };
-    const head = h_flex().h(38).px(14).flex_none().items_center().child(div().text_size(15).font_semibold().text_color(t.foreground).child("UI 모드 글자 크기"));
+    const head = h_flex().h(38).px(14).flex_none().items_center().child(div().text_size(15).font_semibold().text_color(t.foreground).child("대화 글자 크기"));
     const intro = div().pl(14).pr(INSET_R).pb(8).text_size(12).text_color(t.dim)
-      .child("UI 모드(리더 결과 보고 패널)의 글자 크기입니다. 기본은 Herdr 글자 크기를 따라가고, 따로 정하면 Herdr 글자 크기와 상관없이 그 크기로 보입니다.");
+      .child("대화(리더 결과 보고 패널)의 글자 크기입니다. 기본은 Herdr 글자 크기를 따라가고, 따로 정하면 Herdr 글자 크기와 상관없이 그 크기로 보입니다.");
     const status = v_flex().id("font-status").ml(14).mr(INSET_R).mb(8).px(10).py(8).gap(3).rounded(6).bg(t.chrome).border_1().border_color(t.border)
-      .child(div().text_size(12).text_color(t.foreground).child(`UI 모드 글자 크기: ${px}px (${over === null ? "Herdr 글자 크기를 따르는 중" : "직접 정한 크기"})`))
+      .child(div().text_size(12).text_color(t.foreground).child(`대화 글자 크기: ${px}px (${over === null ? "Herdr 글자 크기를 따르는 중" : "직접 정한 크기"})`))
       .child(div().text_size(11).text_color(t.muted).child(`지금 Herdr 글자 크기: ${herdr === null ? "알 수 없음" : `${herdr}px`}`));
     const modes = h_flex().id("font-modes").pl(14).pr(INSET_R).pb(8).gap(8).items_center().flex_wrap()
-      .child(pill("font-follow", "Herdr 글자 크기 따르기", over === null, (cx) => this.setFont(null, cx), "UI 모드가 Herdr 글자 크기를 그대로 따릅니다(기본)"))
-      .child(pill("font-fixed", "UI 모드만 따로 정하기", over !== null, (cx) => this.setFont(over ?? Math.min(FONT_MAX, Math.max(FONT_MIN, Math.round(px))), cx), `Herdr 글자 크기와 상관없이 ${FONT_MIN}~${FONT_MAX}px로 정합니다`));
+      .child(pill("font-follow", "Herdr 글자 크기 따르기", over === null, (cx) => this.setFont(null, cx), "대화 화면이 Herdr 글자 크기를 그대로 따릅니다(기본)"))
+      .child(pill("font-fixed", "대화만 따로 정하기", over !== null, (cx) => this.setFont(over ?? Math.min(FONT_MAX, Math.max(FONT_MIN, Math.round(px))), cx), `Herdr 글자 크기와 상관없이 ${FONT_MIN}~${FONT_MAX}px로 정합니다`));
     const stepper = over === null ? null : h_flex().id("font-stepper").pl(14).pr(INSET_R).pb(8).gap(8).items_center()
       .child(step("font-minus", "−", -1, over > FONT_MIN))
       .child(div().id("font-value").min_w(56).flex().justify_center().text_size(13).text_color(t.foreground).child(`${over}px`))
@@ -569,7 +569,7 @@ export default class Settings extends View {
       .child(div().text_size(11).text_color(t.dim).child(`미리보기 (${px}px)`))
       .child(div().text_size(px).text_color(t.foreground).child(FONT_SAMPLE));
     const note = div().pl(14).pr(INSET_R).pb(8).text_size(11).text_color(t.dim)
-      .child("고르면 바로 적용됩니다. 열려 있는 UI 모드는 몇 초 안에 바뀌고 다시 시작할 필요가 없습니다. 값은 Herdr가 저장해 다시 시작해도 남습니다. 이 크기는 UI 모드에만 적용되고 Herdr 자체 글자 크기는 바뀌지 않습니다.");
+      .child("고르면 바로 적용됩니다. 열려 있는 대화 화면은 몇 초 안에 바뀌고 다시 시작할 필요가 없습니다. 값은 Herdr가 저장해 다시 시작해도 남습니다. 이 크기는 대화 화면에만 적용되고 Herdr 자체 글자 크기는 바뀌지 않습니다.");
     return v_flex().size_full().min_h(0).bg(t.chrome).text_size(13).child(head).child(intro).child(status).child(modes)
       .when(Boolean(stepper), (el) => el.child(stepper)).child(sample).child(note);
   }
