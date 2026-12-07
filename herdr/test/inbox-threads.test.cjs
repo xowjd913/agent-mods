@@ -136,7 +136,7 @@ test("스레드 UI: 스레드 입력은 @리더 글로 PO 에게 가고 리더�
   const sc = grabM("  sendChat(c) {", "  // The chat footer:");
   assert.match(sc, /threadSendText\(th, raw\)/);
   assert.match(sc, /if \(th && !cmdLine && !p\.to\.includes\(th\)\) p = \{ \.\.\.p, to: \[th, \.\.\.p\.to\] \}/);
-  assert.ok(sc.indexOf("chatTarget(terms, p.to, v.pick)") < sc.indexOf("p = { ...p, to: [th, ...p.to] }")); // the PO is chosen from the typed mentions
+  assert.ok(sc.indexOf("chatTarget(terms, p.to, v.pick)") > sc.indexOf("to: [th, ...p.to]")); // #226: the thread leader joins the mentions first, so the target is that leader
   assert.doesNotMatch(sc, /hc\(["'`]send/);
 });
 
@@ -323,7 +323,7 @@ test("스레드 UI: 받은함에서 연 스레드의 머리줄은 '스레드 · 
   assert.match(tv, /← 받은함/);
   assert.match(tv, /\.id\("thread-to-chip"\)/);
   assert.match(tv, /`@\$\{shortName\(lead\)\}`/);
-  assert.match(tv, /여기서 보낸 글은 PO가 \$\{shortName\(lead\)\}에게 전해 줍니다\./); // the old hint is the chip's tooltip
+  assert.match(tv, /여기서 보낸 글은 \$\{shortName\(lead\)\}의 터미널로 바로 들어갑니다\./); // #226: straight to the leader
   assert.doesNotMatch(tv, /thread-hint/);
   assert.ok(tv.indexOf('"thread-to-chip"') < tv.indexOf("this.chatBox(t, v)")); // the chip sits above the input
   assert.doesNotMatch(tv, /on_click/); // the chip is not removable

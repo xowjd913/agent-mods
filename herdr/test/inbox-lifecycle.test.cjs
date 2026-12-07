@@ -281,7 +281,7 @@ test("main.js wiring: the alias hides merged-away rooms, merges their history, r
   const block = MAIN.slice(MAIN.indexOf("// chat:begin"), MAIN.indexOf("// chat:end"));
   for (const name of ["mergeRooms", "mergePoData", "NO_ALIAS"]) assert.ok(block.includes(name), name);
   const view = MAIN.slice(MAIN.indexOf("    const alias = solo ? NO_ALIAS : this.roomAlias(terms);"), MAIN.indexOf("    const room = (id) => timeline("));
-  assert.match(view, /owner: aliasOf\(leaderOwner\(terms, s\.leader, s\.terminal, s\.po\)\)/);
+  assert.match(view, /owner: aliasOf\(leaderOwner\(terms, s\.leader, s\.terminal, s\.po, s\.channel\)\)/);
   assert.match(view, /last = aliasOf\(shared\(PICK_KEY\) \?\? ""\)/);
   assert.match(view, /this\.mergedPo\(alias\)/);
   assert.match(view, /mine\.map\(\(m\) => \(Object\.hasOwn\(alias, m\?\.po\) \? \{ \.\.\.m, po: alias\[m\.po\] \} : m\)\)/);
@@ -289,7 +289,7 @@ test("main.js wiring: the alias hides merged-away rooms, merges their history, r
   assert.match(ra, /if \(soloMode\(terms\)\) return NO_ALIAS/); // UI mode is one room: no merge
   assert.match(ra, /poList\(terms\)\.map\(\(p\) => p\.id\)/); // an open PO terminal (Claude gone or not) counts as live: only closed rooms merge
   assert.match(ra, /mergeRooms\(\{ ids, folderById/);
-  assert.match(MAIN, /const owner0 = leaderOwner\(list, s\.leader, s\.terminal, s\.po\), owner = Object\.hasOwn\(alias, owner0\)/); // reports()
+  assert.match(MAIN, /const owner0 = leaderOwner\(list, s\.leader, s\.terminal, s\.po, s\.channel\), owner = Object\.hasOwn\(alias, owner0\)/); // reports()
   const life = MAIN.slice(MAIN.indexOf("  roomLife(pos, leaders"), MAIN.indexOf("  roomLife(pos, leaders") + 1800);
   assert.match(life, /note\(into\(id\)/);
   assert.match(life, /\.map\(into\)\)\]\.filter/);

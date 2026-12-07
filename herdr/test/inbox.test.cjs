@@ -691,11 +691,11 @@ test("leaderMenu: 닫힌 리더는 없고, 기억한 이름은 터미널 제목�
 });
 
 test("chatTarget: 부른 리더들의 PO, 서로 다른 PO나 PO 없는 리더는 거절, 멘션이 없으면 고른 PO", () => {
-  assert.deepEqual(I.chatTarget(TERMS, ["lead-a"], "devnotes"), { po: "t28" });
-  assert.deepEqual(I.chatTarget(TERMS, ["lead-a", "lead-b"], "devnotes"), { po: "t28" });
-  assert.deepEqual(I.chatTarget(TERMS, ["lead-c"], "mascoz"), { po: "t40" });
-  assert.deepEqual(I.chatTarget(TERMS, ["lead-a", "lead-c"], "devnotes"), { po: null, why: "many" });
-  assert.deepEqual(I.chatTarget(TERMS, ["lead-orphan"], "devnotes"), { po: null, why: "orphan" });
+  assert.deepEqual(I.chatTarget(TERMS, ["lead-a"], "devnotes"), { po: "t13", lead: "lead-a" }); // #226: 리더 터미널로 바로
+  assert.deepEqual(I.chatTarget(TERMS, ["lead-c"], "mascoz"), { po: "t41", lead: "lead-c" });
+  assert.deepEqual(I.chatTarget(TERMS, ["lead-orphan"], "devnotes"), { po: "t99", lead: "lead-orphan" }); // 부모 PO가 없어도 리더가 살아 있으면 바로
+  assert.deepEqual(I.chatTarget(TERMS, ["lead-a", "lead-b"], "devnotes"), { po: null, why: "many" }); // 한 글에 리더 한 명
+  assert.deepEqual(I.chatTarget(TERMS, ["lead-gone"], "devnotes"), { po: null, why: "orphan" }); // 닫힌 리더에게 PO 대신 보내지 않는다
   assert.deepEqual(I.chatTarget(TERMS, [], "devnotes"), { po: "t28" });
   assert.deepEqual(I.chatTarget(TERMS, [], "mascoz"), { po: "t40" }); // 리더가 적어도 고른 PO가 받는다
   assert.deepEqual(I.chatTarget(TERMS.slice(0, 1), [], "devnotes"), { po: "t28" }); // 리더가 없어도 고른 PO면 보낼 수 있다
@@ -748,7 +748,7 @@ test("poProject·poList: 칩 이름은 탭 이름 'PO · <프로젝트>'의 프�
 
 test("main.js: 칩 줄에 PO 머리말, 이름 'PO 모름', 세션 제목은 툴팁", () => {
   const src = fs.readFileSync(path.join(__dirname, "..", "mods", "inbox", "main.js"), "utf8").replace(/\r\n/g, "\n");
-  assert.match(src, /const OTHER_LABEL = "PO 모름"/);
+  assert.match(src, /const OTHER_LABEL = "중재자 모름"/);
   assert.match(src, /child\(v\.solo \? "터미널" : "PO"\)\)\n\s+\.children\(this\.roomRows\(v\)/); // #90: "터미널" in solo mode
   assert.match(src, /세션: \$\{x\.title\}/);
   assert.doesNotMatch(src, /label: "기타"|OTHER_LABEL = "기타"/);

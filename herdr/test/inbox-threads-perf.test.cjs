@@ -181,7 +181,8 @@ test("UI: 받은함은 기본 줄 + '지난 스레드' 접기를 그리고 머�
   assert.match(it, /inboxSplit\(inboxOrder\(parts\.flat\(\)\), live\)/);
   assert.doesNotMatch(it, /this\.dataGen/); // no rebuild on a change anywhere
   const iv = grabM("  inboxView(t, v, cx) {", "  // The UI mode's whole screen");
-  assert.match(iv, /const \{ rows, past \} = this\.inboxThreads\(v\)/);
+  assert.match(iv, /const all = this\.inboxThreads\(v\)/);
+  assert.match(iv, /const rows = inboxFilter\(all\.rows, fk\), past = inboxFilter\(all\.past, fk\)/); // #226
   assert.match(iv, /지난 스레드 \$\{past\.length\}개/);
   assert.match(iv, /this\.inPast = !pastOpen/);
   assert.match(iv, /rows\.length \? `스레드 \$\{rows\.length\}개` : ""/);

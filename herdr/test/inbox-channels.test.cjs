@@ -328,7 +328,7 @@ test("dedupeChannels: one channel per resolved po; the one whose own po is not a
   const out = I.dedupeChannels([ch("a", "old1"), ch("n", null), ch("m", null), ch("z", "other")], alias);
   assert.deepEqual(out.map((c) => [c.id, c.po]), [["a", "new"], ["n", null], ["m", null], ["z", "other"]]); // po resolved, no-po channels all kept, order kept
   assert.deepEqual(I.dedupeChannels(undefined, undefined), []);
-  assert.match(read("main.js"), /return dedupeChannels\(liveChannels\(cleanChannels\(this\.data\?\.channels\)\), alias\);/);
+  assert.match(read("main.js"), /const base = dedupeChannels\(liveChannels\(cleanChannels\(this\.data\?\.channels\)\), alias\);/);
 });
 
 test("channels.json lock: EPERM / EBUSY are retried like EEXIST; another open error is a distinct 'cannot write' answer", () => {
