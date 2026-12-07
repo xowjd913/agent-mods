@@ -296,7 +296,7 @@ test("channelLeaders: a merged-away room's leaders belong to the channel of its 
 test("#219 main.js: channels resolve po through the room alias, migration skips off rooms and sets its key after a write, remote spaces are not checked", () => {
   const mj = read("main.js");
   const between = (from, to) => { const i = mj.search(from); const j = mj.indexOf(to, i); assert.ok(i >= 0 && j > i); return mj.slice(i, j); };
-  assert.match(between(/^  chans\(terms\) \{/m, "\n  // The channels on screen"), /roomAlias\(terms\)[\s\S]*alias\[c\.po\]/);
+  assert.match(between(/^  chans\(terms\) \{/m, "\n  // The channels on screen"), /roomAlias\(terms\)[\s\S]*dedupeChannels\(cleanChannels\(this\.data\?\.channels\), alias\)/);
   assert.match(between(/^  chCur\(v\) \{/m, "\n  // Does the body"), /this\.chans\(v\.terms\)/);
   const mig = between(/^  chMigrate\(cx\) \{/m, "\n  // ---- parts");
   assert.match(mig, /!x\.off/);
@@ -307,4 +307,63 @@ test("#219 main.js: channels resolve po through the room alias, migration skips 
   assert.match(sp, /includes\("\/"\)[\s\S]*return null/); // a PO on another machine: nothing to check
   assert.doesNotMatch(mj, /spaceMissing\([^)]*liveSpaces/);
   assert.match(mj, /channelLeaders\(sel, v\.terms, this\.data\?\.leaders, namesMemo\(\), this\.roomAlias\(v\.terms\)\)/);
+});
+
+// ---- review fixes (#219)
+test("every marked block (// name:begin .. // name:end, also names with # or -) is byte-identical in inbox.cjs and main.js", () => {
+  const a = read("inbox.cjs"), b = read("main.js");
+  const names = (s) => [...s.matchAll(/^\/\/ ([#\w.-]+):begin$/gm)].map((m) => m[1]);
+  const cut = (s, n) => { const i = s.indexOf(`// ${n}:begin`), j = s.indexOf(`// ${n}:end`); assert.ok(i >= 0 && j > i, n); return s.slice(i, j); };
+  const both = names(a).filter((n) => names(b).includes(n));
+  assert.ok(both.includes("#219-nav") && both.includes("#219-threads"), both.join());
+  for (const n of both) assert.equal(cut(a, n), cut(b, n), n);
+});
+
+test("dedupeChannels: one channel per resolved po; the one whose own po is not aliased wins, else the first", () => {
+  const ch = (id, po) => ({ id, name: id, space: null, po });
+  const alias = { old1: "new", old2: "new" };
+  assert.deepEqual(I.dedupeChannels([ch("a", "old1"), ch("b", "new")], alias).map((c) => c.id), ["b"]); // own record beats the merged-away one
+  assert.deepEqual(I.dedupeChannels([ch("b", "new"), ch("a", "old1")], alias).map((c) => c.id), ["b"]);
+  assert.deepEqual(I.dedupeChannels([ch("a", "old1"), ch("c", "old2")], alias).map((c) => c.id), ["a"]); // both aliased: the first
+  const out = I.dedupeChannels([ch("a", "old1"), ch("n", null), ch("m", null), ch("z", "other")], alias);
+  assert.deepEqual(out.map((c) => [c.id, c.po]), [["a", "new"], ["n", null], ["m", null], ["z", "other"]]); // po resolved, no-po channels all kept, order kept
+  assert.deepEqual(I.dedupeChannels(undefined, undefined), []);
+  assert.match(read("main.js"), /return dedupeChannels\(cleanChannels\(this\.data\?\.channels\), alias\);/);
+});
+
+test("channels.json lock: EPERM / EBUSY are retried like EEXIST; another open error is a distinct 'cannot write' answer", () => {
+  const d = tmp();
+  const real = fs.openSync;
+  let n = 0;
+  try {
+    fs.openSync = (p, ...a) => { if (String(p).endsWith(".lock") && n++ < 3) throw Object.assign(new Error("x"), { code: n === 2 ? "EBUSY" : "EPERM" }); return real(p, ...a); };
+    assert.equal(I.withChannelsLock(d, () => "ran"), "ran");
+    assert.equal(n, 4); // three busy answers, then the real create
+    fs.openSync = (p, ...a) => { if (String(p).endsWith(".lock")) throw Object.assign(new Error("x"), { code: "EACCES" }); return real(p, ...a); };
+    const t0 = Date.now();
+    const r = I.addChannelFile(d, { name: "Dev" });
+    assert.ok(Date.now() - t0 < 500, "no waiting for a lock that can never be taken");
+    assert.match(r.error, /쓸 수 없/); assert.doesNotMatch(r.error, /쓰는 중/);
+    assert.match(I.migrateChannelsFile(d, [{ id: "p", name: "P" }]).error, /쓸 수 없/);
+    assert.deepEqual(I.withChannelsLock(d, () => "ran"), { lockError: r.error });
+  } finally { fs.openSync = real; fs.rmSync(d, { recursive: true, force: true }); }
+});
+
+test("channels.json lock: several writers meeting one stale lock all get in, one after another, and no lock or stale file is left", async () => {
+  const d = tmp();
+  const lock = `${cj(d)}.lock`;
+  fs.writeFileSync(lock, "9999");
+  const old = new Date(Date.now() - 60000);
+  fs.utimesSync(lock, old, old);
+  const code = `const I=require(${JSON.stringify(path.join(__dirname, "../mods/inbox/inbox.cjs"))});const r=I.addChannelFile(${JSON.stringify(d)},{name:process.argv[1]});process.stdout.write(r.error||"ok");`;
+  const { spawn } = require("node:child_process");
+  const run = (name) => new Promise((res) => { let out = ""; const c = spawn(process.execPath, ["-e", code, name]); c.stdout.on("data", (b) => { out += b; }); c.on("close", () => res(out)); });
+  const outs = await Promise.all(["a", "b", "c", "d", "e"].map(run));
+  assert.deepEqual(outs, ["ok", "ok", "ok", "ok", "ok"]);
+  assert.deepEqual(JSON.parse(fs.readFileSync(cj(d), "utf8")).channels.map((c) => c.name).sort(), ["a", "b", "c", "d", "e"]); // no lost update
+  assert.deepEqual(fs.readdirSync(d).filter((f) => /\.lock/.test(f)), []);
+  fs.rmSync(d, { recursive: true, force: true });
+  const src = fs.readFileSync(path.join(__dirname, "../mods/inbox/inbox.cjs"), "utf8");
+  assert.match(src, /fs\.renameSync\(lock, gone\)/); // the takeover renames (atomic) instead of unlinking the lock path
+  assert.doesNotMatch(src.slice(src.indexOf("function withChannelsLock"), src.indexOf("function migrateChannelsFile")), /unlinkSync\(lock\); continue/);
 });

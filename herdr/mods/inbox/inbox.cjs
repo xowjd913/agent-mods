@@ -3573,6 +3573,20 @@ function channelStat(channel, tabs) {
   const tab = channel?.po ? (tabs ?? []).find((x) => x.id === channel.po) : null;
   return { unread: tab?.unread ?? 0, n: tab?.n ?? 0, blocked: Boolean(tab?.blocked), off: Boolean(tab?.off), live: Boolean(tab) && !tab.off };
 }
+// Each channel's `po` resolved through the room alias (#192: a merged-away room follows the room it was merged into). Two channels can then share one po: keep one per
+// resolved po, preferring the channel whose own stored po is not aliased (the newest room's own record), else the first. Channels without a po are all kept, in order.
+function dedupeChannels(channels, alias) {
+  const al = alias ?? {};
+  const out = [];
+  for (const c of channels ?? []) {
+    const moved = Boolean(c.po) && Object.hasOwn(al, c.po);
+    const r = moved ? { ...c, po: al[c.po] } : c;
+    const i = r.po ? out.findIndex((x) => x.r.po === r.po) : -1;
+    if (i < 0) out.push({ r, moved });
+    else if (out[i].moved && !moved) out[i] = { r, moved };
+  }
+  return out.map((x) => x.r);
+}
 // #219-nav:end
 
 // #219: channels.json on disk (the file side of the block above; main.js writes it only through the `channels-*` subcommands below).
@@ -3603,24 +3617,34 @@ function writeChannels(dir, channels, top = {}) {
     return true;
   } catch { return false; }
 }
-// A lock file next to channels.json (created with O_EXCL; one older than LOCK_STALE_MS is a dead writer's and is taken over) around read-modify-write. Waits up to ~1 s.
-// -> fn()'s result, or null when the lock could not be taken (the caller reports it).
+// A lock file next to channels.json (created with O_EXCL; one older than CHANNELS_LOCK_STALE_MS is a dead writer's and is taken over) around read-modify-write. Waits up to ~1 s.
+// A stale lock is taken over by renaming it to a unique name: only the rename's winner removes it and retries, a loser just keeps waiting (two takers never delete a fresh lock).
+// EEXIST (and EPERM / EBUSY, which Windows gives for a lock that is held) = busy, retry; any other open error (no permission, read-only disk, ...) = the file cannot be written.
+// -> fn()'s result; null when the lock stayed taken for the wait (the caller says CHANNELS_BUSY); {lockError: CHANNELS_NOWRITE} at once when the file cannot be written.
 const CHANNELS_LOCK_STALE_MS = 10000;
+const CHANNELS_BUSY = "다른 곳에서 채널 파일을 쓰는 중입니다. 잠시 뒤 다시 해 주세요.";
+const CHANNELS_NOWRITE = "채널 파일을 쓸 수 없습니다. 폴더 권한을 확인하세요.";
 function withChannelsLock(dir, fn) {
   const lock = `${channelsFile(dir)}.lock`;
   try { fs.mkdirSync(dir, { recursive: true, mode: 0o700 }); } catch {}
   let fd = -1;
   for (let i = 0; i < 40 && fd < 0; i++) {
     try { fd = fs.openSync(lock, "wx", 0o600); } catch (e) {
-      if (e?.code !== "EEXIST") return null;
-      try { if (Date.now() - fs.statSync(lock).mtimeMs > CHANNELS_LOCK_STALE_MS) { fs.unlinkSync(lock); continue; } } catch {}
+      if (!["EEXIST", "EPERM", "EBUSY"].includes(e?.code)) return { lockError: CHANNELS_NOWRITE };
+      try {
+        if (Date.now() - fs.statSync(lock).mtimeMs > CHANNELS_LOCK_STALE_MS) {
+          const gone = `${lock}.stale-${process.pid}-${Math.random().toString(36).slice(2, 10)}`;
+          fs.renameSync(lock, gone); // atomic: one taker wins, the others get ENOENT
+          try { fs.unlinkSync(gone); } catch {}
+          continue;
+        }
+      } catch {}
       Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 25);
     }
   }
   if (fd < 0) return null;
   try { return fn(); } finally { try { fs.closeSync(fd); } catch {} try { fs.unlinkSync(lock); } catch {} }
 }
-const CHANNELS_BUSY = "다른 곳에서 채널 파일을 쓰는 중입니다. 잠시 뒤 다시 해 주세요.";
 // Read, add one channel per room that has none, write only when something was added. -> {channels, changed, ok, error?} (ok false: nothing was written)
 function migrateChannelsFile(dir, rooms, now = Date.now()) {
   const r = withChannelsLock(dir, () => {
@@ -3630,7 +3654,7 @@ function migrateChannelsFile(dir, rooms, now = Date.now()) {
     if (next === cur.channels) return { channels: cur.channels, changed: false, ok: true };
     return { channels: next, changed: true, ok: writeChannels(dir, next, cur.top) };
   });
-  return r ?? { channels: readChannels(dir), changed: false, ok: false, error: CHANNELS_BUSY };
+  return r && !r.lockError ? r : { channels: readChannels(dir), changed: false, ok: false, error: r?.lockError ?? CHANNELS_BUSY };
 }
 // Read, create one channel, write. -> {channels, channel?, error?}
 function addChannelFile(dir, spec, now = Date.now()) {
@@ -3641,7 +3665,7 @@ function addChannelFile(dir, spec, now = Date.now()) {
     if (c.error) return { channels: cur.channels, error: c.error };
     return writeChannels(dir, c.channels, cur.top) ? { channels: c.channels, channel: c.channel } : { channels: cur.channels, error: "채널 파일을 쓰지 못했습니다." };
   });
-  return r ?? { channels: readChannels(dir), error: CHANNELS_BUSY };
+  return r && !r.lockError ? r : { channels: readChannels(dir), error: r?.lockError ?? CHANNELS_BUSY };
 }
 // #219-threads:begin
 // A leader's thread inside a channel (= a room): its reports, the person's lines to it and the PO's lines about it (leaderEntries), oldest first.
@@ -4044,7 +4068,7 @@ function openPath(raw, platform = process.platform) {
 }
 module.exports = { PATH_CODE_LINK, pathSpans, pathUrl, pathFromUrl, linkPathsMd, openPathResolve, openPathPlan, openPathCommand, openPath, ROLES, roleOf, leaderAbove, STEP_MAX, stepLine, stepFromGet, stepTargets, subRunning, elapsedText, subBubble, subSummary, SUB_TASK_MAX, crewRows, taskId, isDoneCard, doneResult, foldRuns, foldLabel, fwdHash, fwdMarks, ROOM_W_MIN, ROOM_W_MAX, ROOM_W_KEY, roomWidth, soloMode, soloTerm, soloRooms, STOP_LOCK_MS, stopBlock, stopLocked, stopKey, stopWorking, hookProved, initial, cutPoint, cutHead, cutTail, wellFormed, CLIP_TEXT_MAX, clipText, bangCommand, shellIntent, SHELL_TIMEOUT_MS, SHELL_OUT_MAX, SHELL_TIMEOUT_NOTE, shellClip, shellBubble, ghAccountLabel, runShell, promptInput, promptParse, DEFAULT_NAMES, setNames, plainNames, loadNames, isAgentName, isHubTerm, isAgentTerm, labelOf, mentionRe, COST_PRICES, COST_BIG_PROMPT, COST_READ_MAX, COST_IDS, COST_CACHE, PO_SESSION_DIR, modelKey, costTokens, costUsd, costFold, costFresh, costRead, subagentFiles, poSessionFile, sessionRecord, writePoSession, readPoSession, modelName, modelBadge, modelOf, readModel, collectModels, seedSessions, SEED_MAX, MODEL_CACHE, transcriptCwd, roomFolder, roomFolders, mergeRooms, mergePoData, poCosts, costLabel, costTip, handoffFile, readHandoff, HANDOFF_MAX, RESTART_STEPS, RESTART_WAIT_MS, RESTART_POLL_MS, RESTART_CLEAR_MS, RESTART_MARK, restartBlock, handoffAsk, restartConfirm, restartSteps, restartNoteFresh, restartPoll, restartSendResult, restartTerm, restartSendBlock, restartClearState, restartDraft, RESTART_DRAFT_MS, restartSubmitCheck, restartClearCheck, restartClaudeTerm, restartClaudeBlock, restartClaudeConfirm, restartClaudeLine, claudeAcctDir, CLAUDE_ACCT_ID, restartClaudeSteps, shellSendResult, claudeCwdOk, RESTART_REC_MS, SEND_PROOF_BACK_MS, USAGE_FILE, USAGE_REFRESH_MS, USAGE_STALE_MS, USAGE_WARN, USAGE_TRACK_W, USAGE_TRACK_H, usageFill, usageLeft, parseUsage, usageTip, usageFileName, USAGE_STORE, USAGE_LOGIN_CACHE, USAGE_ACCTS_MAX, USAGE_STATE_TEXT, usageAccounts, usageLogins, usageSegment, usageSegText, usageAccountsTip, unwrapTags, clipLong, moreLabel, LONG_LINES, LONG_CHARS, mdText, mdBlocks, MD_ITEM, IMG_TOTAL_MAX, pruneImages, diagAppend, DIAG_MAX, appRoot, imgRel, fitImg, bubbleWidth, imgSize, imageDims, imgDir, sniffExt, saveImage, importImage, clipImage, transcriptImages, pendingImagePids, MAX_IMG_BYTES, imgOk, imgLine, splitImgs, bubbleParts, MAX_IMGS, MAX_FILES, fileLine, FILE_LINE, fileOk, fileName, splitFiles, attachParts, sizeText, fileExt, sanitizeFileName, fileDir, saveFile, importFile, pruneFiles, clipFiles, parseUriList, MAX_FILE_BYTES, FILE_TOTAL_MAX, pinStep, CUT_MS, renderCut, PIN_SLACK, JUMP_MIN, jumpShown, INPUT_MAX_LINES, quietNow, ROW_DROP_LOG, ROW_MOVE, ROW_LOG_MS, sizeFollow, TEXT_FLOOR_MAX, textFloor, decisionFoldPlan, dropHeadLine, PO_OTHER, cleanPoId, poId, poProject, poList, poFile, leaderOwner, choosePick, composeChat, parseMention, enterIntent, needsNewline, strayBreak, imeHold, holdShown, strayHeld, editCore, strayAt, withoutAt, replacedAt, enterPending, atTextEnd, HELD_BREAK_MS, TL_GAP_MS, timeline, groupTimeline, unreadCount, roomUnread, tlMemoKey, tlRetime, seenNext, CHAT_FILTERS, filterEntries, filterCounts, decisionClosed, tlKey, tlFollow, atBottom, chatHtml, chatRecord, setChatStatus, mineNote, mineActs, ENTER_TTL_MS, liveStatus, badgeTurn, cleanText, promptTail, promptSame, PROMPT_TIMER, typingNow, workStates, typingLabel, LABEL_BLOCKED, LABEL_WORKING, LABEL_TEAM, LABEL_GRACE, selRangeOf, bubbleCap, chatColW, BUBBLE_SHARE, BUBBLE_SIDE, typingSync, leaderSaid, graceKey, busyAddrs, TYPING_GRACE_MS, statusSig, promptOptions, promptSig, inputHas, keepWaiting, snapBase, snapStep, SNAP_TTL_MS, tlId, CHAT_KINDS, CHAT_STATUS, dockTarget, decisionOptions, poRecommend, decisionLayout, decisionView, mdPlain, decisionHints, mentionQuery, slashQuery, slashMenu, SLASH_NATIVE, slashNative, TERM_PREVIEW_LINES, TERM_PREVIEW_MS, TERM_STUCK_HINT, termTail, termEscBlock, TERM_WIN_KEY, TERM_WIN_W, TERM_WIN_H, TERM_BAR_PX, TERM_WINDOW_HINT, termWindowSpec, termViewPlan, TERM_AREA_ID, termAreaPresent, slashFront, slashCommands, SLASH_BUILTIN, leaderMenu, chatTarget, parsePoLines, hookLine, readPo, markAnswered, waitingKind, leaderName, rememberNames, liveName, parseBody, toParts, escapeHtml, inlineSegs, linkLabel, linkRef, enrich, parseLines, openAsk, summarize, collect, findPo, answerLine, inboxDir, KINDS, pinCall, COST_KRW_RATE, COST_KRW_NOTE, sendFollow, SEND_FOLLOW_MS, settlePick, staleDrafts, PICK_GRACE_MS, DRAFT_GRACE_MS, DRAFT_KEY_MS, draftWiped, swapDraft, ROOM_DRAFTS_MAX, ROOM_ARCHIVE_DAYS, sessionBreaks, offRooms, claudeGone, entryLeader, roomLeaders, settleLeader, aliveLeaders, leaderEntries, roomWorking, REMOTE_CMD, REMOTE_POLLS, REMOTE_POLL_MS, remoteBlock, remoteScreen, remoteNote, SOLO_DIR, soloEnabled, readSolo, setSolo, SOLO_FLAG, soloFile, decisionGroups, groupAnswer, dropChat, REMOTE_DIR, remoteRecFile, termPid, procStart, bridgeState, readRemoteRec, clearRemote, markRemote, checkRemote, remoteRooms, FONT_BASE, FONT_KEY, FONT_MIN, FONT_MAX, fontOverride, fontScale, NOTICE_KINDS, isNotice, noticeText, hcSender, HC_REPORT_MS, hcMatch, hcSame, CHAT_DRAFT_FILE, DRAFT_FOCUS_MS, DRAFT_KEEP_MS, chatDraftPath, chatDraftSnap, chatDraftWrite, chatDraftRead, chatDraftPart, DRAFT_PART_STALE_MS, shellRunningText,
   // #219 channels (the #219-nav block + channels.json)
-  CHANNEL_NAME_MAX, channelName, cleanChannels, migrateChannels, createChannel, channelOfLeader, channelLeaders, inboxAll, spaceMissing, poSpaceId, channelRows, selectedChannel, channelStat, CHANNELS_FILE, channelsFile, readChannels, readChannelsState, writeChannels, withChannelsLock, migrateChannelsFile, addChannelFile,
+  CHANNEL_NAME_MAX, channelName, cleanChannels, migrateChannels, createChannel, channelOfLeader, channelLeaders, inboxAll, spaceMissing, poSpaceId, channelRows, selectedChannel, channelStat, dedupeChannels, CHANNELS_FILE, channelsFile, readChannels, readChannelsState, writeChannels, withChannelsLock, migrateChannelsFile, addChannelFile,
   // #219: leader threads in a channel
   threadsOf, threadRows, threadSendText, threadCommand, threadsRetime };
 

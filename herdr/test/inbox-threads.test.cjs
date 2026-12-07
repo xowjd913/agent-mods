@@ -211,8 +211,8 @@ test("스레드 UI: 스레드는 열린 방(threadRoom)을 기억하고 다른 �
   assert.match(grabM("  openInboxItem(e, c) {", "  // The pills of the sidebar rows"), /thread: lead, threadRoom: lead \? ch\?\.po \?\? null : null/);
   const sc = grabM("  sendChat(c) {", "  // The chat footer:");
   assert.match(sc, /const th0 = this\.nav\?\.thread/);
-  assert.match(sc, /th0 && v\.pick !== PO_OTHER && \(!th \|\| this\.nav\?\.threadRoom !== v\.pick\)/);
-  assert.ok(sc.indexOf("this.nav?.threadRoom !== v.pick") < sc.indexOf("chatTarget(terms, p.to, v.pick)")); // refused before any target is chosen
+  assert.match(sc, /th0 && v\.pick !== PO_OTHER && \(!th \|\| !this\.threadInRoom\(terms, v\.pick\)\)/); // #219 review: through the #192 alias
+  assert.ok(sc.indexOf("this.threadInRoom(terms, v.pick)") < sc.indexOf("chatTarget(terms, p.to, v.pick)")); // refused before any target is chosen
 });
 
 test("스레드 UI: 스레드 목록은 방 타임라인처럼 개수를 자르고 이전 보기를 둔다", () => {
@@ -225,4 +225,23 @@ test("스레드 UI: 스레드 목록은 방 타임라인처럼 개수를 자르�
 test("스레드 UI: 명령 줄(! /)은 스레드에서도 @리더 를 앞에 붙이지 않고 리더에게 보냄 표시도 하지 않는다", () => {
   const sc = grabM("  sendChat(c) {", "  // The chat footer:");
   assert.match(sc, /cmdLine = Boolean\(th\) && threadCommand\(raw\)/);
+});
+
+// ---- review fixes (#219): the thread's room follows a #192 merge; a thread on screen counts as drawn
+test("스레드: 방이 합쳐져도(별칭) 열린 스레드는 threadRoom 을 새 방으로 옮기고, sendChat 은 같은 별칭으로 비교한다", () => {
+  const vw = grabM("  view() {", "  markSeen() {");
+  assert.match(vw, /else if \(nt && this\.nav\.threadRoom !== pick\) this\.nav = \{ \.\.\.this\.nav, threadRoom: pick \}/);
+  const sc = grabM("  sendChat(c) {", "  // The chat footer:");
+  assert.match(sc, /!this\.threadInRoom\(terms, v\.pick\)/);
+  assert.doesNotMatch(sc, /this\.nav\?\.threadRoom !== v\.pick/); // no raw compare any more
+  assert.match(grabM("  threadInRoom(terms, pick) {", "  // The channels of the file"), /Object\.hasOwn\(alias, room\) \? alias\[room\] : room\) === pick/);
+});
+
+test("full(): drawnAt is set before the early return into mainShell, so a thread / Inbox / Agents view still counts as drawn", () => {
+  const f = grabM("  full(cx) {", "const strip = this.windowed");
+  const at = f.indexOf("this.drawnAt = Date.now()"), early = f.indexOf("return this.mainShell(");
+  assert.ok(at > 0 && early > at, "drawnAt before the mainShell return");
+  assert.equal((f.match(/this\.drawnAt = Date\.now\(\)/g) ?? []).length, 1);
+  const ms = grabM("  markSeen() {", "  setFilter(room, key, c) {");
+  assert.match(ms, /this\.markThread\(v\)/); // markSeen reads the thread on screen
 });

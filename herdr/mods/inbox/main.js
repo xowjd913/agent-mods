@@ -2326,6 +2326,20 @@ function channelStat(channel, tabs) {
   const tab = channel?.po ? (tabs ?? []).find((x) => x.id === channel.po) : null;
   return { unread: tab?.unread ?? 0, n: tab?.n ?? 0, blocked: Boolean(tab?.blocked), off: Boolean(tab?.off), live: Boolean(tab) && !tab.off };
 }
+// Each channel's `po` resolved through the room alias (#192: a merged-away room follows the room it was merged into). Two channels can then share one po: keep one per
+// resolved po, preferring the channel whose own stored po is not aliased (the newest room's own record), else the first. Channels without a po are all kept, in order.
+function dedupeChannels(channels, alias) {
+  const al = alias ?? {};
+  const out = [];
+  for (const c of channels ?? []) {
+    const moved = Boolean(c.po) && Object.hasOwn(al, c.po);
+    const r = moved ? { ...c, po: al[c.po] } : c;
+    const i = r.po ? out.findIndex((x) => x.r.po === r.po) : -1;
+    if (i < 0) out.push({ r, moved });
+    else if (out[i].moved && !moved) out[i] = { r, moved };
+  }
+  return out.map((x) => x.r);
+}
 // #219-nav:end
 // #219-threads:begin
 // A leader's thread inside a channel (= a room): its reports, the person's lines to it and the PO's lines about it (leaderEntries), oldest first.
@@ -3928,6 +3942,7 @@ export default class Inbox extends View {
     }
     const nt = this.nav?.thread; // #219: an open thread that no longer belongs here (the room was changed from the Dock or the pane, archived, the leader left it) closes
     if (nt && (aliasOf(this.nav.threadRoom ?? "") !== pick || !threads.some((x) => x.lead === nt))) this.nav = { ...this.nav, thread: null, threadRoom: null };
+    else if (nt && this.nav.threadRoom !== pick) this.nav = { ...this.nav, threadRoom: pick }; // #192: the room was merged into this one: the thread follows it (sendChat compares the same room)
     const cap = this.lastCap = MAX_ENTRIES + (this.moreN.get(pick) ?? 0);
     const rows = keep.filter((e, i) => i >= keep.length - cap || e.waiting);
     const entries = groupTimeline(foldRuns(rows, (k) => this.foldOpen.has(k), (e) => this.isOpen(e.s, e.it))); // #171: old announcements of a leader fold into one line
@@ -5562,7 +5577,7 @@ export default class Inbox extends View {
     if (v.tabs.find((x) => x.id === v.pick)?.off) { this.say(ROOM_OFF_HINT, true); c.notify(); return; } // #192: an off room takes no chat (its PO is gone)
     const known = v.pick === PO_OTHER ? [] : terms.filter((t) => isAgentName(t?.name) && leaderOwner(terms, t.name, t.address) === v.pick).map((t) => t.name);
     const th = v.pick === PO_OTHER ? "" : this.nav?.thread || ""; // #219: a send from an open leader thread is an "@<leader> text" line (the PO passes it on)
-    if (th0 && v.pick !== PO_OTHER && (!th || this.nav?.threadRoom !== v.pick)) { this.say("이 스레드는 지금 방의 것이 아니어서 닫혔습니다. 채널에서 다시 보내세요.", true); c.notify(); return; } // never "@<leader> ..." to another room's PO
+    if (th0 && v.pick !== PO_OTHER && (!th || !this.threadInRoom(terms, v.pick))) { this.say("이 스레드는 지금 방의 것이 아니어서 닫혔습니다. 채널에서 다시 보내세요.", true); c.notify(); return; } // never "@<leader> ..." to another room's PO
     let p, cmdLine = false;
     try { const raw = composeChat(this.chat.content()); cmdLine = Boolean(th) && threadCommand(raw); p = parseMention(th ? threadSendText(th, raw) || raw : raw, known); } catch { p = { empty: true }; }
     const att = attachParts(this.pics);
@@ -5807,10 +5822,15 @@ export default class Inbox extends View {
     if (remote) return null;
     try { const all = spaces(); return all ? all.map((s) => String(s.id)) : null; } catch { return null; }
   }
+  // #219: is the open thread's room the room on screen, through the #192 alias (the same compare view() makes)?
+  threadInRoom(terms, pick) {
+    const alias = this.roomAlias(terms), room = this.nav?.threadRoom ?? "";
+    return (Object.hasOwn(alias, room) ? alias[room] : room) === pick;
+  }
   // The channels of the file with each `po` resolved through the room alias (#192): a channel of a merged-away room follows the room it was merged into.
   chans(terms) {
     const alias = this.roomAlias(terms);
-    return cleanChannels(this.data?.channels).map((c) => (c.po && Object.hasOwn(alias, c.po) ? { ...c, po: alias[c.po] } : c));
+    return dedupeChannels(cleanChannels(this.data?.channels), alias);
   }
   // The channels on screen (the file's, plus a plain row for each live room not in the file yet) and the selected one.
   chCur(v) {
@@ -6728,9 +6748,9 @@ export default class Inbox extends View {
     this.phTl = 0;
     const v = this.view();
     this.syncRoom(v.pick); // the room can move by itself (a closed PO, the first pick): the box follows it
+    this.drawnAt = Date.now(); // a draw happened (also the shell below): drawing() stays true, so markSeen / markThread keep running
     if (this.mained && !v.solo && !this.mainNeedsRoom(v)) return this.mainShell(t, v, cx); // #219: the Agents panel, the Inbox view, a thread or a channel with no PO: no room column to build
     const tv1 = Date.now();
-    this.drawnAt = Date.now();
     const strip = this.windowed && this.narrow; // a narrow window: the rooms are a strip on top; the dock and a pane use the slim column when narrow
     const blocks = [];
     const at = new Map(); // spot key -> index in blocks (the direct children of the scroll list)
