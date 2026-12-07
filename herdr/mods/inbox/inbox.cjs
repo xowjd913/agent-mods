@@ -1156,7 +1156,7 @@ function poCosts(dir = inboxDir(), cacheDir = dir) {
 
 function collect(dir = inboxDir()) {
   let names = [];
-  try { names = fs.readdirSync(dir).filter((n) => n.endsWith(".jsonl") && n !== OLD_PO_FILE); } catch { return { at: new Date().toISOString(), dir, leaders: [], po: {}, solo: {}, soloOn: soloEnabled(dir), imgd: {}, cost: {}, models: {}, poModels: {}, root: appRoot(), names: plainNames(), profileError: PROFILE_ERROR }; }
+  try { names = fs.readdirSync(dir).filter((n) => n.endsWith(".jsonl") && n !== OLD_PO_FILE); } catch { return { at: new Date().toISOString(), dir, leaders: [], po: {}, solo: {}, soloOn: soloEnabled(dir), imgd: {}, cost: {}, models: {}, poModels: {}, channels: readChannels(dir), root: appRoot(), names: plainNames(), profileError: PROFILE_ERROR }; }
   const leaders = [];
   for (const n of names) {
     try {
@@ -1169,7 +1169,7 @@ function collect(dir = inboxDir()) {
   try { cost = poCosts(dir, path.join(appRoot(), "data", "inbox")); } catch {} // a failed cost read never takes the desk's data down
   let md = { models: {}, poModels: {} };
   try { md = collectModels(dir); } catch {} // a failed model read never takes the desk's data down
-  return { at: new Date().toISOString(), dir, root: appRoot(), leaders, po: readPo(dir), solo: readSolo(dir), soloOn: soloEnabled(dir), imgd: imageDims(), cost, models: md.models, poModels: md.poModels, names: plainNames(), profileError: PROFILE_ERROR };
+  return { at: new Date().toISOString(), dir, root: appRoot(), leaders, po: readPo(dir), channels: readChannels(dir), solo: readSolo(dir), soloOn: soloEnabled(dir), imgd: imageDims(), cost, models: md.models, poModels: md.poModels, names: plainNames(), profileError: PROFILE_ERROR };
 }
 
 // names:begin
@@ -3472,6 +3472,135 @@ function shellSendResult(r) {
   return { ok: false, why, detail };
 }
 // chat:end
+// #219-nav:begin
+// Channels (#219): a channel is a named place with an optional Herdr space and an optional PO (its room; the leaders of that PO are its agents). The list lives in
+// <inbox dir>/channels.json (docs/inbox-contract.md §14). Pure rules only: no file and no terminal is read here. This block is copied verbatim between the markers into
+// inbox/main.js (the mods cannot require a .cjs file); a test keeps the two copies identical.
+const CHANNEL_NAME_MAX = 40;
+// The channels of a parsed channels.json ({v:1, channels:[...]} or the bare array): only well-formed records, de-duplicated by id. A broken value is no channels.
+function cleanChannels(raw) {
+  const list = Array.isArray(raw) ? raw : Array.isArray(raw?.channels) ? raw.channels : [];
+  const out = [];
+  for (const c of list) {
+    const id = typeof c?.id === "string" ? c.id.trim() : "";
+    const name = typeof c?.name === "string" ? c.name.trim().slice(0, CHANNEL_NAME_MAX) : "";
+    if (!id || !name || out.some((x) => x.id === id)) continue;
+    out.push({ id, name, space: typeof c.space === "string" && c.space ? c.space : null, po: typeof c.po === "string" && c.po ? c.po : null, created: typeof c.created === "string" ? c.created : "" });
+  }
+  return out;
+}
+// Adds one channel per PO room that has none yet (`rooms` [{id, name, space}]; a channel has the room when its id or its po is the room's id). The array itself comes
+// back when nothing was added (callers compare by identity). Idempotent: two desks migrating the same file converge.
+function migrateChannels(channels, rooms, now = Date.now()) {
+  const list = cleanChannels(channels);
+  const next = list.slice();
+  for (const r of rooms ?? []) {
+    const id = typeof r?.id === "string" ? r.id.trim() : "";
+    if (!id || next.some((c) => c.id === id || c.po === id)) continue;
+    next.push({ id, name: String(r.name ?? "").trim().slice(0, CHANNEL_NAME_MAX) || id.slice(0, CHANNEL_NAME_MAX), space: typeof r.space === "string" && r.space ? r.space : null, po: id, created: new Date(Number(now) || Date.now()).toISOString() });
+  }
+  return next.length === list.length ? channels : next;
+}
+// A new channel: {channels: <the list with it>, channel} or {error} (a Korean reason). The name is trimmed, 1..CHANNEL_NAME_MAX chars, unique ignoring case; it only
+// names a place: no PO and no space is started (`po` is null until something is attached).
+function createChannel(channels, { name, space } = {}, now = Date.now()) {
+  const list = cleanChannels(channels);
+  const nm = String(name ?? "").trim();
+  if (!nm) return { error: "채널 이름을 입력하세요." };
+  if ([...nm].length > CHANNEL_NAME_MAX) return { error: `채널 이름은 ${CHANNEL_NAME_MAX}자 이하여야 합니다.` };
+  if (list.some((c) => c.name.toLowerCase() === nm.toLowerCase())) return { error: "같은 이름의 채널이 이미 있습니다." };
+  let id = "";
+  do { id = `ch-${Number(now).toString(36).slice(-5)}${Math.random().toString(36).slice(2, 6)}`; } while (list.some((c) => c.id === id));
+  const channel = { id, name: nm, space: typeof space === "string" && space ? space : null, po: null, created: new Date(Number(now) || Date.now()).toISOString() };
+  return { channels: [...list, channel], channel };
+}
+// The channel a leader reports into: the one whose po is the leader's PO (never inferred from the space).
+const channelOfLeader = (channels, leaderPo) => (leaderPo ? (channels ?? []).find((c) => c.po === leaderPo) ?? null : null);
+// The live leaders of a channel for the Agents panel: [{id (hc name), label, address, waiting ("decision"|"verify"|""), working, title (its latest report), ms}], waiting first.
+// `sums` = the collector's leaders (summaries), `memo` = the remembered names. A channel with no PO has none.
+function channelLeaders(channel, terms, sums, memo) {
+  if (!channel?.po) return [];
+  const out = [];
+  for (const t of terms ?? []) {
+    if (!isAgentName(t?.name)) continue;
+    const s = (sums ?? []).find((l) => l.leader === t.name) ?? (sums ?? []).find((l) => t.address && l.terminal === t.address);
+    if (leaderOwner(terms, t.name, t.address, s?.po) !== channel.po) continue;
+    const rep = (s?.items ?? []).find((it) => it.kind !== "answered");
+    out.push({ id: t.name, label: leaderName(t.name, t, memo), address: t.address, waiting: waitingKind(t), working: isWorking(t), title: rep?.title ?? "", ms: Number(rep?.ms) || 0 });
+  }
+  return out.sort((a, b) => (b.waiting ? 1 : 0) - (a.waiting ? 1 : 0) || a.label.localeCompare(b.label));
+}
+// Every channel's items in one list, newest first: [{...timeline entry, channel: <channel id>, key: "<channel id>|<key>"}]. `leaders` = [{s, owner}] and `poData` = {po: lines}
+// as view() builds them, `mine` the desk's own lines. A channel with no PO has none; session dividers and waiting placeholders are left out. At most `max`.
+function inboxAll(channels, leaders, poData, mine, now = 0, max = 100) {
+  const out = [];
+  for (const c of channels ?? []) {
+    if (!c?.po) continue;
+    for (const e of timeline(c.po, leaders, poData?.[c.po] ?? [], mine, [], now)) {
+      if (e.who === "sep" || e.wait) continue;
+      out.push({ ...e, channel: c.id, key: `${c.id}|${e.key}` });
+    }
+  }
+  return out.map((e, i) => ({ e, i })).sort((a, b) => b.e.ms - a.e.ms || a.i - b.i).slice(0, max).map((x) => x.e);
+}
+// A channel whose space is not among the live spaces (`liveIds` = the ids read from the host, null = could not read: then nothing is called missing).
+const spaceMissing = (channel, liveIds) => Boolean(channel?.space) && Array.isArray(liveIds) && !liveIds.includes(channel.space);
+// The space id a PO terminal runs in (its `herdr.space` label), "" when unknown.
+const poSpaceId = (terms, id) => String((terms ?? []).find((t) => id && poId(t) === id)?.labels?.["herdr.space"] ?? "");
+// The rows of the channel list: the channels, plus a plain row for every live room (`rooms` = the view's tabs) no channel has yet (a room whose migration is not written
+// yet, or "PO 모름"), so no room is ever hidden. Archived rooms get no row of their own.
+function channelRows(channels, rooms) {
+  const out = (channels ?? []).slice();
+  for (const r of rooms ?? []) {
+    if (!r?.id || r.archived || out.some((c) => c.id === r.id || c.po === r.id)) continue;
+    out.push({ id: r.id, name: String(r.label || r.id).slice(0, CHANNEL_NAME_MAX), space: null, po: r.id, created: "", virtual: true });
+  }
+  return out;
+}
+// The channel on screen: the one navigated to while it has no PO or its PO is the room on screen (`pick`); else the channel of that room; else the navigated one.
+function selectedChannel(rows, navChannel, pick) {
+  const nav = (rows ?? []).find((c) => c.id === navChannel) ?? null;
+  if (nav && (!nav.po || nav.po === pick)) return nav;
+  return (rows ?? []).find((c) => c.po && c.po === pick) ?? nav ?? (rows ?? [])[0] ?? null;
+}
+// What a channel row shows: the unread count, the waiting leaders, a blocked PO and an off one, read from the room (`tabs`) of its PO.
+function channelStat(channel, tabs) {
+  const tab = channel?.po ? (tabs ?? []).find((x) => x.id === channel.po) : null;
+  return { unread: tab?.unread ?? 0, n: tab?.n ?? 0, blocked: Boolean(tab?.blocked), off: Boolean(tab?.off), live: Boolean(tab) && !tab.off };
+}
+// #219-nav:end
+
+// #219: channels.json on disk (the file side of the block above; main.js writes it only through the `channels-*` subcommands below).
+const CHANNELS_FILE = "channels.json";
+const channelsFile = (dir = inboxDir()) => path.join(dir, CHANNELS_FILE);
+// The channels in the file; a missing, unreadable or broken file is no channels (it is never thrown, never rewritten here).
+function readChannels(dir = inboxDir()) {
+  try { return cleanChannels(JSON.parse(fs.readFileSync(channelsFile(dir), "utf8"))); } catch { return []; }
+}
+// Writes {v:1, channels} atomically (0600, folder 0700). True when written, false when the folder cannot be written.
+function writeChannels(dir, channels) {
+  try {
+    fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
+    const file = channelsFile(dir), tmp = `${file}.${process.pid}.tmp`;
+    fs.writeFileSync(tmp, `${JSON.stringify({ v: 1, channels: cleanChannels(channels) }, null, 2)}\n`, { mode: 0o600 });
+    fs.renameSync(tmp, file);
+    return true;
+  } catch { return false; }
+}
+// Read, add one channel per room that has none, write only when something was added. -> {channels, changed, ok}
+function migrateChannelsFile(dir, rooms, now = Date.now()) {
+  const cur = readChannels(dir);
+  const next = migrateChannels(cur, rooms, now);
+  if (next === cur) return { channels: cur, changed: false, ok: true };
+  return { channels: next, changed: true, ok: writeChannels(dir, next) };
+}
+// Read, create one channel, write. -> {channels, channel?, error?}
+function addChannelFile(dir, spec, now = Date.now()) {
+  const cur = readChannels(dir);
+  const r = createChannel(cur, spec, now);
+  if (r.error) return { channels: cur, error: r.error };
+  return writeChannels(dir, r.channels) ? { channels: r.channels, channel: r.channel } : { channels: cur, error: "채널 파일을 쓰지 못했습니다." };
+}
 // ---- #212: the "/" autocomplete list of the PO desk: Claude Code's commands and skills the PO can run, read from the Claude account folder.
 // Order = who wins a name clash: the project's own, the user's, an enabled plugin's, then the built-in commands.
 const SLASH_BUILTIN = {
@@ -3806,7 +3935,9 @@ function openPath(raw, platform = process.platform) {
   if (!ok && action === "open") return { action: "reveal", ok: run("reveal", real) };
   return { action, ok };
 }
-module.exports = { PATH_CODE_LINK, pathSpans, pathUrl, pathFromUrl, linkPathsMd, openPathResolve, openPathPlan, openPathCommand, openPath, ROLES, roleOf, leaderAbove, STEP_MAX, stepLine, stepFromGet, stepTargets, subRunning, elapsedText, subBubble, subSummary, SUB_TASK_MAX, crewRows, taskId, isDoneCard, doneResult, foldRuns, foldLabel, fwdHash, fwdMarks, ROOM_W_MIN, ROOM_W_MAX, ROOM_W_KEY, roomWidth, soloMode, soloTerm, soloRooms, STOP_LOCK_MS, stopBlock, stopLocked, stopKey, stopWorking, hookProved, initial, cutPoint, cutHead, cutTail, wellFormed, CLIP_TEXT_MAX, clipText, bangCommand, shellIntent, SHELL_TIMEOUT_MS, SHELL_OUT_MAX, SHELL_TIMEOUT_NOTE, shellClip, shellBubble, ghAccountLabel, runShell, promptInput, promptParse, DEFAULT_NAMES, setNames, plainNames, loadNames, isAgentName, isHubTerm, isAgentTerm, labelOf, mentionRe, COST_PRICES, COST_BIG_PROMPT, COST_READ_MAX, COST_IDS, COST_CACHE, PO_SESSION_DIR, modelKey, costTokens, costUsd, costFold, costFresh, costRead, subagentFiles, poSessionFile, sessionRecord, writePoSession, readPoSession, modelName, modelBadge, modelOf, readModel, collectModels, seedSessions, SEED_MAX, MODEL_CACHE, transcriptCwd, roomFolder, roomFolders, mergeRooms, mergePoData, poCosts, costLabel, costTip, handoffFile, readHandoff, HANDOFF_MAX, RESTART_STEPS, RESTART_WAIT_MS, RESTART_POLL_MS, RESTART_CLEAR_MS, RESTART_MARK, restartBlock, handoffAsk, restartConfirm, restartSteps, restartNoteFresh, restartPoll, restartSendResult, restartTerm, restartSendBlock, restartClearState, restartDraft, RESTART_DRAFT_MS, restartSubmitCheck, restartClearCheck, restartClaudeTerm, restartClaudeBlock, restartClaudeConfirm, restartClaudeLine, claudeAcctDir, CLAUDE_ACCT_ID, restartClaudeSteps, shellSendResult, claudeCwdOk, RESTART_REC_MS, SEND_PROOF_BACK_MS, USAGE_FILE, USAGE_REFRESH_MS, USAGE_STALE_MS, USAGE_WARN, USAGE_TRACK_W, USAGE_TRACK_H, usageFill, usageLeft, parseUsage, usageTip, usageFileName, USAGE_STORE, USAGE_LOGIN_CACHE, USAGE_ACCTS_MAX, USAGE_STATE_TEXT, usageAccounts, usageLogins, usageSegment, usageSegText, usageAccountsTip, unwrapTags, clipLong, moreLabel, LONG_LINES, LONG_CHARS, mdText, mdBlocks, MD_ITEM, IMG_TOTAL_MAX, pruneImages, diagAppend, DIAG_MAX, appRoot, imgRel, fitImg, bubbleWidth, imgSize, imageDims, imgDir, sniffExt, saveImage, importImage, clipImage, transcriptImages, pendingImagePids, MAX_IMG_BYTES, imgOk, imgLine, splitImgs, bubbleParts, MAX_IMGS, MAX_FILES, fileLine, FILE_LINE, fileOk, fileName, splitFiles, attachParts, sizeText, fileExt, sanitizeFileName, fileDir, saveFile, importFile, pruneFiles, clipFiles, parseUriList, MAX_FILE_BYTES, FILE_TOTAL_MAX, pinStep, CUT_MS, renderCut, PIN_SLACK, JUMP_MIN, jumpShown, INPUT_MAX_LINES, quietNow, ROW_DROP_LOG, ROW_MOVE, ROW_LOG_MS, sizeFollow, TEXT_FLOOR_MAX, textFloor, decisionFoldPlan, dropHeadLine, PO_OTHER, cleanPoId, poId, poProject, poList, poFile, leaderOwner, choosePick, composeChat, parseMention, enterIntent, needsNewline, strayBreak, imeHold, holdShown, strayHeld, editCore, strayAt, withoutAt, replacedAt, enterPending, atTextEnd, HELD_BREAK_MS, TL_GAP_MS, timeline, groupTimeline, unreadCount, roomUnread, tlMemoKey, tlRetime, seenNext, CHAT_FILTERS, filterEntries, filterCounts, decisionClosed, tlKey, tlFollow, atBottom, chatHtml, chatRecord, setChatStatus, mineNote, mineActs, ENTER_TTL_MS, liveStatus, badgeTurn, cleanText, promptTail, promptSame, PROMPT_TIMER, typingNow, workStates, typingLabel, LABEL_BLOCKED, LABEL_WORKING, LABEL_TEAM, LABEL_GRACE, selRangeOf, bubbleCap, chatColW, BUBBLE_SHARE, BUBBLE_SIDE, typingSync, leaderSaid, graceKey, busyAddrs, TYPING_GRACE_MS, statusSig, promptOptions, promptSig, inputHas, keepWaiting, snapBase, snapStep, SNAP_TTL_MS, tlId, CHAT_KINDS, CHAT_STATUS, dockTarget, decisionOptions, poRecommend, decisionLayout, decisionView, mdPlain, decisionHints, mentionQuery, slashQuery, slashMenu, SLASH_NATIVE, slashNative, TERM_PREVIEW_LINES, TERM_PREVIEW_MS, TERM_STUCK_HINT, termTail, termEscBlock, TERM_WIN_KEY, TERM_WIN_W, TERM_WIN_H, TERM_BAR_PX, TERM_WINDOW_HINT, termWindowSpec, termViewPlan, TERM_AREA_ID, termAreaPresent, slashFront, slashCommands, SLASH_BUILTIN, leaderMenu, chatTarget, parsePoLines, hookLine, readPo, markAnswered, waitingKind, leaderName, rememberNames, liveName, parseBody, toParts, escapeHtml, inlineSegs, linkLabel, linkRef, enrich, parseLines, openAsk, summarize, collect, findPo, answerLine, inboxDir, KINDS, pinCall, COST_KRW_RATE, COST_KRW_NOTE, sendFollow, SEND_FOLLOW_MS, settlePick, staleDrafts, PICK_GRACE_MS, DRAFT_GRACE_MS, DRAFT_KEY_MS, draftWiped, swapDraft, ROOM_DRAFTS_MAX, ROOM_ARCHIVE_DAYS, sessionBreaks, offRooms, claudeGone, entryLeader, roomLeaders, settleLeader, aliveLeaders, leaderEntries, roomWorking, REMOTE_CMD, REMOTE_POLLS, REMOTE_POLL_MS, remoteBlock, remoteScreen, remoteNote, SOLO_DIR, soloEnabled, readSolo, setSolo, SOLO_FLAG, soloFile, decisionGroups, groupAnswer, dropChat, REMOTE_DIR, remoteRecFile, termPid, procStart, bridgeState, readRemoteRec, clearRemote, markRemote, checkRemote, remoteRooms, FONT_BASE, FONT_KEY, FONT_MIN, FONT_MAX, fontOverride, fontScale, NOTICE_KINDS, isNotice, noticeText, hcSender, HC_REPORT_MS, hcMatch, hcSame, CHAT_DRAFT_FILE, DRAFT_FOCUS_MS, DRAFT_KEEP_MS, chatDraftPath, chatDraftSnap, chatDraftWrite, chatDraftRead, chatDraftPart, DRAFT_PART_STALE_MS, shellRunningText };
+module.exports = { PATH_CODE_LINK, pathSpans, pathUrl, pathFromUrl, linkPathsMd, openPathResolve, openPathPlan, openPathCommand, openPath, ROLES, roleOf, leaderAbove, STEP_MAX, stepLine, stepFromGet, stepTargets, subRunning, elapsedText, subBubble, subSummary, SUB_TASK_MAX, crewRows, taskId, isDoneCard, doneResult, foldRuns, foldLabel, fwdHash, fwdMarks, ROOM_W_MIN, ROOM_W_MAX, ROOM_W_KEY, roomWidth, soloMode, soloTerm, soloRooms, STOP_LOCK_MS, stopBlock, stopLocked, stopKey, stopWorking, hookProved, initial, cutPoint, cutHead, cutTail, wellFormed, CLIP_TEXT_MAX, clipText, bangCommand, shellIntent, SHELL_TIMEOUT_MS, SHELL_OUT_MAX, SHELL_TIMEOUT_NOTE, shellClip, shellBubble, ghAccountLabel, runShell, promptInput, promptParse, DEFAULT_NAMES, setNames, plainNames, loadNames, isAgentName, isHubTerm, isAgentTerm, labelOf, mentionRe, COST_PRICES, COST_BIG_PROMPT, COST_READ_MAX, COST_IDS, COST_CACHE, PO_SESSION_DIR, modelKey, costTokens, costUsd, costFold, costFresh, costRead, subagentFiles, poSessionFile, sessionRecord, writePoSession, readPoSession, modelName, modelBadge, modelOf, readModel, collectModels, seedSessions, SEED_MAX, MODEL_CACHE, transcriptCwd, roomFolder, roomFolders, mergeRooms, mergePoData, poCosts, costLabel, costTip, handoffFile, readHandoff, HANDOFF_MAX, RESTART_STEPS, RESTART_WAIT_MS, RESTART_POLL_MS, RESTART_CLEAR_MS, RESTART_MARK, restartBlock, handoffAsk, restartConfirm, restartSteps, restartNoteFresh, restartPoll, restartSendResult, restartTerm, restartSendBlock, restartClearState, restartDraft, RESTART_DRAFT_MS, restartSubmitCheck, restartClearCheck, restartClaudeTerm, restartClaudeBlock, restartClaudeConfirm, restartClaudeLine, claudeAcctDir, CLAUDE_ACCT_ID, restartClaudeSteps, shellSendResult, claudeCwdOk, RESTART_REC_MS, SEND_PROOF_BACK_MS, USAGE_FILE, USAGE_REFRESH_MS, USAGE_STALE_MS, USAGE_WARN, USAGE_TRACK_W, USAGE_TRACK_H, usageFill, usageLeft, parseUsage, usageTip, usageFileName, USAGE_STORE, USAGE_LOGIN_CACHE, USAGE_ACCTS_MAX, USAGE_STATE_TEXT, usageAccounts, usageLogins, usageSegment, usageSegText, usageAccountsTip, unwrapTags, clipLong, moreLabel, LONG_LINES, LONG_CHARS, mdText, mdBlocks, MD_ITEM, IMG_TOTAL_MAX, pruneImages, diagAppend, DIAG_MAX, appRoot, imgRel, fitImg, bubbleWidth, imgSize, imageDims, imgDir, sniffExt, saveImage, importImage, clipImage, transcriptImages, pendingImagePids, MAX_IMG_BYTES, imgOk, imgLine, splitImgs, bubbleParts, MAX_IMGS, MAX_FILES, fileLine, FILE_LINE, fileOk, fileName, splitFiles, attachParts, sizeText, fileExt, sanitizeFileName, fileDir, saveFile, importFile, pruneFiles, clipFiles, parseUriList, MAX_FILE_BYTES, FILE_TOTAL_MAX, pinStep, CUT_MS, renderCut, PIN_SLACK, JUMP_MIN, jumpShown, INPUT_MAX_LINES, quietNow, ROW_DROP_LOG, ROW_MOVE, ROW_LOG_MS, sizeFollow, TEXT_FLOOR_MAX, textFloor, decisionFoldPlan, dropHeadLine, PO_OTHER, cleanPoId, poId, poProject, poList, poFile, leaderOwner, choosePick, composeChat, parseMention, enterIntent, needsNewline, strayBreak, imeHold, holdShown, strayHeld, editCore, strayAt, withoutAt, replacedAt, enterPending, atTextEnd, HELD_BREAK_MS, TL_GAP_MS, timeline, groupTimeline, unreadCount, roomUnread, tlMemoKey, tlRetime, seenNext, CHAT_FILTERS, filterEntries, filterCounts, decisionClosed, tlKey, tlFollow, atBottom, chatHtml, chatRecord, setChatStatus, mineNote, mineActs, ENTER_TTL_MS, liveStatus, badgeTurn, cleanText, promptTail, promptSame, PROMPT_TIMER, typingNow, workStates, typingLabel, LABEL_BLOCKED, LABEL_WORKING, LABEL_TEAM, LABEL_GRACE, selRangeOf, bubbleCap, chatColW, BUBBLE_SHARE, BUBBLE_SIDE, typingSync, leaderSaid, graceKey, busyAddrs, TYPING_GRACE_MS, statusSig, promptOptions, promptSig, inputHas, keepWaiting, snapBase, snapStep, SNAP_TTL_MS, tlId, CHAT_KINDS, CHAT_STATUS, dockTarget, decisionOptions, poRecommend, decisionLayout, decisionView, mdPlain, decisionHints, mentionQuery, slashQuery, slashMenu, SLASH_NATIVE, slashNative, TERM_PREVIEW_LINES, TERM_PREVIEW_MS, TERM_STUCK_HINT, termTail, termEscBlock, TERM_WIN_KEY, TERM_WIN_W, TERM_WIN_H, TERM_BAR_PX, TERM_WINDOW_HINT, termWindowSpec, termViewPlan, TERM_AREA_ID, termAreaPresent, slashFront, slashCommands, SLASH_BUILTIN, leaderMenu, chatTarget, parsePoLines, hookLine, readPo, markAnswered, waitingKind, leaderName, rememberNames, liveName, parseBody, toParts, escapeHtml, inlineSegs, linkLabel, linkRef, enrich, parseLines, openAsk, summarize, collect, findPo, answerLine, inboxDir, KINDS, pinCall, COST_KRW_RATE, COST_KRW_NOTE, sendFollow, SEND_FOLLOW_MS, settlePick, staleDrafts, PICK_GRACE_MS, DRAFT_GRACE_MS, DRAFT_KEY_MS, draftWiped, swapDraft, ROOM_DRAFTS_MAX, ROOM_ARCHIVE_DAYS, sessionBreaks, offRooms, claudeGone, entryLeader, roomLeaders, settleLeader, aliveLeaders, leaderEntries, roomWorking, REMOTE_CMD, REMOTE_POLLS, REMOTE_POLL_MS, remoteBlock, remoteScreen, remoteNote, SOLO_DIR, soloEnabled, readSolo, setSolo, SOLO_FLAG, soloFile, decisionGroups, groupAnswer, dropChat, REMOTE_DIR, remoteRecFile, termPid, procStart, bridgeState, readRemoteRec, clearRemote, markRemote, checkRemote, remoteRooms, FONT_BASE, FONT_KEY, FONT_MIN, FONT_MAX, fontOverride, fontScale, NOTICE_KINDS, isNotice, noticeText, hcSender, HC_REPORT_MS, hcMatch, hcSame, CHAT_DRAFT_FILE, DRAFT_FOCUS_MS, DRAFT_KEEP_MS, chatDraftPath, chatDraftSnap, chatDraftWrite, chatDraftRead, chatDraftPart, DRAFT_PART_STALE_MS, shellRunningText,
+  // #219 channels (the #219-nav block + channels.json)
+  CHANNEL_NAME_MAX, cleanChannels, migrateChannels, createChannel, channelOfLeader, channelLeaders, inboxAll, spaceMissing, poSpaceId, channelRows, selectedChannel, channelStat, CHANNELS_FILE, channelsFile, readChannels, writeChannels, migrateChannelsFile, addChannelFile };
 
 if (require.main === module) {
   // `node inbox.cjs`            -> the panel's data (JSON)
@@ -3816,6 +3947,7 @@ if (require.main === module) {
   // `node inbox.cjs draft-read` -> {rooms, focus} of the saved chat draft (#138); `draft-write <json {rooms, focus}>` saves it (no draft and no focus removes the file); `draft-part <id> <i>/<n> <piece>` saves a long one in pieces (#147)
   // `node inbox.cjs subagents` -> {<terminal id>: [{id, type, state, started, ended}]} the subagents each terminal's session runs or just ran (#160; written by po-hook via subagents.cjs)
   // `node inbox.cjs open-path <path>` -> {action: open|folder|reveal|parent|none, ok}: what a click on a path link in a bubble did (#202)
+  // `node inbox.cjs channels-migrate <json rooms>` / `channel-add <name> [space id]` -> channels.json (#219)
   // `node inbox.cjs addimg <f>` -> {"path": <saved copy of the picture file f>|null}
   // `node inbox.cjs addfile <f>` -> {path, name, size} of the saved copy of the (non-picture) file f, or {path: null}; `node inbox.cjs clipfiles` -> {paths: [...]} the files on the clipboard (#179)
   const [cmd, arg] = process.argv.slice(2);
@@ -3843,5 +3975,7 @@ if (require.main === module) {
   else if (cmd === "slashcmds") { let r = []; try { r = slashCommands(arg, process.argv[4] ?? ""); } catch {} process.stdout.write(JSON.stringify(r)); } // #212: the "/" menu list [{name, desc, src}] for the account folder (arg, "" = default) and project folder
   else if (cmd === "room-folders") process.stdout.write(JSON.stringify(roomFolders(inboxDir()))); // #192: {po id: folder of its last session}
   else if (cmd === "subagents") { let r = {}; try { r = require("./subagents.cjs").readAll(inboxDir()); } catch {} process.stdout.write(JSON.stringify(r)); } // {<terminal id>: [{id, type, state, started, ended}]} (#160)
+  else if (cmd === "channels-migrate") { let r = { channels: readChannels(), changed: false, ok: false }; try { r = migrateChannelsFile(inboxDir(), JSON.parse(arg)); } catch {} process.stdout.write(JSON.stringify(r)); } // #219: add a channel for each PO room [{id, name, space}] that has none -> {channels, changed, ok}
+  else if (cmd === "channel-add") { let r = { channels: readChannels(), error: "채널을 만들지 못했습니다." }; try { r = addChannelFile(inboxDir(), { name: arg, space: process.argv[4] ?? "" }); } catch {} process.stdout.write(JSON.stringify(r)); } // #219: `channel-add <name> [space id]` -> {channels, channel} or {channels, error}
   else process.stdout.write(JSON.stringify(collect()));
 }

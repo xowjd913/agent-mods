@@ -1,0 +1,160 @@
+// #219: channels (channels.json, migration, create, the Agents list, the all-channel Inbox) and the #219-nav block copied into main.js.
+require("./helpers/po-home.cjs"); // a PO machine: the default names (lead-*, role=po)
+const test = require("node:test");
+const assert = require("node:assert/strict");
+const fs = require("node:fs");
+const os = require("node:os");
+const path = require("node:path");
+const { spawnSync } = require("node:child_process");
+const I = require("../mods/inbox/inbox.cjs");
+const tmp = () => fs.mkdtempSync(path.join(os.tmpdir(), "inbox-channels-"));
+const read = (f) => fs.readFileSync(path.join(__dirname, "../mods/inbox", f), "utf8").replace(/\r\n/g, "\n");
+const block = (src) => src.slice(src.indexOf("// #219-nav:begin"), src.indexOf("// #219-nav:end"));
+
+test("the #219-nav block is the same in inbox.cjs and main.js", () => {
+  const a = block(read("inbox.cjs")), b = block(read("main.js"));
+  assert.ok(a.length > 500);
+  assert.equal(a, b);
+  assert.equal((read("main.js").match(/\/\/ #219-nav:begin/g) ?? []).length, 1);
+});
+
+test("cleanChannels: keeps well-formed records only, trims and cuts names, drops duplicate ids", () => {
+  const out = I.cleanChannels({ v: 1, channels: [{ id: "a", name: "  Dev  ", space: "s1", po: "p1", created: "t" }, { id: "a", name: "dup" }, { id: "", name: "x" }, { id: "b", name: "" }, { id: "c", name: "x".repeat(60) }, null, "str"] });
+  assert.deepEqual(out.map((c) => c.id), ["a", "c"]);
+  assert.equal(out[0].name, "Dev");
+  assert.equal(out[1].name.length, I.CHANNEL_NAME_MAX);
+  assert.equal(out[1].space, null); assert.equal(out[1].po, null);
+  assert.deepEqual(I.cleanChannels(undefined), []);
+  assert.deepEqual(I.cleanChannels({ channels: "no" }), []);
+  assert.equal(I.cleanChannels([{ id: "z", name: "n" }]).length, 1); // the bare array is accepted
+});
+
+test("migrateChannels: one channel per PO room not yet present (id = po id), idempotent, same array when nothing is added", () => {
+  const rooms = [{ id: "po1", name: "Alpha", space: "sp1" }, { id: "po2", name: "Beta" }];
+  const a = I.migrateChannels([], rooms, Date.UTC(2026, 0, 1));
+  assert.deepEqual(a.map((c) => [c.id, c.name, c.space, c.po]), [["po1", "Alpha", "sp1", "po1"], ["po2", "Beta", null, "po2"]]);
+  assert.equal(a[0].created, "2026-01-01T00:00:00.000Z");
+  assert.equal(I.migrateChannels(a, rooms), a); // nothing to add: the very same array
+  const own = [{ id: "ch-1", name: "Mine", space: null, po: "po1", created: "" }]; // a channel that already has that PO counts
+  assert.deepEqual(I.migrateChannels(own, rooms).map((c) => c.id), ["ch-1", "po2"]);
+  assert.equal(I.migrateChannels([], [{ id: "p", name: "" }])[0].name, "p"); // no name: the id
+  assert.deepEqual(I.migrateChannels(undefined, undefined), undefined);
+});
+
+test("createChannel: trimmed unique name (case-insensitive), at most 40 chars, id ch-..., no PO", () => {
+  const ex = [{ id: "po1", name: "Alpha", space: null, po: "po1", created: "" }];
+  assert.match(I.createChannel(ex, { name: " 새 채널 ", space: "sp9" }).channel.id, /^ch-[a-z0-9]+$/);
+  const r = I.createChannel(ex, { name: " 새 채널 ", space: "sp9" });
+  assert.equal(r.channel.name, "새 채널"); assert.equal(r.channel.space, "sp9"); assert.equal(r.channel.po, null);
+  assert.deepEqual(r.channels.map((c) => c.id), ["po1", r.channel.id]);
+  assert.equal(I.createChannel(ex, { name: "  " }).error, "채널 이름을 입력하세요.");
+  assert.equal(I.createChannel(ex, {}).error, "채널 이름을 입력하세요.");
+  assert.match(I.createChannel(ex, { name: "x".repeat(41) }).error, /40자/);
+  assert.equal(I.createChannel(ex, { name: "x".repeat(40) }).channel.name.length, 40);
+  assert.match(I.createChannel(ex, { name: "ALPHA" }).error, /같은 이름/);
+  assert.equal(I.createChannel(ex, { name: "n", space: "" }).channel.space, null); // "스페이스 없음"
+  assert.notEqual(I.createChannel(ex, { name: "a" }, 1).channel.id, I.createChannel(ex, { name: "b" }, 1).channel.id);
+});
+
+test("channels.json: read/write helpers tolerate a missing or broken file; write is atomic 0600 under inboxDir()", () => {
+  const d = tmp();
+  assert.deepEqual(I.readChannels(d), []);
+  fs.writeFileSync(path.join(d, "channels.json"), "{not json");
+  assert.deepEqual(I.readChannels(d), []);
+  const add = I.addChannelFile(d, { name: "Dev", space: "s1" });
+  assert.equal(add.channel.name, "Dev");
+  assert.deepEqual(I.readChannels(d).map((c) => c.name), ["Dev"]);
+  const file = JSON.parse(fs.readFileSync(path.join(d, "channels.json"), "utf8"));
+  assert.equal(file.v, 1);
+  if (process.platform !== "win32") assert.equal(fs.statSync(path.join(d, "channels.json")).mode & 0o777, 0o600);
+  assert.match(I.addChannelFile(d, { name: "dev" }).error, /같은 이름/);
+  const m = I.migrateChannelsFile(d, [{ id: "po1", name: "A", space: "s2" }]);
+  assert.equal(m.changed, true); assert.equal(m.ok, true);
+  assert.equal(I.migrateChannelsFile(d, [{ id: "po1", name: "A" }]).changed, false);
+  assert.deepEqual(I.readChannels(d).map((c) => c.id).slice(1), ["po1"]);
+  assert.equal(I.writeChannels(path.join(d, "channels.json", "x"), []), false); // a folder that cannot be made: false, no throw
+  process.env.HERDR_INBOX_DIR = d;
+  try { assert.equal(I.channelsFile(), path.join(d, "channels.json")); assert.equal(I.collect(d).channels.length, 2); } finally { delete process.env.HERDR_INBOX_DIR; }
+  fs.rmSync(d, { recursive: true, force: true });
+});
+
+test("the CLI: channel-add and channels-migrate write the file; a bad argument changes nothing", () => {
+  const d = tmp();
+  const run = (...a) => JSON.parse(spawnSync(process.execPath, [path.join(__dirname, "../mods/inbox/inbox.cjs"), ...a], { env: { ...process.env, HERDR_INBOX_DIR: d }, encoding: "utf8" }).stdout);
+  assert.equal(run("channel-add", "Dev", "sp1").channel.space, "sp1");
+  assert.match(run("channel-add", "Dev").error, /같은 이름/);
+  assert.equal(run("channels-migrate", "not json").ok, false);
+  assert.equal(run("channels-migrate", JSON.stringify([{ id: "po1", name: "A" }])).changed, true);
+  assert.deepEqual(I.readChannels(d).map((c) => c.id).slice(1), ["po1"]);
+  fs.rmSync(d, { recursive: true, force: true });
+});
+
+const T = (name, extra = {}) => ({ name, address: `1:${name}`, title: "", labels: {}, status: "idle", ...extra });
+const PO = (id, extra = {}) => T(`po-${id}`, { labels: { role: "po", po: id, ...(extra.labels ?? {}) }, where: `Sp / PO · ${id}`, ...extra, address: `1:po-${id}` });
+const LEAD = (name, parent, extra = {}) => T(name, { parent, labels: { role: "leader", ...(extra.labels ?? {}) }, ...extra });
+const SUM = (leader, po, items) => ({ leader, terminal: `1:${leader}`, po, items, last: items[0] ?? null, open: null, ask: null });
+
+test("channelOfLeader: the channel whose po is the leader's PO, never by space", () => {
+  const ch = [{ id: "c1", name: "A", space: "sp1", po: null }, { id: "po1", name: "B", space: "sp1", po: "po1" }];
+  assert.equal(I.channelOfLeader(ch, "po1").id, "po1");
+  assert.equal(I.channelOfLeader(ch, "po9"), null);
+  assert.equal(I.channelOfLeader(ch, ""), null);
+  assert.equal(I.channelOfLeader(undefined, "po1"), null);
+});
+
+test("channelLeaders: live leaders of the channel's PO, waiting first, with the latest report title", () => {
+  const terms = [PO("p1"), PO("p2"), LEAD("lead-b", "1:po-p1", { status: "working", title: "리더 · 나중" }), LEAD("lead-a", "1:po-p1", { labels: { role: "leader", wait: "decision" }, title: "리더 · 먼저" }), LEAD("lead-z", "1:po-p2")];
+  const sums = [SUM("lead-b", "p1", [{ kind: "answered", title: "x", ms: 9 }, { kind: "done", title: "끝냈다", ms: 5 }]), SUM("lead-a", "p1", [{ kind: "decision", title: "고르세요", ms: 7 }])];
+  const out = I.channelLeaders({ id: "p1", name: "A", po: "p1" }, terms, sums, {});
+  assert.deepEqual(out.map((x) => [x.id, x.label, x.waiting, x.working, x.title]), [["lead-a", "먼저", "decision", false, "고르세요"], ["lead-b", "나중", "", true, "끝냈다"]]);
+  assert.deepEqual(I.channelLeaders({ id: "c", po: null }, terms, sums), []); // no PO: no agents
+  assert.deepEqual(I.channelLeaders({ id: "p2", po: "p2" }, terms, sums).map((x) => x.id), ["lead-z"]);
+  assert.deepEqual(I.channelLeaders({ id: "p3", po: "p3" }, [], sums), []);
+});
+
+test("inboxAll: items of every channel with a channel id, newest first, without dividers; a channel with no PO adds none", () => {
+  const leaders = [
+    { s: { leader: "lead-a", items: [{ kind: "done", ts: "2026-01-01T00:00:05Z", ms: Date.parse("2026-01-01T00:00:05Z"), title: "A done" }] }, owner: "p1" },
+    { s: { leader: "lead-b", items: [{ kind: "done", ts: "2026-01-01T00:00:09Z", ms: Date.parse("2026-01-01T00:00:09Z"), title: "B done" }] }, owner: "p2" },
+  ];
+  const poData = { p1: [{ ts: "2026-01-01T00:00:07Z", ms: Date.parse("2026-01-01T00:00:07Z"), kind: "say", text: "po says" }], p2: [] };
+  const mine = [{ po: "p2", ms: Date.parse("2026-01-01T00:00:08Z"), at: 0, text: "my line", status: "sent", ts: "2026-01-01T00:00:08Z" }];
+  const ch = [{ id: "p1", name: "A", po: "p1" }, { id: "p2", name: "B", po: "p2" }, { id: "ch-x", name: "C", po: null }];
+  const out = I.inboxAll(ch, leaders, poData, mine, Date.parse("2026-01-01T01:00:00Z"));
+  assert.deepEqual(out.map((e) => [e.channel, e.who]), [["p2", "l:lead-b"], ["p2", "me"], ["p1", "po"], ["p1", "l:lead-a"]]);
+  assert.ok(out.every((e) => e.key.startsWith(`${e.channel}|`)));
+  assert.equal(I.inboxAll(ch, leaders, poData, mine, 0, 2).length, 2);
+  assert.deepEqual(I.inboxAll([], leaders, poData, mine), []);
+  assert.deepEqual(I.inboxAll(undefined, undefined, undefined, undefined), []);
+});
+
+test("spaceMissing: only a known live list can call a space gone", () => {
+  assert.equal(I.spaceMissing({ space: "s1" }, ["s1", "s2"]), false);
+  assert.equal(I.spaceMissing({ space: "s9" }, ["s1"]), true);
+  assert.equal(I.spaceMissing({ space: "s9" }, null), false); // could not read the list: not claimed
+  assert.equal(I.spaceMissing({ space: null }, ["s1"]), false);
+  assert.equal(I.spaceMissing(null, []), false);
+});
+
+test("poSpaceId: the herdr.space label of the PO terminal", () => {
+  const terms = [PO("p1", { labels: { role: "po", po: "p1", "herdr.space": "sp7" } }), PO("p2")];
+  assert.equal(I.poSpaceId(terms, "p1"), "sp7");
+  assert.equal(I.poSpaceId(terms, "p2"), "");
+  assert.equal(I.poSpaceId(terms, ""), "");
+});
+
+test("channelRows / selectedChannel / channelStat: every live room has a row, the selection follows the room on screen", () => {
+  const ch = [{ id: "po1", name: "A", po: "po1" }, { id: "ch-n", name: "N", po: null }];
+  const rooms = [{ id: "po1", label: "A", unread: 3, n: 1, blocked: true }, { id: "po2", label: "B", unread: 0, n: 0 }, { id: "po3", label: "C", archived: true }, { id: "~", label: "PO 모름" }];
+  const rows = I.channelRows(ch, rooms);
+  assert.deepEqual(rows.map((c) => c.id), ["po1", "ch-n", "po2", "~"]);
+  assert.equal(rows[2].virtual, true); assert.equal(rows[2].po, "po2");
+  assert.equal(I.channelRows(undefined, undefined).length, 0);
+  assert.equal(I.selectedChannel(rows, "ch-n", "po1").id, "ch-n"); // a channel with no PO stays selected whatever room is picked
+  assert.equal(I.selectedChannel(rows, "po1", "po1").id, "po1");
+  assert.equal(I.selectedChannel(rows, "po1", "po2").id, "po2"); // the room picked elsewhere wins
+  assert.equal(I.selectedChannel(rows, "gone", "zzz").id, "po1"); // nothing matches: the first row
+  assert.equal(I.selectedChannel([], "a", "b"), null);
+  assert.deepEqual(I.channelStat(rows[0], rooms), { unread: 3, n: 1, blocked: true, off: false, live: true });
+  assert.deepEqual(I.channelStat(rows[1], rooms), { unread: 0, n: 0, blocked: false, off: false, live: false });
+});

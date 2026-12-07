@@ -2224,6 +2224,103 @@ function shellSendResult(r) {
   return { ok: false, why, detail };
 }
 // chat:end
+// #219-nav:begin
+// Channels (#219): a channel is a named place with an optional Herdr space and an optional PO (its room; the leaders of that PO are its agents). The list lives in
+// <inbox dir>/channels.json (docs/inbox-contract.md §14). Pure rules only: no file and no terminal is read here. This block is copied verbatim between the markers into
+// inbox/main.js (the mods cannot require a .cjs file); a test keeps the two copies identical.
+const CHANNEL_NAME_MAX = 40;
+// The channels of a parsed channels.json ({v:1, channels:[...]} or the bare array): only well-formed records, de-duplicated by id. A broken value is no channels.
+function cleanChannels(raw) {
+  const list = Array.isArray(raw) ? raw : Array.isArray(raw?.channels) ? raw.channels : [];
+  const out = [];
+  for (const c of list) {
+    const id = typeof c?.id === "string" ? c.id.trim() : "";
+    const name = typeof c?.name === "string" ? c.name.trim().slice(0, CHANNEL_NAME_MAX) : "";
+    if (!id || !name || out.some((x) => x.id === id)) continue;
+    out.push({ id, name, space: typeof c.space === "string" && c.space ? c.space : null, po: typeof c.po === "string" && c.po ? c.po : null, created: typeof c.created === "string" ? c.created : "" });
+  }
+  return out;
+}
+// Adds one channel per PO room that has none yet (`rooms` [{id, name, space}]; a channel has the room when its id or its po is the room's id). The array itself comes
+// back when nothing was added (callers compare by identity). Idempotent: two desks migrating the same file converge.
+function migrateChannels(channels, rooms, now = Date.now()) {
+  const list = cleanChannels(channels);
+  const next = list.slice();
+  for (const r of rooms ?? []) {
+    const id = typeof r?.id === "string" ? r.id.trim() : "";
+    if (!id || next.some((c) => c.id === id || c.po === id)) continue;
+    next.push({ id, name: String(r.name ?? "").trim().slice(0, CHANNEL_NAME_MAX) || id.slice(0, CHANNEL_NAME_MAX), space: typeof r.space === "string" && r.space ? r.space : null, po: id, created: new Date(Number(now) || Date.now()).toISOString() });
+  }
+  return next.length === list.length ? channels : next;
+}
+// A new channel: {channels: <the list with it>, channel} or {error} (a Korean reason). The name is trimmed, 1..CHANNEL_NAME_MAX chars, unique ignoring case; it only
+// names a place: no PO and no space is started (`po` is null until something is attached).
+function createChannel(channels, { name, space } = {}, now = Date.now()) {
+  const list = cleanChannels(channels);
+  const nm = String(name ?? "").trim();
+  if (!nm) return { error: "채널 이름을 입력하세요." };
+  if ([...nm].length > CHANNEL_NAME_MAX) return { error: `채널 이름은 ${CHANNEL_NAME_MAX}자 이하여야 합니다.` };
+  if (list.some((c) => c.name.toLowerCase() === nm.toLowerCase())) return { error: "같은 이름의 채널이 이미 있습니다." };
+  let id = "";
+  do { id = `ch-${Number(now).toString(36).slice(-5)}${Math.random().toString(36).slice(2, 6)}`; } while (list.some((c) => c.id === id));
+  const channel = { id, name: nm, space: typeof space === "string" && space ? space : null, po: null, created: new Date(Number(now) || Date.now()).toISOString() };
+  return { channels: [...list, channel], channel };
+}
+// The channel a leader reports into: the one whose po is the leader's PO (never inferred from the space).
+const channelOfLeader = (channels, leaderPo) => (leaderPo ? (channels ?? []).find((c) => c.po === leaderPo) ?? null : null);
+// The live leaders of a channel for the Agents panel: [{id (hc name), label, address, waiting ("decision"|"verify"|""), working, title (its latest report), ms}], waiting first.
+// `sums` = the collector's leaders (summaries), `memo` = the remembered names. A channel with no PO has none.
+function channelLeaders(channel, terms, sums, memo) {
+  if (!channel?.po) return [];
+  const out = [];
+  for (const t of terms ?? []) {
+    if (!isAgentName(t?.name)) continue;
+    const s = (sums ?? []).find((l) => l.leader === t.name) ?? (sums ?? []).find((l) => t.address && l.terminal === t.address);
+    if (leaderOwner(terms, t.name, t.address, s?.po) !== channel.po) continue;
+    const rep = (s?.items ?? []).find((it) => it.kind !== "answered");
+    out.push({ id: t.name, label: leaderName(t.name, t, memo), address: t.address, waiting: waitingKind(t), working: isWorking(t), title: rep?.title ?? "", ms: Number(rep?.ms) || 0 });
+  }
+  return out.sort((a, b) => (b.waiting ? 1 : 0) - (a.waiting ? 1 : 0) || a.label.localeCompare(b.label));
+}
+// Every channel's items in one list, newest first: [{...timeline entry, channel: <channel id>, key: "<channel id>|<key>"}]. `leaders` = [{s, owner}] and `poData` = {po: lines}
+// as view() builds them, `mine` the desk's own lines. A channel with no PO has none; session dividers and waiting placeholders are left out. At most `max`.
+function inboxAll(channels, leaders, poData, mine, now = 0, max = 100) {
+  const out = [];
+  for (const c of channels ?? []) {
+    if (!c?.po) continue;
+    for (const e of timeline(c.po, leaders, poData?.[c.po] ?? [], mine, [], now)) {
+      if (e.who === "sep" || e.wait) continue;
+      out.push({ ...e, channel: c.id, key: `${c.id}|${e.key}` });
+    }
+  }
+  return out.map((e, i) => ({ e, i })).sort((a, b) => b.e.ms - a.e.ms || a.i - b.i).slice(0, max).map((x) => x.e);
+}
+// A channel whose space is not among the live spaces (`liveIds` = the ids read from the host, null = could not read: then nothing is called missing).
+const spaceMissing = (channel, liveIds) => Boolean(channel?.space) && Array.isArray(liveIds) && !liveIds.includes(channel.space);
+// The space id a PO terminal runs in (its `herdr.space` label), "" when unknown.
+const poSpaceId = (terms, id) => String((terms ?? []).find((t) => id && poId(t) === id)?.labels?.["herdr.space"] ?? "");
+// The rows of the channel list: the channels, plus a plain row for every live room (`rooms` = the view's tabs) no channel has yet (a room whose migration is not written
+// yet, or "PO 모름"), so no room is ever hidden. Archived rooms get no row of their own.
+function channelRows(channels, rooms) {
+  const out = (channels ?? []).slice();
+  for (const r of rooms ?? []) {
+    if (!r?.id || r.archived || out.some((c) => c.id === r.id || c.po === r.id)) continue;
+    out.push({ id: r.id, name: String(r.label || r.id).slice(0, CHANNEL_NAME_MAX), space: null, po: r.id, created: "", virtual: true });
+  }
+  return out;
+}
+// The channel on screen: the one navigated to while it has no PO or its PO is the room on screen (`pick`); else the channel of that room; else the navigated one.
+function selectedChannel(rows, navChannel, pick) {
+  const nav = (rows ?? []).find((c) => c.id === navChannel) ?? null;
+  if (nav && (!nav.po || nav.po === pick)) return nav;
+  return (rows ?? []).find((c) => c.po && c.po === pick) ?? nav ?? (rows ?? [])[0] ?? null;
+}
+// What a channel row shows: the unread count, the waiting leaders, a blocked PO and an off one, read from the room (`tabs`) of its PO.
+function channelStat(channel, tabs) {
+  const tab = channel?.po ? (tabs ?? []).find((x) => x.id === channel.po) : null;
+  return { unread: tab?.unread ?? 0, n: tab?.n ?? 0, blocked: Boolean(tab?.blocked), off: Boolean(tab?.off), live: Boolean(tab) && !tab.off };
+}
+// #219-nav:end
 const CLAUDE_STOP_MS = 15 * 1000, CLAUDE_EXIT_MS = 20 * 1000, CLAUDE_BACK_MS = 30 * 1000, CLAUDE_READY_MS = 30 * 1000, CLAUDE_POLL_MS = 500, CLAUDE_REMOTE_POLLS = 15; // #188: waits (Esc -> stopped, /exit -> shell, line -> claude back, back -> ready for /PO; the screen is read 1 s apart)
 const GONE_TTL_MS = 4000, GONE_TIMEOUT_MS = 3000, GONE_READS = 2; // #192: a PO terminal is read again after 4 s; a read of 3 s gives nothing; "Claude gone" must be seen twice in a row
 const STEP_TTL_MS = 4000, STEP_TIMEOUT_MS = 3000, SUB_EVERY = 3; // #171: the step line is read again after 4 s; a `hc get` that takes 3 s gives no line; subagents are read every 3rd status poll
