@@ -2796,6 +2796,13 @@ function termKeys(terminal) {
   try { setTimeout(go, TERM_FOCUS_LATE_MS); } catch {}
 }
 const TERM_FOCUS_LATE_MS = 150;
+// #219: the multi-line box very likely binds Up/Down itself (input::MoveUp / MoveDown, in its key context "Input"), so the arrows never reach the
+// box wrapper's on_key_down. While a menu is open the wrapper declares the key context MENU_CTX; these host bindings send Up/Down to our own actions
+// there. "MENU_CTX > Input" matches at the box's own depth (a later binding wins a tie), plain MENU_CTX is the fallback. Whether the host takes them
+// is UNVERIFIED: the install count is logged (diag "menu keys: ..."). No menu = no context = the arrows move the cursor as always.
+const MENU_CTX = "InboxMenu";
+const MENU_BINDINGS = ["up", "down"].flatMap((k) => [`${MENU_CTX} > Input`, MENU_CTX].map((context) => ({ keystroke: k, action: `inbox_menu_${k}`, context })));
+const MENU_MOVE_DEDUPE_MS = 12; // the action and the key event of one press are one move
 
 export default class Inbox extends View {
   init(_props, cx) {
@@ -2925,6 +2932,15 @@ export default class Inbox extends View {
       const rep = brk < 0 ? replacedAt(prev, value) : null; // ... or an Enter over a selection swapped the selected text for one
       this.lastValue = value;
       if (brk >= 0 && enterPending(this.enterAt, this.changedAt)) { this.dropAt(value, brk, this.editAt); return; } // the Enter (sent or held) left it: take it out, wherever it is
+      if (brk >= 0 && this.menu?.items?.length && !(Date.now() - this.heldAt < HELD_BREAK_MS)) { // #219: the widget's own line break arrives BEFORE the key / submit and no longer matches "@query", so syncMenu below would close the menu and the Enter would send: with the menu open this IS the pick
+        const open = this.menu;
+        this.diag(`menu: line break while the ${open.kind} menu is open -> pick`, c);
+        this.dropAt(value, brk, this.editAt);
+        this.menu = open; // (dropAt's own change event ran syncMenu on the restored text)
+        this.enterAt = this.changedAt;
+        this.menuEnter(c);
+        return;
+      }
       if (rep && enterPending(this.enterAt, this.changedAt)) { this.putBack(prev, rep, this.editAt); return; } // the selected text comes back
       this.brk = brk >= 0 ? { idx: brk, at: this.changedAt, core: this.core, editAt: this.editAt } : rep ? { idx: rep.idx, at: this.changedAt, core: this.core, editAt: this.editAt, rep, prev } : null; // (the key may come after this change: see enterBox)
       const core = editCore(value); // an edit is a change of the text itself: the widget's own line break for an Enter is not one
@@ -2936,7 +2952,7 @@ export default class Inbox extends View {
     });
     // The widget's own submit event: with Shift it is a line break, otherwise Enter. Both also arrive as a key press (inputKey); each
     // handler dedupes, so whichever the widget raises, one send / one line break happens.
-    this.chat.on("submit", (e, c) => { if (this.menu) this.pickMenu(this.menu.sel, c); else this.enterBox(e?.shift ? "newline" : "send", c); });
+    this.chat.on("submit", (e, c) => { if (this.menu) { this.diag(`menu: submit while the ${this.menu.kind} menu is open -> pick`, c); this.menuEnter(c); } else this.enterBox(e?.shift ? "newline" : "send", c); });
     this.pickedAt = 0; // a menu pick just now: the Enter that made it must not also send
     this.tlSeen = ""; // tlKey of the timeline last drawn (follow-the-newest)
     this.drawnAt = 0; // the last time render ran: a view that is not drawn (hidden dock / window) is not reading
@@ -2973,6 +2989,12 @@ export default class Inbox extends View {
     cx.timer.every(PIN_TICK_MS, (cx) => this.pinTick(cx));
     cx.timer.every(MSG_TICK_MS, (cx) => { if (this.msg && Date.now() - this.msg.at >= MSG_MS) { this.msg = null; this.softNotify(cx); } });
     cx.timer.every(DIAG_FLUSH_MS, () => this.flushDiag());
+    try { // #219: Up/Down for the open "@" / "/" menu through host key bindings (see MENU_BINDINGS); once per process, never from render
+      if (!globalThis.__inboxMenuKeys && typeof cx.bind_keys === "function") {
+        globalThis.__inboxMenuKeys = true;
+        this.diag(`menu keys: bind_keys installed ${cx.bind_keys(MENU_BINDINGS)} of ${MENU_BINDINGS.length}`, cx);
+      }
+    } catch (err) { this.diag(`menu keys: bind_keys failed: ${err?.message ?? err}`, cx); }
     this.usage = undefined; // the rows of the usage line: undefined before the first read, null = Unknown, else [{label, percent, resetsAt}]
     this.usageSig = "";
     this.loadUsage(cx);
@@ -5513,12 +5535,41 @@ export default class Inbox extends View {
     const m = this.menu;
     if (!m) return;
     const key = String(e?.key ?? "").toLowerCase().replace(/^arrow/, "");
-    if (key === "down" || key === "up") m.sel = (m.sel + (key === "down" ? 1 : m.items.length - 1)) % m.items.length;
+    this.diag(`menu key: ${key} (sel ${m.sel}/${m.items.length})`, c); // #219: shows in the log which keys the multi-line box really lets through to this handler
+    if (key === "down" || key === "up") { this.menuMove(key === "down", c); return; }
     else if (key === "escape") this.menu = null;
-    else if (/^(tab|enter)$/.test(key)) this.pickMenu(m.sel, c);
+    else if (key === "enter") this.menuEnter(c);
+    else if (key === "tab") this.pickMenu(m.sel, c);
     else return;
     try { c.stop_propagation(); } catch {}
     c.notify();
+  }
+
+  // #219: Up / Down in the open menu (the key event of menuKey or the host action of MENU_BINDINGS, whichever arrives; one press moves once).
+  menuMove(down, c) {
+    const m = this.menu, now = Date.now();
+    if (!m?.items?.length || now - (this.menuMoveAt ?? 0) < MENU_MOVE_DEDUPE_MS) return;
+    this.menuMoveAt = now;
+    m.sel = (m.sel + (down ? 1 : m.items.length - 1)) % m.items.length;
+    this.diag(`menu move: ${down ? "down" : "up"} -> ${m.sel}/${m.items.length}`, c);
+    try { c.stop_propagation(); } catch {}
+    c.notify();
+  }
+
+  // #219: Enter (key, submit event or the widget's own line break, whichever comes first) with the menu open picks the selected item and never sends.
+  // A Korean/Japanese/Chinese query still composing is held once like a send (the IME's confirming Enter is not a pick); `enterAt` lets the
+  // widget's line break that follows a pick be taken out, and `pickedAt` (pickMenu) keeps the second signal of the press from sending.
+  menuEnter(c) {
+    const m = this.menu, now = Date.now();
+    if (!m?.items?.length) return;
+    if (now - this.heldAt < HELD_BREAK_MS) return; // (the key and the submit event of one held press)
+    this.enterAt = now;
+    if (IME_TAIL.test(String(m.query ?? "")) && imeHold(String(m.query), this.editAt, this.heldAt, now, true)) {
+      this.heldAt = now;
+      c.notify();
+      return;
+    }
+    this.pickMenu(m.sel, c);
   }
 
   // Presses Enter in the PO terminal once the paste has landed (`hc keys`, no <hc ...> tag; it needs no focus). The record turns "sent" only
@@ -5740,6 +5791,7 @@ export default class Inbox extends View {
     const tpanel = this.termPreview(t, v); // #212: the PO terminal's screen end above the input (null while closed)
     return v_flex().id("chat-box").flex_none().px(10).pb(10).pt(6).gap(6).border_t(1).border_color(t.border)
       .on_key_down((e, c) => this.inputKey(e, c))
+      .when(Boolean(this.menu?.items?.length), (el) => el.key_context(MENU_CTX).on_action("inbox_menu_up", (_e, c) => this.menuMove(false, c)).on_action("inbox_menu_down", (_e, c) => this.menuMove(true, c)))
       .when(Boolean(tpanel), (el) => el.child(tpanel))
       .when(Boolean(menu), (el) => el.child(menu))
       .when(holdShown(this.changedAt, this.heldAt), (el) => el.child(div().text_size(fz(11)).text_color(t.working).child("한 번 더 Enter로 보냅니다")))
