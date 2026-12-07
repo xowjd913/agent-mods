@@ -1933,10 +1933,12 @@ function timeline(room, leaders, says, mine, waits = [], now = 0) {
     for (const { s, owner } of leaders ?? []) if (owner === room) for (const it of s?.items ?? []) if (it?.kind === "start") reps.push({ leader: s.leader, ms: Number(it.ms) || 0, it });
     const lines = (says ?? []).map((x, i) => ({ x, i, from: x.me ? x.from || hcSender(x.text) : "" })).filter((l) => l.from); // the live data carries the sender (parsePoLines): its text has no <hc> wrapper left
     const used = new Set();
+    const byLead = new Map(); // leader -> the indexes of its reports in `reps`, ascending (the scan order below, so a tie in time goes to the same report as a scan of all)
+    reps.forEach((p, k) => { const b = byLead.get(p.leader); if (b) b.push(k); else byLead.set(p.leader, [k]); });
     for (const need of [2, 1]) for (const { x, i, from } of lines) {
       if (hcCopies.has(i)) continue;
       let r = -1; // the nearest in time among the reports of that leader this line can be a copy of (two reports of one kind in a row: each line takes its own)
-      reps.forEach((p, k) => { if (!used.has(k) && p.leader === from && Math.abs(x.ms - p.ms) <= HC_REPORT_MS && hcMatch(x.text, p.it) >= need && (r < 0 || Math.abs(x.ms - p.ms) < Math.abs(x.ms - reps[r].ms))) r = k; });
+      for (const k of byLead.get(from) ?? []) { const p = reps[k]; if (!used.has(k) && Math.abs(x.ms - p.ms) <= HC_REPORT_MS && hcMatch(x.text, p.it) >= need && (r < 0 || Math.abs(x.ms - p.ms) < Math.abs(x.ms - reps[r].ms))) r = k; }
       if (r >= 0) { used.add(r); hcCopies.add(i); }
     }
   }
@@ -2206,12 +2208,13 @@ const entryLeader = (e) => (String(e?.who ?? "").startsWith("l:") ? String(e.who
 // The leaders that have an entry in the room, by shown name: [{id, label, waiting}] (waiting = one of its entries waits on the person).
 function roomLeaders(entries, label = (id) => id) {
   const out = [];
+  const by = new Map(); // id -> its row in `out` (one lookup per entry, not a scan of the rows)
   for (const e of entries ?? []) {
     const id = entryLeader(e);
     if (!id) continue;
-    const had = out.find((x) => x.id === id);
+    const had = by.get(id);
     if (had) had.waiting = had.waiting || Boolean(e.waiting);
-    else out.push({ id, label: String(label(id) ?? id), waiting: Boolean(e.waiting) });
+    else { const x = { id, label: String(label(id) ?? id), waiting: Boolean(e.waiting) }; by.set(id, x); out.push(x); }
   }
   return out.sort((a, b) => (a.label < b.label ? -1 : a.label > b.label ? 1 : 0));
 }
@@ -3784,13 +3787,36 @@ function threadsOf(entries, chatLines = [], seen = {}) {
     list.push({ key: `me|${x.ms}|${x.text}`, who: "me", id: x.id || "", at: Number(x.at ?? x.ms) || 0, ms: Number(x.ms) || 0, ts: x.ts, text: x.text, to: x.to || "", ...(x.tos?.length ? { tos: x.tos } : {}), kind: x.kind || "chat", status: x.status || "sent" });
   }
   list.sort((a, b) => (Number(a.ms) || 0) - (Number(b.ms) || 0));
+  // One pass puts each entry into the thread of every leader it belongs to (the same test as leaderEntries(list, lead), entries kept in order), instead of a
+  // scan of the whole list per leader: a channel with hundreds of reports and leaders made that quadratic.
+  const leads = roomLeaders(list).map((x) => x.id);
+  const bucket = new Map(leads.map((l) => [l, []]));
+  for (const e of list) {
+    const to = new Set();
+    const own = entryLeader(e);
+    if (own) to.add(own);
+    if (e?.who === "me") {
+      if (bucket.has(e.to)) to.add(e.to);
+      const tos = e.tos ?? [], fwd = e.fwd ?? [];
+      if (Array.isArray(tos) && Array.isArray(fwd)) {
+        for (const x of tos) if (bucket.has(x)) to.add(x);
+        for (const x of fwd) if (bucket.has(x?.to)) to.add(x.to);
+      } else for (const l of leads) if (tos.includes(l) || fwd.some((x) => x.to === l)) to.add(l); // not lists (old or hand-made records): the test exactly as leaderEntries makes it
+    } else if (e?.who === "po") {
+      if (bucket.has(e.to)) to.add(e.to);
+      if (bucket.has(e.about)) to.add(e.about);
+    }
+    for (const l of to) bucket.get(l)?.push(e);
+  }
   const out = [];
-  for (const lead of roomLeaders(list).map((x) => x.id)) {
-    const items = leaderEntries(list, lead);
+  for (const lead of leads) {
+    const items = bucket.get(lead);
     const reports = items.filter((e) => entryLeader(e) === lead);
     const since = Number(seen?.[lead]) || 0;
+    let last = 0;
+    for (const e of items) if (!e.wait) last = Math.max(last, Number(e.ms) || 0);
     out.push({
-      lead, items, reports: reports.length, replies: Math.max(0, items.length - 1), last: Math.max(0, ...items.filter((e) => !e.wait).map((e) => Number(e.ms) || 0)),
+      lead, items, reports: reports.length, replies: Math.max(0, items.length - 1), last,
       head: [...reports].reverse().find((e) => e.it) ?? null,
       unread: reports.filter((e) => !e.wait && (Number(e.ms) || 0) > since).length,
       open: reports.filter((e) => e.waiting),
@@ -3845,13 +3871,56 @@ function inboxThreads(channels, leaders, poData, mine, tseen = {}, roomSeen = {}
     const entries = timeline(c.po, leaders, poData?.[c.po] ?? [], mine, waitsBy?.[c.po] ?? [], now).filter((e) => e.who !== "sep");
     const sn = {};
     for (const l of roomLeaders(entries)) sn[l.id] = Number(tseen?.[`${c.po}|${l.id}`] ?? roomSeen?.[c.po]) || 0;
-    for (const th of threadsOf(entries, (mine ?? []).filter((m) => m?.po === c.po), sn)) {
-      const newest = [...th.items].reverse().find((e) => !e.wait);
-      if (!newest) continue;
-      out.push({ key: `${c.id}|${th.lead}`, channel: c.id, lead: th.lead, source: threadSource(newest, th.lead), ms: th.last, preview: threadPreview(newest), unread: th.unread, waiting: th.waiting, replies: th.replies });
-    }
+    out.push(...inboxRowsOf(c, threadsOf(entries, (mine ?? []).filter((m) => m?.po === c.po), sn)));
   }
-  return out.map((r, i) => ({ r, i })).sort((a, b) => b.r.ms - a.r.ms || a.i - b.i).map((x) => x.r);
+  return inboxOrder(out);
+}
+// One channel's Inbox rows from its threads (threadsOf), in the threads' order: the UI feeds it the channel's cached threads, so the Inbox reuses them.
+function inboxRowsOf(c, threads) {
+  const out = [];
+  for (const th of threads ?? []) {
+    const newest = [...th.items].reverse().find((e) => !e.wait);
+    if (!newest) continue;
+    out.push({ key: `${c.id}|${th.lead}`, channel: c.id, lead: th.lead, source: threadSource(newest, th.lead), ms: th.last, preview: threadPreview(newest), unread: th.unread, waiting: th.waiting, replies: th.replies });
+  }
+  return out;
+}
+// Inbox rows newest activity first; rows of the same time keep their order.
+const inboxOrder = (rows) => (rows ?? []).map((r, i) => ({ r, i })).sort((a, b) => b.r.ms - a.r.ms || a.i - b.i).map((x) => x.r);
+// What the Inbox shows (#219: a to-do list, not every thread): `rows` = only leaders (isAgentName: a Worker's or Reviewer's name never gets a row) that wait on the
+// person (any open wait) or are live (`live` = the row keys "<channel id>|<leader>" of the leaders the Agents panel lists), waiting first, then newest activity; `past` =
+// the other leaders' threads (closed after their report), newest first, at most `max` (the "지난 스레드" fold; older ones are reached from their channel).
+const INBOX_PAST_MAX = 20;
+function inboxSplit(rows, live, max = INBOX_PAST_MAX) {
+  const on = live instanceof Set ? live : new Set(live ?? []);
+  const now = [], past = [];
+  for (const r of rows ?? []) {
+    if (!r || !isAgentName(r.lead)) continue;
+    (r.waiting || on.has(r.key) ? now : past).push(r);
+  }
+  const top = now.map((r, i) => ({ r, i })).sort((a, b) => (a.r.waiting ? 0 : 1) - (b.r.waiting ? 0 : 1) || b.r.ms - a.r.ms || a.i - b.i).map((x) => x.r);
+  return { rows: top, past: inboxOrder(past).slice(0, Math.max(0, Number(max) || 0)) };
+}
+// The keys "<channel id>|<leader>" of the live leaders of every channel: exactly the leaders channelLeaders lists for each (the Agents panel's signal), in one pass
+// over the terminals (the summaries are looked up by name, then by terminal, like channelLeaders does).
+function inboxLive(channels, terms, sums, alias = null) {
+  const byName = new Map(), byTerm = new Map();
+  for (const l of sums ?? []) {
+    if (!byName.has(l?.leader)) byName.set(l?.leader, l);
+    if (!byTerm.has(l?.terminal)) byTerm.set(l?.terminal, l);
+  }
+  const into = new Map(); // po id -> the live leaders it owns
+  for (const t of terms ?? []) {
+    if (!isAgentName(t?.name)) continue;
+    const s = byName.get(t.name) ?? (t.address ? byTerm.get(t.address) : undefined);
+    const own = leaderOwner(terms, t.name, t.address, s?.po);
+    const po = alias && Object.hasOwn(alias, own) ? alias[own] : own;
+    const list = into.get(po);
+    if (list) list.push(t.name); else into.set(po, [t.name]);
+  }
+  const out = new Set();
+  for (const c of channels ?? []) if (c?.po) for (const name of into.get(c.po) ?? []) out.add(`${c.id}|${name}`);
+  return out;
 }
 // "mention" when the newest item of a leader's thread is a PO line that is addressed to the leader or names it, else "thread".
 const threadSource = (e, lead) => (e?.who === "po" && lead && (e.to === lead || e.about === lead || String(e.text ?? "").includes(`@${lead}`)) ? "mention" : "thread");
@@ -4205,7 +4274,7 @@ module.exports = { PATH_CODE_LINK, pathSpans, pathUrl, pathFromUrl, linkPathsMd,
   // #219: edit, delete and archive of a channel
   CHANNEL_DESC_MAX, channelDesc, liveChannels, deletedRooms, updateChannel, channelMenuItems, updateChannelFile,
   // #219: leader threads in a channel
-  threadsOf, threadRows, threadSendText, threadCommand, threadsRetime, inboxThreads, threadSource, threadSourceLine, threadPreview,
+  threadsOf, threadRows, threadSendText, threadCommand, threadsRetime, inboxThreads, inboxRowsOf, inboxOrder, inboxSplit, INBOX_PAST_MAX, inboxLive, threadSource, threadSourceLine, threadPreview,
   // #219: the opened 완료 card without the repeated 핵심 line
   doneKey, doneParts };
 

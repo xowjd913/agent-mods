@@ -687,10 +687,12 @@ function timeline(room, leaders, says, mine, waits = [], now = 0) {
     for (const { s, owner } of leaders ?? []) if (owner === room) for (const it of s?.items ?? []) if (it?.kind === "start") reps.push({ leader: s.leader, ms: Number(it.ms) || 0, it });
     const lines = (says ?? []).map((x, i) => ({ x, i, from: x.me ? x.from || hcSender(x.text) : "" })).filter((l) => l.from); // the live data carries the sender (parsePoLines): its text has no <hc> wrapper left
     const used = new Set();
+    const byLead = new Map(); // leader -> the indexes of its reports in `reps`, ascending (the scan order below, so a tie in time goes to the same report as a scan of all)
+    reps.forEach((p, k) => { const b = byLead.get(p.leader); if (b) b.push(k); else byLead.set(p.leader, [k]); });
     for (const need of [2, 1]) for (const { x, i, from } of lines) {
       if (hcCopies.has(i)) continue;
       let r = -1; // the nearest in time among the reports of that leader this line can be a copy of (two reports of one kind in a row: each line takes its own)
-      reps.forEach((p, k) => { if (!used.has(k) && p.leader === from && Math.abs(x.ms - p.ms) <= HC_REPORT_MS && hcMatch(x.text, p.it) >= need && (r < 0 || Math.abs(x.ms - p.ms) < Math.abs(x.ms - reps[r].ms))) r = k; });
+      for (const k of byLead.get(from) ?? []) { const p = reps[k]; if (!used.has(k) && Math.abs(x.ms - p.ms) <= HC_REPORT_MS && hcMatch(x.text, p.it) >= need && (r < 0 || Math.abs(x.ms - p.ms) < Math.abs(x.ms - reps[r].ms))) r = k; }
       if (r >= 0) { used.add(r); hcCopies.add(i); }
     }
   }
@@ -960,12 +962,13 @@ const entryLeader = (e) => (String(e?.who ?? "").startsWith("l:") ? String(e.who
 // The leaders that have an entry in the room, by shown name: [{id, label, waiting}] (waiting = one of its entries waits on the person).
 function roomLeaders(entries, label = (id) => id) {
   const out = [];
+  const by = new Map(); // id -> its row in `out` (one lookup per entry, not a scan of the rows)
   for (const e of entries ?? []) {
     const id = entryLeader(e);
     if (!id) continue;
-    const had = out.find((x) => x.id === id);
+    const had = by.get(id);
     if (had) had.waiting = had.waiting || Boolean(e.waiting);
-    else out.push({ id, label: String(label(id) ?? id), waiting: Boolean(e.waiting) });
+    else { const x = { id, label: String(label(id) ?? id), waiting: Boolean(e.waiting) }; by.set(id, x); out.push(x); }
   }
   return out.sort((a, b) => (a.label < b.label ? -1 : a.label > b.label ? 1 : 0));
 }
@@ -2448,13 +2451,36 @@ function threadsOf(entries, chatLines = [], seen = {}) {
     list.push({ key: `me|${x.ms}|${x.text}`, who: "me", id: x.id || "", at: Number(x.at ?? x.ms) || 0, ms: Number(x.ms) || 0, ts: x.ts, text: x.text, to: x.to || "", ...(x.tos?.length ? { tos: x.tos } : {}), kind: x.kind || "chat", status: x.status || "sent" });
   }
   list.sort((a, b) => (Number(a.ms) || 0) - (Number(b.ms) || 0));
+  // One pass puts each entry into the thread of every leader it belongs to (the same test as leaderEntries(list, lead), entries kept in order), instead of a
+  // scan of the whole list per leader: a channel with hundreds of reports and leaders made that quadratic.
+  const leads = roomLeaders(list).map((x) => x.id);
+  const bucket = new Map(leads.map((l) => [l, []]));
+  for (const e of list) {
+    const to = new Set();
+    const own = entryLeader(e);
+    if (own) to.add(own);
+    if (e?.who === "me") {
+      if (bucket.has(e.to)) to.add(e.to);
+      const tos = e.tos ?? [], fwd = e.fwd ?? [];
+      if (Array.isArray(tos) && Array.isArray(fwd)) {
+        for (const x of tos) if (bucket.has(x)) to.add(x);
+        for (const x of fwd) if (bucket.has(x?.to)) to.add(x.to);
+      } else for (const l of leads) if (tos.includes(l) || fwd.some((x) => x.to === l)) to.add(l); // not lists (old or hand-made records): the test exactly as leaderEntries makes it
+    } else if (e?.who === "po") {
+      if (bucket.has(e.to)) to.add(e.to);
+      if (bucket.has(e.about)) to.add(e.about);
+    }
+    for (const l of to) bucket.get(l)?.push(e);
+  }
   const out = [];
-  for (const lead of roomLeaders(list).map((x) => x.id)) {
-    const items = leaderEntries(list, lead);
+  for (const lead of leads) {
+    const items = bucket.get(lead);
     const reports = items.filter((e) => entryLeader(e) === lead);
     const since = Number(seen?.[lead]) || 0;
+    let last = 0;
+    for (const e of items) if (!e.wait) last = Math.max(last, Number(e.ms) || 0);
     out.push({
-      lead, items, reports: reports.length, replies: Math.max(0, items.length - 1), last: Math.max(0, ...items.filter((e) => !e.wait).map((e) => Number(e.ms) || 0)),
+      lead, items, reports: reports.length, replies: Math.max(0, items.length - 1), last,
       head: [...reports].reverse().find((e) => e.it) ?? null,
       unread: reports.filter((e) => !e.wait && (Number(e.ms) || 0) > since).length,
       open: reports.filter((e) => e.waiting),
@@ -2509,13 +2535,56 @@ function inboxThreads(channels, leaders, poData, mine, tseen = {}, roomSeen = {}
     const entries = timeline(c.po, leaders, poData?.[c.po] ?? [], mine, waitsBy?.[c.po] ?? [], now).filter((e) => e.who !== "sep");
     const sn = {};
     for (const l of roomLeaders(entries)) sn[l.id] = Number(tseen?.[`${c.po}|${l.id}`] ?? roomSeen?.[c.po]) || 0;
-    for (const th of threadsOf(entries, (mine ?? []).filter((m) => m?.po === c.po), sn)) {
-      const newest = [...th.items].reverse().find((e) => !e.wait);
-      if (!newest) continue;
-      out.push({ key: `${c.id}|${th.lead}`, channel: c.id, lead: th.lead, source: threadSource(newest, th.lead), ms: th.last, preview: threadPreview(newest), unread: th.unread, waiting: th.waiting, replies: th.replies });
-    }
+    out.push(...inboxRowsOf(c, threadsOf(entries, (mine ?? []).filter((m) => m?.po === c.po), sn)));
   }
-  return out.map((r, i) => ({ r, i })).sort((a, b) => b.r.ms - a.r.ms || a.i - b.i).map((x) => x.r);
+  return inboxOrder(out);
+}
+// One channel's Inbox rows from its threads (threadsOf), in the threads' order: the UI feeds it the channel's cached threads, so the Inbox reuses them.
+function inboxRowsOf(c, threads) {
+  const out = [];
+  for (const th of threads ?? []) {
+    const newest = [...th.items].reverse().find((e) => !e.wait);
+    if (!newest) continue;
+    out.push({ key: `${c.id}|${th.lead}`, channel: c.id, lead: th.lead, source: threadSource(newest, th.lead), ms: th.last, preview: threadPreview(newest), unread: th.unread, waiting: th.waiting, replies: th.replies });
+  }
+  return out;
+}
+// Inbox rows newest activity first; rows of the same time keep their order.
+const inboxOrder = (rows) => (rows ?? []).map((r, i) => ({ r, i })).sort((a, b) => b.r.ms - a.r.ms || a.i - b.i).map((x) => x.r);
+// What the Inbox shows (#219: a to-do list, not every thread): `rows` = only leaders (isAgentName: a Worker's or Reviewer's name never gets a row) that wait on the
+// person (any open wait) or are live (`live` = the row keys "<channel id>|<leader>" of the leaders the Agents panel lists), waiting first, then newest activity; `past` =
+// the other leaders' threads (closed after their report), newest first, at most `max` (the "지난 스레드" fold; older ones are reached from their channel).
+const INBOX_PAST_MAX = 20;
+function inboxSplit(rows, live, max = INBOX_PAST_MAX) {
+  const on = live instanceof Set ? live : new Set(live ?? []);
+  const now = [], past = [];
+  for (const r of rows ?? []) {
+    if (!r || !isAgentName(r.lead)) continue;
+    (r.waiting || on.has(r.key) ? now : past).push(r);
+  }
+  const top = now.map((r, i) => ({ r, i })).sort((a, b) => (a.r.waiting ? 0 : 1) - (b.r.waiting ? 0 : 1) || b.r.ms - a.r.ms || a.i - b.i).map((x) => x.r);
+  return { rows: top, past: inboxOrder(past).slice(0, Math.max(0, Number(max) || 0)) };
+}
+// The keys "<channel id>|<leader>" of the live leaders of every channel: exactly the leaders channelLeaders lists for each (the Agents panel's signal), in one pass
+// over the terminals (the summaries are looked up by name, then by terminal, like channelLeaders does).
+function inboxLive(channels, terms, sums, alias = null) {
+  const byName = new Map(), byTerm = new Map();
+  for (const l of sums ?? []) {
+    if (!byName.has(l?.leader)) byName.set(l?.leader, l);
+    if (!byTerm.has(l?.terminal)) byTerm.set(l?.terminal, l);
+  }
+  const into = new Map(); // po id -> the live leaders it owns
+  for (const t of terms ?? []) {
+    if (!isAgentName(t?.name)) continue;
+    const s = byName.get(t.name) ?? (t.address ? byTerm.get(t.address) : undefined);
+    const own = leaderOwner(terms, t.name, t.address, s?.po);
+    const po = alias && Object.hasOwn(alias, own) ? alias[own] : own;
+    const list = into.get(po);
+    if (list) list.push(t.name); else into.set(po, [t.name]);
+  }
+  const out = new Set();
+  for (const c of channels ?? []) if (c?.po) for (const name of into.get(c.po) ?? []) out.add(`${c.id}|${name}`);
+  return out;
 }
 // "mention" when the newest item of a leader's thread is a PO line that is addressed to the leader or names it, else "thread".
 const threadSource = (e, lead) => (e?.who === "po" && lead && (e.to === lead || e.about === lead || String(e.text ?? "").includes(`@${lead}`)) ? "mention" : "thread");
@@ -2848,6 +2917,13 @@ export default class Inbox extends View {
     this.phTl = 0;
     this.dataGen = 0; // #195: bumped by load() when the data (as signed) changed; part of the picked room's timeline memo key
     this.tlMemo = null; // #195: {key, out}: the picked room's last timeline()
+    this.vers = new WeakMap(); // #219: a leader summary / a PO's line list (the objects of this.data) -> the version of its content (see dataSig)
+    this.partVer = new Map(); // #219: "l|<leader>#<n>" / "p|<po>" / "names" -> {str, ver}: the last load's content of each part and its version
+    this.verSeq = 0;
+    this.tlCache = new Map(); // #219: room -> its last timelines [{key, out}] (at most 2): the room view and the Inbox share them
+    this.thCache = new Map(); // #219: room -> its last threadsOf() results [{key, out}] (at most 2)
+    this.inMemo = null; // #219: the Inbox {parts, lk, out}: the per-channel row lists and the live leader keys it was built from
+    this.inPast = false; // #219: the Inbox's "지난 스레드" fold is open
     this.error = null;
     this.busy = false;
     this.busyAt = 0;
@@ -3933,7 +4009,7 @@ export default class Inbox extends View {
         // The cost enters the signature as what is drawn (label + tooltip, whole cents), never the raw numbers, so a working PO's tokens do not redraw the desk.
         const shown = {};
         for (const [po, c] of Object.entries(d?.cost ?? {})) shown[po] = [costLabel(c), costTip(c)];
-        const sig = JSON.stringify({ ...d, cost: shown, at: 0 });
+        const sig = this.dataSig(d, shown);
         const err = d?.profileError ? `프로필을 읽지 못해 기본 이름으로 보여 줍니다: ${cutHead(String(d.profileError), 160)}` : null; // kept shown, but only a change of it redraws
         if (sig !== this.sigData) this.dataGen++; // #195: the timeline memo is valid for one generation of the data
         this.changed = sig !== this.sigData || err !== this.error || !this.data || Date.now() - this.drawnAt > LOAD_REDRAW_MS;
@@ -3957,6 +4033,63 @@ export default class Inbox extends View {
         }
       }
     });
+  }
+
+  // The signature of a load (what changed redraws and bumps dataGen): the data without its clock, the cost as drawn. #219: each leader summary and each PO's line list
+  // is compared as its own string and keeps a version while its content stays the same (this.vers), so a room's timeline memo keys on the versions of what that
+  // room reads, not on a change anywhere. Equal signatures = equal data (a part's version changes exactly when its string does).
+  dataSig(d, shown) {
+    const next = new Map(), vers = [];
+    const part = (key, obj, str) => {
+      const old = this.partVer.get(key);
+      const ver = old && old.str === str ? old.ver : ++this.verSeq;
+      next.set(key, { str, ver });
+      if (obj && typeof obj === "object") this.vers.set(obj, ver);
+      vers.push(ver);
+    };
+    const lead = Array.isArray(d?.leaders) ? d.leaders : [], n = new Map();
+    for (const s of lead) { const nm = String(s?.leader ?? ""), i = n.get(nm) ?? 0; n.set(nm, i + 1); part(`l|${nm}#${i}`, s, JSON.stringify(s)); }
+    const po = d?.po && typeof d.po === "object" ? d.po : {};
+    for (const k of Object.keys(po)) part(`p|${k}`, po[k], JSON.stringify(po[k]) ?? "");
+    part("names", null, JSON.stringify(d?.names ?? null));
+    this.partVer = next;
+    const rest = JSON.stringify({ ...d, ...(Array.isArray(d?.leaders) ? { leaders: lead.length } : {}), po: Object.keys(po), cost: shown, at: 0 });
+    return `${rest}|${vers.join(",")}`;
+  }
+  // The content version of a room's inputs (#219): its leaders' summaries in order, the PO line lists folded into it, and the name profile. Unknown objects fall back to the
+  // data generation (a change anywhere), as before.
+  roomVer(id, leaders, alias, solo) {
+    if (solo) return `g${this.dataGen}`;
+    const ver = (o) => this.vers.get(o) ?? `g${this.dataGen}`;
+    const owned = [];
+    for (const l of leaders) if (l.owner === id) owned.push(ver(l.s));
+    const po = this.data?.po ?? {};
+    const src = [id, ...Object.keys(alias).filter((k) => alias[k] === id)].map((k) => (po[k] ? ver(po[k]) : "-"));
+    return `${this.partVer.get("names")?.ver ?? 0}|${owned.join(",")}|${src.join(",")}`;
+  }
+  // A room's timeline, kept per room while what it reads stays the same (#219: the room view and the Inbox share it; a poll that changed another room's data reuses it).
+  // -> the cache entry {key, out} (draw it through tlRetime).
+  roomTl(id, leaders, says, mineIn, wl, now, alias, solo) {
+    const merged = solo ? "" : Object.keys(alias).filter((k) => alias[k] === id).join(","); // the rooms merged into this one (their history is in its `says`)
+    const key = tlMemoKey(this.roomVer(id, leaders, alias, solo), id, `${solo ? 1 : 0}|${merged}|${Object.hasOwn(alias, id) ? alias[id] : ""}`, mineIn, wl, now);
+    const list = this.tlCache.get(id) ?? [];
+    const hit = list.find((x) => x.key === key);
+    if (hit) return hit;
+    const tl0 = Date.now();
+    const memo = { key, out: timeline(id, leaders, says, mineIn, wl, now) };
+    this.phTl = Date.now() - tl0;
+    this.tlCache.set(id, [memo, ...list].slice(0, 2));
+    return memo;
+  }
+  // A room's threads (threadsOf) for the timeline with memo key `tlKey` and the read markers `sn`, kept per room (#219). -> the cache entry {key, out} (draw it through threadsRetime).
+  roomThreads(id, tlKey, entries, mineIn, sn) {
+    const key = `${tlKey}|${JSON.stringify(sn)}`; // the room timeline's memo key plus the read markers: nothing else threadsOf reads changes
+    const list = this.thCache.get(id) ?? [];
+    const hit = list.find((x) => x.key === key);
+    if (hit) return hit;
+    const th = { key, out: threadsOf(entries, mineIn.filter((m) => m?.po === id), sn) };
+    this.thCache.set(id, [th, ...list].slice(0, 2));
+    return th;
   }
 
   // The live terminal of a leader: by name first, else by the address its reports carry.
@@ -4038,19 +4171,10 @@ export default class Inbox extends View {
     const mineIn = alias === NO_ALIAS ? mine : mine.map((m) => (Object.hasOwn(alias, m?.po) ? { ...m, po: alias[m.po] } : m));
     const says = (id) => (id === PO_OTHER ? [] : poData[id] ?? []);
     // #195: only the picked room's entries are used (and its timeline is reused while nothing it reads changed); the other tabs only need their unread count
+    // #219: kept per room on the versions of what the room reads (roomTl), so a poll that changed only another room's data does not rebuild it
     const room = (id) => {
-      const owned = []; // the leaders (by index) this room owns: part of what its timeline depends on
-      leaders.forEach((l, i) => { if (l.owner === id) owned.push(i); });
-      const merged = solo ? "" : Object.keys(alias).filter((k) => alias[k] === id).join(","); // the rooms merged into this one (their history is in its `says`)
-      const wl = waits(id);
-      const key = tlMemoKey(this.dataGen, id, `${solo ? 1 : 0}|${owned.join(",")}|${merged}|${Object.hasOwn(alias, id) ? alias[id] : ""}`, mineIn, wl, now);
-      const memo = this.tlMemo;
-      if (memo && memo.key === key) return tlRetime(memo.out, now);
-      const tl0 = Date.now();
-      const out = timeline(id, leaders, says(id), mineIn, wl, now);
-      this.phTl = Date.now() - tl0;
-      this.tlMemo = { key, out };
-      return out;
+      const memo = this.tlMemo = this.roomTl(id, leaders, says(id), mineIn, waits(id), now, alias, solo);
+      return tlRetime(memo.out, now);
     };
     const busy = solo ? new Set(pos.filter((p) => isWorking(terms.find((x) => x.address === p.address))).map((p) => p.id)) : roomWorking(terms); // #69: the rooms with work going on (a dot beside the name)
     const remote = remoteRooms(this.rc); // #119: the rooms whose PO has remote on (the subtitle under the name)
@@ -4086,9 +4210,8 @@ export default class Inbox extends View {
         sn[x.id] = Number(tseen[k] ?? seeds[k]) || 0;
       }
       if (Object.keys(seeds).length) { try { setShared(THREAD_SEEN_KEY, { ...tseen, ...seeds }); } catch {} }
-      const tk = `${this.tlMemo?.key}|${JSON.stringify(sn)}`; // the room timeline's memo key plus the read markers: nothing else threadsOf reads changes
-      if (this.thMemo && this.thMemo.key === tk) threads = threadsRetime(this.thMemo.out, now);
-      else { threads = threadsOf(raw, mineIn.filter((m) => m?.po === pick), sn); this.thMemo = { key: tk, out: threads }; }
+      this.thMemo = this.roomThreads(pick, this.tlMemo?.key, raw, mineIn, sn); // the room timeline's memo key plus the read markers (shared with the Inbox)
+      threads = threadsRetime(this.thMemo.out, now);
       if (filter === "all" && !who) keep = threadRows(keep, threads);
     }
     const nt = this.nav?.thread; // #219: an open thread that no longer belongs here (the room was changed from the Dock or the pane, archived, the leader left it) closes
@@ -6143,7 +6266,8 @@ export default class Inbox extends View {
     const kept = v.tabs.filter((x) => x.archived);
     const keptCh = this.chans(v.terms).filter((c) => c.archived && !c.po); // #219: channels with no PO put in the 보관함 (their row is the same as a kept room's)
     const nKept = kept.length + keptCh.length;
-    return { rows, sel, chans, total, agents, kept, keptCh, nKept, archOpen: nKept > 0 && (this.archOpen || kept.some((x) => x.id === v.pick) || keptCh.some((c) => c.id === sel?.id)) };
+    const inbox = this.inboxThreads(v); // #219: the 받은함 pill counts only what its rows show (a finished thread's unread stays on its channel)
+    return { rows, sel, chans, total, inbox, agents, kept, keptCh, nKept, archOpen: nKept > 0 && (this.archOpen || kept.some((x) => x.id === v.pick) || keptCh.some((c) => c.id === sel?.id)) };
   }
   navBadges(t, st) { return this.roomBadges(t, st); }
   // The wide sidebar: 받은함, 에이전트, then the channels under their "+" header.
@@ -6163,8 +6287,8 @@ export default class Inbox extends View {
       return this.chMenu?.id === c.id ? v_flex().id(`chw-${c.id}`).flex_none().gap(2).child(row).child(this.chMenuView(t, v, c, st)) : row;
     };
     return v_flex().id("nav-rail").flex_none().w(this.roomWidthNow()).h_full().min_h(0).p(6).gap(3).border_r(1).border_color(t.border).overflow_y_scrollbar()
-      .child(this.navRow(t, { id: "nav-inbox", on: sec === "inbox", title: "받은함", tip: "모든 채널의 글을 최신 순으로 봅니다", click: (c) => this.navSection("inbox", c),
-        badges: [f.total.unread > 0 ? this.navPill(t, String(f.total.unread), t.working) : null, f.total.n > 0 ? this.navPill(t, String(f.total.n), t.blocked) : null].filter(Boolean) }))
+      .child(this.navRow(t, { id: "nav-inbox", on: sec === "inbox", title: "받은함", tip: "나를 기다리거나 지금 일하는 리더의 스레드를 봅니다", click: (c) => this.navSection("inbox", c),
+        badges: [f.inbox.unread > 0 ? this.navPill(t, String(f.inbox.unread), t.working) : null, f.total.n > 0 ? this.navPill(t, String(f.total.n), t.blocked) : null].filter(Boolean) }))
       .child(this.navRow(t, { id: "nav-agents", on: sec === "agents", title: "에이전트", tip: "고른 채널에서 일하는 리더들", click: (c) => this.navSection("agents", c),
         badges: [waitN > 0 ? this.navPill(t, String(waitN), t.blocked) : null, f.agents.length > 0 ? this.navPill(t, String(f.agents.length), t.dim) : null].filter(Boolean) }))
       .child(h_flex().id("ch-head").flex_none().h(fz(30)).px(8).mt(6).items_center().justify_between()
@@ -6183,8 +6307,8 @@ export default class Inbox extends View {
     const f = this.navFacts(v), sec = this.nav.section;
     const waitN = f.agents.filter((a) => a.waiting).length;
     return v_flex().id("nav-slim").flex_none().w(SLIM_W).h_full().min_h(0).py(6).px(4).gap(3).border_r(1).border_color(t.border).overflow_y_scrollbar()
-      .child(this.navCell(t, { id: "nav-inbox", on: sec === "inbox", title: "받은함", letter: "받", color: t.dim, tip: "받은함: 모든 채널의 글을 최신 순으로", click: (c) => this.navSection("inbox", c),
-        badges: [f.total.unread > 0 ? this.navPill(t, String(f.total.unread), t.working) : null, f.total.n > 0 ? this.navPill(t, String(f.total.n), t.blocked) : null].filter(Boolean) }))
+      .child(this.navCell(t, { id: "nav-inbox", on: sec === "inbox", title: "받은함", letter: "받", color: t.dim, tip: "받은함: 나를 기다리거나 지금 일하는 리더의 스레드", click: (c) => this.navSection("inbox", c),
+        badges: [f.inbox.unread > 0 ? this.navPill(t, String(f.inbox.unread), t.working) : null, f.total.n > 0 ? this.navPill(t, String(f.total.n), t.blocked) : null].filter(Boolean) }))
       .child(this.navCell(t, { id: "nav-agents", on: sec === "agents", title: "에이전트", letter: "에", color: t.dim, tip: "에이전트: 고른 채널에서 일하는 리더들", click: (c) => this.navSection("agents", c),
         badges: [waitN > 0 ? this.navPill(t, String(waitN), t.blocked) : null].filter(Boolean) }))
       .child(div().id("ch-add").flex_none().h(fz(28)).rounded(8).flex().items_center().justify_center().cursor_pointer().on_mouse_down("left", stop).border(1).border_color(t.border)
@@ -6225,10 +6349,13 @@ export default class Inbox extends View {
       .child(this.navHead(t, sel ? `# ${sel.name}` : "에이전트", `에이전트 ${list.length}명`))
       .child(rows.length ? body.children(rows) : body.child(div().p(6).text_size(fz(12)).text_color(t.dim).child(sel?.po ? "이 채널에는 지금 열려 있는 에이전트가 없습니다." : "이 채널에는 PO가 없어 에이전트도 없습니다.")));
   }
-  // The Inbox list: one row per (channel, leader) thread, newest first (memoized by the data generation, the desk's own lines and the read markers).
+  // The Inbox (#219: a to-do list): {rows, past, unread}. `rows` = the leaders waiting on the person or live (inboxSplit; liveness = the Agents panel's leaders),
+  // `past` = the newest finished threads (the "지난 스레드" fold), `unread` = what `rows` hold unread (the 받은함 pill). Each channel's timeline and threads come from
+  // the per-room caches the channel view also uses (roomTl / roomThreads), so a poll that changed one room's data rebuilds that room only and a frame or a poll
+  // with no change rebuilds nothing; the rows of a cached threads entry are kept on it.
   inboxThreads(v) {
-    if (v.solo) return [];
-    const rows = this.chCur(v).rows.filter((c) => c.po);
+    if (v.solo) return { rows: [], past: [], unread: 0 };
+    const chans = this.chCur(v).rows.filter((c) => c.po);
     let mine = [], tseen = {}, rseen = {};
     try { mine = shared(CHAT_KEY) ?? []; } catch {}
     try { tseen = shared(THREAD_SEEN_KEY) ?? {}; } catch {}
@@ -6237,13 +6364,27 @@ export default class Inbox extends View {
     const aliasOf = (id) => (Object.hasOwn(alias, id) ? alias[id] : id);
     const waitsBy = {};
     for (const a of this.asks()) (waitsBy[aliasOf(a.owner)] ??= []).push({ leader: a.s.leader, ts: a.item?.ts ?? "", kind: a.kind });
-    const last = mine[mine.length - 1];
-    const key = `${this.dataGen}|${rows.map((c) => `${c.id}:${c.po}`).join(",")}|${mine.length}:${last?.ms ?? 0}:${last?.status ?? ""}|${JSON.stringify(tseen)}|${JSON.stringify(rseen)}|${JSON.stringify(waitsBy)}`;
-    if (this.inMemo?.key === key) return this.inMemo.out;
-    const leaders = (this.data?.leaders ?? []).map((s) => ({ s, owner: aliasOf(leaderOwner(v.terms, s.leader, s.terminal, s.po)) }));
+    const sums = this.data?.leaders ?? [];
+    const leaders = sums.map((s) => ({ s, owner: aliasOf(leaderOwner(v.terms, s.leader, s.terminal, s.po)) }));
     const mineIn = mine.map((m) => (Object.hasOwn(alias, m?.po) ? { ...m, po: alias[m.po] } : m));
-    const out = inboxThreads(rows, leaders, this.mergedPo(alias), mineIn, tseen, rseen, Date.now(), waitsBy);
-    this.inMemo = { key, out };
+    const poData = this.mergedPo(alias), now = Date.now();
+    const parts = [];
+    for (const c of chans) {
+      const id = c.po;
+      const memo = this.roomTl(id, leaders, poData[id] ?? [], mineIn, waitsBy[id] ?? [], now, alias, false);
+      const sn = {};
+      for (const l of (memo.leads ??= roomLeaders(memo.out))) sn[l.id] = Number(tseen?.[`${id}|${l.id}`] ?? rseen?.[id]) || 0;
+      const th = this.roomThreads(id, memo.key, tlRetime(memo.out, now), mineIn, sn);
+      if (th.rowsOf?.c !== c.id) th.rowsOf = { c: c.id, rows: inboxRowsOf(c, th.out) }; // the made-up waiting entries' time never reaches a row (no activity)
+      parts.push(th.rowsOf.rows);
+    }
+    const live = inboxLive(chans, v.terms, sums, alias);
+    const lk = [...live].join(",");
+    const m = this.inMemo;
+    if (m && m.lk === lk && m.parts.length === parts.length && m.parts.every((x, i) => x === parts[i])) return m.out;
+    const split = inboxSplit(inboxOrder(parts.flat()), live);
+    const out = { ...split, unread: split.rows.reduce((n, r) => n + (Number(r.unread) || 0), 0) };
+    this.inMemo = { parts, lk, out };
     return out;
   }
   // Is the window wide enough for the Inbox list and an open thread side by side? (An unknown width counts as wide.)
@@ -6251,17 +6392,19 @@ export default class Inbox extends View {
     const w = Number(this.winW);
     return !(w > 0) || w - (this.narrow ? SLIM_W : this.roomWidthNow()) >= INBOX_SPLIT_W;
   }
-  // The Inbox view (master-detail): the leader threads of every channel as a list (avatar, leader, "스레드 · #채널", the newest line, time, unread, waiting) and the opened
-  // thread in the right pane (threadView). A narrow window shows one of the two: the thread replaces the list and has a back button.
+  // The Inbox view (master-detail): #219 makes it a to-do list. The leaders waiting on the person, then the live ones (avatar, leader, "스레드 · #채널", the newest line, time,
+  // unread, waiting), then one "지난 스레드" fold (closed by default) with the newest finished threads; the opened thread is in the right pane (threadView). Only those
+  // rows are drawn. A narrow window shows one of the two: the thread replaces the list and has a back button.
   inboxView(t, v, cx) {
-    const rows = this.inboxThreads(v);
+    const { rows, past } = this.inboxThreads(v);
     const names = new Map(this.chCur(v).rows.map((c) => [c.id, c.name]));
     const open = Boolean(this.nav.thread), wide = this.inboxWide();
     const on = open ? `${this.nav.channel}|${this.nav.thread}` : "";
-    const items = rows.map((r) => {
+    const item = (r, faded = false) => {
       const sel = r.key === on, kind = r.waiting ? (KIND[r.waiting] ?? KIND.other)[0] : "";
       return h_flex().id(`inbt-${tlId(r.key)}`).flex_none().px(10).py(7).gap(8).items_center().rounded(8).cursor_pointer().on_mouse_down("left", stop)
         .bg(sel ? t.selected : t.chrome).hover((s) => s.bg(sel ? t.selected : t.hover)).on_click((_e, c) => this.openInboxItem(r, c)).tooltip("눌러서 이 스레드를 오른쪽에 열기")
+        .when(faded && !sel, (s) => s.opacity(0.75))
         .child(this.avatar(t, r.lead))
         .child(v_flex().flex_1().min_w(0).gap(2)
           .child(h_flex().min_w(0).gap(6).items_center()
@@ -6272,12 +6415,21 @@ export default class Inbox extends View {
           .child(h_flex().min_w(0).gap(6).items_center()
             .child(div().flex_1().min_w(0).truncate().text_size(fz(11.5)).text_color(t.muted).child(r.preview || "(내용 없음)"))
             .when(Boolean(kind), (el) => el.child(this.tag(t, `${kind} 기다림`, "blocked")))
-            .when(r.unread > 0, (el) => el.child(this.navPill(t, String(r.unread), t.working)))));
-    });
-    const body = v_flex().id("inbox-all").flex_1().min_h(0).overflow_y_scrollbar().p(8).gap(2);
+            .when(!faded && r.unread > 0, (el) => el.child(this.navPill(t, String(r.unread), t.working))))); // a finished thread's unread is not a to-do
+    };
+    const pastOpen = this.inPast || past.some((r) => r.key === on); // the opened thread stays visible in its fold
+    const fold = h_flex().id("inbox-past").flex_none().h(fz(30)).mt(6).px(10).gap(6).items_center().rounded(8).cursor_pointer().on_mouse_down("left", stop)
+      .hover((s) => s.bg(t.hover)).on_click((_e, c) => { this.inPast = !pastOpen; c.notify(); }).tooltip(`끝난 리더의 최근 스레드 ${INBOX_PAST_MAX}개까지 (더 오래된 것은 채널에서 봅니다)`)
+      .child(div().flex_none().text_size(fz(10)).text_color(t.dim).child(pastOpen ? "▾" : "▸"))
+      .child(div().flex_1().min_w(0).truncate().text_size(fz(11)).font_semibold().text_color(t.dim).child(`지난 스레드 ${past.length}개`));
+    const body = v_flex().id("inbox-all").flex_1().min_h(0).overflow_y_scrollbar().p(8).gap(2)
+      .children(rows.map((r) => item(r)))
+      .when(!rows.length, (el) => el.child(div().p(6).text_size(fz(12)).text_color(t.dim).child(this.data ? "지금 나를 기다리거나 일하는 리더가 없습니다." : "불러오는 중…")))
+      .when(past.length > 0, (el) => el.child(fold))
+      .when(past.length > 0 && pastOpen, (el) => el.children(past.map((r) => item(r, true))));
     const list = v_flex().id("inbox-list").min_h(0).h_full().when(wide, (el) => el.flex_none().w(INBOX_LIST_W).border_r(1).border_color(t.border)).when(!wide, (el) => el.flex_1().min_w(0))
       .child(this.navHead(t, "받은함", rows.length ? `스레드 ${rows.length}개` : ""))
-      .child(rows.length ? body.children(items) : body.child(div().p(6).text_size(fz(12)).text_color(t.dim).child(this.data ? "받은 글이 없습니다." : "불러오는 중…")));
+      .child(body);
     const detail = open ? this.threadView(t, v, cx)
       : v_flex().id("inbox-pick").flex_1().min_h(0).min_w(0).items_center().justify_center().child(div().text_size(fz(12)).text_color(t.dim).child("왼쪽에서 스레드를 고르면 여기에 열립니다."));
     const right = v_flex().id("nav-body").flex_1().min_w(0).min_h(0).h_full().child(detail);

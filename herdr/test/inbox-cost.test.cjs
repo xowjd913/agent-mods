@@ -276,8 +276,11 @@ test("poCosts: cacheDir를 주면 캐시는 거기에만 쓰고 감시하는 inb
 
 test("main.js load: 다시 그리기 서명에는 금액의 원시 숫자가 아니라 화면에 나가는 글(라벨·툴팁)만 들어간다", () => {
   const src = mainSrc();
-  const at = src.indexOf("const sig = JSON.stringify({ ...d, cost: shown, at: 0 });");
+  const at = src.indexOf("const sig = this.dataSig(d, shown);");
   assert.ok(at > 0);
+  // #219: dataSig compares each leader summary and PO line list on its own, the rest as before (the cost as drawn, no clock)
+  const ds = src.slice(src.indexOf("  dataSig(d, shown) {"), src.indexOf("  roomVer(id, leaders, alias, solo) {"));
+  assert.match(ds, /cost: shown, at: 0 \}\);/);
   const head = src.slice(src.lastIndexOf("const shown = {};", at), at);
   assert.match(head, /shown\[po\] = \[costLabel\(c\), costTip\(c\)\]/);
   assert.doesNotMatch(src, /JSON\.stringify\(\{ \.\.\.d, at: 0 \}\)/);
