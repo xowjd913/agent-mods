@@ -28,7 +28,7 @@ const fs = require("node:fs");
 const path = require("node:path");
 
 const CORE = ["tabs-mine", "settings", "gh-accounts", "work", "prs", "wt-menu", "schedules"];
-const EXTRAS = ["usage-status", "agent-groups", "leader-tabs", "path-menu", "inbox", "memo"];
+const EXTRAS = ["usage-status", "resource-monitor", "agent-groups", "leader-tabs", "path-menu", "inbox", "memo"];
 const ALL = [...CORE, ...EXTRAS];
 // 모드 설명과 꼭 함께 있어야 하는 모드. deps는 코드에서 확인한 것만 적는다.
 //   work·prs: wt-menu 팝업을 연다(work/main.js, prs/main.js의 openOverlay). 패널 버튼은 tabs-mine에만 있다.
@@ -43,6 +43,7 @@ const MODS = {
   "wt-menu": { desc: "워크트리 메뉴: Work·PRs에서 워크트리 줄을 누르면 뜨는 팝업", deps: [] },
   schedules: { desc: "예약 패널: 정해진 시각에 에이전트 돌리기", deps: ["tabs-mine"] },
   "usage-status": { desc: "아래 상태 줄에 Claude 사용률을 보여 준다", deps: [] },
+  "resource-monitor": { desc: "아래 상태 줄 오른쪽에 Herdr와 AI 세션의 CPU·메모리를 보여 준다(누르면 세션별)", deps: [] },
   "agent-groups": { desc: "왼쪽 사이드바 에이전트 목록을 작업별로 묶는다", deps: [] },
   "leader-tabs": { desc: "칸 머리줄에 리더 탭을 보여 준다", deps: [] },
   "path-menu": { desc: "터미널 경로를 Cmd·Ctrl+클릭하면 폴더 열기·파일 열기·경로 복사 메뉴를 띄운다", deps: [] },
@@ -263,6 +264,40 @@ function swapHeader(l, from, to) {
   });
   return n;
 }
+// 상태 줄 블록(workspace-status 또는 usage-status)을 가로 줄로 바꿔 오른쪽에 mod 블록을 붙인다.
+// 상태 줄 높이·자리는 그대로라 세션 칸 크기는 바뀌지 않는다. 원래 블록은 id 뒤에 "-main"을 붙여 왼쪽에 둔다.
+const STATUS_MODS = ["workspace-status", "usage-status"];
+const STATUS_SIDE_W = 260;
+const ROW_KEEP = ["id", "size", "min", "max", "hidden"]; // 줄로 바뀐 자리에 남길 속성. 나머지는 원래 블록에 그대로 둔다
+function addStatusSide(l, id, mod) {
+  let host = null;
+  walk(l, (n) => { if (!host && n.type === "block" && STATUS_MODS.includes(n.content?.mod)) host = n; });
+  if (!host) return "상태 줄(workspace-status) 블록을 찾지 못했습니다.";
+  const inner = { ...host, id: `${host.id}-main`, size: { weight: 1 } };
+  for (const k of ROW_KEEP) if (k !== "id" && k !== "size") delete inner[k];
+  const row = Object.fromEntries(ROW_KEEP.filter((k) => k in host).map((k) => [k, host[k]]));
+  for (const k of Object.keys(host)) delete host[k];
+  Object.assign(host, row, { type: "row", resizable: false, children: [inner, { id, type: "block", content: { mod }, size: { px: STATUS_SIDE_W } }] });
+  return null;
+}
+// addStatusSide를 되돌린다: mod 블록을 빼고, 남은 블록이 하나면 줄 자리로 되돌린다. 바꾼 개수를 돌려준다.
+function dropStatusSide(l, mod) {
+  let n = 0;
+  walk(l, (node) => {
+    const kids = Array.isArray(node.children) ? node.children : null;
+    if (!kids || !kids.some((k) => k?.content?.mod === mod)) return;
+    const rest = kids.filter((k) => k?.content?.mod !== mod);
+    n++;
+    if (node.type === "row" && rest.length === 1 && rest[0].type === "block") {
+      const keep = Object.fromEntries(ROW_KEEP.filter((k) => k in node).map((k) => [k, node[k]]));
+      const inner = { ...rest[0] };
+      delete inner.size;
+      for (const k of Object.keys(node)) delete node[k];
+      Object.assign(node, inner, keep);
+    } else node.children = rest;
+  });
+  return n;
+}
 function panelBody(l) {
   let body = null;
   walk(l, (node) => { if (node.id === "panel-body" && node.type === "stack") body = node; });
@@ -309,6 +344,15 @@ const STEPS = [
     done: (l) => usesMod(l, ["usage-status"]),
     apply: (l) => (swapMod(l, "workspace-status", "usage-status") ? null : "workspace-status 블록을 찾지 못했습니다."),
     undo: (l) => swapMod(l, "usage-status", "workspace-status"),
+  },
+  {
+    // 상태 줄을 가로로 나눠 오른쪽에 붙인다. usage-status 단계보다 뒤에 두고, 두 단계 모두 블록을 mod 이름으로 찾으므로 순서가 바뀌어도 맞는다.
+    name: "상태 줄 리소스(resource-monitor)",
+    needs: ["resource-monitor"],
+    mark: ["resource-monitor", ".status-side-added"],
+    done: (l) => usesMod(l, ["resource-monitor"]),
+    apply: (l) => addStatusSide(l, "status-resources", "resource-monitor"),
+    undo: (l) => dropStatusSide(l, "resource-monitor"),
   },
   {
     name: "탭 줄(tabs-mine)",
@@ -781,7 +825,7 @@ function soloSetting(on, dir) {
 
 module.exports = {
   CORE, EXTRAS, ALL, MODS, MARK, LEGACY_MARK, LAYOUT_NAME, SOURCE_FILE,
-  parseArgs, installMods, syncClaudeAccounts, applyLayout, deriveUiLayout, pendingLayout, removeMods, listMods,
+  parseArgs, installMods, syncClaudeAccounts, applyLayout, addStatusSide, dropStatusSide, deriveUiLayout, pendingLayout, removeMods, listMods,
   HOOK_EVENTS, HOOK_SCRIPT, isOurHook, settingsPath, hookScript, hookCommand, mergeHook, hookSettings, soloSetting,
   isOurStatusLine, writerScript, writerCommand, statusLineSettings, CHAIN_FILE,
 };

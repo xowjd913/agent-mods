@@ -5,6 +5,8 @@
 // 고른 값은 herdr 공유 값(settings.uiFontSize, Herdr가 저장한다)에 올려 inbox가 다시 시작하지 않아도 따른다. Claude 계정(#123)은 `계정` 칸(gh-accounts)에 들어 있다.
 // `규칙` 칸(#126)은 PO 규칙 / 규칙 없음 중 하나를 고르고 이름 규칙 몇 가지를 고친다. 쓰기는 모두 같은 폴더의 rules.cjs(node)가 하고
 // (프로필 파일을 inbox의 loadProfile로 검사한 뒤 백업하고 한 번에 바꾼다), 이 창은 herdr `exec`로 부르기만 한다.
+// `리소스 모니터` 칸(#214)은 상태 줄 resource-monitor의 갱신 간격(5·10·30·60초, 기본 10초)을 공유 값(settings.resourceRefreshSec)에 올린다.
+// 설치·제거는 `모드` 칸에서 한다.
 // `모드` 칸은 README의 설치 한 줄(curl | sh, Windows는 PowerShell)을 herdr `exec`로 돌려 설치·제거한다(기본 모드는 제거하지 않는다).
 import { View, div, svg } from "gpui-kit";
 import { v_flex, h_flex, InputState, Input } from "gpui-base";
@@ -14,7 +16,7 @@ import { theme, props, openOverlay, closeOverlay, setShared, appHome, readTextFi
 // 설정 창의 모양. tabs-mine/main.js와 settings/main.js에 이 블록을 그대로 복사해 둔다(모드끼리 파일을 불러올 수 없다. 테스트가 둘이 같은지 본다).
 // 칸을 바꾸면 SETTINGS_BODY와 settings/main.js의 SECTIONS를 함께 고친다.
 const SETTINGS_SHARED = "settings.section"; // 마지막으로 본 칸. 버튼으로 다시 열면 그 칸으로 연다
-const SETTINGS_BODY = { accounts: { mod: "gh-accounts" }, mods: { mod: "settings", props: { part: "mods" } }, rules: { mod: "settings", props: { part: "rules" } }, fontsize: { mod: "settings", props: { part: "fontsize" } } };
+const SETTINGS_BODY = { accounts: { mod: "gh-accounts" }, mods: { mod: "settings", props: { part: "mods" } }, rules: { mod: "settings", props: { part: "rules" } }, fontsize: { mod: "settings", props: { part: "fontsize" } }, resources: { mod: "settings", props: { part: "resources" } } };
 const settingsWindow = (section) => {
   const id = SETTINGS_BODY[section] ? section : "accounts"; // 옛 이름(github)이 기억돼 있어도 계정 칸으로 간다
   return { kind: "window", key: "settings", width: 900, height: 720, layout: { id: "settings", type: "column", children: [
@@ -40,6 +42,7 @@ const SECTIONS = [
   { id: "mods", label: "모드", hint: "설치된 모드를 설치·제거" },
   { id: "rules", label: "규칙", hint: "리더·PO 이름 규칙 고르기" },
   { id: "fontsize", label: "UI 모드 글자 크기", hint: "UI 모드 글자를 Herdr 크기에 맞추거나 따로 정하기" },
+  { id: "resources", label: "리소스 모니터", hint: "아래 상태 줄 CPU·메모리 표시의 갱신 간격" },
 ];
 
 // install.cjs의 MODS와 같은 이름·설명·기본 여부(테스트가 install.cjs와 같은지 본다). 모드 폴더에서는 install.cjs를 읽을 수 없어 적어 둔다.
@@ -52,6 +55,7 @@ const MODS = [
   { name: "wt-menu", desc: "워크트리 메뉴: Work·PRs에서 워크트리 줄을 누르면 뜨는 팝업", core: true },
   { name: "schedules", desc: "예약 패널: 정해진 시각에 에이전트 돌리기", core: true },
   { name: "usage-status", desc: "아래 상태 줄에 Claude 사용률을 보여 준다" },
+  { name: "resource-monitor", desc: "아래 상태 줄 오른쪽에 Herdr와 AI 세션의 CPU·메모리를 보여 준다(누르면 세션별)" },
   { name: "agent-groups", desc: "왼쪽 사이드바 에이전트 목록을 작업별로 묶는다" },
   { name: "leader-tabs", desc: "칸 머리줄에 리더 탭을 보여 준다" },
   { name: "path-menu", desc: "터미널 경로를 Cmd·Ctrl+클릭하면 폴더 열기·파일 열기·경로 복사 메뉴를 띄운다" },
@@ -169,6 +173,11 @@ const fontScale = (st, override) => {
   const n = Number(st?.font_size);
   return Number.isFinite(n) && n > 0 ? Math.min(2.5, Math.max(0.6, n / FONT_BASE)) : 1;
 };
+// 리소스 모니터 칸. resource-monitor의 REFRESH_KEY·REFRESH_CHOICES·기본값과 같다(테스트가 둘이 같은지 본다).
+const REFRESH_KEY = "settings.resourceRefreshSec";
+const REFRESH_CHOICES = [5, 10, 30, 60];
+const REFRESH_DEFAULT = 10;
+const refreshSec = (v) => (REFRESH_CHOICES.includes(v) ? v : REFRESH_DEFAULT);
 const FONT_SAMPLE = "리더 보고를 채팅처럼 봅니다 · Aa 가나다 0123";
 const NAMES_SHARED = "inbox.names"; // 모드들이 따르는 이름 규칙(NAMES 블록의 공유 값). 저장하면 여기에 바로 올려 열린 패널이 다음 갱신에 따른다
 const lastLine = (r) => [...String(r.stderr || "").split("\n"), ...String(r.stdout || "").split("\n")].map((l) => l.trim()).filter(Boolean).pop() ?? "";
@@ -198,7 +207,7 @@ export default class Settings extends View {
       for (const f of RULE_FIELDS) this.ruleInputs[f.id] = this.input(f.id);
       this.loadRules(cx);
     }
-    if (this.part === "mods") this.load(cx);
+    if (this.part === "mods" || this.part === "resources") this.load(cx);
     if (this.part === "fontsize") { // Herdr 글자 크기는 바뀜 알림이 없어 몇 초마다 다시 읽고, 달라졌을 때만 다시 그린다
       this.herdrPx = this.herdrFont();
       cx.timer.every(2000, (cx) => { const n = this.herdrFont(); if (n !== this.herdrPx) { this.herdrPx = n; cx.notify(); } });
@@ -565,6 +574,31 @@ export default class Settings extends View {
       .when(Boolean(stepper), (el) => el.child(stepper)).child(sample).child(note);
   }
 
+  // 리소스 모니터 칸: 갱신 간격을 고른다. 값은 공유 값(REFRESH_KEY)이 쥐고, 상태 줄은 다음 갱신 때 새 간격을 따른다.
+  resourcesBody(t) {
+    const cur = refreshSec(shared(REFRESH_KEY));
+    const on = this.installed?.["resource-monitor"];
+    const pill = (sec) => {
+      const sel = sec === cur;
+      return div().id(`res-refresh-${sec}`).h(26).px(12).rounded(6).flex().items_center().text_size(12).border_1()
+        .border_color(sel ? t.accent : t.border).bg(sel ? t.selected : t.raised).text_color(sel ? t.foreground : t.muted).on_mouse_down("left", stop)
+        .cursor_pointer().hover((x) => x.bg(t.hover)).on_click((_e, cx) => { try { setShared(REFRESH_KEY, sec); } catch {} cx.notify(); })
+        .child(`${sec}초${sec === REFRESH_DEFAULT ? " (기본)" : ""}`);
+    };
+    const head = h_flex().h(38).px(14).flex_none().items_center().child(div().text_size(15).font_semibold().text_color(t.foreground).child("리소스 모니터"));
+    const intro = div().pl(14).pr(INSET_R).pb(8).text_size(12).text_color(t.dim)
+      .child("아래 상태 줄 오른쪽에 Herdr와 AI 세션이 쓰는 CPU·메모리를 보여 줍니다. 누르면 세션별로 펼쳐 봅니다. 값은 ps로 읽기만 하고 세션에는 아무것도 보내지 않습니다.");
+    const status = div().id("res-status").ml(14).mr(INSET_R).mb(8).px(10).py(8).rounded(6).bg(t.chrome).border_1().border_color(t.border).text_size(12)
+      .text_color(on === false ? t.muted : t.foreground)
+      .child(on === undefined ? "설치 여부를 읽는 중" : on ? `설치됨 · ${cur}초마다 갱신` : "설치돼 있지 않습니다. `모드` 칸에서 resource-monitor를 설치하면 상태 줄에 나타납니다.");
+    const pills = h_flex().id("res-refresh").pl(14).pr(INSET_R).pb(8).gap(8).items_center().flex_wrap()
+      .child(div().text_size(12).text_color(t.muted).child("갱신 간격"));
+    for (const sec of REFRESH_CHOICES) pills.child(pill(sec));
+    const note = div().pl(14).pr(INSET_R).pb(8).text_size(11).text_color(t.dim)
+      .child("고르면 바로 적용됩니다(다음 갱신부터). 간격이 길수록 모니터 자체의 부담이 줄어듭니다. 값은 Herdr가 저장해 다시 시작해도 남습니다.");
+    return v_flex().size_full().min_h(0).bg(t.chrome).text_size(13).child(head).child(intro).child(status).child(pills).child(note);
+  }
+
   render(cx) {
     const t = theme();
     if (this.part === "mods") { // 다른 창이 돌리던 설치기가 끝나면 목록을 다시 읽는다
@@ -577,6 +611,7 @@ export default class Settings extends View {
     if (this.part === "pad") return div().size_full().bg(t.chrome);
     if (this.part === "rules") return this.rulesBody(t);
     if (this.part === "fontsize") return this.fontBody(t);
+    if (this.part === "resources") return this.resourcesBody(t);
     return this.modsBody(t);
   }
 }
