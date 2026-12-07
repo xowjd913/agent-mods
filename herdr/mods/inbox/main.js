@@ -6145,7 +6145,7 @@ export default class Inbox extends View {
           .child(off ? this.offInput(t) : Textarea.new(this.chat).token((ctx) => chip(ctx)).min_h(fz(30)).px(10).py(6).text_size(fz(12.5)).text_color(t.foreground)))
         .child(h_flex().min_w(0).px(6).pb(6).gap(2).items_center()
           .child(this.iconBtn(t, "chat-at", OWN("at"), off ? ROOM_OFF_WHY : "리더를 골라 @로 부릅니다", (c) => { if (!off) this.openMenu("@", c); }, { box: 26, size: 14, color: off ? t.dim : t.muted }))
-          .child(this.iconBtn(t, "chat-slash", OWN("slash"), off ? ROOM_OFF_WHY : "PO의 / 명령을 고릅니다", (c) => { if (!off) this.openMenu("/", c); }, { box: 26, size: 14, color: off ? t.dim : t.muted }))
+          .child(this.iconBtn(t, "chat-slash", OWN("slash"), off ? ROOM_OFF_WHY : "중재자의 / 명령을 고릅니다", (c) => { if (!off) this.openMenu("/", c); }, { box: 26, size: 14, color: off ? t.dim : t.muted }))
           .child(this.iconBtn(t, "chat-attach", OWN("paperclip"), off ? ROOM_OFF_WHY : "그림이나 다른 파일(PDF·문서·로그 등, 20 MB까지)을 골라 붙입니다. Cmd+V로 붙여넣거나 채팅 화면 어디에든 끌어다 놓아도 됩니다. 보내면 PO가 파일을 열어 봅니다", (c) => { if (!off) this.pickPics(c); }, { box: 26, size: 14, color: off ? t.dim : t.muted }))
           .child(h_flex().flex_1().min_w(0).pl(6).child(tgt))
           .child(div().id("chat-send").flex_none().size(fz(28)).rounded(14).flex().items_center().justify_center().bg(off ? t.hover : t.working).cursor_pointer().on_mouse_down("left", stop)
@@ -7653,10 +7653,10 @@ export default class Inbox extends View {
     if (e.who === "po") {
       const col = v_flex().flex_1().min_w(0).gap(2)
         .when(e.head, (el) => el.child(h_flex().gap(6).items_center()
-          .child(div().text_size(fz(12)).font_semibold().text_color(t.working).child("PO"))
+          .child(div().text_size(fz(12)).font_semibold().text_color(t.working).child("중재자"))
           .when(Boolean(e.to), (x) => x.child(div().min_w(0).truncate().text_size(fz(10.5)).text_color(t.dim).child(`→ ${shortName(e.to)}`)))))
         .child(div().min_w(0).text_size(fz(12.5)).text_color(t.foreground).child(this.mdFolded(id, e.text, t)));
-      return this.flatRow(t, `po-${id}`, top, e.head, this.msgAvatar(t, t.working, "P"), col, this.sideTools(t, id, e.text, e.ms));
+      return this.flatRow(t, `po-${id}`, top, e.head, this.msgAvatar(t, t.working, "중"), col, this.sideTools(t, id, e.text, e.ms));
     }
     if (e.it?.kind === "say" && String(e.who ?? "").startsWith("l:")) { // #226: a leader's own chat line is a plain bubble from the leader (not a report card)
       return h_flex().id(`say-${id}`).flex_none().px(10).pt(top).gap(8).items_start()

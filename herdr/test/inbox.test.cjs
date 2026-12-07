@@ -1258,7 +1258,7 @@ test("main.js: 모든 데스크 보내기는 deliver 한 곳에서 한 번만 �
   const row = methodOf(src, "  entryRow(t, e, v, cx) {", "  render(cx)");
   assert.match(row, /this\.flatRow\(t, id, top, e\.head, this\.msgAvatar\(t, t\.working, "나"\), col, this\.sideTools\(t, id, e\.text, e\.ms\)\)/); // 내 글: 아바타 · 글 · 오른쪽 끝 시간(#225 납작한 줄), 폭은 글에서 정한다
   assert.match(row, /v_flex\(\)\.flex_none\(\)\.w\(width\)\.max_w\(cap \?\? "75%"\)/);
-  assert.match(row, /this\.flatRow\(t, `po-\$\{id\}`, top, e\.head, this\.msgAvatar\(t, t\.working, "P"\), col, this\.sideTools\(t, id, e\.text, e\.ms\)\)/); // PO: 같은 줄, 시간은 오른쪽 끝
+  assert.match(row, /this\.flatRow\(t, `po-\$\{id\}`, top, e\.head, this\.msgAvatar\(t, t\.working, "중"\), col, this\.sideTools\(t, id, e\.text, e\.ms\)\)/); // PO: 같은 줄, 시간은 오른쪽 끝
   assert.match(row, /mineNote\(e\.status, blockedNow, age\)/);
   assert.ok(!/clock\(it\.ms\)/.test(methodOf(src, "  nameRow(t,", "  // What a waiting leader"))); // 머리줄에서 시간이 빠졌다
 });
