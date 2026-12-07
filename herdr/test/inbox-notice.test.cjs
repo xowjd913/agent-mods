@@ -75,7 +75,7 @@ test("main.js: 알림 줄은 가운데 붉은 한 줄이고 눌러야 전체 보
   const i = MAIN.indexOf("if (isNotice(e)) {");
   assert.ok(i > 0);
   const blk = MAIN.slice(i, i + 1800);
-  assert.match(blk, /justify_center\(\)/);
+  assert.match(blk, /div\(\)\.flex_1\(\)\.h\(1\)/); // a divider line either side of the centered words
   assert.match(blk, /t\.blocked/);
   assert.match(blk, /noticeText\(shortName\(e\.leader\)/);
   assert.match(blk, /this\.toggleOpen\(e\.s, e\.it\)/);

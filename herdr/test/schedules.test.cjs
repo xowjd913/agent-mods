@@ -1099,7 +1099,7 @@ test("execute: 홈 폴더에서 시작 화면에 멈추면 이유를 기록에 �
   assert.match(run.error, /홈 폴더는 Claude가 폴더 신뢰를 기억하지 않아/);
 });
 
-// ---------------------------------------------------------------- UI 모드(받은함) 안내 줄
+// ---------------------------------------------------------------- 대화(받은함) 안내 줄
 const inboxLines = (id = "nnnnnnnn") => { try { return fs.readFileSync(path.join(INBOX, `sched-${id}.jsonl`), "utf8").trim().split("\n").map((l) => JSON.parse(l)); } catch { return []; } };
 const withInbox = (fn) => { fs.mkdirSync(INBOX, { recursive: true }); try { fn(); } finally { fs.rmSync(INBOX, { recursive: true, force: true }); } };
 function poDeps(now, pos) {

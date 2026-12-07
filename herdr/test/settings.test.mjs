@@ -89,10 +89,10 @@ test("제목 줄의 닫기는 이 창의 overlay로 closeOverlay를 부른다", 
   assert.deepEqual(h.closed, ["ov-1"]);
 });
 
-test("칸 목록: 계정·모드·규칙·UI 모드 글자 크기·리소스 모니터가 모두 눌러지고 준비 중인 칸은 없다. Claude 계정 줄은 없다(계정 칸에 들어 있다)", () => {
+test("칸 목록: 계정·모드·규칙·대화 글자 크기·리소스 모니터가 모두 눌러지고 준비 중인 칸은 없다. Claude 계정 줄은 없다(계정 칸에 들어 있다)", () => {
   const { h } = make("nav", { section: "accounts" });
   assert.deepEqual(Object.keys(h.clicks).sort(), ["settings-nav-accounts", "settings-nav-fontsize", "settings-nav-mods", "settings-nav-resources", "settings-nav-rules"]);
-  for (const s of ["규칙", "UI 모드 글자 크기", "계정", "모드", "리소스 모니터"]) assert.ok(h.texts.includes(s), s);
+  for (const s of ["규칙", "대화 글자 크기", "계정", "모드", "리소스 모니터"]) assert.ok(h.texts.includes(s), s);
   assert.ok(!h.texts.includes("Claude 계정"));
   assert.equal(h.texts.filter((x) => x === "준비 중").length, 0);
   const sections = new Function(`${SRC.settings.match(/const SECTIONS = \[[\s\S]*?\n\];/)[0]}\nreturn SECTIONS;`)();
@@ -555,15 +555,15 @@ test("tabs-mine은 아직 아무도 이름 규칙을 올리지 않았을 때만 
   assert.match(src, /import \{[^}]*\bsetShared\b[^}]*\} from "herdr"/);
 });
 
-// ---- UI 모드 글자 크기 칸(#126) ----
+// ---- 대화 글자 크기 칸(#126) ----
 const KEY = "settings.uiFontSize";
 const has = (h, re) => h.texts.some((x) => re.test(x));
 
-test("글자 크기 칸: 기본은 Herdr 글자 크기를 따르고, 지금 Herdr 크기와 UI 모드 크기를 보여 준다(직접 정하는 줄은 없다)", () => {
+test("글자 크기 칸: 기본은 Herdr 글자 크기를 따르고, 지금 Herdr 크기와 대화 크기를 보여 준다(직접 정하는 줄은 없다)", () => {
   const { h } = make("fontsize", {}, { settings: { font_size: 16 } });
-  assert.ok(h.texts.includes("UI 모드 글자 크기"));
-  assert.ok(h.texts.includes("Herdr 글자 크기 따르기") && h.texts.includes("UI 모드만 따로 정하기"));
-  assert.ok(has(h, /^UI 모드 글자 크기: 16px \(Herdr 글자 크기를 따르는 중\)$/), h.texts.join(" | "));
+  assert.ok(h.texts.includes("대화 글자 크기"));
+  assert.ok(h.texts.includes("Herdr 글자 크기 따르기") && h.texts.includes("대화만 따로 정하기"));
+  assert.ok(has(h, /^대화 글자 크기: 16px \(Herdr 글자 크기를 따르는 중\)$/), h.texts.join(" | "));
   assert.ok(h.texts.includes("지금 Herdr 글자 크기: 16px"));
   assert.ok(h.texts.includes("미리보기 (16px)"));
   assert.ok(has(h, /미리보기|리더 보고/));
@@ -574,7 +574,7 @@ test("글자 크기 칸: 기본은 Herdr 글자 크기를 따르고, 지금 Herd
 
 test("글자 크기 칸: 직접 정한 크기는 Herdr 값을 이기고, 거기서 -/+로 10~24px 안에서만 움직인다", () => {
   const { h, v, c } = make("fontsize", {}, { settings: { font_size: 16 }, shared: { [KEY]: 18 } });
-  assert.ok(has(h, /^UI 모드 글자 크기: 18px \(직접 정한 크기\)$/), h.texts.join(" | "));
+  assert.ok(has(h, /^대화 글자 크기: 18px \(직접 정한 크기\)$/), h.texts.join(" | "));
   assert.ok(h.texts.includes("지금 Herdr 글자 크기: 16px"));
   assert.ok(h.texts.includes("18px") && h.texts.includes("미리보기 (18px)"));
   h.clicks["font-plus"]({}, c);
@@ -615,7 +615,7 @@ test("글자 크기 칸: 정하기는 지금 크기로 시작하고(10~24로 맞
 test("글자 크기 칸: 잘못된 값은 무시한다(저장된 값이 깨졌으면 따르기로 본다, 입력은 받지 않는다)", () => {
   for (const bad of ["18", "x", 99, 9, 0, -3, NaN, {}, true]) {
     const { h } = make("fontsize", {}, { settings: { font_size: 20 }, shared: { [KEY]: bad } });
-    assert.ok(has(h, /^UI 모드 글자 크기: 20px \(Herdr 글자 크기를 따르는 중\)$/), `bad: ${JSON.stringify(bad)}`);
+    assert.ok(has(h, /^대화 글자 크기: 20px \(Herdr 글자 크기를 따르는 중\)$/), `bad: ${JSON.stringify(bad)}`);
     assert.equal(h.clicks["font-plus"], undefined);
   }
   const { h, v, c } = make("fontsize", {}, { shared: { [KEY]: 15 } });
@@ -630,7 +630,7 @@ test("글자 크기 칸: 잘못된 값은 무시한다(저장된 값이 깨졌�
 test("글자 크기 칸: Herdr 글자 크기를 못 읽어도 그린다(알 수 없음, 13px 기준)", () => {
   const { h } = make("fontsize", {}, { settings: "boom" });
   assert.ok(h.texts.includes("지금 Herdr 글자 크기: 알 수 없음"));
-  assert.ok(has(h, /^UI 모드 글자 크기: 13px/));
+  assert.ok(has(h, /^대화 글자 크기: 13px/));
 });
 
 test("글자 크기 칸: Herdr 글자 크기는 몇 초마다 다시 읽고 달라졌을 때만 다시 그린다", () => {

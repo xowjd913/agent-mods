@@ -628,8 +628,8 @@ function noticeBody(a, run, at, tz) {
   const reason = run.status === "완료" ? "" : clip(run.error, NOTICE_REASON_MAX);
   return reason ? `${head}\n${reason}` : head;
 }
-// ---------------------------------------------------------------- UI 모드(받은함) 안내 줄
-// 예약은 새 세션을 따로 열어 돌려서 UI 모드에는 보이지 않는다. 끝났거나 멈춘 결과를 받은함 파일(sched-<예약 id>.jsonl)에 한 줄 남긴다.
+// ---------------------------------------------------------------- 대화(받은함) 안내 줄
+// 예약은 새 세션을 따로 열어 돌려서 대화 화면에는 보이지 않는다. 끝났거나 멈춘 결과를 받은함 파일(sched-<예약 id>.jsonl)에 한 줄 남긴다.
 // 받은함 모드는 선택 설치라 폴더가 없으면 만들지 않고 아무것도 쓰지 않는다. 폴더 규칙은 inbox.cjs의 inboxDir()와 같다.
 const inboxDir = () => process.env.HERDR_INBOX_DIR || path.join(os.homedir(), ".herdr-inbox");
 const PO_ID = /^[a-z0-9-]{1,40}$/;

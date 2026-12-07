@@ -67,3 +67,43 @@ test("holdPick: a selection or press in progress is not moved; no handle or no t
   assert.doesNotThrow(() => hold.call(desk({ scroll: null }), 40, quiet, {}));
   assert.doesNotThrow(() => hold.call(desk({ scroll: handle(900, 600, 1520) }), 40, quiet, { notify() {} }));
 });
+
+// Timers kept for the test to fire one by one; a handle whose offset follows a script (one value per look).
+const later = () => { const fs = []; return { fs, c: { timer: { after(_d, f) { fs.push(f); } } } }; };
+const moving = (ys, vh, ch) => { let k = 0; return { calls: [], offset: () => ({ y: ys[Math.min(k++, ys.length - 1)] }), viewport_size: () => ({ height: vh }), content_size: () => ({ height: ch }), scroll_to_item(i) { this.calls.push(i); } }; };
+
+test("holdPick: a room, section, channel or thread change before a timer stops it (and the later ones)", () => {
+  for (const change of [(d) => { d.draftRoom = "po-b"; }, (d) => { d.nav = { ...d.nav, section: "agents" }; }, (d) => { d.nav = { ...d.nav, channel: "c2" }; }, (d) => { d.nav = { ...d.nav, thread: "lead-y" }; }]) {
+    const h = handle(900, 600, 1520), d = desk({ scroll: h, draftRoom: "po-a", nav: { section: "channel", channel: "c1", thread: null } }), t = later();
+    hold.call(d, 40, quiet, t.c);
+    t.fs[0]();
+    change(d);
+    t.fs[1](); t.fs[2]();
+    assert.deepEqual(h.calls, [7]);
+  }
+});
+
+test("holdPick: a newer pick takes over the older pick's timers", () => {
+  const h = handle(900, 600, 1520), d = desk({ scroll: h }), t1 = later(), t2 = later();
+  hold.call(d, 40, quiet, t1.c);
+  hold.call(d, 40, quiet, t2.c);
+  for (const f of t1.fs) f();
+  assert.deepEqual(h.calls, []);
+  for (const f of t2.fs) f();
+  assert.deepEqual(h.calls, [7, 7, 7]);
+});
+
+test("holdPick: the pick's own jump to the top is undone, a scroll up by the person after that is left alone", () => {
+  // looks: the pick (at the end), timer 1 (jumped to the top), timer 2 (back at the end), timer 3 (the person scrolled up; no growth, same box)
+  const h = moving([920, 0, 920, 300], 600, 1520), d = desk({ scroll: h }), t = later();
+  hold.call(d, 40, quiet, t.c);
+  for (const f of t.fs) f();
+  assert.deepEqual(h.calls, [7, 7]);
+  // content that grew after a timer's scroll is followed (not the person)
+  const g = moving([920, 0, 300, 1400], 600, 1520), d2 = desk({ scroll: g }), t2 = later();
+  let ch = 1520;
+  g.content_size = () => ({ height: ch });
+  hold.call(d2, 40, quiet, t2.c);
+  t2.fs[0](); ch = 2000; t2.fs[1](); t2.fs[2]();
+  assert.deepEqual(g.calls, [7, 7, 7]);
+});
