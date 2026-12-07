@@ -127,28 +127,55 @@ test("syncMenu·pickMenu: /는 일반 글로 들어가고(칩 아님), @는 그�
   assert.equal(cold.menu, null);
 });
 
-test("내장 메뉴에는 창을 띄우는 명령이 없다(/cost 창이 데스크 글을 막은 일)", () => {
-  for (const name of Object.keys(I.SLASH_BUILTIN)) assert.ok(!I.SLASH_PANEL.has(name), name);
-  assert.ok(!I.SLASH_BUILTIN.cost && !I.SLASH_BUILTIN.model && !I.SLASH_BUILTIN.config);
+test("내장 메뉴는 전체 목록이 돌아왔고(막지 않는다), 모든 내장 명령은 slashNative에 들어 있다", () => {
+  for (const name of ["cost", "model", "config", "usage", "status", "exit", "clear", "compact", "init"]) assert.ok(I.SLASH_BUILTIN[name], name);
+  for (const name of Object.keys(I.SLASH_BUILTIN)) assert.ok(I.SLASH_NATIVE.has(name), name);
+  assert.ok(Object.keys(I.SLASH_BUILTIN).length >= 29);
 });
 
-test("slashPanel: 창을 띄우는 내장 명령만 막고, 같은 이름의 내 명령·경로·일반 글은 막지 않는다", () => {
-  assert.equal(I.slashPanel("/cost"), "cost");
-  assert.equal(I.slashPanel("  /Model opus"), "model");
-  assert.equal(I.slashPanel("/exit\n"), "exit");
-  assert.equal(I.slashPanel("/clear"), "");
-  assert.equal(I.slashPanel("/리더 시작"), "");
-  assert.equal(I.slashPanel("/costs"), "");
-  assert.equal(I.slashPanel("/Users/me/cost"), "");
-  assert.equal(I.slashPanel("see /cost"), "");
-  assert.equal(I.slashPanel("/status", ["status"]), "");
-  assert.equal(I.slashPanel(""), "");
+test("slashNative: 내장 명령 이름만 알아보고, 같은 이름의 내 명령·경로·일반 글은 내장으로 치지 않는다", () => {
+  assert.equal(I.slashNative("/cost"), "cost");
+  assert.equal(I.slashNative("  /Model opus"), "model");
+  assert.equal(I.slashNative("/exit\n"), "exit");
+  assert.equal(I.slashNative("/clear"), "clear");
+  assert.equal(I.slashNative("/리더 시작"), "");
+  assert.equal(I.slashNative("/costs"), "");
+  assert.equal(I.slashNative("/Users/me/cost"), "");
+  assert.equal(I.slashNative("see /cost"), "");
+  assert.equal(I.slashNative("/status", ["status"]), "");
+  assert.equal(I.slashNative("/status", ["other"]), "status");
+  assert.equal(I.slashNative(""), "");
 });
 
-test("sendChat: 창을 띄우는 명령은 붙여 넣기 전에 멈추고 글은 입력칸에 남긴다", () => {
+test("termTail: 끝 40줄만, CR·제어문자는 지우고 끝의 빈 줄은 자른다", () => {
+  const text = Array.from({ length: 60 }, (_, i) => `line ${i + 1}`).join("\n") + "\n\n  \n";
+  const out = I.termTail(text);
+  assert.equal(out.length, 40);
+  assert.equal(out[0], "line 21");
+  assert.equal(out[39], "line 60");
+  assert.deepEqual(I.termTail("a\r\nb\x1b\tc\r\n"), ["a", "b\tc"]);
+  assert.deepEqual(I.termTail("", 40), []);
+  assert.deepEqual(I.termTail(null), []);
+  assert.deepEqual(I.termTail("1\n2\n3", 2), ["2", "3"]);
+});
+
+test("termEscBlock: 상태를 못 읽거나 꺼져 있거나 일하는 중이면 Esc를 막고, 쉬는 중·끝남이면 허용한다", () => {
+  assert.ok(I.termEscBlock(null));
+  assert.ok(I.termEscBlock({ live: false, status: "idle" }));
+  assert.match(I.termEscBlock({ live: true, status: "working" }), /일하는 중/);
+  assert.equal(I.termEscBlock({ live: true, status: "idle" }), "");
+  assert.equal(I.termEscBlock({ live: true, status: "done" }), "");
+});
+
+test("main.js의 slashNative·termTail·termEscBlock은 inbox.cjs와 같은 코드다", () => {
+  const INB = fs.readFileSync(path.join(__dirname, "../mods/inbox/inbox.cjs"), "utf8").replace(/\r\n/g, "\n");
+  const body = (src) => src.slice(src.indexOf("const SLASH_NATIVE"), src.indexOf("// ---- The PO picker."));
+  assert.ok(body(MAIN).includes("function termEscBlock"));
+  assert.equal(body(MAIN).trim(), body(INB).trim());
+});
+
+test("sendChat 소스에는 내장 명령을 막는 길이 없다", () => {
   const body = cut("  sendChat(c) {", "\n  }\n");
-  const i = body.indexOf("slashPanel("), j = body.indexOf("this.deliver(");
-  assert.ok(i > 0 && (j < 0 || i < j));
-  assert.match(body.slice(i, i + 600), /return;/);
-  assert.match(body.slice(i, i + 600), /builtin/);
+  assert.ok(!/slashPanel|SLASH_PANEL/.test(body));
+  assert.ok(body.indexOf("this.deliver(") > 0 && body.indexOf("slashNative(") > body.indexOf("this.deliver("));
 });

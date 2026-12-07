@@ -524,7 +524,7 @@ test("#54 re-fix: a view reading higher up is never dragged by growth; the end s
   assert.equal(/\.pb\(8\)\.overflow_y_scrollbar\(\)/.test(MAIN), false); // the 8px moved into the sentinel
   assert.match(MAIN, /const last = blocks\.length - 1; \/\/ the end sentinel/);
   assert.match(MAIN, /scroll_to_item\(this\.lastIdx\)/);
-  assert.equal((MAIN.match(/scroll_to_item\(/g) ?? []).length, 7); // 2 doc comments, pinTick, pinGo, follow, reveal(), jumpToEnd(): none aimed at a bubble
+  assert.equal((MAIN.match(/scroll_to_item\(/g) ?? []).length, 8); // 2 doc comments, pinTick, pinGo, follow, reveal(), jumpToEnd(): none aimed at a bubble; + the terminal preview list (tpPin, #212)
   assert.match(MAIN, /this\.sentAt2 = Date\.now\(\);/);
   assert.match(MAIN, /if \(mine\) \{ this\.sentAt2 = 0;/); // once
 });
