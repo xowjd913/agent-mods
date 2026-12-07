@@ -14,7 +14,8 @@ export async function load(u, c, n) { return u.startsWith("stub:") ? { format: "
 `)}`;
 register(hooks);
 const m = await import("../mods/resource-monitor/main.js");
-const { parsePs, subtreeTotals, summarize, fmtMem, fmtCpu, refreshMs, isAiTerminal, termLabel, buildTerms, barText } = m;
+const { parsePs, subtreeTotals, summarize, fmtMem, fmtCpu, refreshMs, isAiTerminal, termLabel, buildTerms, barText,
+  total, splitWhere, shortLabel, groupSessions, parseMachine, cpuShare, memShare, fmtPct, cpuText, fmtTotalMem, fracPx } = m;
 
 const P = (pid, ppid, cpu, rss, comm) => ({ pid, ppid, cpu, rss, comm });
 
@@ -80,7 +81,7 @@ test("summarize: AI와 기타 터미널을 가르고 cpu 큰 순으로 정렬한
   assert.deepEqual(s.ai, { cpu: 38.5 + 20, rss: 2101000 + 500000, count: 2 });
   assert.deepEqual(s.other, { cpu: 2.1, rss: 4800, count: 1 });
   assert.deepEqual(s.sessions.map((x) => x.address), ["t1", "t3", "t2"]);
-  assert.deepEqual(s.sessions[0], { address: "t1", label: "claude 세션", cpu: 38.5, rss: 2101000, ai: true });
+  assert.deepEqual(s.sessions[0], { address: "t1", label: "claude 세션", cpu: 38.5, rss: 2101000, ai: true, short: "claude 세션", space: "", spaceName: "", parent: null });
 });
 
 test("summarize: 한 프로세스는 두 번 세지 않는다(중첩된 터미널)", () => {
@@ -153,20 +154,96 @@ test("termLabel: name, where, labels.where, 제목, 주소 순", () => {
 
 test("buildTerms: terminals() 기록의 pid를 쓰고, 원격·live 아님·pid 없음은 뺀다", () => {
   const list = [
-    { address: "t1", pid: 10, program: { agent: true }, name: "a", state: "live" },
+    { address: "t1", pid: 10, program: { agent: true }, name: "a", state: "live", parent: "t0", labels: { "herdr.space": "sp1", where: "Proj / 리더" } },
     { address: "m/t2", pid: 11, program: { agent: true }, state: "live" },
     { address: "t3", pid: 12, program: { agent: false }, state: "finished" },
     { address: "t4", pid: 13, program: { agent: false }, labels: { where: "w" }, state: "live" },
     { address: "t5", program: { agent: false }, state: "live" },
   ];
   assert.deepEqual(buildTerms(list), [
-    { address: "t1", label: "a", ai: true, pid: 10 },
-    { address: "t4", label: "w", ai: false, pid: 13 },
+    { address: "t1", label: "a", ai: true, pid: 10, short: "a", space: "sp1", spaceName: "Proj", parent: "t0" },
+    { address: "t4", label: "w", ai: false, pid: 13, short: "w", space: "", spaceName: "", parent: null },
   ]);
 });
 
-test("barText: 막대 글", () => {
-  const d = { herdr: { cpu: 3.2, rss: 210 * 1024 }, ai: { cpu: 38.4, rss: 2.1 * 1024 * 1024, count: 4 }, other: { cpu: 0, rss: 0, count: 0 }, sessions: [] };
-  assert.equal(barText(d), "Herdr 3% 210MB · AI 4개 38% 2.1GB");
-  assert.equal(barText(null), "—");
+const D = { herdr: { cpu: 3.2, rss: 210 * 1024 }, ai: { cpu: 38.4, rss: 2.1 * 1024 * 1024, count: 4 }, other: { cpu: 0.4, rss: 90 * 1024, count: 1 }, sessions: [] };
+const MACH = { cores: 14, memKb: 24 * 1024 * 1024 };
+
+test("total: Herdr·AI·기타 터미널을 더한다", () => {
+  assert.deepEqual(total(D), { cpu: 3.2 + 38.4 + 0.4, rss: 210 * 1024 + 2.1 * 1024 * 1024 + 90 * 1024 });
+});
+
+test("barText: 합계를 PC 전체 대비로, PC를 모르면 코어 하나 기준", () => {
+  assert.equal(barText(D, MACH), "합계 CPU 3.0% · 메모리 2.4GB (10%) · AI 4");
+  assert.equal(barText(D, null), "합계 CPU 42% · 메모리 2.4GB · AI 4");
+  assert.equal(barText(null, MACH), "—");
+});
+
+test("parseMachine: sysctl 두 줄(코어 수, 바이트)", () => {
+  assert.deepEqual(parseMachine("14\n25769803776\n"), { cores: 14, memKb: 25165824 });
+  for (const v of ["", null, "abc", "14", "0\n100", "14\n-1", "1.5\n100"]) assert.equal(parseMachine(v), null);
+});
+
+test("cpuShare·memShare·cpuText: PC 전체 대비 비율", () => {
+  assert.equal(cpuShare(140, MACH), 10);
+  assert.equal(cpuShare(140, null), null);
+  assert.equal(memShare(12 * 1024 * 1024, MACH), 50);
+  assert.equal(memShare(1, {}), null);
+  assert.equal(cpuText(116, MACH), "8.3%");
+  assert.equal(cpuText(116, null), "116%");
+});
+
+test("fmtPct: 10 미만은 소수 한 자리, 0에 가까우면 0%, 모르면 —", () => {
+  assert.equal(fmtPct(8.28), "8.3%");
+  assert.equal(fmtPct(9.96), "10%");
+  assert.equal(fmtPct(18.4), "18%");
+  assert.equal(fmtPct(0.04), "0%");
+  assert.equal(fmtPct(0), "0%");
+  assert.equal(fmtPct(null), "—");
+  assert.equal(fmtPct(NaN), "—");
+});
+
+test("fmtTotalMem·fracPx", () => {
+  assert.equal(fmtTotalMem(25165824), "24GB");
+  assert.equal(fracPx(0, 100), 0);
+  assert.equal(fracPx(0.001, 100), 1);
+  assert.equal(fracPx(0.5, 100), 50);
+  assert.equal(fracPx(3, 100), 100);
+  assert.equal(fracPx(NaN, 100), 0);
+});
+
+test("splitWhere·shortLabel: 스페이스 이름과 나머지", () => {
+  assert.deepEqual(splitWhere("Mascoz / PO · Mascoz"), { space: "Mascoz", rest: "PO · Mascoz" });
+  assert.deepEqual(splitWhere("plain"), { space: "", rest: "plain" });
+  assert.deepEqual(splitWhere(null), { space: "", rest: "" });
+  assert.equal(shortLabel({ name: "lead-x", labels: { where: "A / B" } }), "lead-x");
+  assert.equal(shortLabel({ labels: { where: "A / PO · A" } }), "PO · A");
+  assert.equal(shortLabel({ title: "t", address: "t9" }), "t");
+  assert.equal(shortLabel({ address: "t9" }), "t9");
+});
+
+const S = (address, rss, o = {}) => ({ address, label: address, short: address, cpu: rss / 10, rss, ai: true, space: "", spaceName: "", parent: null, ...o });
+
+test("groupSessions: 리더는 PO 묶음에서 PO 바로 아래, 묶음은 메모리 큰 순", () => {
+  const sessions = [
+    S("po1", 100, { space: "spA", spaceName: "Alpha" }),
+    S("lead1", 300, { parent: "po1" }),               // 스페이스를 몰라도 부모 묶음에 든다
+    S("lead2", 50, { parent: "po1", space: "spA" }),
+    S("po2", 900, { space: "spB", spaceName: "Beta" }),
+    S("solo", 10),                                     // 스페이스·부모 없음: 자기 주소로 묶는다
+    S("shell", 5000, { ai: false, space: "spA" }),     // AI 아님: 묶지 않는다
+  ];
+  const g = groupSessions(sessions);
+  assert.deepEqual(g.map((x) => [x.key, x.name, x.rss]), [["spB", "Beta", 900], ["spA", "Alpha", 450], ["solo", "solo", 10]]);
+  assert.deepEqual(g[1].items.map((s) => [s.address, s.child]), [["po1", false], ["lead1", true], ["lead2", true]]);
+  assert.equal(g[1].cpu, 45);
+});
+
+test("groupSessions: 부모가 목록에 없거나 순환이어도 한 번씩만 놓인다", () => {
+  const g1 = groupSessions([S("lead", 10, { parent: "gone", space: "sp", spaceName: "P" })]);
+  assert.deepEqual(g1[0].items.map((s) => [s.address, s.child]), [["lead", false]]);
+  const g2 = groupSessions([S("a", 10, { parent: "b" }), S("b", 20, { parent: "a" })]);
+  assert.equal(g2.reduce((n, x) => n + x.items.length, 0), 2);
+  assert.deepEqual(groupSessions([]), []);
+  assert.deepEqual(groupSessions(null), []);
 });

@@ -55,7 +55,7 @@ const MODS = [
   { name: "wt-menu", desc: "워크트리 메뉴: Work·PRs에서 워크트리 줄을 누르면 뜨는 팝업", core: true },
   { name: "schedules", desc: "예약 패널: 정해진 시각에 에이전트 돌리기", core: true },
   { name: "usage-status", desc: "아래 상태 줄에 Claude 사용률을 보여 준다" },
-  { name: "resource-monitor", desc: "아래 상태 줄 오른쪽에 Herdr와 AI 세션의 CPU·메모리를 보여 준다(누르면 세션별)" },
+  { name: "resource-monitor", desc: "아래 상태 줄 오른쪽에 Herdr와 모든 터미널의 CPU·메모리 합계를 보여 준다(누르면 프로젝트별 AI 세션)" },
   { name: "agent-groups", desc: "왼쪽 사이드바 에이전트 목록을 작업별로 묶는다" },
   { name: "leader-tabs", desc: "칸 머리줄에 리더 탭을 보여 준다" },
   { name: "path-menu", desc: "터미널 경로를 Cmd·Ctrl+클릭하면 폴더 열기·파일 열기·경로 복사 메뉴를 띄운다" },
@@ -587,7 +587,7 @@ export default class Settings extends View {
     };
     const head = h_flex().h(38).px(14).flex_none().items_center().child(div().text_size(15).font_semibold().text_color(t.foreground).child("리소스 모니터"));
     const intro = div().pl(14).pr(INSET_R).pb(8).text_size(12).text_color(t.dim)
-      .child("아래 상태 줄 오른쪽에 Herdr와 AI 세션이 쓰는 CPU·메모리를 보여 줍니다. 누르면 세션별로 펼쳐 봅니다. 값은 ps로 읽기만 하고 세션에는 아무것도 보내지 않습니다.");
+      .child("아래 상태 줄 오른쪽에 Herdr와 모든 터미널이 쓰는 CPU·메모리 합계를 PC 전체 대비로 보여 줍니다. 누르면 프로젝트별 AI 세션으로 펼쳐 봅니다. 값은 ps로 읽기만 하고 세션에는 아무것도 보내지 않습니다.");
     const status = div().id("res-status").ml(14).mr(INSET_R).mb(8).px(10).py(8).rounded(6).bg(t.chrome).border_1().border_color(t.border).text_size(12)
       .text_color(on === false ? t.muted : t.foreground)
       .child(on === undefined ? "설치 여부를 읽는 중" : on ? `설치됨 · ${cur}초마다 갱신` : "설치돼 있지 않습니다. `모드` 칸에서 resource-monitor를 설치하면 상태 줄에 나타납니다.");

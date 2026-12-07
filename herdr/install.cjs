@@ -43,7 +43,7 @@ const MODS = {
   "wt-menu": { desc: "워크트리 메뉴: Work·PRs에서 워크트리 줄을 누르면 뜨는 팝업", deps: [] },
   schedules: { desc: "예약 패널: 정해진 시각에 에이전트 돌리기", deps: ["tabs-mine"] },
   "usage-status": { desc: "아래 상태 줄에 Claude 사용률을 보여 준다", deps: [] },
-  "resource-monitor": { desc: "아래 상태 줄 오른쪽에 Herdr와 AI 세션의 CPU·메모리를 보여 준다(누르면 세션별)", deps: [] },
+  "resource-monitor": { desc: "아래 상태 줄 오른쪽에 Herdr와 모든 터미널의 CPU·메모리 합계를 보여 준다(누르면 프로젝트별 AI 세션)", deps: [] },
   "agent-groups": { desc: "왼쪽 사이드바 에이전트 목록을 작업별로 묶는다", deps: [] },
   "leader-tabs": { desc: "칸 머리줄에 리더 탭을 보여 준다", deps: [] },
   "path-menu": { desc: "터미널 경로를 Cmd·Ctrl+클릭하면 폴더 열기·파일 열기·경로 복사 메뉴를 띄운다", deps: [] },
