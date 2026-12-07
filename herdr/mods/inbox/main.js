@@ -42,6 +42,8 @@ const SNAP_KEY = "inbox.snap"; // {<room id>: {seen, ts}}: the "안 읽은 것" 
 const SEEN_KEY = "inbox.seen"; // {<room id>: ms of the newest message the person had on screen when last opening that room}
 const THREAD_SEEN_KEY = "inbox.threadseen"; // #219: {"<room id>|<leader>": ms}: what a leader's thread unread pill counts from. Seeded once from the room's marker (old history is not all unread), then set when the thread is open on screen; the room marker is never used after that, so reports collapsed in the channel stay unread
 const WIDE_MIN = 520; // two columns (rooms | room) from this width; narrower: the window shows the rooms as a strip on top, the dock and a pane as the slim column
+const INBOX_LAZY_ROOMS = 1; // #219: with the Inbox not shown, the channels whose timeline a frame may build for the 받은함 pill (the rest follow on the next frames)
+const INBOX_LIST_W = 280, INBOX_SPLIT_W = 680; // #219: the Inbox list column / the least width (beside the sidebar) that shows the list and an open thread side by side
 const ROOM_W = 168, SLIM_W = 58; // the window's room list / the dock's slim room column (initial circle + badges, the project as the tooltip)
 const PASTE_SETTLE_MS = 350; // the PO terminal takes the paste before Enter is pressed
 const PANE_POLL_MS = 300, PANE_WAIT_MS = 6000; // a send to a PO with no pane: how often / how long to wait for the pane the send opened
@@ -686,10 +688,12 @@ function timeline(room, leaders, says, mine, waits = [], now = 0) {
     for (const { s, owner } of leaders ?? []) if (owner === room) for (const it of s?.items ?? []) if (it?.kind === "start") reps.push({ leader: s.leader, ms: Number(it.ms) || 0, it });
     const lines = (says ?? []).map((x, i) => ({ x, i, from: x.me ? x.from || hcSender(x.text) : "" })).filter((l) => l.from); // the live data carries the sender (parsePoLines): its text has no <hc> wrapper left
     const used = new Set();
+    const byLead = new Map(); // leader -> the indexes of its reports in `reps`, ascending (the scan order below, so a tie in time goes to the same report as a scan of all)
+    reps.forEach((p, k) => { const b = byLead.get(p.leader); if (b) b.push(k); else byLead.set(p.leader, [k]); });
     for (const need of [2, 1]) for (const { x, i, from } of lines) {
       if (hcCopies.has(i)) continue;
       let r = -1; // the nearest in time among the reports of that leader this line can be a copy of (two reports of one kind in a row: each line takes its own)
-      reps.forEach((p, k) => { if (!used.has(k) && p.leader === from && Math.abs(x.ms - p.ms) <= HC_REPORT_MS && hcMatch(x.text, p.it) >= need && (r < 0 || Math.abs(x.ms - p.ms) < Math.abs(x.ms - reps[r].ms))) r = k; });
+      for (const k of byLead.get(from) ?? []) { const p = reps[k]; if (!used.has(k) && Math.abs(x.ms - p.ms) <= HC_REPORT_MS && hcMatch(x.text, p.it) >= need && (r < 0 || Math.abs(x.ms - p.ms) < Math.abs(x.ms - reps[r].ms))) r = k; }
       if (r >= 0) { used.add(r); hcCopies.add(i); }
     }
   }
@@ -959,12 +963,13 @@ const entryLeader = (e) => (String(e?.who ?? "").startsWith("l:") ? String(e.who
 // The leaders that have an entry in the room, by shown name: [{id, label, waiting}] (waiting = one of its entries waits on the person).
 function roomLeaders(entries, label = (id) => id) {
   const out = [];
+  const by = new Map(); // id -> its row in `out` (one lookup per entry, not a scan of the rows)
   for (const e of entries ?? []) {
     const id = entryLeader(e);
     if (!id) continue;
-    const had = out.find((x) => x.id === id);
+    const had = by.get(id);
     if (had) had.waiting = had.waiting || Boolean(e.waiting);
-    else out.push({ id, label: String(label(id) ?? id), waiting: Boolean(e.waiting) });
+    else { const x = { id, label: String(label(id) ?? id), waiting: Boolean(e.waiting) }; by.set(id, x); out.push(x); }
   }
   return out.sort((a, b) => (a.label < b.label ? -1 : a.label > b.label ? 1 : 0));
 }
@@ -1528,6 +1533,19 @@ function foldRuns(entries, open = () => false, keep = () => false) {
   return out;
 }
 const foldLabel = (n, m) => [n > 0 ? `작업 ${n}개` : "", m > 0 ? `중간 메시지 ${m}개` : ""].filter(Boolean).join(" · ");
+// #219: the opened 완료 report without its first line when that line is the card's own result (the 핵심 line, with or without "핵심:", markers and
+// ** ignored, case ignored): the card already shows it. Any other report is left as it is; a part that is left empty goes.
+const doneKey = (s) => noticePlain(s).replace(/^핵심\s*[:：]\s*/, "").replace(/\s+/g, " ").trim().toLowerCase();
+function doneParts(parts, result) {
+  const list = parts ?? [], p = list[0], want = doneKey(result);
+  if (!want || p?.t !== "prose" || typeof p.md !== "string") return list;
+  const lines = p.md.split("\n");
+  if (doneKey(lines[0]) !== want) return list;
+  const md = lines.slice(1).join("\n");
+  const h = String(p.html ?? "");
+  const html = h.startsWith("<ul>") ? h.replace(/^<ul><li>[\s\S]*?<\/li>/, "<ul>").replace(/^<ul><\/ul>/, "") : h.replace(/^<p>[\s\S]*?<\/p>/, "");
+  return md.trim() ? [{ ...p, html, md }, ...list.slice(1)] : list.slice(1);
+}
 // #171-end
 // #69: the rooms with work going on, as a Set of room ids (a PO's id, or PO_OTHER): a room is working when its PO, a leader of it, or a team
 // member below them is "working" right now. Status only (the terminals the poll already reads), no grace: it goes out as soon as all stop.
@@ -2232,6 +2250,9 @@ function shellSendResult(r) {
 const CHANNEL_NAME_MAX = 40;
 // A channel name: trimmed and cut at CHANNEL_NAME_MAX code points (a surrogate pair is never split; createChannel counts the same way).
 const channelName = (s) => [...String(s ?? "").trim()].slice(0, CHANNEL_NAME_MAX).join("");
+// A channel description (optional, one line): whitespace runs become one space, trimmed and cut at CHANNEL_DESC_MAX code points.
+const CHANNEL_DESC_MAX = 200;
+const channelDesc = (s) => [...String(s ?? "").replace(/\s+/g, " ").trim()].slice(0, CHANNEL_DESC_MAX).join("");
 // The channels of a parsed channels.json ({v:1, channels:[...]} or the bare array): only well-formed records, de-duplicated by id. A broken value is no channels.
 // Fields this code does not know stay on the record (a rewrite must not drop what a newer desk wrote).
 function cleanChannels(raw) {
@@ -2241,7 +2262,11 @@ function cleanChannels(raw) {
     const id = typeof c?.id === "string" ? c.id.trim() : "";
     const name = typeof c?.name === "string" ? channelName(c.name) : "";
     if (!id || !name || out.some((x) => x.id === id)) continue;
-    out.push({ ...c, id, name, space: typeof c.space === "string" && c.space ? c.space : null, po: typeof c.po === "string" && c.po ? c.po : null, created: typeof c.created === "string" ? c.created : "" });
+    const { desc, archived, deleted, ...rest } = c;
+    const d = typeof desc === "string" ? channelDesc(desc) : "";
+    // desc (optional text), archived (a channel with no PO put in the 보관함) and deleted (a tombstone of a PO channel, kept so migration does not bring it back) are written only when set.
+    out.push({ ...rest, id, name, space: typeof c.space === "string" && c.space ? c.space : null, po: typeof c.po === "string" && c.po ? c.po : null, created: typeof c.created === "string" ? c.created : "",
+      ...(d ? { desc: d } : {}), ...(archived === true ? { archived: true } : {}), ...(deleted === true ? { deleted: true } : {}) });
   }
   return out;
 }
@@ -2264,7 +2289,7 @@ function createChannel(channels, { name, space } = {}, now = Date.now()) {
   const nm = String(name ?? "").trim();
   if (!nm) return { error: "채널 이름을 입력하세요." };
   if ([...nm].length > CHANNEL_NAME_MAX) return { error: `채널 이름은 ${CHANNEL_NAME_MAX}자 이하여야 합니다.` };
-  if (list.some((c) => c.name.toLowerCase() === nm.toLowerCase())) return { error: "같은 이름의 채널이 이미 있습니다." };
+  if (list.some((c) => !c.deleted && c.name.toLowerCase() === nm.toLowerCase())) return { error: "같은 이름의 채널이 이미 있습니다." };
   let id = "";
   do { id = `ch-${Number(now).toString(36).slice(-5)}${Math.random().toString(36).slice(2, 6)}`; } while (list.some((c) => c.id === id));
   const channel = { id, name: nm, space: typeof space === "string" && space ? space : null, po: null, created: new Date(Number(now) || Date.now()).toISOString() };
@@ -2306,11 +2331,12 @@ const spaceMissing = (channel, liveIds) => Boolean(channel?.space) && Array.isAr
 const poSpaceId = (terms, id) => String((terms ?? []).find((t) => id && poId(t) === id)?.labels?.["herdr.space"] ?? "");
 // The rows of the channel list: the channels, plus a plain row for every live room (`rooms` = the view's tabs) no channel has yet (a room whose migration is not written
 // yet, or "PO 모름"), so no room is ever hidden. A room in the 보관함 has no row, and neither has a channel whose PO it is (it shows under 보관함 only).
-function channelRows(channels, rooms) {
+// `gone` = room ids of deleted channels whose PO is not running (deletedRooms): they get no plain row either. A channel with no PO that sits in the 보관함 has no row.
+function channelRows(channels, rooms, gone = []) {
   const hidden = new Set((rooms ?? []).filter((r) => r?.archived).map((r) => r.id));
-  const out = (channels ?? []).filter((c) => !(c.po && hidden.has(c.po)));
+  const out = (channels ?? []).filter((c) => !(c.po && hidden.has(c.po)) && !(c.archived && !c.po));
   for (const r of rooms ?? []) {
-    if (!r?.id || r.archived || out.some((c) => c.id === r.id || c.po === r.id)) continue;
+    if (!r?.id || r.archived || gone.includes(r.id) || out.some((c) => c.id === r.id || c.po === r.id)) continue;
     out.push({ id: r.id, name: channelName(r.label || r.id), space: null, po: r.id, created: "", virtual: true });
   }
   return out;
@@ -2340,6 +2366,76 @@ function dedupeChannels(channels, alias) {
   }
   return out.map((x) => x.r);
 }
+// The channels to show: the ones not deleted (a tombstone stays in the file, see updateChannel).
+const liveChannels = (channels) => (channels ?? []).filter((c) => !c?.deleted);
+// The room ids a deleted channel keeps hidden: its PO (through the #192 alias) while that room is off or gone. A room whose PO runs is never hidden (its reports must stay visible).
+function deletedRooms(channels, alias, tabs) {
+  const al = alias ?? {}, out = [];
+  for (const c of channels ?? []) {
+    if (!c?.deleted || !c.po) continue;
+    const po = Object.hasOwn(al, c.po) ? al[c.po] : c.po;
+    const tab = (tabs ?? []).find((x) => x.id === po);
+    if (!tab || tab.off) out.push(po);
+  }
+  return out;
+}
+// Edit one channel of the list: `patch` {name?, desc?, deleted?, archived?} -> {channels, channel, removed?} or {error} (a Korean reason). The name follows createChannel's rules
+// (trimmed, 1..CHANNEL_NAME_MAX, unique ignoring case among the channels not deleted, not counting itself); desc is cut by nothing, it must fit CHANNEL_DESC_MAX (empty clears it).
+// deleted: a channel with no PO is removed (nothing recreates it); one with a PO stays as a tombstone ({deleted: true}) so the migration does not add it again, and so does every
+// other record whose po resolves (through `seed.alias`, the #192 room alias) to the same room, so a merged-away twin does not show up in its place. Saving an edit on a tombstone
+// brings it back. `seed` {name, po, space, alias?} is the room a plain row stands for: when `id` is not in the file the record of that room is found by its po (resolved through
+// the alias, a live one first, a tombstone too), and only when there is none is one made (id = po). So one room never gets a second record.
+function updateChannel(channels, id, patch = {}, seed = null, now = Date.now()) {
+  const list = cleanChannels(channels);
+  const al = seed?.alias && typeof seed.alias === "object" ? seed.alias : {};
+  const res = (p) => (Object.hasOwn(al, p) ? al[p] : p);
+  let i = list.findIndex((c) => c.id === id);
+  if (i < 0) {
+    const po = typeof seed?.po === "string" ? seed.po.trim() : "";
+    if (!po) return { error: "채널을 찾지 못했습니다." };
+    const same = (c) => c.po && res(c.po) === res(po);
+    i = list.findIndex((c) => same(c) && !c.deleted);
+    if (i < 0) i = list.findIndex(same);
+    if (i < 0) i = list.findIndex((c) => c.id === po);
+    if (i < 0) {
+      if (po !== id) return { error: "채널을 찾지 못했습니다." };
+      list.push({ id, name: channelName(seed.name) || channelName(id), space: typeof seed.space === "string" && seed.space ? seed.space : null, po, created: new Date(Number(now) || Date.now()).toISOString() });
+      i = list.length - 1;
+    }
+  }
+  const next = { ...list[i] };
+  if (patch.name !== undefined || patch.desc !== undefined) delete next.deleted;
+  if (patch.name !== undefined) {
+    const nm = String(patch.name ?? "").trim();
+    if (!nm) return { error: "채널 이름을 입력하세요." };
+    if ([...nm].length > CHANNEL_NAME_MAX) return { error: `채널 이름은 ${CHANNEL_NAME_MAX}자 이하여야 합니다.` };
+    if (list.some((c, j) => j !== i && !c.deleted && c.name.toLowerCase() === nm.toLowerCase())) return { error: "같은 이름의 채널이 이미 있습니다." };
+    next.name = nm;
+  }
+  if (patch.desc !== undefined) {
+    const d = String(patch.desc ?? "").replace(/\s+/g, " ").trim();
+    if ([...d].length > CHANNEL_DESC_MAX) return { error: `채널 설명은 ${CHANNEL_DESC_MAX}자 이하여야 합니다.` };
+    if (d) next.desc = d; else delete next.desc;
+  }
+  if (patch.archived !== undefined) { if (patch.archived) next.archived = true; else delete next.archived; }
+  if (patch.deleted === true) {
+    if (!next.po) return { channels: list.filter((_, j) => j !== i), channel: next, removed: true };
+    next.deleted = true;
+    const room = res(next.po);
+    return { channels: list.map((c, j) => (j === i ? next : c.po && res(c.po) === room ? { ...c, deleted: true } : c)), channel: next };
+  }
+  return { channels: list.map((c, j) => (j === i ? next : c)), channel: next };
+}
+// The entries of a channel's right-click menu: [{id: "edit"|"archive"|"restore"|"delete", label, disabled?}]. `o.live` = its PO runs (it cannot be deleted: its reports must stay
+// visible), `o.canArchive` = its PO room may go to the 보관함 (the room's own rule: only an off room). A channel with no PO can always be put in the 보관함.
+function channelMenuItems(channel, o = {}) {
+  if (!channel) return [];
+  const out = [{ id: "edit", label: "편집" }];
+  if (channel.archived) out.push({ id: "restore", label: "꺼내기" });
+  else if (!channel.po || o.canArchive) out.push({ id: "archive", label: "보관" });
+  out.push(o.live ? { id: "delete", label: "삭제", disabled: "실행 중인 PO가 연결돼 있어 지울 수 없습니다. PO를 끝낸 뒤 지우세요" } : { id: "delete", label: "삭제" });
+  return out;
+}
 // #219-nav:end
 // #219-threads:begin
 // A leader's thread inside a channel (= a room): its reports, the person's lines to it and the PO's lines about it (leaderEntries), oldest first.
@@ -2356,13 +2452,36 @@ function threadsOf(entries, chatLines = [], seen = {}) {
     list.push({ key: `me|${x.ms}|${x.text}`, who: "me", id: x.id || "", at: Number(x.at ?? x.ms) || 0, ms: Number(x.ms) || 0, ts: x.ts, text: x.text, to: x.to || "", ...(x.tos?.length ? { tos: x.tos } : {}), kind: x.kind || "chat", status: x.status || "sent" });
   }
   list.sort((a, b) => (Number(a.ms) || 0) - (Number(b.ms) || 0));
+  // One pass puts each entry into the thread of every leader it belongs to (the same test as leaderEntries(list, lead), entries kept in order), instead of a
+  // scan of the whole list per leader: a channel with hundreds of reports and leaders made that quadratic.
+  const leads = roomLeaders(list).map((x) => x.id);
+  const bucket = new Map(leads.map((l) => [l, []]));
+  for (const e of list) {
+    const to = new Set();
+    const own = entryLeader(e);
+    if (own) to.add(own);
+    if (e?.who === "me") {
+      if (bucket.has(e.to)) to.add(e.to);
+      const tos = e.tos ?? [], fwd = e.fwd ?? [];
+      if (Array.isArray(tos) && Array.isArray(fwd)) {
+        for (const x of tos) if (bucket.has(x)) to.add(x);
+        for (const x of fwd) if (bucket.has(x?.to)) to.add(x.to);
+      } else for (const l of leads) if (tos.includes(l) || fwd.some((x) => x.to === l)) to.add(l); // not lists (old or hand-made records): the test exactly as leaderEntries makes it
+    } else if (e?.who === "po") {
+      if (bucket.has(e.to)) to.add(e.to);
+      if (bucket.has(e.about)) to.add(e.about);
+    }
+    for (const l of to) bucket.get(l)?.push(e);
+  }
   const out = [];
-  for (const lead of roomLeaders(list).map((x) => x.id)) {
-    const items = leaderEntries(list, lead);
+  for (const lead of leads) {
+    const items = bucket.get(lead);
     const reports = items.filter((e) => entryLeader(e) === lead);
     const since = Number(seen?.[lead]) || 0;
+    let last = 0;
+    for (const e of items) if (!e.wait) last = Math.max(last, Number(e.ms) || 0);
     out.push({
-      lead, items, reports: reports.length, replies: Math.max(0, items.length - 1), last: Math.max(0, ...items.filter((e) => !e.wait).map((e) => Number(e.ms) || 0)),
+      lead, items, reports: reports.length, replies: Math.max(0, items.length - 1), last,
       head: [...reports].reverse().find((e) => e.it) ?? null,
       unread: reports.filter((e) => !e.wait && (Number(e.ms) || 0) > since).length,
       open: reports.filter((e) => e.waiting),
@@ -2404,6 +2523,80 @@ function threadSendText(lead, text) {
   if (threadCommand(s)) return s;
   const at = `@${id}`;
   return s.startsWith(at) && (s.length === at.length || /[\s.,!?:;)]/.test(s[at.length])) ? s : `${at} ${s}`;
+}
+// The Inbox list (#219): one row per (channel, leader) thread across every channel, newest activity first: [{key, channel, lead, source, ms, preview, unread, waiting,
+// replies}]. `channels` = the channels with a PO (a channel with none has no row), `leaders` / `poData` / `mine` as inboxAll takes them. `tseen` = THREAD_SEEN_KEY
+// ({"<po>|<leader>": ms}), `roomSeen` = SEEN_KEY ({<po>: ms}): the thread's own marker wins, a thread never opened counts from its room's marker. The PO's lines and the
+// person's own lines that belong to no leader have no row (the room still shows them); a PO line that names the leader is the leader's "mention". `waitsBy` =
+// {<po>: [{leader, ts, kind}]} (the leaders waiting on the person): the row's `waiting` is that kind; a leader with nothing but a wait has no row.
+function inboxThreads(channels, leaders, poData, mine, tseen = {}, roomSeen = {}, now = 0, waitsBy = {}) {
+  const out = [];
+  for (const c of channels ?? []) {
+    if (!c?.po) continue;
+    const entries = timeline(c.po, leaders, poData?.[c.po] ?? [], mine, waitsBy?.[c.po] ?? [], now).filter((e) => e.who !== "sep");
+    const sn = {};
+    for (const l of roomLeaders(entries)) sn[l.id] = Number(tseen?.[`${c.po}|${l.id}`] ?? roomSeen?.[c.po]) || 0;
+    out.push(...inboxRowsOf(c, threadsOf(entries, (mine ?? []).filter((m) => m?.po === c.po), sn)));
+  }
+  return inboxOrder(out);
+}
+// One channel's Inbox rows from its threads (threadsOf), in the threads' order: the UI feeds it the channel's cached threads, so the Inbox reuses them.
+function inboxRowsOf(c, threads) {
+  const out = [];
+  for (const th of threads ?? []) {
+    const newest = [...th.items].reverse().find((e) => !e.wait);
+    if (!newest) continue;
+    out.push({ key: `${c.id}|${th.lead}`, channel: c.id, lead: th.lead, source: threadSource(newest, th.lead), ms: th.last, preview: threadPreview(newest), unread: th.unread, waiting: th.waiting, replies: th.replies });
+  }
+  return out;
+}
+// Inbox rows newest activity first; rows of the same time keep their order.
+const inboxOrder = (rows) => (rows ?? []).map((r, i) => ({ r, i })).sort((a, b) => b.r.ms - a.r.ms || a.i - b.i).map((x) => x.r);
+// What the Inbox shows (#219: a to-do list, not every thread): `rows` = only leaders (isAgentName: a Worker's or Reviewer's name never gets a row) that wait on the
+// person (any open wait) or are live (`live` = the row keys "<channel id>|<leader>" of the leaders the Agents panel lists), waiting first, then newest activity; `past` =
+// the other leaders' threads (closed after their report), newest first, at most `max` (the "지난 스레드" fold; older ones are reached from their channel).
+const INBOX_PAST_MAX = 20;
+function inboxSplit(rows, live, max = INBOX_PAST_MAX) {
+  const on = live instanceof Set ? live : new Set(live ?? []);
+  const now = [], past = [];
+  for (const r of rows ?? []) {
+    if (!r || !isAgentName(r.lead)) continue;
+    (r.waiting || on.has(r.key) ? now : past).push(r);
+  }
+  const top = now.map((r, i) => ({ r, i })).sort((a, b) => (a.r.waiting ? 0 : 1) - (b.r.waiting ? 0 : 1) || b.r.ms - a.r.ms || a.i - b.i).map((x) => x.r);
+  return { rows: top, past: inboxOrder(past).slice(0, Math.max(0, Number(max) || 0)) };
+}
+// The keys "<channel id>|<leader>" of the live leaders of every channel: exactly the leaders channelLeaders lists for each (the Agents panel's signal), in one pass
+// over the terminals (the summaries are looked up by name, then by terminal, like channelLeaders does).
+function inboxLive(channels, terms, sums, alias = null) {
+  const byName = new Map(), byTerm = new Map();
+  for (const l of sums ?? []) {
+    if (!byName.has(l?.leader)) byName.set(l?.leader, l);
+    if (!byTerm.has(l?.terminal)) byTerm.set(l?.terminal, l);
+  }
+  const into = new Map(); // po id -> the live leaders it owns
+  for (const t of terms ?? []) {
+    if (!isAgentName(t?.name)) continue;
+    const s = byName.get(t.name) ?? (t.address ? byTerm.get(t.address) : undefined);
+    const own = leaderOwner(terms, t.name, t.address, s?.po);
+    const po = alias && Object.hasOwn(alias, own) ? alias[own] : own;
+    const list = into.get(po);
+    if (list) list.push(t.name); else into.set(po, [t.name]);
+  }
+  const out = new Set();
+  for (const c of channels ?? []) if (c?.po) for (const name of into.get(c.po) ?? []) out.add(`${c.id}|${name}`);
+  return out;
+}
+// "mention" when the newest item of a leader's thread is a PO line that is addressed to the leader or names it, else "thread".
+const threadSource = (e, lead) => (e?.who === "po" && lead && (e.to === lead || e.about === lead || String(e.text ?? "").includes(`@${lead}`)) ? "mention" : "thread");
+// The Korean source line under a row: "스레드 · #name" or "언급 · #name".
+const threadSourceLine = (source, name) => `${source === "mention" ? "언급" : "스레드"} · #${name}`;
+// The one-line preview of an item: a report's title (else its text), "나: ..." for the person's line, "PO: ..." for the PO's. First meaningful line, markdown marks dropped.
+function threadPreview(e) {
+  const one = (s) => cutHead(String(s ?? "").split("\n").map((x) => x.replace(/^[#>*\-\s]+/, "").trim()).find(Boolean) ?? "", 160);
+  if (e?.who === "me") return `나: ${one(e.text)}`.trim();
+  if (e?.who === "po") return `PO: ${one(e.text)}`.trim();
+  return one(e?.it?.title) || one(e?.it?.head) || one(e?.it?.lead) || one(e?.it?.text) || one(e?.it?.body);
 }
 // #219-threads:end
 const CLAUDE_STOP_MS = 15 * 1000, CLAUDE_EXIT_MS = 20 * 1000, CLAUDE_BACK_MS = 30 * 1000, CLAUDE_READY_MS = 30 * 1000, CLAUDE_POLL_MS = 500, CLAUDE_REMOTE_POLLS = 15; // #188: waits (Esc -> stopped, /exit -> shell, line -> claude back, back -> ready for /PO; the screen is read 1 s apart)
@@ -2699,6 +2892,12 @@ function termKeys(terminal) {
   try { setTimeout(go, TERM_FOCUS_LATE_MS); } catch {}
 }
 const TERM_FOCUS_LATE_MS = 150;
+// #219: the multi-line box very likely binds Up/Down itself (input::MoveUp / MoveDown, in its key context "Input"), so the arrows never reach the
+// box wrapper's on_key_down. While a menu is open the wrapper declares the key context MENU_CTX; these host bindings send Up/Down to our own actions
+// there. "MENU_CTX > Input" matches at the box's own depth (a later binding wins a tie), plain MENU_CTX is the fallback. Whether the host takes them
+// is UNVERIFIED: the install count is logged (diag "menu keys: ..."). No menu = no context = the arrows move the cursor as always.
+const MENU_CTX = "InboxMenu";
+const MENU_BINDINGS = ["up", "down"].flatMap((k) => [`${MENU_CTX} > Input`, MENU_CTX].map((context) => ({ keystroke: k, action: `inbox_menu_${k}`, context })));
 
 export default class Inbox extends View {
   init(_props, cx) {
@@ -2709,7 +2908,9 @@ export default class Inbox extends View {
     this.mained = mode === "main"; // the UI-mode layout's main area (`<layout>-ui`, props {mode: "main"}): the whole desk where the terminal would be
     this.paned = mode === "pane" || this.mained; // a pane of its own; neither is the Dock (no props), which owns the app-icon badge and the slow refresh
     this.nav = { section: "channel", channel: null, thread: null }; // #219: what the UI mode shows (the sidebar's choice): a channel's room, the Agents panel or the Inbox view; `thread` = the leader whose thread is open in the channel
-    this.chDlg = null; // #219: the open new-channel dialog {name, space, error, busy}
+    this.chDlg = null; // #219: the open new-channel dialog {name, space, error, busy}; the edit dialog {mode: "edit", ch, name, desc, error, busy}; the delete confirm {mode: "del", ch, error, busy}
+    this.chMenu = null; // #219: the channel row whose right-click menu is open: {id}
+    this.chTick = 0; // #219: counts the channel-file writes of chRun; a load that began before one keeps the newer channel list
     this.roomCol = null; // #219: the room column full() built this draw (the body of a channel)
     this.badged = ""; // what this app's icon badge shows: only changes are sent, and a 0 at start leaves other mods' badges alone
     this.data = null;
@@ -2717,6 +2918,16 @@ export default class Inbox extends View {
     this.phTl = 0;
     this.dataGen = 0; // #195: bumped by load() when the data (as signed) changed; part of the picked room's timeline memo key
     this.tlMemo = null; // #195: {key, out}: the picked room's last timeline()
+    this.vers = new WeakMap(); // #219: a leader summary / a PO's line list (the objects of this.data) -> the version of its content (see dataSig)
+    this.partVer = new Map(); // #219: "l|<leader>#<n>" / "p|<po>" / "names" -> {str, ver}: the last load's content of each part and its version
+    this.verSeq = 0;
+    this.tlCache = new Map(); // #219: room -> its last timelines [{key, out}] (at most 2): the room view and the Inbox share them
+    this.thCache = new Map(); // #219: room -> its last threadsOf() results [{key, out}] (at most 2)
+    this.inMemo = null; // #219: the Inbox {parts, lk, out}: the per-channel row lists and the live leader keys it was built from
+    this.inFrame = null; // #219: {v, out}: the Inbox of this frame's view (the sidebar pill and the Inbox view read it once)
+    this.inRows = new Map(); // #219: channel id -> its last Inbox rows (a channel not rebuilt yet in a frame that skips it shows these)
+    this.inPast = false; // #219: the Inbox's "지난 스레드" fold is open
+    this.inPastAuto = ""; // #219: the opened thread ("channel|leader") the fold was opened for by itself (once: closing it again sticks)
     this.error = null;
     this.busy = false;
     this.busyAt = 0;
@@ -2827,6 +3038,15 @@ export default class Inbox extends View {
       const rep = brk < 0 ? replacedAt(prev, value) : null; // ... or an Enter over a selection swapped the selected text for one
       this.lastValue = value;
       if (brk >= 0 && enterPending(this.enterAt, this.changedAt)) { this.dropAt(value, brk, this.editAt); return; } // the Enter (sent or held) left it: take it out, wherever it is
+      if (brk >= 0 && this.menu?.items?.length && !(Date.now() - this.heldAt < HELD_BREAK_MS)) { // #219: the widget's own line break arrives BEFORE the key / submit and no longer matches "@query", so syncMenu below would close the menu and the Enter would send: with the menu open this IS the pick
+        const open = this.menu;
+        this.diag(`menu: line break while the ${open.kind} menu is open -> pick`, c);
+        this.dropAt(value, brk, this.editAt);
+        this.menu = open; // (dropAt's own change event ran syncMenu on the restored text)
+        this.enterAt = this.changedAt;
+        this.menuEnter(c);
+        return;
+      }
       if (rep && enterPending(this.enterAt, this.changedAt)) { this.putBack(prev, rep, this.editAt); return; } // the selected text comes back
       this.brk = brk >= 0 ? { idx: brk, at: this.changedAt, core: this.core, editAt: this.editAt } : rep ? { idx: rep.idx, at: this.changedAt, core: this.core, editAt: this.editAt, rep, prev } : null; // (the key may come after this change: see enterBox)
       const core = editCore(value); // an edit is a change of the text itself: the widget's own line break for an Enter is not one
@@ -2838,7 +3058,7 @@ export default class Inbox extends View {
     });
     // The widget's own submit event: with Shift it is a line break, otherwise Enter. Both also arrive as a key press (inputKey); each
     // handler dedupes, so whichever the widget raises, one send / one line break happens.
-    this.chat.on("submit", (e, c) => { if (this.menu) this.pickMenu(this.menu.sel, c); else this.enterBox(e?.shift ? "newline" : "send", c); });
+    this.chat.on("submit", (e, c) => { if (this.menu) { this.diag(`menu: submit while the ${this.menu.kind} menu is open -> pick`, c); this.menuEnter(c); } else this.enterBox(e?.shift ? "newline" : "send", c); });
     this.pickedAt = 0; // a menu pick just now: the Enter that made it must not also send
     this.tlSeen = ""; // tlKey of the timeline last drawn (follow-the-newest)
     this.drawnAt = 0; // the last time render ran: a view that is not drawn (hidden dock / window) is not reading
@@ -2846,6 +3066,9 @@ export default class Inbox extends View {
     // height of a card or a section asks for that spot to stay in view (see reveal).
     this.scroll = null; // the timeline
     try { this.scroll = ScrollHandle.new(); } catch {}
+    this.tscroll = null; // #219: an open thread's list (threadView), so a menu pick can put it back at its end (see holdPick)
+    try { this.tscroll = ScrollHandle.new(); } catch {}
+    this.tLast = 0; // index of the last child of the thread's list
     this.at = new Map(); // spot key -> index of that child in the window's list, rebuilt on every frame
     if (checking()) return;
     this.watch = null; // the pending watchFolder call on the inbox folder (null: not watching)
@@ -2875,6 +3098,12 @@ export default class Inbox extends View {
     cx.timer.every(PIN_TICK_MS, (cx) => this.pinTick(cx));
     cx.timer.every(MSG_TICK_MS, (cx) => { if (this.msg && Date.now() - this.msg.at >= MSG_MS) { this.msg = null; this.softNotify(cx); } });
     cx.timer.every(DIAG_FLUSH_MS, () => this.flushDiag());
+    try { // #219: Up/Down for the open "@" / "/" menu through host key bindings (see MENU_BINDINGS); once per process, never from render
+      if (!globalThis.__inboxMenuKeys && typeof cx.bind_keys === "function") {
+        globalThis.__inboxMenuKeys = true;
+        this.diag(`menu keys: bind_keys installed ${cx.bind_keys(MENU_BINDINGS)} of ${MENU_BINDINGS.length}`, cx);
+      }
+    } catch (err) { this.diag(`menu keys: bind_keys failed: ${err?.message ?? err}`, cx); }
     this.usage = undefined; // the rows of the usage line: undefined before the first read, null = Unknown, else [{label, percent, resetsAt}]
     this.usageSig = "";
     this.loadUsage(cx);
@@ -3770,6 +3999,7 @@ export default class Inbox extends View {
     if (this.busy && Date.now() - this.busyAt < LOAD_STALL_MS) { this.again = true; return; }
     this.again = false;
     const gen = ++this.gen;
+    const tick = this.chTick;
     this.busy = true;
     this.busyAt = Date.now();
     cx.spawn(async (cx) => {
@@ -3778,11 +4008,12 @@ export default class Inbox extends View {
         if (r.code !== 0) throw new Error(`수집기 종료 코드 ${r.code} ${(r.stderr || "").trim()}`);
         const d = JSON.parse(r.stdout);
         if (gen !== this.gen) return;
+        if (tick !== this.chTick && Array.isArray(this.data?.channels)) d.channels = this.data.channels; // a channel edit was saved while this load ran: its list is newer than the one read here
         adoptNames(d?.names); // the profile of the inbox folder (names, labels, answer line); the defaults when the collector sends none
         // The cost enters the signature as what is drawn (label + tooltip, whole cents), never the raw numbers, so a working PO's tokens do not redraw the desk.
         const shown = {};
         for (const [po, c] of Object.entries(d?.cost ?? {})) shown[po] = [costLabel(c), costTip(c)];
-        const sig = JSON.stringify({ ...d, cost: shown, at: 0 });
+        const sig = this.dataSig(d, shown);
         const err = d?.profileError ? `프로필을 읽지 못해 기본 이름으로 보여 줍니다: ${cutHead(String(d.profileError), 160)}` : null; // kept shown, but only a change of it redraws
         if (sig !== this.sigData) this.dataGen++; // #195: the timeline memo is valid for one generation of the data
         this.changed = sig !== this.sigData || err !== this.error || !this.data || Date.now() - this.drawnAt > LOAD_REDRAW_MS;
@@ -3806,6 +4037,67 @@ export default class Inbox extends View {
         }
       }
     });
+  }
+
+  // The signature of a load (what changed redraws and bumps dataGen): the data without its clock, the cost as drawn. #219: each leader summary and each PO's line list
+  // is compared as its own string and keeps a version while its content stays the same (this.vers), so a room's timeline memo keys on the versions of what that
+  // room reads, not on a change anywhere. Equal signatures = equal data (a part's version changes exactly when its string does).
+  dataSig(d, shown) {
+    const next = new Map(), vers = [];
+    const part = (key, obj, str) => {
+      const old = this.partVer.get(key);
+      const ver = old && old.str === str ? old.ver : ++this.verSeq;
+      next.set(key, { str, ver });
+      if (obj && typeof obj === "object") this.vers.set(obj, ver);
+      vers.push(ver);
+    };
+    const lead = Array.isArray(d?.leaders) ? d.leaders : [], n = new Map();
+    for (const s of lead) { const nm = String(s?.leader ?? ""), i = n.get(nm) ?? 0; n.set(nm, i + 1); part(`l|${nm}#${i}`, s, JSON.stringify(s)); }
+    const po = d?.po && typeof d.po === "object" ? d.po : {};
+    for (const k of Object.keys(po)) part(`p|${k}`, po[k], JSON.stringify(po[k]) ?? "");
+    part("names", null, JSON.stringify(d?.names ?? null));
+    this.partVer = next;
+    const rest = JSON.stringify({ ...d, ...(Array.isArray(d?.leaders) ? { leaders: lead.length } : {}), po: Object.keys(po), cost: shown, at: 0 });
+    return `${rest}|${vers.join(",")}`;
+  }
+  // The content version of a room's inputs (#219): its leaders' summaries in order, the PO line lists folded into it, and the name profile. Unknown objects fall back to the
+  // data generation (a change anywhere), as before.
+  roomVer(id, leaders, alias, solo) {
+    if (solo) return `g${this.dataGen}`;
+    const ver = (o) => this.vers.get(o) ?? `g${this.dataGen}`;
+    const owned = [];
+    for (const l of leaders) if (l.owner === id) owned.push(ver(l.s));
+    const po = this.data?.po ?? {};
+    const src = [id, ...Object.keys(alias).filter((k) => alias[k] === id)].map((k) => (po[k] ? ver(po[k]) : "-"));
+    return `${this.partVer.get("names")?.ver ?? 0}|${owned.join(",")}|${src.join(",")}`;
+  }
+  // A room's timeline, kept per room while what it reads stays the same (#219: the room view and the Inbox share it; a poll that changed another room's data reuses it).
+  // -> the cache entry {key, out} (draw it through tlRetime).
+  roomTl(id, leaders, says, mineIn, wl, now, alias, solo) {
+    const key = this.roomTlKey(id, leaders, mineIn, wl, now, alias, solo);
+    const list = this.tlCache.get(id) ?? [];
+    const hit = list.find((x) => x.key === key);
+    if (hit) return hit;
+    const tl0 = Date.now();
+    const memo = { key, out: timeline(id, leaders, says, mineIn, wl, now) };
+    this.phTl = Date.now() - tl0;
+    this.tlCache.set(id, [memo, ...list].slice(0, 2));
+    return memo;
+  }
+  // roomTl's cache key (also used to ask whether a room's timeline is cached without building it).
+  roomTlKey(id, leaders, mineIn, wl, now, alias, solo) {
+    const merged = solo ? "" : Object.keys(alias).filter((k) => alias[k] === id).join(","); // the rooms merged into this one (their history is in its `says`)
+    return tlMemoKey(this.roomVer(id, leaders, alias, solo), id, `${solo ? 1 : 0}|${merged}|${Object.hasOwn(alias, id) ? alias[id] : ""}`, mineIn, wl, now);
+  }
+  // A room's threads (threadsOf) for the timeline with memo key `tlKey` and the read markers `sn`, kept per room (#219; `entries` may be a function that makes them). -> the cache entry {key, out} (draw it through threadsRetime).
+  roomThreads(id, tlKey, entries, mineIn, sn) {
+    const key = `${tlKey}|${JSON.stringify(sn)}`; // the room timeline's memo key plus the read markers: nothing else threadsOf reads changes
+    const list = this.thCache.get(id) ?? [];
+    const hit = list.find((x) => x.key === key);
+    if (hit) return hit;
+    const th = { key, out: threadsOf(typeof entries === "function" ? entries() : entries, mineIn.filter((m) => m?.po === id), sn) }; // a function: the entries are made on a miss only
+    this.thCache.set(id, [th, ...list].slice(0, 2));
+    return th;
   }
 
   // The live terminal of a leader: by name first, else by the address its reports carry.
@@ -3887,19 +4179,10 @@ export default class Inbox extends View {
     const mineIn = alias === NO_ALIAS ? mine : mine.map((m) => (Object.hasOwn(alias, m?.po) ? { ...m, po: alias[m.po] } : m));
     const says = (id) => (id === PO_OTHER ? [] : poData[id] ?? []);
     // #195: only the picked room's entries are used (and its timeline is reused while nothing it reads changed); the other tabs only need their unread count
+    // #219: kept per room on the versions of what the room reads (roomTl), so a poll that changed only another room's data does not rebuild it
     const room = (id) => {
-      const owned = []; // the leaders (by index) this room owns: part of what its timeline depends on
-      leaders.forEach((l, i) => { if (l.owner === id) owned.push(i); });
-      const merged = solo ? "" : Object.keys(alias).filter((k) => alias[k] === id).join(","); // the rooms merged into this one (their history is in its `says`)
-      const wl = waits(id);
-      const key = tlMemoKey(this.dataGen, id, `${solo ? 1 : 0}|${owned.join(",")}|${merged}|${Object.hasOwn(alias, id) ? alias[id] : ""}`, mineIn, wl, now);
-      const memo = this.tlMemo;
-      if (memo && memo.key === key) return tlRetime(memo.out, now);
-      const tl0 = Date.now();
-      const out = timeline(id, leaders, says(id), mineIn, wl, now);
-      this.phTl = Date.now() - tl0;
-      this.tlMemo = { key, out };
-      return out;
+      const memo = this.tlMemo = this.roomTl(id, leaders, says(id), mineIn, waits(id), now, alias, solo);
+      return tlRetime(memo.out, now);
     };
     const busy = solo ? new Set(pos.filter((p) => isWorking(terms.find((x) => x.address === p.address))).map((p) => p.id)) : roomWorking(terms); // #69: the rooms with work going on (a dot beside the name)
     const remote = remoteRooms(this.rc); // #119: the rooms whose PO has remote on (the subtitle under the name)
@@ -3935,9 +4218,8 @@ export default class Inbox extends View {
         sn[x.id] = Number(tseen[k] ?? seeds[k]) || 0;
       }
       if (Object.keys(seeds).length) { try { setShared(THREAD_SEEN_KEY, { ...tseen, ...seeds }); } catch {} }
-      const tk = `${this.tlMemo?.key}|${JSON.stringify(sn)}`; // the room timeline's memo key plus the read markers: nothing else threadsOf reads changes
-      if (this.thMemo && this.thMemo.key === tk) threads = threadsRetime(this.thMemo.out, now);
-      else { threads = threadsOf(raw, mineIn.filter((m) => m?.po === pick), sn); this.thMemo = { key: tk, out: threads }; }
+      this.thMemo = this.roomThreads(pick, this.tlMemo?.key, raw, mineIn, sn); // the room timeline's memo key plus the read markers (shared with the Inbox)
+      threads = threadsRetime(this.thMemo.out, now);
       if (filter === "all" && !who) keep = threadRows(keep, threads);
     }
     const nt = this.nav?.thread; // #219: an open thread that no longer belongs here (the room was changed from the Dock or the pane, archived, the leader left it) closes
@@ -3947,7 +4229,8 @@ export default class Inbox extends View {
     const rows = keep.filter((e, i) => i >= keep.length - cap || e.waiting);
     const entries = groupTimeline(foldRuns(rows, (k) => this.foldOpen.has(k), (e) => this.isOpen(e.s, e.it))); // #171: old announcements of a leader fold into one line
     if (keep.length > rows.length) entries.unshift({ who: "more", key: `more|${pick}`, n: keep.length - rows.length, room: pick }); // the older entries not drawn
-    return { terms, solo, tabs, pick, raw, shown, filter, who, choices, counts: filterCounts(scope, base), entries, threads, asks: asks.filter((a) => a.owner === pick), reports: reps.filter((r) => r.owner === pick) };
+    return { terms, solo, tabs, pick, raw, shown, filter, who, choices, counts: filterCounts(scope, base), entries, threads, asks: asks.filter((a) => a.owner === pick), reports: reps.filter((r) => r.owner === pick),
+      inb: solo ? null : { leaders, all: asks, alias, mineIn, poData } }; // #219: what the Inbox reads too (made once per frame here)
   }
 
   // Remembers that the person has the picked room's newest message on screen. Both the window and the dock show a room, so both
@@ -4033,13 +4316,20 @@ export default class Inbox extends View {
   // waits on the person is marked.
   leaderBar(t, v) {
     if (!v.pick || (v.choices?.length ?? 0) < 1) return null;
+    const ui = this.mained && !v.solo; // #219: UI mode: a leader chip opens that leader's thread, 전체 closes it
     const chip = (id, label, on, mark, tip) => div().id(`who-${id || "all"}`).flex_none().h(fz(22)).px(8).rounded(11).flex().items_center().cursor_pointer().text_size(fz(11)).on_mouse_down("left", stop)
       .bg(on ? t.selected : t.raised).border(1).border_color(on ? t.foreground + "40" : t.border).text_color(on ? t.foreground : t.muted)
-      .hover((x) => x.bg(t.hover).text_color(t.foreground)).on_click((_e, c) => this.setWho(v.pick, id, c)).tooltip(tip).child(mark ? `${label} ●` : label);
+      .hover((x) => x.bg(t.hover).text_color(t.foreground)).on_click((_e, c) => (ui ? this.chipLeader(id, v, c) : this.setWho(v.pick, id, c))).tooltip(tip).child(mark ? `${label} ●` : label);
     return h_flex().flex_none().min_w(0).px(10).py(5).gap(5).items_center().flex_wrap().border_b(1).border_color(t.border)
       .child(div().flex_none().text_size(fz(10.5)).text_color(t.dim).child("리더"))
       .child(chip("", "전체", !v.who, false, "이 방의 모든 리더"))
-      .children(v.choices.map((x) => chip(x.id, x.label, v.who === x.id, x.waiting, `${x.label}와 주고받은 글만(● = 나의 답을 기다림)`)));
+      .children(v.choices.map((x) => chip(x.id, x.label, v.who === x.id, x.waiting, ui ? `${x.label}의 스레드 열기(● = 나의 답을 기다림)` : `${x.label}와 주고받은 글만(● = 나의 답을 기다림)`)));
+  }
+  // #219: a click on a leader chip in the UI mode: that leader's thread opens; 전체 clears the filter and closes the open thread.
+  chipLeader(id, v, c) {
+    if (id) { this.openThread(id, c); return; }
+    this.setWho(v.pick, "", c);
+    this.closeThread(c);
   }
 
   peek(s) {
@@ -5170,6 +5460,7 @@ export default class Inbox extends View {
     const range = { start: m.start, end: m.end };
     const slash = m.kind === "slash";
     const token = slash ? { text: `/${item.id} ` } : { id: item.id, text: `@${item.id} `, label: `@${item.label}` };
+    this.holdPick(c); // #219: read where the list is before the box and the menu change
     this.menu = null;
     this.pickedAt = Date.now();
     try {
@@ -5184,6 +5475,40 @@ export default class Inbox extends View {
     }
     try { this.chat.focus(); } catch {}
     c.notify();
+  }
+
+  // #219: a menu pick (Enter, Tab or a click) edits the box and closes the menu in one go (the list above gets taller), and the list was seen at its
+  // top right after it. A list at its end goes back to its last row once the new layout has landed (even without growth, which pinGo needs); one
+  // read higher up is held where it is (holdPlace). An open thread's list uses its own handle (tscroll / tLast).
+  // A timer does nothing once the room, the section, the channel or the thread changed, or a newer pick took over; nor once the person scrolled
+  // away: the list is above its end although an earlier timer already moved it there and it neither grew nor got a smaller box since (the first
+  // timer has nothing to compare with: that is where the pick's own jump to the top lands). A stop ends the later timers too.
+  holdPick(c) {
+    const thread = Boolean(this.mained && this.nav?.thread);
+    const h = thread ? this.tscroll : this.scroll;
+    if (!h) return;
+    let end = !thread && Boolean(this.pin?.pinned);
+    try { const o = h.offset(), vp = h.viewport_size(), ct = h.content_size(); end = o.y + vp.height >= ct.height - PIN_SLACK; } catch {}
+    if (!end) { if (!thread) this.holdPlace(); return; }
+    const gen = this.holdGen = (this.holdGen ?? 0) + 1, nav = this.nav ?? {};
+    const at = { room: this.draftRoom, section: nav.section, channel: nav.channel, thread: nav.thread };
+    let stop = false, last = null; // last = the content height and box height when an earlier timer scrolled
+    const go = () => {
+      if (stop) return;
+      const n = this.nav ?? {};
+      if (this.holdGen !== gen || this.draftRoom !== at.room || n.section !== at.section || n.channel !== at.channel || n.thread !== at.thread) { stop = true; return; }
+      if (quietNow(this.ui, Date.now())) return;
+      try {
+        const o = h.offset(), vp = h.viewport_size(), ct = h.content_size();
+        if (last && o.y + vp.height < ct.height - PIN_SLACK && ct.height <= last.ct + 1 && vp.height >= last.vh - 1) { stop = true; return; } // the person scrolled up
+        last = { ct: ct.height, vh: vp.height };
+      } catch {}
+      try {
+        if (!thread) { this.reading = null; this.pin = { ...this.pin, pinned: true }; }
+        h.scroll_to_item(thread ? this.tLast ?? 0 : this.lastIdx);
+      } catch {}
+    };
+    try { for (const ms of [60, 220, 500]) c.timer.after(ms, go); } catch {}
   }
 
   // Enter in the box: "send" (once per press, never right after a menu pick) or "newline" (added only if the widget did not add it).
@@ -5408,12 +5733,46 @@ export default class Inbox extends View {
     const m = this.menu;
     if (!m) return;
     const key = String(e?.key ?? "").toLowerCase().replace(/^arrow/, "");
-    if (key === "down" || key === "up") m.sel = (m.sel + (key === "down" ? 1 : m.items.length - 1)) % m.items.length;
+    this.diag(`menu key: ${key} (sel ${m.sel}/${m.items.length})`, c); // #219: shows in the log which keys the multi-line box really lets through to this handler
+    if (key === "down" || key === "up") { this.menuMove(key === "down", c, "key"); return; }
     else if (key === "escape") this.menu = null;
-    else if (/^(tab|enter)$/.test(key)) this.pickMenu(m.sel, c);
+    else if (key === "enter") this.menuEnter(c);
+    else if (key === "tab") this.pickMenu(m.sel, c);
     else return;
     try { c.stop_propagation(); } catch {}
     c.notify();
+  }
+
+  // #219: Up / Down in the open menu (the key event of menuKey or the host action of MENU_BINDINGS, whichever arrives; one press moves once).
+  // No time window: the route that moves first leaves `menuMoved` = { key, via }, and the other route skips the same key until the next draw
+  // (chatBox clears it, and every move redraws), so a busy frame cannot make one press move twice. A second press on the same route still moves.
+  menuMove(down, c, via = "key") {
+    const m = this.menu;
+    if (!m?.items?.length) return;
+    const key = down ? "down" : "up";
+    const done = this.menuMoved;
+    try { c.stop_propagation(); } catch {} // (the cursor must not move either way)
+    if (done && done.key === key && done.via !== via) return;
+    this.menuMoved = { key, via };
+    m.sel = (m.sel + (down ? 1 : m.items.length - 1)) % m.items.length;
+    this.diag(`menu move: ${key} -> ${m.sel}/${m.items.length} (${via})`, c);
+    c.notify();
+  }
+
+  // #219: Enter (key, submit event or the widget's own line break, whichever comes first) with the menu open picks the selected item and never sends.
+  // A Korean/Japanese/Chinese query still composing is held once like a send (the IME's confirming Enter is not a pick); `enterAt` lets the
+  // widget's line break that follows a pick be taken out, and `pickedAt` (pickMenu) keeps the second signal of the press from sending.
+  menuEnter(c) {
+    const m = this.menu, now = Date.now();
+    if (!m?.items?.length) return;
+    if (now - this.heldAt < HELD_BREAK_MS) return; // (the key and the submit event of one held press)
+    this.enterAt = now;
+    if (IME_TAIL.test(String(m.query ?? "")) && imeHold(String(m.query), this.editAt, this.heldAt, now, true)) {
+      this.heldAt = now;
+      c.notify();
+      return;
+    }
+    this.pickMenu(m.sel, c);
   }
 
   // Presses Enter in the PO terminal once the paste has landed (`hc keys`, no <hc ...> tag; it needs no focus). The record turns "sent" only
@@ -5620,6 +5979,7 @@ export default class Inbox extends View {
 
   // The chat footer: the "@" menu, the input with mention chips, the send button. The room has no box while it is "PO 모름" (no PO to send to).
   chatBox(t, v) {
+    this.menuMoved = null; // (#219: a new draw ends the press that menuMove was keeping from moving twice)
     // #74: the box is drawn in every room (the "PO 모름" room too, with a note instead of a target), at the same place in the tree with ids on
     // its parts, so a room switch, a refresh or a hint line coming and going never rebuilds the input the person is typing in.
     const none = v.pick === PO_OTHER;
@@ -5638,6 +5998,7 @@ export default class Inbox extends View {
     const tpanel = this.termPreview(t, v); // #212: the PO terminal's screen end above the input (null while closed)
     return v_flex().id("chat-box").flex_none().px(10).pb(10).pt(6).gap(6).border_t(1).border_color(t.border)
       .on_key_down((e, c) => this.inputKey(e, c))
+      .when(Boolean(this.menu?.items?.length), (el) => el.key_context(MENU_CTX).on_action("inbox_menu_up", (_e, c) => this.menuMove(false, c, "action")).on_action("inbox_menu_down", (_e, c) => this.menuMove(true, c, "action")))
       .when(Boolean(tpanel), (el) => el.child(tpanel))
       .when(Boolean(menu), (el) => el.child(menu))
       .when(holdShown(this.changedAt, this.heldAt), (el) => el.child(div().text_size(fz(11)).text_color(t.working).child("한 번 더 Enter로 보냅니다")))
@@ -5833,12 +6194,15 @@ export default class Inbox extends View {
   // The channels of the file with each `po` resolved through the room alias (#192): a channel of a merged-away room follows the room it was merged into.
   chans(terms) {
     const alias = this.roomAlias(terms);
-    return dedupeChannels(cleanChannels(this.data?.channels), alias);
+    return dedupeChannels(liveChannels(cleanChannels(this.data?.channels)), alias);
   }
   // The channels on screen (the file's, plus a plain row for each live room not in the file yet) and the selected one.
   chCur(v) {
-    const rows = channelRows(this.chans(v.terms), v.tabs);
+    const gone = deletedRooms(cleanChannels(this.data?.channels), this.roomAlias(v.terms), v.tabs); // a deleted channel's room stays hidden while its PO is off
+    const rows = channelRows(this.chans(v.terms), v.tabs, gone);
     let sel = selectedChannel(rows, this.nav.channel, v.pick);
+    const shelf = this.chans(v.terms).find((c) => c.archived && !c.po && c.id === this.nav.channel); // a channel with no PO opened from the 보관함 has no row of its own
+    if (shelf && this.nav.section === "channel") sel = shelf;
     const kept = v.tabs.find((x) => x.archived && x.id === v.pick); // an archived room opened from the 보관함 bar has no channel row of its own
     if (kept && sel?.po !== v.pick) sel = { id: kept.id, name: kept.label, space: null, po: kept.id, created: "", virtual: true };
     return { rows, sel };
@@ -5867,7 +6231,11 @@ export default class Inbox extends View {
       .child(h_flex().flex_none().h(fz(30)).px(14).gap(6).items_center().border_b(1).border_color(t.border)
         .child(div().min_w(0).truncate().text_size(fz(13)).font_semibold().text_color(t.foreground).child(ch ? `# ${ch.name}` : "채널"))
         .child(div().flex_none().text_size(fz(10.5)).text_color(t.dim).child(space ? `스페이스 ${space.name}` : ch?.space ? "" : "스페이스 없음"))
-        .when(gone, (el) => el.child(this.tag(t, "스페이스 연결 안 됨", "dim"))))
+        .when(gone, (el) => el.child(this.tag(t, "스페이스 연결 안 됨", "dim")))
+        .when(Boolean(ch?.archived), (el) => el.child(this.tag(t, "보관함", "dim")))
+        .when(Boolean(ch), (el) => el.child(div().flex_1().min_w(0)).child(this.button(t, "ch-edit", "편집", (c) => this.openChEdit(ch, c), { tip: "채널 이름과 설명을 고칩니다" })))
+        .when(Boolean(ch?.archived), (el) => el.child(this.button(t, "ch-restore", "꺼내기", (c) => this.chArchive(ch, false, c), { tip: "보관함에서 꺼내 채널 목록으로 되돌립니다" }))))
+      .when(Boolean(ch?.desc), (el) => el.child(div().flex_none().px(14).py(6).text_size(fz(11.5)).text_color(t.muted).border_b(1).border_color(t.border).child(ch.desc)))
       .child(v_flex().flex_1().min_h(0).p(14).gap(6).items_start()
         .child(div().text_size(fz(12)).text_color(t.muted).child(ch ? "이 채널에는 아직 연결된 PO가 없습니다." : "채널이 없습니다."))
         .child(div().text_size(fz(11)).text_color(t.dim).child("PO가 연결되면 대화와 에이전트의 보고가 여기에 나타납니다. 지금은 대화를 보낼 수 없어 입력칸도 없습니다.")));
@@ -5882,11 +6250,11 @@ export default class Inbox extends View {
     this.nav = { section: "channel", channel: ch.id, thread: null };
     if (ch.po) this.pickPo(ch.po, c); else { this.menu = null; c.notify(); }
   }
-  // A click on an Inbox item: its channel, and for a leader's item that leader's thread.
-  openInboxItem(e, c) {
-    const ch = this.chCur(this.view()).rows.find((x) => x.id === e.channel);
-    const lead = String(e.who ?? "").startsWith("l:") ? e.leader ?? null : null;
-    this.nav = { section: "channel", channel: e.channel, thread: lead, threadRoom: lead ? ch?.po ?? null : null };
+  // A click on an Inbox row (one leader thread of one channel): the Inbox stays the section and the thread opens in its right pane; the channel's PO becomes the room
+  // on screen, so the thread's data, input and send path are the channel thread's own.
+  openInboxItem(r, c) {
+    const ch = this.chCur(this.view()).rows.find((x) => x.id === r.channel);
+    this.nav = { section: "inbox", channel: r.channel, thread: r.lead, threadRoom: ch?.po ?? null };
     if (ch?.po) this.pickPo(ch.po, c); else c.notify();
   }
   // The pills of the sidebar rows: the unread count (green) and the waiting leaders (red), the same pills as a room's.
@@ -5896,6 +6264,7 @@ export default class Inbox extends View {
   navRow(t, o) {
     return h_flex().id(o.id).flex_none().h(fz(o.sub ? 42 : 32)).px(8).gap(8).items_center().rounded(8).cursor_pointer().on_mouse_down("left", stop)
       .bg(o.on ? t.selected : t.chrome).hover((s) => s.bg(o.on ? t.selected : t.hover)).on_click((_e, c) => o.click(c)).when(Boolean(o.faded), (s) => s.opacity(0.6))
+      .when(Boolean(o.menu), (s) => s.on_mouse_down("right", (_e, c) => { c.stop_propagation(); o.menu(c); }))
       .when(Boolean(o.tip), (s) => s.tooltip(o.tip))
       .child(v_flex().flex_1().min_w(0).gap(2)
         .child(div().min_w(0).truncate().text_size(fz(12.5)).font_semibold().text_color(o.on ? t.foreground : t.muted).child(o.title))
@@ -5905,6 +6274,7 @@ export default class Inbox extends View {
   navCell(t, o) {
     return v_flex().id(o.id).flex_none().items_center().py(5).gap(3).rounded(8).cursor_pointer().on_mouse_down("left", stop)
       .bg(o.on ? t.selected : t.chrome).hover((s) => s.bg(o.on ? t.selected : t.hover)).on_click((_e, c) => o.click(c)).when(Boolean(o.faded), (s) => s.opacity(0.6))
+      .when(Boolean(o.menu), (s) => s.on_mouse_down("right", (_e, c) => { c.stop_propagation(); o.menu(c); }))
       .tooltip(o.tip)
       .child(this.circle(t, o.color, o.letter))
       .child(div().w(SLIM_W - 10).min_w(0).truncate().text_center().text_size(fz(9.5)).text_color(o.on ? t.foreground : t.dim).child(o.title))
@@ -5917,7 +6287,10 @@ export default class Inbox extends View {
     const total = chans.reduce((a, x) => ({ unread: a.unread + x.st.unread, n: a.n + x.st.n }), { unread: 0, n: 0 });
     const agents = sel ? channelLeaders(sel, v.terms, this.data?.leaders, namesMemo(), this.roomAlias(v.terms)) : [];
     const kept = v.tabs.filter((x) => x.archived);
-    return { rows, sel, chans, total, agents, kept, archOpen: kept.length > 0 && (this.archOpen || kept.some((x) => x.id === v.pick)) };
+    const keptCh = this.chans(v.terms).filter((c) => c.archived && !c.po); // #219: channels with no PO put in the 보관함 (their row is the same as a kept room's)
+    const nKept = kept.length + keptCh.length;
+    const inbox = this.inboxThreads(v); // #219: the 받은함 pill counts only what its rows show (a finished thread's unread stays on its channel)
+    return { rows, sel, chans, total, inbox, agents, kept, keptCh, nKept, archOpen: nKept > 0 && (this.archOpen || kept.some((x) => x.id === v.pick) || keptCh.some((c) => c.id === sel?.id)) };
   }
   navBadges(t, st) { return this.roomBadges(t, st); }
   // The wide sidebar: 받은함, 에이전트, then the channels under their "+" header.
@@ -5928,13 +6301,17 @@ export default class Inbox extends View {
       const on = sec === "channel" && f.sel?.id === c.id;
       return this.navRow(t, {
         id: `ch-${c.id}`, on, faded: st.off, title: `# ${c.name}`, click: (cx) => this.openChannel(c, cx), badges: this.navBadges(t, st), ...extra,
-        sub: gone ? this.tag(t, "스페이스 연결 안 됨", "dim") : null,
-        tip: `# ${c.name}${c.po ? ` · po=${c.po}` : " · PO 없음"}${gone ? " · 스페이스가 열려 있지 않습니다(기록은 그대로 있습니다)" : ""}`,
+        sub: gone ? this.tag(t, "스페이스 연결 안 됨", "dim") : null, menu: (cx) => this.openChMenu(c, cx),
+        tip: `# ${c.name}${c.desc ? `\n${c.desc}` : ""}${c.po ? ` · po=${c.po}` : " · PO 없음"}${gone ? " · 스페이스가 열려 있지 않습니다(기록은 그대로 있습니다)" : ""}`,
       });
     };
+    const withMenu = (c, st, gone, extra) => { // the row and, right under it, its right-click menu when open
+      const row = chanRow(c, st, gone, extra);
+      return this.chMenu?.id === c.id ? v_flex().id(`chw-${c.id}`).flex_none().gap(2).child(row).child(this.chMenuView(t, v, c, st)) : row;
+    };
     return v_flex().id("nav-rail").flex_none().w(this.roomWidthNow()).h_full().min_h(0).p(6).gap(3).border_r(1).border_color(t.border).overflow_y_scrollbar()
-      .child(this.navRow(t, { id: "nav-inbox", on: sec === "inbox", title: "받은함", tip: "모든 채널의 글을 최신 순으로 봅니다", click: (c) => this.navSection("inbox", c),
-        badges: [f.total.unread > 0 ? this.navPill(t, String(f.total.unread), t.working) : null, f.total.n > 0 ? this.navPill(t, String(f.total.n), t.blocked) : null].filter(Boolean) }))
+      .child(this.navRow(t, { id: "nav-inbox", on: sec === "inbox", title: "받은함", tip: "나를 기다리거나 지금 일하는 리더의 스레드를 봅니다", click: (c) => this.navSection("inbox", c),
+        badges: [f.inbox.unread > 0 ? this.navPill(t, String(f.inbox.unread), t.working) : null, f.total.n > 0 ? this.navPill(t, String(f.total.n), t.blocked) : null].filter(Boolean) }))
       .child(this.navRow(t, { id: "nav-agents", on: sec === "agents", title: "에이전트", tip: "고른 채널에서 일하는 리더들", click: (c) => this.navSection("agents", c),
         badges: [waitN > 0 ? this.navPill(t, String(waitN), t.blocked) : null, f.agents.length > 0 ? this.navPill(t, String(f.agents.length), t.dim) : null].filter(Boolean) }))
       .child(h_flex().id("ch-head").flex_none().h(fz(30)).px(8).mt(6).items_center().justify_between()
@@ -5942,8 +6319,9 @@ export default class Inbox extends View {
         .child(div().id("ch-add").flex_none().w(fz(22)).h(fz(22)).rounded(6).flex().items_center().justify_center().cursor_pointer().on_mouse_down("left", stop)
           .hover((s) => s.bg(t.hover)).on_click((_e, c) => this.openChDlg(c)).tooltip("새 채널 만들기 (이름과 스페이스만 정합니다)")
           .child(div().text_size(fz(14)).text_color(t.muted).child("+"))))
-      .children(f.chans.map((x) => chanRow(x.c, x.st, x.gone)))
-      .when(f.kept.length > 0, (el) => el.child(this.archiveBar(t, { n: f.kept.length, open: f.archOpen }, "row")))
+      .children(f.chans.map((x) => withMenu(x.c, x.st, x.gone)))
+      .when(f.nKept > 0, (el) => el.child(this.archiveBar(t, { n: f.nKept, open: f.archOpen }, "row")))
+      .when(f.archOpen, (el) => el.children(f.keptCh.map((c) => withMenu(c, channelStat(c, v.tabs), false, { id: `archch-${c.id}`, faded: true }))))
       .when(f.archOpen, (el) => el.children(f.kept.map((x) => this.navRow(t, { id: `arch-${x.id}`, on: sec === "channel" && f.sel?.id === x.id, faded: true, title: `# ${x.label}`,
         click: (cx) => this.openChannel({ id: x.id, po: x.id }, cx), badges: this.navBadges(t, channelStat({ po: x.id }, v.tabs)), tip: `보관한 방 · po=${x.id}` }))));
   }
@@ -5952,8 +6330,8 @@ export default class Inbox extends View {
     const f = this.navFacts(v), sec = this.nav.section;
     const waitN = f.agents.filter((a) => a.waiting).length;
     return v_flex().id("nav-slim").flex_none().w(SLIM_W).h_full().min_h(0).py(6).px(4).gap(3).border_r(1).border_color(t.border).overflow_y_scrollbar()
-      .child(this.navCell(t, { id: "nav-inbox", on: sec === "inbox", title: "받은함", letter: "받", color: t.dim, tip: "받은함: 모든 채널의 글을 최신 순으로", click: (c) => this.navSection("inbox", c),
-        badges: [f.total.unread > 0 ? this.navPill(t, String(f.total.unread), t.working) : null, f.total.n > 0 ? this.navPill(t, String(f.total.n), t.blocked) : null].filter(Boolean) }))
+      .child(this.navCell(t, { id: "nav-inbox", on: sec === "inbox", title: "받은함", letter: "받", color: t.dim, tip: "받은함: 나를 기다리거나 지금 일하는 리더의 스레드", click: (c) => this.navSection("inbox", c),
+        badges: [f.inbox.unread > 0 ? this.navPill(t, String(f.inbox.unread), t.working) : null, f.total.n > 0 ? this.navPill(t, String(f.total.n), t.blocked) : null].filter(Boolean) }))
       .child(this.navCell(t, { id: "nav-agents", on: sec === "agents", title: "에이전트", letter: "에", color: t.dim, tip: "에이전트: 고른 채널에서 일하는 리더들", click: (c) => this.navSection("agents", c),
         badges: [waitN > 0 ? this.navPill(t, String(waitN), t.blocked) : null].filter(Boolean) }))
       .child(div().id("ch-add").flex_none().h(fz(28)).rounded(8).flex().items_center().justify_center().cursor_pointer().on_mouse_down("left", stop).border(1).border_color(t.border)
@@ -5961,9 +6339,11 @@ export default class Inbox extends View {
         .child(div().text_size(fz(14)).text_color(t.dim).child("+")))
       .children(f.chans.map(({ c, st, gone }) => this.navCell(t, {
         id: `ch-${c.id}`, on: sec === "channel" && f.sel?.id === c.id, faded: st.off, title: c.name, letter: initial(c.name), color: st.off ? t.dim : tint(t, c.id),
-        tip: `# ${c.name}${c.po ? ` · po=${c.po}` : " · PO 없음"}${gone ? " · 스페이스 연결 안 됨" : ""}`, click: (cx) => this.openChannel(c, cx),
+        tip: `# ${c.name}${c.desc ? `\n${c.desc}` : ""}${c.po ? ` · po=${c.po}` : " · PO 없음"}${gone ? " · 스페이스 연결 안 됨" : ""}\n우클릭: 편집`, click: (cx) => this.openChannel(c, cx), menu: (cx) => this.openChEdit(c, cx),
         badges: [...(gone ? [div().flex_none().text_size(fz(10)).text_color(t.dim).child("!")] : []), ...this.navBadges(t, st)] })))
-      .when(f.kept.length > 0, (el) => el.child(this.archiveBar(t, { n: f.kept.length, open: f.archOpen }, "slim")))
+      .when(f.nKept > 0, (el) => el.child(this.archiveBar(t, { n: f.nKept, open: f.archOpen }, "slim")))
+      .when(f.archOpen, (el) => el.children(f.keptCh.map((c) => this.navCell(t, { id: `archch-${c.id}`, on: sec === "channel" && f.sel?.id === c.id, faded: true, title: c.name, letter: initial(c.name), color: t.dim,
+        tip: `보관한 채널 · ${c.name}${c.desc ? `\n${c.desc}` : ""}\n우클릭: 편집`, click: (cx) => this.openChannel(c, cx), menu: (cx) => this.openChEdit(c, cx) }))))
       .when(f.archOpen, (el) => el.children(f.kept.map((x) => this.navCell(t, { id: `arch-${x.id}`, on: sec === "channel" && f.sel?.id === x.id, faded: true, title: x.label, letter: initial(x.label), color: t.dim,
         tip: `보관한 방 · po=${x.id}`, click: (cx) => this.openChannel({ id: x.id, po: x.id }, cx), badges: this.navBadges(t, channelStat({ po: x.id }, v.tabs)) }))));
   }
@@ -5992,61 +6372,125 @@ export default class Inbox extends View {
       .child(this.navHead(t, sel ? `# ${sel.name}` : "에이전트", `에이전트 ${list.length}명`))
       .child(rows.length ? body.children(rows) : body.child(div().p(6).text_size(fz(12)).text_color(t.dim).child(sel?.po ? "이 채널에는 지금 열려 있는 에이전트가 없습니다." : "이 채널에는 PO가 없어 에이전트도 없습니다.")));
   }
-  // Every channel's items in one list, newest first (memoized by the data generation and the desk's own lines).
-  inboxItems(v) {
-    if (v.solo) return [];
-    const rows = this.chCur(v).rows.filter((c) => c.po);
-    let mine = [];
-    try { mine = shared(CHAT_KEY) ?? []; } catch {}
-    const last = mine[mine.length - 1];
-    const key = `${this.dataGen}|${rows.map((c) => `${c.id}:${c.po}`).join(",")}|${mine.length}:${last?.ms ?? 0}:${last?.status ?? ""}`;
-    if (this.inMemo?.key === key) return this.inMemo.out;
-    const alias = this.roomAlias(v.terms);
+  // The Inbox (#219: a to-do list): {rows, past, unread}. `rows` = the leaders waiting on the person or live (inboxSplit; liveness = the Agents panel's leaders),
+  // `past` = the newest finished threads (the "지난 스레드" fold), `unread` = what `rows` hold unread (the 받은함 pill). Each channel's timeline and threads come from
+  // the per-room caches the channel view also uses (roomTl / roomThreads), so a poll that changed one room's data rebuilds that room only and a frame or a poll
+  // with no change rebuilds nothing; the rows of a cached threads entry are kept on it.
+  inboxThreads(v) {
+    if (v.solo) return { rows: [], past: [], unread: 0 };
+    if (this.inFrame?.v === v) return this.inFrame.out; // the sidebar pill and the Inbox view of one frame read the same view: built once
+    const chans = this.chCur(v).rows.filter((c) => c.po);
+    let tseen = {}, rseen = {};
+    try { tseen = shared(THREAD_SEEN_KEY) ?? {}; } catch {}
+    try { rseen = shared(SEEN_KEY) ?? {}; } catch {}
+    const { leaders, all, alias, mineIn, poData } = v.inb; // made by view() for this frame (no second asks() / leaderOwner pass)
     const aliasOf = (id) => (Object.hasOwn(alias, id) ? alias[id] : id);
-    const leaders = (this.data?.leaders ?? []).map((s) => ({ s, owner: aliasOf(leaderOwner(v.terms, s.leader, s.terminal, s.po)) }));
-    const mineIn = mine.map((m) => (Object.hasOwn(alias, m?.po) ? { ...m, po: alias[m.po] } : m));
-    const out = inboxAll(rows, leaders, this.mergedPo(alias), mineIn, Date.now());
-    this.inMemo = { key, out };
+    const waitsBy = {};
+    for (const a of all) (waitsBy[aliasOf(a.owner)] ??= []).push({ leader: a.s.leader, ts: a.item?.ts ?? "", kind: a.kind });
+    const sums = this.data?.leaders ?? [];
+    const now = Date.now();
+    // Not shown (only the pill reads it): a frame builds at most INBOX_LAZY_ROOMS channels' timelines; a channel left for later keeps its last rows and the
+    // next frame (pinTick's redraw) goes on, so the first frame does not build every channel's history.
+    let budget = this.mained && this.nav?.section === "inbox" ? Infinity : INBOX_LAZY_ROOMS, lag = false;
+    const parts = [];
+    for (const c of chans) {
+      const id = c.po, wl = waitsBy[id] ?? [];
+      if (!(budget > 0) && !(this.tlCache.get(id) ?? []).some((x) => x.key === this.roomTlKey(id, leaders, mineIn, wl, now, alias, false))) {
+        lag = true;
+        parts.push(this.inRows.get(c.id) ?? []);
+        continue;
+      }
+      const n0 = this.tlCache.get(id)?.[0];
+      const memo = this.roomTl(id, leaders, poData[id] ?? [], mineIn, wl, now, alias, false);
+      if (memo !== n0 && this.tlCache.get(id)?.[0] === memo) budget--; // built just now (a hit is an entry that was already there)
+      const sn = {};
+      for (const l of (memo.leads ??= roomLeaders(memo.out))) sn[l.id] = Number(tseen?.[`${id}|${l.id}`] ?? rseen?.[id]) || 0;
+      const th = this.roomThreads(id, memo.key, () => tlRetime(memo.out, now), mineIn, sn); // retimed only when the threads are rebuilt
+      const rowsOf = (th.rowsOf ??= new Map()); // per channel: two channels on one PO room (should dedupeChannels ever let one through) never swap them every frame
+      if (!rowsOf.has(c.id)) rowsOf.set(c.id, inboxRowsOf(c, th.out));
+      const rows = rowsOf.get(c.id);
+      this.inRows.set(c.id, rows);
+      parts.push(rows);
+    }
+    if (lag) this.dirty = true; // pinTick draws again shortly: the channels left out are built then
+    const live = inboxLive(chans, v.terms, sums, alias);
+    const lk = [...live].join(",");
+    const m = this.inMemo;
+    let out;
+    if (m && m.lk === lk && m.parts.length === parts.length && m.parts.every((x, i) => x === parts[i])) out = m.out;
+    else {
+      const split = inboxSplit(inboxOrder(parts.flat()), live);
+      out = { ...split, unread: split.rows.reduce((n, r) => n + (Number(r.unread) || 0), 0) };
+      this.inMemo = { parts, lk, out };
+    }
+    this.inFrame = { v, out };
     return out;
   }
-  // The Inbox view: one row per item (a report, the PO's line or the person's own), the channel as a "# name" tag. A click opens its channel.
-  inboxView(t, v) {
-    const items = this.inboxItems(v);
+  // Is the window wide enough for the Inbox list and an open thread side by side? (An unknown width counts as wide.)
+  inboxWide() {
+    const w = Number(this.winW);
+    return !(w > 0) || w - (this.narrow ? SLIM_W : this.roomWidthNow()) >= INBOX_SPLIT_W;
+  }
+  // The Inbox view (master-detail): #219 makes it a to-do list. The leaders waiting on the person, then the live ones (avatar, leader, "스레드 · #채널", the newest line, time,
+  // unread, waiting), then one "지난 스레드" fold (closed by default) with the newest finished threads; the opened thread is in the right pane (threadView). Only those
+  // rows are drawn. A narrow window shows one of the two: the thread replaces the list and has a back button.
+  inboxView(t, v, cx) {
+    const { rows, past } = this.inboxThreads(v);
     const names = new Map(this.chCur(v).rows.map((c) => [c.id, c.name]));
-    const one = (s) => cutHead(String(s ?? "").split("\n").map((x) => x.replace(/^[#>*\-\s]+/, "").trim()).find(Boolean) ?? "", 160);
-    const rows = items.map((e, i) => {
-      const lead = String(e.who).startsWith("l:");
-      const name = lead ? shortName(e.leader) : e.who === "me" ? "나" : "PO";
-      const text = lead ? one(e.it?.title) || one(e.it?.text) || one(e.it?.body) : one(e.text);
-      return h_flex().id(`inb-${i}`).flex_none().px(10).py(7).gap(10).items_center().rounded(8).cursor_pointer().on_mouse_down("left", stop)
-        .hover((s) => s.bg(t.hover)).on_click((_e, c) => this.openInboxItem(e, c)).tooltip("눌러서 이 채널로 가기")
-        .child(this.circle(t, lead ? tint(t, e.leader) : t.dim, initial(name)))
+    const open = Boolean(this.nav.thread), wide = this.inboxWide();
+    const on = open ? `${this.nav.channel}|${this.nav.thread}` : "";
+    const item = (r, faded = false) => {
+      const sel = r.key === on, kind = r.waiting ? (KIND[r.waiting] ?? KIND.other)[0] : "";
+      return h_flex().id(`inbt-${tlId(r.key)}`).flex_none().px(10).py(7).gap(8).items_center().rounded(8).cursor_pointer().on_mouse_down("left", stop)
+        .bg(sel ? t.selected : t.chrome).hover((s) => s.bg(sel ? t.selected : t.hover)).on_click((_e, c) => this.openInboxItem(r, c)).tooltip("눌러서 이 스레드를 오른쪽에 열기")
+        .when(faded && !sel, (s) => s.opacity(0.75))
+        .child(this.avatar(t, r.lead))
         .child(v_flex().flex_1().min_w(0).gap(2)
-          .child(h_flex().gap(6).items_center().min_w(0)
-            .child(this.tag(t, `# ${names.get(e.channel) ?? e.channel}`, "dim"))
-            .child(div().min_w(0).truncate().text_size(fz(12)).font_semibold().text_color(t.foreground).child(name))
-            .when(lead && Boolean(e.it?.kind), (el) => el.child(this.kindTag(t, e.it, e.it.kind, false))))
-          .child(div().min_w(0).truncate().text_size(fz(11.5)).text_color(t.muted).child(text || "(내용 없음)")))
-        .child(div().flex_none().text_size(fz(10.5)).text_color(t.dim).child(clock(e.ms)));
-    });
-    const body = v_flex().id("inbox-all").flex_1().min_h(0).overflow_y_scrollbar().p(8).gap(2);
-    return v_flex().id("nav-body").flex_1().min_w(0).min_h(0).h_full()
-      .child(this.navHead(t, "받은함", items.length ? `최근 ${items.length}건` : ""))
-      .child(rows.length ? body.children(rows) : body.child(div().p(6).text_size(fz(12)).text_color(t.dim).child(this.data ? "받은 글이 없습니다." : "불러오는 중…")));
+          .child(h_flex().min_w(0).gap(6).items_center()
+            .child(div().min_w(0).truncate().text_size(fz(12.5)).font_semibold().text_color(tint(t, r.lead)).child(shortName(r.lead)))
+            .child(div().flex_1())
+            .child(div().flex_none().text_size(fz(10)).text_color(t.dim).child(clock(r.ms))))
+          .child(div().min_w(0).truncate().text_size(fz(10.5)).text_color(t.dim).child(threadSourceLine(r.source, names.get(r.channel) ?? r.channel)))
+          .child(h_flex().min_w(0).gap(6).items_center()
+            .child(div().flex_1().min_w(0).truncate().text_size(fz(11.5)).text_color(t.muted).child(r.preview || "(내용 없음)"))
+            .when(Boolean(kind), (el) => el.child(this.tag(t, `${kind} 기다림`, "blocked")))
+            .when(!faded && r.unread > 0, (el) => el.child(this.navPill(t, String(r.unread), t.working))))); // a finished thread's unread is not a to-do
+    };
+    if (on && this.inPastAuto !== on && past.some((r) => r.key === on)) { this.inPast = true; this.inPastAuto = on; } // the opened thread shows in its fold once; the toggle still closes it
+    const pastOpen = this.inPast;
+    const fold = h_flex().id("inbox-past").flex_none().h(fz(30)).mt(6).px(10).gap(6).items_center().rounded(8).cursor_pointer().on_mouse_down("left", stop)
+      .hover((s) => s.bg(t.hover)).on_click((_e, c) => { this.inPast = !this.inPast; c.notify(); }).tooltip(`끝난 리더의 최근 스레드 ${INBOX_PAST_MAX}개까지 (더 오래된 것은 채널에서 봅니다)`)
+      .child(div().flex_none().text_size(fz(10)).text_color(t.dim).child(pastOpen ? "▾" : "▸"))
+      .child(div().flex_1().min_w(0).truncate().text_size(fz(11)).font_semibold().text_color(t.dim).child(`지난 스레드 ${past.length}개`));
+    const body = v_flex().id("inbox-all").flex_1().min_h(0).overflow_y_scrollbar().p(8).gap(2)
+      .children(rows.map((r) => item(r)))
+      .when(!rows.length, (el) => el.child(div().p(6).text_size(fz(12)).text_color(t.dim).child(this.data ? "지금 나를 기다리거나 일하는 리더가 없습니다." : "불러오는 중…")))
+      .when(past.length > 0, (el) => el.child(fold))
+      .when(past.length > 0 && pastOpen, (el) => el.children(past.map((r) => item(r, true))));
+    const list = v_flex().id("inbox-list").min_h(0).h_full().when(wide, (el) => el.flex_none().w(INBOX_LIST_W).border_r(1).border_color(t.border)).when(!wide, (el) => el.flex_1().min_w(0))
+      .child(this.navHead(t, "받은함", rows.length ? `스레드 ${rows.length}개` : ""))
+      .child(body);
+    const detail = open ? this.threadView(t, v, cx)
+      : v_flex().id("inbox-pick").flex_1().min_h(0).min_w(0).items_center().justify_center().child(div().text_size(fz(12)).text_color(t.dim).child("왼쪽에서 스레드를 고르면 여기에 열립니다."));
+    const right = v_flex().id("nav-body").flex_1().min_w(0).min_h(0).h_full().child(detail);
+    return h_flex().id("inbox-split").flex_1().min_w(0).min_h(0).h_full().items_stretch()
+      .when(wide || !open, (el) => el.child(list))
+      .when(wide || open, (el) => el.child(right));
   }
   // The UI mode's whole screen: the top line, the sidebar (wide or narrow, with the width grip) and the body chosen by this.nav.section.
   mainShell(t, v, cx) {
     const waiting = v.tabs.reduce((n, x) => n + x.n, 0);
     const sec = this.nav.section;
-    const body = sec === "inbox" ? this.inboxView(t, v) : sec === "agents" ? this.agentsPanel(t, v) : this.channelBody(t, v, cx);
+    const body = sec === "inbox" ? this.inboxView(t, v, cx) : sec === "agents" ? this.agentsPanel(t, v) : this.channelBody(t, v, cx);
     return v_flex().size_full().min_h(0).relative().bg(t.chrome).text_size(fz(13))
       .on_window_mouse_move((e, c) => this.pointer(e, c))
       .on_window_mouse_up("left", (e, c) => this.pointerUp(c, e))
       .on_size_change((size, c) => this.onSize(size.width, c))
+      .on_key_down((e, c) => this.navKey(e, c))
       .child(this.topBar(t, waiting))
       .when(Boolean(this.error), (el) => el.child(div().px(14).pb(6).text_size(fz(11)).text_color(t.blocked).max_h(48).overflow_hidden().child(this.error)))
       .child(h_flex().flex_1().min_h(0).items_stretch().child(this.narrow ? this.navSlim(t, v) : this.navRail(t, v)).when(!this.narrow, (el) => el.child(this.roomGrip(t))).child(body))
-      .when(Boolean(this.chDlg), (el) => el.child(this.chDialog(t)))
+      .when(Boolean(this.chDlg), (el) => el.child(this.chDlg.mode === "edit" ? this.chEditDialog(t) : this.chDlg.mode === "del" ? this.chDelDialog(t) : this.chDialog(t)))
       .when(Boolean(this.msg), (el) => el.child(h_flex().id("inbox-msg-layer").absolute().top(NOTICE_TOP).left(0).right(0).px(14).justify_center()
         .child(div().id("inbox-msg").max_w(NOTICE_MAX_W).px(12).py(5).rounded(6).bg(t.chrome).shadow_md().text_size(fz(11.5)).cursor_pointer().text_color(this.msg.bad ? t.blocked : t.working)
           .on_mouse_down("left", stop).on_click((_e, c) => { this.msg = null; c.notify(); }).tooltip("눌러서 닫기").child(soloWords(this.msg.text)))));
@@ -6067,7 +6511,7 @@ export default class Inbox extends View {
   }
   chCreate(c) {
     const d = this.chDlg;
-    if (!d || d.busy) return;
+    if (!d || d.busy || d.mode) return;
     const name = String(d.name.value() ?? "").trim();
     const pre = createChannel(cleanChannels(this.data?.channels), { name, space: d.space });
     if (pre.error) { d.error = pre.error; c.notify(); return; }
@@ -6110,6 +6554,151 @@ export default class Inbox extends View {
         .child(this.button(t, "ch-dlg-ok", d.busy ? "만드는 중…" : "만들기", (c) => this.chCreate(c), { primary: true })));
     return h_flex().id("ch-dlg-layer").absolute().top(0).left(0).right(0).bottom(0).items_center().justify_center().p(14).bg(t.chrome + "CC")
       .on_mouse_down("left", (_e, c) => { c.stop_propagation(); }).child(card);
+  }
+  // ---- #219: edit, archive and delete a channel (right-click menu on a sidebar row, the 편집 button in the header, the edit dialog)
+  // Runs one channels.json command of the helper; the file's list it answers with replaces this.data.channels at once, then `done(out, cx)` runs.
+  chRun(args, c, done) {
+    c.spawn(async (cx) => {
+      let out = {};
+      try { const r = await exec("node", [HELPER(), ...args], { timeout: 8000 }); out = JSON.parse(r.stdout || "{}"); } catch (e) { out = { error: `채널 파일을 고치지 못했습니다: ${cutHead(String(e?.message ?? e), 120)}` }; }
+      if (this.data && Array.isArray(out.channels)) { this.data = { ...this.data, channels: out.channels }; this.chTick++; } // a load that began before this write holds the older list (see load)
+      try { done(out, cx); } catch {}
+      try { cx.notify(); } catch {}
+    });
+  }
+  openChMenu(ch, c) {
+    this.chMenu = { id: ch.id };
+    c.notify();
+  }
+  closeChMenu(c, id) {
+    if (!this.chMenu || (id && this.chMenu.id !== id)) return;
+    this.chMenu = null;
+    c.notify();
+  }
+  // The small menu drawn under the row (inside the sidebar, not an overlay): 편집 / 보관 (꺼내기) / 삭제. A click outside it closes it.
+  chMenuView(t, v, ch, st) {
+    const items = channelMenuItems(ch, { live: st.live, canArchive: Boolean(v.tabs.find((x) => x.id === ch.po)?.canArchive) });
+    const act = { edit: (c) => this.openChEdit(ch, c), archive: (c) => this.chArchive(ch, true, c), restore: (c) => this.chArchive(ch, false, c), delete: (c) => this.openChDel(ch, c) };
+    return v_flex().id(`ch-menu-${ch.id}`).flex_none().mx(6).p(4).gap(1).rounded(8).bg(t.raised).border(1).border_color(t.border).shadow_md()
+      .on_mouse_down("left", stop).on_mouse_down_out((_e, c) => this.closeChMenu(c, ch.id))
+      .children(items.map((it) => it.disabled
+        ? div().id(`ch-menu-${it.id}`).h(fz(26)).px(8).rounded(6).flex().items_center().text_size(fz(12)).text_color(t.dim).opacity(0.5).tooltip(it.disabled).on_mouse_down("left", stop).child(it.label)
+        : div().id(`ch-menu-${it.id}`).h(fz(26)).px(8).rounded(6).flex().items_center().cursor_pointer().text_size(fz(12)).text_color(it.id === "delete" ? t.blocked : t.foreground)
+          .on_mouse_down("left", stop).hover((s) => s.bg(t.hover)).on_click((_e, c) => { this.chMenu = null; act[it.id](c); }).child(it.label)));
+  }
+  // Escape closes the open row menu or dialog (it reaches here while something inside the shell has the focus).
+  navKey(e, c) {
+    if (String(e?.key ?? "").toLowerCase() !== "escape") return;
+    if (this.chDlg) { if (this.chDlg.busy) return; this.chDlg = null; }
+    else if (this.chMenu) this.chMenu = null;
+    else return;
+    try { c.stop_propagation(); } catch {}
+    c.notify();
+  }
+  // What the file needs to find or make the record of a channel row: its room (name, po, space) and the #192 room alias, so a twin of the same room is edited or deleted with it.
+  chSeed(ch) {
+    if (!ch?.po) return null;
+    let alias = {};
+    try { alias = this.roomAlias(this.liveTerms()); } catch {}
+    return { name: ch.name, po: ch.po, space: ch.space ?? null, alias: { ...alias } };
+  }
+  // After a channel is deleted: nothing on screen may still point at it. The navigated channel, and the room on screen when it is this channel's room (nav and the remembered pick).
+  chGone(ch) {
+    let pick = "";
+    try { const al = this.roomAlias(this.liveTerms()); const raw = shared(PICK_KEY) ?? ""; pick = Object.hasOwn(al, raw) ? al[raw] : raw; } catch {}
+    const room = ch.po && pick === ch.po;
+    if (this.nav.channel === ch.id || room) this.nav = { section: "inbox", channel: null, thread: null }; // the channel on screen is gone: back to the Inbox
+    if (room) { try { setShared(PICK_KEY, ""); } catch {} } // the room shown moves on to another one
+  }
+  openChEdit(ch, c) {
+    this.chMenu = null;
+    if (this.chDlg) { c.notify(); return; }
+    const name = InputState.new({ value: ch.name, placeholder: "채널 이름" });
+    const desc = InputState.new({ value: ch.desc ?? "", placeholder: "무엇을 하는 채널인지 한 줄로 (선택)" });
+    name.on("submit", (_e, cx) => this.chSave(cx));
+    desc.on("submit", (_e, cx) => this.chSave(cx));
+    this.chDlg = { mode: "edit", ch, name, desc, error: "", busy: false };
+    try { c.timer.after(50, () => { try { this.chDlg?.name.focus(); } catch {} }); } catch {}
+    c.notify();
+  }
+  chSave(c) {
+    const d = this.chDlg;
+    if (!d || d.busy || d.mode !== "edit") return;
+    const patch = { name: String(d.name.value() ?? "").trim(), desc: String(d.desc.value() ?? "") };
+    const seed = this.chSeed(d.ch); // a room's plain row may not be in the file yet: the file makes its record from this (or finds the room's record by its po)
+    const pre = updateChannel(cleanChannels(this.data?.channels), d.ch.id, patch, seed);
+    if (pre.error) { d.error = pre.error; c.notify(); return; }
+    d.busy = true;
+    d.error = "";
+    c.notify();
+    this.chRun(["channel-edit", d.ch.id, JSON.stringify(patch), ...(seed ? [JSON.stringify(seed)] : [])], c, (out, cx) => {
+      if (out.channel) { this.chDlg = null; this.load(cx); } else { d.error = String(out.error || "채널을 고치지 못했습니다."); d.busy = false; }
+    });
+  }
+  chEditDialog(t) {
+    const d = this.chDlg;
+    const field = (state) => Input.new(state).h(fz(30)).px(8).items_center().rounded(6).border(1).border_color(t.input).bg(t.background).text_size(fz(12)).text_color(t.foreground);
+    const card = v_flex().id("ch-dlg").w(380).max_w_full().p(16).gap(10).rounded(10).bg(t.chrome).border(1).border_color(t.border).shadow_md().on_mouse_down("left", stop)
+      .child(div().text_size(fz(14)).font_semibold().text_color(t.foreground).child("채널 편집"))
+      .child(div().text_size(fz(11)).text_color(t.dim).child("이름"))
+      .child(field(d.name))
+      .child(div().text_size(fz(11)).text_color(t.dim).child(`설명 (선택, ${CHANNEL_DESC_MAX}자까지)`))
+      .child(field(d.desc))
+      .when(Boolean(d.error), (el) => el.child(div().text_size(fz(11)).text_color(t.blocked).child(d.error)))
+      .child(h_flex().gap(8).items_center()
+        .child(this.button(t, "ch-dlg-del", "삭제", (c) => { if (!d.busy) { this.chDlg = null; this.openChDel(d.ch, c); } }, { tip: "이 채널을 지웁니다(확인을 한 번 더 묻습니다)" }))
+        .child(div().flex_1())
+        .child(this.button(t, "ch-dlg-cancel", "취소", (c) => this.closeChDlg(c)))
+        .child(this.button(t, "ch-dlg-ok", d.busy ? "저장 중…" : "저장", (c) => this.chSave(c), { primary: true })));
+    return h_flex().id("ch-dlg-layer").absolute().top(0).left(0).right(0).bottom(0).items_center().justify_center().p(14).bg(t.chrome + "CC")
+      .on_mouse_down("left", (_e, c) => { c.stop_propagation(); }).child(card);
+  }
+  // Delete: ask first. The rule (updateChannel): a channel with no PO is removed from the file; one with a PO is kept as a hidden mark so the migration does not bring it back,
+  // and only while its PO is not running (a running PO's reports and decisions must stay visible).
+  openChDel(ch, c) {
+    this.chMenu = null;
+    if (this.chDlg) { c.notify(); return; }
+    if (channelStat(ch, this.view().tabs).live) { this.msg = { text: "실행 중인 PO가 연결돼 있어 지울 수 없습니다. PO를 끝낸 뒤 지우세요.", bad: true }; c.notify(); return; }
+    this.chDlg = { mode: "del", ch, error: "", busy: false };
+    c.notify();
+  }
+  chDelete(c) {
+    const d = this.chDlg;
+    if (!d || d.busy || d.mode !== "del") return;
+    d.busy = true;
+    d.error = "";
+    c.notify();
+    const sd = this.chSeed(d.ch);
+    this.chRun(["channel-del", d.ch.id, ...(sd ? [JSON.stringify(sd)] : [])], c, (out, cx) => {
+      if (out.channel || out.removed) {
+        this.chDlg = null;
+        this.chGone(d.ch);
+        this.load(cx);
+      } else { d.error = String(out.error || "채널을 지우지 못했습니다."); d.busy = false; }
+    });
+  }
+  chDelDialog(t) {
+    const d = this.chDlg;
+    const card = v_flex().id("ch-dlg").w(380).max_w_full().p(16).gap(10).rounded(10).bg(t.chrome).border(1).border_color(t.border).shadow_md().on_mouse_down("left", stop)
+      .child(div().text_size(fz(14)).font_semibold().text_color(t.foreground).child(`‘#${d.ch.name}’ 채널을 지울까요?`))
+      .child(div().text_size(fz(11)).text_color(t.dim).child(d.ch.po
+        ? "목록에서 숨깁니다. 연결된 PO의 대화 기록은 지우지 않습니다. PO가 켜져 있는 동안에는 그 방이 이름과 설명 없이 목록에 보입니다."
+        : "채널의 이름과 설명이 지워집니다. 연결된 PO가 없어 대화 기록은 영향받지 않습니다."))
+      .when(Boolean(d.error), (el) => el.child(div().text_size(fz(11)).text_color(t.blocked).child(d.error)))
+      .child(h_flex().gap(8).justify_end()
+        .child(this.button(t, "ch-dlg-cancel", "취소", (c) => this.closeChDlg(c)))
+        .child(this.button(t, "ch-dlg-ok", d.busy ? "지우는 중…" : "지우기", (c) => this.chDelete(c), { primary: true })));
+    return h_flex().id("ch-dlg-layer").absolute().top(0).left(0).right(0).bottom(0).items_center().justify_center().p(14).bg(t.chrome + "CC")
+      .on_mouse_down("left", (_e, c) => { c.stop_propagation(); }).child(card);
+  }
+  // 보관 / 꺼내기. A channel with a PO is its room: the room's own archive (only an off room can go). One with no PO is marked `archived` in the file.
+  chArchive(ch, on, c) {
+    if (ch.po) { if (on) this.archiveRoom(ch.po, c); else this.restoreRoom(ch.po, c); return; }
+    this.chRun(["channel-arch", ch.id, on ? "1" : "0"], c, (out, cx) => {
+      if (!out.channel) { this.msg = { text: String(out.error || "채널을 옮기지 못했습니다."), bad: true }; return; }
+      if (on && this.nav.channel === ch.id) this.nav = { section: "inbox", channel: null, thread: null };
+      this.load(cx);
+    });
   }
   // On load (the UI mode only): every live PO room that has no channel yet gets one in channels.json (once per set of rooms; the file's own migration is idempotent).
   chMigrate(cx) {
@@ -6527,17 +7116,26 @@ export default class Inbox extends View {
     const rows = all.filter((e, i) => i >= all.length - cap || e.waiting); // only the newest are drawn (each redraw rebuilds every bubble); a waiting card always is
     const items = groupTimeline(rows);
     if (all.length > rows.length) items.unshift({ who: "more", key: `more|${room}`, n: all.length - rows.length, room });
+    const inb = this.nav?.section === "inbox"; // opened from the Inbox: the list is beside it (wide) or it replaced the list (a back button)
+    const chName = this.chCur(v).sel?.name ?? "";
+    this.tLast = Math.max(0, items.length - 1);
     return v_flex().id("thread-view").flex_1().min_h(0).min_w(0)
       .child(h_flex().id("thread-head").flex_none().min_w(0).px(10).py(6).gap(8).items_center().border_b(1).border_color(t.border)
-        .child(this.button(t, "thread-back", "← 채널", (c) => this.closeThread(c), { tip: "채널로 돌아가기" }))
+        .when(!inb, (el) => el.child(this.button(t, "thread-back", "← 채널", (c) => this.closeThread(c), { tip: "채널로 돌아가기" })))
+        .when(inb && !this.inboxWide(), (el) => el.child(this.button(t, "thread-back", "← 받은함", (c) => this.closeThread(c), { tip: "받은함 목록으로 돌아가기" })))
         .child(this.avatar(t, lead))
         .child(v_flex().flex_1().min_w(0)
-          .child(div().min_w(0).truncate().text_size(fz(12.5)).font_semibold().text_color(tint(t, lead)).child(shortName(lead)))
-          .child(div().min_w(0).truncate().text_size(fz(10.5)).text_color(t.dim).child(state)))
+          .child(div().min_w(0).truncate().text_size(fz(12.5)).font_semibold().text_color(t.foreground).child(`스레드${chName ? ` · #${chName}` : ""}`))
+          .child(h_flex().min_w(0).gap(6).items_center().text_size(fz(10.5))
+            .child(div().flex_none().font_semibold().text_color(tint(t, lead)).child(shortName(lead)))
+            .child(div().min_w(0).truncate().text_color(t.dim).child(state))))
         .child(this.button(t, "thread-peek", "들여다보기", () => this.peek(s), { tip: "그 리더 터미널 들여다보기", disabled: term ? "" : "그 리더 터미널이 지금 없습니다." })))
-      .child(v_flex().id("thread-items").flex_1().min_h(0).overflow_y_scrollbar().pb(10)
+      .child(v_flex().id("thread-items").flex_1().min_h(0).overflow_y_scrollbar().pb(10).when(Boolean(this.tscroll), (el) => el.track_scroll(this.tscroll))
         .children(items.length ? items.map((e) => this.entryRow(t, e, v, cx)) : [div().id("thread-empty").px(14).pt(14).text_size(fz(12)).text_color(t.dim).child("이 리더의 글이 아직 없습니다.")]))
-      .child(div().id("thread-hint").flex_none().px(12).pt(4).text_size(fz(10.5)).text_color(t.dim).child(`여기서 보낸 글은 PO가 ${shortName(lead)}에게 전해 줍니다.`))
+      .child(h_flex().id("thread-to").flex_none().px(12).pt(4).gap(6).items_center() // the addressed leader as a fixed chip (not removable): a send goes to it through the PO
+        .child(div().id("thread-to-chip").flex_none().h(fz(20)).px(8).rounded(10).bg(tint(t, lead) + "26").flex().items_center().text_size(fz(11)).font_semibold().text_color(tint(t, lead))
+          .tooltip(`여기서 보낸 글은 PO가 ${shortName(lead)}에게 전해 줍니다.`).child(`@${shortName(lead)}`))
+        .child(div().min_w(0).truncate().text_size(fz(10.5)).text_color(t.dim).child("PO가 전해 줍니다")))
       .child(this.chatBox(t, v));
   }
 
@@ -6628,7 +7226,7 @@ export default class Inbox extends View {
       const open = this.isOpen(e.s, e.it);
       const red = t.blocked;
       const word = (KIND[e.it.kind] ?? KIND.other)[0];
-      const flip = (_e, c) => { this.toggleOpen(e.s, e.it); this.reveal(this.spot(e.s, e.it)); c.notify(); };
+      const flip = (_e, c) => { this.holdPlace(); this.toggleOpen(e.s, e.it); c.notify(); }; // #219: opens / closes in place (no reveal)
       return v_flex().id(this.spot(e.s, e.it)).flex_none().w_full().px(10).pt(top).gap(4).items_center()
         .child(h_flex().w_full().min_w(0).items_center().justify_center()
           .child(div().id(`nt-${id}`).max_w("92%").min_w(0).truncate().px(12).py(4).rounded(10).bg(red + "1f").border(1).border_color(red + "55").text_size(fz(12)).text_color(red).cursor_pointer()
@@ -6667,7 +7265,7 @@ export default class Inbox extends View {
   // #171: a finished-work report as a bubble under the leader's avatar and name: blue "완료" tag, short task id, the one-line result. A click opens the whole report.
   doneCard(t, e, top, id, when) {
     const open = this.isOpen(e.s, e.it);
-    const flip = (_e, c) => { this.toggleOpen(e.s, e.it); this.reveal(this.spot(e.s, e.it)); c.notify(); };
+    const flip = (_e, c) => { this.holdPlace(); this.toggleOpen(e.s, e.it); c.notify(); }; // #219: opens / closes in place (no reveal)
     const result = doneResult(e.it);
     return h_flex().id(this.spot(e.s, e.it)).flex_none().px(10).pt(top).gap(8).items_start()
       .child(e.head ? this.avatar(t, e.leader) : div().flex_none().w(28))
@@ -6682,7 +7280,7 @@ export default class Inbox extends View {
             .child(div().min_w(0).text_size(fz(12.5)).text_color(t.foreground).child(result || "작업을 마쳤습니다")))
           .child(when(e.it.ms)))
         .when(open, (el) => el.child(v_flex().w_full().max_w(this.capOf() ?? "75%").min_w(0).px(12).py(9).rounded(12).bg(t.raised).border(1).border_color(t.border).text_size(fz(12.5)).text_color(t.foreground)
-          .child(this.body(t, e.it, id)))));
+          .child(this.body(t, { ...e.it, parts: doneParts(e.it.parts, result) }, id)))));
   }
 
   // One "···" bubble: a PO or leader that is writing now. A plain div (no text view): nothing in it can be selected or steal a drag.
@@ -6839,6 +7437,7 @@ export default class Inbox extends View {
     const rpo = v.pick && v.pick !== PO_OTHER ? chatTarget(v.terms, [], v.pick).po ?? "" : ""; // (a solo room's terminal too)
     const rcb = rpo && !curRoom?.off ? this.remoteButton(t, v.pick, rpo, String(v.terms.find((x) => x.address === rpo)?.status ?? "")) : null; // "원격 연결 켜기" (#79): in the room header
     const poModel = curRoom?.off || !v.pick || v.pick === PO_OTHER ? "" : String(this.data?.poModels?.[v.pick] || (rpo && this.data?.models?.[rpo]) || ""); // #194: the PO's model badge (none in an off room); #200: a PO opened before the hook ran has only its terminal's session record
+    const chSel = this.mained ? this.chCur(v).sel : null; // #219: the channel on screen (its 편집 button and description in the header)
     const usage = this.usageLine(t, v.pick); // null before the first read (and when there is no cost to show either)
     const panel = this.promptPanel(t, v, cx); // a blocked PO's screen + its keys (null while the room's PO is not waiting on a prompt)
     const room = v_flex().id("chat-area").flex_1().min_w(0).min_h(0)
@@ -6848,7 +7447,9 @@ export default class Inbox extends View {
         .child(div().min_w(0).truncate().text_size(fz(13)).font_semibold().text_color(t.foreground).child(head))
         .when(Boolean(poModel), (el) => el.child(div().flex_none().max_w(130).truncate().text_size(fz(10)).text_color(t.dim).tooltip("실행 중인 모델(세션 기록의 마지막 응답 기준)").child(poModel)))
         .child(div().flex_none().text_size(fz(10.5)).text_color(t.dim).child(curRoom?.off ? "PO 꺼짐" : v.pick === PO_OTHER ? "채팅 없음" : v.solo ? "터미널" : `리더 ${v.choices?.length ?? 0}명`))
-        .when(Boolean(rcb), (el) => el.child(rcb))))
+        .when(Boolean(rcb), (el) => el.child(rcb))
+        .when(Boolean(chSel), (el) => el.child(this.button(t, "ch-edit", "편집", (c) => this.openChEdit(chSel, c), { tip: "채널 이름과 설명을 고칩니다" })))))
+      .when(!strip && Boolean(head) && Boolean(chSel?.desc), (el) => el.child(div().flex_none().px(14).py(4).text_size(fz(11.5)).text_color(t.muted).border_b(1).border_color(t.border).child(chSel.desc)))
       .when(strip && Boolean(rcb), (el) => el.child(h_flex().flex_none().min_w(0).px(14).pb(4).justify_end().child(rcb))) // the picker layout has no room header
       .when(Boolean(usage), (el) => el.child(usage))
       .when(Boolean(bar), (el) => el.child(bar))
@@ -6895,6 +7496,9 @@ export default class Inbox extends View {
   // #204: a 자세히/접기 click: the row is about to change height on purpose, so neither the size re-anchor nor the 250ms poll may pull the view to the end
   // from the old layout (the pin is read afresh once the new content height lands, see pinTick).
   holdReading() { try { this.reading = { ch: this.scroll.content_size().height, at: Date.now() }; } catch {} }
+  // #219: a 완료 card / announcement click opens or closes the report where it is: the pin read is held and the end pin dropped, so neither the draw's
+  // catch-ups, the row re-anchor nor the 250ms poll scroll the list (pinTick reads the pin afresh once the new height lands). The offset stays.
+  holdPlace() { this.holdReading(); this.pin = { ...this.pin, pinned: false }; }
   // #208: a text box that never lays out shorter than the tallest height seen for the same `key` (the bubble's words, width and text size): a TextView that
   // comes back (near) empty for a frame no longer shrinks the row, so the pinned list does not jump. A new width or size is a new key, measured afresh.
   // No key (before the first size report the bubble's width is a percentage of a column not known yet): the text is drawn as it is.

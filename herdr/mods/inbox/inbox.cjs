@@ -1933,10 +1933,12 @@ function timeline(room, leaders, says, mine, waits = [], now = 0) {
     for (const { s, owner } of leaders ?? []) if (owner === room) for (const it of s?.items ?? []) if (it?.kind === "start") reps.push({ leader: s.leader, ms: Number(it.ms) || 0, it });
     const lines = (says ?? []).map((x, i) => ({ x, i, from: x.me ? x.from || hcSender(x.text) : "" })).filter((l) => l.from); // the live data carries the sender (parsePoLines): its text has no <hc> wrapper left
     const used = new Set();
+    const byLead = new Map(); // leader -> the indexes of its reports in `reps`, ascending (the scan order below, so a tie in time goes to the same report as a scan of all)
+    reps.forEach((p, k) => { const b = byLead.get(p.leader); if (b) b.push(k); else byLead.set(p.leader, [k]); });
     for (const need of [2, 1]) for (const { x, i, from } of lines) {
       if (hcCopies.has(i)) continue;
       let r = -1; // the nearest in time among the reports of that leader this line can be a copy of (two reports of one kind in a row: each line takes its own)
-      reps.forEach((p, k) => { if (!used.has(k) && p.leader === from && Math.abs(x.ms - p.ms) <= HC_REPORT_MS && hcMatch(x.text, p.it) >= need && (r < 0 || Math.abs(x.ms - p.ms) < Math.abs(x.ms - reps[r].ms))) r = k; });
+      for (const k of byLead.get(from) ?? []) { const p = reps[k]; if (!used.has(k) && Math.abs(x.ms - p.ms) <= HC_REPORT_MS && hcMatch(x.text, p.it) >= need && (r < 0 || Math.abs(x.ms - p.ms) < Math.abs(x.ms - reps[r].ms))) r = k; }
       if (r >= 0) { used.add(r); hcCopies.add(i); }
     }
   }
@@ -2206,12 +2208,13 @@ const entryLeader = (e) => (String(e?.who ?? "").startsWith("l:") ? String(e.who
 // The leaders that have an entry in the room, by shown name: [{id, label, waiting}] (waiting = one of its entries waits on the person).
 function roomLeaders(entries, label = (id) => id) {
   const out = [];
+  const by = new Map(); // id -> its row in `out` (one lookup per entry, not a scan of the rows)
   for (const e of entries ?? []) {
     const id = entryLeader(e);
     if (!id) continue;
-    const had = out.find((x) => x.id === id);
+    const had = by.get(id);
     if (had) had.waiting = had.waiting || Boolean(e.waiting);
-    else out.push({ id, label: String(label(id) ?? id), waiting: Boolean(e.waiting) });
+    else { const x = { id, label: String(label(id) ?? id), waiting: Boolean(e.waiting) }; by.set(id, x); out.push(x); }
   }
   return out.sort((a, b) => (a.label < b.label ? -1 : a.label > b.label ? 1 : 0));
 }
@@ -2775,6 +2778,19 @@ function foldRuns(entries, open = () => false, keep = () => false) {
   return out;
 }
 const foldLabel = (n, m) => [n > 0 ? `작업 ${n}개` : "", m > 0 ? `중간 메시지 ${m}개` : ""].filter(Boolean).join(" · ");
+// #219: the opened 완료 report without its first line when that line is the card's own result (the 핵심 line, with or without "핵심:", markers and
+// ** ignored, case ignored): the card already shows it. Any other report is left as it is; a part that is left empty goes.
+const doneKey = (s) => noticePlain(s).replace(/^핵심\s*[:：]\s*/, "").replace(/\s+/g, " ").trim().toLowerCase();
+function doneParts(parts, result) {
+  const list = parts ?? [], p = list[0], want = doneKey(result);
+  if (!want || p?.t !== "prose" || typeof p.md !== "string") return list;
+  const lines = p.md.split("\n");
+  if (doneKey(lines[0]) !== want) return list;
+  const md = lines.slice(1).join("\n");
+  const h = String(p.html ?? "");
+  const html = h.startsWith("<ul>") ? h.replace(/^<ul><li>[\s\S]*?<\/li>/, "<ul>").replace(/^<ul><\/ul>/, "") : h.replace(/^<p>[\s\S]*?<\/p>/, "");
+  return md.trim() ? [{ ...p, html, md }, ...list.slice(1)] : list.slice(1);
+}
 // #171-end
 // #69: the rooms with work going on, as a Set of room ids (a PO's id, or PO_OTHER): a room is working when its PO, a leader of it, or a team
 // member below them is "working" right now. Status only (the terminals the poll already reads), no grace: it goes out as soon as all stop.
@@ -3479,6 +3495,9 @@ function shellSendResult(r) {
 const CHANNEL_NAME_MAX = 40;
 // A channel name: trimmed and cut at CHANNEL_NAME_MAX code points (a surrogate pair is never split; createChannel counts the same way).
 const channelName = (s) => [...String(s ?? "").trim()].slice(0, CHANNEL_NAME_MAX).join("");
+// A channel description (optional, one line): whitespace runs become one space, trimmed and cut at CHANNEL_DESC_MAX code points.
+const CHANNEL_DESC_MAX = 200;
+const channelDesc = (s) => [...String(s ?? "").replace(/\s+/g, " ").trim()].slice(0, CHANNEL_DESC_MAX).join("");
 // The channels of a parsed channels.json ({v:1, channels:[...]} or the bare array): only well-formed records, de-duplicated by id. A broken value is no channels.
 // Fields this code does not know stay on the record (a rewrite must not drop what a newer desk wrote).
 function cleanChannels(raw) {
@@ -3488,7 +3507,11 @@ function cleanChannels(raw) {
     const id = typeof c?.id === "string" ? c.id.trim() : "";
     const name = typeof c?.name === "string" ? channelName(c.name) : "";
     if (!id || !name || out.some((x) => x.id === id)) continue;
-    out.push({ ...c, id, name, space: typeof c.space === "string" && c.space ? c.space : null, po: typeof c.po === "string" && c.po ? c.po : null, created: typeof c.created === "string" ? c.created : "" });
+    const { desc, archived, deleted, ...rest } = c;
+    const d = typeof desc === "string" ? channelDesc(desc) : "";
+    // desc (optional text), archived (a channel with no PO put in the 보관함) and deleted (a tombstone of a PO channel, kept so migration does not bring it back) are written only when set.
+    out.push({ ...rest, id, name, space: typeof c.space === "string" && c.space ? c.space : null, po: typeof c.po === "string" && c.po ? c.po : null, created: typeof c.created === "string" ? c.created : "",
+      ...(d ? { desc: d } : {}), ...(archived === true ? { archived: true } : {}), ...(deleted === true ? { deleted: true } : {}) });
   }
   return out;
 }
@@ -3511,7 +3534,7 @@ function createChannel(channels, { name, space } = {}, now = Date.now()) {
   const nm = String(name ?? "").trim();
   if (!nm) return { error: "채널 이름을 입력하세요." };
   if ([...nm].length > CHANNEL_NAME_MAX) return { error: `채널 이름은 ${CHANNEL_NAME_MAX}자 이하여야 합니다.` };
-  if (list.some((c) => c.name.toLowerCase() === nm.toLowerCase())) return { error: "같은 이름의 채널이 이미 있습니다." };
+  if (list.some((c) => !c.deleted && c.name.toLowerCase() === nm.toLowerCase())) return { error: "같은 이름의 채널이 이미 있습니다." };
   let id = "";
   do { id = `ch-${Number(now).toString(36).slice(-5)}${Math.random().toString(36).slice(2, 6)}`; } while (list.some((c) => c.id === id));
   const channel = { id, name: nm, space: typeof space === "string" && space ? space : null, po: null, created: new Date(Number(now) || Date.now()).toISOString() };
@@ -3553,11 +3576,12 @@ const spaceMissing = (channel, liveIds) => Boolean(channel?.space) && Array.isAr
 const poSpaceId = (terms, id) => String((terms ?? []).find((t) => id && poId(t) === id)?.labels?.["herdr.space"] ?? "");
 // The rows of the channel list: the channels, plus a plain row for every live room (`rooms` = the view's tabs) no channel has yet (a room whose migration is not written
 // yet, or "PO 모름"), so no room is ever hidden. A room in the 보관함 has no row, and neither has a channel whose PO it is (it shows under 보관함 only).
-function channelRows(channels, rooms) {
+// `gone` = room ids of deleted channels whose PO is not running (deletedRooms): they get no plain row either. A channel with no PO that sits in the 보관함 has no row.
+function channelRows(channels, rooms, gone = []) {
   const hidden = new Set((rooms ?? []).filter((r) => r?.archived).map((r) => r.id));
-  const out = (channels ?? []).filter((c) => !(c.po && hidden.has(c.po)));
+  const out = (channels ?? []).filter((c) => !(c.po && hidden.has(c.po)) && !(c.archived && !c.po));
   for (const r of rooms ?? []) {
-    if (!r?.id || r.archived || out.some((c) => c.id === r.id || c.po === r.id)) continue;
+    if (!r?.id || r.archived || gone.includes(r.id) || out.some((c) => c.id === r.id || c.po === r.id)) continue;
     out.push({ id: r.id, name: channelName(r.label || r.id), space: null, po: r.id, created: "", virtual: true });
   }
   return out;
@@ -3586,6 +3610,76 @@ function dedupeChannels(channels, alias) {
     else if (out[i].moved && !moved) out[i] = { r, moved };
   }
   return out.map((x) => x.r);
+}
+// The channels to show: the ones not deleted (a tombstone stays in the file, see updateChannel).
+const liveChannels = (channels) => (channels ?? []).filter((c) => !c?.deleted);
+// The room ids a deleted channel keeps hidden: its PO (through the #192 alias) while that room is off or gone. A room whose PO runs is never hidden (its reports must stay visible).
+function deletedRooms(channels, alias, tabs) {
+  const al = alias ?? {}, out = [];
+  for (const c of channels ?? []) {
+    if (!c?.deleted || !c.po) continue;
+    const po = Object.hasOwn(al, c.po) ? al[c.po] : c.po;
+    const tab = (tabs ?? []).find((x) => x.id === po);
+    if (!tab || tab.off) out.push(po);
+  }
+  return out;
+}
+// Edit one channel of the list: `patch` {name?, desc?, deleted?, archived?} -> {channels, channel, removed?} or {error} (a Korean reason). The name follows createChannel's rules
+// (trimmed, 1..CHANNEL_NAME_MAX, unique ignoring case among the channels not deleted, not counting itself); desc is cut by nothing, it must fit CHANNEL_DESC_MAX (empty clears it).
+// deleted: a channel with no PO is removed (nothing recreates it); one with a PO stays as a tombstone ({deleted: true}) so the migration does not add it again, and so does every
+// other record whose po resolves (through `seed.alias`, the #192 room alias) to the same room, so a merged-away twin does not show up in its place. Saving an edit on a tombstone
+// brings it back. `seed` {name, po, space, alias?} is the room a plain row stands for: when `id` is not in the file the record of that room is found by its po (resolved through
+// the alias, a live one first, a tombstone too), and only when there is none is one made (id = po). So one room never gets a second record.
+function updateChannel(channels, id, patch = {}, seed = null, now = Date.now()) {
+  const list = cleanChannels(channels);
+  const al = seed?.alias && typeof seed.alias === "object" ? seed.alias : {};
+  const res = (p) => (Object.hasOwn(al, p) ? al[p] : p);
+  let i = list.findIndex((c) => c.id === id);
+  if (i < 0) {
+    const po = typeof seed?.po === "string" ? seed.po.trim() : "";
+    if (!po) return { error: "채널을 찾지 못했습니다." };
+    const same = (c) => c.po && res(c.po) === res(po);
+    i = list.findIndex((c) => same(c) && !c.deleted);
+    if (i < 0) i = list.findIndex(same);
+    if (i < 0) i = list.findIndex((c) => c.id === po);
+    if (i < 0) {
+      if (po !== id) return { error: "채널을 찾지 못했습니다." };
+      list.push({ id, name: channelName(seed.name) || channelName(id), space: typeof seed.space === "string" && seed.space ? seed.space : null, po, created: new Date(Number(now) || Date.now()).toISOString() });
+      i = list.length - 1;
+    }
+  }
+  const next = { ...list[i] };
+  if (patch.name !== undefined || patch.desc !== undefined) delete next.deleted;
+  if (patch.name !== undefined) {
+    const nm = String(patch.name ?? "").trim();
+    if (!nm) return { error: "채널 이름을 입력하세요." };
+    if ([...nm].length > CHANNEL_NAME_MAX) return { error: `채널 이름은 ${CHANNEL_NAME_MAX}자 이하여야 합니다.` };
+    if (list.some((c, j) => j !== i && !c.deleted && c.name.toLowerCase() === nm.toLowerCase())) return { error: "같은 이름의 채널이 이미 있습니다." };
+    next.name = nm;
+  }
+  if (patch.desc !== undefined) {
+    const d = String(patch.desc ?? "").replace(/\s+/g, " ").trim();
+    if ([...d].length > CHANNEL_DESC_MAX) return { error: `채널 설명은 ${CHANNEL_DESC_MAX}자 이하여야 합니다.` };
+    if (d) next.desc = d; else delete next.desc;
+  }
+  if (patch.archived !== undefined) { if (patch.archived) next.archived = true; else delete next.archived; }
+  if (patch.deleted === true) {
+    if (!next.po) return { channels: list.filter((_, j) => j !== i), channel: next, removed: true };
+    next.deleted = true;
+    const room = res(next.po);
+    return { channels: list.map((c, j) => (j === i ? next : c.po && res(c.po) === room ? { ...c, deleted: true } : c)), channel: next };
+  }
+  return { channels: list.map((c, j) => (j === i ? next : c)), channel: next };
+}
+// The entries of a channel's right-click menu: [{id: "edit"|"archive"|"restore"|"delete", label, disabled?}]. `o.live` = its PO runs (it cannot be deleted: its reports must stay
+// visible), `o.canArchive` = its PO room may go to the 보관함 (the room's own rule: only an off room). A channel with no PO can always be put in the 보관함.
+function channelMenuItems(channel, o = {}) {
+  if (!channel) return [];
+  const out = [{ id: "edit", label: "편집" }];
+  if (channel.archived) out.push({ id: "restore", label: "꺼내기" });
+  else if (!channel.po || o.canArchive) out.push({ id: "archive", label: "보관" });
+  out.push(o.live ? { id: "delete", label: "삭제", disabled: "실행 중인 PO가 연결돼 있어 지울 수 없습니다. PO를 끝낸 뒤 지우세요" } : { id: "delete", label: "삭제" });
+  return out;
 }
 // #219-nav:end
 
@@ -3656,6 +3750,17 @@ function migrateChannelsFile(dir, rooms, now = Date.now()) {
   });
   return r && !r.lockError ? r : { channels: readChannels(dir), changed: false, ok: false, error: r?.lockError ?? CHANNELS_BUSY };
 }
+// Read, edit one channel (updateChannel: rename, description, delete, archive), write. -> {channels, channel?, removed?, error?}
+function updateChannelFile(dir, id, patch, seed = null, now = Date.now()) {
+  const r = withChannelsLock(dir, () => {
+    const cur = readChannelsState(dir);
+    if (cur.state === "bad") return { channels: cur.channels, error: CHANNELS_BAD };
+    const u = updateChannel(cur.channels, id, patch, seed, now);
+    if (u.error) return { channels: cur.channels, error: u.error };
+    return writeChannels(dir, u.channels, cur.top) ? { channels: u.channels, channel: u.channel, ...(u.removed ? { removed: true } : {}) } : { channels: cur.channels, error: "채널 파일을 쓰지 못했습니다." };
+  });
+  return r && !r.lockError ? r : { channels: readChannels(dir), error: r?.lockError ?? CHANNELS_BUSY };
+}
 // Read, create one channel, write. -> {channels, channel?, error?}
 function addChannelFile(dir, spec, now = Date.now()) {
   const r = withChannelsLock(dir, () => {
@@ -3682,13 +3787,36 @@ function threadsOf(entries, chatLines = [], seen = {}) {
     list.push({ key: `me|${x.ms}|${x.text}`, who: "me", id: x.id || "", at: Number(x.at ?? x.ms) || 0, ms: Number(x.ms) || 0, ts: x.ts, text: x.text, to: x.to || "", ...(x.tos?.length ? { tos: x.tos } : {}), kind: x.kind || "chat", status: x.status || "sent" });
   }
   list.sort((a, b) => (Number(a.ms) || 0) - (Number(b.ms) || 0));
+  // One pass puts each entry into the thread of every leader it belongs to (the same test as leaderEntries(list, lead), entries kept in order), instead of a
+  // scan of the whole list per leader: a channel with hundreds of reports and leaders made that quadratic.
+  const leads = roomLeaders(list).map((x) => x.id);
+  const bucket = new Map(leads.map((l) => [l, []]));
+  for (const e of list) {
+    const to = new Set();
+    const own = entryLeader(e);
+    if (own) to.add(own);
+    if (e?.who === "me") {
+      if (bucket.has(e.to)) to.add(e.to);
+      const tos = e.tos ?? [], fwd = e.fwd ?? [];
+      if (Array.isArray(tos) && Array.isArray(fwd)) {
+        for (const x of tos) if (bucket.has(x)) to.add(x);
+        for (const x of fwd) if (bucket.has(x?.to)) to.add(x.to);
+      } else for (const l of leads) if (tos.includes(l) || fwd.some((x) => x.to === l)) to.add(l); // not lists (old or hand-made records): the test exactly as leaderEntries makes it
+    } else if (e?.who === "po") {
+      if (bucket.has(e.to)) to.add(e.to);
+      if (bucket.has(e.about)) to.add(e.about);
+    }
+    for (const l of to) bucket.get(l)?.push(e);
+  }
   const out = [];
-  for (const lead of roomLeaders(list).map((x) => x.id)) {
-    const items = leaderEntries(list, lead);
+  for (const lead of leads) {
+    const items = bucket.get(lead);
     const reports = items.filter((e) => entryLeader(e) === lead);
     const since = Number(seen?.[lead]) || 0;
+    let last = 0;
+    for (const e of items) if (!e.wait) last = Math.max(last, Number(e.ms) || 0);
     out.push({
-      lead, items, reports: reports.length, replies: Math.max(0, items.length - 1), last: Math.max(0, ...items.filter((e) => !e.wait).map((e) => Number(e.ms) || 0)),
+      lead, items, reports: reports.length, replies: Math.max(0, items.length - 1), last,
       head: [...reports].reverse().find((e) => e.it) ?? null,
       unread: reports.filter((e) => !e.wait && (Number(e.ms) || 0) > since).length,
       open: reports.filter((e) => e.waiting),
@@ -3730,6 +3858,80 @@ function threadSendText(lead, text) {
   if (threadCommand(s)) return s;
   const at = `@${id}`;
   return s.startsWith(at) && (s.length === at.length || /[\s.,!?:;)]/.test(s[at.length])) ? s : `${at} ${s}`;
+}
+// The Inbox list (#219): one row per (channel, leader) thread across every channel, newest activity first: [{key, channel, lead, source, ms, preview, unread, waiting,
+// replies}]. `channels` = the channels with a PO (a channel with none has no row), `leaders` / `poData` / `mine` as inboxAll takes them. `tseen` = THREAD_SEEN_KEY
+// ({"<po>|<leader>": ms}), `roomSeen` = SEEN_KEY ({<po>: ms}): the thread's own marker wins, a thread never opened counts from its room's marker. The PO's lines and the
+// person's own lines that belong to no leader have no row (the room still shows them); a PO line that names the leader is the leader's "mention". `waitsBy` =
+// {<po>: [{leader, ts, kind}]} (the leaders waiting on the person): the row's `waiting` is that kind; a leader with nothing but a wait has no row.
+function inboxThreads(channels, leaders, poData, mine, tseen = {}, roomSeen = {}, now = 0, waitsBy = {}) {
+  const out = [];
+  for (const c of channels ?? []) {
+    if (!c?.po) continue;
+    const entries = timeline(c.po, leaders, poData?.[c.po] ?? [], mine, waitsBy?.[c.po] ?? [], now).filter((e) => e.who !== "sep");
+    const sn = {};
+    for (const l of roomLeaders(entries)) sn[l.id] = Number(tseen?.[`${c.po}|${l.id}`] ?? roomSeen?.[c.po]) || 0;
+    out.push(...inboxRowsOf(c, threadsOf(entries, (mine ?? []).filter((m) => m?.po === c.po), sn)));
+  }
+  return inboxOrder(out);
+}
+// One channel's Inbox rows from its threads (threadsOf), in the threads' order: the UI feeds it the channel's cached threads, so the Inbox reuses them.
+function inboxRowsOf(c, threads) {
+  const out = [];
+  for (const th of threads ?? []) {
+    const newest = [...th.items].reverse().find((e) => !e.wait);
+    if (!newest) continue;
+    out.push({ key: `${c.id}|${th.lead}`, channel: c.id, lead: th.lead, source: threadSource(newest, th.lead), ms: th.last, preview: threadPreview(newest), unread: th.unread, waiting: th.waiting, replies: th.replies });
+  }
+  return out;
+}
+// Inbox rows newest activity first; rows of the same time keep their order.
+const inboxOrder = (rows) => (rows ?? []).map((r, i) => ({ r, i })).sort((a, b) => b.r.ms - a.r.ms || a.i - b.i).map((x) => x.r);
+// What the Inbox shows (#219: a to-do list, not every thread): `rows` = only leaders (isAgentName: a Worker's or Reviewer's name never gets a row) that wait on the
+// person (any open wait) or are live (`live` = the row keys "<channel id>|<leader>" of the leaders the Agents panel lists), waiting first, then newest activity; `past` =
+// the other leaders' threads (closed after their report), newest first, at most `max` (the "지난 스레드" fold; older ones are reached from their channel).
+const INBOX_PAST_MAX = 20;
+function inboxSplit(rows, live, max = INBOX_PAST_MAX) {
+  const on = live instanceof Set ? live : new Set(live ?? []);
+  const now = [], past = [];
+  for (const r of rows ?? []) {
+    if (!r || !isAgentName(r.lead)) continue;
+    (r.waiting || on.has(r.key) ? now : past).push(r);
+  }
+  const top = now.map((r, i) => ({ r, i })).sort((a, b) => (a.r.waiting ? 0 : 1) - (b.r.waiting ? 0 : 1) || b.r.ms - a.r.ms || a.i - b.i).map((x) => x.r);
+  return { rows: top, past: inboxOrder(past).slice(0, Math.max(0, Number(max) || 0)) };
+}
+// The keys "<channel id>|<leader>" of the live leaders of every channel: exactly the leaders channelLeaders lists for each (the Agents panel's signal), in one pass
+// over the terminals (the summaries are looked up by name, then by terminal, like channelLeaders does).
+function inboxLive(channels, terms, sums, alias = null) {
+  const byName = new Map(), byTerm = new Map();
+  for (const l of sums ?? []) {
+    if (!byName.has(l?.leader)) byName.set(l?.leader, l);
+    if (!byTerm.has(l?.terminal)) byTerm.set(l?.terminal, l);
+  }
+  const into = new Map(); // po id -> the live leaders it owns
+  for (const t of terms ?? []) {
+    if (!isAgentName(t?.name)) continue;
+    const s = byName.get(t.name) ?? (t.address ? byTerm.get(t.address) : undefined);
+    const own = leaderOwner(terms, t.name, t.address, s?.po);
+    const po = alias && Object.hasOwn(alias, own) ? alias[own] : own;
+    const list = into.get(po);
+    if (list) list.push(t.name); else into.set(po, [t.name]);
+  }
+  const out = new Set();
+  for (const c of channels ?? []) if (c?.po) for (const name of into.get(c.po) ?? []) out.add(`${c.id}|${name}`);
+  return out;
+}
+// "mention" when the newest item of a leader's thread is a PO line that is addressed to the leader or names it, else "thread".
+const threadSource = (e, lead) => (e?.who === "po" && lead && (e.to === lead || e.about === lead || String(e.text ?? "").includes(`@${lead}`)) ? "mention" : "thread");
+// The Korean source line under a row: "스레드 · #name" or "언급 · #name".
+const threadSourceLine = (source, name) => `${source === "mention" ? "언급" : "스레드"} · #${name}`;
+// The one-line preview of an item: a report's title (else its text), "나: ..." for the person's line, "PO: ..." for the PO's. First meaningful line, markdown marks dropped.
+function threadPreview(e) {
+  const one = (s) => cutHead(String(s ?? "").split("\n").map((x) => x.replace(/^[#>*\-\s]+/, "").trim()).find(Boolean) ?? "", 160);
+  if (e?.who === "me") return `나: ${one(e.text)}`.trim();
+  if (e?.who === "po") return `PO: ${one(e.text)}`.trim();
+  return one(e?.it?.title) || one(e?.it?.head) || one(e?.it?.lead) || one(e?.it?.text) || one(e?.it?.body);
 }
 // #219-threads:end
 // ---- #212: the "/" autocomplete list of the PO desk: Claude Code's commands and skills the PO can run, read from the Claude account folder.
@@ -4069,8 +4271,12 @@ function openPath(raw, platform = process.platform) {
 module.exports = { PATH_CODE_LINK, pathSpans, pathUrl, pathFromUrl, linkPathsMd, openPathResolve, openPathPlan, openPathCommand, openPath, ROLES, roleOf, leaderAbove, STEP_MAX, stepLine, stepFromGet, stepTargets, subRunning, elapsedText, subBubble, subSummary, SUB_TASK_MAX, crewRows, taskId, isDoneCard, doneResult, foldRuns, foldLabel, fwdHash, fwdMarks, ROOM_W_MIN, ROOM_W_MAX, ROOM_W_KEY, roomWidth, soloMode, soloTerm, soloRooms, STOP_LOCK_MS, stopBlock, stopLocked, stopKey, stopWorking, hookProved, initial, cutPoint, cutHead, cutTail, wellFormed, CLIP_TEXT_MAX, clipText, bangCommand, shellIntent, SHELL_TIMEOUT_MS, SHELL_OUT_MAX, SHELL_TIMEOUT_NOTE, shellClip, shellBubble, ghAccountLabel, runShell, promptInput, promptParse, DEFAULT_NAMES, setNames, plainNames, loadNames, isAgentName, isHubTerm, isAgentTerm, labelOf, mentionRe, COST_PRICES, COST_BIG_PROMPT, COST_READ_MAX, COST_IDS, COST_CACHE, PO_SESSION_DIR, modelKey, costTokens, costUsd, costFold, costFresh, costRead, subagentFiles, poSessionFile, sessionRecord, writePoSession, readPoSession, modelName, modelBadge, modelOf, readModel, collectModels, seedSessions, SEED_MAX, MODEL_CACHE, transcriptCwd, roomFolder, roomFolders, mergeRooms, mergePoData, poCosts, costLabel, costTip, handoffFile, readHandoff, HANDOFF_MAX, RESTART_STEPS, RESTART_WAIT_MS, RESTART_POLL_MS, RESTART_CLEAR_MS, RESTART_MARK, restartBlock, handoffAsk, restartConfirm, restartSteps, restartNoteFresh, restartPoll, restartSendResult, restartTerm, restartSendBlock, restartClearState, restartDraft, RESTART_DRAFT_MS, restartSubmitCheck, restartClearCheck, restartClaudeTerm, restartClaudeBlock, restartClaudeConfirm, restartClaudeLine, claudeAcctDir, CLAUDE_ACCT_ID, restartClaudeSteps, shellSendResult, claudeCwdOk, RESTART_REC_MS, SEND_PROOF_BACK_MS, USAGE_FILE, USAGE_REFRESH_MS, USAGE_STALE_MS, USAGE_WARN, USAGE_TRACK_W, USAGE_TRACK_H, usageFill, usageLeft, parseUsage, usageTip, usageFileName, USAGE_STORE, USAGE_LOGIN_CACHE, USAGE_ACCTS_MAX, USAGE_STATE_TEXT, usageAccounts, usageLogins, usageSegment, usageSegText, usageAccountsTip, unwrapTags, clipLong, moreLabel, LONG_LINES, LONG_CHARS, mdText, mdBlocks, MD_ITEM, IMG_TOTAL_MAX, pruneImages, diagAppend, DIAG_MAX, appRoot, imgRel, fitImg, bubbleWidth, imgSize, imageDims, imgDir, sniffExt, saveImage, importImage, clipImage, transcriptImages, pendingImagePids, MAX_IMG_BYTES, imgOk, imgLine, splitImgs, bubbleParts, MAX_IMGS, MAX_FILES, fileLine, FILE_LINE, fileOk, fileName, splitFiles, attachParts, sizeText, fileExt, sanitizeFileName, fileDir, saveFile, importFile, pruneFiles, clipFiles, parseUriList, MAX_FILE_BYTES, FILE_TOTAL_MAX, pinStep, CUT_MS, renderCut, PIN_SLACK, JUMP_MIN, jumpShown, INPUT_MAX_LINES, quietNow, ROW_DROP_LOG, ROW_MOVE, ROW_LOG_MS, sizeFollow, TEXT_FLOOR_MAX, textFloor, decisionFoldPlan, dropHeadLine, PO_OTHER, cleanPoId, poId, poProject, poList, poFile, leaderOwner, choosePick, composeChat, parseMention, enterIntent, needsNewline, strayBreak, imeHold, holdShown, strayHeld, editCore, strayAt, withoutAt, replacedAt, enterPending, atTextEnd, HELD_BREAK_MS, TL_GAP_MS, timeline, groupTimeline, unreadCount, roomUnread, tlMemoKey, tlRetime, seenNext, CHAT_FILTERS, filterEntries, filterCounts, decisionClosed, tlKey, tlFollow, atBottom, chatHtml, chatRecord, setChatStatus, mineNote, mineActs, ENTER_TTL_MS, liveStatus, badgeTurn, cleanText, promptTail, promptSame, PROMPT_TIMER, typingNow, workStates, typingLabel, LABEL_BLOCKED, LABEL_WORKING, LABEL_TEAM, LABEL_GRACE, selRangeOf, bubbleCap, chatColW, BUBBLE_SHARE, BUBBLE_SIDE, typingSync, leaderSaid, graceKey, busyAddrs, TYPING_GRACE_MS, statusSig, promptOptions, promptSig, inputHas, keepWaiting, snapBase, snapStep, SNAP_TTL_MS, tlId, CHAT_KINDS, CHAT_STATUS, dockTarget, decisionOptions, poRecommend, decisionLayout, decisionView, mdPlain, decisionHints, mentionQuery, slashQuery, slashMenu, SLASH_NATIVE, slashNative, TERM_PREVIEW_LINES, TERM_PREVIEW_MS, TERM_STUCK_HINT, termTail, termEscBlock, TERM_WIN_KEY, TERM_WIN_W, TERM_WIN_H, TERM_BAR_PX, TERM_WINDOW_HINT, termWindowSpec, termViewPlan, TERM_AREA_ID, termAreaPresent, slashFront, slashCommands, SLASH_BUILTIN, leaderMenu, chatTarget, parsePoLines, hookLine, readPo, markAnswered, waitingKind, leaderName, rememberNames, liveName, parseBody, toParts, escapeHtml, inlineSegs, linkLabel, linkRef, enrich, parseLines, openAsk, summarize, collect, findPo, answerLine, inboxDir, KINDS, pinCall, COST_KRW_RATE, COST_KRW_NOTE, sendFollow, SEND_FOLLOW_MS, settlePick, staleDrafts, PICK_GRACE_MS, DRAFT_GRACE_MS, DRAFT_KEY_MS, draftWiped, swapDraft, ROOM_DRAFTS_MAX, ROOM_ARCHIVE_DAYS, sessionBreaks, offRooms, claudeGone, entryLeader, roomLeaders, settleLeader, aliveLeaders, leaderEntries, roomWorking, REMOTE_CMD, REMOTE_POLLS, REMOTE_POLL_MS, remoteBlock, remoteScreen, remoteNote, SOLO_DIR, soloEnabled, readSolo, setSolo, SOLO_FLAG, soloFile, decisionGroups, groupAnswer, dropChat, REMOTE_DIR, remoteRecFile, termPid, procStart, bridgeState, readRemoteRec, clearRemote, markRemote, checkRemote, remoteRooms, FONT_BASE, FONT_KEY, FONT_MIN, FONT_MAX, fontOverride, fontScale, NOTICE_KINDS, isNotice, noticeText, hcSender, HC_REPORT_MS, hcMatch, hcSame, CHAT_DRAFT_FILE, DRAFT_FOCUS_MS, DRAFT_KEEP_MS, chatDraftPath, chatDraftSnap, chatDraftWrite, chatDraftRead, chatDraftPart, DRAFT_PART_STALE_MS, shellRunningText,
   // #219 channels (the #219-nav block + channels.json)
   CHANNEL_NAME_MAX, channelName, cleanChannels, migrateChannels, createChannel, channelOfLeader, channelLeaders, inboxAll, spaceMissing, poSpaceId, channelRows, selectedChannel, channelStat, dedupeChannels, CHANNELS_FILE, channelsFile, readChannels, readChannelsState, writeChannels, withChannelsLock, migrateChannelsFile, addChannelFile,
+  // #219: edit, delete and archive of a channel
+  CHANNEL_DESC_MAX, channelDesc, liveChannels, deletedRooms, updateChannel, channelMenuItems, updateChannelFile,
   // #219: leader threads in a channel
-  threadsOf, threadRows, threadSendText, threadCommand, threadsRetime };
+  threadsOf, threadRows, threadSendText, threadCommand, threadsRetime, inboxThreads, inboxRowsOf, inboxOrder, inboxSplit, INBOX_PAST_MAX, inboxLive, threadSource, threadSourceLine, threadPreview,
+  // #219: the opened 완료 card without the repeated 핵심 line
+  doneKey, doneParts };
 
 if (require.main === module) {
   // `node inbox.cjs`            -> the panel's data (JSON)
@@ -4080,7 +4286,7 @@ if (require.main === module) {
   // `node inbox.cjs draft-read` -> {rooms, focus} of the saved chat draft (#138); `draft-write <json {rooms, focus}>` saves it (no draft and no focus removes the file); `draft-part <id> <i>/<n> <piece>` saves a long one in pieces (#147)
   // `node inbox.cjs subagents` -> {<terminal id>: [{id, type, state, started, ended}]} the subagents each terminal's session runs or just ran (#160; written by po-hook via subagents.cjs)
   // `node inbox.cjs open-path <path>` -> {action: open|folder|reveal|parent|none, ok}: what a click on a path link in a bubble did (#202)
-  // `node inbox.cjs channels-migrate <json rooms>` / `channel-add <name> [space id]` -> channels.json (#219)
+  // `node inbox.cjs channels-migrate <json rooms>` / `channel-add <name> [space id]` / `channel-edit <id> <json> [seed]` / `channel-del <id> [seed]` / `channel-arch <id> <1|0>` -> channels.json (#219)
   // `node inbox.cjs addimg <f>` -> {"path": <saved copy of the picture file f>|null}
   // `node inbox.cjs addfile <f>` -> {path, name, size} of the saved copy of the (non-picture) file f, or {path: null}; `node inbox.cjs clipfiles` -> {paths: [...]} the files on the clipboard (#179)
   const [cmd, arg] = process.argv.slice(2);
@@ -4110,5 +4316,8 @@ if (require.main === module) {
   else if (cmd === "subagents") { let r = {}; try { r = require("./subagents.cjs").readAll(inboxDir()); } catch {} process.stdout.write(JSON.stringify(r)); } // {<terminal id>: [{id, type, state, started, ended}]} (#160)
   else if (cmd === "channels-migrate") { let r = { channels: readChannels(), changed: false, ok: false }; try { r = migrateChannelsFile(inboxDir(), JSON.parse(arg)); } catch {} process.stdout.write(JSON.stringify(r)); } // #219: add a channel for each PO room [{id, name, space}] that has none -> {channels, changed, ok}
   else if (cmd === "channel-add") { let r = { channels: readChannels(), error: "채널을 만들지 못했습니다." }; try { r = addChannelFile(inboxDir(), { name: arg, space: process.argv[4] ?? "" }); } catch {} process.stdout.write(JSON.stringify(r)); } // #219: `channel-add <name> [space id]` -> {channels, channel} or {channels, error}
+  else if (cmd === "channel-edit") { let r = { channels: readChannels(), error: "채널을 고치지 못했습니다." }; try { r = updateChannelFile(inboxDir(), arg, JSON.parse(process.argv[4]), process.argv[5] ? JSON.parse(process.argv[5]) : null); } catch {} process.stdout.write(JSON.stringify(r)); } // #219: `channel-edit <id> <json {name?, desc?}> [json {name, po, space}]` (the last: a room's plain row not in the file yet) -> {channels, channel} or {channels, error}
+  else if (cmd === "channel-del") { let r = { channels: readChannels(), error: "채널을 지우지 못했습니다." }; try { r = updateChannelFile(inboxDir(), arg, { deleted: true }, process.argv[4] ? JSON.parse(process.argv[4]) : null); } catch {} process.stdout.write(JSON.stringify(r)); } // #219: `channel-del <id> [seed json]`: no PO = removed, with a PO = a tombstone (the migration skips it)
+  else if (cmd === "channel-arch") { let r = { channels: readChannels(), error: "채널을 옮기지 못했습니다." }; try { r = updateChannelFile(inboxDir(), arg, { archived: process.argv[4] === "1" }); } catch {} process.stdout.write(JSON.stringify(r)); } // #219: `channel-arch <id> <1|0>`: a channel with no PO into / out of the 보관함
   else process.stdout.write(JSON.stringify(collect()));
 }
