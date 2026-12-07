@@ -7,6 +7,8 @@ const path = require("path");
 
 const STORE = fs.mkdtempSync(path.join(os.tmpdir(), "schedules-test-"));
 process.env.SCHEDULES_HOME = STORE;
+const INBOX = path.join(fs.mkdtempSync(path.join(os.tmpdir(), "schedules-inbox-")), "inbox"); // 만들기 전에는 없는 폴더(받은함 모드가 없는 PC)
+process.env.HERDR_INBOX_DIR = INBOX;
 const S = require("../mods/schedules/schedules.cjs");
 
 const iso = (ms) => new Date(ms).toISOString();
@@ -1008,4 +1010,166 @@ test("execute: Claude 계정 선택을 읽지 못하면 기록 note 에 경고 �
   const run = readRuns().cccccccc[0];
   assert.match(run.note, /계정 선택을 읽지 못해 기본 계정으로 시작합니다/);
   assert.ok(!calls.hc.find((c) => c[0] === "run").join(" ").includes("CLAUDE_CONFIG_DIR"));
+});
+
+// ---------------------------------------------------------------- 폴더 신뢰 경고
+const trustCfg = (trusted) => ({ projects: Object.fromEntries(trusted.map((p) => [p, { hasTrustDialogAccepted: true }])) });
+test("trustWarning: 홈 폴더는 설정과 상관없이 경고하고, 신뢰한 폴더와 신뢰한 윗 폴더는 경고하지 않는다", () => {
+  const home = "/Users/me";
+  assert.match(S.trustWarning("/Users/me", home, trustCfg(["/Users/me"]), false), /홈 폴더/);
+  assert.match(S.trustWarning("/Users/me/", home, null, false), /홈 폴더/);
+  assert.equal(S.trustWarning("/work/app", home, trustCfg(["/work/app"]), false), null);
+  assert.equal(S.trustWarning("/work/app/sub/dir", home, trustCfg(["/work/app"]), false), null);
+  assert.equal(S.trustWarning("/Users/me/code/app", home, trustCfg(["/Users/me/code"]), false), null);
+});
+
+test("trustWarning: 신뢰한 적 없는 폴더는 경고하고, 홈 폴더·루트 신뢰는 윗 폴더 신뢰로 세지 않는다", () => {
+  const home = "/Users/me";
+  assert.match(S.trustWarning("/work/app", home, trustCfg(["/work/other"]), false), /신뢰/);
+  assert.match(S.trustWarning("/Users/me/code/app", home, trustCfg(["/Users/me", "/"]), false), /신뢰/);
+  assert.match(S.trustWarning("/work/app", home, { projects: { "/work/app": { hasTrustDialogAccepted: false } } }, false), /신뢰/);
+});
+
+test("trustWarning: 설정을 읽지 못하면 막지 않고 경고하지 않는다(홈 폴더만 예외)", () => {
+  for (const cfg of [null, undefined, {}, { projects: null }, "x"]) assert.equal(S.trustWarning("/work/app", "/Users/me", cfg, false), null);
+});
+
+test("trustWarnings: Claude만, 계정 폴더의 .claude.json을 읽고, 설정 읽기는 주입한 함수로만 한다", (t) => {
+  const now = { t: utc("2026-03-02T09:00:00Z") };
+  const { deps } = fakeDeps(now);
+  const read = [];
+  deps.home = () => "/Users/me";
+  deps.claudeAccount = () => ({ dir: null, warning: null });
+  const savedEnv = process.env.CLAUDE_CONFIG_DIR; // 실행한 PC의 값이 시험에 섞이지 않게 한다
+  delete process.env.CLAUDE_CONFIG_DIR;
+  t.after(() => { if (savedEnv !== undefined) process.env.CLAUDE_CONFIG_DIR = savedEnv; });
+  deps.claudeConfig = (file) => { read.push(file); return trustCfg([]); };
+  assert.equal(S.trustWarnings(auto({ folder: { mode: "existing", path: "/work/app" } }), deps).length, 1);
+  assert.equal(S.trustWarnings(auto({ program: "codex", folder: { mode: "existing", path: "/work/app" } }), deps).length, 0);
+  assert.equal(read.at(-1), path.join("/Users/me", ".claude.json"));
+  deps.claudeAccount = () => ({ dir: "/acct/work", warning: null });
+  S.trustWarnings(auto({ folder: { mode: "existing", path: "/work/app" } }), deps);
+  assert.equal(read.at(-1), path.join("/acct/work", ".claude.json"));
+  deps.claudeConfig = () => { throw new Error("읽기 실패"); };
+  assert.deepEqual(S.trustWarnings(auto({ folder: { mode: "existing", path: "/work/app" } }), deps), []);
+});
+
+test("trustWarnings: 새 워크트리 방식은 저장소 본 폴더의 신뢰를 본다", () => {
+  const now = { t: utc("2026-03-02T09:00:00Z") };
+  const { deps } = fakeDeps(now);
+  deps.home = () => "/Users/me";
+  deps.git = (dir, args) => (args.includes("--git-common-dir") ? { code: 0, stdout: "/work/repo/.git\n", stderr: "" } : { code: 1, stdout: "", stderr: "" });
+  deps.claudeConfig = () => trustCfg(["/work/repo"]);
+  assert.deepEqual(S.trustWarnings(auto({ folder: { mode: "worktree", path: "/work/repo/sub" } }), deps), []);
+  deps.claudeConfig = () => trustCfg([]);
+  assert.equal(S.trustWarnings(auto({ folder: { mode: "worktree", path: "/work/repo/sub" } }), deps).length, 1);
+});
+
+test("save·validate: 경고는 막지 않고 warnings로만 돌려준다", () => {
+  reset();
+  const now = { t: utc("2026-03-02T09:00:00Z") };
+  const { deps } = fakeDeps(now);
+  deps.home = () => os.tmpdir();
+  deps.claudeConfig = () => trustCfg([]);
+  const v = S.validate(auto(), deps);
+  assert.equal(v.ok, true);
+  assert.match(v.warnings[0], /홈 폴더/);
+  const saved = S.save(auto(), deps);
+  assert.equal(saved.ok, true);
+  assert.match(saved.warnings[0], /홈 폴더/);
+  assert.equal(S.list(deps).automations[0].warnings.length, 1);
+});
+
+test("execute: 홈 폴더에서 시작 화면에 멈추면 이유를 기록에 남긴다", () => {
+  reset();
+  const now = { t: utc("2026-03-02T09:00:00Z") };
+  const a = { id: "22222222", createdAt: now.t, ...auto() };
+  seed([a], { "22222222": [{ id: "r1", automationId: "22222222", trigger: "예약", scheduledAt: now.t, startedAt: now.t, status: "실행 중" }] });
+  const { deps } = fakeDeps(now, {
+    hc: (args) => {
+      if (args[0] === "run") return { code: 0, stdout: JSON.stringify({ address: "t7" }), stderr: "" };
+      if (args[0] === "get") return { code: 0, stdout: JSON.stringify({ state: "live", status: { state: "blocked" }, turn: 0, labels: { schedule: "22222222" } }), stderr: "" };
+      return { code: 1, stdout: "", stderr: "?" };
+    },
+  });
+  deps.home = () => os.tmpdir();
+  S.execute("r1", deps);
+  const run = readRuns()["22222222"][0];
+  assert.equal(run.status, "입력 대기");
+  assert.match(run.error, /홈 폴더는 Claude가 폴더 신뢰를 기억하지 않아/);
+});
+
+// ---------------------------------------------------------------- UI 모드(받은함) 안내 줄
+const inboxLines = (id = "nnnnnnnn") => { try { return fs.readFileSync(path.join(INBOX, `sched-${id}.jsonl`), "utf8").trim().split("\n").map((l) => JSON.parse(l)); } catch { return []; } };
+const withInbox = (fn) => { fs.mkdirSync(INBOX, { recursive: true }); try { fn(); } finally { fs.rmSync(INBOX, { recursive: true, force: true }); } };
+function poDeps(now, pos) {
+  const deps = noticeDeps(now, []);
+  deps.hc = (args) => {
+    if (args[0] === "ls") return { code: 0, stdout: JSON.stringify({ terminals: pos.map((p) => ({ address: p.address, cwd: p.cwd, state: "live" })) }), stderr: "" };
+    if (args[0] === "get") { const p = pos.find((x) => x.address === args[1]); return p ? { code: 0, stdout: JSON.stringify({ state: "live", labels: { role: "po", po: p.id } }), stderr: "" } : { code: 1, stdout: "", stderr: "not_found" }; }
+    return { code: 1, stdout: "", stderr: "" };
+  };
+  return deps;
+}
+
+test("받은함: 실패·입력 대기·놓침은 stop, 완료는 done 한 줄이고 알림 설정을 그대로 따른다", () => {
+  withInbox(() => {
+    for (const [mode, expected] of [["problems", ["stop"]], ["all", ["stop", "done"]], ["off", []], [undefined, ["stop"]]]) {
+      reset(); fs.rmSync(path.join(INBOX, "sched-nnnnnnnn.jsonl"), { force: true });
+      const now = { t: utc("2026-03-02T09:05:00Z") };
+      seed([noticeAuto(mode === undefined ? {} : { notify: mode })], { nnnnnnnn: [
+        doneRun("r1", "입력 대기", now.t - 60000, { terminal: "t7", terminalName: "sched-nnnnnn-20260302-0900r1", error: "시작 화면에서 멈췄습니다." }),
+        doneRun("r2", "완료", now.t - 120000, { terminal: "t8", terminalName: "sched-nnnnnn-20260302-0850r2" })] });
+      S.tick(noticeDeps(now, []));
+      assert.deepEqual(inboxLines().map((l) => l.kind).sort(), [...expected].sort(), `mode=${mode}`);
+    }
+    reset(); fs.rmSync(path.join(INBOX, "sched-nnnnnnnn.jsonl"), { force: true });
+    const now = { t: utc("2026-03-02T09:05:00Z") };
+    seed([noticeAuto()], { nnnnnnnn: [doneRun("r1", "입력 대기", now.t - 60000, { terminal: "t7", terminalName: "sched-nnnnnn-20260302-0900r1", error: "시작 화면에서 멈췄습니다." })] });
+    S.tick(noticeDeps(now, []));
+    const [line] = inboxLines();
+    assert.deepEqual({ v: line.v, leader: line.leader, terminal: line.terminal, kind: line.kind, title: line.title, link: line.link }, { v: 1, leader: "sched-nnnnnnnn", terminal: "t7", kind: "stop", title: "[예약] 점검 · 입력 대기", link: "" });
+    assert.equal(line.body, "상태: 입력 대기\n터미널: sched-nnnnnn-20260302-0900r1\n이유: 시작 화면에서 멈췄습니다.");
+    assert.equal(line.ts, iso(now.t - 60000));
+    assert.equal("po" in line, false);
+  });
+});
+
+test("받은함: 받은함 폴더가 없으면 아무것도 쓰지 않고 만들지도 않는다", () => {
+  reset();
+  const now = { t: utc("2026-03-02T09:05:00Z") };
+  seed([noticeAuto()], { nnnnnnnn: [doneRun("r1", "실패", now.t - 60000, { error: "x" })] });
+  assert.equal(S.tick(noticeDeps(now, [])).notices.length, 1);
+  assert.equal(fs.existsSync(INBOX), false);
+});
+
+test("받은함: 같은 기록은 tick이 반복돼도 한 번만 쓰고, 다시 실행 중이 됐다 끝나면 다시 쓴다", () => {
+  withInbox(() => {
+    reset();
+    const now = { t: utc("2026-03-02T09:05:00Z") };
+    seed([noticeAuto()], { nnnnnnnn: [doneRun("r1", "실패", now.t - 60000, { error: "x" })] });
+    const deps = noticeDeps(now, []);
+    S.tick(deps); now.t += 30000; S.tick(deps); now.t += 30000; S.tick(deps);
+    assert.equal(inboxLines().length, 1);
+  });
+});
+
+test("받은함: PO는 하나면 그 id, 여럿이면 작업 폴더를 품은 PO(없으면 첫 PO), 없으면 po 필드를 두지 않는다", () => {
+  withInbox(() => {
+    const run = (pos, folder) => {
+      reset(); fs.rmSync(path.join(INBOX, "sched-nnnnnnnn.jsonl"), { force: true });
+      const now = { t: utc("2026-03-02T09:05:00Z") };
+      seed([noticeAuto({ folder: { mode: "existing", path: folder } })], { nnnnnnnn: [doneRun("r1", "실패", now.t - 60000, { error: "x" })] });
+      S.tick(poDeps(now, pos));
+      return inboxLines()[0].po;
+    };
+    const one = [{ address: "t1", id: "alpha", cwd: "/work/alpha" }];
+    const many = [{ address: "t1", id: "alpha", cwd: "/work/alpha" }, { address: "t2", id: "beta", cwd: "/work/beta" }, { address: "t3", id: "beta-sub", cwd: "/work/beta/sub" }];
+    assert.equal(run(one, os.tmpdir()), "alpha");
+    assert.equal(run(many, "/work/beta/app"), "beta");
+    assert.equal(run(many, "/work/beta/sub/app"), "beta-sub");
+    assert.equal(run(many, os.tmpdir()), "alpha");
+    assert.equal(run([], os.tmpdir()), undefined);
+    assert.equal(run([{ address: "t1", id: "Bad Id!", cwd: "/work" }], "/work"), undefined);
+  });
 });
