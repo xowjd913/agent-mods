@@ -2230,15 +2230,18 @@ function shellSendResult(r) {
 // <inbox dir>/channels.json (docs/inbox-contract.md §14). Pure rules only: no file and no terminal is read here. This block is copied verbatim between the markers into
 // inbox/main.js (the mods cannot require a .cjs file); a test keeps the two copies identical.
 const CHANNEL_NAME_MAX = 40;
+// A channel name: trimmed and cut at CHANNEL_NAME_MAX code points (a surrogate pair is never split; createChannel counts the same way).
+const channelName = (s) => [...String(s ?? "").trim()].slice(0, CHANNEL_NAME_MAX).join("");
 // The channels of a parsed channels.json ({v:1, channels:[...]} or the bare array): only well-formed records, de-duplicated by id. A broken value is no channels.
+// Fields this code does not know stay on the record (a rewrite must not drop what a newer desk wrote).
 function cleanChannels(raw) {
   const list = Array.isArray(raw) ? raw : Array.isArray(raw?.channels) ? raw.channels : [];
   const out = [];
   for (const c of list) {
     const id = typeof c?.id === "string" ? c.id.trim() : "";
-    const name = typeof c?.name === "string" ? c.name.trim().slice(0, CHANNEL_NAME_MAX) : "";
+    const name = typeof c?.name === "string" ? channelName(c.name) : "";
     if (!id || !name || out.some((x) => x.id === id)) continue;
-    out.push({ id, name, space: typeof c.space === "string" && c.space ? c.space : null, po: typeof c.po === "string" && c.po ? c.po : null, created: typeof c.created === "string" ? c.created : "" });
+    out.push({ ...c, id, name, space: typeof c.space === "string" && c.space ? c.space : null, po: typeof c.po === "string" && c.po ? c.po : null, created: typeof c.created === "string" ? c.created : "" });
   }
   return out;
 }
@@ -2250,7 +2253,7 @@ function migrateChannels(channels, rooms, now = Date.now()) {
   for (const r of rooms ?? []) {
     const id = typeof r?.id === "string" ? r.id.trim() : "";
     if (!id || next.some((c) => c.id === id || c.po === id)) continue;
-    next.push({ id, name: String(r.name ?? "").trim().slice(0, CHANNEL_NAME_MAX) || id.slice(0, CHANNEL_NAME_MAX), space: typeof r.space === "string" && r.space ? r.space : null, po: id, created: new Date(Number(now) || Date.now()).toISOString() });
+    next.push({ id, name: channelName(r.name) || channelName(id), space: typeof r.space === "string" && r.space ? r.space : null, po: id, created: new Date(Number(now) || Date.now()).toISOString() });
   }
   return next.length === list.length ? channels : next;
 }
@@ -2270,14 +2273,15 @@ function createChannel(channels, { name, space } = {}, now = Date.now()) {
 // The channel a leader reports into: the one whose po is the leader's PO (never inferred from the space).
 const channelOfLeader = (channels, leaderPo) => (leaderPo ? (channels ?? []).find((c) => c.po === leaderPo) ?? null : null);
 // The live leaders of a channel for the Agents panel: [{id (hc name), label, address, waiting ("decision"|"verify"|""), working, title (its latest report), ms}], waiting first.
-// `sums` = the collector's leaders (summaries), `memo` = the remembered names. A channel with no PO has none.
-function channelLeaders(channel, terms, sums, memo) {
+// `sums` = the collector's leaders (summaries), `memo` = the remembered names, `alias` = the room alias map ({off id: target id}). A channel with no PO has none.
+function channelLeaders(channel, terms, sums, memo, alias = null) {
   if (!channel?.po) return [];
   const out = [];
   for (const t of terms ?? []) {
     if (!isAgentName(t?.name)) continue;
     const s = (sums ?? []).find((l) => l.leader === t.name) ?? (sums ?? []).find((l) => t.address && l.terminal === t.address);
-    if (leaderOwner(terms, t.name, t.address, s?.po) !== channel.po) continue;
+    const own = leaderOwner(terms, t.name, t.address, s?.po);
+    if ((alias && Object.hasOwn(alias, own) ? alias[own] : own) !== channel.po) continue; // #192: a merged-away room's leaders belong to its target
     const rep = (s?.items ?? []).find((it) => it.kind !== "answered");
     out.push({ id: t.name, label: leaderName(t.name, t, memo), address: t.address, waiting: waitingKind(t), working: isWorking(t), title: rep?.title ?? "", ms: Number(rep?.ms) || 0 });
   }
@@ -2301,12 +2305,13 @@ const spaceMissing = (channel, liveIds) => Boolean(channel?.space) && Array.isAr
 // The space id a PO terminal runs in (its `herdr.space` label), "" when unknown.
 const poSpaceId = (terms, id) => String((terms ?? []).find((t) => id && poId(t) === id)?.labels?.["herdr.space"] ?? "");
 // The rows of the channel list: the channels, plus a plain row for every live room (`rooms` = the view's tabs) no channel has yet (a room whose migration is not written
-// yet, or "PO 모름"), so no room is ever hidden. Archived rooms get no row of their own.
+// yet, or "PO 모름"), so no room is ever hidden. A room in the 보관함 has no row, and neither has a channel whose PO it is (it shows under 보관함 only).
 function channelRows(channels, rooms) {
-  const out = (channels ?? []).slice();
+  const hidden = new Set((rooms ?? []).filter((r) => r?.archived).map((r) => r.id));
+  const out = (channels ?? []).filter((c) => !(c.po && hidden.has(c.po)));
   for (const r of rooms ?? []) {
     if (!r?.id || r.archived || out.some((c) => c.id === r.id || c.po === r.id)) continue;
-    out.push({ id: r.id, name: String(r.label || r.id).slice(0, CHANNEL_NAME_MAX), space: null, po: r.id, created: "", virtual: true });
+    out.push({ id: r.id, name: channelName(r.label || r.id), space: null, po: r.id, created: "", virtual: true });
   }
   return out;
 }
@@ -5772,9 +5777,21 @@ export default class Inbox extends View {
   liveSpaces() {
     try { return (spaces() ?? []).filter((s) => !s.machine).map((s) => ({ id: String(s.id), name: String(s.name ?? s.id) })); } catch { return null; }
   }
+  // The ids of every space the host lists (remote machines' too), for the "스페이스 연결 안 됨" mark; null when the list cannot be read, or when the channel's PO runs
+  // on another machine (its space cannot be checked here, so it is never called missing).
+  spaceIds(ch, terms) {
+    const remote = ch?.po && (terms ?? []).some((t) => poId(t) === ch.po && String(t.address ?? "").includes("/"));
+    if (remote) return null;
+    try { const all = spaces(); return all ? all.map((s) => String(s.id)) : null; } catch { return null; }
+  }
+  // The channels of the file with each `po` resolved through the room alias (#192): a channel of a merged-away room follows the room it was merged into.
+  chans(terms) {
+    const alias = this.roomAlias(terms);
+    return cleanChannels(this.data?.channels).map((c) => (c.po && Object.hasOwn(alias, c.po) ? { ...c, po: alias[c.po] } : c));
+  }
   // The channels on screen (the file's, plus a plain row for each live room not in the file yet) and the selected one.
   chCur(v) {
-    const rows = channelRows(cleanChannels(this.data?.channels), v.tabs);
+    const rows = channelRows(this.chans(v.terms), v.tabs);
     let sel = selectedChannel(rows, this.nav.channel, v.pick);
     const kept = v.tabs.find((x) => x.archived && x.id === v.pick); // an archived room opened from the 보관함 bar has no channel row of its own
     if (kept && sel?.po !== v.pick) sel = { id: kept.id, name: kept.label, space: null, po: kept.id, created: "", virtual: true };
@@ -5799,7 +5816,7 @@ export default class Inbox extends View {
   // A channel with no PO: its timeline is empty and there is no input (nothing could receive a line).
   channelEmpty(t, ch) {
     const space = ch?.space ? (this.liveSpaces() ?? []).find((s) => s.id === ch.space) : null;
-    const gone = spaceMissing(ch, (this.liveSpaces() ?? null)?.map((s) => s.id) ?? null);
+    const gone = spaceMissing(ch, this.spaceIds(ch, this.liveTerms()));
     return v_flex().id("nav-body").flex_1().min_w(0).min_h(0).h_full()
       .child(h_flex().flex_none().h(fz(30)).px(14).gap(6).items_center().border_b(1).border_color(t.border)
         .child(div().min_w(0).truncate().text_size(fz(13)).font_semibold().text_color(t.foreground).child(ch ? `# ${ch.name}` : "채널"))
@@ -5849,10 +5866,9 @@ export default class Inbox extends View {
   // What each row of the sidebar shows, from the room of its PO.
   navFacts(v) {
     const { rows, sel } = this.chCur(v);
-    const live = this.liveSpaces()?.map((s) => s.id) ?? null;
-    const chans = rows.map((c) => ({ c, st: channelStat(c, v.tabs), gone: spaceMissing(c, live) }));
+    const chans = rows.map((c) => ({ c, st: channelStat(c, v.tabs), gone: spaceMissing(c, this.spaceIds(c, v.terms)) }));
     const total = chans.reduce((a, x) => ({ unread: a.unread + x.st.unread, n: a.n + x.st.n }), { unread: 0, n: 0 });
-    const agents = sel ? channelLeaders(sel, v.terms, this.data?.leaders, namesMemo()) : [];
+    const agents = sel ? channelLeaders(sel, v.terms, this.data?.leaders, namesMemo(), this.roomAlias(v.terms)) : [];
     const kept = v.tabs.filter((x) => x.archived);
     return { rows, sel, chans, total, agents, kept, archOpen: kept.length > 0 && (this.archOpen || kept.some((x) => x.id === v.pick)) };
   }
@@ -5881,7 +5897,7 @@ export default class Inbox extends View {
           .child(div().text_size(fz(14)).text_color(t.muted).child("+"))))
       .children(f.chans.map((x) => chanRow(x.c, x.st, x.gone)))
       .when(f.kept.length > 0, (el) => el.child(this.archiveBar(t, { n: f.kept.length, open: f.archOpen }, "row")))
-      .when(f.archOpen, (el) => el.children(f.kept.map((x) => this.navRow(t, { id: `ch-${x.id}`, on: sec === "channel" && f.sel?.id === x.id, faded: true, title: `# ${x.label}`,
+      .when(f.archOpen, (el) => el.children(f.kept.map((x) => this.navRow(t, { id: `arch-${x.id}`, on: sec === "channel" && f.sel?.id === x.id, faded: true, title: `# ${x.label}`,
         click: (cx) => this.openChannel({ id: x.id, po: x.id }, cx), badges: this.navBadges(t, channelStat({ po: x.id }, v.tabs)), tip: `보관한 방 · po=${x.id}` }))));
   }
   // The narrow sidebar (SLIM_W): one cell per row, the initial in a circle and the pills under it.
@@ -5901,7 +5917,7 @@ export default class Inbox extends View {
         tip: `# ${c.name}${c.po ? ` · po=${c.po}` : " · PO 없음"}${gone ? " · 스페이스 연결 안 됨" : ""}`, click: (cx) => this.openChannel(c, cx),
         badges: [...(gone ? [div().flex_none().text_size(fz(10)).text_color(t.dim).child("!")] : []), ...this.navBadges(t, st)] })))
       .when(f.kept.length > 0, (el) => el.child(this.archiveBar(t, { n: f.kept.length, open: f.archOpen }, "slim")))
-      .when(f.archOpen, (el) => el.children(f.kept.map((x) => this.navCell(t, { id: `ch-${x.id}`, on: sec === "channel" && f.sel?.id === x.id, faded: true, title: x.label, letter: initial(x.label), color: t.dim,
+      .when(f.archOpen, (el) => el.children(f.kept.map((x) => this.navCell(t, { id: `arch-${x.id}`, on: sec === "channel" && f.sel?.id === x.id, faded: true, title: x.label, letter: initial(x.label), color: t.dim,
         tip: `보관한 방 · po=${x.id}`, click: (cx) => this.openChannel({ id: x.id, po: x.id }, cx), badges: this.navBadges(t, channelStat({ po: x.id }, v.tabs)) }))));
   }
   // The head line of the Agents panel and the Inbox view.
@@ -5913,7 +5929,7 @@ export default class Inbox extends View {
   // The Agents panel: the live leaders of the selected channel (read only): name, state, the waiting mark and the title of the latest report. A click shows its terminal.
   agentsPanel(t, v) {
     const { sel } = this.chCur(v);
-    const list = sel ? channelLeaders(sel, v.terms, this.data?.leaders, namesMemo()) : [];
+    const list = sel ? channelLeaders(sel, v.terms, this.data?.leaders, namesMemo(), this.roomAlias(v.terms)) : [];
     const body = v_flex().id("agents-list").flex_1().min_h(0).overflow_y_scrollbar().p(8).gap(4);
     const rows = list.map((a) => {
       const state = a.waiting ? this.tag(t, (KIND[a.waiting] ?? KIND.other)[0] + " 대기", "blocked") : a.working ? this.tag(t, "작업 중", "working") : this.tag(t, "쉬는 중", "dim");
@@ -5976,7 +5992,6 @@ export default class Inbox extends View {
     const waiting = v.tabs.reduce((n, x) => n + x.n, 0);
     const sec = this.nav.section;
     const body = sec === "inbox" ? this.inboxView(t, v) : sec === "agents" ? this.agentsPanel(t, v) : this.channelBody(t, v, cx);
-    if (this.mained) { this.roomCol = room; return this.mainShell(t, v, cx); } // #219: the sidebar (channels) beside the room column
     return v_flex().size_full().min_h(0).relative().bg(t.chrome).text_size(fz(13))
       .on_window_mouse_move((e, c) => this.pointer(e, c))
       .on_window_mouse_up("left", (e, c) => this.pointerUp(c, e))
@@ -6055,17 +6070,21 @@ export default class Inbox extends View {
     let v;
     try { v = this.view(); } catch { return; }
     if (v.solo) return;
-    const have = cleanChannels(this.data?.channels);
-    const rooms = v.tabs.filter((x) => !x.archived && !x.ghost && x.id !== PO_OTHER && !have.some((c) => c.id === x.id || c.po === x.id))
+    if (Date.now() - (this.chMigFailAt ?? 0) < 30000) return; // a failed write is tried again after 30 s, not at every refresh
+    const have = this.chans(v.terms);
+    const rooms = v.tabs.filter((x) => !x.archived && !x.ghost && !x.off && x.id !== PO_OTHER && !have.some((c) => c.id === x.id || c.po === x.id))
       .map((x) => ({ id: x.id, name: x.label, space: poSpaceId(v.terms, x.id) }));
     if (!rooms.length) return;
     const key = rooms.map((r) => r.id).join(",");
     if (key === this.chMigKey) return;
-    this.chMigKey = key;
     this.chMigBusy = true;
     cx.spawn(async (cx) => {
-      try { await exec("node", [HELPER(), "channels-migrate", JSON.stringify(rooms)], { timeout: 8000 }); }
-      catch (e) { this.diag(`channels migrate failed: ${cutHead(String(e?.message ?? e), 160)}`); }
+      try {
+        const r = await exec("node", [HELPER(), "channels-migrate", JSON.stringify(rooms)], { timeout: 8000 });
+        const out = JSON.parse(r.stdout || "{}");
+        if (out.ok) this.chMigKey = key; // only a written (or already complete) file counts as done
+        else { this.chMigFailAt = Date.now(); this.diag(`channels migrate not written: ${cutHead(String(out.error ?? "unknown"), 160)}`); }
+      } catch (e) { this.chMigFailAt = Date.now(); this.diag(`channels migrate failed: ${cutHead(String(e?.message ?? e), 160)}`); }
       finally { this.chMigBusy = false; }
       this.load(cx);
     });
@@ -6678,7 +6697,7 @@ export default class Inbox extends View {
     this.phTl = 0;
     const v = this.view();
     this.syncRoom(v.pick); // the room can move by itself (a closed PO, the first pick): the box follows it
-    if (this.mained && !this.mainNeedsRoom(v)) return this.mainShell(t, v, cx); // #219: the Agents panel, the Inbox view, a thread or a channel with no PO: no room column to build
+    if (this.mained && !v.solo && !this.mainNeedsRoom(v)) return this.mainShell(t, v, cx); // #219: the Agents panel, the Inbox view, a thread or a channel with no PO: no room column to build
     const tv1 = Date.now();
     this.drawnAt = Date.now();
     const strip = this.windowed && this.narrow; // a narrow window: the rooms are a strip on top; the dock and a pane use the slim column when narrow
@@ -6784,6 +6803,7 @@ export default class Inbox extends View {
       .when(Boolean(panel), (el) => el.child(panel))
       .when(Boolean(rrow), (el) => el.child(rrow))
       .child(this.chatBox(t, v));
+    if (this.mained && !v.solo) { this.roomCol = room; return this.mainShell(t, v, cx); } // #219: the sidebar (channels) beside the room column
     return v_flex().size_full().min_h(0).relative().bg(t.chrome).text_size(fz(13))
       .on_window_mouse_move((e, c) => this.pointer(e, c))
       .on_window_mouse_up("left", (e, c) => this.pointerUp(c, e))
