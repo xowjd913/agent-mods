@@ -25,6 +25,7 @@ import { settings, theme, exec, appHome, checking, window, run, hc, layout, term
 const HELPER = () => `${appHome()}/mods/inbox/inbox.cjs`;
 const ACCT = () => `${appHome()}/mods/inbox/claude-account.cjs`; // which Claude account a session runs on (#121); bundled by the installer
 const ICON = (name) => `mods/workspace-chrome/${name}.svg`;
+const OWN = (n) => "mods/inbox/icons/" + n + ".svg"; // this mod's own icons (24x24, stroke = currentColor); the installer copies the whole mod folder
 const LOAD_TIMEOUT = 20000, LOAD_STALL_MS = 30000, WINDOW_REFRESH_MS = 5000, PANE_REFRESH_MS = 30000, STATUS_POLL_MS = 1500, WATCH_DEBOUNCE_MS = 250;
 const KIND = { done: ["완료", "working"], decision: ["결정", "blocked"], verify: ["확인", "blocked"], stop: ["중단", "idle"], resume: ["재개", "dim"], other: ["알림", "dim"], start: ["시작", "dim"] };
 const WINDOW = { mod: "inbox", kind: "window", key: "inbox", keep: true, width: 960, height: 720, props: { mode: "window" } };
@@ -6687,19 +6688,31 @@ export default class Inbox extends View {
   }
 
   // ---- parts
+  // The one button of the mod. Three looks: ghost (o.ghost: text only, a hover fill), secondary (the default: raised with a border) and primary (o.primary: the accent
+  // fill; with o.danger the blocked color). o.tip is a tooltip, o.disabled (a reason) draws it dimmed and dead.
   button(t, id, label, onClick, o = {}) {
+    const base = () => div().id(id).flex_none().h(fz(28)).px(12).rounded(6).flex().items_center().justify_center().text_size(fz(12)).on_mouse_down("left", stop);
     if (o.disabled) {
-      return div().id(id).flex_none().h(fz(24)).px(10).rounded(12).flex().items_center().text_size(fz(11.5)).on_mouse_down("left", stop)
-        .bg(t.raised).border(1).border_color(t.border).text_color(t.dim).opacity(0.5).tooltip(o.disabled).child(label);
+      return base().bg(t.raised).border(1).border_color(t.border).text_color(t.dim).opacity(0.5).tooltip(o.disabled).child(label);
     }
-    return div().id(id).flex_none().h(fz(24)).px(10).rounded(12).flex().items_center().text_size(fz(11.5)).cursor_pointer()
-      .on_mouse_down("left", stop).bg(o.primary ? t.selected : t.raised).border(1).border_color(o.primary ? t.foreground + "40" : t.border)
-      .text_color(o.primary ? t.foreground : t.muted).hover((s) => s.bg(t.hover).text_color(t.foreground))
-      .on_click((_e, cx) => onClick(cx)).when(Boolean(o.tip), (el) => el.tooltip(o.tip)).child(label);
+    const fill = o.danger ? t.blocked : t.accent;
+    const look = o.primary
+      ? base().bg(fill).border(1).border_color(fill).text_color(o.danger ? t.chrome : t.accent_foreground).font_semibold().hover((s) => s.bg(fill + "E6"))
+      : o.ghost
+        ? base().text_color(t.muted).hover((s) => s.bg(t.hover).text_color(t.foreground))
+        : base().bg(t.raised).border(1).border_color(t.border).text_color(t.muted).hover((s) => s.bg(t.hover).text_color(t.foreground));
+    return look.cursor_pointer().on_click((_e, cx) => onClick(cx)).when(Boolean(o.tip), (el) => el.tooltip(o.tip)).child(label);
+  }
+
+  // A small square icon button (ghost): `path` is an svg (OWN(...) or ICON(...)), `tip` its tooltip. o.size is the icon's size, o.color its color, o.on keeps the hover fill.
+  iconBtn(t, id, path, tip, onClick, o = {}) {
+    return div().id(id).flex_none().size(fz(o.box ?? 24)).rounded(6).flex().items_center().justify_center().cursor_pointer().on_mouse_down("left", stop)
+      .when(Boolean(o.on), (el) => el.bg(t.hover)).hover((s) => s.bg(t.hover)).on_click((_e, cx) => onClick(cx)).tooltip(tip)
+      .child(svg(path).size(fz(o.size ?? 14)).text_color(o.color ?? t.muted).flex_none());
   }
 
   tag(t, text, color) {
-    return div().flex_none().px(6).h(fz(17)).rounded(5).bg((t[color] ?? t.dim) + "26").text_size(fz(10.5)).text_color(t[color] ?? t.dim).flex().items_center().child(text);
+    return div().flex_none().px(6).h(fz(17)).rounded(4).bg((t[color] ?? t.dim) + "26").text_size(fz(10.5)).text_color(t[color] ?? t.dim).flex().items_center().child(text);
   }
 
   // The kind tag of a report. Red (the kind's own color) only while the leader is still waiting on it; a decision/verify line that is not
