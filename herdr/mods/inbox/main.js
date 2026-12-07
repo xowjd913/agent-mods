@@ -1529,6 +1529,19 @@ function foldRuns(entries, open = () => false, keep = () => false) {
   return out;
 }
 const foldLabel = (n, m) => [n > 0 ? `작업 ${n}개` : "", m > 0 ? `중간 메시지 ${m}개` : ""].filter(Boolean).join(" · ");
+// #219: the opened 완료 report without its first line when that line is the card's own result (the 핵심 line, with or without "핵심:", markers and
+// ** ignored, case ignored): the card already shows it. Any other report is left as it is; a part that is left empty goes.
+const doneKey = (s) => noticePlain(s).replace(/^핵심\s*[:：]\s*/, "").replace(/\s+/g, " ").trim().toLowerCase();
+function doneParts(parts, result) {
+  const list = parts ?? [], p = list[0], want = doneKey(result);
+  if (!want || p?.t !== "prose" || typeof p.md !== "string") return list;
+  const lines = p.md.split("\n");
+  if (doneKey(lines[0]) !== want) return list;
+  const md = lines.slice(1).join("\n");
+  const h = String(p.html ?? "");
+  const html = h.startsWith("<ul>") ? h.replace(/^<ul><li>[\s\S]*?<\/li>/, "<ul>").replace(/^<ul><\/ul>/, "") : h.replace(/^<p>[\s\S]*?<\/p>/, "");
+  return md.trim() ? [{ ...p, html, md }, ...list.slice(1)] : list.slice(1);
+}
 // #171-end
 // #69: the rooms with work going on, as a Set of room ids (a PO's id, or PO_OTHER): a room is working when its PO, a leader of it, or a team
 // member below them is "working" right now. Status only (the terminals the poll already reads), no grace: it goes out as soon as all stop.
@@ -6993,7 +7006,7 @@ export default class Inbox extends View {
       const open = this.isOpen(e.s, e.it);
       const red = t.blocked;
       const word = (KIND[e.it.kind] ?? KIND.other)[0];
-      const flip = (_e, c) => { this.toggleOpen(e.s, e.it); this.reveal(this.spot(e.s, e.it)); c.notify(); };
+      const flip = (_e, c) => { this.holdPlace(); this.toggleOpen(e.s, e.it); c.notify(); }; // #219: opens / closes in place (no reveal)
       return v_flex().id(this.spot(e.s, e.it)).flex_none().w_full().px(10).pt(top).gap(4).items_center()
         .child(h_flex().w_full().min_w(0).items_center().justify_center()
           .child(div().id(`nt-${id}`).max_w("92%").min_w(0).truncate().px(12).py(4).rounded(10).bg(red + "1f").border(1).border_color(red + "55").text_size(fz(12)).text_color(red).cursor_pointer()
@@ -7032,7 +7045,7 @@ export default class Inbox extends View {
   // #171: a finished-work report as a bubble under the leader's avatar and name: blue "완료" tag, short task id, the one-line result. A click opens the whole report.
   doneCard(t, e, top, id, when) {
     const open = this.isOpen(e.s, e.it);
-    const flip = (_e, c) => { this.toggleOpen(e.s, e.it); this.reveal(this.spot(e.s, e.it)); c.notify(); };
+    const flip = (_e, c) => { this.holdPlace(); this.toggleOpen(e.s, e.it); c.notify(); }; // #219: opens / closes in place (no reveal)
     const result = doneResult(e.it);
     return h_flex().id(this.spot(e.s, e.it)).flex_none().px(10).pt(top).gap(8).items_start()
       .child(e.head ? this.avatar(t, e.leader) : div().flex_none().w(28))
@@ -7047,7 +7060,7 @@ export default class Inbox extends View {
             .child(div().min_w(0).text_size(fz(12.5)).text_color(t.foreground).child(result || "작업을 마쳤습니다")))
           .child(when(e.it.ms)))
         .when(open, (el) => el.child(v_flex().w_full().max_w(this.capOf() ?? "75%").min_w(0).px(12).py(9).rounded(12).bg(t.raised).border(1).border_color(t.border).text_size(fz(12.5)).text_color(t.foreground)
-          .child(this.body(t, e.it, id)))));
+          .child(this.body(t, { ...e.it, parts: doneParts(e.it.parts, result) }, id)))));
   }
 
   // One "···" bubble: a PO or leader that is writing now. A plain div (no text view): nothing in it can be selected or steal a drag.
@@ -7263,6 +7276,9 @@ export default class Inbox extends View {
   // #204: a 자세히/접기 click: the row is about to change height on purpose, so neither the size re-anchor nor the 250ms poll may pull the view to the end
   // from the old layout (the pin is read afresh once the new content height lands, see pinTick).
   holdReading() { try { this.reading = { ch: this.scroll.content_size().height, at: Date.now() }; } catch {} }
+  // #219: a 완료 card / announcement click opens or closes the report where it is: the pin read is held and the end pin dropped, so neither the draw's
+  // catch-ups, the row re-anchor nor the 250ms poll scroll the list (pinTick reads the pin afresh once the new height lands). The offset stays.
+  holdPlace() { this.holdReading(); this.pin = { ...this.pin, pinned: false }; }
   // #208: a text box that never lays out shorter than the tallest height seen for the same `key` (the bubble's words, width and text size): a TextView that
   // comes back (near) empty for a frame no longer shrinks the row, so the pinned list does not jump. A new width or size is a new key, measured afresh.
   // No key (before the first size report the bubble's width is a percentage of a column not known yet): the text is drawn as it is.
