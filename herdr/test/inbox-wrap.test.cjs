@@ -419,9 +419,9 @@ test("R17: init starts the flush timer on the view's own cx and logs one init li
 });
 
 test("R17: each bubble has a 복사 chip that copies the unwrapped text; background redraws and the pin wait for a drag", () => {
-  const side = MAIN.slice(MAIN.indexOf("  sideTools(t, id, text, ms) {"), MAIN.indexOf("  codeBlock("));
+  const side = MAIN.slice(MAIN.indexOf("  sideTools(t, id, text, ms, lead = \"\") {"), MAIN.indexOf("  codeBlock("));
   assert.match(side, /this\.copy\(key, unwrapTags\(text\), cx\)/);
-  assert.match(side, /on_mouse_down\("left", stop\)/);
+  assert.match(MAIN.slice(MAIN.indexOf("  iconBtn("), MAIN.indexOf("  iconBtn(") + 900), /on_mouse_down\("left", stop\)/); // the copy button is an iconBtn, which stops the press
   assert.equal((MAIN.match(/this\.sideTools\(t, id, e\.text, e\.ms\)/g) ?? []).length, 2, "mine and the PO's");
   // every background source goes through softNotify or the quiet check
   assert.match(MAIN, /if \(!same\) this\.softNotify\(c2\);/);
@@ -813,12 +813,13 @@ test("R22 layout: a picture raises the cap only when it still fits beside the ch
 
 test("R21 layout: my bubble is pinned right and capped; the PO and leader bubbles are capped on the left; the cap follows resizes", () => {
   const row = MAIN.slice(MAIN.indexOf("  entryRow(t, e, v, cx) {"), MAIN.indexOf("  render(cx) {"));
-  assert.match(row, /h_flex\(\)\.w_full\(\)\.min_w\(0\)\.gap\(6\)\.items_end\(\)\.justify_end\(\)/, "own row: flush right");
+  assert.match(row, /this\.flatRow\(t, id, top, e\.head, this\.msgAvatar\(t, t\.working, "나"\)/, "own row: the flat row (#225)");
   assert.match(row, /const width = Math\.min\(Math\.max\(bubbleWidth\(words\), pics, bp\.files\.length \? 200 : 0, 64\), cap \?\? Infinity\)/, "own width never above the cap (words: the folded text, #47; a file chip needs 200, #179)");
   assert.match(row, /\.w\(width\)\.max_w\(cap \?\? "75%"\)\.min_w\(0\)/);
-  assert.match(row, /div\(\)\.flex_1\(\)\.min_w\(0\)\.max_w\(this\.capOf\(\) \?\? "75%"\)\.px\(12\)/, "PO bubble");
-  assert.match(row, /div\(\)\.flex_1\(\)\.min_w\(0\)\.max_w\(this\.capOf\(\) \?\? "75%"\)\.child\(this\.bubble\(/, "leader bubble");
-  assert.match(MAIN, /capOf\(minInner = 0\) \{[^}]*bubbleCap\(chatColW\(this\.winW, strip, this\.narrow, this\.roomWidthNow\(\), SLIM_W\), minInner\)/);
+  assert.match(row, /this\.flatRow\(t, `po-\$\{id\}`/, "PO row: flat, full column width");
+  assert.match(row, /div\(\)\.min_w\(0\)\.child\(this\.bubble\(/, "leader card");
+  assert.match(MAIN, /capOf\(minInner = 0\) \{[\s\S]*?bubbleCap\(col != null && this\.threadBeside\(\) \? Math\.max\(0, col - THREAD_W\) : col, minInner\)/);
+  assert.match(MAIN, /const col = chatColW\(this\.winW, strip, this\.narrow, this\.roomWidthNow\(\), SLIM_W\);/);
   const sz = MAIN.slice(MAIN.indexOf("on_size_change"), MAIN.indexOf("on_size_change") + 200);
   assert.match(sz, /this\.onSize\(size\.width, c\)/, "the size event goes to onSize");
 });
@@ -1097,7 +1098,7 @@ test("#74: draftWiped — empty box, text in the mirror, and no key press of the
 
 // Each path that redraws or rebuilds around the box: new message, room refresh, status/label, counts, typing line, mode switch, pin tick.
 // The box is wiped as a rebuilt view would wipe it; whichever path draws next (all of them go through full() or pinTick()) puts the draft back.
-for (const path of ["새 메시지(말풍선)", "방 목록 새로고침", "상태·라벨·배지 갱신", "개수 갱신", "입력 중 표시줄", "모드 전환(UI 모드·창·도크)", "pinTick 다시 그리기"]) {
+for (const path of ["새 메시지(말풍선)", "방 목록 새로고침", "상태·라벨·배지 갱신", "개수 갱신", "입력 중 표시줄", "모드 전환(대화 화면·창·도크)", "pinTick 다시 그리기"]) {
   test(`#74: ${path} 뒤에도 쓰던 글과 커서가 남는다`, () => {
     const chat = fakeBox("회의 전에 이거 확인해줘", { start: 4, end: 4 });
     const d = typingDesk(chat);
@@ -1168,7 +1169,7 @@ test("#74: 소스 — 채팅 상자는 모든 방에서 같은 자리에 그려�
   // the only places that write into the box: our own clears (wipe), the guard's restore, the "@" pick, the held / stray line break (dropAt, dropBreak) and the restore of a selection an Enter swapped for a line break (putBack), the room switch (syncRoom, #66), the draft that comes back after a restart of the mod (applyDraft, #138)
   const writers = MAIN.split("\n").map((l, i) => [i + 1, l]).filter(([, l]) => /this\.chat\.(set_value|replace)\(/.test(l));
   const where = (n) => { const head = MAIN.slice(0, MAIN.split("\n").slice(0, n).join("\n").length); return head.slice(head.lastIndexOf("\n  ") + 1).split("\n")[0]; };
-  for (const [n] of writers) assert.match(MAIN.split("\n").slice(0, n).reverse().find((l) => /^  [a-zA-Z]+\(.*\) \{$/.test(l)), /pickMenu|enterBox|dropBreak|dropAt|putBack|syncRoom|applyDraft/, `line ${n}`);
+  for (const [n] of writers) assert.match(MAIN.split("\n").slice(0, n).reverse().find((l) => /^  [a-zA-Z]+\(.*\) \{$/.test(l)), /pickMenu|openMenu|enterBox|dropBreak|dropAt|putBack|syncRoom|applyDraft/, `line ${n}`);
 });
 
 test("#66 mdText: a numbered list stays compact even when the source has blank lines between its items, like the '-' list", () => {

@@ -171,7 +171,7 @@ const send = async ({ screen, withShow = true }) => {
   return log;
 };
 
-test("복구: UI 모드 전송이 failed로 끝나면 터미널 보기를 열고 안내를 말한다", async () => {
+test("복구: 대화 화면 전송이 failed로 끝나면 터미널 보기를 열고 안내를 말한다", async () => {
   const log = await send({ screen: "● Done.\n╭──╮\n│ ❯ │\n╰──╯\n" });
   assert.deepEqual(log.marks, ["sending", "failed"]);
   assert.deepEqual(log.shown, [{ room: "po-a", po: "t1" }]);
