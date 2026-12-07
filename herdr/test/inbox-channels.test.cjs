@@ -183,7 +183,7 @@ test("#219 main.js: nav state, channelBody delegates to threadView, full() hands
   assert.ok(hand > fullBody.indexOf('const room = v_flex().id("chat-area")'), "hand-off after room is built");
   assert.ok(hand < fullBody.lastIndexOf("return v_flex().size_full()"), "hand-off before the final return");
   assert.doesNotMatch(shell, /roomCol = room|\broom\b\s*;|this\.mainShell\(/);
-  assert.match(shell, /this\.inboxView\(t, v\)/);
+  assert.match(shell, /this\.inboxView\(t, v, cx\)/);
   assert.match(shell, /this\.agentsPanel\(t, v\)/);
   assert.match(shell, /this\.navSlim\(t, v\) : this\.navRail\(t, v\)/);
 });
@@ -195,7 +195,7 @@ test("#219 main.js: the sidebar rows, the missing-space badge and the create dia
   assert.match(rail, /스페이스 연결 안 됨/);
   assert.match(rail, /openChDlg/);
   assert.match(body("openChannel"), /this\.pickPo\(ch\.po, c\)/);
-  assert.match(body("openInboxItem"), /startsWith\("l:"\)/);
+  assert.match(body("openInboxItem"), /section: "inbox", channel: r\.channel, thread: r\.lead/); // #219: the Inbox row opens that leader's thread in the Inbox section
   const dlg = body("chDialog");
   assert.match(dlg, /스페이스 없음/);
   assert.match(dlg, /PO나 스페이스를 새로 시작하지 않습니다/);

@@ -42,6 +42,7 @@ const SNAP_KEY = "inbox.snap"; // {<room id>: {seen, ts}}: the "안 읽은 것" 
 const SEEN_KEY = "inbox.seen"; // {<room id>: ms of the newest message the person had on screen when last opening that room}
 const THREAD_SEEN_KEY = "inbox.threadseen"; // #219: {"<room id>|<leader>": ms}: what a leader's thread unread pill counts from. Seeded once from the room's marker (old history is not all unread), then set when the thread is open on screen; the room marker is never used after that, so reports collapsed in the channel stay unread
 const WIDE_MIN = 520; // two columns (rooms | room) from this width; narrower: the window shows the rooms as a strip on top, the dock and a pane as the slim column
+const INBOX_LIST_W = 280, INBOX_SPLIT_W = 680; // #219: the Inbox list column / the least width (beside the sidebar) that shows the list and an open thread side by side
 const ROOM_W = 168, SLIM_W = 58; // the window's room list / the dock's slim room column (initial circle + badges, the project as the tooltip)
 const PASTE_SETTLE_MS = 350; // the PO terminal takes the paste before Enter is pressed
 const PANE_POLL_MS = 300, PANE_WAIT_MS = 6000; // a send to a PO with no pane: how often / how long to wait for the pane the send opened
@@ -2405,6 +2406,37 @@ function threadSendText(lead, text) {
   const at = `@${id}`;
   return s.startsWith(at) && (s.length === at.length || /[\s.,!?:;)]/.test(s[at.length])) ? s : `${at} ${s}`;
 }
+// The Inbox list (#219): one row per (channel, leader) thread across every channel, newest activity first: [{key, channel, lead, source, ms, preview, unread, waiting,
+// replies}]. `channels` = the channels with a PO (a channel with none has no row), `leaders` / `poData` / `mine` as inboxAll takes them. `tseen` = THREAD_SEEN_KEY
+// ({"<po>|<leader>": ms}), `roomSeen` = SEEN_KEY ({<po>: ms}): the thread's own marker wins, a thread never opened counts from its room's marker. The PO's lines and the
+// person's own lines that belong to no leader have no row (the room still shows them); a PO line that names the leader is the leader's "mention". `waitsBy` =
+// {<po>: [{leader, ts, kind}]} (the leaders waiting on the person): the row's `waiting` is that kind; a leader with nothing but a wait has no row.
+function inboxThreads(channels, leaders, poData, mine, tseen = {}, roomSeen = {}, now = 0, waitsBy = {}) {
+  const out = [];
+  for (const c of channels ?? []) {
+    if (!c?.po) continue;
+    const entries = timeline(c.po, leaders, poData?.[c.po] ?? [], mine, waitsBy?.[c.po] ?? [], now).filter((e) => e.who !== "sep");
+    const sn = {};
+    for (const l of roomLeaders(entries)) sn[l.id] = Number(tseen?.[`${c.po}|${l.id}`] ?? roomSeen?.[c.po]) || 0;
+    for (const th of threadsOf(entries, (mine ?? []).filter((m) => m?.po === c.po), sn)) {
+      const newest = [...th.items].reverse().find((e) => !e.wait);
+      if (!newest) continue;
+      out.push({ key: `${c.id}|${th.lead}`, channel: c.id, lead: th.lead, source: threadSource(newest, th.lead), ms: th.last, preview: threadPreview(newest), unread: th.unread, waiting: th.waiting, replies: th.replies });
+    }
+  }
+  return out.map((r, i) => ({ r, i })).sort((a, b) => b.r.ms - a.r.ms || a.i - b.i).map((x) => x.r);
+}
+// "mention" when the newest item of a leader's thread is a PO line that is addressed to the leader or names it, else "thread".
+const threadSource = (e, lead) => (e?.who === "po" && lead && (e.to === lead || e.about === lead || String(e.text ?? "").includes(`@${lead}`)) ? "mention" : "thread");
+// The Korean source line under a row: "스레드 · #name" or "언급 · #name".
+const threadSourceLine = (source, name) => `${source === "mention" ? "언급" : "스레드"} · #${name}`;
+// The one-line preview of an item: a report's title (else its text), "나: ..." for the person's line, "PO: ..." for the PO's. First meaningful line, markdown marks dropped.
+function threadPreview(e) {
+  const one = (s) => cutHead(String(s ?? "").split("\n").map((x) => x.replace(/^[#>*\-\s]+/, "").trim()).find(Boolean) ?? "", 160);
+  if (e?.who === "me") return `나: ${one(e.text)}`.trim();
+  if (e?.who === "po") return `PO: ${one(e.text)}`.trim();
+  return one(e?.it?.title) || one(e?.it?.head) || one(e?.it?.lead) || one(e?.it?.text) || one(e?.it?.body);
+}
 // #219-threads:end
 const CLAUDE_STOP_MS = 15 * 1000, CLAUDE_EXIT_MS = 20 * 1000, CLAUDE_BACK_MS = 30 * 1000, CLAUDE_READY_MS = 30 * 1000, CLAUDE_POLL_MS = 500, CLAUDE_REMOTE_POLLS = 15; // #188: waits (Esc -> stopped, /exit -> shell, line -> claude back, back -> ready for /PO; the screen is read 1 s apart)
 const GONE_TTL_MS = 4000, GONE_TIMEOUT_MS = 3000, GONE_READS = 2; // #192: a PO terminal is read again after 4 s; a read of 3 s gives nothing; "Claude gone" must be seen twice in a row
@@ -4033,13 +4065,20 @@ export default class Inbox extends View {
   // waits on the person is marked.
   leaderBar(t, v) {
     if (!v.pick || (v.choices?.length ?? 0) < 1) return null;
+    const ui = this.mained && !v.solo; // #219: UI mode: a leader chip opens that leader's thread, 전체 closes it
     const chip = (id, label, on, mark, tip) => div().id(`who-${id || "all"}`).flex_none().h(fz(22)).px(8).rounded(11).flex().items_center().cursor_pointer().text_size(fz(11)).on_mouse_down("left", stop)
       .bg(on ? t.selected : t.raised).border(1).border_color(on ? t.foreground + "40" : t.border).text_color(on ? t.foreground : t.muted)
-      .hover((x) => x.bg(t.hover).text_color(t.foreground)).on_click((_e, c) => this.setWho(v.pick, id, c)).tooltip(tip).child(mark ? `${label} ●` : label);
+      .hover((x) => x.bg(t.hover).text_color(t.foreground)).on_click((_e, c) => (ui ? this.chipLeader(id, v, c) : this.setWho(v.pick, id, c))).tooltip(tip).child(mark ? `${label} ●` : label);
     return h_flex().flex_none().min_w(0).px(10).py(5).gap(5).items_center().flex_wrap().border_b(1).border_color(t.border)
       .child(div().flex_none().text_size(fz(10.5)).text_color(t.dim).child("리더"))
       .child(chip("", "전체", !v.who, false, "이 방의 모든 리더"))
-      .children(v.choices.map((x) => chip(x.id, x.label, v.who === x.id, x.waiting, `${x.label}와 주고받은 글만(● = 나의 답을 기다림)`)));
+      .children(v.choices.map((x) => chip(x.id, x.label, v.who === x.id, x.waiting, ui ? `${x.label}의 스레드 열기(● = 나의 답을 기다림)` : `${x.label}와 주고받은 글만(● = 나의 답을 기다림)`)));
+  }
+  // #219: a click on a leader chip in the UI mode: that leader's thread opens; 전체 clears the filter and closes the open thread.
+  chipLeader(id, v, c) {
+    if (id) { this.openThread(id, c); return; }
+    this.setWho(v.pick, "", c);
+    this.closeThread(c);
   }
 
   peek(s) {
@@ -5879,11 +5918,11 @@ export default class Inbox extends View {
     this.nav = { section: "channel", channel: ch.id, thread: null };
     if (ch.po) this.pickPo(ch.po, c); else { this.menu = null; c.notify(); }
   }
-  // A click on an Inbox item: its channel, and for a leader's item that leader's thread.
-  openInboxItem(e, c) {
-    const ch = this.chCur(this.view()).rows.find((x) => x.id === e.channel);
-    const lead = String(e.who ?? "").startsWith("l:") ? e.leader ?? null : null;
-    this.nav = { section: "channel", channel: e.channel, thread: lead, threadRoom: lead ? ch?.po ?? null : null };
+  // A click on an Inbox row (one leader thread of one channel): the Inbox stays the section and the thread opens in its right pane; the channel's PO becomes the room
+  // on screen, so the thread's data, input and send path are the channel thread's own.
+  openInboxItem(r, c) {
+    const ch = this.chCur(this.view()).rows.find((x) => x.id === r.channel);
+    this.nav = { section: "inbox", channel: r.channel, thread: r.lead, threadRoom: ch?.po ?? null };
     if (ch?.po) this.pickPo(ch.po, c); else c.notify();
   }
   // The pills of the sidebar rows: the unread count (green) and the waiting leaders (red), the same pills as a room's.
@@ -5989,53 +6028,71 @@ export default class Inbox extends View {
       .child(this.navHead(t, sel ? `# ${sel.name}` : "에이전트", `에이전트 ${list.length}명`))
       .child(rows.length ? body.children(rows) : body.child(div().p(6).text_size(fz(12)).text_color(t.dim).child(sel?.po ? "이 채널에는 지금 열려 있는 에이전트가 없습니다." : "이 채널에는 PO가 없어 에이전트도 없습니다.")));
   }
-  // Every channel's items in one list, newest first (memoized by the data generation and the desk's own lines).
-  inboxItems(v) {
+  // The Inbox list: one row per (channel, leader) thread, newest first (memoized by the data generation, the desk's own lines and the read markers).
+  inboxThreads(v) {
     if (v.solo) return [];
     const rows = this.chCur(v).rows.filter((c) => c.po);
-    let mine = [];
+    let mine = [], tseen = {}, rseen = {};
     try { mine = shared(CHAT_KEY) ?? []; } catch {}
-    const last = mine[mine.length - 1];
-    const key = `${this.dataGen}|${rows.map((c) => `${c.id}:${c.po}`).join(",")}|${mine.length}:${last?.ms ?? 0}:${last?.status ?? ""}`;
-    if (this.inMemo?.key === key) return this.inMemo.out;
+    try { tseen = shared(THREAD_SEEN_KEY) ?? {}; } catch {}
+    try { rseen = shared(SEEN_KEY) ?? {}; } catch {}
     const alias = this.roomAlias(v.terms);
     const aliasOf = (id) => (Object.hasOwn(alias, id) ? alias[id] : id);
+    const waitsBy = {};
+    for (const a of this.asks()) (waitsBy[aliasOf(a.owner)] ??= []).push({ leader: a.s.leader, ts: a.item?.ts ?? "", kind: a.kind });
+    const last = mine[mine.length - 1];
+    const key = `${this.dataGen}|${rows.map((c) => `${c.id}:${c.po}`).join(",")}|${mine.length}:${last?.ms ?? 0}:${last?.status ?? ""}|${JSON.stringify(tseen)}|${JSON.stringify(rseen)}|${JSON.stringify(waitsBy)}`;
+    if (this.inMemo?.key === key) return this.inMemo.out;
     const leaders = (this.data?.leaders ?? []).map((s) => ({ s, owner: aliasOf(leaderOwner(v.terms, s.leader, s.terminal, s.po)) }));
     const mineIn = mine.map((m) => (Object.hasOwn(alias, m?.po) ? { ...m, po: alias[m.po] } : m));
-    const out = inboxAll(rows, leaders, this.mergedPo(alias), mineIn, Date.now());
+    const out = inboxThreads(rows, leaders, this.mergedPo(alias), mineIn, tseen, rseen, Date.now(), waitsBy);
     this.inMemo = { key, out };
     return out;
   }
-  // The Inbox view: one row per item (a report, the PO's line or the person's own), the channel as a "# name" tag. A click opens its channel.
-  inboxView(t, v) {
-    const items = this.inboxItems(v);
+  // Is the window wide enough for the Inbox list and an open thread side by side? (An unknown width counts as wide.)
+  inboxWide() {
+    const w = Number(this.winW);
+    return !(w > 0) || w - (this.narrow ? SLIM_W : this.roomWidthNow()) >= INBOX_SPLIT_W;
+  }
+  // The Inbox view (master-detail): the leader threads of every channel as a list (avatar, leader, "스레드 · #채널", the newest line, time, unread, waiting) and the opened
+  // thread in the right pane (threadView). A narrow window shows one of the two: the thread replaces the list and has a back button.
+  inboxView(t, v, cx) {
+    const rows = this.inboxThreads(v);
     const names = new Map(this.chCur(v).rows.map((c) => [c.id, c.name]));
-    const one = (s) => cutHead(String(s ?? "").split("\n").map((x) => x.replace(/^[#>*\-\s]+/, "").trim()).find(Boolean) ?? "", 160);
-    const rows = items.map((e, i) => {
-      const lead = String(e.who).startsWith("l:");
-      const name = lead ? shortName(e.leader) : e.who === "me" ? "나" : "PO";
-      const text = lead ? one(e.it?.title) || one(e.it?.text) || one(e.it?.body) : one(e.text);
-      return h_flex().id(`inb-${i}`).flex_none().px(10).py(7).gap(10).items_center().rounded(8).cursor_pointer().on_mouse_down("left", stop)
-        .hover((s) => s.bg(t.hover)).on_click((_e, c) => this.openInboxItem(e, c)).tooltip("눌러서 이 채널로 가기")
-        .child(this.circle(t, lead ? tint(t, e.leader) : t.dim, initial(name)))
+    const open = Boolean(this.nav.thread), wide = this.inboxWide();
+    const on = open ? `${this.nav.channel}|${this.nav.thread}` : "";
+    const items = rows.map((r) => {
+      const sel = r.key === on, kind = r.waiting ? (KIND[r.waiting] ?? KIND.other)[0] : "";
+      return h_flex().id(`inbt-${tlId(r.key)}`).flex_none().px(10).py(7).gap(8).items_center().rounded(8).cursor_pointer().on_mouse_down("left", stop)
+        .bg(sel ? t.selected : t.chrome).hover((s) => s.bg(sel ? t.selected : t.hover)).on_click((_e, c) => this.openInboxItem(r, c)).tooltip("눌러서 이 스레드를 오른쪽에 열기")
+        .child(this.avatar(t, r.lead))
         .child(v_flex().flex_1().min_w(0).gap(2)
-          .child(h_flex().gap(6).items_center().min_w(0)
-            .child(this.tag(t, `# ${names.get(e.channel) ?? e.channel}`, "dim"))
-            .child(div().min_w(0).truncate().text_size(fz(12)).font_semibold().text_color(t.foreground).child(name))
-            .when(lead && Boolean(e.it?.kind), (el) => el.child(this.kindTag(t, e.it, e.it.kind, false))))
-          .child(div().min_w(0).truncate().text_size(fz(11.5)).text_color(t.muted).child(text || "(내용 없음)")))
-        .child(div().flex_none().text_size(fz(10.5)).text_color(t.dim).child(clock(e.ms)));
+          .child(h_flex().min_w(0).gap(6).items_center()
+            .child(div().min_w(0).truncate().text_size(fz(12.5)).font_semibold().text_color(tint(t, r.lead)).child(shortName(r.lead)))
+            .child(div().flex_1())
+            .child(div().flex_none().text_size(fz(10)).text_color(t.dim).child(clock(r.ms))))
+          .child(div().min_w(0).truncate().text_size(fz(10.5)).text_color(t.dim).child(threadSourceLine(r.source, names.get(r.channel) ?? r.channel)))
+          .child(h_flex().min_w(0).gap(6).items_center()
+            .child(div().flex_1().min_w(0).truncate().text_size(fz(11.5)).text_color(t.muted).child(r.preview || "(내용 없음)"))
+            .when(Boolean(kind), (el) => el.child(this.tag(t, `${kind} 기다림`, "blocked")))
+            .when(r.unread > 0, (el) => el.child(this.navPill(t, String(r.unread), t.working)))));
     });
     const body = v_flex().id("inbox-all").flex_1().min_h(0).overflow_y_scrollbar().p(8).gap(2);
-    return v_flex().id("nav-body").flex_1().min_w(0).min_h(0).h_full()
-      .child(this.navHead(t, "받은함", items.length ? `최근 ${items.length}건` : ""))
-      .child(rows.length ? body.children(rows) : body.child(div().p(6).text_size(fz(12)).text_color(t.dim).child(this.data ? "받은 글이 없습니다." : "불러오는 중…")));
+    const list = v_flex().id("inbox-list").min_h(0).h_full().when(wide, (el) => el.flex_none().w(INBOX_LIST_W).border_r(1).border_color(t.border)).when(!wide, (el) => el.flex_1().min_w(0))
+      .child(this.navHead(t, "받은함", rows.length ? `스레드 ${rows.length}개` : ""))
+      .child(rows.length ? body.children(items) : body.child(div().p(6).text_size(fz(12)).text_color(t.dim).child(this.data ? "받은 글이 없습니다." : "불러오는 중…")));
+    const detail = open ? this.threadView(t, v, cx)
+      : v_flex().id("inbox-pick").flex_1().min_h(0).min_w(0).items_center().justify_center().child(div().text_size(fz(12)).text_color(t.dim).child("왼쪽에서 스레드를 고르면 여기에 열립니다."));
+    const right = v_flex().id("nav-body").flex_1().min_w(0).min_h(0).h_full().child(detail);
+    return h_flex().id("inbox-split").flex_1().min_w(0).min_h(0).h_full().items_stretch()
+      .when(wide || !open, (el) => el.child(list))
+      .when(wide || open, (el) => el.child(right));
   }
   // The UI mode's whole screen: the top line, the sidebar (wide or narrow, with the width grip) and the body chosen by this.nav.section.
   mainShell(t, v, cx) {
     const waiting = v.tabs.reduce((n, x) => n + x.n, 0);
     const sec = this.nav.section;
-    const body = sec === "inbox" ? this.inboxView(t, v) : sec === "agents" ? this.agentsPanel(t, v) : this.channelBody(t, v, cx);
+    const body = sec === "inbox" ? this.inboxView(t, v, cx) : sec === "agents" ? this.agentsPanel(t, v) : this.channelBody(t, v, cx);
     return v_flex().size_full().min_h(0).relative().bg(t.chrome).text_size(fz(13))
       .on_window_mouse_move((e, c) => this.pointer(e, c))
       .on_window_mouse_up("left", (e, c) => this.pointerUp(c, e))
@@ -6524,17 +6581,25 @@ export default class Inbox extends View {
     const rows = all.filter((e, i) => i >= all.length - cap || e.waiting); // only the newest are drawn (each redraw rebuilds every bubble); a waiting card always is
     const items = groupTimeline(rows);
     if (all.length > rows.length) items.unshift({ who: "more", key: `more|${room}`, n: all.length - rows.length, room });
+    const inb = this.nav?.section === "inbox"; // opened from the Inbox: the list is beside it (wide) or it replaced the list (a back button)
+    const chName = this.chCur(v).sel?.name ?? "";
     return v_flex().id("thread-view").flex_1().min_h(0).min_w(0)
       .child(h_flex().id("thread-head").flex_none().min_w(0).px(10).py(6).gap(8).items_center().border_b(1).border_color(t.border)
-        .child(this.button(t, "thread-back", "← 채널", (c) => this.closeThread(c), { tip: "채널로 돌아가기" }))
+        .when(!inb, (el) => el.child(this.button(t, "thread-back", "← 채널", (c) => this.closeThread(c), { tip: "채널로 돌아가기" })))
+        .when(inb && !this.inboxWide(), (el) => el.child(this.button(t, "thread-back", "← 받은함", (c) => this.closeThread(c), { tip: "받은함 목록으로 돌아가기" })))
         .child(this.avatar(t, lead))
         .child(v_flex().flex_1().min_w(0)
-          .child(div().min_w(0).truncate().text_size(fz(12.5)).font_semibold().text_color(tint(t, lead)).child(shortName(lead)))
-          .child(div().min_w(0).truncate().text_size(fz(10.5)).text_color(t.dim).child(state)))
+          .child(div().min_w(0).truncate().text_size(fz(12.5)).font_semibold().text_color(t.foreground).child(`스레드${chName ? ` · #${chName}` : ""}`))
+          .child(h_flex().min_w(0).gap(6).items_center().text_size(fz(10.5))
+            .child(div().flex_none().font_semibold().text_color(tint(t, lead)).child(shortName(lead)))
+            .child(div().min_w(0).truncate().text_color(t.dim).child(state))))
         .child(this.button(t, "thread-peek", "들여다보기", () => this.peek(s), { tip: "그 리더 터미널 들여다보기", disabled: term ? "" : "그 리더 터미널이 지금 없습니다." })))
       .child(v_flex().id("thread-items").flex_1().min_h(0).overflow_y_scrollbar().pb(10)
         .children(items.length ? items.map((e) => this.entryRow(t, e, v, cx)) : [div().id("thread-empty").px(14).pt(14).text_size(fz(12)).text_color(t.dim).child("이 리더의 글이 아직 없습니다.")]))
-      .child(div().id("thread-hint").flex_none().px(12).pt(4).text_size(fz(10.5)).text_color(t.dim).child(`여기서 보낸 글은 PO가 ${shortName(lead)}에게 전해 줍니다.`))
+      .child(h_flex().id("thread-to").flex_none().px(12).pt(4).gap(6).items_center() // the addressed leader as a fixed chip (not removable): a send goes to it through the PO
+        .child(div().id("thread-to-chip").flex_none().h(fz(20)).px(8).rounded(10).bg(tint(t, lead) + "26").flex().items_center().text_size(fz(11)).font_semibold().text_color(tint(t, lead))
+          .tooltip(`여기서 보낸 글은 PO가 ${shortName(lead)}에게 전해 줍니다.`).child(`@${shortName(lead)}`))
+        .child(div().min_w(0).truncate().text_size(fz(10.5)).text_color(t.dim).child("PO가 전해 줍니다")))
       .child(this.chatBox(t, v));
   }
 

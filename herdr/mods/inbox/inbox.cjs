@@ -3731,6 +3731,37 @@ function threadSendText(lead, text) {
   const at = `@${id}`;
   return s.startsWith(at) && (s.length === at.length || /[\s.,!?:;)]/.test(s[at.length])) ? s : `${at} ${s}`;
 }
+// The Inbox list (#219): one row per (channel, leader) thread across every channel, newest activity first: [{key, channel, lead, source, ms, preview, unread, waiting,
+// replies}]. `channels` = the channels with a PO (a channel with none has no row), `leaders` / `poData` / `mine` as inboxAll takes them. `tseen` = THREAD_SEEN_KEY
+// ({"<po>|<leader>": ms}), `roomSeen` = SEEN_KEY ({<po>: ms}): the thread's own marker wins, a thread never opened counts from its room's marker. The PO's lines and the
+// person's own lines that belong to no leader have no row (the room still shows them); a PO line that names the leader is the leader's "mention". `waitsBy` =
+// {<po>: [{leader, ts, kind}]} (the leaders waiting on the person): the row's `waiting` is that kind; a leader with nothing but a wait has no row.
+function inboxThreads(channels, leaders, poData, mine, tseen = {}, roomSeen = {}, now = 0, waitsBy = {}) {
+  const out = [];
+  for (const c of channels ?? []) {
+    if (!c?.po) continue;
+    const entries = timeline(c.po, leaders, poData?.[c.po] ?? [], mine, waitsBy?.[c.po] ?? [], now).filter((e) => e.who !== "sep");
+    const sn = {};
+    for (const l of roomLeaders(entries)) sn[l.id] = Number(tseen?.[`${c.po}|${l.id}`] ?? roomSeen?.[c.po]) || 0;
+    for (const th of threadsOf(entries, (mine ?? []).filter((m) => m?.po === c.po), sn)) {
+      const newest = [...th.items].reverse().find((e) => !e.wait);
+      if (!newest) continue;
+      out.push({ key: `${c.id}|${th.lead}`, channel: c.id, lead: th.lead, source: threadSource(newest, th.lead), ms: th.last, preview: threadPreview(newest), unread: th.unread, waiting: th.waiting, replies: th.replies });
+    }
+  }
+  return out.map((r, i) => ({ r, i })).sort((a, b) => b.r.ms - a.r.ms || a.i - b.i).map((x) => x.r);
+}
+// "mention" when the newest item of a leader's thread is a PO line that is addressed to the leader or names it, else "thread".
+const threadSource = (e, lead) => (e?.who === "po" && lead && (e.to === lead || e.about === lead || String(e.text ?? "").includes(`@${lead}`)) ? "mention" : "thread");
+// The Korean source line under a row: "스레드 · #name" or "언급 · #name".
+const threadSourceLine = (source, name) => `${source === "mention" ? "언급" : "스레드"} · #${name}`;
+// The one-line preview of an item: a report's title (else its text), "나: ..." for the person's line, "PO: ..." for the PO's. First meaningful line, markdown marks dropped.
+function threadPreview(e) {
+  const one = (s) => cutHead(String(s ?? "").split("\n").map((x) => x.replace(/^[#>*\-\s]+/, "").trim()).find(Boolean) ?? "", 160);
+  if (e?.who === "me") return `나: ${one(e.text)}`.trim();
+  if (e?.who === "po") return `PO: ${one(e.text)}`.trim();
+  return one(e?.it?.title) || one(e?.it?.head) || one(e?.it?.lead) || one(e?.it?.text) || one(e?.it?.body);
+}
 // #219-threads:end
 // ---- #212: the "/" autocomplete list of the PO desk: Claude Code's commands and skills the PO can run, read from the Claude account folder.
 // Order = who wins a name clash: the project's own, the user's, an enabled plugin's, then the built-in commands.
@@ -4070,7 +4101,7 @@ module.exports = { PATH_CODE_LINK, pathSpans, pathUrl, pathFromUrl, linkPathsMd,
   // #219 channels (the #219-nav block + channels.json)
   CHANNEL_NAME_MAX, channelName, cleanChannels, migrateChannels, createChannel, channelOfLeader, channelLeaders, inboxAll, spaceMissing, poSpaceId, channelRows, selectedChannel, channelStat, dedupeChannels, CHANNELS_FILE, channelsFile, readChannels, readChannelsState, writeChannels, withChannelsLock, migrateChannelsFile, addChannelFile,
   // #219: leader threads in a channel
-  threadsOf, threadRows, threadSendText, threadCommand, threadsRetime };
+  threadsOf, threadRows, threadSendText, threadCommand, threadsRetime, inboxThreads, threadSource, threadSourceLine, threadPreview };
 
 if (require.main === module) {
   // `node inbox.cjs`            -> the panel's data (JSON)
