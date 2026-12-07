@@ -158,3 +158,39 @@ test("channelRows / selectedChannel / channelStat: every live room has a row, th
   assert.deepEqual(I.channelStat(rows[0], rooms), { unread: 3, n: 1, blocked: true, off: false, live: true });
   assert.deepEqual(I.channelStat(rows[1], rooms), { unread: 0, n: 0, blocked: false, off: false, live: false });
 });
+
+// ---- main.js wiring (text checks: the script view cannot run outside the host)
+const MAINJS = require("node:fs").readFileSync(require("node:path").join(__dirname, "..", "mods", "inbox", "main.js"), "utf8");
+const body = (name) => {
+  const i = MAINJS.search(new RegExp(`^  ${name}\\(`, "m"));
+  assert.ok(i >= 0, `${name} exists`);
+  return MAINJS.slice(i, i + 3000);
+};
+
+test("#219 main.js: nav state, channelBody delegates to threadView, full() hands the UI mode to mainShell", () => {
+  assert.match(MAINJS, /this\.nav = \{ section: "channel", channel: null, thread: null \}/);
+  assert.match(body("channelBody"), /this\.nav\.thread && typeof this\.threadView === "function"\) return this\.threadView\(t, v, cx\)/);
+  assert.equal((MAINJS.match(/^  full\(cx\) \{/gm) ?? []).length, 1);
+  assert.match(MAINJS, /if \(this\.mained && !this\.mainNeedsRoom\(v\)\) return this\.mainShell\(t, v, cx\)/);
+  assert.match(MAINJS, /if \(this\.mained\) \{ this\.roomCol = room; return this\.mainShell\(t, v, cx\); \}/);
+  const shell = body("mainShell");
+  assert.match(shell, /this\.inboxView\(t, v\)/);
+  assert.match(shell, /this\.agentsPanel\(t, v\)/);
+  assert.match(shell, /this\.navSlim\(t, v\) : this\.navRail\(t, v\)/);
+});
+
+test("#219 main.js: the sidebar rows, the missing-space badge and the create dialog", () => {
+  const rail = body("navRail");
+  assert.match(rail, /"받은함"/);
+  assert.match(rail, /"에이전트"/);
+  assert.match(rail, /스페이스 연결 안 됨/);
+  assert.match(rail, /openChDlg/);
+  assert.match(body("openChannel"), /this\.pickPo\(ch\.po, c\)/);
+  assert.match(body("openInboxItem"), /startsWith\("l:"\)/);
+  const dlg = body("chDialog");
+  assert.match(dlg, /스페이스 없음/);
+  assert.match(dlg, /PO나 스페이스를 새로 시작하지 않습니다/);
+  assert.match(body("chCreate"), /"channel-add"/);
+  assert.match(body("chMigrate"), /"channels-migrate"/);
+  assert.match(body("channelEmpty"), /입력칸도 없습니다/);
+});
