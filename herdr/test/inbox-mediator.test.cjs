@@ -119,3 +119,39 @@ test("직접 모드 리더는 받은함 줄이 된다 (inboxLive: PO 없는 채�
     assert.equal(I.leaderOwner(TERMS, "lead-direct", "d1", "", ""), "ch-solo");
   } finally { I.setChannelRooms([]); }
 });
+
+test("leaderMenu: 부모 PO 없이 channel 라벨만 있는 리더도 그 방의 @ 메뉴에 나온다", () => {
+  I.setChannelRooms([{ id: "ch-solo" }, { id: "ch-x", po: "devnotes" }]);
+  assert.deepEqual(I.leaderMenu(TERMS, {}, "", 8, "ch-solo").map((x) => x.id).filter((x) => x !== "here"), ["lead-direct"]);
+  assert.ok(I.leaderMenu(TERMS, {}, "", 8, "devnotes").some((x) => x.id === "lead-a"));
+  assert.ok(!I.leaderMenu(TERMS, {}, "", 8, "devnotes").some((x) => x.id === "lead-direct"));
+});
+
+test("sendChat: 고른 방 밖의 살아 있는 리더도 @이름으로 그 터미널에 바로 간다", () => {
+  assert.deepEqual(I.chatTarget(TERMS, ["lead-direct"], "devnotes"), { po: "d1", lead: "lead-direct" });
+  const sc = grab("  sendChat(c) {", "  // The chat footer:");
+  assert.doesNotMatch(sc, /leaderOwner\(terms, t\.name, t\.address\) === v\.pick\)\.map/); // the mention list is every live leader, not only this room's
+  assert.match(sc, /isAgentName\(t\?\.name\) && t\.address/);
+});
+
+test("deliverByAddress: 리더 직행은 리더 이름으로 안내하고 방 중재자의 hook 으로 성공을 가리지 않는다", () => {
+  const d = grab("  deliverByAddress(", "  // Gives the keyboard back");
+  assert.match(d, /rec\?\.kind === "chat" && rec\?\.to/);
+  assert.match(d, /에게/);
+  assert.match(d, /res\.notStarted && !lead && rec\?\.po && await this\.poSeen/);
+  assert.match(d, /lead \|\| !this\.tpShow/);
+});
+
+test("chans: 같은 입력이면 다시 계산하지 않고, 데이터가 들어올 때 채널 맵을 먼저 채운다", () => {
+  const c = grab("  chans(terms) {", "  // The channels on screen");
+  assert.match(c, /this\.chansMemo/);
+  assert.match(MAIN, /this\.data = d;\n\s+setChannelRooms\(/);
+});
+
+test("say 줄: title 은 무시하고 body 만 쓴다", () => {
+  const line = JSON.stringify({ v: 1, ts: "2026-01-01T00:00:00Z", leader: "lead-x", terminal: "t9", kind: "say", title: "[lead-x] 답", body: "안녕하세요", link: "" });
+  const items = I.parseLines(line);
+  assert.equal(items.length, 1);
+  assert.equal(items[0].kind, "say");
+  assert.equal(items[0].body, "안녕하세요");
+});

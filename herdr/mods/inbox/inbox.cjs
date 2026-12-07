@@ -1755,7 +1755,7 @@ function swapDraft(map, from, to, cur) {
 function leaderMenu(terms, memo, query = "", limit = 8, pick = "") {
   const list = terms ?? [];
   const q = String(query ?? "").trim().toLowerCase();
-  const leaders = list.filter((t) => pick && pick !== PO_OTHER && isAgentName(t?.name) && findPo(list, t.name, t.address) && leaderOwner(list, t.name, t.address) === pick)
+  const leaders = list.filter((t) => pick && pick !== PO_OTHER && isAgentName(t?.name) && leaderOwner(list, t.name, t.address) === pick)
     .map((t) => ({ id: t.name, label: leaderName(t.name, t, memo), sub: t.name }))
     .filter((x, i, a) => a.findIndex((y) => y.id === x.id) === i)
     .sort((a, b) => (a.label < b.label ? -1 : a.label > b.label ? 1 : 0)); // code-unit order: the same on every platform

@@ -508,7 +508,7 @@ function swapDraft(map, from, to, cur) {
 function leaderMenu(terms, memo, query = "", limit = 8, pick = "") {
   const list = terms ?? [];
   const q = String(query ?? "").trim().toLowerCase();
-  const leaders = list.filter((t) => pick && pick !== PO_OTHER && isAgentName(t?.name) && findPo(list, t.name, t.address) && leaderOwner(list, t.name, t.address) === pick)
+  const leaders = list.filter((t) => pick && pick !== PO_OTHER && isAgentName(t?.name) && leaderOwner(list, t.name, t.address) === pick)
     .map((t) => ({ id: t.name, label: leaderName(t.name, t, memo), sub: t.name }))
     .filter((x, i, a) => a.findIndex((y) => y.id === x.id) === i)
     .sort((a, b) => (a.label < b.label ? -1 : a.label > b.label ? 1 : 0)); // code-unit order: the same on every platform
@@ -4050,6 +4050,7 @@ export default class Inbox extends View {
         this.changed = sig !== this.sigData || err !== this.error || !this.data || Date.now() - this.drawnAt > LOAD_REDRAW_MS;
         this.sigData = sig;
         this.data = d;
+        setChannelRooms(dedupeChannels(liveChannels(cleanChannels(d?.channels)), {})); // #226: leaderOwner reads the channel map: fill it as soon as the data is new (chans() refines it with the room alias)
         this.error = err;
         rememberLeaders();
         this.loadAccounts(cx);
@@ -4441,16 +4442,18 @@ export default class Inbox extends View {
   //   "failed"   the PO is on a prompt (`hc send` would refuse; --force is never used): nothing sent
   // One send per PO at a time (`opening`, same guard as the pane path). Real-app behavior of a hidden terminal is unverified (see docs/mods/inbox.md).
   deliverByAddress(po, text, c, rec, ok, id) {
+    const lead = rec?.kind === "chat" && rec?.to ? rec.to : ""; // #226: a send to a leader's own terminal names that leader (and never uses the room's 중재자 hook)
+    const who = lead ? shortName(lead) : `PO(${po})`, dat = lead ? `${who}에게` : `${who}에`;
     if (this.isBlocked(po)) {
       this.mark(id, "failed");
-      this.say(`PO(${po})가 질문에 답을 기다리는 중이라 보내지 않았습니다. 질문에 먼저 답한 뒤 말풍선의 '다시 보내기'를 누르세요.`, true);
+      this.say(`${who}가 질문에 답을 기다리는 중이라 보내지 않았습니다. 질문에 먼저 답한 뒤 말풍선의 '다시 보내기'를 누르세요.`, true);
       return "failed";
     }
     this.opening.add(po);
     this.mark(id, "sending");
     const fail = (why, cx) => {
       this.opening.delete(po); this.mark(id, "failed");
-      if (!this.tpShow?.(rec?.po, po, cx)) this.say(`PO(${po})에 보내지 못했습니다: ${why}. 말풍선의 '다시 보내기'를 누르세요.`, true); // #212: a window of the PO terminal may be holding the keys: show the screen
+      if (lead || !this.tpShow?.(rec?.po, po, cx)) this.say(`${dat} 보내지 못했습니다: ${why}. 말풍선의 '다시 보내기'를 누르세요.`, true); // #212: a window of the PO terminal may be holding the keys: show the screen
       try { cx.notify(); } catch {}
     };
     try {
@@ -4466,7 +4469,7 @@ export default class Inbox extends View {
             try { rd = await hc(["read", po, "--lines", String(PROMPT_LINES)]); } catch {}
             if (rd && rd.code === 0 && inputHas(String(rd.stdout ?? ""), text) && !this.isBlocked(po)) {
               this.opening.delete(po); this.mark(id, "noenter");
-              if (!this.tpShow?.(rec?.po, po, cx)) this.say(`PO(${po})의 입력창에 글은 들어갔지만 시작되지 않았습니다. 말풍선의 'Enter 누르기'를 누르세요.`, true);
+              if (lead || !this.tpShow?.(rec?.po, po, cx)) this.say(`${who}의 입력창에 글은 들어갔지만 시작되지 않았습니다. 말풍선의 'Enter 누르기'를 누르세요.`, true);
               try { cx.notify(); } catch {}
               return;
             }
@@ -4474,11 +4477,11 @@ export default class Inbox extends View {
           // `hc send` gave up without seeing a turn start, but the text may still have reached the PO (#111: a PO that was busy queues a pasted line and
           // submits it when its turn ends, so it is neither in the input box nor started yet). The PO's hook writes a "me" line when a prompt is
           // submitted: wait a little for it before calling the send failed. A line that arrives later still turns the bubble "sent" in the timeline.
-          if (res.notStarted && rec?.po && await this.poSeen(cx, rec.po, { line: text, text: rec.text ?? text }, t0)) {
+          if (res.notStarted && !lead && rec?.po && await this.poSeen(cx, rec.po, { line: text, text: rec.text ?? text }, t0)) {
             this.diag(`desk send: hc reported no turn, the PO's hook saw the line (po ${po})`);
             this.opening.delete(po); this.mark(id, "sent");
             try { ok?.("sent"); } catch {}
-            this.say(`PO(${po})에 보냈습니다.`);
+            this.say(`${dat} 보냈습니다.`);
             try { cx.notify(); } catch {}
             return;
           }
@@ -4488,7 +4491,7 @@ export default class Inbox extends View {
         this.opening.delete(po);
         this.mark(id, "sent");
         try { ok?.("sent"); } catch {}
-        this.say(`PO(${po})에 보냈습니다.`);
+        this.say(`${dat} 보냈습니다.`);
         try { cx.notify(); } catch {}
       });
     } catch (e) { fail(cutHead(String(e?.message ?? e), 80), c); return "failed"; }
@@ -5955,7 +5958,7 @@ export default class Inbox extends View {
     const v = this.view();
     const terms = v.terms;
     if (v.tabs.find((x) => x.id === v.pick)?.off) { this.say(ROOM_OFF_HINT, true); c.notify(); return; } // #192: an off room takes no chat (its PO is gone)
-    const known = v.pick === PO_OTHER ? [] : terms.filter((t) => isAgentName(t?.name) && leaderOwner(terms, t.name, t.address) === v.pick).map((t) => t.name);
+    const known = v.pick === PO_OTHER ? [] : terms.filter((t) => isAgentName(t?.name) && t.address).map((t) => t.name); // #226: any live leader can be named; one outside this room still goes straight to its own terminal
     const th = v.pick === PO_OTHER ? "" : this.nav?.thread || ""; // #219: a send from an open leader thread is an "@<leader> text" line (the PO passes it on)
     if (th0 && v.pick !== PO_OTHER && (!th || !this.threadInRoom(terms, v.pick))) { this.say("이 스레드는 지금 방의 것이 아니어서 닫혔습니다. 채널에서 다시 보내세요.", true); c.notify(); return; } // never "@<leader> ..." to another room's PO
     let p, cmdLine = false;
@@ -6212,10 +6215,13 @@ export default class Inbox extends View {
   }
   // The channels of the file with each `po` resolved through the room alias (#192): a channel of a merged-away room follows the room it was merged into.
   chans(terms) {
-    const alias = this.roomAlias(terms);
+    const alias = this.roomAlias(terms), m = this.chansMemo;
+    if (m && m.ch === this.data?.channels && m.lead === this.data?.leaders && m.terms === terms && m.alias === alias) { setChannelRooms(m.base); return m.out; } // same inputs as the last call: one frame calls this many times
     const base = dedupeChannels(liveChannels(cleanChannels(this.data?.channels)), alias);
     setChannelRooms(base); // #226: a leader's `channel` label / report names its channel's room (set before any owner is computed)
-    return directChannels(base, terms, this.data?.leaders, alias); // #226: a channel with no PO but live leaders is a room of its own (direct mode)
+    const out = directChannels(base, terms, this.data?.leaders, alias); // #226: a channel with no PO but live leaders is a room of its own (direct mode)
+    this.chansMemo = { ch: this.data?.channels, lead: this.data?.leaders, terms, alias, base, out };
+    return out;
   }
   // The channels on screen (the file's, plus a plain row for each live room not in the file yet) and the selected one.
   chCur(v) {
