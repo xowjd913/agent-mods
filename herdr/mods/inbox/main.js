@@ -2554,6 +2554,8 @@ function inboxRowsOf(c, threads) {
 }
 // Inbox rows newest activity first; rows of the same time keep their order.
 const inboxOrder = (rows) => (rows ?? []).map((r, i) => ({ r, i })).sort((a, b) => b.r.ms - a.r.ms || a.i - b.i).map((x) => x.r);
+// #225: the Inbox filter chips ("all" | "wait" | "unread") applied to the live rows only (the "지난 스레드" fold is not filtered).
+const inboxFilterRows = (rows, f) => (rows ?? []).filter((r) => (f === "wait" ? Boolean(r.waiting) : f === "unread" ? Number(r.unread) > 0 : true));
 // What the Inbox shows (#219: a to-do list, not every thread): `rows` = only leaders (isAgentName: a Worker's or Reviewer's name never gets a row) that wait on the
 // person (any open wait) or are live (`live` = the row keys "<channel id>|<leader>" of the leaders the Agents panel lists), waiting first, then newest activity; `past` =
 // the other leaders' threads (closed after their report), newest first, at most `max` (the "지난 스레드" fold; older ones are reached from their channel).
@@ -2929,6 +2931,8 @@ export default class Inbox extends View {
     this.inFrame = null; // #219: {v, out}: the Inbox of this frame's view (the sidebar pill and the Inbox view read it once)
     this.inRows = new Map(); // #219: channel id -> its last Inbox rows (a channel not rebuilt yet in a frame that skips it shows these)
     this.inPast = false; // #219: the Inbox's "지난 스레드" fold is open
+    this.inboxFilter = "all"; // #225: the Inbox filter chip ("all" | "wait" | "unread"), not saved
+    this.chFold = false; // #225: the sidebar's 채널 section is folded (the selected channel stays), not saved
     this.inPastAuto = ""; // #219: the opened thread ("channel|leader") the fold was opened for by itself (once: closing it again sticks)
     this.error = null;
     this.busy = false;
@@ -6365,13 +6369,33 @@ export default class Inbox extends View {
       .child(this.navRow(t, { id: "nav-agents", on: sec === "agents", icon: OWN("bot"), title: "에이전트", tip: "고른 채널에서 일하는 리더들", click: (c) => this.navSection("agents", c),
         badges: [waitN > 0 ? this.navPill(t, String(waitN), t.blocked) : null, f.agents.length > 0 ? this.navPill(t, String(f.agents.length), t.dim) : null].filter(Boolean) }))
       .child(h_flex().id("ch-head").flex_none().h(fz(30)).px(8).mt(6).items_center().justify_between()
-        .child(div().text_size(fz(11)).font_semibold().text_color(t.dim).child("채널"))
+        .child(h_flex().id("ch-fold").flex_1().min_w(0).h_full().gap(4).items_center().rounded(6).cursor_pointer().on_mouse_down("left", stop).hover((s) => s.bg(t.hover))
+          .on_click((_e, c) => { this.chFold = !this.chFold; c.notify(); }).tooltip("채널 목록 접기/펼치기") // #225: the fold toggle is the left part only, so "+" never toggles it
+          .child(svg(ICON(this.chFold ? "chevron-right" : "chevron-down")).size(fz(12)).text_color(t.dim).flex_none())
+          .child(div().text_size(fz(11)).font_semibold().text_color(t.dim).child("채널")))
         .child(this.iconBtn(t, "ch-add", ICON("plus"), "새 채널 만들기 (이름과 스페이스만 정합니다)", (c) => this.openChDlg(c), { box: 22, size: 13 })))
-      .children(f.chans.map((x) => withMenu(x.c, x.st, x.gone)))
+      .children(f.chans.filter((x) => !this.chFold || x.c.id === f.sel?.id).map((x) => withMenu(x.c, x.st, x.gone)))
       .when(f.nKept > 0, (el) => el.child(this.archiveBar(t, { n: f.nKept, open: f.archOpen }, "row")))
       .when(f.archOpen, (el) => el.children(f.keptCh.map((c) => withMenu(c, channelStat(c, v.tabs), false, { id: `archch-${c.id}`, faded: true }))))
       .when(f.archOpen, (el) => el.children(f.kept.map((x) => this.navRow(t, { id: `arch-${x.id}`, on: sec === "channel" && f.sel?.id === x.id, faded: true, icon: OWN("hash"), title: x.label,
-        click: (cx) => this.openChannel({ id: x.id, po: x.id }, cx), badges: this.navBadges(t, channelStat({ po: x.id }, v.tabs)), tip: `보관한 방 · po=${x.id}` }))));
+        click: (cx) => this.openChannel({ id: x.id, po: x.id }, cx), badges: this.navBadges(t, channelStat({ po: x.id }, v.tabs)), tip: `보관한 방 · po=${x.id}` }))))
+      .child(div().flex_1().min_h(0))
+      .when(Boolean(this.navPo(t, v)), (el) => el.child(this.navPo(t, v)));
+  }
+  // #225: the bottom row of the wide sidebar: the picked PO (avatar, name, status). A click goes to the next live PO (the picker's own pickPo); none when there is no PO.
+  navPo(t, v) {
+    const cur = v.tabs.find((x) => x.id === v.pick && x.id !== PO_OTHER);
+    if (!cur) return null;
+    const live = v.tabs.filter((x) => x.id !== PO_OTHER && !x.off && !x.archived);
+    const next = live.length > 1 ? live[(live.findIndex((x) => x.id === cur.id) + 1) % live.length] : null;
+    const status = cur.off ? "쉬는 중" : cur.blocked || cur.n > 0 ? "기다림" : cur.working ? "일하는 중" : "쉬는 중";
+    const color = cur.off ? t.dim : cur.blocked || cur.n > 0 ? t.blocked : cur.working ? t.working : t.dim;
+    return h_flex().id("nav-po").flex_none().h(fz(46)).px(8).gap(8).items_center().rounded(6).cursor_pointer().on_mouse_down("left", stop).hover((s) => s.bg(t.hover))
+      .on_click((_e, c) => { if (next) this.pickPo(next.id, c); }).tooltip(`po=${cur.id}${next ? " · 눌러서 다음 PO로" : ""}`)
+      .child(this.msgAvatar(t, color, initial(cur.label)))
+      .child(v_flex().flex_1().min_w(0).gap(1)
+        .child(div().min_w(0).truncate().text_size(fz(12.5)).font_semibold().text_color(t.foreground).child(cur.label))
+        .child(div().min_w(0).truncate().text_size(fz(10.5)).text_color(color).child(status)));
   }
   // The narrow sidebar (SLIM_W): one cell per row, the initial in a circle and the pills under it.
   navSlim(t, v) {
@@ -6513,13 +6537,23 @@ export default class Inbox extends View {
       .hover((s) => s.bg(t.hover)).on_click((_e, c) => { this.inPast = !this.inPast; c.notify(); }).tooltip(`끝난 리더의 최근 스레드 ${INBOX_PAST_MAX}개까지 (더 오래된 것은 채널에서 봅니다)`)
       .child(svg(ICON(pastOpen ? "chevron-down" : "chevron-right")).size(fz(12)).text_color(t.dim).flex_none())
       .child(div().flex_1().min_w(0).truncate().text_size(fz(11)).font_semibold().text_color(t.dim).child(`지난 스레드 ${past.length}개`));
+    // #225: segmented filter chips over the live rows
+    const flt = this.inboxFilter, shown = inboxFilterRows(rows, flt);
+    const fchip = (id, key, label) => div().id(id).flex_none().h(fz(22)).px(10).flex().items_center().rounded(11).cursor_pointer().on_mouse_down("left", stop)
+      .bg(flt === key ? t.selected : t.raised).hover((s) => s.bg(flt === key ? t.selected : t.hover))
+      .on_click((_e, c) => { this.inboxFilter = key; c.notify(); })
+      .text_size(fz(11)).font_semibold().text_color(flt === key ? t.foreground : t.muted).child(label);
+    const fbar = h_flex().id("inbox-filter").flex_none().px(12).pt(8).pb(2).gap(4).items_center()
+      .child(fchip("inbox-f-all", "all", "전체")).child(fchip("inbox-f-wait", "wait", "기다림")).child(fchip("inbox-f-unread", "unread", "안 읽음"));
     const body = v_flex().id("inbox-all").flex_1().min_h(0).overflow_y_scrollbar().p(8).gap(2)
-      .children(rows.map((r) => item(r)))
+      .children(shown.map((r) => item(r)))
       .when(!rows.length, (el) => el.child(div().p(6).text_size(fz(12)).text_color(t.dim).child(this.data ? "지금 나를 기다리거나 일하는 리더가 없습니다." : "불러오는 중…")))
+      .when(rows.length > 0 && !shown.length, (el) => el.child(div().p(6).text_size(fz(12)).text_color(t.dim).child(flt === "wait" ? "나를 기다리는 스레드가 없습니다." : "안 읽은 스레드가 없습니다.")))
       .when(past.length > 0, (el) => el.child(fold))
       .when(past.length > 0 && pastOpen, (el) => el.children(past.map((r) => item(r, true))));
     const list = v_flex().id("inbox-list").min_h(0).h_full().when(wide, (el) => el.flex_none().w(INBOX_LIST_W).border_r(1).border_color(t.border)).when(!wide, (el) => el.flex_1().min_w(0))
       .child(this.navHead(t, "받은함", rows.length ? `스레드 ${rows.length}개` : ""))
+      .child(fbar)
       .child(body);
     const detail = open ? this.threadView(t, v, cx)
       : v_flex().id("inbox-pick").flex_1().min_h(0).min_w(0).items_center().justify_center().child(div().text_size(fz(12)).text_color(t.dim).child("왼쪽에서 스레드를 고르면 여기에 열립니다."));
@@ -7534,6 +7568,9 @@ export default class Inbox extends View {
       .when(!strip && Boolean(head), (el) => el.child(h_flex().flex_none().h(fz(44)).px(16).gap(8).items_center().border_b(1).border_color(t.border)
         .child(div().min_w(0).truncate().text_size(fz(13)).font_semibold().text_color(t.foreground).child(head))
         .when(Boolean(poModel), (el) => el.child(div().flex_none().max_w(130).truncate().text_size(fz(10)).text_color(t.dim).tooltip("실행 중인 모델(세션 기록의 마지막 응답 기준)").child(poModel)))
+        .when(Boolean(chSel) && !curRoom?.off && v.pick !== PO_OTHER && !v.solo && (v.choices?.length ?? 0) > 0, (el) => el.child(h_flex().flex_none().items_center() // #225: up to 3 overlapping leader avatars before the count
+          .children((v.choices ?? []).slice(0, 3).map((x) => div().flex_none().size(fz(16)).rounded(4).mx(-2).border(1).border_color(t.chrome).bg(tint(t, x.id) + "33").flex().items_center().justify_center()
+            .text_size(fz(9)).font_semibold().text_color(tint(t, x.id)).child(initial(x.label))))))
         .child(div().flex_none().text_size(fz(10.5)).text_color(t.dim).child(curRoom?.off ? "PO 꺼짐" : v.pick === PO_OTHER ? "채팅 없음" : v.solo ? "터미널" : `리더 ${v.choices?.length ?? 0}명`))
         .when(Boolean(rcb), (el) => el.child(rcb))
         .when(Boolean(chSel), (el) => el.child(this.button(t, "ch-edit", "편집", (c) => this.openChEdit(chSel, c), { tip: "채널 이름과 설명을 고칩니다" })))))
