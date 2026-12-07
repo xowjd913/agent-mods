@@ -106,7 +106,8 @@ const grabM = (a, b) => { const i = MAIN.indexOf(a), j = MAIN.indexOf(b, i + a.l
 test("스레드 UI: view 는 UI 모드의 전체 채널에서만 묶고 threads 를 돌려준다", () => {
   const vw = grabM("  view() {", "  markSeen() {");
   assert.match(vw, /this\.mained && !solo && pick/);
-  assert.match(vw, /threads = threadsOf\(raw, /);
+  assert.match(vw, /this\.roomThreads\(pick, this\.tlMemo\?\.key, raw, mineIn, sn\)/); // #219: through the per-room cache (shared with the Inbox)
+  assert.match(grabM("  roomThreads(id, tlKey, entries, mineIn, sn) {", "  // The live terminal of a leader"), /out: threadsOf\(entries, mineIn\.filter\(\(m\) => m\?\.po === id\), sn\)/);
   assert.match(vw, /if \(filter === "all" && !who\) keep = threadRows\(keep, threads\)/);
   assert.match(vw, /entries, threads, asks:/);
 });
