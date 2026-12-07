@@ -44,6 +44,7 @@ const SEEN_KEY = "inbox.seen"; // {<room id>: ms of the newest message the perso
 const THREAD_SEEN_KEY = "inbox.threadseen"; // #219: {"<room id>|<leader>": ms}: what a leader's thread unread pill counts from. Seeded once from the room's marker (old history is not all unread), then set when the thread is open on screen; the room marker is never used after that, so reports collapsed in the channel stay unread
 const WIDE_MIN = 520; // two columns (rooms | room) from this width; narrower: the window shows the rooms as a strip on top, the dock and a pane as the slim column
 const THREAD_W = 380; // #225: the width of the thread side pane beside the channel timeline
+const INBOX_LAZY_ROOMS = 1; // #219: with the Inbox not shown, the channels whose timeline a frame may build for the 받은함 pill (the rest follow on the next frames)
 const INBOX_LIST_W = 280, INBOX_SPLIT_W = 680; // #219: the Inbox list column / the least width (beside the sidebar) that shows the list and an open thread side by side
 const ROOM_W = 168, SLIM_W = 58; // the window's room list / the dock's slim room column (initial circle + badges, the project as the tooltip)
 const PASTE_SETTLE_MS = 350; // the PO terminal takes the paste before Enter is pressed
@@ -2925,7 +2926,10 @@ export default class Inbox extends View {
     this.tlCache = new Map(); // #219: room -> its last timelines [{key, out}] (at most 2): the room view and the Inbox share them
     this.thCache = new Map(); // #219: room -> its last threadsOf() results [{key, out}] (at most 2)
     this.inMemo = null; // #219: the Inbox {parts, lk, out}: the per-channel row lists and the live leader keys it was built from
+    this.inFrame = null; // #219: {v, out}: the Inbox of this frame's view (the sidebar pill and the Inbox view read it once)
+    this.inRows = new Map(); // #219: channel id -> its last Inbox rows (a channel not rebuilt yet in a frame that skips it shows these)
     this.inPast = false; // #219: the Inbox's "지난 스레드" fold is open
+    this.inPastAuto = ""; // #219: the opened thread ("channel|leader") the fold was opened for by itself (once: closing it again sticks)
     this.error = null;
     this.busy = false;
     this.busyAt = 0;
@@ -4072,8 +4076,7 @@ export default class Inbox extends View {
   // A room's timeline, kept per room while what it reads stays the same (#219: the room view and the Inbox share it; a poll that changed another room's data reuses it).
   // -> the cache entry {key, out} (draw it through tlRetime).
   roomTl(id, leaders, says, mineIn, wl, now, alias, solo) {
-    const merged = solo ? "" : Object.keys(alias).filter((k) => alias[k] === id).join(","); // the rooms merged into this one (their history is in its `says`)
-    const key = tlMemoKey(this.roomVer(id, leaders, alias, solo), id, `${solo ? 1 : 0}|${merged}|${Object.hasOwn(alias, id) ? alias[id] : ""}`, mineIn, wl, now);
+    const key = this.roomTlKey(id, leaders, mineIn, wl, now, alias, solo);
     const list = this.tlCache.get(id) ?? [];
     const hit = list.find((x) => x.key === key);
     if (hit) return hit;
@@ -4083,13 +4086,18 @@ export default class Inbox extends View {
     this.tlCache.set(id, [memo, ...list].slice(0, 2));
     return memo;
   }
-  // A room's threads (threadsOf) for the timeline with memo key `tlKey` and the read markers `sn`, kept per room (#219). -> the cache entry {key, out} (draw it through threadsRetime).
+  // roomTl's cache key (also used to ask whether a room's timeline is cached without building it).
+  roomTlKey(id, leaders, mineIn, wl, now, alias, solo) {
+    const merged = solo ? "" : Object.keys(alias).filter((k) => alias[k] === id).join(","); // the rooms merged into this one (their history is in its `says`)
+    return tlMemoKey(this.roomVer(id, leaders, alias, solo), id, `${solo ? 1 : 0}|${merged}|${Object.hasOwn(alias, id) ? alias[id] : ""}`, mineIn, wl, now);
+  }
+  // A room's threads (threadsOf) for the timeline with memo key `tlKey` and the read markers `sn`, kept per room (#219; `entries` may be a function that makes them). -> the cache entry {key, out} (draw it through threadsRetime).
   roomThreads(id, tlKey, entries, mineIn, sn) {
     const key = `${tlKey}|${JSON.stringify(sn)}`; // the room timeline's memo key plus the read markers: nothing else threadsOf reads changes
     const list = this.thCache.get(id) ?? [];
     const hit = list.find((x) => x.key === key);
     if (hit) return hit;
-    const th = { key, out: threadsOf(entries, mineIn.filter((m) => m?.po === id), sn) };
+    const th = { key, out: threadsOf(typeof entries === "function" ? entries() : entries, mineIn.filter((m) => m?.po === id), sn) }; // a function: the entries are made on a miss only
     this.thCache.set(id, [th, ...list].slice(0, 2));
     return th;
   }
@@ -4223,7 +4231,8 @@ export default class Inbox extends View {
     const rows = keep.filter((e, i) => i >= keep.length - cap || e.waiting);
     const entries = groupTimeline(foldRuns(rows, (k) => this.foldOpen.has(k), (e) => this.isOpen(e.s, e.it))); // #171: old announcements of a leader fold into one line
     if (keep.length > rows.length) entries.unshift({ who: "more", key: `more|${pick}`, n: keep.length - rows.length, room: pick }); // the older entries not drawn
-    return { terms, solo, tabs, pick, raw, shown, filter, who, choices, counts: filterCounts(scope, base), entries, threads, asks: asks.filter((a) => a.owner === pick), reports: reps.filter((r) => r.owner === pick) };
+    return { terms, solo, tabs, pick, raw, shown, filter, who, choices, counts: filterCounts(scope, base), entries, threads, asks: asks.filter((a) => a.owner === pick), reports: reps.filter((r) => r.owner === pick),
+      inb: solo ? null : { leaders, all: asks, alias, mineIn, poData } }; // #219: what the Inbox reads too (made once per frame here)
   }
 
   // Remembers that the person has the picked room's newest message on screen. Both the window and the dock show a room, so both
@@ -5479,6 +5488,9 @@ export default class Inbox extends View {
   // #219: a menu pick (Enter, Tab or a click) edits the box and closes the menu in one go (the list above gets taller), and the list was seen at its
   // top right after it. A list at its end goes back to its last row once the new layout has landed (even without growth, which pinGo needs); one
   // read higher up is held where it is (holdPlace). An open thread's list uses its own handle (tscroll / tLast).
+  // A timer does nothing once the room, the section, the channel or the thread changed, or a newer pick took over; nor once the person scrolled
+  // away: the list is above its end although an earlier timer already moved it there and it neither grew nor got a smaller box since (the first
+  // timer has nothing to compare with: that is where the pick's own jump to the top lands). A stop ends the later timers too.
   holdPick(c) {
     const thread = Boolean(this.mained && this.nav?.thread);
     const h = thread ? this.tscroll : this.scroll;
@@ -5486,8 +5498,19 @@ export default class Inbox extends View {
     let end = !thread && Boolean(this.pin?.pinned);
     try { const o = h.offset(), vp = h.viewport_size(), ct = h.content_size(); end = o.y + vp.height >= ct.height - PIN_SLACK; } catch {}
     if (!end) { if (!thread) this.holdPlace(); return; }
+    const gen = this.holdGen = (this.holdGen ?? 0) + 1, nav = this.nav ?? {};
+    const at = { room: this.draftRoom, section: nav.section, channel: nav.channel, thread: nav.thread };
+    let stop = false, last = null; // last = the content height and box height when an earlier timer scrolled
     const go = () => {
+      if (stop) return;
+      const n = this.nav ?? {};
+      if (this.holdGen !== gen || this.draftRoom !== at.room || n.section !== at.section || n.channel !== at.channel || n.thread !== at.thread) { stop = true; return; }
       if (quietNow(this.ui, Date.now())) return;
+      try {
+        const o = h.offset(), vp = h.viewport_size(), ct = h.content_size();
+        if (last && o.y + vp.height < ct.height - PIN_SLACK && ct.height <= last.ct + 1 && vp.height >= last.vh - 1) { stop = true; return; } // the person scrolled up
+        last = { ct: ct.height, vh: vp.height };
+      } catch {}
       try {
         if (!thread) { this.reading = null; this.pin = { ...this.pin, pinned: true }; }
         h.scroll_to_item(thread ? this.tLast ?? 0 : this.lastIdx);
@@ -6406,36 +6429,52 @@ export default class Inbox extends View {
   // with no change rebuilds nothing; the rows of a cached threads entry are kept on it.
   inboxThreads(v) {
     if (v.solo) return { rows: [], past: [], unread: 0 };
+    if (this.inFrame?.v === v) return this.inFrame.out; // the sidebar pill and the Inbox view of one frame read the same view: built once
     const chans = this.chCur(v).rows.filter((c) => c.po);
-    let mine = [], tseen = {}, rseen = {};
-    try { mine = shared(CHAT_KEY) ?? []; } catch {}
+    let tseen = {}, rseen = {};
     try { tseen = shared(THREAD_SEEN_KEY) ?? {}; } catch {}
     try { rseen = shared(SEEN_KEY) ?? {}; } catch {}
-    const alias = this.roomAlias(v.terms);
+    const { leaders, all, alias, mineIn, poData } = v.inb; // made by view() for this frame (no second asks() / leaderOwner pass)
     const aliasOf = (id) => (Object.hasOwn(alias, id) ? alias[id] : id);
     const waitsBy = {};
-    for (const a of this.asks()) (waitsBy[aliasOf(a.owner)] ??= []).push({ leader: a.s.leader, ts: a.item?.ts ?? "", kind: a.kind });
+    for (const a of all) (waitsBy[aliasOf(a.owner)] ??= []).push({ leader: a.s.leader, ts: a.item?.ts ?? "", kind: a.kind });
     const sums = this.data?.leaders ?? [];
-    const leaders = sums.map((s) => ({ s, owner: aliasOf(leaderOwner(v.terms, s.leader, s.terminal, s.po)) }));
-    const mineIn = mine.map((m) => (Object.hasOwn(alias, m?.po) ? { ...m, po: alias[m.po] } : m));
-    const poData = this.mergedPo(alias), now = Date.now();
+    const now = Date.now();
+    // Not shown (only the pill reads it): a frame builds at most INBOX_LAZY_ROOMS channels' timelines; a channel left for later keeps its last rows and the
+    // next frame (pinTick's redraw) goes on, so the first frame does not build every channel's history.
+    let budget = this.mained && this.nav?.section === "inbox" ? Infinity : INBOX_LAZY_ROOMS, lag = false;
     const parts = [];
     for (const c of chans) {
-      const id = c.po;
-      const memo = this.roomTl(id, leaders, poData[id] ?? [], mineIn, waitsBy[id] ?? [], now, alias, false);
+      const id = c.po, wl = waitsBy[id] ?? [];
+      if (!(budget > 0) && !(this.tlCache.get(id) ?? []).some((x) => x.key === this.roomTlKey(id, leaders, mineIn, wl, now, alias, false))) {
+        lag = true;
+        parts.push(this.inRows.get(c.id) ?? []);
+        continue;
+      }
+      const n0 = this.tlCache.get(id)?.[0];
+      const memo = this.roomTl(id, leaders, poData[id] ?? [], mineIn, wl, now, alias, false);
+      if (memo !== n0 && this.tlCache.get(id)?.[0] === memo) budget--; // built just now (a hit is an entry that was already there)
       const sn = {};
       for (const l of (memo.leads ??= roomLeaders(memo.out))) sn[l.id] = Number(tseen?.[`${id}|${l.id}`] ?? rseen?.[id]) || 0;
-      const th = this.roomThreads(id, memo.key, tlRetime(memo.out, now), mineIn, sn);
-      if (th.rowsOf?.c !== c.id) th.rowsOf = { c: c.id, rows: inboxRowsOf(c, th.out) }; // the made-up waiting entries' time never reaches a row (no activity)
-      parts.push(th.rowsOf.rows);
+      const th = this.roomThreads(id, memo.key, () => tlRetime(memo.out, now), mineIn, sn); // retimed only when the threads are rebuilt
+      const rowsOf = (th.rowsOf ??= new Map()); // per channel: two channels on one PO room (should dedupeChannels ever let one through) never swap them every frame
+      if (!rowsOf.has(c.id)) rowsOf.set(c.id, inboxRowsOf(c, th.out));
+      const rows = rowsOf.get(c.id);
+      this.inRows.set(c.id, rows);
+      parts.push(rows);
     }
+    if (lag) this.dirty = true; // pinTick draws again shortly: the channels left out are built then
     const live = inboxLive(chans, v.terms, sums, alias);
     const lk = [...live].join(",");
     const m = this.inMemo;
-    if (m && m.lk === lk && m.parts.length === parts.length && m.parts.every((x, i) => x === parts[i])) return m.out;
-    const split = inboxSplit(inboxOrder(parts.flat()), live);
-    const out = { ...split, unread: split.rows.reduce((n, r) => n + (Number(r.unread) || 0), 0) };
-    this.inMemo = { parts, lk, out };
+    let out;
+    if (m && m.lk === lk && m.parts.length === parts.length && m.parts.every((x, i) => x === parts[i])) out = m.out;
+    else {
+      const split = inboxSplit(inboxOrder(parts.flat()), live);
+      out = { ...split, unread: split.rows.reduce((n, r) => n + (Number(r.unread) || 0), 0) };
+      this.inMemo = { parts, lk, out };
+    }
+    this.inFrame = { v, out };
     return out;
   }
   // Is the window wide enough for the Inbox list and an open thread side by side? (An unknown width counts as wide.)
@@ -6468,9 +6507,10 @@ export default class Inbox extends View {
             .when(Boolean(kind), (el) => el.child(this.tag(t, `${kind} 기다림`, "blocked")))
             .when(!faded && r.unread > 0, (el) => el.child(this.navPill(t, String(r.unread), t.working))))); // a finished thread's unread is not a to-do
     };
-    const pastOpen = this.inPast || past.some((r) => r.key === on); // the opened thread stays visible in its fold
+    if (on && this.inPastAuto !== on && past.some((r) => r.key === on)) { this.inPast = true; this.inPastAuto = on; } // the opened thread shows in its fold once; the toggle still closes it
+    const pastOpen = this.inPast;
     const fold = h_flex().id("inbox-past").flex_none().h(fz(30)).mt(6).px(10).gap(6).items_center().rounded(6).cursor_pointer().on_mouse_down("left", stop)
-      .hover((s) => s.bg(t.hover)).on_click((_e, c) => { this.inPast = !pastOpen; c.notify(); }).tooltip(`끝난 리더의 최근 스레드 ${INBOX_PAST_MAX}개까지 (더 오래된 것은 채널에서 봅니다)`)
+      .hover((s) => s.bg(t.hover)).on_click((_e, c) => { this.inPast = !this.inPast; c.notify(); }).tooltip(`끝난 리더의 최근 스레드 ${INBOX_PAST_MAX}개까지 (더 오래된 것은 채널에서 봅니다)`)
       .child(svg(ICON(pastOpen ? "chevron-down" : "chevron-right")).size(fz(12)).text_color(t.dim).flex_none())
       .child(div().flex_1().min_w(0).truncate().text_size(fz(11)).font_semibold().text_color(t.dim).child(`지난 스레드 ${past.length}개`));
     const body = v_flex().id("inbox-all").flex_1().min_h(0).overflow_y_scrollbar().p(8).gap(2)

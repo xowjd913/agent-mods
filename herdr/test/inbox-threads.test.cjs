@@ -107,7 +107,7 @@ test("스레드 UI: view 는 대화 화면의 전체 채널에서만 묶고 thre
   const vw = grabM("  view() {", "  markSeen() {");
   assert.match(vw, /this\.mained && !solo && pick/);
   assert.match(vw, /this\.roomThreads\(pick, this\.tlMemo\?\.key, raw, mineIn, sn\)/); // #219: through the per-room cache (shared with the Inbox)
-  assert.match(grabM("  roomThreads(id, tlKey, entries, mineIn, sn) {", "  // The live terminal of a leader"), /out: threadsOf\(entries, mineIn\.filter\(\(m\) => m\?\.po === id\), sn\)/);
+  assert.match(grabM("  roomThreads(id, tlKey, entries, mineIn, sn) {", "  // The live terminal of a leader"), /out: threadsOf\(typeof entries === "function" \? entries\(\) : entries, mineIn\.filter\(\(m\) => m\?\.po === id\), sn\)/);
   assert.match(vw, /if \(filter === "all" && !who\) keep = threadRows\(keep, threads\)/);
   assert.match(vw, /entries, threads, asks:/);
 });

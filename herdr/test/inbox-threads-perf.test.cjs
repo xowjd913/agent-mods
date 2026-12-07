@@ -183,7 +183,9 @@ test("UI: 받은함은 기본 줄 + '지난 스레드' 접기를 그리고 머�
   const iv = grabM("  inboxView(t, v, cx) {", "  // The UI mode's whole screen");
   assert.match(iv, /const \{ rows, past \} = this\.inboxThreads\(v\)/);
   assert.match(iv, /지난 스레드 \$\{past\.length\}개/);
-  assert.match(iv, /this\.inPast = !pastOpen/);
+  assert.match(iv, /this\.inPast = !this\.inPast/); // the toggle really closes it, also while the opened thread is a past one
+  assert.match(iv, /if \(on && this\.inPastAuto !== on && past\.some\(\(r\) => r\.key === on\)\) \{ this\.inPast = true; this\.inPastAuto = on; \}/); // opened by itself once per thread
+  assert.match(iv, /const pastOpen = this\.inPast;/);
   assert.match(iv, /rows\.length \? `스레드 \$\{rows\.length\}개` : ""/);
   assert.match(iv, /past\.length > 0 && pastOpen, \(el\) => el\.children\(past\.map\(\(r\) => item\(r, true\)\)\)/);
   assert.match(MAIN, /this\.inPast = false;/); // closed by default
@@ -205,4 +207,78 @@ test("UI: 방의 타임라인과 스레드는 방마다 그 방이 읽는 것의
   assert.match(rt, /this\.tlCache\.set\(id, \[memo, \.\.\.list\]\.slice\(0, 2\)\)/);
   const vw = grabM("  view() {", "  markSeen() {");
   assert.match(vw, /const memo = this\.tlMemo = this\.roomTl\(id, leaders, says\(id\), mineIn, waits\(id\), now, alias, solo\);\s*return tlRetime\(memo\.out, now\);/);
+});
+
+// ---- the Inbox method (main.js) run over a fake desk: once per frame, a lazy build while the Inbox is not shown, retimed only on a rebuild
+const method = (head, end, names, vals) => {
+  const src = grabM(head, end).replace(/^ {2}(\w+)\(/, "function $1(");
+  return new Function(...names, `return ${src}`)(...vals);
+};
+const count = { tl: 0, retime: 0 };
+const G = {
+  timeline: (...a) => { count.tl++; return I.timeline(...a); },
+  tlRetime: (...a) => { count.retime++; return I.tlRetime(...a); },
+  tlMemoKey: I.tlMemoKey, threadsOf: I.threadsOf, roomLeaders: I.roomLeaders, inboxRowsOf: I.inboxRowsOf, inboxLive: I.inboxLive, inboxSplit: I.inboxSplit, inboxOrder: I.inboxOrder,
+  shared: () => ({}), THREAD_SEEN_KEY: "ts", SEEN_KEY: "s", INBOX_LAZY_ROOMS: 1,
+};
+const GN = Object.keys(G), GV = Object.values(G);
+const M = {
+  roomVer: method("  roomVer(id, leaders, alias, solo) {", "  // A room's timeline, kept per room", GN, GV),
+  roomTl: method("  roomTl(id, leaders, says, mineIn, wl, now, alias, solo) {", "  // roomTl's cache key", GN, GV),
+  roomTlKey: method("  roomTlKey(id, leaders, mineIn, wl, now, alias, solo) {", "  // A room's threads", GN, GV),
+  roomThreads: method("  roomThreads(id, tlKey, entries, mineIn, sn) {", "\n  // The live terminal", GN, GV),
+  inboxThreads: method("  inboxThreads(v) {", "  // Is the window wide enough", GN, GV),
+};
+const inDesk = (f, chans, section) => ({ ...M, tlCache: new Map(), thCache: new Map(), vers: new WeakMap(), partVer: new Map(), dataGen: 1, data: { leaders: f.sums, po: {} },
+  mained: true, nav: { section }, inMemo: null, inFrame: null, inRows: new Map(), dirty: false, chCur: () => ({ rows: chans }) });
+const inView = (f) => ({ solo: false, terms: [], inb: { leaders: f.leaders, all: [], alias: {}, mineIn: f.mine, poData: f.says } });
+const zero = () => { count.tl = 0; count.retime = 0; };
+
+test("받은함 메서드: 한 프레임(같은 view)에는 한 번만 만들고, 바뀐 것 없는 다음 프레임은 다시 만들지도 다시 맞추지도 않는다", () => {
+  const f = fixture({ nLead: 12, per: 6, seed: 3 }), chans = [{ id: "c1", po: "A" }, { id: "c2", po: "B" }];
+  const d = inDesk(f, chans, "inbox"), v = inView(f);
+  zero();
+  const a = d.inboxThreads(v);
+  assert.equal(count.tl, 2);
+  assert.equal(count.retime, 2); // the threads were built: the timeline was retimed for them
+  assert.equal(d.inboxThreads(v), a); // the pill and the Inbox view of one frame
+  assert.equal(count.tl, 2);
+  zero();
+  const b = d.inboxThreads(inView(f)); // the next frame, nothing changed
+  assert.equal(b, a);
+  assert.deepEqual(count, { tl: 0, retime: 0 }); // a cache hit is not retimed
+  assert.equal(d.dirty, false);
+});
+
+test("받은함 메서드: 받은함이 안 보일 때는 한 프레임에 채널 하나만 만들고 나머지는 다음 프레임들이 채운다(결과는 같다)", () => {
+  const f = fixture({ nLead: 12, per: 6, seed: 4 }), chans = [{ id: "c1", po: "A" }, { id: "c2", po: "B" }, { id: "c3", po: "C" }];
+  f.says.C = [];
+  const open = inDesk(f, chans, "inbox").inboxThreads(inView(f));
+  const d = inDesk(f, chans, "agents");
+  zero();
+  d.inboxThreads(inView(f));
+  assert.equal(count.tl, 1);
+  assert.equal(d.dirty, true); // pinTick draws again
+  d.dirty = false;
+  d.inboxThreads(inView(f));
+  assert.equal(count.tl, 2);
+  d.dirty = false;
+  const last = d.inboxThreads(inView(f));
+  assert.equal(count.tl, 3);
+  assert.equal(d.dirty, false); // all built: no more redraws asked
+  assert.deepEqual(last, open);
+  zero();
+  d.inboxThreads(inView(f));
+  assert.equal(count.tl, 0);
+});
+
+test("받은함 메서드: PO 방 하나를 두 채널이 함께 써도 줄이 프레임마다 바뀌지 않는다", () => {
+  const f = fixture({ nLead: 8, per: 5, seed: 6 }), chans = [{ id: "c1", po: "A", name: "하나" }, { id: "c2", po: "A", name: "둘" }];
+  const d = inDesk(f, chans, "inbox");
+  const a = d.inboxThreads(inView(f));
+  zero();
+  const b = d.inboxThreads(inView(f));
+  assert.equal(b, a); // the memo holds: each channel keeps its own rows on the shared threads entry
+  assert.deepEqual(count, { tl: 0, retime: 0 });
+  assert.ok(a.rows.concat(a.past).some((r) => r.channel === "c1") && a.rows.concat(a.past).some((r) => r.channel === "c2"));
 });
