@@ -75,7 +75,8 @@ test("slashCommands: 폴더가 없거나 깨진 파일이어도 던지지 않고
   put(path.join(cfg, "settings.json"), "{broken");
   put(path.join(cfg, "plugins", "installed_plugins.json"), "[]");
   const list = I.slashCommands(path.join(cfg, "none"), path.join(cfg, "nocwd"));
-  assert.ok(list.length >= 20 && list.every((c) => c.src === "builtin"));
+  assert.deepEqual(list.map((c) => c.name).sort(), Object.keys(I.SLASH_BUILTIN).sort());
+  assert.ok(list.every((c) => c.src === "builtin"));
   assert.ok(I.slashCommands(cfg, "").some((c) => c.name === "clear"));
 });
 
@@ -124,4 +125,30 @@ test("syncMenu·pickMenu: /는 일반 글로 들어가고(칩 아님), @는 그�
   cold.syncMenu(c);
   assert.deepEqual(cold.loads, ["po-a"]);
   assert.equal(cold.menu, null);
+});
+
+test("내장 메뉴에는 창을 띄우는 명령이 없다(/cost 창이 데스크 글을 막은 일)", () => {
+  for (const name of Object.keys(I.SLASH_BUILTIN)) assert.ok(!I.SLASH_PANEL.has(name), name);
+  assert.ok(!I.SLASH_BUILTIN.cost && !I.SLASH_BUILTIN.model && !I.SLASH_BUILTIN.config);
+});
+
+test("slashPanel: 창을 띄우는 내장 명령만 막고, 같은 이름의 내 명령·경로·일반 글은 막지 않는다", () => {
+  assert.equal(I.slashPanel("/cost"), "cost");
+  assert.equal(I.slashPanel("  /Model opus"), "model");
+  assert.equal(I.slashPanel("/exit\n"), "exit");
+  assert.equal(I.slashPanel("/clear"), "");
+  assert.equal(I.slashPanel("/리더 시작"), "");
+  assert.equal(I.slashPanel("/costs"), "");
+  assert.equal(I.slashPanel("/Users/me/cost"), "");
+  assert.equal(I.slashPanel("see /cost"), "");
+  assert.equal(I.slashPanel("/status", ["status"]), "");
+  assert.equal(I.slashPanel(""), "");
+});
+
+test("sendChat: 창을 띄우는 명령은 붙여 넣기 전에 멈추고 글은 입력칸에 남긴다", () => {
+  const body = cut("  sendChat(c) {", "\n  }\n");
+  const i = body.indexOf("slashPanel("), j = body.indexOf("this.deliver(");
+  assert.ok(i > 0 && (j < 0 || i < j));
+  assert.match(body.slice(i, i + 600), /return;/);
+  assert.match(body.slice(i, i + 600), /builtin/);
 });

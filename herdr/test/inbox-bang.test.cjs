@@ -337,11 +337,11 @@ const realSend = (raw, { known = [] } = {}) => {
   const log = { bang: [], deliver: [], say: [] };
   const src = mainSrc();
   const globals = {
-    parseMention: I.parseMention, composeChat: I.composeChat, bangCommand: I.bangCommand, shellIntent: I.shellIntent, chatTarget: () => ({ po: "t1" }), attachParts: I.attachParts, imgLine: () => "", MAX_IMGS: 4, PO_OTHER: "__other", isAgentName: () => true, leaderOwner: () => "po-room",
+    parseMention: I.parseMention, composeChat: I.composeChat, bangCommand: I.bangCommand, shellIntent: I.shellIntent, slashPanel: I.slashPanel, chatTarget: () => ({ po: "t1" }), attachParts: I.attachParts, imgLine: () => "", MAX_IMGS: 4, PO_OTHER: "__other", isAgentName: () => true, leaderOwner: () => "po-room",
   };
   const m = runMethod(src, "  sendChat(c) {", "  // The chat footer", globals);
   const self = {
-    ...m, pics: [], menu: null,
+    ...m, pics: [], menu: null, slashCache: new Map(),
     chat: { content: () => ({ text: raw, tokens: [] }), set_value() {} },
     view: () => ({ pick: "po-room", terms: [], tabs: [] }),
     say: (t) => log.say.push(t),

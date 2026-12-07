@@ -265,6 +265,18 @@ function slashMenu(cmds, query = "", max = 8) {
   const rows = (cmds ?? []).map((c) => ({ id: c.name, label: c.name, sub: c.desc ?? "", kind: "slash", at: c.name.toLowerCase().indexOf(q) })).filter((r) => r.at >= 0);
   return [...rows.filter((r) => r.at === 0), ...rows.filter((r) => r.at > 0)].slice(0, max).map(({ at, ...r }) => r);
 }
+// #212: the built-in command the text starts with when that command opens a panel or picker in the PO terminal (or ends the session), else "".
+// Such a panel takes every key until it is closed, so the desk's next paste + Enter never reaches the input (the /cost case). `own` names the
+// account/project/plugin commands of the room: a command of the same name there is theirs, not the built-in, and is never blocked.
+const SLASH_PANEL = new Set(["model", "cost", "usage", "context", "help", "memory", "resume", "status", "config", "settings", "mcp", "agents", "hooks",
+  "permissions", "plugin", "plugins", "login", "logout", "doctor", "export", "bug", "feedback", "terminal-setup", "release-notes", "rewind", "theme",
+  "statusline", "ide", "upgrade", "privacy-settings", "output-style", "todos", "tasks", "skills", "keybindings", "add-dir", "vim", "effort", "fast",
+  "sandbox", "remote-control", "exit", "quit"]);
+function slashPanel(text, own = []) {
+  const m = /^\s*\/([^\s/]+)(?:\s|$)/.exec(String(text ?? ""));
+  const name = m ? m[1].toLowerCase() : "";
+  return name && SLASH_PANEL.has(name) && !(own ?? []).some((n) => String(n).toLowerCase() === name) ? name : "";
+}
 // ---- The PO picker. A PO terminal carries the labels role=po and po=<id>; the id is lowercase [a-z0-9-], 1-40 long (never the terminal
 // address, which changes on a restart). Everything in the window is for the one picked PO.
 const PO_OTHER = "~"; // the pick that holds leaders and reports no live PO owns ("PO 모름"); not a valid id, so it never clashes
@@ -5180,6 +5192,12 @@ export default class Inbox extends View {
     if (sh?.mode === "escape") p = { ...p, text: sh.text }; // "\!text": the backslash is dropped, the rest goes to the PO as a normal message (never a command)
     else if (this.mained && sh) { this.sendShell(c, po, p, pics, sh, v.pick); return; } // #163: UI mode runs "!cmd" itself
     else if (bangCommand(p.text) !== null) { this.sendBang(c, po, p, pics); return; }
+    const panel = slashPanel(p.text, (this.slashCache.get(v.pick)?.list ?? []).filter((x) => x?.src !== "builtin").map((x) => x.name));
+    if (panel) { // #212: kept in the box, nothing pasted: the panel would eat this and every later desk message until it is closed in the terminal
+      this.say(`/${panel}은(는) PO 터미널에 창을 띄워, 닫을 때까지 데스크 글이 들어가지 않습니다. 터미널 모드에서 직접 쓰세요.`, true);
+      c.notify();
+      return;
+    }
     try {
       // The PO reads a picture or file from its file: each path goes in the message as a line it can open with the Read tool.
       const line = [p.text, ...att.lines].filter(Boolean).join("\n");
