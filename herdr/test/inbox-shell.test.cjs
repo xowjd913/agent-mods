@@ -118,7 +118,7 @@ test("#163 sendShell: 방이 없거나 안내/멘션/그림이면 실행하지 �
     const self = Object.create(K.prototype);
     Object.assign(self, { shellBusy: false, menu: 1, msg: null, chat: { content: () => "x" }, liveTerms: () => [{ address: "t1", cwd: "/w/repo" }],
       say: (m, bad) => says.push([m, bad]), wipe: () => { self.wiped = true; }, record: (r, s) => { rec.push([r, s]); return `id${rec.length}`; } });
-    const c = { notify() {}, spawn: (fn) => { self.pending = fn({ notify() {} }); } };
+    const c = { notify() { c.n++; }, n: 0, spawn: (fn) => { self.pending = fn({ notify() {} }); } };
     return { self, rec, says, c };
   };
   let m = mk();
@@ -130,7 +130,13 @@ test("#163 sendShell: 방이 없거나 안내/멘션/그림이면 실행하지 �
   assert.equal(m.says.length, 5);
   assert.equal(execCalls.length, 0);
   assert.ok(!m.self.wiped);
+  const notified = m.c.n;
   m.self.sendShell(m.c, "t1", { to: [] }, [], { mode: "run", cmd: "ls" }, "room1");
+  // #221: before the result arrives, the running bubble is recorded, a redraw was asked, and the send-follow marker is set
+  assert.ok(m.c.n > notified);
+  assert.equal(typeof m.self.sentAt2, "number");
+  assert.equal(m.rec.length, 1);
+  assert.match(m.rec[0][0].text, /실행 중/);
   assert.equal(m.self.shellBusy, true); // not blocked: the run is pending
   assert.ok(m.self.wiped);
   m.self.sendShell(m.c, "t1", { to: [] }, [], { mode: "run", cmd: "ls" }, "room1"); // a second one while running is refused
