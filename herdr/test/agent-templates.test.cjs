@@ -361,12 +361,12 @@ test("launchPlan: 세션 이름은 할 일을 30자로 자르고 한 줄로 합�
 test("launchPlan: taskText는 요청 원문과 채널 줄", () => {
   const task = "버튼을 만들어 줘\n  (들여쓰기 그대로)";
   const p = A.launchPlan({ template: TPL, task, channel: CH });
-  assert.equal(p.taskText, `Request (original, not translated): ${task}\nChannel: 개발방 (ch-1)`);
+  assert.equal(p.taskText, `Request (original, not translated): ${task}\nChannel: 개발방 (ch-1)\nMode: direct (no PO). Start with leader-start.sh; report with herdr-team.sh report; reply to the user with herdr-team.sh say.`);
   assert.equal("firstMessage" in p, false);
-  assert.equal(A.launchPlan({ template: TPL, task: "t", channel: { id: "c9" } }).taskText, "Request (original, not translated): t\nChannel: c9");
-  assert.equal(A.taskText("x", { id: "c", name: "" }), "Request (original, not translated): x\nChannel: c");
+  assert.equal(A.launchPlan({ template: TPL, task: "t", channel: { id: "c9" } }).taskText, "Request (original, not translated): t\nChannel: c9\nMode: direct (no PO). Start with leader-start.sh; report with herdr-team.sh report; reply to the user with herdr-team.sh say.");
+  assert.equal(A.taskText("x", { id: "c", name: "" }), "Request (original, not translated): x\nChannel: c\nMode: direct (no PO). Start with leader-start.sh; report with herdr-team.sh report; reply to the user with herdr-team.sh say.");
 });
-test("hcTemplateText: 머리말(name, 표식 description, command), PO 지시 문장, 빈 줄 뒤 Role", () => {
+test("hcTemplateText: 머리말(name, 표식 description, command), 직접 모드 지시 문장, 빈 줄 뒤 Role", () => {
   const t = A.hcTemplateText({ ...TPL, role: "구현한다 (원문 그대로)" }, "claude --model sonnet --effort high --name '리더 · 개발자'");
   const [open, name, desc, cmd, close, body, blank, role, end] = t.split("\n");
   assert.equal(open, "---");
@@ -375,7 +375,7 @@ test("hcTemplateText: 머리말(name, 표식 description, command), PO 지시 �
   assert.ok(desc.includes(A.TEMPLATE_MARK));
   assert.equal(cmd, "command: claude --model sonnet --effort high --name '리더 · 개발자'");
   assert.equal(close, "---");
-  assert.equal(body, "You are a team leader started from the agent template @dev through the PO 데스크 on behalf of the PO (the sender of this message), mode 알아서해. First run `sh ~/.claude/skills/leader/leader-start.sh` and follow its output, including the \"읽을 문서\" line. This is Herdr. By default (style B) follow GLOBAL/AI/WORK_STYLE.md and create no sessions. Report only to the PO, and every report (start, decision, verify, done, stop, blocker) must be sent with `sh ~/.claude/skills/leader/herdr-team.sh report --file \"$F\"`; text on your own screen is not a report and the PO never sees it. Create every issue per GLOBAL/AI/ISSUE_SETUP_GUIDE.md (type, assignee, labels, milestone, project, dates, parent) and verify it with `gh issue view <n> --json issueType,assignees,labels,milestone,projectItems` before reporting.");
+  assert.equal(body, "You are a team leader started from the agent template @dev by the user from a Herdr desk channel, mode 알아서해. This is Herdr. By default (style B) follow GLOBAL/AI/WORK_STYLE.md and create no sessions. Create every issue per GLOBAL/AI/ISSUE_SETUP_GUIDE.md (type, assignee, labels, milestone, project, dates, parent) and verify it with `gh issue view <n> --json issueType,assignees,labels,milestone,projectItems` before reporting.");
   assert.equal(blank, "");
   assert.equal(role, "Role: 구현한다 (원문 그대로)");
   assert.equal(end, "");

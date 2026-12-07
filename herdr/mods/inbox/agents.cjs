@@ -293,7 +293,7 @@ function hcTemplateText(template, command) {
     `description: ${TEMPLATE_MARK}${name} (#224)`,
     `command: ${command}`,
     "---",
-    `You are a team leader started from the agent template @${name} through the PO 데스크 on behalf of the PO (the sender of this message), mode 알아서해. First run \`sh ~/.claude/skills/leader/leader-start.sh\` and follow its output, including the "읽을 문서" line. This is Herdr. By default (style B) follow GLOBAL/AI/WORK_STYLE.md and create no sessions. Report only to the PO, and every report (start, decision, verify, done, stop, blocker) must be sent with \`sh ~/.claude/skills/leader/herdr-team.sh report --file "$F"\`; text on your own screen is not a report and the PO never sees it. Create every issue per GLOBAL/AI/ISSUE_SETUP_GUIDE.md (type, assignee, labels, milestone, project, dates, parent) and verify it with \`gh issue view <n> --json issueType,assignees,labels,milestone,projectItems\` before reporting.`,
+    `You are a team leader started from the agent template @${name} by the user from a Herdr desk channel, mode 알아서해. This is Herdr. By default (style B) follow GLOBAL/AI/WORK_STYLE.md and create no sessions. Create every issue per GLOBAL/AI/ISSUE_SETUP_GUIDE.md (type, assignee, labels, milestone, project, dates, parent) and verify it with \`gh issue view <n> --json issueType,assignees,labels,milestone,projectItems\` before reporting.`,
     "",
     `Role: ${template.role}`,
     "",
@@ -301,7 +301,7 @@ function hcTemplateText(template, command) {
 }
 // The task argument of `hc run` (hc puts it after the template body): the person's words as they are, then the channel.
 function taskText(task, channel) {
-  return `Request (original, not translated): ${task}\nChannel: ${channel.name ? `${channel.name} (${channel.id})` : channel.id}`;
+  return `Request (original, not translated): ${task}\nChannel: ${channel.name ? `${channel.name} (${channel.id})` : channel.id}\nMode: direct (no PO). Start with leader-start.sh; report with herdr-team.sh report; reply to the user with herdr-team.sh say.`;
 }
 // What starting a leader from `template` for `task` in `channel` needs: {name, session, model, effort, perm, env, labels, taskText} or {error}. Pure; throws nothing.
 // `taken` = names of the live leaders; `accountDir` = the config folder of template.account, resolved by the caller (CLAUDE_CONFIG_DIR is set only with both).

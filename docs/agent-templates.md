@@ -71,7 +71,7 @@
 - `env`: 템플릿의 `account`가 `null`이 아니고 `accountDir`가 주어졌을 때만 `{CLAUDE_CONFIG_DIR: accountDir}`, 아니면 `{}`.
 - `labels`: `{role:"leader", "herdr.space": 채널의 space 또는 "", channel: 채널 id, template: 템플릿 id}`.
 - `taskText`: `hc run`의 할 일 인자. `Request (original, not translated): <할 일 원문>` 다음 줄에 `Channel: <이름> (<id>)`.
-- 첫 메시지의 앞부분(리더가 할 일을 알기 전의 안내)은 별도의 순수 함수 `hcTemplateText(template, command)`가 hc 템플릿 파일 내용으로 만듭니다. 머리말(`name: agent-<이름>`, 표식이 든 `description`, `command`) 다음에 영어 안내 한 문단, 빈 줄, `Role: <역할 원문>`이 옵니다. hc가 이 본문과 빈 줄, `taskText`를 한 메시지로 칩니다(8장).
+- 첫 메시지의 앞부분(리더가 할 일을 알기 전의 안내)은 별도의 순수 함수 `hcTemplateText(template, command)`가 hc 템플릿 파일 내용으로 만듭니다. 머리말(`name: agent-<이름>`, 표식이 든 `description`, `command`) 다음에 영어 안내 한 문단, 빈 줄, `Role: <역할 원문>`이 옵니다. hc가 이 본문과 빈 줄, `taskText`를 한 메시지로 칩니다(6장).
 - 입력이 틀리면(템플릿·채널 없음, 할 일이 빔) 던지지 않고 `{error}`를 돌려줍니다.
 
 ## 5. 명령줄
@@ -86,9 +86,42 @@
 | `resolve '<메시지>' '<리더 이름 JSON 목록>'` | 3장의 결과. 파일이 깨졌으면 `kind:"none"`에 `storeError`가 붙습니다. |
 | `choices '<앞부분>' '<리더 이름 JSON 목록>'` | `{choices: [{kind, name, label}]}` |
 
-## 6. 미확인·후속
+## 6. 리더 실행 도구 (`agent-launch.cjs`)
 
-- 에이전트 화면, `@템플릿`으로 실제 리더를 띄우는 실행(`herdr-team.sh`·`hc` 호출), 채널 입력창의 `@` 메뉴 연결은 이 PR에 없습니다. 실행 계획의 `firstMessage`와 `labels`가 실제 리더 시작 스크립트와 맞는지는 **미확인**입니다.
-- `model`·`account`가 실제로 있는 값인지는 저장할 때 확인하지 않습니다(**미확인**). 계정 id를 폴더로 바꾸는 일은 실행하는 쪽의 몫입니다.
+`@템플릿`을 받은 채널에서 **직접 모드**(부모 없음, PO 없음)로 리더를 띄우는 명령줄입니다. 모드(mod)는 `.cjs`를 `require`할 수 없으므로 화면 쪽이 이 도구를 부르고, 도구는 JSON 한 줄을 출력합니다.
+
+```
+node agent-launch.cjs launch '<json>'
+```
+
+**입력**: `{template, task, channel: {id, name?, space?}, cwd, space?, taken?}`
+
+- `template`: 템플릿 id 또는 `@` 뒤의 이름. `task`: 채널 메시지에서 `@이름`을 뺀 요청. `cwd`: 리더의 작업 폴더(필수, 화면 쪽이 정합니다. 없으면 오류).
+- `space`는 선택입니다(`space`, 없으면 `channel.space`). 있으면 `herdr.space` 라벨을 붙이고, 없으면 라벨을 붙이지 않습니다. `taken`을 안 주면 `hc ls --json`에서 이름이 `lead-`로 시작하는 살아 있는 터미널로 채웁니다.
+
+**출력**(한 줄, 종료 코드 0. 명령줄이 틀렸을 때만 2): `{ok: true, address, name, firstMessageSent, reason?, hint?}` 또는 `{ok: false, error}`(오류 문장은 한국어). 첫 메시지가 나가지 않았으면(`first_message.sent`가 거짓) `reason`과 `hint`("리더 화면을 확인하세요 (폴더 신뢰 확인일 수 있음)")를 함께 줍니다.
+
+**순서**
+
+1. `agents.json`을 읽어 템플릿을 찾습니다. 템플릿, 요청, 채널, `cwd`가 없으면 오류.
+2. 계정: `account`가 null이면 기본 계정(`CLAUDE_CONFIG_DIR` 없음). 아니면 `<받은편지함 폴더>/claude-accounts.json`의 `dir`을 씁니다. 없으면 "계정 '<id>'을(를) 찾을 수 없습니다".
+3. 플러그인 끄기: `<계정 폴더 또는 ~/.claude>/settings.json`의 `enabledPlugins`에서 `effortless@effortless`만 빼고 모두 `false`로 한 `{enabledPlugins}`를 `<받은편지함 폴더>/agent-launch/settings-<내용 해시 12자>.json`(파일 0600, 폴더 0700)에 쓰고 `--settings`로 넘깁니다. 설정 파일이 없거나 읽을 수 없거나 깨졌거나 끌 것이 없으면 `--settings`를 붙이지 않습니다(사용자 설정은 읽기만 합니다).
+4. 명령: `[env CLAUDE_CONFIG_DIR=<폴더>] claude --model <m> --effort <e> [--permission-mode <p>] [--settings <파일>] --name '리더 · <제목 또는 이름>'`. 모든 인자를 작은따옴표로 감쌉니다(`'`는 `'\''`).
+5. hc 템플릿 파일 `<hc 템플릿 폴더>/agent-<이름>.md`를 `hcTemplateText`로 씁니다(임시 파일 + 이름 바꾸기, 0600). hc 템플릿 폴더는 `HC_TEMPLATES_DIR`, 없으면 `$XDG_CONFIG_HOME/herdr-core/templates`, 없으면 `~/.config/herdr-core/templates`. 같은 때에 `agent-<이름>.md` 꼴이고 `description`에 표식(`agent-mods template @`)이 있으며 이름이 저장소에 더는 없는 파일만 지웁니다. 다른 파일은 건드리지 않습니다.
+6. `hc run --bg --json --no-parent --name lead-<이름> --cwd <cwd> --label role=leader [--label herdr.space=<space>] --label channel=<채널 id> --label template=<템플릿 id> agent-<이름> "<taskText>"`. hc 실행 파일은 `HC_BIN`, 없으면 `hc`. 셸을 거치지 않고(인자 배열) 제한 시간은 약 120초. 실패하면 종료 코드와 잘라 낸 stderr를 담은 한국어 오류를 돌려줍니다.
+
+리더는 부모가 없으므로(`--no-parent`) hc가 보내는 알림도 없습니다. hc를 부를 때 환경 변수 `HC_TERMINAL_ID`를 지워서, 첫 메시지에 `<hc from=...>` 보낸 이 표시가 붙지 않게 합니다. 첫 메시지는 템플릿 본문과 `taskText`만 그대로 입력되며, `taskText`의 마지막 줄이 직접 모드(`Mode: direct (no PO). ...`)를 알려 줍니다.
+
+**미확인**
+
+- 실제 hc와 실제 Claude로 끝까지 돌려 보지 않았습니다. 시험은 가짜 hc(인자를 기록하고 정해 둔 JSON을 내는 스크립트)로 했고, Windows에서는 가짜 hc를 실행할 수 없어 프로세스 시험을 건너뜁니다.
+- 배치(`arrange`)와 탭 배치는 하지 않습니다.
+- 새 `cwd`에서 Claude가 폴더 신뢰를 묻는지, 그때 첫 메시지가 나가는지 확인하지 않았습니다(`firstMessageSent: false`와 `hint`로 알립니다).
+- `herdr.space`를 알 수 없으면 라벨을 붙이지 않습니다. 이때 리더가 어느 공간에 놓이는지 확인하지 않았습니다.
+
+## 7. 미확인·후속
+
+- 에이전트 화면과 채널 입력창의 `@` 메뉴 연결은 이 PR에 없습니다. 실행 계획의 `labels`와 6장의 `hc run` 인자가 실제 리더 시작과 맞는지는 **미확인**입니다.
+- `model`·`account`가 실제로 있는 값인지는 저장할 때 확인하지 않습니다(**미확인**). 계정 id를 폴더로 바꾸는 일은 6장의 실행 도구가 합니다.
 - 모든 쓰기(잠금, 임시 파일, 이름 바꾸기)는 임시 폴더로 시험했습니다. Windows에서의 잠금 경쟁은 CI(windows-latest)에서만 돌고 사람이 확인하지 않았습니다(**미확인**).
 - 잠금·원자 쓰기 도우미(`withFileLock`, `writeJsonAtomic`)는 채널 파일과 나눠 쓸 수 있게 일부러 작게 따로 두었습니다. 지금은 `channels.json` 쪽과 코드를 공유하지 않습니다.
