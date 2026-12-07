@@ -6058,7 +6058,9 @@ export default class Inbox extends View {
     const mark = x.open ? "▾" : "▸";
     const el = h_flex().id("po-archive").flex_none().items_center().justify_center().gap(4).cursor_pointer().on_mouse_down("left", stop).hover((s) => s.bg(t.hover))
       .on_click((_e, c) => { this.archOpen = !this.archOpen; c.notify(); }).tooltip("보관한 방 — 눌러서 열고 닫습니다. 방을 열면 '꺼내기'로 되돌릴 수 있습니다");
-    const text = div().text_size(fz(mode === "slim" ? 9.5 : 10.5)).text_color(t.dim).child(mode === "slim" ? `${mark}${x.n}` : `${mark} 보관함 ${x.n}`);
+    const text = mode === "slim" ? div().text_size(fz(9.5)).text_color(t.dim).child(`${mark}${x.n}`)
+      : mode === "row" ? h_flex().gap(8).items_center().child(svg(OWN("archive")).size(fz(15)).text_color(t.dim).flex_none()).child(div().text_size(fz(12)).text_color(t.muted).child(`보관함 ${x.n}`)).child(svg(ICON(x.open ? "chevron-down" : "chevron-right")).size(fz(12)).text_color(t.dim).flex_none())
+      : div().text_size(fz(10.5)).text_color(t.dim).child(`${mark} 보관함 ${x.n}`);
     return mode === "chip" ? el.h(fz(24)).px(9).rounded(12).border(1).border_color(t.border).child(text) : mode === "slim" ? el.py(5).rounded(8).child(text) : el.h(fz(28)).px(8).rounded(8).justify_start().child(text);
   }
 
@@ -6237,15 +6239,16 @@ export default class Inbox extends View {
   }
   // The pills of the sidebar rows: the unread count (green) and the waiting leaders (red), the same pills as a room's.
   navPill(t, text, color) {
-    return div().flex_none().px(5).h(fz(15)).rounded(8).bg(color + "26").flex().items_center().text_size(fz(10)).text_color(color).child(text);
+    return div().flex_none().px(6).h(fz(16)).rounded(8).bg(color + "26").flex().items_center().text_size(fz(10)).font_semibold().text_color(color).child(text);
   }
   navRow(t, o) {
-    return h_flex().id(o.id).flex_none().h(fz(o.sub ? 42 : 32)).px(8).gap(8).items_center().rounded(8).cursor_pointer().on_mouse_down("left", stop)
+    return h_flex().id(o.id).flex_none().h(fz(o.sub ? 42 : 32)).px(8).gap(8).items_center().rounded(6).cursor_pointer().on_mouse_down("left", stop)
       .bg(o.on ? t.selected : t.chrome).hover((s) => s.bg(o.on ? t.selected : t.hover)).on_click((_e, c) => o.click(c)).when(Boolean(o.faded), (s) => s.opacity(0.6))
       .when(Boolean(o.menu), (s) => s.on_mouse_down("right", (_e, c) => { c.stop_propagation(); o.menu(c); }))
       .when(Boolean(o.tip), (s) => s.tooltip(o.tip))
+      .when(Boolean(o.icon), (s) => s.child(svg(o.icon).size(fz(15)).text_color(o.on ? t.foreground : t.dim).flex_none()))
       .child(v_flex().flex_1().min_w(0).gap(2)
-        .child(div().min_w(0).truncate().text_size(fz(12.5)).font_semibold().text_color(o.on ? t.foreground : t.muted).child(o.title))
+        .child(div().min_w(0).truncate().text_size(fz(12.5)).when(Boolean(o.on), (d) => d.font_semibold()).text_color(o.on ? t.foreground : t.muted).child(o.title))
         .when(Boolean(o.sub), (s) => s.child(o.sub)))
       .children(o.badges ?? []);
   }
@@ -6254,7 +6257,7 @@ export default class Inbox extends View {
       .bg(o.on ? t.selected : t.chrome).hover((s) => s.bg(o.on ? t.selected : t.hover)).on_click((_e, c) => o.click(c)).when(Boolean(o.faded), (s) => s.opacity(0.6))
       .when(Boolean(o.menu), (s) => s.on_mouse_down("right", (_e, c) => { c.stop_propagation(); o.menu(c); }))
       .tooltip(o.tip)
-      .child(this.circle(t, o.color, o.letter))
+      .child(o.icon ? svg(o.icon).size(fz(18)).text_color(o.on ? t.foreground : t.dim).flex_none() : this.circle(t, o.color, o.letter))
       .child(div().w(SLIM_W - 10).min_w(0).truncate().text_center().text_size(fz(9.5)).text_color(o.on ? t.foreground : t.dim).child(o.title))
       .when((o.badges ?? []).length > 0, (s) => s.child(h_flex().gap(3).items_center().children(o.badges)));
   }
@@ -6271,6 +6274,18 @@ export default class Inbox extends View {
     return { rows, sel, chans, total, inbox, agents, kept, keptCh, nKept, archOpen: nKept > 0 && (this.archOpen || kept.some((x) => x.id === v.pick) || keptCh.some((c) => c.id === sel?.id)) };
   }
   navBadges(t, st) { return this.roomBadges(t, st); }
+  // The sidebar's title row (the main screen has no top bar: its title, the waiting count, refresh and "터미널 모드" live here). `slim` = icons only.
+  navTitle(t, v, slim) {
+    const waiting = v.tabs.reduce((n, x) => n + x.n, 0);
+    const refresh = this.iconBtn(t, "inbox-refresh", this.busy ? ICON("spinner") : OWN("refresh"), "새로고침", (c) => { this.gen++; this.busy = false; this.remoteRestore(c, true); this.load(c); }, { size: 13 });
+    const term = this.iconBtn(t, "inbox-terminal-mode", OWN("terminal"), "터미널 모드: 터미널 화면으로 돌아갑니다. 터미널은 꺼지지 않고 그대로 있습니다", (c) => { this.toTerminalMode(); c.notify(); }, { size: 13 });
+    return slim
+      ? v_flex().flex_none().items_center().gap(2).pb(4).child(refresh).child(term)
+      : h_flex().flex_none().h(fz(36)).px(6).gap(2).items_center()
+        .child(div().flex_1().min_w(0).truncate().text_size(fz(14)).font_semibold().text_color(t.foreground).child("대화"))
+        .when(waiting > 0, (el) => el.child(this.tag(t, `대기 ${waiting}`, "blocked")))
+        .child(refresh).child(term);
+  }
   // The wide sidebar: 받은함, 에이전트, then the channels under their "+" header.
   navRail(t, v) {
     const f = this.navFacts(v), sec = this.nav.section;
@@ -6278,7 +6293,7 @@ export default class Inbox extends View {
     const chanRow = (c, st, gone, extra = {}) => {
       const on = sec === "channel" && f.sel?.id === c.id;
       return this.navRow(t, {
-        id: `ch-${c.id}`, on, faded: st.off, title: `# ${c.name}`, click: (cx) => this.openChannel(c, cx), badges: this.navBadges(t, st), ...extra,
+        id: `ch-${c.id}`, on, faded: st.off, icon: OWN("hash"), title: c.name, click: (cx) => this.openChannel(c, cx), badges: this.navBadges(t, st), ...extra,
         sub: gone ? this.tag(t, "스페이스 연결 안 됨", "dim") : null, menu: (cx) => this.openChMenu(c, cx),
         tip: `# ${c.name}${c.desc ? `\n${c.desc}` : ""}${c.po ? ` · po=${c.po}` : " · PO 없음"}${gone ? " · 스페이스가 열려 있지 않습니다(기록은 그대로 있습니다)" : ""}`,
       });
@@ -6288,19 +6303,18 @@ export default class Inbox extends View {
       return this.chMenu?.id === c.id ? v_flex().id(`chw-${c.id}`).flex_none().gap(2).child(row).child(this.chMenuView(t, v, c, st)) : row;
     };
     return v_flex().id("nav-rail").flex_none().w(this.roomWidthNow()).h_full().min_h(0).p(6).gap(3).border_r(1).border_color(t.border).overflow_y_scrollbar()
-      .child(this.navRow(t, { id: "nav-inbox", on: sec === "inbox", title: "받은함", tip: "나를 기다리거나 지금 일하는 리더의 스레드를 봅니다", click: (c) => this.navSection("inbox", c),
+      .child(this.navTitle(t, v, false))
+      .child(this.navRow(t, { id: "nav-inbox", on: sec === "inbox", icon: OWN("inbox"), title: "받은함", tip: "나를 기다리거나 지금 일하는 리더의 스레드를 봅니다", click: (c) => this.navSection("inbox", c),
         badges: [f.inbox.unread > 0 ? this.navPill(t, String(f.inbox.unread), t.working) : null, f.total.n > 0 ? this.navPill(t, String(f.total.n), t.blocked) : null].filter(Boolean) }))
-      .child(this.navRow(t, { id: "nav-agents", on: sec === "agents", title: "에이전트", tip: "고른 채널에서 일하는 리더들", click: (c) => this.navSection("agents", c),
+      .child(this.navRow(t, { id: "nav-agents", on: sec === "agents", icon: OWN("bot"), title: "에이전트", tip: "고른 채널에서 일하는 리더들", click: (c) => this.navSection("agents", c),
         badges: [waitN > 0 ? this.navPill(t, String(waitN), t.blocked) : null, f.agents.length > 0 ? this.navPill(t, String(f.agents.length), t.dim) : null].filter(Boolean) }))
       .child(h_flex().id("ch-head").flex_none().h(fz(30)).px(8).mt(6).items_center().justify_between()
-        .child(div().text_size(fz(10.5)).font_semibold().text_color(t.dim).child("채널"))
-        .child(div().id("ch-add").flex_none().w(fz(22)).h(fz(22)).rounded(6).flex().items_center().justify_center().cursor_pointer().on_mouse_down("left", stop)
-          .hover((s) => s.bg(t.hover)).on_click((_e, c) => this.openChDlg(c)).tooltip("새 채널 만들기 (이름과 스페이스만 정합니다)")
-          .child(div().text_size(fz(14)).text_color(t.muted).child("+"))))
+        .child(div().text_size(fz(11)).font_semibold().text_color(t.dim).child("채널"))
+        .child(this.iconBtn(t, "ch-add", ICON("plus"), "새 채널 만들기 (이름과 스페이스만 정합니다)", (c) => this.openChDlg(c), { box: 22, size: 13 })))
       .children(f.chans.map((x) => withMenu(x.c, x.st, x.gone)))
       .when(f.nKept > 0, (el) => el.child(this.archiveBar(t, { n: f.nKept, open: f.archOpen }, "row")))
       .when(f.archOpen, (el) => el.children(f.keptCh.map((c) => withMenu(c, channelStat(c, v.tabs), false, { id: `archch-${c.id}`, faded: true }))))
-      .when(f.archOpen, (el) => el.children(f.kept.map((x) => this.navRow(t, { id: `arch-${x.id}`, on: sec === "channel" && f.sel?.id === x.id, faded: true, title: `# ${x.label}`,
+      .when(f.archOpen, (el) => el.children(f.kept.map((x) => this.navRow(t, { id: `arch-${x.id}`, on: sec === "channel" && f.sel?.id === x.id, faded: true, icon: OWN("hash"), title: x.label,
         click: (cx) => this.openChannel({ id: x.id, po: x.id }, cx), badges: this.navBadges(t, channelStat({ po: x.id }, v.tabs)), tip: `보관한 방 · po=${x.id}` }))));
   }
   // The narrow sidebar (SLIM_W): one cell per row, the initial in a circle and the pills under it.
@@ -6308,13 +6322,12 @@ export default class Inbox extends View {
     const f = this.navFacts(v), sec = this.nav.section;
     const waitN = f.agents.filter((a) => a.waiting).length;
     return v_flex().id("nav-slim").flex_none().w(SLIM_W).h_full().min_h(0).py(6).px(4).gap(3).border_r(1).border_color(t.border).overflow_y_scrollbar()
-      .child(this.navCell(t, { id: "nav-inbox", on: sec === "inbox", title: "받은함", letter: "받", color: t.dim, tip: "받은함: 나를 기다리거나 지금 일하는 리더의 스레드", click: (c) => this.navSection("inbox", c),
+      .child(this.navTitle(t, v, true))
+      .child(this.navCell(t, { id: "nav-inbox", on: sec === "inbox", icon: OWN("inbox"), title: "받은함", letter: "받", color: t.dim, tip: "받은함: 나를 기다리거나 지금 일하는 리더의 스레드", click: (c) => this.navSection("inbox", c),
         badges: [f.inbox.unread > 0 ? this.navPill(t, String(f.inbox.unread), t.working) : null, f.total.n > 0 ? this.navPill(t, String(f.total.n), t.blocked) : null].filter(Boolean) }))
-      .child(this.navCell(t, { id: "nav-agents", on: sec === "agents", title: "에이전트", letter: "에", color: t.dim, tip: "에이전트: 고른 채널에서 일하는 리더들", click: (c) => this.navSection("agents", c),
+      .child(this.navCell(t, { id: "nav-agents", on: sec === "agents", icon: OWN("bot"), title: "에이전트", letter: "에", color: t.dim, tip: "에이전트: 고른 채널에서 일하는 리더들", click: (c) => this.navSection("agents", c),
         badges: [waitN > 0 ? this.navPill(t, String(waitN), t.blocked) : null].filter(Boolean) }))
-      .child(div().id("ch-add").flex_none().h(fz(28)).rounded(8).flex().items_center().justify_center().cursor_pointer().on_mouse_down("left", stop).border(1).border_color(t.border)
-        .hover((s) => s.bg(t.hover)).on_click((_e, c) => this.openChDlg(c)).tooltip("새 채널 만들기 (이름과 스페이스만 정합니다)")
-        .child(div().text_size(fz(14)).text_color(t.dim).child("+")))
+      .child(h_flex().flex_none().justify_center().child(this.iconBtn(t, "ch-add", ICON("plus"), "새 채널 만들기 (이름과 스페이스만 정합니다)", (c) => this.openChDlg(c), { box: 26, size: 14 })))
       .children(f.chans.map(({ c, st, gone }) => this.navCell(t, {
         id: `ch-${c.id}`, on: sec === "channel" && f.sel?.id === c.id, faded: st.off, title: c.name, letter: initial(c.name), color: st.off ? t.dim : tint(t, c.id),
         tip: `# ${c.name}${c.desc ? `\n${c.desc}` : ""}${c.po ? ` · po=${c.po}` : " · PO 없음"}${gone ? " · 스페이스 연결 안 됨" : ""}\n우클릭: 편집`, click: (cx) => this.openChannel(c, cx), menu: (cx) => this.openChEdit(c, cx),
@@ -6440,7 +6453,6 @@ export default class Inbox extends View {
   }
   // The UI mode's whole screen: the top line, the sidebar (wide or narrow, with the width grip) and the body chosen by this.nav.section.
   mainShell(t, v, cx) {
-    const waiting = v.tabs.reduce((n, x) => n + x.n, 0);
     const sec = this.nav.section;
     const body = sec === "inbox" ? this.inboxView(t, v, cx) : sec === "agents" ? this.agentsPanel(t, v) : this.channelBody(t, v, cx);
     return v_flex().size_full().min_h(0).relative().bg(t.chrome).text_size(fz(13))
@@ -6448,7 +6460,6 @@ export default class Inbox extends View {
       .on_window_mouse_up("left", (e, c) => this.pointerUp(c, e))
       .on_size_change((size, c) => this.onSize(size.width, c))
       .on_key_down((e, c) => this.navKey(e, c))
-      .child(this.topBar(t, waiting))
       .when(Boolean(this.error), (el) => el.child(div().px(14).pb(6).text_size(fz(11)).text_color(t.blocked).max_h(48).overflow_hidden().child(this.error)))
       .child(h_flex().flex_1().min_h(0).items_stretch().child(this.narrow ? this.navSlim(t, v) : this.navRail(t, v)).when(!this.narrow, (el) => el.child(this.roomGrip(t))).child(body))
       .when(Boolean(this.chDlg), (el) => el.child(this.chDlg.mode === "edit" ? this.chEditDialog(t) : this.chDlg.mode === "del" ? this.chDelDialog(t) : this.chDialog(t)))
