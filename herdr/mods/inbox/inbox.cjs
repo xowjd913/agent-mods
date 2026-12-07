@@ -2775,6 +2775,19 @@ function foldRuns(entries, open = () => false, keep = () => false) {
   return out;
 }
 const foldLabel = (n, m) => [n > 0 ? `작업 ${n}개` : "", m > 0 ? `중간 메시지 ${m}개` : ""].filter(Boolean).join(" · ");
+// #219: the opened 완료 report without its first line when that line is the card's own result (the 핵심 line, with or without "핵심:", markers and
+// ** ignored, case ignored): the card already shows it. Any other report is left as it is; a part that is left empty goes.
+const doneKey = (s) => noticePlain(s).replace(/^핵심\s*[:：]\s*/, "").replace(/\s+/g, " ").trim().toLowerCase();
+function doneParts(parts, result) {
+  const list = parts ?? [], p = list[0], want = doneKey(result);
+  if (!want || p?.t !== "prose" || typeof p.md !== "string") return list;
+  const lines = p.md.split("\n");
+  if (doneKey(lines[0]) !== want) return list;
+  const md = lines.slice(1).join("\n");
+  const h = String(p.html ?? "");
+  const html = h.startsWith("<ul>") ? h.replace(/^<ul><li>[\s\S]*?<\/li>/, "<ul>").replace(/^<ul><\/ul>/, "") : h.replace(/^<p>[\s\S]*?<\/p>/, "");
+  return md.trim() ? [{ ...p, html, md }, ...list.slice(1)] : list.slice(1);
+}
 // #171-end
 // #69: the rooms with work going on, as a Set of room ids (a PO's id, or PO_OTHER): a room is working when its PO, a leader of it, or a team
 // member below them is "working" right now. Status only (the terminals the poll already reads), no grace: it goes out as soon as all stop.
@@ -4179,7 +4192,9 @@ module.exports = { PATH_CODE_LINK, pathSpans, pathUrl, pathFromUrl, linkPathsMd,
   // #219: edit, delete and archive of a channel
   CHANNEL_DESC_MAX, channelDesc, liveChannels, deletedRooms, updateChannel, channelMenuItems, updateChannelFile,
   // #219: leader threads in a channel
-  threadsOf, threadRows, threadSendText, threadCommand, threadsRetime, inboxThreads, threadSource, threadSourceLine, threadPreview };
+  threadsOf, threadRows, threadSendText, threadCommand, threadsRetime, inboxThreads, threadSource, threadSourceLine, threadPreview,
+  // #219: the opened 완료 card without the repeated 핵심 line
+  doneKey, doneParts };
 
 if (require.main === module) {
   // `node inbox.cjs`            -> the panel's data (JSON)
