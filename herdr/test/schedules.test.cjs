@@ -1128,7 +1128,7 @@ test("받은함: 실패·입력 대기·놓침은 stop, 완료는 done 한 줄�
     seed([noticeAuto()], { nnnnnnnn: [doneRun("r1", "입력 대기", now.t - 60000, { terminal: "t7", terminalName: "sched-nnnnnn-20260302-0900r1", error: "시작 화면에서 멈췄습니다." })] });
     S.tick(noticeDeps(now, []));
     const [line] = inboxLines();
-    assert.deepEqual({ v: line.v, leader: line.leader, terminal: line.terminal, kind: line.kind, title: line.title, link: line.link }, { v: 1, leader: "sched-nnnnnnnn", terminal: "t7", kind: "stop", title: "[예약] 점검 · 입력 대기", link: "" });
+    assert.deepEqual({ v: line.v, leader: line.leader, terminal: line.terminal, kind: line.kind, title: line.title, link: line.link }, { v: 1, leader: "sched-nnnnnnnn", terminal: "", kind: "stop", title: "[예약] 점검 · 입력 대기", link: "" });
     assert.equal(line.body, "상태: 입력 대기\n터미널: sched-nnnnnn-20260302-0900r1\n이유: 시작 화면에서 멈췄습니다.");
     assert.equal(line.ts, iso(now.t - 60000));
     assert.equal("po" in line, false);
@@ -1172,4 +1172,12 @@ test("받은함: PO는 하나면 그 id, 여럿이면 작업 폴더를 품은 PO
     assert.equal(run([], os.tmpdir()), undefined);
     assert.equal(run([{ address: "t1", id: "Bad Id!", cwd: "/work" }], "/work"), undefined);
   });
+});
+
+test("예약 받은함 줄은 예약 터미널이 열려 있어도 고른 PO 방으로 간다", () => {
+  const I = require("../mods/inbox/inbox.cjs");
+  const line = { leader: "sched-nnnnnnnn", terminal: "", po: "alpha" };
+  const terms = [{ address: "t1", name: "po", labels: { role: "po", po: "alpha" } }, { address: "t7", name: "sched-nnnnnn-20260302-0900r1" }]; // 부모 없는 예약 터미널
+  assert.equal(I.leaderOwner(terms, line.leader, line.terminal, line.po), "alpha");
+  assert.equal(I.leaderOwner(terms, line.leader, "t7", line.po), I.PO_OTHER); // 주소를 넣었다면 PO 모름으로 갔을 것
 });

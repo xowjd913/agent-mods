@@ -659,9 +659,11 @@ function pickPoId(deps, runFolder, cache) {
   }
   return "";
 }
+// terminal은 비운다: 받은함은 살아 있는 터미널 주소를 찾으면 그 부모 PO로 방을 정하는데, 예약 터미널은 부모가 없어(--no-parent) po가 무시되고 `PO 모름`으로 간다.
+// 터미널 이름은 본문에 남긴다.
 function inboxLine(deps, a, run, kind, at, cache) {
   const body = [`상태: ${kind.word}`, run.terminalName ? `터미널: ${run.terminalName}` : "", run.status !== "완료" && run.error ? `이유: ${clip(run.error, INBOX_ERROR_MAX)}` : ""].filter(Boolean).join("\n");
-  const line = { v: 1, ts: new Date(at).toISOString(), leader: `sched-${a.id}`, terminal: run.terminal ?? "", kind: kind.problem ? "stop" : "done", title: `[예약] ${clip(a.name, 40) || "(이름 없음)"} · ${kind.word}`, body, link: "" };
+  const line = { v: 1, ts: new Date(at).toISOString(), leader: `sched-${a.id}`, terminal: "", kind: kind.problem ? "stop" : "done", title: `[예약] ${clip(a.name, 40) || "(이름 없음)"} · ${kind.word}`, body, link: "" };
   let po = "";
   try { po = pickPoId(deps, run.worktree || (a.folder && a.folder.path) || "", cache); } catch {}
   if (po) line.po = po;
