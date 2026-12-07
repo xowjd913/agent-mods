@@ -2562,8 +2562,6 @@ function inboxRowsOf(c, threads) {
 }
 // Inbox rows newest activity first; rows of the same time keep their order.
 const inboxOrder = (rows) => (rows ?? []).map((r, i) => ({ r, i })).sort((a, b) => b.r.ms - a.r.ms || a.i - b.i).map((x) => x.r);
-// #225: the Inbox filter chips ("all" | "wait" | "unread") applied to the live rows only (the "지난 스레드" fold is not filtered).
-const inboxFilterRows = (rows, f) => (rows ?? []).filter((r) => (f === "wait" ? Boolean(r.waiting) : f === "unread" ? Number(r.unread) > 0 : true));
 // What the Inbox shows (#219: a to-do list, not every thread): `rows` = only leaders (isAgentName: a Worker's or Reviewer's name never gets a row) that wait on the
 // person (any open wait) or are live (`live` = the row keys "<channel id>|<leader>" of the leaders the Agents panel lists), waiting first, then newest activity; `past` =
 // the other leaders' threads (closed after their report), newest first, at most `max` (the "지난 스레드" fold; older ones are reached from their channel).
@@ -2966,7 +2964,6 @@ export default class Inbox extends View {
     this.inFrame = null; // #219: {v, out}: the Inbox of this frame's view (the sidebar pill and the Inbox view read it once)
     this.inRows = new Map(); // #219: channel id -> its last Inbox rows (a channel not rebuilt yet in a frame that skips it shows these)
     this.inPast = false; // #219: the Inbox's "지난 스레드" fold is open
-    this.inboxFilter = "all"; // #225: the Inbox filter chip ("all" | "wait" | "unread"), not saved
     this.chFold = false; // #225: the sidebar's 채널 section is folded (the selected channel stays), not saved
     this.inPastAuto = ""; // #219: the opened thread ("channel|leader") the fold was opened for by itself (once: closing it again sticks)
     this.error = null;

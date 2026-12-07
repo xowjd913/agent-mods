@@ -339,19 +339,9 @@ test("스레드 UI: 리더 칩은 대화 화면에서 스레드를 열고 전체
 });
 
 // #225: Inbox filter chips, sidebar PO row, channel fold, leader avatars.
-test("inboxFilterRows: 전체/기다림/안 읽음 필터와 두 파일의 같은 구현", () => {
-  const rows = [{ key: "a", waiting: "decision", unread: 0 }, { key: "b", waiting: "", unread: 2 }, { key: "c", waiting: "", unread: 0 }];
-  assert.deepEqual(I.inboxFilterRows(rows, "all").map((r) => r.key), ["a", "b", "c"]);
-  assert.deepEqual(I.inboxFilterRows(rows, "wait").map((r) => r.key), ["a"]);
-  assert.deepEqual(I.inboxFilterRows(rows, "unread").map((r) => r.key), ["b"]);
-  assert.deepEqual(I.inboxFilterRows(null, "wait"), []);
-  assert.equal(block(MAIN), block(CJS));
-});
-
 test("#225 새 id와 상태 필드가 소스에 있다", () => {
-  for (const id of ["inbox-f-all", "inbox-f-wait", "inbox-f-unread", "nav-po", "ch-fold", "ch-add"]) assert.ok(MAIN.includes(`"${id}"`), id);
-  assert.match(MAIN, /this\.inboxFilter = "all"/);
+  for (const id of ["inbox-filter", "inbox-next", "nav-po", "ch-fold", "ch-add"]) assert.ok(MAIN.includes(`"${id}"`), id);
   assert.match(MAIN, /this\.chFold = false/);
-  assert.match(MAIN, /inboxFilterRows\(rows, flt\)/);
+  assert.match(MAIN, /inbf-\$\{k\}/);
   assert.match(MAIN, /\.slice\(0, 3\)\.map\(\(x\) => div\(\)/); // leader avatars in the channel header
 });
