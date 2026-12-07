@@ -1,6 +1,6 @@
 ﻿# Herdr 모드를 설치·갱신한다(Windows). 다시 실행해도 된다. install.sh의 Windows 버전이다.
 #   기본 모드: tabs-mine, settings, gh-accounts, work, prs, wt-menu, schedules
-#   추가 모드(-Extras): usage-status, agent-groups, leader-tabs, path-menu, inbox, memo
+#   추가 모드(-Extras): usage-status, resource-monitor, agent-groups, leader-tabs, path-menu, inbox, memo
 #   인자 없이 실행하면 설치된 모드만 갱신한다(처음이면 기본 모드를 설치한다).
 #   -Only work,prs / -Add usage-status / -Remove leader-tabs / -List 로 모드를 고를 수 있다.
 #   -StatusLine / -StatusLineWrap 은 usage-status 의 사용률 기록기(usage-writer)를 Claude Code 상태 줄(statusLine)에 등록한다(켜겠다고 한 때만, 다른 상태 줄은 -StatusLineWrap 없이는 바꾸지 않는다).

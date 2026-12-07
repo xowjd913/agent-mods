@@ -65,7 +65,7 @@ test("설정 창은 키 하나, 제목 줄·칸 목록·내용 블록으로 이�
   // 블록 안의 settingsWindow를 꺼내 쓴다.
   const code = block(SRC.settings).replace(/^\/\/.*$/gm, "");
   const settingsWindow = new Function(`${code}\nreturn settingsWindow;`)();
-  for (const [section, body] of [["accounts", { mod: "gh-accounts" }], ["github", { mod: "gh-accounts" }], ["mods", { mod: "settings", props: { part: "mods" } }], ["rules", { mod: "settings", props: { part: "rules" } }], ["fontsize", { mod: "settings", props: { part: "fontsize" } }], ["nope", { mod: "gh-accounts" }], [undefined, { mod: "gh-accounts" }]]) {
+  for (const [section, body] of [["accounts", { mod: "gh-accounts" }], ["github", { mod: "gh-accounts" }], ["mods", { mod: "settings", props: { part: "mods" } }], ["rules", { mod: "settings", props: { part: "rules" } }], ["fontsize", { mod: "settings", props: { part: "fontsize" } }], ["resources", { mod: "settings", props: { part: "resources" } }], ["nope", { mod: "gh-accounts" }], [undefined, { mod: "gh-accounts" }]]) {
     const w = settingsWindow(section);
     assert.equal(w.kind, "window");
     assert.equal(w.key, "settings");
@@ -89,10 +89,10 @@ test("제목 줄의 닫기는 이 창의 overlay로 closeOverlay를 부른다", 
   assert.deepEqual(h.closed, ["ov-1"]);
 });
 
-test("칸 목록: 계정·모드·규칙·UI 모드 글자 크기가 모두 눌러지고 준비 중인 칸은 없다. Claude 계정 줄은 없다(계정 칸에 들어 있다)", () => {
+test("칸 목록: 계정·모드·규칙·UI 모드 글자 크기·리소스 모니터가 모두 눌러지고 준비 중인 칸은 없다. Claude 계정 줄은 없다(계정 칸에 들어 있다)", () => {
   const { h } = make("nav", { section: "accounts" });
-  assert.deepEqual(Object.keys(h.clicks).sort(), ["settings-nav-accounts", "settings-nav-fontsize", "settings-nav-mods", "settings-nav-rules"]);
-  for (const s of ["규칙", "UI 모드 글자 크기", "계정", "모드"]) assert.ok(h.texts.includes(s), s);
+  assert.deepEqual(Object.keys(h.clicks).sort(), ["settings-nav-accounts", "settings-nav-fontsize", "settings-nav-mods", "settings-nav-resources", "settings-nav-rules"]);
+  for (const s of ["규칙", "UI 모드 글자 크기", "계정", "모드", "리소스 모니터"]) assert.ok(h.texts.includes(s), s);
   assert.ok(!h.texts.includes("Claude 계정"));
   assert.equal(h.texts.filter((x) => x === "준비 중").length, 0);
   const sections = new Function(`${SRC.settings.match(/const SECTIONS = \[[\s\S]*?\n\];/)[0]}\nreturn SECTIONS;`)();
@@ -670,4 +670,39 @@ test("오른쪽 여백: 모드·규칙·글자 크기 칸의 목록·폼·줄이
   // 본문 칸(스크롤 목록 밖 한 줄짜리)에 14 로 굳은 좌우 여백이 남아 있지 않다.
   const body = SRC.settings.slice(SRC.settings.indexOf("modsBody(t) {"), SRC.settings.indexOf("  render(cx) {"));
   assert.equal([...body.matchAll(/\.px\(14\)/g)].length, [...body.matchAll(/h\(38\)\.px\(14\)/g)].length, "제목 줄(h(38)) 말고는 px(14)를 쓰지 않는다");
+});
+
+// ---- 리소스 모니터 칸(#214) ----
+const RKEY = "settings.resourceRefreshSec";
+const flush = () => new Promise((r) => setTimeout(r, 0));
+
+test("리소스 모니터 칸: 기본 10초가 골라져 있고, 누르면 공유 값에 올리며 설치 여부를 보여 준다", async () => {
+  const { h, v, c } = make("resources", {}, { files: { "/app/mods/resource-monitor/mod.json": "{}" } });
+  assert.ok(h.texts.includes("리소스 모니터"));
+  for (const s of ["5초", "10초 (기본)", "30초", "60초"]) assert.ok(h.texts.includes(s), s);
+  await flush(); await flush();
+  h.texts = [];
+  v.render(c);
+  assert.ok(h.texts.includes("설치됨 · 10초마다 갱신"), h.texts.join(" | "));
+  h.clicks["res-refresh-30"]({}, c);
+  assert.equal(h.shared[RKEY], 30);
+  h.texts = [];
+  v.render(c);
+  assert.ok(h.texts.includes("설치됨 · 30초마다 갱신"));
+});
+
+test("리소스 모니터 칸: 설치돼 있지 않으면 모드 칸에서 설치하라고 알리고, 모르는 값은 기본 10초로 본다", async () => {
+  const { h, v, c } = make("resources", {}, { shared: { [RKEY]: 7 } });
+  await flush(); await flush();
+  h.texts = [];
+  v.render(c);
+  assert.ok(has(h, /설치돼 있지 않습니다/), h.texts.join(" | "));
+  assert.ok(!has(h, /초마다 갱신/));
+});
+
+test("리소스 모니터 칸의 갱신 간격 규칙은 resource-monitor와 같다", () => {
+  const rm = fs.readFileSync(new URL("../mods/resource-monitor/main.js", import.meta.url), "utf8");
+  assert.ok(rm.includes(`"${RKEY}"`), "같은 공유 값 이름");
+  assert.match(SRC.settings, /const REFRESH_CHOICES = \[5, 10, 30, 60\];/);
+  assert.match(SRC.settings, /const REFRESH_DEFAULT = 10;/);
 });
