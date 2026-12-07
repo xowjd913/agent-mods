@@ -2364,16 +2364,27 @@ function deletedRooms(channels, alias, tabs) {
 }
 // Edit one channel of the list: `patch` {name?, desc?, deleted?, archived?} -> {channels, channel, removed?} or {error} (a Korean reason). The name follows createChannel's rules
 // (trimmed, 1..CHANNEL_NAME_MAX, unique ignoring case among the channels not deleted, not counting itself); desc is cut by nothing, it must fit CHANNEL_DESC_MAX (empty clears it).
-// deleted: a channel with no PO is removed (nothing recreates it); one with a PO stays as a tombstone ({deleted: true}) so the migration does not add it again. Saving an edit
-// on a tombstone brings it back. `seed` {name, po, space} makes the record first when `id` is a room's plain row that is not in the file yet (id must equal seed.po).
+// deleted: a channel with no PO is removed (nothing recreates it); one with a PO stays as a tombstone ({deleted: true}) so the migration does not add it again, and so does every
+// other record whose po resolves (through `seed.alias`, the #192 room alias) to the same room, so a merged-away twin does not show up in its place. Saving an edit on a tombstone
+// brings it back. `seed` {name, po, space, alias?} is the room a plain row stands for: when `id` is not in the file the record of that room is found by its po (resolved through
+// the alias, a live one first, a tombstone too), and only when there is none is one made (id = po). So one room never gets a second record.
 function updateChannel(channels, id, patch = {}, seed = null, now = Date.now()) {
   const list = cleanChannels(channels);
+  const al = seed?.alias && typeof seed.alias === "object" ? seed.alias : {};
+  const res = (p) => (Object.hasOwn(al, p) ? al[p] : p);
   let i = list.findIndex((c) => c.id === id);
   if (i < 0) {
     const po = typeof seed?.po === "string" ? seed.po.trim() : "";
-    if (!po || po !== id) return { error: "채널을 찾지 못했습니다." };
-    list.push({ id, name: channelName(seed.name) || channelName(id), space: typeof seed.space === "string" && seed.space ? seed.space : null, po, created: new Date(Number(now) || Date.now()).toISOString() });
-    i = list.length - 1;
+    if (!po) return { error: "채널을 찾지 못했습니다." };
+    const same = (c) => c.po && res(c.po) === res(po);
+    i = list.findIndex((c) => same(c) && !c.deleted);
+    if (i < 0) i = list.findIndex(same);
+    if (i < 0) i = list.findIndex((c) => c.id === po);
+    if (i < 0) {
+      if (po !== id) return { error: "채널을 찾지 못했습니다." };
+      list.push({ id, name: channelName(seed.name) || channelName(id), space: typeof seed.space === "string" && seed.space ? seed.space : null, po, created: new Date(Number(now) || Date.now()).toISOString() });
+      i = list.length - 1;
+    }
   }
   const next = { ...list[i] };
   if (patch.name !== undefined || patch.desc !== undefined) delete next.deleted;
@@ -2393,6 +2404,8 @@ function updateChannel(channels, id, patch = {}, seed = null, now = Date.now()) 
   if (patch.deleted === true) {
     if (!next.po) return { channels: list.filter((_, j) => j !== i), channel: next, removed: true };
     next.deleted = true;
+    const room = res(next.po);
+    return { channels: list.map((c, j) => (j === i ? next : c.po && res(c.po) === room ? { ...c, deleted: true } : c)), channel: next };
   }
   return { channels: list.map((c, j) => (j === i ? next : c)), channel: next };
 }
@@ -2814,6 +2827,7 @@ export default class Inbox extends View {
     this.nav = { section: "channel", channel: null, thread: null }; // #219: what the UI mode shows (the sidebar's choice): a channel's room, the Agents panel or the Inbox view; `thread` = the leader whose thread is open in the channel
     this.chDlg = null; // #219: the open new-channel dialog {name, space, error, busy}; the edit dialog {mode: "edit", ch, name, desc, error, busy}; the delete confirm {mode: "del", ch, error, busy}
     this.chMenu = null; // #219: the channel row whose right-click menu is open: {id}
+    this.chTick = 0; // #219: counts the channel-file writes of chRun; a load that began before one keeps the newer channel list
     this.roomCol = null; // #219: the room column full() built this draw (the body of a channel)
     this.badged = ""; // what this app's icon badge shows: only changes are sent, and a 0 at start leaves other mods' badges alone
     this.data = null;
@@ -3889,6 +3903,7 @@ export default class Inbox extends View {
     if (this.busy && Date.now() - this.busyAt < LOAD_STALL_MS) { this.again = true; return; }
     this.again = false;
     const gen = ++this.gen;
+    const tick = this.chTick;
     this.busy = true;
     this.busyAt = Date.now();
     cx.spawn(async (cx) => {
@@ -3897,6 +3912,7 @@ export default class Inbox extends View {
         if (r.code !== 0) throw new Error(`수집기 종료 코드 ${r.code} ${(r.stderr || "").trim()}`);
         const d = JSON.parse(r.stdout);
         if (gen !== this.gen) return;
+        if (tick !== this.chTick && Array.isArray(this.data?.channels)) d.channels = this.data.channels; // a channel edit was saved while this load ran: its list is newer than the one read here
         adoptNames(d?.names); // the profile of the inbox folder (names, labels, answer line); the defaults when the collector sends none
         // The cost enters the signature as what is drawn (label + tooltip, whole cents), never the raw numbers, so a working PO's tokens do not redraw the desk.
         const shown = {};
@@ -6313,7 +6329,7 @@ export default class Inbox extends View {
     c.spawn(async (cx) => {
       let out = {};
       try { const r = await exec("node", [HELPER(), ...args], { timeout: 8000 }); out = JSON.parse(r.stdout || "{}"); } catch (e) { out = { error: `채널 파일을 고치지 못했습니다: ${cutHead(String(e?.message ?? e), 120)}` }; }
-      if (this.data && Array.isArray(out.channels)) this.data = { ...this.data, channels: out.channels };
+      if (this.data && Array.isArray(out.channels)) { this.data = { ...this.data, channels: out.channels }; this.chTick++; } // a load that began before this write holds the older list (see load)
       try { done(out, cx); } catch {}
       try { cx.notify(); } catch {}
     });
@@ -6347,6 +6363,21 @@ export default class Inbox extends View {
     try { c.stop_propagation(); } catch {}
     c.notify();
   }
+  // What the file needs to find or make the record of a channel row: its room (name, po, space) and the #192 room alias, so a twin of the same room is edited or deleted with it.
+  chSeed(ch) {
+    if (!ch?.po) return null;
+    let alias = {};
+    try { alias = this.roomAlias(this.liveTerms()); } catch {}
+    return { name: ch.name, po: ch.po, space: ch.space ?? null, alias: { ...alias } };
+  }
+  // After a channel is deleted: nothing on screen may still point at it. The navigated channel, and the room on screen when it is this channel's room (nav and the remembered pick).
+  chGone(ch) {
+    let pick = "";
+    try { const al = this.roomAlias(this.liveTerms()); const raw = shared(PICK_KEY) ?? ""; pick = Object.hasOwn(al, raw) ? al[raw] : raw; } catch {}
+    const room = ch.po && pick === ch.po;
+    if (this.nav.channel === ch.id || room) this.nav = { section: "inbox", channel: null, thread: null }; // the channel on screen is gone: back to the Inbox
+    if (room) { try { setShared(PICK_KEY, ""); } catch {} } // the room shown moves on to another one
+  }
   openChEdit(ch, c) {
     this.chMenu = null;
     if (this.chDlg) { c.notify(); return; }
@@ -6362,7 +6393,7 @@ export default class Inbox extends View {
     const d = this.chDlg;
     if (!d || d.busy || d.mode !== "edit") return;
     const patch = { name: String(d.name.value() ?? "").trim(), desc: String(d.desc.value() ?? "") };
-    const seed = d.ch.po ? { name: d.ch.name, po: d.ch.po, space: d.ch.space ?? null } : null; // a room's plain row is not in the file yet: the file makes its record from this
+    const seed = this.chSeed(d.ch); // a room's plain row may not be in the file yet: the file makes its record from this (or finds the room's record by its po)
     const pre = updateChannel(cleanChannels(this.data?.channels), d.ch.id, patch, seed);
     if (pre.error) { d.error = pre.error; c.notify(); return; }
     d.busy = true;
@@ -6405,11 +6436,11 @@ export default class Inbox extends View {
     d.busy = true;
     d.error = "";
     c.notify();
-    const seed = d.ch.po ? [JSON.stringify({ name: d.ch.name, po: d.ch.po, space: d.ch.space ?? null })] : [];
-    this.chRun(["channel-del", d.ch.id, ...seed], c, (out, cx) => {
+    const sd = this.chSeed(d.ch);
+    this.chRun(["channel-del", d.ch.id, ...(sd ? [JSON.stringify(sd)] : [])], c, (out, cx) => {
       if (out.channel || out.removed) {
         this.chDlg = null;
-        if (this.nav.channel === d.ch.id) this.nav = { section: "inbox", channel: null, thread: null }; // the channel on screen is gone: back to the Inbox
+        this.chGone(d.ch);
         this.load(cx);
       } else { d.error = String(out.error || "채널을 지우지 못했습니다."); d.busy = false; }
     });
@@ -6419,7 +6450,7 @@ export default class Inbox extends View {
     const card = v_flex().id("ch-dlg").w(380).max_w_full().p(16).gap(10).rounded(10).bg(t.chrome).border(1).border_color(t.border).shadow_md().on_mouse_down("left", stop)
       .child(div().text_size(fz(14)).font_semibold().text_color(t.foreground).child(`‘#${d.ch.name}’ 채널을 지울까요?`))
       .child(div().text_size(fz(11)).text_color(t.dim).child(d.ch.po
-        ? "목록에서 숨깁니다. 연결된 PO의 대화 기록은 지우지 않으며, 그 PO가 다시 켜지면 채널이 다시 나타납니다."
+        ? "목록에서 숨깁니다. 연결된 PO의 대화 기록은 지우지 않습니다. PO가 켜져 있는 동안에는 그 방이 이름과 설명 없이 목록에 보입니다."
         : "채널의 이름과 설명이 지워집니다. 연결된 PO가 없어 대화 기록은 영향받지 않습니다."))
       .when(Boolean(d.error), (el) => el.child(div().text_size(fz(11)).text_color(t.blocked).child(d.error)))
       .child(h_flex().gap(8).justify_end()

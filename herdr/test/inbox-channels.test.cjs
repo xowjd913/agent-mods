@@ -494,3 +494,56 @@ test("#219 main.js: right-click menu, edit dialog, delete confirm and archive ar
   assert.match(body("chCreate"), /d\.mode\) return/); // the create path ignores the edit and delete dialogs
   assert.match(body("chCur"), /deletedRooms\(/);
 });
+
+const recP = (id, name, po, extra = {}) => ({ id, name, space: null, po, created: "", ...extra });
+test("updateChannel: deleting an aliased room tombstones every record of that room, so the older twin does not take its place", () => {
+  const list = [recP("A", "old", "A"), recP("B", "new", "B")];
+  const alias = { A: "B" }; // #192: A was merged into B
+  const seed = { name: "new", po: "B", space: null, alias };
+  const r = I.updateChannel(list, "B", { deleted: true }, seed);
+  assert.deepEqual(r.channels.map((c) => [c.id, Boolean(c.deleted)]), [["A", true], ["B", true]]);
+  assert.deepEqual(I.dedupeChannels(I.liveChannels(r.channels), alias), []); // nothing shows
+  assert.deepEqual(I.deletedRooms(r.channels, alias, []), ["B", "B"]); // and the room stays hidden while its PO is off
+  const other = I.updateChannel([...list, recP("C", "c", "C")], "B", { deleted: true }, seed);
+  assert.equal(other.channels.find((c) => c.id === "C").deleted, undefined); // another room is untouched
+  const bare = I.updateChannel(list, "B", { deleted: true }); // no alias: only itself
+  assert.equal(bare.channels.find((c) => c.id === "A").deleted, undefined);
+});
+test("updateChannel: a row whose id is not stored finds the record of its room by po (alias resolved, a tombstone revived) and never makes a second one", () => {
+  const alias = { A: "B" };
+  const seed = { name: "x", po: "B", space: null, alias };
+  const e = I.updateChannel([recP("ch-1", "stored", "A")], "B", { name: "renamed" }, seed);
+  assert.equal(e.channels.length, 1);
+  assert.deepEqual([e.channel.id, e.channel.po, e.channel.name], ["ch-1", "A", "renamed"]);
+  const t = I.updateChannel([recP("ch-1", "stored", "B", { deleted: true })], "B", { desc: "back" }, { name: "x", po: "B", space: null });
+  assert.equal(t.channels.length, 1);
+  assert.equal(t.channel.id, "ch-1");
+  assert.equal("deleted" in t.channel, false);
+  const live = I.updateChannel([recP("t", "t", "B", { deleted: true }), recP("l", "l", "B")], "zz", { name: "n" }, { name: "x", po: "B", space: null });
+  assert.equal(live.channel.id, "l"); // a live record is preferred over a tombstone
+  assert.match(I.updateChannel([], "q", { name: "x" }, { name: "x", po: "B", space: null }).error, /찾지 못/); // id and po differ and nothing is stored: still refused
+});
+test("channel-del / channel-edit CLI: the seed carries the alias, the file ends with every twin hidden", () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "chdel-"));
+  I.writeChannels(dir, [recP("A", "old", "A"), recP("B", "new", "B")]);
+  const r = I.updateChannelFile(dir, "B", { deleted: true }, { name: "new", po: "B", space: null, alias: { A: "B" } });
+  assert.equal(r.channel.deleted, true);
+  assert.deepEqual(I.readChannels(dir).map((c) => Boolean(c.deleted)), [true, true]);
+});
+test("#219 main.js: a delete sends the alias, clears the nav and the remembered pick of its room; a load older than a channel write keeps the newer list; the dialog text is true", () => {
+  assert.match(body("chSeed"), /alias: \{ \.\.\.alias \}/);
+  assert.match(body("chSave"), /this\.chSeed\(d\.ch\)/);
+  assert.match(body("chDelete"), /this\.chSeed\(d\.ch\)/);
+  assert.match(body("chDelete"), /this\.chGone\(d\.ch\)/);
+  const g = body("chGone");
+  assert.match(g, /this\.nav\.channel === ch\.id \|\| room/);
+  assert.match(g, /pick === ch\.po/);
+  assert.match(g, /setShared\(PICK_KEY, ""\)/);
+  assert.match(body("chRun"), /this\.chTick\+\+/);
+  const load = body("load");
+  assert.match(load, /const tick = this\.chTick/);
+  assert.match(load, /tick !== this\.chTick && Array\.isArray\(this\.data\?\.channels\)\) d\.channels = this\.data\.channels/);
+  const dlg = body("chDelDialog");
+  assert.ok(!dlg.includes("다시 켜지면"), "no false promise");
+  assert.match(dlg, /이름과 설명 없이/);
+});
