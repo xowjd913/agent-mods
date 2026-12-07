@@ -1,0 +1,158 @@
+// #219: a leader's thread inside a channel: grouping (threadsOf), the collapsed summary rows (threadRows) and the reply text (threadSendText).
+const test = require("node:test");
+const assert = require("node:assert/strict");
+const fs = require("node:fs");
+const path = require("node:path");
+const I = require("../mods/inbox/inbox.cjs");
+
+const MAIN = fs.readFileSync(path.join(__dirname, "../mods/inbox/main.js"), "utf8").replace(/\r\n/g, "\n");
+const CJS = fs.readFileSync(path.join(__dirname, "../mods/inbox/inbox.cjs"), "utf8").replace(/\r\n/g, "\n");
+const block = (s) => { const i = s.indexOf("// #219-threads:begin"), j = s.indexOf("// #219-threads:end"); assert.ok(i >= 0 && j > i); return s.slice(i, j); };
+
+const rep = (lead, ms, kind = "done", extra = {}) => ({ key: `l|${lead}|${ms}|${kind}`, who: `l:${lead}`, ms, ts: String(ms), leader: lead, it: { kind, ms, ts: String(ms), title: `${lead} ${kind}` }, ...extra });
+const me = (to, ms, text = "hi", extra = {}) => ({ key: `me|${ms}|${text}`, who: "me", id: `${ms}-`, ms, at: ms, text, to, kind: "chat", status: "sent", ...extra });
+
+test("threadsOf: 리더별로 묶고 최근 활동 순으로 놓는다", () => {
+  const th = I.threadsOf([rep("lead-a", 10), rep("lead-b", 20), rep("lead-a", 30), { key: "po|5", who: "po", ms: 5, text: "x", to: "" }]);
+  assert.deepEqual(th.map((t) => t.lead), ["lead-a", "lead-b"]);
+  assert.equal(th[0].reports, 2);
+  assert.equal(th[0].replies, 1);
+  assert.equal(th[0].last, 30);
+  assert.equal(th[0].head.ms, 30);
+  assert.equal(th[0].items.length, 2); // the PO's line without `to` / `about` is nobody's thread
+});
+
+test("threadsOf: 내 @ 말과 PO의 전달 답이 그 리더의 스레드에 들어간다", () => {
+  const th = I.threadsOf([rep("lead-a", 10), me("lead-a", 20), me("lead-b", 25), { key: "po|30", who: "po", ms: 30, text: "r", to: "lead-a" }, { key: "po|31", who: "po", ms: 31, text: "r", to: "", about: "lead-a" }]);
+  const a = th.find((t) => t.lead === "lead-a");
+  assert.deepEqual(a.items.map((e) => e.ms), [10, 20, 30, 31]);
+  assert.equal(a.replies, 3);
+  assert.ok(!th.some((t) => t.lead === "lead-b")); // a leader with no report has no thread row
+});
+
+test("threadsOf: 안 읽은 것은 리더·PO의 글만, 읽은 시각 뒤의 것만 센다", () => {
+  const entries = [rep("lead-a", 10), me("lead-a", 20), rep("lead-a", 30), { key: "w|lead-a", who: "l:lead-a", ms: 99, leader: "lead-a", waiting: "decision", wait: true }];
+  assert.equal(I.threadsOf(entries)[0].unread, 2);
+  assert.equal(I.threadsOf(entries, [], { "lead-a": 10 })[0].unread, 1);
+  assert.equal(I.threadsOf(entries, [], { "lead-a": 30 })[0].unread, 0);
+});
+
+test("threadsOf: 열린 결정 카드는 open 과 waiting 으로 드러난다", () => {
+  const th = I.threadsOf([rep("lead-a", 10, "decision", { waiting: "decision" }), rep("lead-b", 11)]);
+  const a = th.find((t) => t.lead === "lead-a"), b = th.find((t) => t.lead === "lead-b");
+  assert.equal(a.waiting, "decision");
+  assert.equal(a.open.length, 1);
+  assert.equal(b.waiting, "");
+  assert.deepEqual(b.open, []);
+});
+
+test("threadsOf: 채팅 기록 줄은 항목에 없을 때만 더해진다", () => {
+  const line = { id: "20-", ms: 20, at: 20, text: "yo", to: "lead-a", po: "p", kind: "chat", status: "sent" };
+  assert.equal(I.threadsOf([rep("lead-a", 10)], [line])[0].items.length, 2);
+  assert.equal(I.threadsOf([rep("lead-a", 10), me("lead-a", 20, "yo")], [line])[0].items.length, 2); // same id: not twice
+  assert.equal(I.threadsOf([rep("lead-a", 10)], [{ ...line, to: "" }])[0].items.length, 1); // no leader named
+});
+
+test("threadsOf: 빈 입력은 빈 목록", () => {
+  assert.deepEqual(I.threadsOf(), []);
+  assert.deepEqual(I.threadsOf([]), []);
+});
+
+test("threadRows: 리더의 보고가 한 줄 요약으로 접히고 열린 카드는 남는다", () => {
+  const entries = [rep("lead-a", 10), me("lead-a", 12), rep("lead-b", 15), rep("lead-a", 20, "decision", { waiting: "decision" }), rep("lead-a", 30)];
+  const rows = I.threadRows(entries, I.threadsOf(entries));
+  assert.deepEqual(rows.map((e) => e.key), ["me|12|hi", "th|lead-b", "l|lead-a|20|decision", "th|lead-a"]);
+  assert.equal(rows[3].who, "thread");
+  assert.equal(rows[3].lead, "lead-a");
+  assert.equal(rows[3].thread.reports, 3);
+  assert.equal(rows[3].ms, 30);
+});
+
+test("threadRows: 열린 카드가 가장 최근이면 요약 줄이 그 바로 아래에 온다", () => {
+  const entries = [rep("lead-a", 10), rep("lead-a", 20, "decision", { waiting: "decision" })];
+  assert.deepEqual(I.threadRows(entries, I.threadsOf(entries)).map((e) => e.key), ["l|lead-a|20|decision", "th|lead-a"]);
+});
+
+test("threadRows: 스레드가 없는 항목은 그대로 둔다", () => {
+  const entries = [rep("lead-a", 10), { key: "po|1", who: "po", ms: 1, text: "x" }];
+  assert.deepEqual(I.threadRows(entries, []).map((e) => e.key), entries.map((e) => e.key));
+  assert.deepEqual(I.threadRows(undefined, undefined), []);
+});
+
+test("threadSendText: 스레드 답은 @리더 를 앞에 붙여 보낸다", () => {
+  assert.equal(I.threadSendText("lead-x", "다음 단계 알려 줘"), "@lead-x 다음 단계 알려 줘");
+  assert.equal(I.threadSendText("lead-x", "  줄1\n줄2 "), "@lead-x 줄1\n줄2");
+  assert.equal(I.threadSendText("lead-x", "@lead-x 이미 부름"), "@lead-x 이미 부름");
+  assert.equal(I.threadSendText("lead-x", "@lead-x"), "@lead-x");
+  assert.equal(I.threadSendText("lead-x", "@lead-xy 다른 사람"), "@lead-x @lead-xy 다른 사람");
+  assert.equal(I.threadSendText("lead-x", "   "), "");
+  assert.equal(I.threadSendText("", "hi"), "");
+});
+
+test("threadSendText 결과는 parseMention 이 그 리더에게 가는 글로 읽는다", () => {
+  const p = I.parseMention(I.threadSendText("lead-x", "진행 상황?"), ["lead-x"]);
+  assert.deepEqual(p.to, ["lead-x"]);
+  assert.equal(p.text, "@lead-x 진행 상황?"); // the mention stays in the text the PO reads
+  assert.equal(p.empty, false);
+});
+
+test("#219-threads 블록은 main.js 와 inbox.cjs 가 같다", () => {
+  assert.equal(block(MAIN), block(CJS));
+});
+
+// ---- UI wiring (main.js read as text, syncRoom run in a fake desk)
+const grabM = (a, b) => { const i = MAIN.indexOf(a), j = MAIN.indexOf(b, i + a.length); assert.ok(i >= 0 && j > i, a); return MAIN.slice(i, j); };
+
+test("스레드 UI: view 는 UI 모드의 전체 채널에서만 묶고 threads 를 돌려준다", () => {
+  const vw = grabM("  view() {", "  markSeen() {");
+  assert.match(vw, /this\.mained && !solo && pick/);
+  assert.match(vw, /threads = threadsOf\(raw, /);
+  assert.match(vw, /if \(filter === "all" && !who\) keep = threadRows\(keep, threads\)/);
+  assert.match(vw, /entries, threads, asks:/);
+});
+
+test("스레드 UI: entryRow 머리줄은 그대로이고 thread 줄은 threadRow 로 간다", () => {
+  assert.ok(MAIN.includes("  entryRow(t, e, v, cx) {\n"));
+  assert.match(grabM("  entryRow(t, e, v, cx) {", "const id = tlId(e.key);"), /if \(e\.who === "thread"\) return this\.threadRow\(t, e, v, cx\);/);
+  const row = grabM("  threadRow(t, e, v, cx) {", "  openThread(lead, cx) {");
+  assert.match(row, /답 \$\{th\.replies\}개/);
+  assert.match(row, /th\.replies > 0/);
+  assert.match(row, /this\.openThread\(lead, c\)/);
+  assert.doesNotMatch(row, /#[0-9a-fA-F]{3,8}["'`]/); // no hard-coded colors
+});
+
+test("스레드 UI: threadView 는 ← 채널, 상태, 들여다보기, entryRow 로 그린 글, 자기 입력창을 가진다", () => {
+  const tv = grabM("  threadView(t, v, cx) {", "  moreRow(t, e) {");
+  assert.match(tv, /← 채널/);
+  assert.match(tv, /this\.closeThread\(c\)/);
+  assert.match(tv, /this\.peek\(s\)/);
+  assert.match(tv, /items\.map\(\(e\) => this\.entryRow\(t, e, v, cx\)\)/);
+  assert.match(tv, /this\.chatBox\(t, v\)/);
+  assert.doesNotMatch(tv, /hc\(|hcSend|deliver/); // never straight to the leader
+});
+
+test("스레드 UI: 스레드 입력은 @리더 글로 PO 에게 가고 리더가 없어도 스레드에 기록된다", () => {
+  const sc = grabM("  sendChat(c) {", "  // The chat footer:");
+  assert.match(sc, /threadSendText\(th, raw\)/);
+  assert.match(sc, /if \(th && !p\.to\.includes\(th\)\) p = \{ \.\.\.p, to: \[th, \.\.\.p\.to\] \}/);
+  assert.ok(sc.indexOf("chatTarget(terms, p.to, v.pick)") < sc.indexOf("p = { ...p, to: [th, ...p.to] }")); // the PO is chosen from the typed mentions
+  assert.doesNotMatch(sc, /hc\(["'`]send/);
+});
+
+test("스레드 UI: 열린 스레드는 방과 리더마다 자기 초안 칸을 쓴다 (nav 가 없으면 그대로)", () => {
+  const src = grabM("  syncRoom(pick) {", "  wipe(key, st) {");
+  const seen = [];
+  const Desk = new Function("swapDraft", "editCore", `return class D { ${src} diag() {} keep() {} }`)(
+    (map, from, to, cur) => { seen.push([from, to]); return { map, load: null }; },
+    () => ({}));
+  const mk = (nav) => { const d = new Desk(); d.nav = nav; d.chat = { value: () => "", content: () => "", selected_range: () => null, set_value() {}, set_selected_range() {} }; d.pics = []; d.roomDrafts = {}; d.picBusyBy = new Map(); d.mirror = new Map(); return d; };
+  const a = mk(undefined);
+  a.syncRoom("r1"); a.syncRoom("r2");
+  assert.deepEqual(seen.pop(), ["r1", "r2"]);
+  const b = mk({ thread: null });
+  b.syncRoom("r1"); b.nav = { thread: "lead-x" }; b.syncRoom("r1");
+  assert.deepEqual(seen.pop(), ["r1", "r1\u0001t:lead-x"]);
+  b.syncRoom("r1"); // another call with the thread still open does nothing
+  b.nav = { thread: null }; b.syncRoom("r1");
+  assert.deepEqual(seen.pop(), ["r1\u0001t:lead-x", "r1"]);
+});
