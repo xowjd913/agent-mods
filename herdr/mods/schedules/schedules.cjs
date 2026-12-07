@@ -458,6 +458,8 @@ function defaultDeps() {
     osNotify: (title, body) => osNotify(title, body),
     ghAccount: () => loadGhAccount(),
     claudeAccount: (cwd) => claudeAccountDir(WIN, cwd),
+    home: () => os.homedir(),
+    claudeConfig: (file) => { try { return JSON.parse(fs.readFileSync(file, "utf8")); } catch { return null; } },
   };
 }
 
@@ -626,6 +628,61 @@ function noticeBody(a, run, at, tz) {
   const reason = run.status === "완료" ? "" : clip(run.error, NOTICE_REASON_MAX);
   return reason ? `${head}\n${reason}` : head;
 }
+// ---------------------------------------------------------------- UI 모드(받은함) 안내 줄
+// 예약은 새 세션을 따로 열어 돌려서 UI 모드에는 보이지 않는다. 끝났거나 멈춘 결과를 받은함 파일(sched-<예약 id>.jsonl)에 한 줄 남긴다.
+// 받은함 모드는 선택 설치라 폴더가 없으면 만들지 않고 아무것도 쓰지 않는다. 폴더 규칙은 inbox.cjs의 inboxDir()와 같다.
+const inboxDir = () => process.env.HERDR_INBOX_DIR || path.join(os.homedir(), ".herdr-inbox");
+const PO_ID = /^[a-z0-9-]{1,40}$/;
+const PO_PICK_MAX = 5;
+const INBOX_ERROR_MAX = 200;
+const insidePath = (parent, child, win = WIN) => {
+  const norm = (p) => { const r = path.resolve(String(p)); return win ? r.toLowerCase() : r; };
+  const rel = path.relative(norm(parent), norm(child));
+  return rel === "" || (!rel.startsWith("..") && !path.isAbsolute(rel));
+};
+// 보고를 받을 PO id: 살아 있는 role=po 터미널의 po 라벨. 여러 개면 작업 폴더를 품은 PO(더 깊은 폴더 먼저), 없으면 첫 PO. 없으면 "" (받은함의 "PO 모름" 방).
+function pickPoId(deps, runFolder, cache) {
+  if (!cache.terminals) {
+    const listed = hcJson(deps, ["ls", "--json", "--label", "role=po"]);
+    cache.terminals = (Array.isArray(listed && listed.terminals) ? listed.terminals : []).filter((t) => t && typeof t.address === "string" && (t.state === undefined || t.state === "live"));
+    cache.ids = new Map();
+  }
+  const depth = (t) => (typeof t.cwd === "string" && runFolder && insidePath(t.cwd, runFolder) ? path.resolve(t.cwd).length : -1);
+  const ordered = cache.terminals.map((t, i) => ({ t, i, d: depth(t) })).sort((x, y) => y.d - x.d || x.i - y.i).slice(0, PO_PICK_MAX);
+  for (const { t } of ordered) {
+    if (!cache.ids.has(t.address)) {
+      const got = getTerminal(deps, t.address);
+      const id = String(got && got.labels && got.labels.po || "").trim();
+      cache.ids.set(t.address, PO_ID.test(id) ? id : "");
+    }
+    if (cache.ids.get(t.address)) return cache.ids.get(t.address);
+  }
+  return "";
+}
+function inboxLine(deps, a, run, kind, at, cache) {
+  const body = [`상태: ${kind.word}`, run.terminalName ? `터미널: ${run.terminalName}` : "", run.status !== "완료" && run.error ? `이유: ${clip(run.error, INBOX_ERROR_MAX)}` : ""].filter(Boolean).join("\n");
+  const line = { v: 1, ts: new Date(at).toISOString(), leader: `sched-${a.id}`, terminal: run.terminal ?? "", kind: kind.problem ? "stop" : "done", title: `[예약] ${clip(a.name, 40) || "(이름 없음)"} · ${kind.word}`, body, link: "" };
+  let po = "";
+  try { po = pickPoId(deps, run.worktree || (a.folder && a.folder.path) || "", cache); } catch {}
+  if (po) line.po = po;
+  return line;
+}
+// 받은함 폴더가 있을 때만 이어 쓴다(마지막 줄이 줄바꿈으로 끝나지 않았으면 먼저 붙인다). 실패해도 실행 기록은 막지 않는다.
+function writeInboxNotice(deps, a, run, kind, at, cache) {
+  try {
+    const dir = inboxDir();
+    if (!isDir(dir)) return false;
+    const file = path.join(dir, `sched-${a.id}.jsonl`);
+    let lead = "";
+    try {
+      const size = fs.statSync(file).size;
+      if (size > 0) { const fd = fs.openSync(file, "r"); const b = Buffer.alloc(1); fs.readSync(fd, b, 0, 1, size - 1); fs.closeSync(fd); if (b[0] !== 10) lead = "\n"; }
+    } catch {}
+    fs.appendFileSync(file, `${lead}${JSON.stringify(inboxLine(deps, a, run, kind, at, cache))}\n`, { mode: 0o600 });
+    return true;
+  } catch { return false; }
+}
+
 // 끝났거나 멈춘 기록 중 아직 알리지 않은 것을 모아 한 번씩만 알린다.
 // 기록에 notified=<상태>를 먼저 남기고 보내므로, 같은 결과는 tick이 몇 번 돌아도 한 번만 나간다(최대 한 번).
 // 다시 실행 중으로 돌아가면 notified를 지워서(refreshRun) 다음 결과를 또 알린다.
@@ -647,8 +704,10 @@ function collectNotices(deps, now) {
   // 한 번에 다 못 보내면 가장 새 알림 NOTIFY_MAX_PER_TICK건을 보내고, 오래된 것은 "N건 더" 하나로 접는다. 접힌 것도 알린 것으로 표시한다.
   found.sort((x, y) => y.at - x.at);
   const notices = [];
+  const poCache = {};
   for (const { a, run, kind, at } of found) {
     patchRun(run.id, { notified: run.status });
+    writeInboxNotice(deps, a, run, kind, at, poCache); // OS 알림과 같은 기준: 접힌 건도 받은함에는 남긴다
     if (notices.length >= NOTIFY_MAX_PER_TICK) continue;
     const tz = a.timezone || localZone();
     notices.unshift({ runId: run.id, automationId: a.id, name: a.name, status: run.status, title: noticeTitle(a.name, kind.word), body: noticeBody(a, run, at, tz), level: kind.level, terminal: run.terminal ?? null });
@@ -796,6 +855,35 @@ function claudeAccountDir(win = WIN, cwd = null) {
   return { dir: null, warning: null };
 }
 
+// ---------------------------------------------------------------- 폴더 신뢰 경고(Claude 전용, 저장을 막지 않는다)
+// Claude는 홈 폴더의 신뢰를 기억하지 않아 매 실행이 신뢰 화면에서 멈추고, 신뢰한 적 없는 폴더도 같다. 신뢰는 그 폴더나 윗 폴더의 hasTrustDialogAccepted로 본다.
+const TRUST_HOME_WARN = "홈 폴더는 Claude가 폴더 신뢰를 기억하지 않아 실행할 때마다 신뢰 화면에서 멈춥니다. 다른 폴더를 고르세요.";
+const TRUST_NEW_WARN = "Claude가 아직 신뢰한 적 없는 폴더라 실행하면 폴더 신뢰 화면에서 멈춥니다. 먼저 이 폴더에서 Claude를 한 번 열어 신뢰를 허용하세요.";
+const normPath = (p, win) => { const r = path.resolve(String(p)); return win ? r.toLowerCase() : r; };
+// config: 읽은 Claude 설정(.claude.json). 읽지 못했거나 projects가 없으면 알 수 없으므로 경고하지 않는다(홈 폴더는 설정과 상관없이 경고).
+function trustWarning(folder, home, config, win = WIN) {
+  if (typeof folder !== "string" || !folder.trim()) return null;
+  const start = normPath(folder, win), homeDir = home ? normPath(home, win) : "";
+  if (homeDir && start === homeDir) return TRUST_HOME_WARN;
+  const projects = config && typeof config === "object" ? config.projects : null;
+  if (!projects || typeof projects !== "object") return null;
+  const trusted = new Set(Object.keys(projects).filter((k) => projects[k] && projects[k].hasTrustDialogAccepted === true).map((k) => normPath(k, win)));
+  for (let dir = start; dir !== homeDir && dir !== path.dirname(dir); dir = path.dirname(dir)) if (trusted.has(dir)) return null;
+  return TRUST_NEW_WARN;
+}
+// 예약 하나의 경고 목록. 새 워크트리 방식은 워크트리가 저장소 본 폴더 아래에 생기므로 본 폴더를 본다. 읽기에 실패하면 빈 목록.
+function trustWarnings(a, deps, readConfig = deps.claudeConfig) {
+  try {
+    if (!a || a.program !== "claude" || !a.folder || typeof a.folder.path !== "string" || !a.folder.path.trim() || typeof readConfig !== "function") return [];
+    const base = a.folder.mode === "worktree" ? (repoInfo(deps, a.folder.path) ?? { main: a.folder.path }).main : a.folder.path;
+    const ca = deps.claudeAccount ? deps.claudeAccount(base) : { dir: null };
+    const configDir = (ca && ca.dir) || process.env.CLAUDE_CONFIG_DIR;
+    const file = configDir ? path.join(configDir, ".claude.json") : path.join(deps.home ? deps.home() : os.homedir(), ".claude.json");
+    const w = trustWarning(base, deps.home ? deps.home() : os.homedir(), readConfig(file));
+    return w ? [w] : [];
+  } catch { return []; }
+}
+
 // claudeDir 는 macOS·Linux 에서만 적용한다(env 로 넘긴다). Windows 에서는 적용하지 못하므로 절대 넣지 않는다.
 function launchArgs(a, name, cwd, extraEnv = {}, claudeDir = null, win = WIN) {
   const argv = [];
@@ -905,7 +993,10 @@ function execute(runId, deps = defaultDeps()) {
     patchRun(runId, { terminal, terminalName: name });
     // 첫 프롬프트는 인자로 넘기지 않는다(멈춘 적이 있다). 입력창이 열리면(idle) 보낸다.
     const ready = waitIdle(deps, terminal);
-    if (ready.state === "blocked") return finish({ status: "입력 대기", error: "시작 화면(폴더 신뢰·권한·질문)에서 멈췄습니다. 터미널에서 직접 답해야 합니다." });
+    if (ready.state === "blocked") {
+      const atHome = a.program === "claude" && trustWarning(cwd, deps.home ? deps.home() : os.homedir(), null) === TRUST_HOME_WARN;
+      return finish({ status: "입력 대기", error: `시작 화면(폴더 신뢰·권한·질문)에서 멈췄습니다. ${atHome ? "홈 폴더는 Claude가 폴더 신뢰를 기억하지 않아 실행할 때마다 멈춥니다. 다른 폴더로 바꾸세요." : "터미널에서 직접 답해야 합니다."}` });
+    }
     if (ready.state === "gone") return finish({ status: "실패", error: "프로그램이 시작하자마자 끝났습니다. 설치와 로그인을 확인하세요." });
     if (ready.state !== "idle") return finish({ status: "실패", error: ready.state === "error" ? "프로그램이 시작 중 오류를 알렸습니다." : "시작 후 90초가 지나도 입력 준비 상태가 되지 않았습니다." });
     const err = sendPrompt(deps, terminal, a.prompt);
@@ -949,7 +1040,9 @@ function view(a, runs, now) {
 function list(deps = defaultDeps()) {
   const now = deps.now();
   const store = loadAutos(), runs = loadRuns();
-  return { ok: true, now, timezone: localZone(), automations: store.automations.map((a) => view(a, runs, now)) };
+  const configs = new Map(); // 같은 설정 파일은 한 번만 읽는다
+  const readConfig = (file) => { if (!configs.has(file)) configs.set(file, deps.claudeConfig ? deps.claudeConfig(file) : null); return configs.get(file); };
+  return { ok: true, now, timezone: localZone(), automations: store.automations.map((a) => ({ ...view(a, runs, now), warnings: trustWarnings(a, deps, readConfig) })) };
 }
 function validate(input, deps = defaultDeps()) {
   const now = deps.now();
@@ -961,7 +1054,8 @@ function validate(input, deps = defaultDeps()) {
       next = nextTimes(compile(input.schedule, tz, input.createdAt ?? now), tz, now, 3);
     } catch {}
   }
-  return { ok: errors.length === 0, errors, next, summary: input && input.schedule ? describe({ ...input, timezone: input.timezone || localZone() }) : "" };
+  const warnings = errors.length === 0 ? trustWarnings(input, deps) : [];
+  return { ok: errors.length === 0, errors, warnings, next, summary: input && input.schedule ? describe({ ...input, timezone: input.timezone || localZone() }) : "" };
 }
 function save(input, deps = defaultDeps()) {
   const now = deps.now();
@@ -1003,7 +1097,7 @@ function save(input, deps = defaultDeps()) {
       store.automations.push(saved);
     }
     writeJson(AUTOS_FILE, store);
-    return { ok: true, automation: view(saved, loadRuns(), now) };
+    return { ok: true, automation: view(saved, loadRuns(), now), warnings: trustWarnings(saved, deps) };
   });
 }
 function remove(id) {
@@ -1321,7 +1415,7 @@ function main(argv) {
 module.exports = {
   ScheduleError, compile, nextAfter, nextTimes, latestIn, describe, validateAutomation, zonedToUtc, partsOf, localZone,
   tick, collectNotices, osNotifyCommand, execute, runNow, refreshRun, launchArgs, slugOf, stamp, claimRun, list, validate, save, remove, toggle, nextCmd, options, codexModels, branchOptions,
-  defaultDeps, claudeAccountDir, loadGhAccount, accountEnv, syncStatus, setSyncRepo, record, importFromRepo, normRemote,
+  trustWarning, trustWarnings, writeInboxNotice, pickPoId, defaultDeps, claudeAccountDir, loadGhAccount, accountEnv, syncStatus, setSyncRepo, record, importFromRepo, normRemote,
   paths: { STORE_DIR, AUTOS_FILE, RUNS_FILE, SETTINGS_FILE },
 };
 if (require.main === module) main(process.argv.slice(2));
