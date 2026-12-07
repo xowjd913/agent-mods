@@ -6208,7 +6208,7 @@ export default class Inbox extends View {
     const space = ch?.space ? (this.liveSpaces() ?? []).find((s) => s.id === ch.space) : null;
     const gone = spaceMissing(ch, this.spaceIds(ch, this.liveTerms()));
     return v_flex().id("nav-body").flex_1().min_w(0).min_h(0).h_full()
-      .child(h_flex().flex_none().h(fz(30)).px(14).gap(6).items_center().border_b(1).border_color(t.border)
+      .child(h_flex().flex_none().h(fz(44)).px(16).gap(8).items_center().border_b(1).border_color(t.border)
         .child(div().min_w(0).truncate().text_size(fz(13)).font_semibold().text_color(t.foreground).child(ch ? `# ${ch.name}` : "채널"))
         .child(div().flex_none().text_size(fz(10.5)).text_color(t.dim).child(space ? `스페이스 ${space.name}` : ch?.space ? "" : "스페이스 없음"))
         .when(gone, (el) => el.child(this.tag(t, "스페이스 연결 안 됨", "dim")))
@@ -6340,28 +6340,32 @@ export default class Inbox extends View {
   }
   // The head line of the Agents panel and the Inbox view.
   navHead(t, title, sub) {
-    return h_flex().flex_none().h(fz(30)).px(14).gap(6).items_center().border_b(1).border_color(t.border)
-      .child(div().min_w(0).truncate().text_size(fz(13)).font_semibold().text_color(t.foreground).child(title))
+    return h_flex().flex_none().h(fz(44)).px(16).gap(8).items_center().border_b(1).border_color(t.border)
+      .child(div().min_w(0).truncate().text_size(fz(14)).font_semibold().text_color(t.foreground).child(title))
       .when(Boolean(sub), (el) => el.child(div().flex_none().text_size(fz(10.5)).text_color(t.dim).child(sub)));
   }
-  // The Agents panel: the live leaders of the selected channel (read only): name, state, the waiting mark and the title of the latest report. A click shows its terminal.
+  // The Agents panel (read only): the head, one row per live leader (agentRow), then agentsExtra (the append point for more sections).
   agentsPanel(t, v) {
     const { sel } = this.chCur(v);
     const list = sel ? channelLeaders(sel, v.terms, this.data?.leaders, namesMemo(), this.roomAlias(v.terms)) : [];
-    const body = v_flex().id("agents-list").flex_1().min_h(0).overflow_y_scrollbar().p(8).gap(4);
-    const rows = list.map((a) => {
-      const state = a.waiting ? this.tag(t, (KIND[a.waiting] ?? KIND.other)[0] + " 대기", "blocked") : a.working ? this.tag(t, "작업 중", "working") : this.tag(t, "쉬는 중", "dim");
-      return h_flex().id(`agent-${a.id}`).flex_none().min_h(fz(48)).px(8).py(6).gap(10).items_center().rounded(8).cursor_pointer().on_mouse_down("left", stop)
-        .bg(t.raised).hover((s) => s.bg(t.hover)).on_click((_e, c) => { this.peek({ leader: a.id, terminal: a.address }); c.notify(); }).tooltip("눌러서 이 리더의 터미널 보기")
-        .child(this.circle(t, tint(t, a.id), initial(a.label)))
-        .child(v_flex().flex_1().min_w(0).gap(2)
-          .child(h_flex().gap(6).items_center().child(div().min_w(0).truncate().text_size(fz(12.5)).font_semibold().text_color(t.foreground).child(a.label)).child(state))
-          .child(div().min_w(0).truncate().text_size(fz(11)).text_color(t.dim).child(a.title || "아직 보고가 없습니다")))
-        .when(a.ms > 0, (el) => el.child(div().flex_none().text_size(fz(10.5)).text_color(t.dim).child(clock(a.ms))));
-    });
+    const body = v_flex().id("agents-list").flex_1().min_h(0).overflow_y_scrollbar().p(10).gap(6);
+    const rows = list.map((a) => this.agentRow(t, a));
     return v_flex().id("nav-body").flex_1().min_w(0).min_h(0).h_full()
-      .child(this.navHead(t, sel ? `# ${sel.name}` : "에이전트", `에이전트 ${list.length}명`))
-      .child(rows.length ? body.children(rows) : body.child(div().p(6).text_size(fz(12)).text_color(t.dim).child(sel?.po ? "이 채널에는 지금 열려 있는 에이전트가 없습니다." : "이 채널에는 PO가 없어 에이전트도 없습니다.")));
+      .child(this.agentsHead(t, sel, list.length))
+      .child(rows.length ? body.children(rows) : body.child(div().p(6).text_size(fz(12)).text_color(t.dim).child(sel?.po ? "이 채널에는 지금 열려 있는 에이전트가 없습니다." : "이 채널에는 PO가 없어 에이전트도 없습니다.")))
+      .when(Boolean(this.agentsExtra(t, v)), (el) => el.child(this.agentsExtra(t, v)));
+  }
+  agentsHead(t, sel, n) { return this.navHead(t, sel ? `# ${sel.name}` : "에이전트", `에이전트 ${n}명`); }
+  agentsExtra(t, v) { return null; }
+  agentRow(t, a) {
+    const state = a.waiting ? this.tag(t, (KIND[a.waiting] ?? KIND.other)[0] + " 대기", "blocked") : a.working ? this.tag(t, "작업 중", "working") : this.tag(t, "쉬는 중", "dim");
+    return h_flex().id(`agent-${a.id}`).flex_none().min_h(fz(52)).px(10).py(8).gap(10).items_center().rounded(10).cursor_pointer().on_mouse_down("left", stop)
+      .bg(t.raised).border(1).border_color(t.border).hover((s) => s.bg(t.hover)).on_click((_e, c) => { this.peek({ leader: a.id, terminal: a.address }); c.notify(); }).tooltip("눌러서 이 리더의 터미널 보기")
+      .child(this.circle(t, tint(t, a.id), initial(a.label)))
+      .child(v_flex().flex_1().min_w(0).gap(2)
+        .child(h_flex().gap(6).items_center().child(div().min_w(0).truncate().text_size(fz(12.5)).font_semibold().text_color(t.foreground).child(a.label)).child(state))
+        .child(div().min_w(0).truncate().text_size(fz(11)).text_color(t.dim).child(a.title || "아직 보고가 없습니다")))
+      .when(a.ms > 0, (el) => el.child(div().flex_none().text_size(fz(10.5)).text_color(t.dim).child(clock(a.ms))));
   }
   // The Inbox (#219: a to-do list): {rows, past, unread}. `rows` = the leaders waiting on the person or live (inboxSplit; liveness = the Agents panel's leaders),
   // `past` = the newest finished threads (the "지난 스레드" fold), `unread` = what `rows` hold unread (the 받은함 pill). Each channel's timeline and threads come from
@@ -6416,7 +6420,7 @@ export default class Inbox extends View {
     const on = open ? `${this.nav.channel}|${this.nav.thread}` : "";
     const item = (r, faded = false) => {
       const sel = r.key === on, kind = r.waiting ? (KIND[r.waiting] ?? KIND.other)[0] : "";
-      return h_flex().id(`inbt-${tlId(r.key)}`).flex_none().px(10).py(7).gap(8).items_center().rounded(8).cursor_pointer().on_mouse_down("left", stop)
+      return h_flex().id(`inbt-${tlId(r.key)}`).flex_none().px(12).py(9).gap(10).items_center().rounded(10).cursor_pointer().on_mouse_down("left", stop)
         .bg(sel ? t.selected : t.chrome).hover((s) => s.bg(sel ? t.selected : t.hover)).on_click((_e, c) => this.openInboxItem(r, c)).tooltip("눌러서 이 스레드를 오른쪽에 열기")
         .when(faded && !sel, (s) => s.opacity(0.75))
         .child(this.avatar(t, r.lead))
@@ -6432,9 +6436,9 @@ export default class Inbox extends View {
             .when(!faded && r.unread > 0, (el) => el.child(this.navPill(t, String(r.unread), t.working))))); // a finished thread's unread is not a to-do
     };
     const pastOpen = this.inPast || past.some((r) => r.key === on); // the opened thread stays visible in its fold
-    const fold = h_flex().id("inbox-past").flex_none().h(fz(30)).mt(6).px(10).gap(6).items_center().rounded(8).cursor_pointer().on_mouse_down("left", stop)
+    const fold = h_flex().id("inbox-past").flex_none().h(fz(30)).mt(6).px(10).gap(6).items_center().rounded(6).cursor_pointer().on_mouse_down("left", stop)
       .hover((s) => s.bg(t.hover)).on_click((_e, c) => { this.inPast = !pastOpen; c.notify(); }).tooltip(`끝난 리더의 최근 스레드 ${INBOX_PAST_MAX}개까지 (더 오래된 것은 채널에서 봅니다)`)
-      .child(div().flex_none().text_size(fz(10)).text_color(t.dim).child(pastOpen ? "▾" : "▸"))
+      .child(svg(ICON(pastOpen ? "chevron-down" : "chevron-right")).size(fz(12)).text_color(t.dim).flex_none())
       .child(div().flex_1().min_w(0).truncate().text_size(fz(11)).font_semibold().text_color(t.dim).child(`지난 스레드 ${past.length}개`));
     const body = v_flex().id("inbox-all").flex_1().min_h(0).overflow_y_scrollbar().p(8).gap(2)
       .children(rows.map((r) => item(r)))
@@ -6512,8 +6516,8 @@ export default class Inbox extends View {
     const chip = (id, label, on) => div().id(`chsp-${id || "none"}`).flex_none().max_w(200).truncate().h(fz(24)).px(10).rounded(12).flex().items_center().cursor_pointer().text_size(fz(11.5)).on_mouse_down("left", stop)
       .bg(on ? t.selected : t.raised).border(1).border_color(on ? t.foreground + "40" : t.border).text_color(on ? t.foreground : t.muted)
       .hover((x) => x.bg(t.hover).text_color(t.foreground)).on_click((_e, c) => { d.space = id; c.notify(); }).child(label);
-    const card = v_flex().id("ch-dlg").w(380).max_w_full().p(16).gap(10).rounded(10).bg(t.chrome).border(1).border_color(t.border).shadow_md().on_mouse_down("left", stop)
-      .child(div().text_size(fz(14)).font_semibold().text_color(t.foreground).child("새 채널"))
+    const card = v_flex().id("ch-dlg").w(420).max_w_full().p(20).gap(12).rounded(12).bg(t.chrome).border(1).border_color(t.border).shadow_md().on_mouse_down("left", stop)
+      .child(div().text_size(fz(15)).font_semibold().text_color(t.foreground).child("새 채널"))
       .child(div().text_size(fz(11)).text_color(t.dim).child("이름"))
       .child(Input.new(d.name).h(fz(30)).px(8).items_center().rounded(6).border(1).border_color(t.input).bg(t.background).text_size(fz(12)).text_color(t.foreground))
       .child(div().text_size(fz(11)).text_color(t.dim).child("스페이스"))
@@ -6551,12 +6555,14 @@ export default class Inbox extends View {
   chMenuView(t, v, ch, st) {
     const items = channelMenuItems(ch, { live: st.live, canArchive: Boolean(v.tabs.find((x) => x.id === ch.po)?.canArchive) });
     const act = { edit: (c) => this.openChEdit(ch, c), archive: (c) => this.chArchive(ch, true, c), restore: (c) => this.chArchive(ch, false, c), delete: (c) => this.openChDel(ch, c) };
-    return v_flex().id(`ch-menu-${ch.id}`).flex_none().mx(6).p(4).gap(1).rounded(8).bg(t.raised).border(1).border_color(t.border).shadow_md()
+    const ico = { edit: "edit", archive: "archive", restore: "restore", delete: "trash" };
+    const mark = (it, c) => svg(OWN(ico[it.id] ?? "more")).size(fz(14)).text_color(c).flex_none();
+    return v_flex().id(`ch-menu-${ch.id}`).flex_none().mx(6).p(4).gap(1).rounded(8).bg(t.popover ?? t.raised).border(1).border_color(t.border).shadow_md()
       .on_mouse_down("left", stop).on_mouse_down_out((_e, c) => this.closeChMenu(c, ch.id))
       .children(items.map((it) => it.disabled
-        ? div().id(`ch-menu-${it.id}`).h(fz(26)).px(8).rounded(6).flex().items_center().text_size(fz(12)).text_color(t.dim).opacity(0.5).tooltip(it.disabled).on_mouse_down("left", stop).child(it.label)
-        : div().id(`ch-menu-${it.id}`).h(fz(26)).px(8).rounded(6).flex().items_center().cursor_pointer().text_size(fz(12)).text_color(it.id === "delete" ? t.blocked : t.foreground)
-          .on_mouse_down("left", stop).hover((s) => s.bg(t.hover)).on_click((_e, c) => { this.chMenu = null; act[it.id](c); }).child(it.label)));
+        ? div().id(`ch-menu-${it.id}`).h(fz(28)).px(8).gap(8).rounded(6).flex().items_center().text_size(fz(12)).text_color(t.dim).opacity(0.5).tooltip(it.disabled).on_mouse_down("left", stop).child(mark(it, t.dim)).child(it.label)
+        : div().id(`ch-menu-${it.id}`).h(fz(28)).px(8).gap(8).rounded(6).flex().items_center().cursor_pointer().text_size(fz(12)).text_color(it.id === "delete" ? t.blocked : t.foreground)
+          .on_mouse_down("left", stop).hover((s) => s.bg(t.hover)).on_click((_e, c) => { this.chMenu = null; act[it.id](c); }).child(mark(it, it.id === "delete" ? t.blocked : t.muted)).child(it.label)));
   }
   // Escape closes the open row menu or dialog (it reaches here while something inside the shell has the focus).
   navKey(e, c) {
@@ -6610,7 +6616,7 @@ export default class Inbox extends View {
   chEditDialog(t) {
     const d = this.chDlg;
     const field = (state) => Input.new(state).h(fz(30)).px(8).items_center().rounded(6).border(1).border_color(t.input).bg(t.background).text_size(fz(12)).text_color(t.foreground);
-    const card = v_flex().id("ch-dlg").w(380).max_w_full().p(16).gap(10).rounded(10).bg(t.chrome).border(1).border_color(t.border).shadow_md().on_mouse_down("left", stop)
+    const card = v_flex().id("ch-dlg").w(420).max_w_full().p(20).gap(12).rounded(12).bg(t.chrome).border(1).border_color(t.border).shadow_md().on_mouse_down("left", stop)
       .child(div().text_size(fz(14)).font_semibold().text_color(t.foreground).child("채널 편집"))
       .child(div().text_size(fz(11)).text_color(t.dim).child("이름"))
       .child(field(d.name))
@@ -6651,7 +6657,7 @@ export default class Inbox extends View {
   }
   chDelDialog(t) {
     const d = this.chDlg;
-    const card = v_flex().id("ch-dlg").w(380).max_w_full().p(16).gap(10).rounded(10).bg(t.chrome).border(1).border_color(t.border).shadow_md().on_mouse_down("left", stop)
+    const card = v_flex().id("ch-dlg").w(420).max_w_full().p(20).gap(12).rounded(12).bg(t.chrome).border(1).border_color(t.border).shadow_md().on_mouse_down("left", stop)
       .child(div().text_size(fz(14)).font_semibold().text_color(t.foreground).child(`‘#${d.ch.name}’ 채널을 지울까요?`))
       .child(div().text_size(fz(11)).text_color(t.dim).child(d.ch.po
         ? "목록에서 숨깁니다. 연결된 PO의 대화 기록은 지우지 않습니다. PO가 켜져 있는 동안에는 그 방이 이름과 설명 없이 목록에 보입니다."
@@ -7427,7 +7433,7 @@ export default class Inbox extends View {
     const room = v_flex().id("chat-area").flex_1().min_w(0).min_h(0)
       .on_drop((ev, c) => this.dropPics(ev?.paths, c)) // the whole open room takes a drop (message list + input box, not the room list); it joins the open room's box
       .when(!strip, (el) => el.h_full()) // beside the rooms the column must fill the row (h_flex centers children)
-      .when(!strip && Boolean(head), (el) => el.child(h_flex().flex_none().h(fz(30)).px(14).gap(6).items_center().border_b(1).border_color(t.border)
+      .when(!strip && Boolean(head), (el) => el.child(h_flex().flex_none().h(fz(44)).px(16).gap(8).items_center().border_b(1).border_color(t.border)
         .child(div().min_w(0).truncate().text_size(fz(13)).font_semibold().text_color(t.foreground).child(head))
         .when(Boolean(poModel), (el) => el.child(div().flex_none().max_w(130).truncate().text_size(fz(10)).text_color(t.dim).tooltip("실행 중인 모델(세션 기록의 마지막 응답 기준)").child(poModel)))
         .child(div().flex_none().text_size(fz(10.5)).text_color(t.dim).child(curRoom?.off ? "PO 꺼짐" : v.pick === PO_OTHER ? "채팅 없음" : v.solo ? "터미널" : `리더 ${v.choices?.length ?? 0}명`))
