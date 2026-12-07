@@ -1502,6 +1502,83 @@ function mentionQuery(text, cursor, tokens = []) {
   if (tokens.some((t) => start >= t.range.start && start < t.range.end)) return null;
   return { start, end: cursor, query: m[2] };
 }
+// #212: the "/command" being typed at the start of the box (offsets into the box text), or null. Only the first word counts: a "/" later in the text is a path.
+function slashQuery(text, cursor) {
+  const m = /^(\s*)\/(\S*)$/.exec(String(text ?? "").slice(0, cursor));
+  return m ? { start: m[1].length, end: cursor, query: m[2] } : null;
+}
+// #212: the menu rows for a typed "/query": names that start with it first, then those that contain it (case-insensitive), at most `max`.
+function slashMenu(cmds, query = "", max = 8) {
+  const q = String(query ?? "").toLowerCase();
+  const rows = (cmds ?? []).map((c) => ({ id: c.name, label: c.name, sub: c.desc ?? "", kind: "slash", at: c.name.toLowerCase().indexOf(q) })).filter((r) => r.at >= 0);
+  return [...rows.filter((r) => r.at === 0), ...rows.filter((r) => r.at > 0)].slice(0, max).map(({ at, ...r }) => r);
+}
+// #212: the built-in command (lowercase, as typed) the text starts with, else "". The desk sends it like any line and does NOT block it; the PO terminal runs it and
+// shows the result (often a panel that takes every key until it is closed) only there, so the desk opens the terminal preview after such a send. `own` names the
+// account/project/plugin commands of the room: a command of the same name there is theirs, not the built-in. Every SLASH_BUILTIN name is in this set.
+const SLASH_NATIVE = new Set(["clear", "compact", "init", "review", "model", "cost", "usage", "context", "help", "memory", "resume", "status", "config", "settings", "mcp", "agents", "hooks",
+  "permissions", "plugin", "plugins", "login", "logout", "doctor", "export", "bug", "feedback", "terminal-setup", "release-notes", "rewind", "theme",
+  "statusline", "ide", "upgrade", "privacy-settings", "output-style", "todos", "tasks", "skills", "keybindings", "add-dir", "vim", "effort", "fast",
+  "sandbox", "remote-control", "exit", "quit"]);
+function slashNative(text, own = []) {
+  const m = /^\s*\/([^\s/]+)(?:\s|$)/.exec(String(text ?? ""));
+  const name = m ? m[1].toLowerCase() : "";
+  return name && SLASH_NATIVE.has(name) && !(own ?? []).some((n) => String(n).toLowerCase() === name) ? name : "";
+}
+// The terminal preview of the desk (#212): how many lines of the PO terminal it shows (`hc read --lines`), how often it is read again while open, and the line it
+// says when a send did not get into the PO's input (a window of the terminal may be holding the keys).
+const TERM_PREVIEW_LINES = 40, TERM_PREVIEW_MS = 2000;
+const TERM_STUCK_HINT = "PO 터미널에 창이 떠 있으면 글이 들어가지 않습니다 — 터미널 보기에서 확인하고 Esc 보내기로 닫은 뒤 다시 보내세요.";
+// The last `max` lines of a terminal read: CR and control characters (tab kept) dropped, blank lines at the end cut.
+function termTail(text, max = TERM_PREVIEW_LINES) {
+  const lines = String(text ?? "").replace(/\r\n?/g, "\n").replace(/[\u0000-\u0008\u000b-\u001f\u007f]/g, "").split("\n");
+  while (lines.length && !lines[lines.length - 1].trim()) lines.pop();
+  return lines.slice(-Math.max(1, Number(max) || TERM_PREVIEW_LINES));
+}
+// Why the preview's "Esc 보내기" sends nothing ("" when it can): the terminal must be known and running, and not working (Esc would stop its turn). Same safety as remoteClose.
+function termEscBlock(term) {
+  if (!term) return "PO 터미널의 상태를 읽지 못해 Esc를 보내지 않았습니다";
+  if (!term.live) return "PO 터미널이 실행 중이 아니라 Esc를 보내지 않았습니다";
+  if (term.status === "working") return "PO가 일하는 중이라 Esc를 보내지 않았습니다(Esc가 작업을 멈춥니다)";
+  return "";
+}
+// #212: the interactive PO terminal as a floating window (Herdr openOverlay {kind: "window"} with a layout of a small bar + a `{terminal: <address>}` block). Esc goes to a terminal block
+// (agents use it), so the bar (this mod, props {mode: "termbar"}) has the way to close. The block takes the terminal's `address` (terminals() record: "t7", "<machine>/t7").
+const TERM_WIN_KEY = "inbox-po-term", TERM_WIN_W = 0.6, TERM_WIN_H = 0.7, TERM_BAR_PX = 30;
+const TERM_WINDOW_HINT = "PO 터미널 창을 띄웠습니다 — 떠 있는 선택창이 있으면 그 창에서 Esc로 닫은 뒤 글을 다시 보내세요.";
+// The overlay spec for one terminal record (null without an address: nothing to show). `title` is the bar's PO name.
+function termWindowSpec(term, title = "") {
+  const address = String(term?.address ?? "").trim();
+  if (!address) return null;
+  const name = String(title ?? "").trim().slice(0, 60) || address;
+  return {
+    kind: "window", key: TERM_WIN_KEY, width: TERM_WIN_W, height: TERM_WIN_H,
+    layout: { type: "column", children: [
+      { type: "block", size: { px: TERM_BAR_PX }, content: { mod: "inbox", props: { mode: "termbar", po: address, title: name } } },
+      { type: "block", content: { terminal: address } },
+    ] },
+  };
+}
+// The id of the hidden terminal area the installer adds under the desk of the UI-mode layout (install.cjs TERM_AREA_ID), and whether a layout tree (layout()) has it.
+const TERM_AREA_ID = "inbox-term";
+function termAreaPresent(tree, id = TERM_AREA_ID) {
+  const seen = new Set();
+  const has = (n) => { if (!n || typeof n !== "object" || seen.has(n)) return false; seen.add(n); return n.id === id || (Array.isArray(n.children) && n.children.some(has)); };
+  return has(tree);
+}
+// How "터미널 보기" shows the PO terminal `po` (an address), best first. `caps` = {area: the layout has the area, overlay: the host has openOverlay}.
+//  - {mode: "area", terminal, id}: the area under the desk (`agent.focus {terminal}` then `layout.show {id}`; its agent block shows that terminal),
+//  - {mode: "window", spec}: the floating window,
+//  - {mode: "preview"}: the read-only screen tail (needs neither).
+// Area and window need `terms` (terminals()) to hold that terminal. The bar of the window names the PO by its picker label, else `room`.
+function termViewPlan(terms, po, room = "", caps = {}) {
+  const addr = String(po ?? "").trim();
+  const term = addr ? (Array.isArray(terms) ? terms : []).find((t) => t?.address === addr) : null;
+  if (!term) return { mode: "preview", why: addr ? "terminal" : "address" };
+  if (caps?.area) return { mode: "area", terminal: addr, id: TERM_AREA_ID };
+  const spec = caps?.overlay ? termWindowSpec(term, poList(terms).find((p) => p.address === addr)?.label || room) : null;
+  return spec ? { mode: "window", spec } : { mode: "preview", why: "overlay" };
+}
 // ---- The PO picker. A PO terminal carries the labels role=po and po=<id>; the id is lowercase [a-z0-9-], 1-40 long (never the terminal
 // address, which changes on a restart). Everything in the window is for the one picked PO.
 const PO_OTHER = "~"; // the pick that holds leaders and reports no live PO owns ("PO 모름"); not a valid id, so it never clashes
@@ -3395,6 +3472,84 @@ function shellSendResult(r) {
   return { ok: false, why, detail };
 }
 // chat:end
+// ---- #212: the "/" autocomplete list of the PO desk: Claude Code's commands and skills the PO can run, read from the Claude account folder.
+// Order = who wins a name clash: the project's own, the user's, an enabled plugin's, then the built-in commands.
+const SLASH_BUILTIN = {
+  clear: "대화를 비우고 새로 시작", compact: "대화를 요약해 줄이기", model: "모델 바꾸기", cost: "이번 세션 비용 보기", context: "컨텍스트 사용량 보기",
+  help: "도움말", init: "CLAUDE.md 만들기", memory: "메모리 파일 고치기", resume: "지난 대화 이어가기", review: "PR 검토", status: "상태 보기",
+  config: "설정 열기", mcp: "MCP 서버 관리", agents: "서브에이전트 관리", hooks: "훅 설정 보기", permissions: "권한 규칙 관리", plugin: "플러그인 관리",
+  login: "로그인", logout: "로그아웃", doctor: "설치 상태 점검", export: "대화를 내보내기", "add-dir": "작업 폴더 더하기", bug: "버그 보내기",
+  vim: "Vim 편집 모드 켜고 끄기", "terminal-setup": "터미널 줄바꿈 키 설정", "release-notes": "릴리스 노트 보기", rewind: "대화·코드를 이전 시점으로 되돌리기",
+  usage: "사용량 보기", exit: "Claude Code 끝내기",
+};
+const SLASH_DESC_MAX = 120;
+// The `key: value` lines between the leading "---" lines (quotes stripped); {} when there is no such block.
+function slashFront(text) {
+  const m = /^﻿?---[ \t]*\r?\n([\s\S]*?)\r?\n---[ \t]*(?:\r?\n|$)/.exec(String(text ?? ""));
+  const out = {};
+  if (!m) return out;
+  for (const line of m[1].split(/\r?\n/)) {
+    const kv = /^([A-Za-z][\w-]*):[ \t]*(.*)$/.exec(line);
+    if (kv) out[kv[1].toLowerCase()] = kv[2].trim().replace(/^(["'])(.*)\1$/, "$2");
+  }
+  return out;
+}
+const slashDesc = (s) => { const t = String(s ?? "").replace(/\s+/g, " ").trim(); return t.length > SLASH_DESC_MAX ? t.slice(0, SLASH_DESC_MAX - 1) + "…" : t; };
+const slashRead = (file) => { try { return fs.readFileSync(file, "utf8").slice(0, 8192); } catch { return null; } };
+const slashDirs = (dir) => { try { return fs.readdirSync(dir, { withFileTypes: true }); } catch { return []; } };
+// <dir>/**/*.md -> commands named by the relative path (subfolders joined with ":"); `prefix` is "<plugin>:" for a plugin.
+function slashCommandsIn(dir, src, prefix = "", sub = "", depth = 0) {
+  const out = [];
+  for (const e of slashDirs(path.join(dir, sub))) {
+    const rel = sub ? `${sub}/${e.name}` : e.name;
+    if (e.isDirectory() && depth < 4) out.push(...slashCommandsIn(dir, src, prefix, rel, depth + 1));
+    else if (e.isFile() && /\.md$/i.test(e.name)) {
+      const text = slashRead(path.join(dir, rel));
+      if (text == null) continue;
+      const first = text.replace(/^﻿?---[\s\S]*?\r?\n---[ \t]*(?:\r?\n|$)/, "").split(/\r?\n/).map((l) => l.replace(/^#+\s*/, "").trim()).find(Boolean);
+      out.push({ name: prefix + rel.replace(/\.md$/i, "").split("/").join(":"), desc: slashDesc(slashFront(text).description || first), src });
+    }
+  }
+  return out;
+}
+// <dir>/*/SKILL.md -> skills named by the frontmatter `name` (may be non-ASCII), else the folder; `user-invocable: false` ones are not commands.
+function slashSkillsIn(dir, src, prefix = "") {
+  const out = [];
+  for (const e of slashDirs(dir)) {
+    if (!e.isDirectory() && !e.isSymbolicLink()) continue;
+    const text = slashRead(path.join(dir, e.name, "SKILL.md"));
+    if (text == null) continue;
+    const f = slashFront(text);
+    if (/^false$/i.test(f["user-invocable"] ?? "")) continue;
+    out.push({ name: prefix + (f.name || e.name), desc: slashDesc(f.description), src });
+  }
+  return out;
+}
+// The commands for the Claude account folder `configDir` ("" -> CLAUDE_CONFIG_DIR, else ~/.claude) and the project folder `cwd` (may be ""). Never throws.
+function slashCommands(configDir, cwd = "") {
+  const base = configDir || process.env.CLAUDE_CONFIG_DIR || path.join(os.homedir(), ".claude");
+  const lists = [];
+  const add = (fn) => { try { lists.push(fn()); } catch {} };
+  if (cwd) { add(() => slashCommandsIn(path.join(cwd, ".claude", "commands"), "project")); add(() => slashSkillsIn(path.join(cwd, ".claude", "skills"), "project")); }
+  add(() => slashCommandsIn(path.join(base, "commands"), "user"));
+  add(() => slashSkillsIn(path.join(base, "skills"), "user"));
+  add(() => {
+    let enabled = {}, installed = {};
+    try { enabled = JSON.parse(fs.readFileSync(path.join(base, "settings.json"), "utf8")).enabledPlugins ?? {}; } catch {}
+    try { installed = JSON.parse(fs.readFileSync(path.join(base, "plugins", "installed_plugins.json"), "utf8")).plugins ?? {}; } catch {}
+    const out = [];
+    for (const [key, list] of Object.entries(installed)) {
+      if (enabled[key] !== true) continue;
+      const plugin = key.split("@")[0], root = Array.isArray(list) ? list[0]?.installPath : null;
+      if (typeof root !== "string" || !root) continue;
+      out.push(...slashCommandsIn(path.join(root, "commands"), "plugin", `${plugin}:`), ...slashSkillsIn(path.join(root, "skills"), "plugin", `${plugin}:`));
+    }
+    return out;
+  });
+  lists.push(Object.entries(SLASH_BUILTIN).map(([name, desc]) => ({ name, desc, src: "builtin" })));
+  const seen = new Set();
+  return lists.flat().filter((c) => c.name && !seen.has(c.name) && seen.add(c.name));
+}
 
 // Diagnostics for the desk (what the pointer and the selection do), kept in a small capped file the leader can read: <app root>/data/inbox/diag.log,
 // 0600; past DIAG_MAX it is moved to diag.log.1 (the older half is dropped) and a new one starts. Lines carry ids and lengths only, never message text (one exception: a failed restart send logs the trimmed `hc send` output, see restartSendResult; never a screen).
@@ -3651,7 +3806,7 @@ function openPath(raw, platform = process.platform) {
   if (!ok && action === "open") return { action: "reveal", ok: run("reveal", real) };
   return { action, ok };
 }
-module.exports = { PATH_CODE_LINK, pathSpans, pathUrl, pathFromUrl, linkPathsMd, openPathResolve, openPathPlan, openPathCommand, openPath, ROLES, roleOf, leaderAbove, STEP_MAX, stepLine, stepFromGet, stepTargets, subRunning, elapsedText, subBubble, subSummary, SUB_TASK_MAX, crewRows, taskId, isDoneCard, doneResult, foldRuns, foldLabel, fwdHash, fwdMarks, ROOM_W_MIN, ROOM_W_MAX, ROOM_W_KEY, roomWidth, soloMode, soloTerm, soloRooms, STOP_LOCK_MS, stopBlock, stopLocked, stopKey, stopWorking, hookProved, initial, cutPoint, cutHead, cutTail, wellFormed, CLIP_TEXT_MAX, clipText, bangCommand, shellIntent, SHELL_TIMEOUT_MS, SHELL_OUT_MAX, SHELL_TIMEOUT_NOTE, shellClip, shellBubble, ghAccountLabel, runShell, promptInput, promptParse, DEFAULT_NAMES, setNames, plainNames, loadNames, isAgentName, isHubTerm, isAgentTerm, labelOf, mentionRe, COST_PRICES, COST_BIG_PROMPT, COST_READ_MAX, COST_IDS, COST_CACHE, PO_SESSION_DIR, modelKey, costTokens, costUsd, costFold, costFresh, costRead, subagentFiles, poSessionFile, sessionRecord, writePoSession, readPoSession, modelName, modelBadge, modelOf, readModel, collectModels, seedSessions, SEED_MAX, MODEL_CACHE, transcriptCwd, roomFolder, roomFolders, mergeRooms, mergePoData, poCosts, costLabel, costTip, handoffFile, readHandoff, HANDOFF_MAX, RESTART_STEPS, RESTART_WAIT_MS, RESTART_POLL_MS, RESTART_CLEAR_MS, RESTART_MARK, restartBlock, handoffAsk, restartConfirm, restartSteps, restartNoteFresh, restartPoll, restartSendResult, restartTerm, restartSendBlock, restartClearState, restartDraft, RESTART_DRAFT_MS, restartSubmitCheck, restartClearCheck, restartClaudeTerm, restartClaudeBlock, restartClaudeConfirm, restartClaudeLine, claudeAcctDir, CLAUDE_ACCT_ID, restartClaudeSteps, shellSendResult, claudeCwdOk, RESTART_REC_MS, SEND_PROOF_BACK_MS, USAGE_FILE, USAGE_REFRESH_MS, USAGE_STALE_MS, USAGE_WARN, USAGE_TRACK_W, USAGE_TRACK_H, usageFill, usageLeft, parseUsage, usageTip, usageFileName, USAGE_STORE, USAGE_LOGIN_CACHE, USAGE_ACCTS_MAX, USAGE_STATE_TEXT, usageAccounts, usageLogins, usageSegment, usageSegText, usageAccountsTip, unwrapTags, clipLong, moreLabel, LONG_LINES, LONG_CHARS, mdText, mdBlocks, MD_ITEM, IMG_TOTAL_MAX, pruneImages, diagAppend, DIAG_MAX, appRoot, imgRel, fitImg, bubbleWidth, imgSize, imageDims, imgDir, sniffExt, saveImage, importImage, clipImage, transcriptImages, pendingImagePids, MAX_IMG_BYTES, imgOk, imgLine, splitImgs, bubbleParts, MAX_IMGS, MAX_FILES, fileLine, FILE_LINE, fileOk, fileName, splitFiles, attachParts, sizeText, fileExt, sanitizeFileName, fileDir, saveFile, importFile, pruneFiles, clipFiles, parseUriList, MAX_FILE_BYTES, FILE_TOTAL_MAX, pinStep, CUT_MS, renderCut, PIN_SLACK, JUMP_MIN, jumpShown, INPUT_MAX_LINES, quietNow, ROW_DROP_LOG, ROW_MOVE, ROW_LOG_MS, sizeFollow, TEXT_FLOOR_MAX, textFloor, decisionFoldPlan, dropHeadLine, PO_OTHER, cleanPoId, poId, poProject, poList, poFile, leaderOwner, choosePick, composeChat, parseMention, enterIntent, needsNewline, strayBreak, imeHold, holdShown, strayHeld, editCore, strayAt, withoutAt, replacedAt, enterPending, atTextEnd, HELD_BREAK_MS, TL_GAP_MS, timeline, groupTimeline, unreadCount, roomUnread, tlMemoKey, tlRetime, seenNext, CHAT_FILTERS, filterEntries, filterCounts, decisionClosed, tlKey, tlFollow, atBottom, chatHtml, chatRecord, setChatStatus, mineNote, mineActs, ENTER_TTL_MS, liveStatus, badgeTurn, cleanText, promptTail, promptSame, PROMPT_TIMER, typingNow, workStates, typingLabel, LABEL_BLOCKED, LABEL_WORKING, LABEL_TEAM, LABEL_GRACE, selRangeOf, bubbleCap, chatColW, BUBBLE_SHARE, BUBBLE_SIDE, typingSync, leaderSaid, graceKey, busyAddrs, TYPING_GRACE_MS, statusSig, promptOptions, promptSig, inputHas, keepWaiting, snapBase, snapStep, SNAP_TTL_MS, tlId, CHAT_KINDS, CHAT_STATUS, dockTarget, decisionOptions, poRecommend, decisionLayout, decisionView, mdPlain, decisionHints, mentionQuery, leaderMenu, chatTarget, parsePoLines, hookLine, readPo, markAnswered, waitingKind, leaderName, rememberNames, liveName, parseBody, toParts, escapeHtml, inlineSegs, linkLabel, linkRef, enrich, parseLines, openAsk, summarize, collect, findPo, answerLine, inboxDir, KINDS, pinCall, COST_KRW_RATE, COST_KRW_NOTE, sendFollow, SEND_FOLLOW_MS, settlePick, staleDrafts, PICK_GRACE_MS, DRAFT_GRACE_MS, DRAFT_KEY_MS, draftWiped, swapDraft, ROOM_DRAFTS_MAX, ROOM_ARCHIVE_DAYS, sessionBreaks, offRooms, claudeGone, entryLeader, roomLeaders, settleLeader, aliveLeaders, leaderEntries, roomWorking, REMOTE_CMD, REMOTE_POLLS, REMOTE_POLL_MS, remoteBlock, remoteScreen, remoteNote, SOLO_DIR, soloEnabled, readSolo, setSolo, SOLO_FLAG, soloFile, decisionGroups, groupAnswer, dropChat, REMOTE_DIR, remoteRecFile, termPid, procStart, bridgeState, readRemoteRec, clearRemote, markRemote, checkRemote, remoteRooms, FONT_BASE, FONT_KEY, FONT_MIN, FONT_MAX, fontOverride, fontScale, NOTICE_KINDS, isNotice, noticeText, hcSender, HC_REPORT_MS, hcMatch, hcSame, CHAT_DRAFT_FILE, DRAFT_FOCUS_MS, DRAFT_KEEP_MS, chatDraftPath, chatDraftSnap, chatDraftWrite, chatDraftRead, chatDraftPart, DRAFT_PART_STALE_MS, shellRunningText };
+module.exports = { PATH_CODE_LINK, pathSpans, pathUrl, pathFromUrl, linkPathsMd, openPathResolve, openPathPlan, openPathCommand, openPath, ROLES, roleOf, leaderAbove, STEP_MAX, stepLine, stepFromGet, stepTargets, subRunning, elapsedText, subBubble, subSummary, SUB_TASK_MAX, crewRows, taskId, isDoneCard, doneResult, foldRuns, foldLabel, fwdHash, fwdMarks, ROOM_W_MIN, ROOM_W_MAX, ROOM_W_KEY, roomWidth, soloMode, soloTerm, soloRooms, STOP_LOCK_MS, stopBlock, stopLocked, stopKey, stopWorking, hookProved, initial, cutPoint, cutHead, cutTail, wellFormed, CLIP_TEXT_MAX, clipText, bangCommand, shellIntent, SHELL_TIMEOUT_MS, SHELL_OUT_MAX, SHELL_TIMEOUT_NOTE, shellClip, shellBubble, ghAccountLabel, runShell, promptInput, promptParse, DEFAULT_NAMES, setNames, plainNames, loadNames, isAgentName, isHubTerm, isAgentTerm, labelOf, mentionRe, COST_PRICES, COST_BIG_PROMPT, COST_READ_MAX, COST_IDS, COST_CACHE, PO_SESSION_DIR, modelKey, costTokens, costUsd, costFold, costFresh, costRead, subagentFiles, poSessionFile, sessionRecord, writePoSession, readPoSession, modelName, modelBadge, modelOf, readModel, collectModels, seedSessions, SEED_MAX, MODEL_CACHE, transcriptCwd, roomFolder, roomFolders, mergeRooms, mergePoData, poCosts, costLabel, costTip, handoffFile, readHandoff, HANDOFF_MAX, RESTART_STEPS, RESTART_WAIT_MS, RESTART_POLL_MS, RESTART_CLEAR_MS, RESTART_MARK, restartBlock, handoffAsk, restartConfirm, restartSteps, restartNoteFresh, restartPoll, restartSendResult, restartTerm, restartSendBlock, restartClearState, restartDraft, RESTART_DRAFT_MS, restartSubmitCheck, restartClearCheck, restartClaudeTerm, restartClaudeBlock, restartClaudeConfirm, restartClaudeLine, claudeAcctDir, CLAUDE_ACCT_ID, restartClaudeSteps, shellSendResult, claudeCwdOk, RESTART_REC_MS, SEND_PROOF_BACK_MS, USAGE_FILE, USAGE_REFRESH_MS, USAGE_STALE_MS, USAGE_WARN, USAGE_TRACK_W, USAGE_TRACK_H, usageFill, usageLeft, parseUsage, usageTip, usageFileName, USAGE_STORE, USAGE_LOGIN_CACHE, USAGE_ACCTS_MAX, USAGE_STATE_TEXT, usageAccounts, usageLogins, usageSegment, usageSegText, usageAccountsTip, unwrapTags, clipLong, moreLabel, LONG_LINES, LONG_CHARS, mdText, mdBlocks, MD_ITEM, IMG_TOTAL_MAX, pruneImages, diagAppend, DIAG_MAX, appRoot, imgRel, fitImg, bubbleWidth, imgSize, imageDims, imgDir, sniffExt, saveImage, importImage, clipImage, transcriptImages, pendingImagePids, MAX_IMG_BYTES, imgOk, imgLine, splitImgs, bubbleParts, MAX_IMGS, MAX_FILES, fileLine, FILE_LINE, fileOk, fileName, splitFiles, attachParts, sizeText, fileExt, sanitizeFileName, fileDir, saveFile, importFile, pruneFiles, clipFiles, parseUriList, MAX_FILE_BYTES, FILE_TOTAL_MAX, pinStep, CUT_MS, renderCut, PIN_SLACK, JUMP_MIN, jumpShown, INPUT_MAX_LINES, quietNow, ROW_DROP_LOG, ROW_MOVE, ROW_LOG_MS, sizeFollow, TEXT_FLOOR_MAX, textFloor, decisionFoldPlan, dropHeadLine, PO_OTHER, cleanPoId, poId, poProject, poList, poFile, leaderOwner, choosePick, composeChat, parseMention, enterIntent, needsNewline, strayBreak, imeHold, holdShown, strayHeld, editCore, strayAt, withoutAt, replacedAt, enterPending, atTextEnd, HELD_BREAK_MS, TL_GAP_MS, timeline, groupTimeline, unreadCount, roomUnread, tlMemoKey, tlRetime, seenNext, CHAT_FILTERS, filterEntries, filterCounts, decisionClosed, tlKey, tlFollow, atBottom, chatHtml, chatRecord, setChatStatus, mineNote, mineActs, ENTER_TTL_MS, liveStatus, badgeTurn, cleanText, promptTail, promptSame, PROMPT_TIMER, typingNow, workStates, typingLabel, LABEL_BLOCKED, LABEL_WORKING, LABEL_TEAM, LABEL_GRACE, selRangeOf, bubbleCap, chatColW, BUBBLE_SHARE, BUBBLE_SIDE, typingSync, leaderSaid, graceKey, busyAddrs, TYPING_GRACE_MS, statusSig, promptOptions, promptSig, inputHas, keepWaiting, snapBase, snapStep, SNAP_TTL_MS, tlId, CHAT_KINDS, CHAT_STATUS, dockTarget, decisionOptions, poRecommend, decisionLayout, decisionView, mdPlain, decisionHints, mentionQuery, slashQuery, slashMenu, SLASH_NATIVE, slashNative, TERM_PREVIEW_LINES, TERM_PREVIEW_MS, TERM_STUCK_HINT, termTail, termEscBlock, TERM_WIN_KEY, TERM_WIN_W, TERM_WIN_H, TERM_BAR_PX, TERM_WINDOW_HINT, termWindowSpec, termViewPlan, TERM_AREA_ID, termAreaPresent, slashFront, slashCommands, SLASH_BUILTIN, leaderMenu, chatTarget, parsePoLines, hookLine, readPo, markAnswered, waitingKind, leaderName, rememberNames, liveName, parseBody, toParts, escapeHtml, inlineSegs, linkLabel, linkRef, enrich, parseLines, openAsk, summarize, collect, findPo, answerLine, inboxDir, KINDS, pinCall, COST_KRW_RATE, COST_KRW_NOTE, sendFollow, SEND_FOLLOW_MS, settlePick, staleDrafts, PICK_GRACE_MS, DRAFT_GRACE_MS, DRAFT_KEY_MS, draftWiped, swapDraft, ROOM_DRAFTS_MAX, ROOM_ARCHIVE_DAYS, sessionBreaks, offRooms, claudeGone, entryLeader, roomLeaders, settleLeader, aliveLeaders, leaderEntries, roomWorking, REMOTE_CMD, REMOTE_POLLS, REMOTE_POLL_MS, remoteBlock, remoteScreen, remoteNote, SOLO_DIR, soloEnabled, readSolo, setSolo, SOLO_FLAG, soloFile, decisionGroups, groupAnswer, dropChat, REMOTE_DIR, remoteRecFile, termPid, procStart, bridgeState, readRemoteRec, clearRemote, markRemote, checkRemote, remoteRooms, FONT_BASE, FONT_KEY, FONT_MIN, FONT_MAX, fontOverride, fontScale, NOTICE_KINDS, isNotice, noticeText, hcSender, HC_REPORT_MS, hcMatch, hcSame, CHAT_DRAFT_FILE, DRAFT_FOCUS_MS, DRAFT_KEEP_MS, chatDraftPath, chatDraftSnap, chatDraftWrite, chatDraftRead, chatDraftPart, DRAFT_PART_STALE_MS, shellRunningText };
 
 if (require.main === module) {
   // `node inbox.cjs`            -> the panel's data (JSON)
@@ -3685,6 +3840,7 @@ if (require.main === module) {
   else if (cmd === "clipfiles") process.stdout.write(JSON.stringify({ paths: clipFiles() })); // #179: the files on the clipboard (absolute paths)
   else if (cmd === "seed-sessions") { let r = { seeded: 0, checked: 0 }; try { const { execFileSync } = require("child_process"); r = seedSessions(inboxDir(), (args) => { try { return { code: 0, stdout: execFileSync("hc", args, { timeout: 5000, stdio: ["ignore", "pipe", "ignore"], windowsHide: true, maxBuffer: 1 << 20 }).toString("utf8") }; } catch { return { code: 1, stdout: "" }; } }); } catch {} process.stdout.write(JSON.stringify(r)); } // #200: {seeded, checked}: session records for open sessions the hook has not seen yet
   else if (cmd === "open-path") { let r = { action: "none", ok: false }; try { r = openPath(arg); } catch {} process.stdout.write(JSON.stringify(r)); } // #202: opens the file or folder a path link names, never runs it: {action, ok}
+  else if (cmd === "slashcmds") { let r = []; try { r = slashCommands(arg, process.argv[4] ?? ""); } catch {} process.stdout.write(JSON.stringify(r)); } // #212: the "/" menu list [{name, desc, src}] for the account folder (arg, "" = default) and project folder
   else if (cmd === "room-folders") process.stdout.write(JSON.stringify(roomFolders(inboxDir()))); // #192: {po id: folder of its last session}
   else if (cmd === "subagents") { let r = {}; try { r = require("./subagents.cjs").readAll(inboxDir()); } catch {} process.stdout.write(JSON.stringify(r)); } // {<terminal id>: [{id, type, state, started, ended}]} (#160)
   else process.stdout.write(JSON.stringify(collect()));

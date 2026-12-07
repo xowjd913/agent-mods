@@ -152,7 +152,7 @@ test("main.js: 보내도 UI 모드는 닫히지 않고(Dock·창·페인), 페�
   const del = deliverOf(src);
   for (const part of [send, chat, sub, del]) assert.ok(!/closeOverlay/.test(part));
   // 닫기는 창의 닫기 버튼과 '옆에 열기'(창 → 페인)에만 남는다
-  assert.equal((src.match(/closeOverlay\(/g) ?? []).length, 2); // openBeside(창 → 페인)와 닫기 버튼, 두 곳뿐
+  assert.equal((src.match(/closeOverlay\(/g) ?? []).length, 3); // openBeside(창 → 페인), 닫기 버튼, 터미널 창 막대의 닫기(#212), 세 곳뿐
   // 키보드를 돌려받는 길(모든 모드): 보내기 전에 포커스가 있던 칸(아무 칸) id를 적어 두고 Enter 뒤에 pane.focus
   assert.match(del, /focused\(\)\?\.pane/);
   assert.ok(!/p\.mod/.test(del)); // 모드 칸만이 아니라 어느 칸이든

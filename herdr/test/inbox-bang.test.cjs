@@ -333,15 +333,15 @@ test("#93 parseMention: 처음의 '!' 는 글 그대로 남고, @멘션을 뺀 �
   assert.equal(I.parseMention("? 안녕").text, "안녕");
 });
 
-const realSend = (raw, { known = [] } = {}) => {
-  const log = { bang: [], deliver: [], say: [] };
+const realSend = (raw, { known = [], mained = false, cache = [] } = {}) => {
+  const log = { bang: [], deliver: [], say: [], tp: [] };
   const src = mainSrc();
   const globals = {
-    parseMention: I.parseMention, composeChat: I.composeChat, bangCommand: I.bangCommand, shellIntent: I.shellIntent, chatTarget: () => ({ po: "t1" }), attachParts: I.attachParts, imgLine: () => "", MAX_IMGS: 4, PO_OTHER: "__other", isAgentName: () => true, leaderOwner: () => "po-room",
+    parseMention: I.parseMention, composeChat: I.composeChat, bangCommand: I.bangCommand, shellIntent: I.shellIntent, slashNative: I.slashNative, chatTarget: () => ({ po: "t1" }), attachParts: I.attachParts, imgLine: () => "", MAX_IMGS: 4, PO_OTHER: "__other", isAgentName: () => true, leaderOwner: () => "po-room",
   };
   const m = runMethod(src, "  sendChat(c) {", "  // The chat footer", globals);
   const self = {
-    ...m, pics: [], menu: null,
+    ...m, pics: [], menu: null, mained, slashCache: new Map([["po-room", { at: Date.now(), list: cache }]]), wipe() {}, tpOpen: (room, po) => log.tp.push({ room, po }),
     chat: { content: () => ({ text: raw, tokens: [] }), set_value() {} },
     view: () => ({ pick: "po-room", terms: [], tabs: [] }),
     say: (t) => log.say.push(t),
@@ -351,6 +351,33 @@ const realSend = (raw, { known = [] } = {}) => {
   self.sendChat({ notify() {} });
   return { log, known };
 };
+
+test("#212 sendChat: /cost 같은 내장 명령도 막지 않고 deliver로 가며, UI 모드에서는 터미널 보기를 연다", () => {
+  const ui = realSend("/cost", { mained: true });
+  assert.equal(ui.log.deliver.length, 1);
+  assert.equal(ui.log.deliver[0].line, "/cost");
+  assert.deepEqual(ui.log.tp, [{ room: "po-room", po: "t1" }]);
+  assert.deepEqual(ui.log.say, []);
+  const model = realSend("  /Model opus", { mained: true });
+  assert.equal(model.log.deliver.length, 1);
+  assert.equal(model.log.tp.length, 1);
+  const term = realSend("/cost", { mained: false }); // terminal mode: still sent, no preview of the desk
+  assert.equal(term.log.deliver.length, 1);
+  assert.equal(term.log.tp.length, 0);
+});
+
+test("#212 sendChat: 내장이 아닌 글·같은 이름의 방 명령·경로는 터미널 보기를 열지 않는다", () => {
+  for (const raw of ["안녕", "/리더 시작", "/Users/me/cost", "see /cost", "/costs"]) {
+    const r = realSend(raw, { mained: true });
+    assert.equal(r.log.deliver.length, 1, raw);
+    assert.equal(r.log.tp.length, 0, raw);
+  }
+  const own = realSend("/cost", { mained: true, cache: [{ name: "cost", desc: "mine", src: "user" }, { name: "clear", desc: "", src: "builtin" }] });
+  assert.equal(own.log.deliver.length, 1);
+  assert.equal(own.log.tp.length, 0);
+  const builtinOnly = realSend("/cost", { mained: true, cache: [{ name: "cost", desc: "", src: "builtin" }] });
+  assert.equal(builtinOnly.log.tp.length, 1);
+});
 
 test("#93 sendChat(실제 순서): '!cmd' 는 parseMention 을 거친 뒤에도 sendBang 으로 가고, 보통 글은 deliver 로 간다", () => {
   for (const raw of ["!ls -la", "! gh pr merge 1", "  !git status "]) {

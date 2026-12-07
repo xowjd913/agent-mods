@@ -401,6 +401,7 @@ function migrateMarks(home) {
 // UI 모드 레이아웃(<기본 레이아웃>-ui): 기본 레이아웃에서 터미널이 있는 main 칸(content.tab "active", 없으면 id "main")만 UI 모드로 바꾼 복사본.
 // 터미널 모드(기본 레이아웃)와 `layout.switch`로 오간다. 만든 파일의 해시를 inbox 모드 폴더에 남겨, 사용자가 고친 파일은 다시 쓰지 않는다.
 const UI_SUFFIX = "-ui";
+const TERM_AREA_ID = "inbox-term"; // the hidden terminal area of the UI-mode layout (main.js and inbox.cjs use the same id)
 const UI_MARK = ["inbox", ".ui-layout-hash" ];
 const hashOf = (text) => require("node:crypto").createHash("sha1").update(text).digest("hex");
 const uiMarkFile = (home) => path.join(modDir(home, UI_MARK[0]), UI_MARK[1]);
@@ -415,6 +416,21 @@ function deriveUiLayout(base) {
   if (!main) walk(ui, (n) => { if (!main && n.type === "block" && n.id === "main") main = n; });
   if (!main) return null;
   main.content = { mod: "inbox", props: { mode: "main" } };
+  // #212: under the desk, a hidden terminal area ("터미널 보기" shows it with the room's PO terminal): a small bar (닫기) over an agent block. The wrapper takes over the desk's size.
+  let parent = null;
+  walk(ui, (n) => { if (!parent && Array.isArray(n.children) && n.children.includes(main)) parent = n; });
+  if (parent) {
+    const at = parent.children.indexOf(main);
+    const wrap = { id: "main-col", type: "column", children: [
+      main,
+      { id: TERM_AREA_ID, type: "column", hidden: true, size: { weight: 1 }, children: [
+        { id: "inbox-term-bar", type: "block", content: { mod: "inbox", props: { mode: "termbar" } }, size: { px: 30 } },
+        { id: "inbox-term-agent", type: "block", content: { agent: "focused" } },
+      ] },
+    ] };
+    if (main.size) { wrap.size = main.size; delete main.size; }
+    parent.children[at] = wrap;
+  }
   delete ui.cloned_from;
   return ui;
 }

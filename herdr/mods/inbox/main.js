@@ -20,7 +20,7 @@
 import { View, div, svg, image } from "gpui-kit";
 import { v_flex, h_flex, InputState, Input, TextareaState, Textarea, TextView, ScrollHandle } from "gpui-base";
 import { newSpaceArgs, reopenSpaceArgs, withAccount, PICK_FOLDER } from "./newspace.js";
-import { settings, theme, exec, appHome, checking, window, run, hc, terminals, panes, focused, setBadge, shared, layouts, setShared, props, openOverlay, closeOverlay, watchFolder, pickFiles, home, readTextFile } from "herdr";
+import { settings, theme, exec, appHome, checking, window, run, hc, layout, terminals, panes, focused, setBadge, shared, layouts, setShared, props, openOverlay, closeOverlay, watchFolder, pickFiles, home, readTextFile } from "herdr";
 
 const HELPER = () => `${appHome()}/mods/inbox/inbox.cjs`;
 const ACCT = () => `${appHome()}/mods/inbox/claude-account.cjs`; // which Claude account a session runs on (#121); bundled by the installer
@@ -55,6 +55,7 @@ const hubTag = () => `${NAMES.labelRole}=${NAMES.hubRole}`;
 const NO_PO = () => `이 리더의 PO 터미널을 찾지 못했습니다(리더 터미널의 부모가 ${hubTag()} 라벨이어야 합니다).`;
 const OTHER_LABEL = "PO 모름";
 const ARCHIVE_KEY = "inbox.archive"; // #192: {po id: archivedAtMs, negative = restored at}: the rooms put away in the 보관함 (shared: every copy agrees)
+const SLASH_TTL_MS = 60000; // #212: how long a loaded "/" command list is reused
 const ROOM_OFF_HINT = "PO가 꺼져 있습니다. 'Claude 새로 시작'을 누르면 이어서 대화할 수 있어요";
 const ROOM_CLOSED_HINT = "PO가 꺼져 있습니다. '새 세션 시작'을 누르면 같은 폴더의 새 PO가 이 방으로 합쳐져 이어서 대화할 수 있어요";
 const ROOM_OFF_WHY = "PO가 꺼져 있어 보낼 수 없습니다";
@@ -252,6 +253,83 @@ function mentionQuery(text, cursor, tokens = []) {
   const start = before.length - m[2].length - 1;
   if (tokens.some((t) => start >= t.range.start && start < t.range.end)) return null;
   return { start, end: cursor, query: m[2] };
+}
+// #212: the "/command" being typed at the start of the box (offsets into the box text), or null. Only the first word counts: a "/" later in the text is a path.
+function slashQuery(text, cursor) {
+  const m = /^(\s*)\/(\S*)$/.exec(String(text ?? "").slice(0, cursor));
+  return m ? { start: m[1].length, end: cursor, query: m[2] } : null;
+}
+// #212: the menu rows for a typed "/query": names that start with it first, then those that contain it (case-insensitive), at most `max`.
+function slashMenu(cmds, query = "", max = 8) {
+  const q = String(query ?? "").toLowerCase();
+  const rows = (cmds ?? []).map((c) => ({ id: c.name, label: c.name, sub: c.desc ?? "", kind: "slash", at: c.name.toLowerCase().indexOf(q) })).filter((r) => r.at >= 0);
+  return [...rows.filter((r) => r.at === 0), ...rows.filter((r) => r.at > 0)].slice(0, max).map(({ at, ...r }) => r);
+}
+// #212: the built-in command (lowercase, as typed) the text starts with, else "". The desk sends it like any line and does NOT block it; the PO terminal runs it and
+// shows the result (often a panel that takes every key until it is closed) only there, so the desk opens the terminal preview after such a send. `own` names the
+// account/project/plugin commands of the room: a command of the same name there is theirs, not the built-in. Every SLASH_BUILTIN name is in this set.
+const SLASH_NATIVE = new Set(["clear", "compact", "init", "review", "model", "cost", "usage", "context", "help", "memory", "resume", "status", "config", "settings", "mcp", "agents", "hooks",
+  "permissions", "plugin", "plugins", "login", "logout", "doctor", "export", "bug", "feedback", "terminal-setup", "release-notes", "rewind", "theme",
+  "statusline", "ide", "upgrade", "privacy-settings", "output-style", "todos", "tasks", "skills", "keybindings", "add-dir", "vim", "effort", "fast",
+  "sandbox", "remote-control", "exit", "quit"]);
+function slashNative(text, own = []) {
+  const m = /^\s*\/([^\s/]+)(?:\s|$)/.exec(String(text ?? ""));
+  const name = m ? m[1].toLowerCase() : "";
+  return name && SLASH_NATIVE.has(name) && !(own ?? []).some((n) => String(n).toLowerCase() === name) ? name : "";
+}
+// The terminal preview of the desk (#212): how many lines of the PO terminal it shows (`hc read --lines`), how often it is read again while open, and the line it
+// says when a send did not get into the PO's input (a window of the terminal may be holding the keys).
+const TERM_PREVIEW_LINES = 40, TERM_PREVIEW_MS = 2000;
+const TERM_STUCK_HINT = "PO 터미널에 창이 떠 있으면 글이 들어가지 않습니다 — 터미널 보기에서 확인하고 Esc 보내기로 닫은 뒤 다시 보내세요.";
+// The last `max` lines of a terminal read: CR and control characters (tab kept) dropped, blank lines at the end cut.
+function termTail(text, max = TERM_PREVIEW_LINES) {
+  const lines = String(text ?? "").replace(/\r\n?/g, "\n").replace(/[\u0000-\u0008\u000b-\u001f\u007f]/g, "").split("\n");
+  while (lines.length && !lines[lines.length - 1].trim()) lines.pop();
+  return lines.slice(-Math.max(1, Number(max) || TERM_PREVIEW_LINES));
+}
+// Why the preview's "Esc 보내기" sends nothing ("" when it can): the terminal must be known and running, and not working (Esc would stop its turn). Same safety as remoteClose.
+function termEscBlock(term) {
+  if (!term) return "PO 터미널의 상태를 읽지 못해 Esc를 보내지 않았습니다";
+  if (!term.live) return "PO 터미널이 실행 중이 아니라 Esc를 보내지 않았습니다";
+  if (term.status === "working") return "PO가 일하는 중이라 Esc를 보내지 않았습니다(Esc가 작업을 멈춥니다)";
+  return "";
+}
+// #212: the interactive PO terminal as a floating window (Herdr openOverlay {kind: "window"} with a layout of a small bar + a `{terminal: <address>}` block). Esc goes to a terminal block
+// (agents use it), so the bar (this mod, props {mode: "termbar"}) has the way to close. The block takes the terminal's `address` (terminals() record: "t7", "<machine>/t7").
+const TERM_WIN_KEY = "inbox-po-term", TERM_WIN_W = 0.6, TERM_WIN_H = 0.7, TERM_BAR_PX = 30;
+const TERM_WINDOW_HINT = "PO 터미널 창을 띄웠습니다 — 떠 있는 선택창이 있으면 그 창에서 Esc로 닫은 뒤 글을 다시 보내세요.";
+// The overlay spec for one terminal record (null without an address: nothing to show). `title` is the bar's PO name.
+function termWindowSpec(term, title = "") {
+  const address = String(term?.address ?? "").trim();
+  if (!address) return null;
+  const name = String(title ?? "").trim().slice(0, 60) || address;
+  return {
+    kind: "window", key: TERM_WIN_KEY, width: TERM_WIN_W, height: TERM_WIN_H,
+    layout: { type: "column", children: [
+      { type: "block", size: { px: TERM_BAR_PX }, content: { mod: "inbox", props: { mode: "termbar", po: address, title: name } } },
+      { type: "block", content: { terminal: address } },
+    ] },
+  };
+}
+// The id of the hidden terminal area the installer adds under the desk of the UI-mode layout (install.cjs TERM_AREA_ID), and whether a layout tree (layout()) has it.
+const TERM_AREA_ID = "inbox-term";
+function termAreaPresent(tree, id = TERM_AREA_ID) {
+  const seen = new Set();
+  const has = (n) => { if (!n || typeof n !== "object" || seen.has(n)) return false; seen.add(n); return n.id === id || (Array.isArray(n.children) && n.children.some(has)); };
+  return has(tree);
+}
+// How "터미널 보기" shows the PO terminal `po` (an address), best first. `caps` = {area: the layout has the area, overlay: the host has openOverlay}.
+//  - {mode: "area", terminal, id}: the area under the desk (`agent.focus {terminal}` then `layout.show {id}`; its agent block shows that terminal),
+//  - {mode: "window", spec}: the floating window,
+//  - {mode: "preview"}: the read-only screen tail (needs neither).
+// Area and window need `terms` (terminals()) to hold that terminal. The bar of the window names the PO by its picker label, else `room`.
+function termViewPlan(terms, po, room = "", caps = {}) {
+  const addr = String(po ?? "").trim();
+  const term = addr ? (Array.isArray(terms) ? terms : []).find((t) => t?.address === addr) : null;
+  if (!term) return { mode: "preview", why: addr ? "terminal" : "address" };
+  if (caps?.area) return { mode: "area", terminal: addr, id: TERM_AREA_ID };
+  const spec = caps?.overlay ? termWindowSpec(term, poList(terms).find((p) => p.address === addr)?.label || room) : null;
+  return spec ? { mode: "window", spec } : { mode: "preview", why: "overlay" };
 }
 // ---- The PO picker. A PO terminal carries the labels role=po and po=<id>; the id is lowercase [a-z0-9-], 1-40 long (never the terminal
 // address, which changes on a restart). Everything in the window is for the one picked PO.
@@ -2430,9 +2508,21 @@ function rememberLeaders() {
 // One view, three places: the right Dock panel (no props; "창 열기", "옆에 열기"), a pane beside a terminal (`pane.split {mod: "inbox",
 // props: {mode: "pane"}}`, closed by the pane's own header) and the floating window (an overlay, props().mode === "window"). Same
 // timeline and chat box everywhere; the rooms are the full list from WIDE_MIN wide (a narrow window: a strip), else the slim column.
+// #212: gives the keyboard to the PO terminal shown under the desk (or in its window), so typing, arrows and Esc go to it as in a normal terminal:
+// `pane.focus {terminal}` prefers a visible layout terminal block showing it. Run a moment later too: the area/window is drawn after the call that showed it.
+function termKeys(terminal) {
+  if (!terminal) return;
+  const go = () => { try { run("pane.focus", { terminal }); } catch {} };
+  go();
+  try { setTimeout(go, TERM_FOCUS_LATE_MS); } catch {}
+}
+const TERM_FOCUS_LATE_MS = 150;
+
 export default class Inbox extends View {
   init(_props, cx) {
     const mode = safeProps().mode;
+    this.termbar = mode === "termbar"; // #212: the bar over the PO terminal window (see termBar): nothing else is set up
+    if (this.termbar) { this.full = () => { syncFont(); return this.termBar(); }; return; } // render() calls full(): this copy draws only the bar
     this.windowed = mode === "window"; // the floating window
     this.mained = mode === "main"; // the UI-mode layout's main area (`<layout>-ui`, props {mode: "main"}): the whole desk where the terminal would be
     this.paned = mode === "pane" || this.mained; // a pane of its own; neither is the Dock (no props), which owns the app-icon badge and the slow refresh
@@ -2461,7 +2551,14 @@ export default class Inbox extends View {
     this.more = new Set(); // bubble ids the person opened with "더 보기" (#47: long messages start folded)
     this.chat = TextareaState.new({ value: "", rows: 1, placeholder: "PO에게 말하기 — Enter로 보내기, Shift+Enter로 줄바꿈, @로 리더 부르기, 그림은 붙여넣기" });
     try { this.chat.set_auto_grow(1, INPUT_MAX_LINES); } catch {}
-    this.menu = null; // the open "@" menu: {start, end, query, items, sel}
+    this.menu = null; // the open "@" or "/" menu: {start, end, query, kind: "mention"|"slash", items, sel}
+    this.slashCache = new Map(); // #212: room id -> {at, list} the "/" commands of its PO (see slashList)
+    this.slashBusy = new Set();
+    this.tp = null; // #212: the open terminal preview {room, po, text (null until the first read), failed}; one at a time
+    this.tpGen = 0; // bumped on open/close: the read chain of an older preview stops
+    this.tpEscAt = 0; // when the preview's Esc went out (ms), for its lock (STOP_LOCK_MS)
+    this.tpScroll = null;
+    try { this.tpScroll = ScrollHandle.new(); } catch {}
     this.changedAt = 0; // the last edit of the box (ms)
     this.roomDrafts = new Map(); // #66: room id -> the unsent chat draft {text, content, range, pics} of a room that is not shown now (see swapDraft)
     this.draftRoom = null; // the room the chat box belongs to now
@@ -3812,7 +3909,7 @@ export default class Inbox extends View {
     this.mark(id, "sending");
     const fail = (why, cx) => {
       this.opening.delete(po); this.mark(id, "failed");
-      this.say(`PO(${po})에 보내지 못했습니다: ${why}. 말풍선의 '다시 보내기'를 누르세요.`, true);
+      if (!this.tpShow?.(rec?.po, po, cx)) this.say(`PO(${po})에 보내지 못했습니다: ${why}. 말풍선의 '다시 보내기'를 누르세요.`, true); // #212: a window of the PO terminal may be holding the keys: show the screen
       try { cx.notify(); } catch {}
     };
     try {
@@ -3828,7 +3925,7 @@ export default class Inbox extends View {
             try { rd = await hc(["read", po, "--lines", String(PROMPT_LINES)]); } catch {}
             if (rd && rd.code === 0 && inputHas(String(rd.stdout ?? ""), text) && !this.isBlocked(po)) {
               this.opening.delete(po); this.mark(id, "noenter");
-              this.say(`PO(${po})의 입력창에 글은 들어갔지만 시작되지 않았습니다. 말풍선의 'Enter 누르기'를 누르세요.`, true);
+              if (!this.tpShow?.(rec?.po, po, cx)) this.say(`PO(${po})의 입력창에 글은 들어갔지만 시작되지 않았습니다. 말풍선의 'Enter 누르기'를 누르세요.`, true);
               try { cx.notify(); } catch {}
               return;
             }
@@ -4797,30 +4894,63 @@ export default class Inbox extends View {
   // ---- PO chat: the text goes to the PO's prompt through deliver(), the same path as a panel answer.
   liveTerms() { try { return terminals() ?? []; } catch { return []; } }
 
-  // Opens, updates or closes the "@" menu from the text before the cursor.
+  // Opens, updates or closes the box menu from the text before the cursor: the "/" command list (#212) when the first word is being typed, else the "@" leader list.
   syncMenu(c) {
     let next = null;
     try {
       const content = this.chat.content();
-      const q = mentionQuery(content.text, this.chat.selected_range().end, content.tokens);
-      const items = q && !soloMode(this.liveTerms()) ? leaderMenu(this.liveTerms(), namesMemo(), q.query, 8, this.view().pick) : []; // #90: no "@" menu in solo mode (no leaders)
-      if (q && items.length) next = { ...q, items, sel: Math.min(this.menu?.sel ?? 0, items.length - 1) };
+      const cursor = this.chat.selected_range().end;
+      const slash = slashQuery(content.text, cursor);
+      if (slash) {
+        const items = slashMenu(this.slashList(c), slash.query);
+        if (items.length) next = { ...slash, kind: "slash", items, sel: Math.min(this.menu?.sel ?? 0, items.length - 1) };
+      } else {
+        const q = mentionQuery(content.text, cursor, content.tokens);
+        const items = q && !soloMode(this.liveTerms()) ? leaderMenu(this.liveTerms(), namesMemo(), q.query, 8, this.view().pick) : []; // #90: no "@" menu in solo mode (no leaders)
+        if (q && items.length) next = { ...q, kind: "mention", items, sel: Math.min(this.menu?.sel ?? 0, items.length - 1) };
+      }
     } catch {}
     const had = Boolean(this.menu);
     this.menu = next;
-    if (had || next) c.notify(); // a keystroke that neither shows nor changes the "@" menu redraws nothing: the box is its own native state (a full redraw per key made the host cut renders off)
+    if (had || next) c.notify(); // a keystroke that neither shows nor changes the menu redraws nothing: the box is its own native state (a full redraw per key made the host cut renders off)
   }
 
-  // Puts the picked mention into the box as a chip ("@lead-x "); a plain "@lead-x " when the chip cannot be made.
+  // #212: the "/" commands of the picked room's PO ([] while they load or when the room cannot chat: PO 모름, PO off, PO terminal not found). Cached per room for SLASH_TTL_MS;
+  // a missing or stale list starts a load (helper `slashcmds`, never blocks typing) that re-syncs the menu when it arrives.
+  slashList(c) {
+    const v = this.view(), room = v.pick;
+    if (!room || room === PO_OTHER || !v.tabs.some((x) => x.id === room && !x.ghost && !x.off)) return [];
+    const hit = this.slashCache.get(room);
+    if (!hit || Date.now() - hit.at > SLASH_TTL_MS) this.loadSlash(room, c);
+    return hit?.list ?? [];
+  }
+  async loadSlash(room, c) {
+    if (this.slashBusy.has(room)) return;
+    this.slashBusy.add(room);
+    try {
+      const cwd = this.roomFolders.get(room) ?? "";
+      const dir = (await this.acctDirFor(cwd)) ?? "";
+      const r = await exec("node", [HELPER(), "slashcmds", dir, cwd], { timeout: 8000 });
+      const list = r && r.code === 0 ? JSON.parse(r.stdout) : null;
+      this.slashCache.set(room, { at: Date.now(), list: Array.isArray(list) ? list : this.slashCache.get(room)?.list ?? [] });
+      this.syncMenu(c);
+    } catch { this.slashCache.set(room, { at: Date.now(), list: this.slashCache.get(room)?.list ?? [] }); }
+    this.slashBusy.delete(room);
+  }
+
+  // Puts the picked mention into the box as a chip ("@lead-x "); a plain "@lead-x " when the chip cannot be made. A "/" pick (#212) is plain text "/name ".
   pickMenu(i, c) {
     const m = this.menu, item = m?.items[i];
     if (!item) return;
     const range = { start: m.start, end: m.end };
-    const token = { id: item.id, text: `@${item.id} `, label: `@${item.label}` };
+    const slash = m.kind === "slash";
+    const token = slash ? { text: `/${item.id} ` } : { id: item.id, text: `@${item.id} `, label: `@${item.label}` };
     this.menu = null;
     this.pickedAt = Date.now();
-    try { this.chat.replace_range_with_token(range, token); }
-    catch {
+    try {
+      if (slash) throw 0;
+      this.chat.replace_range_with_token(range, token);
+    } catch {
       try {
         const text = composeChat(this.chat.content());
         this.chat.set_value(text.slice(0, range.start) + token.text + text.slice(range.end));
@@ -4920,6 +5050,113 @@ export default class Inbox extends View {
     if (!intent) return;
     if (intent === "send") { try { c.stop_propagation(); } catch {} }
     this.enterBox(intent, c);
+  }
+
+  // ---- #212: the terminal preview of the desk ("터미널 보기"): the room's real PO terminal as an area under the desk or a floating window (termViewPlan: an interactive `{terminal}` block under a small bar, the bar closes it, since Esc goes to the
+  // terminal). Without openOverlay or a live terminal record it falls back to the read-only preview: the last TERM_PREVIEW_LINES lines of the PO terminal (`hc read`), read again every
+  // TERM_PREVIEW_MS while it is open and the desk is drawn, with ONE Esc button (same safety as stopPo). A built-in command such as /cost shows its result (often a panel that holds
+  // every key) only in the terminal, and a send that never reaches the PO's input has the same cause. Real herdr rendering of both is UNVERIFIED.
+  // Returns "area" | "window" | "preview" | "" (nothing opened). The area under the desk is the layout's hidden `inbox-term` (install.cjs), shown with the room's PO terminal through `agent.focus {terminal}` (the agent block
+  // follows it; a `{terminal}` block would need `layout.set`, which rewrites the user's layout file) and hidden by the bar's 닫기; a -ui layout made before it falls back to the window.
+  tpOpen(room, po, c) {
+    if (!room || !po || room === PO_OTHER) return "";
+    const shown = this.tpWindow(room, po);
+    if (shown) { try { c.notify(); } catch {} return shown; }
+    if (!(this.tp?.room === room && this.tp?.po === po)) this.tp = { room, po, text: null, failed: false };
+    this.tpTick(++this.tpGen, c);
+    try { c.notify(); } catch {}
+    return "preview";
+  }
+  // The area / window path: "area" | "window" = opened, "" = not (a preview that was open is closed). An error of openOverlay (an old herdr) falls back to the preview.
+  tpWindow(room, po) {
+    let plan = null;
+    try { plan = termViewPlan(this.liveTerms(), po, room, { area: termAreaPresent(layout()), overlay: typeof openOverlay === "function" }); } catch {}
+    if (plan?.mode === "area") {
+      try { run("agent.focus", { terminal: plan.terminal }); run("layout.show", { id: plan.id }); this.tp = null; this.tpGen++; termKeys(plan.terminal); return "area"; } catch (e) { this.diag(`terminal area failed: ${cutHead(String(e?.message ?? e), 160)}`); plan = termViewPlan(this.liveTerms(), po, room, { overlay: typeof openOverlay === "function" }); }
+    }
+    if (plan?.mode !== "window") return "";
+    try { openOverlay(plan.spec); } catch (e) { this.diag(`terminal window failed: ${cutHead(String(e?.message ?? e), 160)}`); return ""; }
+    this.tp = null; this.tpGen++;
+    termKeys(plan.spec?.layout?.children?.[1]?.content?.terminal ?? ""); // a window does not take the keyboard when it opens
+    return "window";
+  }
+  // The recovery path of a send that did not get in: opens the terminal (the window, else the preview) with a hint line. true = it opened (the caller then keeps its own failure line back).
+  tpShow(room, po, c) {
+    const how = this.tpOpen(room, po, c);
+    if (!how) return false;
+    this.say(how === "preview" ? TERM_STUCK_HINT : TERM_WINDOW_HINT, true);
+    return true;
+  }
+  tpClose(c) { this.tp = null; this.tpGen++; try { c.notify(); } catch {} }
+  // One read now, then the next after TERM_PREVIEW_MS. The chain ends when the preview closes or is opened again (a new gen). A desk that is not drawn, or another room
+  // on top, skips the read but keeps the chain (it picks up when the room is shown again).
+  tpTick(gen, c) {
+    const tp = this.tp;
+    if (!tp || gen !== this.tpGen) return;
+    const again = (cx) => { try { cx.timer.after(TERM_PREVIEW_MS, (c2) => this.tpTick(gen, c2)); } catch {} };
+    let shown = false; try { shown = this.drawing() && this.view().pick === tp.room; } catch {}
+    if (!shown) { again(c); return; }
+    try {
+      c.spawn(async (cx) => {
+        const raw = await this.remoteRead(tp.po);
+        if (gen !== this.tpGen || this.tp !== tp) return;
+        this.tpApply(tp, raw, cx);
+        again(cx);
+      });
+    } catch { again(c); }
+  }
+  // Takes one read: a failed read keeps the screen already shown (only the first read can show "could not read"); a changed screen redraws and scrolls to its last line.
+  tpApply(tp, raw, cx) {
+    if (this.tp !== tp) return;
+    if (raw === null) { if (tp.text === null && !tp.failed) { tp.failed = true; this.softNotify(cx); } return; }
+    const lines = termTail(raw, TERM_PREVIEW_LINES);
+    const text = lines.join("\n");
+    if (text === tp.text && !tp.failed) return;
+    tp.text = text; tp.failed = false;
+    this.softNotify(cx);
+    try { cx.timer.after(120, (c2) => { if (this.tp === tp) { this.tpPin(lines.length); try { c2.notify(); } catch {} } }); } catch {}
+  }
+  // Shows the last line of the preview (after the new text has been laid out, hence the timer above).
+  tpPin(n) { try { this.tpScroll?.scroll_to_item(Math.max(0, n - 1)); } catch {} }
+  // ONE Esc to the previewed PO terminal. The lock is taken before the first await (a double click sends once) and given back on a refusal; the status is read again first:
+  // not running, unknown or working = no Esc (it would stop the turn). After it the screen is read again.
+  tpEsc(c) {
+    const tp = this.tp;
+    const now = Date.now();
+    if (!tp || stopLocked(this.tpEscAt, now)) return;
+    this.tpEscAt = now;
+    try { c.timer.after(STOP_LOCK_MS + 50, (c2) => this.softNotify(c2)); } catch {} // the button turns live again
+    try { c.notify(); } catch {}
+    try {
+      c.spawn(async (cx) => {
+        const say = (text, bad = false) => { this.say(text, bad); try { cx.notify(); } catch {} };
+        const term = await this.poTerm(tp.po);
+        const why = termEscBlock(term);
+        if (why) { this.tpEscAt = 0; say(why, true); return; }
+        let k = null; try { k = await hc(["keys", tp.po, "esc"]); } catch {}
+        const ok = Boolean(k && k.code === 0);
+        if (!ok) this.tpEscAt = 0;
+        say(ok ? `PO(${tp.po})에 Esc를 한 번 보냈습니다.` : `PO(${tp.po})에 Esc를 보내지 못했습니다.`, !ok);
+        try { await this.sleepOn(cx, 600); } catch { return; }
+        this.tpApply(tp, await this.remoteRead(tp.po), cx);
+      });
+    } catch { this.tpEscAt = 0; }
+  }
+  // The panel above the chat box (null when closed or another room is shown). Monospace, the end of the screen in view.
+  termPreview(t, v) {
+    const tp = this.tp;
+    if (!tp || tp.room !== v.pick || v.pick === PO_OTHER) return null;
+    const lines = tp.text ? tp.text.split("\n") : [];
+    const note = tp.text === null ? (tp.failed ? "화면을 읽지 못했습니다. 잠시 뒤 다시 읽습니다." : "화면을 읽는 중…") : !lines.length ? "화면이 비어 있습니다." : "";
+    const locked = stopLocked(this.tpEscAt, Date.now());
+    return v_flex().id("term-preview").flex_none().min_w(0).max_h(PROMPT_MAX_H).p(10).gap(8).rounded(8).bg(t.raised).border(1).border_color(t.border).on_mouse_down("left", stop)
+      .child(h_flex().min_w(0).gap(6).items_center()
+        .child(div().flex_1().min_w(0).truncate().text_size(fz(11)).font_semibold().text_color(t.muted).child(`PO 터미널 화면 — 끝 ${TERM_PREVIEW_LINES}줄(보기만 합니다, ${TERM_PREVIEW_MS / 1000}초마다 새로 읽음)`))
+        .child(this.button(t, "tp-esc", "Esc 보내기", (c) => this.tpEsc(c), { disabled: locked ? "Esc를 방금 보냈습니다. 잠시 뒤 다시 누를 수 있습니다" : "", tip: "PO 터미널에 Esc를 한 번 보내 떠 있는 창을 닫습니다(PO가 일하는 중이거나 상태를 읽지 못하면 보내지 않습니다)" }))
+        .child(this.button(t, "tp-close", "닫기", (c) => this.tpClose(c), { tip: "터미널 화면 보기를 닫습니다" })))
+      .when(Boolean(note), (el) => el.child(div().min_w(0).text_size(fz(11)).text_color(t.dim).child(note)))
+      .child(v_flex().id("term-preview-lines").min_w(0).min_h(0).max_h(PROMPT_LINES_H).overflow_y_scrollbar().when(Boolean(this.tpScroll), (el) => el.track_scroll(this.tpScroll))
+        .children(lines.map((l, i) => div().id(`tp-l${i}`).flex_none().min_w(0).font_family(this.mono()).text_size(fz(11)).text_color(t.muted).child(l === "" ? " " : l))));
   }
 
   // #133: one Esc to the room's PO terminal, only after its status is read again and is "working" (never when it cannot be read, is not working or is on a prompt: a short
@@ -5142,6 +5379,8 @@ export default class Inbox extends View {
         this.wipe("chat", this.chat);
         this.pics = [];
         this.menu = null;
+        // #212: a built-in command (/cost, /model ...) shows its result only in the PO terminal and may hold its keys: show that screen here. A room's own command of the same name is not one.
+        if (this.mained && slashNative(p.text, (this.slashCache.get(v.pick)?.list ?? []).filter((x) => x?.src !== "builtin").map((x) => x.name))) this.tpOpen(v.pick, po, c);
       }
     } catch (e) { this.say(`붙여 넣지 못했습니다: ${cutHead(String(e?.message ?? e), 160)}`, true); }
     c.notify();
@@ -5156,7 +5395,7 @@ export default class Inbox extends View {
       .children(this.menu.items.map((it, i) => h_flex().id(`mn-${it.id}`).h(fz(26)).px(8).gap(8).items_center().rounded(6).cursor_pointer()
         .bg(i === this.menu.sel ? t.selected : t.raised).hover((x) => x.bg(t.hover))
         .on_mouse_down("left", stop).on_click((_e, c) => this.pickMenu(i, c))
-        .child(div().text_size(fz(12.5)).font_semibold().text_color(it.id === "here" ? t.muted : tint(t, it.id)).child(`@${it.label}`))
+        .child(div().text_size(fz(12.5)).font_semibold().text_color(it.id === "here" ? t.muted : it.kind === "slash" ? t.foreground : tint(t, it.id)).child(`${it.kind === "slash" ? "/" : "@"}${it.label}`))
         .child(div().flex_1().min_w(0).truncate().text_size(fz(11)).text_color(t.dim).child(it.id === "here" ? "PO에게 그냥 보내기" : it.sub))));
     const ghost = v.tabs.some((x) => x.id === v.pick && x.ghost);
     const target = v.tabs.find((x) => x.id === v.pick && x.id !== PO_OTHER && !x.ghost);
@@ -5164,14 +5403,17 @@ export default class Inbox extends View {
     const off = Boolean(cur?.off); // #192: no live PO: the input is a static note (the draft stays in this.chat), the hint says how to continue
     const chip = (ctx) => div().h(ctx.line_height).px(5).rounded(5).flex().items_center().bg(t.working + "26").text_color(t.working).text_size(fz(12.5)).font_semibold()
       .child(ctx.token.label ?? ctx.token.text.trim());
+    const tpanel = this.termPreview(t, v); // #212: the PO terminal's screen end above the input (null while closed)
     return v_flex().id("chat-box").flex_none().px(10).pb(10).pt(6).gap(6).border_t(1).border_color(t.border)
       .on_key_down((e, c) => this.inputKey(e, c))
+      .when(Boolean(tpanel), (el) => el.child(tpanel))
       .when(Boolean(menu), (el) => el.child(menu))
       .when(holdShown(this.changedAt, this.heldAt), (el) => el.child(div().text_size(fz(11)).text_color(t.working).child("한 번 더 Enter로 보냅니다")))
       .child(h_flex().id("chat-head").min_w(0).gap(8).items_center()
         .child(div().id("chat-target").flex_1().min_w(0).truncate().text_size(fz(10.5)).text_color(t.dim).child(none ? "PO를 알 수 없는 방이라 여기서는 보낼 곳이 없습니다 — 왼쪽에서 PO 방을 고르세요(쓰던 글은 그대로 있습니다)" : off ? (chatTarget(v.terms, [], v.pick).po ? ROOM_OFF_HINT : ROOM_CLOSED_HINT) : target ? `${v.solo ? "받는 터미널" : "받는 PO"}: ${target.label}` : ghost ? "PO 터미널을 다시 찾는 중입니다 — 쓰던 글은 그대로 있습니다" : v.solo ? "받는 터미널이 없습니다 — 왼쪽에서 방을 고르세요" : "받는 PO가 없습니다 — PO를 고르세요"))
         .when(Boolean(cur?.canArchive && !cur.archived), (el) => el.child(this.button(t, "chat-archive", "보관", (c) => this.archiveRoom(v.pick, c), { tip: "이 방을 보관함으로 옮깁니다(대화 기록은 지우지 않고, 보관함에서 꺼낼 수 있습니다)" })))
         .when(Boolean(cur?.archived), (el) => el.child(this.button(t, "chat-restore", "꺼내기", (c) => this.restoreRoom(v.pick, c), { tip: "보관함에서 꺼내 방 목록으로 되돌립니다" })))
+        .when(Boolean(this.mained && target && !off && this.tp?.room !== v.pick && chatTarget(v.terms, [], v.pick).po), (el) => el.child(this.button(t, "chat-term", "터미널 보기", (c) => this.tpOpen(v.pick, chatTarget(v.terms, [], v.pick).po, c), { tip: "이 PO 터미널의 화면 끝을 여기서 봅니다(보기만 합니다). /cost 같은 명령의 결과나 창이 떠 있는지 확인할 때 씁니다" })))
         .when(stopWorking(v.terms, v.pick), (el) => el.child(this.button(t, "chat-stop", "멈추기", (c) => this.stopPo(c), { tip: "PO의 지금 작업을 멈춥니다(터미널에서 Esc를 누르는 것과 같습니다). 입력칸이 비어 있을 때 Esc 키로도 됩니다" }))))
       .when(this.pics.length > 0 || this.picBusy > 0, (el) => el.child(this.picRow(t, null)))
       .child(h_flex().id("chat-row").gap(6).items_center()
@@ -5844,6 +6086,16 @@ export default class Inbox extends View {
             .when(Boolean(step), (el) => el.child(div().min_w(0).truncate().text_size(fz(10.5)).text_color(t.dim).child(step)))
             .when(Boolean(subLine), (el) => el.child(div().min_w(0).truncate().text_size(fz(10.5)).text_color(t.dim).child(subLine))))
           .child(x.label ? div().flex_none().text_size(fz(11)).text_color(x.label === LABEL_BLOCKED ? t.blocked : t.dim).child(x.label) : div()))), `y:${x.who}`); // #204
+  }
+
+  // #212: the bar of the PO terminal window: the PO's name and a close button (a press on the button must not drag the window).
+  termBar() {
+    const t = theme(), p = safeProps();
+    const typeIn = () => termKeys(p.po || focused()?.agent || "");
+    return h_flex().w_full().h_full().px(10).gap(8).items_center().bg(t.raised)
+      .child(div().flex_1().min_w(0).truncate().text_size(fz(12)).font_semibold().text_color(t.muted).child(p.title || p.po ? `PO 터미널 — ${String(p.title ?? p.po)}` : "PO 터미널"))
+      .child(this.button(t, "termbar-type", "입력하기", typeIn, { tip: "키보드를 이 PO 터미널로 옮깁니다(터미널을 눌러도 됩니다). 데스크로 돌아가려면 채팅칸을 누르세요" }))
+      .child(this.button(t, "termbar-close", "닫기", () => { try { if (p.overlay) closeOverlay(p.overlay); else run("layout.hide", { id: TERM_AREA_ID }); } catch {} }, { tip: "이 터미널 화면을 닫습니다(터미널은 꺼지지 않습니다)" }));
   }
 
   render(cx) {
