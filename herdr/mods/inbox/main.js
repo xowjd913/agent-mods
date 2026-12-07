@@ -6803,16 +6803,28 @@ export default class Inbox extends View {
     return TextView.html(id, html).selectable(true).on_link_click((url, c) => onLink(url, c)).on_selection_change((sel, c) => this.onSel(id, sel, c));
   }
 
-  // A small "복사" under a bubble: its whole text (wrapper tags removed) goes on the clipboard, so a message can be copied even when a drag-select
-  // cannot be made. `ms` is the time label beside it.
-  sideTools(t, id, text, ms) {
+  // #225: the hover tools of a flat message row, at its right: the time, "스레드 열기" (a leader's row, `lead`) and 복사 (a row with `text`). The row's own hover fill is the
+  // hover cue; no per-row hover state (a redraw per hover would rebuild every row).
+  sideTools(t, id, text, ms, lead = "") {
     const key = `bc-${id}`;
     const done = this.copied === key;
-    return v_flex().flex_none().items_end().gap(2)
-      .child(div().id(key).flex_none().px(6).h(fz(17)).rounded(5).flex().items_center().text_size(fz(10)).cursor_pointer().text_color(done ? t.working : t.dim)
-        .hover((x) => x.bg(t.hover).text_color(t.foreground)).on_mouse_down("left", stop)
-        .on_click((_e, cx) => this.copy(key, unwrapTags(text), cx)).tooltip("이 말풍선의 글 전체를 클립보드에 복사합니다").child(done ? "복사됨" : "복사"))
-      .child(div().flex_none().pb(1).text_size(fz(10)).text_color(t.dim).child(ms ? clock(ms) : ""));
+    return h_flex().flex_none().gap(2).items_center().h(fz(24))
+      .child(div().flex_none().text_size(fz(10.5)).text_color(t.dim).child(ms ? clock(ms) : ""))
+      .when(Boolean(lead) && !this.compact, (el) => el.child(this.iconBtn(t, `bt-${id}`, OWN("message"), "이 리더의 스레드 열기", (c) => this.openThread(lead, c), { box: 22, size: 13, color: t.dim })))
+      .when(Boolean(text) && !this.compact, (el) => el.child(this.iconBtn(t, key, done ? OWN("check") : OWN("copy"), done ? "복사됨" : "이 메시지의 글 전체를 클립보드에 복사합니다", (cx) => this.copy(key, unwrapTags(text), cx), { box: 22, size: 13, color: done ? t.working : t.dim })));
+  }
+
+  // #225: the round avatar of a message row (a leader's tint, the PO, "나") and the gutter width every row keeps (follow-up rows leave it empty).
+  gutW() { return fz(this.compact ? 24 : 32); }
+  msgAvatar(t, color, letter) {
+    return div().flex_none().size(this.gutW()).rounded(6).bg(color + "33").flex().items_center().justify_center().text_size(fz(this.compact ? 11 : 13)).font_semibold().text_color(color).child(letter);
+  }
+  // #225: one flat message row: gutter (the avatar, empty for a follow-up), the column `col`, the hover `tools` at the right. The row's hover fill is `t.hover`.
+  flatRow(t, rid, top, head, avatar, col, tools) {
+    return h_flex().id(rid).flex_none().px(this.compact ? 8 : 14).pt(top).pb(2).gap(this.compact ? 8 : 10).items_start().hover((x) => x.bg(t.hover))
+      .child(head ? avatar : div().flex_none().w(this.gutW()))
+      .child(col)
+      .child(tools ?? div());
   }
 
   codeBlock(t, text, html, id) {
@@ -6852,8 +6864,11 @@ export default class Inbox extends View {
       .border(1).border_color(t.border).text_color(t.muted).hover((x) => x.bg(t.hover).text_color(t.foreground)).on_mouse_down("left", stop)
       .on_click((_e, c) => { this.holdReading(); this.toggleOpen(s, it); this.reveal(this.spot(s, it)); c.notify(); }).child(on ? "접기" : "자세히");
     const toggle = it.long && !view ? mkToggle(open) : dplan?.foldable ? mkToggle(dopen) : null;
-    const box = v_flex().min_w(0).px(12).py(9).gap(6).rounded(12).bg(accent ? accent + "1f" : t.raised).border(1).border_color(accent ? accent + "55" : t.border)
-      .text_size(fz(12.5)).text_color(t.foreground);
+    // #225: a flat bordered card; a card that waits on the person gets a 3px red bar at its left (the row inside keeps the card's width)
+    const box = v_flex().min_w(0).px(12).py(8).gap(6).text_size(fz(12.5)).text_color(t.foreground);
+    const card = h_flex().min_w(0).rounded(8).bg(t.raised).border(1).border_color(accent ? accent + "55" : t.border).overflow_hidden()
+      .when(Boolean(accent), (el) => el.child(div().flex_none().w(3).bg(accent)))
+      .child(box.flex_1());
     const headline = it.head || it.lead || it.title;
     box.child(div().min_w(0).child(this.heading_text(t, `${id}-h`, it.headHtml, 16)));
     if (view) box.child(this.decisionBody(t, s, it, view, id, a, poRec));
@@ -6866,7 +6881,7 @@ export default class Inbox extends View {
         .child(div().flex_1())
         .when(Boolean(toggle), (el) => el.child(toggle)));
     }
-    return box;
+    return card;
   }
 
   // #157: the option the PO recommended in its chat after this open decision report (one question only; several questions pick per group).
@@ -6902,7 +6917,7 @@ export default class Inbox extends View {
         .child(div().min_w(0).text_size(fz(12.5)).text_color(t.foreground).child(mdPlain(o.text)))
         .children(String(o.detail || "").split("\n").filter(Boolean).map((d, di) => div().id(`${rid}-d${di}`).min_w(0).text_size(fz(11.5)).text_color(t.muted).child(mdPlain(d))))
         .when(o.recommended && Boolean(g.reason), (el) => el.child(div().min_w(0).text_size(fz(11.5)).text_color(accent).child(`추천 이유: ${mdPlain(g.reason)}`)));
-      let el = h_flex().id(rid).min_w(0).gap(8).items_start().px(10).py(7).rounded(9)
+      let el = h_flex().id(rid).min_w(0).gap(8).items_start().px(10).py(7).rounded(6)
         .bg(mark ? accent + "1a" : t.background).border(1).border_color(mark ? accent + "88" : t.border)
         .child(div().flex_none().px(7).h(fz(18)).rounded(5).flex().items_center().text_size(fz(11)).font_semibold().bg(mark ? accent + "33" : t.hover).text_color(mark ? accent : t.muted).child(`${o.n}안`))
         .child(body)
@@ -7061,20 +7076,27 @@ export default class Inbox extends View {
     const title = th.head?.it ? String(th.head.it.head || th.head.it.lead || th.head.it.title || "").trim() : "";
     const kind = th.waiting ? (KIND[th.waiting] ?? KIND.other)[0] : "";
     const when = e.ms ? ago(new Date(e.ms).toISOString()) : "";
-    return h_flex().id(`th-${id}`).flex_none().px(10).pt(8).gap(8).items_start().cursor_pointer().on_mouse_down("left", stop)
-      .on_click((_e, c) => this.openThread(lead, c)).tooltip("눌러서 이 리더의 스레드 열기")
-      .child(this.avatar(t, lead))
-      .child(v_flex().flex_1().min_w(0).gap(2).px(10).py(6).rounded(10).bg(t.raised).border(1).border_color(th.waiting ? t.blocked + "55" : t.border).hover((x) => x.bg(t.hover))
-        .child(h_flex().min_w(0).gap(6).items_center()
-          .child(div().min_w(0).truncate().text_size(fz(12)).font_semibold().text_color(tint(t, lead)).child(shortName(lead)))
-          .when(Boolean(kind), (el) => el.child(this.tag(t, `${kind} 기다림`, "blocked")))
-          .child(div().flex_1())
-          .when(th.unread > 0, (el) => el.child(div().flex_none().px(5).h(fz(15)).rounded(8).bg(t.working).flex().items_center().text_size(fz(10)).font_semibold().text_color(t.chrome).child(String(th.unread))))
-          .when(Boolean(when), (el) => el.child(div().flex_none().text_size(fz(10)).text_color(t.dim).child(when))))
-        .child(h_flex().min_w(0).gap(8).items_center()
-          .child(div().flex_1().min_w(0).truncate().text_size(fz(12)).text_color(t.muted).child(title || "보고 기록 없음"))
-          .when(th.replies > 0, (el) => el.child(div().flex_none().text_size(fz(10.5)).text_color(t.dim).child(`답 ${th.replies}개`)))));
+    const col = v_flex().flex_1().min_w(0).gap(2)
+      .child(h_flex().min_w(0).gap(6).items_center()
+        .child(div().min_w(0).truncate().text_size(fz(12)).font_semibold().text_color(tint(t, lead)).child(shortName(lead)))
+        .when(Boolean(kind), (el) => el.child(this.tag(t, `${kind} 기다림`, "blocked")))
+        .child(div().flex_1())
+        .when(th.unread > 0, (el) => el.child(div().flex_none().px(5).h(fz(15)).rounded(8).bg(t.working).flex().items_center().text_size(fz(10)).font_semibold().text_color(t.chrome).child(String(th.unread)))))
+      .child(div().min_w(0).truncate().text_size(fz(12)).text_color(t.muted).child(title || "보고 기록 없음"))
+      .child(h_flex().min_w(0).gap(8).items_center().text_size(fz(11))
+        .child(div().flex_none().font_semibold().text_color(t.working).child(th.replies > 0 ? `답글 ${th.replies}개` : "스레드 열기"))
+        .when(Boolean(when), (el) => el.child(div().min_w(0).truncate().text_color(t.dim).child(`마지막 답글 ${when}`)))
+        .child(div().flex_1())
+        .child(svg(ICON("chevron-right")).size(fz(12)).text_color(t.dim)));
+    return v_flex().flex_none().px(8).pt(8).child(h_flex().id(`th-${id}`).min_w(0).px(6).py(6).gap(10).items_start().rounded(8).cursor_pointer().on_mouse_down("left", stop)
+      .when(Boolean(th.waiting), (el) => el.border(1).border_color(t.blocked + "55"))
+      .hover((x) => x.bg(t.hover)).on_click((_e, c) => this.openThread(lead, c)).tooltip("눌러서 이 리더의 스레드 열기")
+      .child(this.msgAvatar(t, tint(t, lead), initial(shortName(lead))))
+      .child(col));
   }
+
+  // #225: the lead whose thread a row's hover tool opens ("" inside a thread, in the dock/pane layout, or where there are no threads).
+  threadLead(lead) { return this.nav?.thread || this.compact || !this.mained || !lead ? "" : lead; }
 
   // #219: open / close a leader's thread inside the channel (the sidebar part owns `this.nav`; without it a thread is opened in a plain channel nav).
   openThread(lead, cx) {
@@ -7131,8 +7153,8 @@ export default class Inbox extends View {
 
   moreRow(t, e) {
     const more = (_e, c) => { this.moreN.set(e.room, (this.moreN.get(e.room) ?? 0) + MORE_STEP); c.notify(); };
-    return h_flex().id(`more-${tlId(e.key)}`).flex_none().px(10).pt(8).items_center()
-      .child(h_flex().id(`more-btn-${tlId(e.key)}`).gap(6).items_center().px(10).py(4).rounded(6).cursor_pointer().text_size(fz(11)).text_color(t.dim).hover((x) => x.text_color(t.foreground))
+    return h_flex().id(`more-${tlId(e.key)}`).flex_none().w_full().px(14).pt(8).items_center().justify_center()
+      .child(h_flex().id(`more-btn-${tlId(e.key)}`).gap(6).items_center().px(12).py(3).rounded(12).border(1).border_color(t.border).cursor_pointer().text_size(fz(11)).text_color(t.dim).hover((x) => x.text_color(t.foreground))
         .on_mouse_down("left", stop).on_click(more).tooltip("눌러서 이전 메시지 더 보기")
         .child(div().flex_none().text_size(fz(9)).child("▴"))
         .child(div().min_w(0).truncate().child(`이전 보기 (${e.n}개 더 있음)`)));
@@ -7142,7 +7164,7 @@ export default class Inbox extends View {
   sepRow(t, e) {
     return h_flex().id(`sep-${tlId(e.key)}`).flex_none().px(14).pt(14).pb(2).gap(8).items_center()
       .child(div().flex_1().h(1).bg(t.border))
-      .child(div().flex_none().text_size(fz(10.5)).text_color(t.dim).child(`${e.text}${e.ms ? ` · ${clock(e.ms)}` : ""}`))
+      .child(div().flex_none().px(10).py(2).rounded(10).border(1).border_color(t.border).text_size(fz(10.5)).text_color(t.muted).child(`${e.text}${e.ms ? ` · ${clock(e.ms)}` : ""}`))
       .child(div().flex_1().h(1).bg(t.border));
   }
 
@@ -7154,8 +7176,7 @@ export default class Inbox extends View {
     if (e.who === "sep") return this.sepRow(t, e);
     if (e.who === "thread") return this.threadRow(t, e, v, cx); // #219
     const id = tlId(e.key);
-    // The time sits at the bubble's bottom, on its outer side: left of mine, right of everyone else's.
-    const when = (ms) => div().flex_none().pb(1).text_size(fz(10)).text_color(t.dim).child(ms ? clock(ms) : "");
+    // #225: flat rows (no bubbles): the avatar at the left, the name line, the text at the full column width; the time and the hover tools sit at the row's right (sideTools).
     if (e.who === "me") {
       const blockedNow = Boolean(v.tabs.find((x) => x.id === v.pick)?.blocked);
       const age = Date.now() - (Number(e.at) || Number(e.ms) || 0);
@@ -7177,12 +7198,12 @@ export default class Inbox extends View {
       if (cap != null && pics > cap) { sizes = dims.map((d) => fitImg(d?.[0], d?.[1], Math.max(24, cap - 26), 180)); pics = Math.max(0, ...sizes.map((f) => f.w + 26)); }
       const words = bp.text; // drawn in full (#178): no 더 보기 / 접기
       const width = Math.min(Math.max(bubbleWidth(words), pics, bp.files.length ? 200 : 0, 64), cap ?? Infinity); // a file chip needs room for its badge and name
-      return v_flex().id(id).flex_none().px(10).pt(top).gap(2).items_end()
-        .when(Boolean(e.to), (el) => el.child(div().max_w("85%").min_w(0).truncate().text_size(fz(10)).text_color(t.dim).child(`→ ${shortName(e.to)}`)))
-        .children(fwdMarks(e, v.who, (n) => shortName(n)).map((x, i) => div().id(`${id}-fwd${i}`).max_w("85%").min_w(0).truncate().text_size(fz(10)).text_color(t.dim).child(x))) // #82: the PO passed these words on (only the picked leader's mark in its 1:1 view)
-        .child(h_flex().w_full().min_w(0).gap(6).items_end().justify_end() // always the right edge: the chip and the time are left of the bubble
-          .child(this.sideTools(t, id, e.text, e.ms))
-          .child(v_flex().flex_none().w(width).max_w(cap ?? "75%").min_w(0).px(12).py(9).gap(6).rounded(12).bg(t.working + "33").border(1).border_color((bad ? t.blocked : t.working) + "66").text_size(fz(12.5)).text_color(t.foreground)
+      const col = v_flex().flex_1().min_w(0).gap(2)
+        .when(e.head, (el) => el.child(div().text_size(fz(12)).font_semibold().text_color(t.foreground).child("나")))
+        .when(Boolean(e.to), (el) => el.child(div().min_w(0).truncate().text_size(fz(10)).text_color(t.dim).child(`→ ${shortName(e.to)}`)))
+        .children(fwdMarks(e, v.who, (n) => shortName(n)).map((x, i) => div().id(`${id}-fwd${i}`).min_w(0).truncate().text_size(fz(10)).text_color(t.dim).child(x))) // #82: the PO passed these words on (only the picked leader's mark in its 1:1 view)
+        .child(h_flex().min_w(0)
+          .child(v_flex().flex_none().w(width).max_w(cap ?? "75%").min_w(0).gap(6).when(bad, (x) => x.pl(8).border_l(2).border_color(t.blocked)).text_size(fz(12.5)).text_color(t.foreground)
             .children(bp.imgs.map((p, i) => div().id(`${id}-img${i}`).flex_none().w(sizes[i].w).h(sizes[i].h).rounded(6).overflow_hidden().cursor_pointer().on_mouse_down("left", stop)
               .on_click(() => openFile(p)).tooltip("눌러서 그림 열기")
               .child(image(imgRel(root, p)).w(sizes[i].w).h(sizes[i].h)))) // image() loads only paths under the app folder: data/inbox/img/<file>
@@ -7192,24 +7213,21 @@ export default class Inbox extends View {
               .child(div().min_w(0).max_w(220).truncate().text_size(fz(11)).text_color(t.muted).child(x.name))))
             .when(bp.chips.length > 0, (el) => el.child(h_flex().gap(4).flex_wrap().children(bp.chips.map((n) => div().flex_none().px(6).h(fz(17)).rounded(5).flex().items_center().bg(t.raised).text_size(fz(10.5)).text_color(t.muted).child(`사진 #${n}`)))))
             .when(Boolean(bp.text), (el) => el.child(this.steadyText(`${id}-t`, cap == null ? "" : `${id}|${width}|${cap}|${fz(12.5)}`, this.md(`${id}-t`, words)))))) // #208: never a one-frame collapse
-        .when(Boolean(note), (el) => el.child(h_flex().max_w("100%").min_w(0).gap(6).items_center().flex_wrap().justify_end()
+        .when(Boolean(note), (el) => el.child(h_flex().max_w("100%").min_w(0).gap(6).items_center().flex_wrap()
           .child(div().min_w(0).text_size(fz(10.5)).text_color(bad ? t.blocked : t.dim).child(note))
           .children(Boolean(e.id) ? acts.map((k, i) => this.button(t, `ma-${k}-${e.id}`, ACT[k][0], ACT[k][2], { primary: i === 0, tip: ACT[k][1] })) : [])));
+      return this.flatRow(t, id, top, e.head, this.msgAvatar(t, t.working, "나"), col, this.sideTools(t, id, e.text, e.ms));
     }
     if (e.who === "po") {
-      return h_flex().id(`po-${id}`).flex_none().px(10).pt(top).gap(8).items_start()
-        .child(e.head ? this.circle(t, t.working, "P") : div().flex_none().w(28))
-        .child(v_flex().flex_1().min_w(0).gap(3)
-          .when(e.head, (el) => el.child(h_flex().gap(6).items_center()
-            .child(div().text_size(fz(12)).font_semibold().text_color(t.working).child("PO"))
-            .when(Boolean(e.to), (x) => x.child(div().min_w(0).truncate().text_size(fz(10.5)).text_color(t.dim).child(`→ ${shortName(e.to)}`)))))
-          .child(h_flex().min_w(0).gap(6).items_end()
-            .child(div().flex_1().min_w(0).max_w(this.capOf() ?? "75%").px(12).py(9).rounded(12).bg(t.raised).border(1).border_color(t.border).text_size(fz(12.5)).text_color(t.foreground)
-              .child(this.mdFolded(id, e.text, t)))
-            .child(this.sideTools(t, id, e.text, e.ms))));
+      const col = v_flex().flex_1().min_w(0).gap(2)
+        .when(e.head, (el) => el.child(h_flex().gap(6).items_center()
+          .child(div().text_size(fz(12)).font_semibold().text_color(t.working).child("PO"))
+          .when(Boolean(e.to), (x) => x.child(div().min_w(0).truncate().text_size(fz(10.5)).text_color(t.dim).child(`→ ${shortName(e.to)}`)))))
+        .child(div().min_w(0).text_size(fz(12.5)).text_color(t.foreground).child(this.mdFolded(id, e.text, t)));
+      return this.flatRow(t, `po-${id}`, top, e.head, this.msgAvatar(t, t.working, "P"), col, this.sideTools(t, id, e.text, e.ms));
     }
     if (e.who === "fold") return this.foldRow(t, e, top);
-    if (isDoneCard(e)) return this.doneCard(t, e, top, id, when);
+    if (isDoneCard(e)) return this.doneCard(t, e, top, id);
     if (isNotice(e)) {
       // #87: an announcement (완료·재개·중단·시작) is one centered red line, not a bubble. A click opens the whole report under it. The slide-in
       // (the kit's transition() only animates a later change of a target) is not drawn: a line that is already on screen would not move.
@@ -7217,12 +7235,14 @@ export default class Inbox extends View {
       const red = t.blocked;
       const word = (KIND[e.it.kind] ?? KIND.other)[0];
       const flip = (_e, c) => { this.holdPlace(); this.toggleOpen(e.s, e.it); c.notify(); }; // #219: opens / closes in place (no reveal)
-      return v_flex().id(this.spot(e.s, e.it)).flex_none().w_full().px(10).pt(top).gap(4).items_center()
-        .child(h_flex().w_full().min_w(0).items_center().justify_center()
-          .child(div().id(`nt-${id}`).max_w("92%").min_w(0).truncate().px(12).py(4).rounded(10).bg(red + "1f").border(1).border_color(red + "55").text_size(fz(12)).text_color(red).cursor_pointer()
-            .hover((x) => x.bg(red + "33")).on_mouse_down("left", stop).on_click(flip).tooltip(open ? "눌러서 접기" : "눌러서 전체 내용 보기")
-            .child(noticeText(shortName(e.leader), word, e.it))))
-        .when(open, (el) => el.child(v_flex().w_full().max_w(this.capOf() ?? "75%").min_w(0).px(12).py(9).rounded(12).bg(red + "14").border(1).border_color(red + "44").text_size(fz(12.5)).text_color(t.foreground)
+      return v_flex().id(this.spot(e.s, e.it)).flex_none().w_full().px(14).pt(top).gap(4)
+        .child(h_flex().w_full().min_w(0).gap(8).items_center() // #225: a thin divider line with the announcement as small text in the middle
+          .child(div().flex_1().h(1).bg(red + "33"))
+          .child(div().id(`nt-${id}`).flex_none().max_w("80%").min_w(0).truncate().px(8).py(2).rounded(6).text_size(fz(11)).text_color(red).cursor_pointer()
+            .hover((x) => x.bg(red + "1f")).on_mouse_down("left", stop).on_click(flip).tooltip(open ? "눌러서 접기" : "눌러서 전체 내용 보기")
+            .child(noticeText(shortName(e.leader), word, e.it)))
+          .child(div().flex_1().h(1).bg(red + "33")))
+        .when(open, (el) => el.child(v_flex().w_full().min_w(0).px(12).py(8).rounded(8).bg(t.raised).border(1).border_color(red + "44").text_size(fz(12.5)).text_color(t.foreground)
           .child(this.body(t, e.it, id))));
     }
     const a = e.waiting ? v.asks.find((x) => x.s.leader === e.leader) : null;
@@ -7231,21 +7251,18 @@ export default class Inbox extends View {
     const hdr = e.it
       ? this.nameRow(t, e.s, e.it, null, Boolean(e.waiting), !e.head)
       : this.nameRow(t, e.s, e.waiting ? { kind: e.waiting, ms: 0 } : null, null, true, !e.head);
-    return h_flex().id(this.spot(e.s, e.it)).flex_none().px(10).pt(top).gap(8).items_start()
-      .child(e.head ? this.avatar(t, e.leader) : div().flex_none().w(28))
-      .child(v_flex().flex_1().min_w(0).gap(4)
-        .child(hdr)
-        .child(e.it ? h_flex().min_w(0).gap(6).items_end()
-          .child(div().flex_1().min_w(0).max_w(this.capOf() ?? "75%").child(this.bubble(t, e.s, wait, e.waiting ? t.blocked : null, a, poRec)))
-          .child(when(e.it.ms))
-          : div().text_size(fz(12)).text_color(t.dim).child("보고 기록 없이 대기 표시만 있습니다. 링크를 열거나 터미널을 들여다보세요."))
-        .when(Boolean(a), (el) => el.child(this.askActions(t, a, cx))));
+    const col = v_flex().flex_1().min_w(0).gap(3)
+      .child(hdr)
+      .child(e.it ? div().min_w(0).child(this.bubble(t, e.s, wait, e.waiting ? t.blocked : null, a, poRec))
+        : div().text_size(fz(12)).text_color(t.dim).child("보고 기록 없이 대기 표시만 있습니다. 링크를 열거나 터미널을 들여다보세요."))
+      .when(Boolean(a), (el) => el.child(this.askActions(t, a, cx)));
+    return this.flatRow(t, this.spot(e.s, e.it), top, e.head, this.msgAvatar(t, tint(t, e.leader), initial(shortName(e.leader))), col, e.it ? this.sideTools(t, id, "", e.it.ms, this.threadLead(e.leader)) : null);
   }
 
   // #171: the grey caret line that folds a run of old announcements ("작업 N개 · 중간 메시지 M개"); a click opens / closes it (per window, not saved).
   foldRow(t, e, top) {
     const flip = (_e, c) => { if (this.foldOpen.has(e.key)) this.foldOpen.delete(e.key); else this.foldOpen.add(e.key); c.notify(); };
-    return h_flex().id(`fold-${tlId(e.key)}`).flex_none().px(10).pt(top).items_center()
+    return h_flex().id(`fold-${tlId(e.key)}`).flex_none().px(14).pt(top).items_center()
       .child(h_flex().id(`fold-btn-${tlId(e.key)}`).gap(6).items_center().px(6).py(2).rounded(6).cursor_pointer().text_size(fz(11)).text_color(t.dim).hover((x) => x.text_color(t.foreground))
         .on_mouse_down("left", stop).on_click(flip).tooltip(e.open ? "눌러서 접기" : "눌러서 이전 알림 펼치기")
         .child(div().flex_none().text_size(fz(9)).child(e.open ? "▾" : "▸"))
@@ -7253,24 +7270,23 @@ export default class Inbox extends View {
   }
 
   // #171: a finished-work report as a bubble under the leader's avatar and name: blue "완료" tag, short task id, the one-line result. A click opens the whole report.
-  doneCard(t, e, top, id, when) {
+  doneCard(t, e, top, id) {
     const open = this.isOpen(e.s, e.it);
     const flip = (_e, c) => { this.holdPlace(); this.toggleOpen(e.s, e.it); c.notify(); }; // #219: opens / closes in place (no reveal)
     const result = doneResult(e.it);
-    return h_flex().id(this.spot(e.s, e.it)).flex_none().px(10).pt(top).gap(8).items_start()
-      .child(e.head ? this.avatar(t, e.leader) : div().flex_none().w(28))
-      .child(v_flex().flex_1().min_w(0).gap(3)
-        .when(e.head, (el) => el.child(div().min_w(0).truncate().text_size(fz(12)).font_semibold().text_color(tint(t, e.leader)).child(shortName(e.leader))))
-        .child(h_flex().min_w(0).gap(6).items_end()
-          .child(v_flex().id(`nt-${id}`).flex_1().min_w(0).max_w(this.capOf() ?? "75%").px(12).py(9).gap(4).rounded(12).bg(t.raised).border(1).border_color(t.border).cursor_pointer()
-            .hover((x) => x.bg(t.hover)).on_mouse_down("left", stop).on_click(flip).tooltip(open ? "눌러서 접기" : "눌러서 전체 내용 보기")
-            .child(h_flex().min_w(0).gap(6).items_center()
-              .child(this.tag(t, "완료", "working"))
-              .child(div().min_w(0).truncate().text_size(fz(10.5)).text_color(t.dim).child(taskId(e))))
-            .child(div().min_w(0).text_size(fz(12.5)).text_color(t.foreground).child(result || "작업을 마쳤습니다")))
-          .child(when(e.it.ms)))
-        .when(open, (el) => el.child(v_flex().w_full().max_w(this.capOf() ?? "75%").min_w(0).px(12).py(9).rounded(12).bg(t.raised).border(1).border_color(t.border).text_size(fz(12.5)).text_color(t.foreground)
-          .child(this.body(t, { ...e.it, parts: doneParts(e.it.parts, result) }, id)))));
+    const col = v_flex().flex_1().min_w(0).gap(3)
+      .when(e.head, (el) => el.child(div().min_w(0).truncate().text_size(fz(12)).font_semibold().text_color(tint(t, e.leader)).child(shortName(e.leader))))
+      .child(h_flex().id(`nt-${id}`).min_w(0).rounded(8).bg(t.raised).border(1).border_color(t.border).overflow_hidden().cursor_pointer() // #225: a flat card with a working-colour bar
+        .hover((x) => x.bg(t.hover)).on_mouse_down("left", stop).on_click(flip).tooltip(open ? "눌러서 접기" : "눌러서 전체 내용 보기")
+        .child(div().flex_none().w(3).bg(t.working))
+        .child(v_flex().flex_1().min_w(0).px(12).py(8).gap(4)
+          .child(h_flex().min_w(0).gap(6).items_center()
+            .child(this.tag(t, "완료", "working"))
+            .child(div().min_w(0).truncate().text_size(fz(10.5)).text_color(t.dim).child(taskId(e))))
+          .child(div().min_w(0).text_size(fz(12.5)).text_color(t.foreground).child(result || "작업을 마쳤습니다"))))
+      .when(open, (el) => el.child(v_flex().w_full().min_w(0).px(12).py(8).rounded(8).bg(t.raised).border(1).border_color(t.border).text_size(fz(12.5)).text_color(t.foreground)
+        .child(this.body(t, { ...e.it, parts: doneParts(e.it.parts, result) }, id))));
+    return this.flatRow(t, this.spot(e.s, e.it), top, e.head, this.msgAvatar(t, tint(t, e.leader), initial(shortName(e.leader))), col, this.sideTools(t, id, "", e.it.ms, this.threadLead(e.leader)));
   }
 
   // One "···" bubble: a PO or leader that is writing now. A plain div (no text view): nothing in it can be selected or steal a drag.
