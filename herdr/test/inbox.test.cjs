@@ -428,7 +428,7 @@ test("main.js: 페인 모드: 같은 메신저 화면, 자기 제목줄을 쓰�
   assert.match(open, /if \(this\.windowed\) \{ try \{ closeOverlay/); // 창에서 열면 창을 닫는다
   assert.ok(!/hc send|hc\(/.test(open));
   // 머리줄: 페인은 제목·옆에 열기가 없고(페인 머리줄·이미 페인), 닫기 버튼도 만들지 않는다
-  assert.match(src, /\.when\(!this\.paned \|\| this\.mained, \(el\) => el\.child\(div\(\)\.text_size\(fz\(15\)\)[^\n]*UI 모드/); // 페인은 자기 제목줄이 있고, UI 모드 main 칸은 없어서 제목을 그린다
+  assert.match(src, /\.when\(!this\.paned \|\| this\.mained, \(el\) => el\.child\(div\(\)\.text_size\(fz\(15\)\)[^\n]*대화/); // 페인은 자기 제목줄이 있고, UI 모드 main 칸은 없어서 제목을 그린다
   assert.match(src, /\.when\(!this\.paned, \(el\) => el\.child\(this\.button\(t, "inbox-beside", "옆에 열기"/);
   assert.match(src, /\.when\(this\.windowed, \(el\) => el\.child\(div\(\)\.id\("inbox-close"\)/);
   // 갱신·뱃지: 창과 페인은 5초(페인은 그려지는 동안만), Dock만 30초, 뱃지는 창만 건너뛴다
@@ -1060,7 +1060,7 @@ test("main.js: 창은 고른 PO 하나만 보이고(카드·보고·@ 목록·�
   assert.match(src, /poData\[id\]/); // PO 답글도 그 방의 것만
   assert.match(src, /po: v\.pick, kind: "chat" \}/); // 보낸 글에 PO를 적어 둔다
   assert.match(src, /setShared\(PICK_KEY, id\)/);
-  assert.match(src, /child\("UI 모드"\)/);
+  assert.match(src, /child\("대화"\)/);
   assert.ok(!/받은편지함/.test(src));
   // 배지·탭 개수는 PO와 상관없이 기다리는 리더 전부
   const badge = src.slice(src.indexOf("  badge() {"), src.indexOf("  // The \"pasted into the PO\""));
@@ -2948,9 +2948,9 @@ test('UI 모드(#59): inbox mode "main"은 페인처럼 전체 메신저 화면�
 test('UI 모드 전환 버튼: 터미널 모드에서는 "전체 화면", 전체 화면에서는 "터미널 모드"이고, 패널을 여는 탭만 "UI 모드"다(#77)', () => {
   const tabs = fs.readFileSync(path.join(__dirname, "..", "mods", "tabs-mine", "main.js"), "utf8");
   assert.match(tabs, /\.child\(modeTarget\(\)\?\.ui \? "터미널 모드" : "전체 화면"\)/);
-  assert.match(tabs, /panelButton\("inbox-board", "UI 모드"/);
-  assert.equal((tabs.match(/"UI 모드"/g) || []).length, 1); // 같은 이름의 버튼이 둘이 되지 않게
-  assert.match(tabs, /UI 모드를 전체 화면으로 씁니다/);
+  assert.match(tabs, /panelButton\("inbox-board", "대화"/);
+  assert.equal((tabs.match(/"대화"/g) || []).length, 1); // 같은 이름의 버튼이 둘이 되지 않게
+  assert.match(tabs, /대화 화면을 전체 화면으로 씁니다/);
   assert.match(tabs, /"mode-switch"/); // id는 그대로
 });
 

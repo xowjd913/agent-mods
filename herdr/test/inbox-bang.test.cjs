@@ -125,7 +125,7 @@ test("#93 거절: 입력창에 글이 있으면, 입력창을 못 찾으면, 화
   await refused({ read: { code: 1, stdout: "", stderr: "x" } }, /화면을 읽지 못해/);
 });
 test("#93 거절: UI 모드·@멘션·그림·빈 명령·여러 줄·열린 칸 없음", async () => {
-  await refused({ mained: true }, /UI 모드/);
+  await refused({ mained: true }, /대화 화면/);
   await refused({}, /@멘션/, [{ text: "!ls", to: ["lead"] }]);
   await refused({}, /그림/, [{ text: "!ls", to: [] }, [{ path: "/x.png" }]]);
   await refused({ text: "!" }, /명령이 없어/, [{ text: "!", to: [] }]);
@@ -183,7 +183,7 @@ test("#93 다시 보내기 거절: PO가 일하는 중·질문 중, 칸이 닫�
   await resendRefused({ status: "working" }, /일하는 중이거나 질문 중/, { read: false });
   await resendRefused({ status: "blocked" }, /일하는 중이거나 질문 중/, { read: false });
   await resendRefused({ panes: [] }, /화면에 열려 있지 않아/, { read: false });
-  await resendRefused({ mained: true }, /UI 모드/, { read: false });
+  await resendRefused({ mained: true }, /대화 화면/, { read: false });
 });
 test("#93 다시 보내기 거절: 입력창에 글이 있거나 입력창이 없거나 화면을 못 읽으면 붙여 넣지 않고 상태를 되돌린다", async () => {
   const a = await resendRefused({ screen: TYPED }, /입력창이 비어 있지 않아/);
