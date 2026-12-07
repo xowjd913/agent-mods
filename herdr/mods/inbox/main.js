@@ -40,7 +40,7 @@ const gapOk = (v) => { const now = Date.now(); return !(now - v.drawnAt < (v.set
 const SLOW_DRAW_MS = 25; // a redraw whose script side takes at least this long is written to diag.log
 const SNAP_KEY = "inbox.snap"; // {<room id>: {seen, ts}}: the "안 읽은 것" base of a room as it was when opened, shared by every copy for a while
 const SEEN_KEY = "inbox.seen"; // {<room id>: ms of the newest message the person had on screen when last opening that room}
-const THREAD_SEEN_KEY = "inbox.threadseen"; // #219: {"<room id>|<leader>": ms the leader's thread was last open on screen}: what its unread pill counts from (the room marker alone would clear it)
+const THREAD_SEEN_KEY = "inbox.threadseen"; // #219: {"<room id>|<leader>": ms}: what a leader's thread unread pill counts from. Seeded once from the room's marker (old history is not all unread), then set when the thread is open on screen; the room marker is never used after that, so reports collapsed in the channel stay unread
 const WIDE_MIN = 520; // two columns (rooms | room) from this width; narrower: the window shows the rooms as a strip on top, the dock and a pane as the slim column
 const ROOM_W = 168, SLIM_W = 58; // the window's room list / the dock's slim room column (initial circle + badges, the project as the tooltip)
 const PASTE_SETTLE_MS = 350; // the PO terminal takes the paste before Enter is pressed
@@ -2326,8 +2326,9 @@ function channelStat(channel, tabs) {
 // A leader's thread inside a channel (= a room): its reports, the person's lines to it and the PO's lines about it (leaderEntries), oldest first.
 // `chatLines` = desk chat records (the CHAT_KEY shape) that may not be in `entries` yet: one that names the leader and has no entry of its id is added as the
 // person's line. `seen` = {<leader>: ms the thread was last read}. -> [{lead, items, head, reports, replies, last, unread, waiting, open}], newest activity first:
-// `head` = the leader's newest report entry (null: none), `replies` = items after the first one, `unread` = the leader's / PO's items newer than `seen`
-// (the person's own lines and the made-up waiting entry never count), `open` = the reports a leader still waits on (cards: they stay answerable in the channel).
+// `head` = the leader's newest report entry (null: none), `replies` = items after the first one, `last` = the newest real item (the made-up waiting entry is
+// no activity), `unread` = the leader's own reports newer than `seen` (the person's lines, the PO's lines about it and the made-up waiting entry never count),
+// `open` = the reports a leader still waits on (cards: they stay answerable in the channel).
 function threadsOf(entries, chatLines = [], seen = {}) {
   const list = [...(entries ?? [])];
   const ids = new Set(list.filter((e) => e?.who === "me" && e.id).map((e) => e.id));
@@ -2342,9 +2343,9 @@ function threadsOf(entries, chatLines = [], seen = {}) {
     const reports = items.filter((e) => entryLeader(e) === lead);
     const since = Number(seen?.[lead]) || 0;
     out.push({
-      lead, items, reports: reports.length, replies: Math.max(0, items.length - 1), last: Math.max(0, ...items.map((e) => Number(e.ms) || 0)),
+      lead, items, reports: reports.length, replies: Math.max(0, items.length - 1), last: Math.max(0, ...items.filter((e) => !e.wait).map((e) => Number(e.ms) || 0)),
       head: [...reports].reverse().find((e) => e.it) ?? null,
-      unread: items.filter((e) => e.who !== "me" && !e.wait && (Number(e.ms) || 0) > since).length,
+      unread: reports.filter((e) => !e.wait && (Number(e.ms) || 0) > since).length,
       open: reports.filter((e) => e.waiting),
       waiting: reports.find((e) => e.waiting)?.waiting ?? "",
     });
@@ -2367,10 +2368,21 @@ function threadRows(entries, threads) {
   });
   return out;
 }
-// What a reply typed inside a leader's thread sends: "@<lead> <text>" (the PO passes it on), unchanged when it already starts with that mention; "" for no text.
+// A memoized threadsOf() result drawn at another `now`: the made-up waiting entries (tlRetime) move to the new time and to the end of their thread.
+function threadsRetime(threads, now) {
+  const t = Number(now) || 0;
+  const made = (e) => e.wait && String(e.key).startsWith("w|");
+  return (threads ?? []).map((th) => (th.items.some((e) => made(e) && e.ms !== t)
+    ? { ...th, items: th.items.filter((e) => !made(e)).concat(th.items.filter(made).map((e) => ({ ...e, ms: t }))) } : th));
+}
+// A line that is a command, not a message to the leader: "!cmd" (#163 shell) or "/cmd" (slash command). It keeps its meaning inside a thread.
+const threadCommand = (text) => /^[!/]/.test(String(text ?? "").trim());
+// What a reply typed inside a leader's thread sends: "@<lead> <text>" (the PO passes it on), unchanged when it already starts with that mention or is a
+// "!" / "/" command line (trimmed); "" for no text.
 function threadSendText(lead, text) {
   const s = String(text ?? "").trim(), id = String(lead ?? "");
   if (!id || !s) return "";
+  if (threadCommand(s)) return s;
   const at = `@${id}`;
   return s.startsWith(at) && (s.length === at.length || /[\s.,!?:;)]/.test(s[at.length])) ? s : `${at} ${s}`;
 }
@@ -3897,11 +3909,20 @@ export default class Inbox extends View {
     if (this.mained && !solo && pick) {
       let tseen = {};
       try { tseen = shared(THREAD_SEEN_KEY) ?? {}; } catch {}
-      const sn = {}; // each leader's read marker: the room's (from before opening) or the thread's own, whichever is newer
-      for (const x of roomLeaders(raw)) sn[x.id] = Math.max(Number(base) || 0, Number(tseen[`${pick}|${x.id}`]) || 0);
-      threads = threadsOf(raw, mineIn.filter((m) => m?.po === pick), sn);
+      const sn = {}, seeds = {}; // each leader's read marker: the thread's own; a leader with none yet starts from the room's marker (from before opening), saved once below
+      for (const x of roomLeaders(raw)) {
+        const k = `${pick}|${x.id}`;
+        if (tseen[k] === undefined) seeds[k] = Number(base) || 0;
+        sn[x.id] = Number(tseen[k] ?? seeds[k]) || 0;
+      }
+      if (Object.keys(seeds).length) { try { setShared(THREAD_SEEN_KEY, { ...tseen, ...seeds }); } catch {} }
+      const tk = `${this.tlMemo?.key}|${JSON.stringify(sn)}`; // the room timeline's memo key plus the read markers: nothing else threadsOf reads changes
+      if (this.thMemo && this.thMemo.key === tk) threads = threadsRetime(this.thMemo.out, now);
+      else { threads = threadsOf(raw, mineIn.filter((m) => m?.po === pick), sn); this.thMemo = { key: tk, out: threads }; }
       if (filter === "all" && !who) keep = threadRows(keep, threads);
     }
+    const nt = this.nav?.thread; // #219: an open thread that no longer belongs here (the room was changed from the Dock or the pane, archived, the leader left it) closes
+    if (nt && (aliasOf(this.nav.threadRoom ?? "") !== pick || !threads.some((x) => x.lead === nt))) this.nav = { ...this.nav, thread: null, threadRoom: null };
     const cap = this.lastCap = MAX_ENTRIES + (this.moreN.get(pick) ?? 0);
     const rows = keep.filter((e, i) => i >= keep.length - cap || e.waiting);
     const entries = groupTimeline(foldRuns(rows, (k) => this.foldOpen.has(k), (e) => this.isOpen(e.s, e.it))); // #171: old announcements of a leader fold into one line
@@ -5530,13 +5551,15 @@ export default class Inbox extends View {
     this.sentAt = Date.now();
     this.heldAt = 0;
     this.settleAt = this.sentAt;
+    const th0 = this.nav?.thread || ""; // #219: view() closes a thread that is not of the room on screen (below: such a send is refused)
     const v = this.view();
     const terms = v.terms;
     if (v.tabs.find((x) => x.id === v.pick)?.off) { this.say(ROOM_OFF_HINT, true); c.notify(); return; } // #192: an off room takes no chat (its PO is gone)
     const known = v.pick === PO_OTHER ? [] : terms.filter((t) => isAgentName(t?.name) && leaderOwner(terms, t.name, t.address) === v.pick).map((t) => t.name);
     const th = v.pick === PO_OTHER ? "" : this.nav?.thread || ""; // #219: a send from an open leader thread is an "@<leader> text" line (the PO passes it on)
-    let p;
-    try { const raw = composeChat(this.chat.content()); p = parseMention(th ? threadSendText(th, raw) || raw : raw, known); } catch { p = { empty: true }; }
+    if (th0 && v.pick !== PO_OTHER && (!th || this.nav?.threadRoom !== v.pick)) { this.say("이 스레드는 지금 방의 것이 아니어서 닫혔습니다. 채널에서 다시 보내세요.", true); c.notify(); return; } // never "@<leader> ..." to another room's PO
+    let p, cmdLine = false;
+    try { const raw = composeChat(this.chat.content()); cmdLine = Boolean(th) && threadCommand(raw); p = parseMention(th ? threadSendText(th, raw) || raw : raw, known); } catch { p = { empty: true }; }
     const att = attachParts(this.pics);
     const pics = [...att.imgs, ...att.files]; // what goes out (a '!' line refuses any of them)
     if (p.empty && !pics.length) { this.say("PO에게 보낼 글을 먼저 적어 주세요.", true); c.notify(); return; }
@@ -5551,7 +5574,7 @@ export default class Inbox extends View {
       return;
     }
     const po = tgt.po;
-    if (th && !p.to.includes(th)) p = { ...p, to: [th, ...p.to] }; // #219: the thread shows the line even when the leader's terminal is not live (the PO is chosen from the mentions above)
+    if (th && !cmdLine && !p.to.includes(th)) p = { ...p, to: [th, ...p.to] }; // #219: the thread shows the line even when the leader's terminal is not live (the PO is chosen from the mentions above)
     const sh = shellIntent(p.text);
     if (sh?.mode === "escape") p = { ...p, text: sh.text }; // "\!text": the backslash is dropped, the rest goes to the PO as a normal message (never a command)
     else if (this.mained && sh) { this.sendShell(c, po, p, pics, sh, v.pick); return; } // #163: UI mode runs "!cmd" itself
@@ -5822,7 +5845,8 @@ export default class Inbox extends View {
   // A click on an Inbox item: its channel, and for a leader's item that leader's thread.
   openInboxItem(e, c) {
     const ch = this.chCur(this.view()).rows.find((x) => x.id === e.channel);
-    this.nav = { section: "channel", channel: e.channel, thread: String(e.who ?? "").startsWith("l:") ? e.leader ?? null : null };
+    const lead = String(e.who ?? "").startsWith("l:") ? e.leader ?? null : null;
+    this.nav = { section: "channel", channel: e.channel, thread: lead, threadRoom: lead ? ch?.po ?? null : null };
     if (ch?.po) this.pickPo(ch.po, c); else c.notify();
   }
   // The pills of the sidebar rows: the unread count (green) and the waiting leaders (red), the same pills as a room's.
@@ -6435,13 +6459,15 @@ export default class Inbox extends View {
   openThread(lead, cx) {
     if (!lead) return;
     const was = this.nav ?? { section: "channel", channel: null };
-    this.nav = { ...was, section: "channel", thread: lead };
+    let room = null;
+    try { room = this.view().pick || null; } catch {}
+    this.nav = { ...was, section: "channel", thread: lead, threadRoom: room }; // #219: the room the thread belongs to (view() closes it when the room on screen is another one)
     try { this.markThread(null, true); } catch {}
     cx?.notify?.();
   }
   closeThread(cx) {
     if (!this.nav?.thread) return;
-    this.nav = { ...this.nav, thread: null };
+    this.nav = { ...this.nav, thread: null, threadRoom: null };
     cx?.notify?.();
   }
 
@@ -6453,7 +6479,12 @@ export default class Inbox extends View {
     const s = (this.data?.leaders ?? []).find((l) => l.leader === lead) ?? { leader: lead };
     const term = (v.terms ?? []).find((x) => x.name === lead) ?? null;
     const state = !term ? "연결 끊김" : isWorking(term) ? "작업 중" : th?.waiting ? `${(KIND[th.waiting] ?? KIND.other)[0]} 기다림` : "대기";
-    const items = groupTimeline(th?.items ?? []);
+    const all = th?.items ?? [];
+    const room = `${v.pick}\u0001t:${lead}`; // the "이전 보기" counter of this thread (like a room's)
+    const cap = this.lastCap = MAX_ENTRIES + (this.moreN.get(room) ?? 0);
+    const rows = all.filter((e, i) => i >= all.length - cap || e.waiting); // only the newest are drawn (each redraw rebuilds every bubble); a waiting card always is
+    const items = groupTimeline(rows);
+    if (all.length > rows.length) items.unshift({ who: "more", key: `more|${room}`, n: all.length - rows.length, room });
     return v_flex().id("thread-view").flex_1().min_h(0).min_w(0)
       .child(h_flex().id("thread-head").flex_none().min_w(0).px(10).py(6).gap(8).items_center().border_b(1).border_color(t.border)
         .child(this.button(t, "thread-back", "← 채널", (c) => this.closeThread(c), { tip: "채널로 돌아가기" }))

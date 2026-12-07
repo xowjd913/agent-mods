@@ -3605,8 +3605,9 @@ function addChannelFile(dir, spec, now = Date.now()) {
 // A leader's thread inside a channel (= a room): its reports, the person's lines to it and the PO's lines about it (leaderEntries), oldest first.
 // `chatLines` = desk chat records (the CHAT_KEY shape) that may not be in `entries` yet: one that names the leader and has no entry of its id is added as the
 // person's line. `seen` = {<leader>: ms the thread was last read}. -> [{lead, items, head, reports, replies, last, unread, waiting, open}], newest activity first:
-// `head` = the leader's newest report entry (null: none), `replies` = items after the first one, `unread` = the leader's / PO's items newer than `seen`
-// (the person's own lines and the made-up waiting entry never count), `open` = the reports a leader still waits on (cards: they stay answerable in the channel).
+// `head` = the leader's newest report entry (null: none), `replies` = items after the first one, `last` = the newest real item (the made-up waiting entry is
+// no activity), `unread` = the leader's own reports newer than `seen` (the person's lines, the PO's lines about it and the made-up waiting entry never count),
+// `open` = the reports a leader still waits on (cards: they stay answerable in the channel).
 function threadsOf(entries, chatLines = [], seen = {}) {
   const list = [...(entries ?? [])];
   const ids = new Set(list.filter((e) => e?.who === "me" && e.id).map((e) => e.id));
@@ -3621,9 +3622,9 @@ function threadsOf(entries, chatLines = [], seen = {}) {
     const reports = items.filter((e) => entryLeader(e) === lead);
     const since = Number(seen?.[lead]) || 0;
     out.push({
-      lead, items, reports: reports.length, replies: Math.max(0, items.length - 1), last: Math.max(0, ...items.map((e) => Number(e.ms) || 0)),
+      lead, items, reports: reports.length, replies: Math.max(0, items.length - 1), last: Math.max(0, ...items.filter((e) => !e.wait).map((e) => Number(e.ms) || 0)),
       head: [...reports].reverse().find((e) => e.it) ?? null,
-      unread: items.filter((e) => e.who !== "me" && !e.wait && (Number(e.ms) || 0) > since).length,
+      unread: reports.filter((e) => !e.wait && (Number(e.ms) || 0) > since).length,
       open: reports.filter((e) => e.waiting),
       waiting: reports.find((e) => e.waiting)?.waiting ?? "",
     });
@@ -3646,10 +3647,21 @@ function threadRows(entries, threads) {
   });
   return out;
 }
-// What a reply typed inside a leader's thread sends: "@<lead> <text>" (the PO passes it on), unchanged when it already starts with that mention; "" for no text.
+// A memoized threadsOf() result drawn at another `now`: the made-up waiting entries (tlRetime) move to the new time and to the end of their thread.
+function threadsRetime(threads, now) {
+  const t = Number(now) || 0;
+  const made = (e) => e.wait && String(e.key).startsWith("w|");
+  return (threads ?? []).map((th) => (th.items.some((e) => made(e) && e.ms !== t)
+    ? { ...th, items: th.items.filter((e) => !made(e)).concat(th.items.filter(made).map((e) => ({ ...e, ms: t }))) } : th));
+}
+// A line that is a command, not a message to the leader: "!cmd" (#163 shell) or "/cmd" (slash command). It keeps its meaning inside a thread.
+const threadCommand = (text) => /^[!/]/.test(String(text ?? "").trim());
+// What a reply typed inside a leader's thread sends: "@<lead> <text>" (the PO passes it on), unchanged when it already starts with that mention or is a
+// "!" / "/" command line (trimmed); "" for no text.
 function threadSendText(lead, text) {
   const s = String(text ?? "").trim(), id = String(lead ?? "");
   if (!id || !s) return "";
+  if (threadCommand(s)) return s;
   const at = `@${id}`;
   return s.startsWith(at) && (s.length === at.length || /[\s.,!?:;)]/.test(s[at.length])) ? s : `${at} ${s}`;
 }
@@ -3992,7 +4004,7 @@ module.exports = { PATH_CODE_LINK, pathSpans, pathUrl, pathFromUrl, linkPathsMd,
   // #219 channels (the #219-nav block + channels.json)
   CHANNEL_NAME_MAX, cleanChannels, migrateChannels, createChannel, channelOfLeader, channelLeaders, inboxAll, spaceMissing, poSpaceId, channelRows, selectedChannel, channelStat, CHANNELS_FILE, channelsFile, readChannels, writeChannels, migrateChannelsFile, addChannelFile,
   // #219: leader threads in a channel
-  threadsOf, threadRows, threadSendText };
+  threadsOf, threadRows, threadSendText, threadCommand, threadsRetime };
 
 if (require.main === module) {
   // `node inbox.cjs`            -> the panel's data (JSON)
