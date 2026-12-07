@@ -99,3 +99,60 @@ test("threadSendText 결과는 parseMention 이 그 리더에게 가는 글로 �
 test("#219-threads 블록은 main.js 와 inbox.cjs 가 같다", () => {
   assert.equal(block(MAIN), block(CJS));
 });
+
+// ---- UI wiring (main.js read as text, syncRoom run in a fake desk)
+const grabM = (a, b) => { const i = MAIN.indexOf(a), j = MAIN.indexOf(b, i + a.length); assert.ok(i >= 0 && j > i, a); return MAIN.slice(i, j); };
+
+test("스레드 UI: view 는 UI 모드의 전체 채널에서만 묶고 threads 를 돌려준다", () => {
+  const vw = grabM("  view() {", "  markSeen() {");
+  assert.match(vw, /this\.mained && !solo && pick/);
+  assert.match(vw, /threads = threadsOf\(raw, /);
+  assert.match(vw, /if \(filter === "all" && !who\) keep = threadRows\(keep, threads\)/);
+  assert.match(vw, /entries, threads, asks:/);
+});
+
+test("스레드 UI: entryRow 머리줄은 그대로이고 thread 줄은 threadRow 로 간다", () => {
+  assert.ok(MAIN.includes("  entryRow(t, e, v, cx) {\n"));
+  assert.match(grabM("  entryRow(t, e, v, cx) {", "const id = tlId(e.key);"), /if \(e\.who === "thread"\) return this\.threadRow\(t, e, v, cx\);/);
+  const row = grabM("  threadRow(t, e, v, cx) {", "  openThread(lead, cx) {");
+  assert.match(row, /답 \$\{th\.replies\}개/);
+  assert.match(row, /th\.replies > 0/);
+  assert.match(row, /this\.openThread\(lead, c\)/);
+  assert.doesNotMatch(row, /#[0-9a-fA-F]{3,8}["'`]/); // no hard-coded colors
+});
+
+test("스레드 UI: threadView 는 ← 채널, 상태, 들여다보기, entryRow 로 그린 글, 자기 입력창을 가진다", () => {
+  const tv = grabM("  threadView(t, v, cx) {", "  moreRow(t, e) {");
+  assert.match(tv, /← 채널/);
+  assert.match(tv, /this\.closeThread\(c\)/);
+  assert.match(tv, /this\.peek\(s\)/);
+  assert.match(tv, /items\.map\(\(e\) => this\.entryRow\(t, e, v, cx\)\)/);
+  assert.match(tv, /this\.chatBox\(t, v\)/);
+  assert.doesNotMatch(tv, /hc\(|hcSend|deliver/); // never straight to the leader
+});
+
+test("스레드 UI: 스레드 입력은 @리더 글로 PO 에게 가고 리더가 없어도 스레드에 기록된다", () => {
+  const sc = grabM("  sendChat(c) {", "  // The chat footer:");
+  assert.match(sc, /threadSendText\(th, raw\)/);
+  assert.match(sc, /if \(th && !p\.to\.includes\(th\)\) p = \{ \.\.\.p, to: \[th, \.\.\.p\.to\] \}/);
+  assert.ok(sc.indexOf("chatTarget(terms, p.to, v.pick)") < sc.indexOf("p = { ...p, to: [th, ...p.to] }")); // the PO is chosen from the typed mentions
+  assert.doesNotMatch(sc, /hc\(["'`]send/);
+});
+
+test("스레드 UI: 열린 스레드는 방과 리더마다 자기 초안 칸을 쓴다 (nav 가 없으면 그대로)", () => {
+  const src = grabM("  syncRoom(pick) {", "  wipe(key, st) {");
+  const seen = [];
+  const Desk = new Function("swapDraft", "editCore", `return class D { ${src} diag() {} keep() {} }`)(
+    (map, from, to, cur) => { seen.push([from, to]); return { map, load: null }; },
+    () => ({}));
+  const mk = (nav) => { const d = new Desk(); d.nav = nav; d.chat = { value: () => "", content: () => "", selected_range: () => null, set_value() {}, set_selected_range() {} }; d.pics = []; d.roomDrafts = {}; d.picBusyBy = new Map(); d.mirror = new Map(); return d; };
+  const a = mk(undefined);
+  a.syncRoom("r1"); a.syncRoom("r2");
+  assert.deepEqual(seen.pop(), ["r1", "r2"]);
+  const b = mk({ thread: null });
+  b.syncRoom("r1"); b.nav = { thread: "lead-x" }; b.syncRoom("r1");
+  assert.deepEqual(seen.pop(), ["r1", "r1\u0001t:lead-x"]);
+  b.syncRoom("r1"); // another call with the thread still open does nothing
+  b.nav = { thread: null }; b.syncRoom("r1");
+  assert.deepEqual(seen.pop(), ["r1\u0001t:lead-x", "r1"]);
+});

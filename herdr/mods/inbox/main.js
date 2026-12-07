@@ -40,6 +40,7 @@ const gapOk = (v) => { const now = Date.now(); return !(now - v.drawnAt < (v.set
 const SLOW_DRAW_MS = 25; // a redraw whose script side takes at least this long is written to diag.log
 const SNAP_KEY = "inbox.snap"; // {<room id>: {seen, ts}}: the "안 읽은 것" base of a room as it was when opened, shared by every copy for a while
 const SEEN_KEY = "inbox.seen"; // {<room id>: ms of the newest message the person had on screen when last opening that room}
+const THREAD_SEEN_KEY = "inbox.threadseen"; // #219: {"<room id>|<leader>": ms the leader's thread was last open on screen}: what its unread pill counts from (the room marker alone would clear it)
 const WIDE_MIN = 520; // two columns (rooms | room) from this width; narrower: the window shows the rooms as a strip on top, the dock and a pane as the slim column
 const ROOM_W = 168, SLIM_W = 58; // the window's room list / the dock's slim room column (initial circle + badges, the project as the tooltip)
 const PASTE_SETTLE_MS = 350; // the PO terminal takes the paste before Enter is pressed
@@ -3010,7 +3011,10 @@ export default class Inbox extends View {
   // text, mention chips, cursor and pictures go to that room's slot and the new room's slot comes back (or an empty box). Sending clears only the
   // box of the room shown, so another room's draft is untouched. Idempotent: called with the room already shown it does nothing.
   syncRoom(pick) {
-    if (pick == null || pick === this.draftRoom) return;
+    if (pick == null) return;
+    const th = this.nav?.thread; // #219: an open leader thread has its own draft slot (room + leader)
+    if (th) pick = `${pick}\u0001t:${th}`;
+    if (pick === this.draftRoom) return;
     const from = this.draftRoom;
     this.draftRoom = pick;
     if (from == null) return; // first look: the box was never anyone else's
@@ -3786,12 +3790,22 @@ export default class Inbox extends View {
     try { snaps = shared(SNAP_KEY) ?? {}; } catch {}
     const base = snapBase(snaps, pick, seen, now); // opening a room moves `seen` to now: filter by the marker from before (the same one in every copy)
     const shown = filterEntries(scope, filter, base);
-    const keep = keepWaiting(scope, shown); // a leader still waiting on the person stays visible under any chip
+    let keep = keepWaiting(scope, shown); // a leader still waiting on the person stays visible under any chip
+    // #219: UI mode, whole channel: each leader's reports become ONE thread row (a card still waiting stays as it is); `threads` also feeds the thread view
+    let threads = [];
+    if (this.mained && !solo && pick) {
+      let tseen = {};
+      try { tseen = shared(THREAD_SEEN_KEY) ?? {}; } catch {}
+      const sn = {}; // each leader's read marker: the room's (from before opening) or the thread's own, whichever is newer
+      for (const x of roomLeaders(raw)) sn[x.id] = Math.max(Number(base) || 0, Number(tseen[`${pick}|${x.id}`]) || 0);
+      threads = threadsOf(raw, mineIn.filter((m) => m?.po === pick), sn);
+      if (filter === "all" && !who) keep = threadRows(keep, threads);
+    }
     const cap = this.lastCap = MAX_ENTRIES + (this.moreN.get(pick) ?? 0);
     const rows = keep.filter((e, i) => i >= keep.length - cap || e.waiting);
     const entries = groupTimeline(foldRuns(rows, (k) => this.foldOpen.has(k), (e) => this.isOpen(e.s, e.it))); // #171: old announcements of a leader fold into one line
     if (keep.length > rows.length) entries.unshift({ who: "more", key: `more|${pick}`, n: keep.length - rows.length, room: pick }); // the older entries not drawn
-    return { terms, solo, tabs, pick, raw, shown, filter, who, choices, counts: filterCounts(scope, base), entries, asks: asks.filter((a) => a.owner === pick), reports: reps.filter((r) => r.owner === pick) };
+    return { terms, solo, tabs, pick, raw, shown, filter, who, choices, counts: filterCounts(scope, base), entries, threads, asks: asks.filter((a) => a.owner === pick), reports: reps.filter((r) => r.owner === pick) };
   }
 
   // Remembers that the person has the picked room's newest message on screen. Both the window and the dock show a room, so both
@@ -3804,6 +3818,22 @@ export default class Inbox extends View {
       if (v.pick) { const st = snapStep(shared(SNAP_KEY), v.pick, was, Date.now()); if (st.next) setShared(SNAP_KEY, st.next); } // taken before the marker moves
       const next = seenNext(was, v.pick, v.raw);
       if (next) setShared(SEEN_KEY, next);
+      this.markThread(v); // #219: the thread on screen is read too
+    } catch {}
+  }
+
+  // #219: the open thread of the picked room is on screen: its unread pill counts from now on (once per newer message, not at every draw).
+  markThread(v = null, force = false) {
+    const lead = this.nav?.thread;
+    if (!lead) return;
+    const view = v ?? this.view();
+    if (!view.pick) return;
+    const key = `${view.pick}|${lead}`;
+    const th = (view.threads ?? []).find((x) => x.lead === lead);
+    try {
+      const cur = shared(THREAD_SEEN_KEY) ?? {};
+      if (!force && !((th?.last ?? 0) > (Number(cur[key]) || 0)) && !(th?.unread > 0)) return;
+      setShared(THREAD_SEEN_KEY, { ...cur, [key]: Date.now() });
     } catch {}
   }
 
@@ -5403,13 +5433,14 @@ export default class Inbox extends View {
     const terms = v.terms;
     if (v.tabs.find((x) => x.id === v.pick)?.off) { this.say(ROOM_OFF_HINT, true); c.notify(); return; } // #192: an off room takes no chat (its PO is gone)
     const known = v.pick === PO_OTHER ? [] : terms.filter((t) => isAgentName(t?.name) && leaderOwner(terms, t.name, t.address) === v.pick).map((t) => t.name);
+    const th = v.pick === PO_OTHER ? "" : this.nav?.thread || ""; // #219: a send from an open leader thread is an "@<leader> text" line (the PO passes it on)
     let p;
-    try { p = parseMention(composeChat(this.chat.content()), known); } catch { p = { empty: true }; }
+    try { const raw = composeChat(this.chat.content()); p = parseMention(th ? threadSendText(th, raw) || raw : raw, known); } catch { p = { empty: true }; }
     const att = attachParts(this.pics);
     const pics = [...att.imgs, ...att.files]; // what goes out (a '!' line refuses any of them)
     if (p.empty && !pics.length) { this.say("PO에게 보낼 글을 먼저 적어 주세요.", true); c.notify(); return; }
     if (this.picBusy) { this.say("그림·파일을 읽는 중입니다. 잠시 뒤에 다시 보내세요.", true); c.notify(); return; }
-    if (p.empty) p = { text: "", to: [], empty: false };
+    if (p.empty) p = { text: th ? `@${th}` : "", to: th && known.includes(th) ? [th] : [], empty: false };
     p.to = p.to ?? [];
     const tgt = chatTarget(terms, p.to, v.pick);
     if (!tgt.po) {
@@ -5419,6 +5450,7 @@ export default class Inbox extends View {
       return;
     }
     const po = tgt.po;
+    if (th && !p.to.includes(th)) p = { ...p, to: [th, ...p.to] }; // #219: the thread shows the line even when the leader's terminal is not live (the PO is chosen from the mentions above)
     const sh = shellIntent(p.text);
     if (sh?.mode === "escape") p = { ...p, text: sh.text }; // "\!text": the backslash is dropped, the rest goes to the PO as a normal message (never a command)
     else if (this.mained && sh) { this.sendShell(c, po, p, pics, sh, v.pick); return; } // #163: UI mode runs "!cmd" itself
@@ -5971,6 +6003,66 @@ export default class Inbox extends View {
   }
 
   // The line above the drawn entries: the older ones are not drawn (each redraw rebuilds every bubble); a click draws MORE_STEP more of them.
+  // #219: a leader's thread in the channel: the reports collapse into this one row (avatar, name, the newest title, how many answers, the time, an
+  // unread count, a waiting badge). A click opens the thread. A card still waiting stays above it as its own entry.
+  threadRow(t, e, v, cx) {
+    const th = e.thread, lead = e.lead;
+    const id = tlId(e.key);
+    const title = th.head?.it ? String(th.head.it.head || th.head.it.lead || th.head.it.title || "").trim() : "";
+    const kind = th.waiting ? (KIND[th.waiting] ?? KIND.other)[0] : "";
+    const when = e.ms ? ago(new Date(e.ms).toISOString()) : "";
+    return h_flex().id(`th-${id}`).flex_none().px(10).pt(8).gap(8).items_start().cursor_pointer().on_mouse_down("left", stop)
+      .on_click((_e, c) => this.openThread(lead, c)).tooltip("눌러서 이 리더의 스레드 열기")
+      .child(this.avatar(t, lead))
+      .child(v_flex().flex_1().min_w(0).gap(2).px(10).py(6).rounded(10).bg(t.raised).border(1).border_color(th.waiting ? t.blocked + "55" : t.border).hover((x) => x.bg(t.hover))
+        .child(h_flex().min_w(0).gap(6).items_center()
+          .child(div().min_w(0).truncate().text_size(fz(12)).font_semibold().text_color(tint(t, lead)).child(shortName(lead)))
+          .when(Boolean(kind), (el) => el.child(this.tag(t, `${kind} 기다림`, "blocked")))
+          .child(div().flex_1())
+          .when(th.unread > 0, (el) => el.child(div().flex_none().px(5).h(fz(15)).rounded(8).bg(t.working).flex().items_center().text_size(fz(10)).font_semibold().text_color(t.chrome).child(String(th.unread))))
+          .when(Boolean(when), (el) => el.child(div().flex_none().text_size(fz(10)).text_color(t.dim).child(when))))
+        .child(h_flex().min_w(0).gap(8).items_center()
+          .child(div().flex_1().min_w(0).truncate().text_size(fz(12)).text_color(t.muted).child(title || "보고 기록 없음"))
+          .when(th.replies > 0, (el) => el.child(div().flex_none().text_size(fz(10.5)).text_color(t.dim).child(`답 ${th.replies}개`)))));
+  }
+
+  // #219: open / close a leader's thread inside the channel (the sidebar part owns `this.nav`; without it a thread is opened in a plain channel nav).
+  openThread(lead, cx) {
+    if (!lead) return;
+    const was = this.nav ?? { section: "channel", channel: null };
+    this.nav = { ...was, section: "channel", thread: lead };
+    try { this.markThread(null, true); } catch {}
+    cx?.notify?.();
+  }
+  closeThread(cx) {
+    if (!this.nav?.thread) return;
+    this.nav = { ...this.nav, thread: null };
+    cx?.notify?.();
+  }
+
+  // #219: one leader's thread as the body of a channel: a header (← 채널, the name, its status, 들여다보기), the thread's items oldest first (cards keep their
+  // answer buttons), and the thread's own input at the bottom (its draft is its own; a send goes to the leader through the PO).
+  threadView(t, v, cx) {
+    const lead = this.nav?.thread;
+    const th = (v.threads ?? []).find((x) => x.lead === lead);
+    const s = (this.data?.leaders ?? []).find((l) => l.leader === lead) ?? { leader: lead };
+    const term = (v.terms ?? []).find((x) => x.name === lead) ?? null;
+    const state = !term ? "연결 끊김" : isWorking(term) ? "작업 중" : th?.waiting ? `${(KIND[th.waiting] ?? KIND.other)[0]} 기다림` : "대기";
+    const items = groupTimeline(th?.items ?? []);
+    return v_flex().id("thread-view").flex_1().min_h(0).min_w(0)
+      .child(h_flex().id("thread-head").flex_none().min_w(0).px(10).py(6).gap(8).items_center().border_b(1).border_color(t.border)
+        .child(this.button(t, "thread-back", "← 채널", (c) => this.closeThread(c), { tip: "채널로 돌아가기" }))
+        .child(this.avatar(t, lead))
+        .child(v_flex().flex_1().min_w(0)
+          .child(div().min_w(0).truncate().text_size(fz(12.5)).font_semibold().text_color(tint(t, lead)).child(shortName(lead)))
+          .child(div().min_w(0).truncate().text_size(fz(10.5)).text_color(t.dim).child(state)))
+        .child(this.button(t, "thread-peek", "들여다보기", () => this.peek(s), { tip: "그 리더 터미널 들여다보기", disabled: term ? "" : "그 리더 터미널이 지금 없습니다." })))
+      .child(v_flex().id("thread-items").flex_1().min_h(0).overflow_y_scrollbar().pb(10)
+        .children(items.length ? items.map((e) => this.entryRow(t, e, v, cx)) : [div().id("thread-empty").px(14).pt(14).text_size(fz(12)).text_color(t.dim).child("이 리더의 글이 아직 없습니다.")]))
+      .child(div().id("thread-hint").flex_none().px(12).pt(4).text_size(fz(10.5)).text_color(t.dim).child(`여기서 보낸 글은 PO가 ${shortName(lead)}에게 전해 줍니다.`))
+      .child(this.chatBox(t, v));
+  }
+
   moreRow(t, e) {
     const more = (_e, c) => { this.moreN.set(e.room, (this.moreN.get(e.room) ?? 0) + MORE_STEP); c.notify(); };
     return h_flex().id(`more-${tlId(e.key)}`).flex_none().px(10).pt(8).items_center()
@@ -5994,6 +6086,7 @@ export default class Inbox extends View {
     const top = e.head ? 18 : 8; // a new sender gets more air than a follow-up of the same sender
     if (e.who === "more") return this.moreRow(t, e);
     if (e.who === "sep") return this.sepRow(t, e);
+    if (e.who === "thread") return this.threadRow(t, e, v, cx); // #219
     const id = tlId(e.key);
     // The time sits at the bubble's bottom, on its outer side: left of mine, right of everyone else's.
     const when = (ms) => div().flex_none().pb(1).text_size(fz(10)).text_color(t.dim).child(ms ? clock(ms) : "");
