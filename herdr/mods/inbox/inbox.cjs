@@ -3610,16 +3610,27 @@ function deletedRooms(channels, alias, tabs) {
 }
 // Edit one channel of the list: `patch` {name?, desc?, deleted?, archived?} -> {channels, channel, removed?} or {error} (a Korean reason). The name follows createChannel's rules
 // (trimmed, 1..CHANNEL_NAME_MAX, unique ignoring case among the channels not deleted, not counting itself); desc is cut by nothing, it must fit CHANNEL_DESC_MAX (empty clears it).
-// deleted: a channel with no PO is removed (nothing recreates it); one with a PO stays as a tombstone ({deleted: true}) so the migration does not add it again. Saving an edit
-// on a tombstone brings it back. `seed` {name, po, space} makes the record first when `id` is a room's plain row that is not in the file yet (id must equal seed.po).
+// deleted: a channel with no PO is removed (nothing recreates it); one with a PO stays as a tombstone ({deleted: true}) so the migration does not add it again, and so does every
+// other record whose po resolves (through `seed.alias`, the #192 room alias) to the same room, so a merged-away twin does not show up in its place. Saving an edit on a tombstone
+// brings it back. `seed` {name, po, space, alias?} is the room a plain row stands for: when `id` is not in the file the record of that room is found by its po (resolved through
+// the alias, a live one first, a tombstone too), and only when there is none is one made (id = po). So one room never gets a second record.
 function updateChannel(channels, id, patch = {}, seed = null, now = Date.now()) {
   const list = cleanChannels(channels);
+  const al = seed?.alias && typeof seed.alias === "object" ? seed.alias : {};
+  const res = (p) => (Object.hasOwn(al, p) ? al[p] : p);
   let i = list.findIndex((c) => c.id === id);
   if (i < 0) {
     const po = typeof seed?.po === "string" ? seed.po.trim() : "";
-    if (!po || po !== id) return { error: "채널을 찾지 못했습니다." };
-    list.push({ id, name: channelName(seed.name) || channelName(id), space: typeof seed.space === "string" && seed.space ? seed.space : null, po, created: new Date(Number(now) || Date.now()).toISOString() });
-    i = list.length - 1;
+    if (!po) return { error: "채널을 찾지 못했습니다." };
+    const same = (c) => c.po && res(c.po) === res(po);
+    i = list.findIndex((c) => same(c) && !c.deleted);
+    if (i < 0) i = list.findIndex(same);
+    if (i < 0) i = list.findIndex((c) => c.id === po);
+    if (i < 0) {
+      if (po !== id) return { error: "채널을 찾지 못했습니다." };
+      list.push({ id, name: channelName(seed.name) || channelName(id), space: typeof seed.space === "string" && seed.space ? seed.space : null, po, created: new Date(Number(now) || Date.now()).toISOString() });
+      i = list.length - 1;
+    }
   }
   const next = { ...list[i] };
   if (patch.name !== undefined || patch.desc !== undefined) delete next.deleted;
@@ -3639,6 +3650,8 @@ function updateChannel(channels, id, patch = {}, seed = null, now = Date.now()) 
   if (patch.deleted === true) {
     if (!next.po) return { channels: list.filter((_, j) => j !== i), channel: next, removed: true };
     next.deleted = true;
+    const room = res(next.po);
+    return { channels: list.map((c, j) => (j === i ? next : c.po && res(c.po) === room ? { ...c, deleted: true } : c)), channel: next };
   }
   return { channels: list.map((c, j) => (j === i ? next : c)), channel: next };
 }
