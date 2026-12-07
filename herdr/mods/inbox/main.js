@@ -2945,7 +2945,7 @@ const TPL_EFFORTS = ["low", "medium", "high", "xhigh", "max"]; // = agents.cjs E
 const TPL_PERMS = ["default", "acceptEdits", "plan", "auto"]; // = agents.cjs PERMS
 const TPL_TTL_MS = 30000, TPL_LAUNCH_MS = 150000; // the list is read again after TTL; a launch runs `hc ls` and `hc run` (each up to 120 s in agent-launch.cjs)
 const TPL_NO_TASK = "할 일을 함께 적어 주세요"; // = agents.cjs NO_TASK
-const TPL_NO_CWD = "채널에 스페이스(폴더)가 없어 리더를 띄울 수 없습니다";
+const TPL_NO_CWD = "채널의 폴더를 알 수 없어 리더를 띄울 수 없습니다";
 const tplHandle = (v) => String(v ?? "").trim().toLowerCase();
 // The "@" menu with the templates after the live leaders (`items` = leaderMenu's rows): names starting with `query` (case and a leading "@" ignored), a name a row
 // already has left out, at most `limit` rows in all. A template row: {id: name, label: name, sub: "템플릿 · <title or role>", kind: "template"}.
@@ -2970,6 +2970,12 @@ function tplMention(raw, templates, leaders = []) {
   const template = handle === "here" ? null : (Array.isArray(templates) ? templates : []).find((x) => x && tplHandle(x.name) === handle);
   if (template) return { kind: "template", template, task: rest, ...(rest ? {} : { error: TPL_NO_TASK }) };
   return { kind: "none" };
+}
+// #226: the folder a template leader starts in. The channel's own space folder first (the leader belongs to the channel, a channel may have no PO); only an old channel
+// with no space folder falls back to the PO's: its terminal, its pane, the room's last session folder. "" when none is known (then tplLaunchInput refuses).
+function tplCwd({ spaceFolder, poCwd, paneCwd, roomFolder } = {}) {
+  for (const v of [spaceFolder, poCwd, paneCwd, roomFolder]) { const d = String(v ?? "").trim(); if (d) return d; }
+  return "";
 }
 // The input of `agent-launch.cjs launch`, or {error} (Korean, shown as is). `space` = the channel's space, else the PO terminal's; `cwd` = the folder the leader starts in.
 function tplLaunchInput({ template, task, channel, cwd, space } = {}) {
@@ -6670,14 +6676,17 @@ export default class Inbox extends View {
     if (this.tplLaunch(m.template, m.task, ch, v.terms, c)) { this.wipe("chat", this.chat); this.menu = null; c.notify(); }
     return true;
   }
-  // Starts a leader of template `x` with `task` in channel `ch` (agent-launch.cjs, off the UI thread). The folder is the PO terminal's (else its pane's, else the room's
+  // Starts a leader of template `x` with `task` in channel `ch` (agent-launch.cjs, off the UI thread). The folder is the channel's space folder (an old channel with none: the PO terminal's, else its pane's, else the room's
   // last session folder); the space is the channel's, else the PO terminal's. While it runs and when it ends, a note bubble stands in the channel's room (the '!' command's
   // kind: in-app only, never sent). False (with a toast) when it cannot start.
   tplLaunch(x, task, ch, terms, c) {
     const room = ch?.po || "";
     const po = room ? chatTarget(terms, [], room).po : null;
     let cwd = "";
-    try { cwd = (po && ((terms ?? []).find((t) => t.address === po)?.cwd || (panes() ?? []).find((p) => p.terminal === po)?.cwd)) || (room && this.roomFolders.get(room)) || ""; } catch {}
+    try {
+      const sp = ch?.space ? (spaces() ?? []).find((s) => !s.machine && String(s.id) === String(ch.space)) : null; // #226: the channel's space folder first
+      cwd = tplCwd({ spaceFolder: sp?.folder, poCwd: po ? (terms ?? []).find((t) => t.address === po)?.cwd : "", paneCwd: po ? (panes() ?? []).find((p) => p.terminal === po)?.cwd : "", roomFolder: room ? this.roomFolders.get(room) : "" });
+    } catch {}
     const p = tplLaunchInput({ template: x, task, channel: ch, cwd, space: ch?.space || (room ? poSpaceId(terms, room) : "") });
     if (p.error) { this.say(p.error, true); try { c.notify(); } catch {} return false; }
     const head = `@${x.name} ${cutHead(p.input.task, 200)}`;

@@ -14,7 +14,7 @@ const MAIN = path.join(__dirname, "../mods/inbox/main.js");
 const mainSrc = fs.readFileSync(MAIN, "utf8").replace(/\r\n/g, "\n");
 const slice = (head, next) => { const a = mainSrc.indexOf(head), b = mainSrc.indexOf(next, a + 1); assert.ok(a > 0 && b > a, head); return mainSrc.slice(a, b); };
 const T = new Function(`${slice("// ---- #224: agent templates (pure) ----", "// ---- #224 end (pure) ----")};
-  return { TPL_EFFORTS, TPL_PERMS, TPL_NO_TASK, TPL_NO_CWD, tplMenu, tplMention, tplLaunchInput, tplPayload, tplFacts, tplNote };`)();
+  return { TPL_EFFORTS, TPL_PERMS, TPL_NO_TASK, TPL_NO_CWD, tplMenu, tplMention, tplLaunchInput, tplCwd, tplPayload, tplFacts, tplNote };`)();
 
 const tpl = (name, over = {}) => ({ id: `tpl-${name}`, name, role: `${name} 역할`, model: "sonnet", effort: "high", account: null, created: "2026-12-01T00:00:00.000Z", ...over });
 const LIST = [tpl("reviewer", { title: "리뷰어" }), tpl("writer"), tpl("runner")];
@@ -23,7 +23,7 @@ test("#224 상수는 agents.cjs 와 같다", () => {
   assert.deepEqual(T.TPL_EFFORTS, A.EFFORTS);
   assert.deepEqual(T.TPL_PERMS, A.PERMS);
   assert.equal(T.TPL_NO_TASK, A.NO_TASK);
-  assert.equal(T.TPL_NO_CWD, "채널에 스페이스(폴더)가 없어 리더를 띄울 수 없습니다");
+  assert.equal(T.TPL_NO_CWD, "채널의 폴더를 알 수 없어 리더를 띄울 수 없습니다");
 });
 
 test("#224 tplMenu: 살아 있는 리더 뒤에 템플릿을 붙이고, 앞글자로 거르고, 이미 있는 이름은 빼고, 개수를 넘지 않는다", () => {
@@ -75,6 +75,15 @@ test("#224 tplLaunchInput: 할 일·템플릿·채널·폴더를 차례로 보�
   assert.deepEqual(T.tplLaunchInput({ template: x, task: "t", channel: { id: "po-1" }, cwd: "/w", space: "" }).input,
     { template: "tpl-reviewer", task: "t", channel: { id: "po-1", name: "", space: null }, cwd: "/w" });
   assert.deepEqual(T.tplLaunchInput(), { error: A.NO_TASK });
+});
+
+test("#226 tplCwd: 채널 스페이스 폴더가 먼저, 예전 채널만 PO 터미널·칸·방 폴더로 대신한다", () => {
+  assert.equal(T.tplCwd({ spaceFolder: "/sp", poCwd: "/po", paneCwd: "/pane", roomFolder: "/room" }), "/sp");
+  assert.equal(T.tplCwd({ spaceFolder: " ", poCwd: "/po", paneCwd: "/pane", roomFolder: "/room" }), "/po");
+  assert.equal(T.tplCwd({ poCwd: "", paneCwd: "/pane", roomFolder: "/room" }), "/pane");
+  assert.equal(T.tplCwd({ roomFolder: "/room" }), "/room");
+  assert.equal(T.tplCwd(), "");
+  assert.equal(T.tplCwd({ spaceFolder: null, poCwd: undefined }), "");
 });
 
 test("#224 tplPayload: 편집 칸 글을 agents.cjs 저장 입력으로 바꾸고, 그대로 저장된다", () => {
@@ -130,5 +139,6 @@ test("#224 main.js 연결: 경로, 보내기의 한 갈래, @ 메뉴, Agents 패
   const view = slice("// ---- #224: agent templates (view)", "// ---- #224 end (view) ----");
   for (const m of ["tplList(c)", "tplSend(v, known, c)", "tplLaunch(x, task, ch, terms, c)", "tplSection(t, v, sel)"]) assert.ok(view.includes(`  ${m} {`), m);
   assert.ok(view.includes('[LAUNCH(), "launch", JSON.stringify(p.input)]'));
+  assert.ok(view.includes("tplCwd({ spaceFolder: sp?.folder")); // #226: the channel's space folder first
   assert.ok(view.includes('kind: "shell"')); // the note is the '!' command's in-app bubble, never sent to a PO
 });
