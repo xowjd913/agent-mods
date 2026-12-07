@@ -2802,7 +2802,6 @@ const TERM_FOCUS_LATE_MS = 150;
 // is UNVERIFIED: the install count is logged (diag "menu keys: ..."). No menu = no context = the arrows move the cursor as always.
 const MENU_CTX = "InboxMenu";
 const MENU_BINDINGS = ["up", "down"].flatMap((k) => [`${MENU_CTX} > Input`, MENU_CTX].map((context) => ({ keystroke: k, action: `inbox_menu_${k}`, context })));
-const MENU_MOVE_DEDUPE_MS = 12; // the action and the key event of one press are one move
 
 export default class Inbox extends View {
   init(_props, cx) {
@@ -5536,7 +5535,7 @@ export default class Inbox extends View {
     if (!m) return;
     const key = String(e?.key ?? "").toLowerCase().replace(/^arrow/, "");
     this.diag(`menu key: ${key} (sel ${m.sel}/${m.items.length})`, c); // #219: shows in the log which keys the multi-line box really lets through to this handler
-    if (key === "down" || key === "up") { this.menuMove(key === "down", c); return; }
+    if (key === "down" || key === "up") { this.menuMove(key === "down", c, "key"); return; }
     else if (key === "escape") this.menu = null;
     else if (key === "enter") this.menuEnter(c);
     else if (key === "tab") this.pickMenu(m.sel, c);
@@ -5546,13 +5545,18 @@ export default class Inbox extends View {
   }
 
   // #219: Up / Down in the open menu (the key event of menuKey or the host action of MENU_BINDINGS, whichever arrives; one press moves once).
-  menuMove(down, c) {
-    const m = this.menu, now = Date.now();
-    if (!m?.items?.length || now - (this.menuMoveAt ?? 0) < MENU_MOVE_DEDUPE_MS) return;
-    this.menuMoveAt = now;
+  // No time window: the route that moves first leaves `menuMoved` = { key, via }, and the other route skips the same key until the next draw
+  // (chatBox clears it, and every move redraws), so a busy frame cannot make one press move twice. A second press on the same route still moves.
+  menuMove(down, c, via = "key") {
+    const m = this.menu;
+    if (!m?.items?.length) return;
+    const key = down ? "down" : "up";
+    const done = this.menuMoved;
+    try { c.stop_propagation(); } catch {} // (the cursor must not move either way)
+    if (done && done.key === key && done.via !== via) return;
+    this.menuMoved = { key, via };
     m.sel = (m.sel + (down ? 1 : m.items.length - 1)) % m.items.length;
-    this.diag(`menu move: ${down ? "down" : "up"} -> ${m.sel}/${m.items.length}`, c);
-    try { c.stop_propagation(); } catch {}
+    this.diag(`menu move: ${key} -> ${m.sel}/${m.items.length} (${via})`, c);
     c.notify();
   }
 
@@ -5773,6 +5777,7 @@ export default class Inbox extends View {
 
   // The chat footer: the "@" menu, the input with mention chips, the send button. The room has no box while it is "PO 모름" (no PO to send to).
   chatBox(t, v) {
+    this.menuMoved = null; // (#219: a new draw ends the press that menuMove was keeping from moving twice)
     // #74: the box is drawn in every room (the "PO 모름" room too, with a note instead of a target), at the same place in the tree with ids on
     // its parts, so a room switch, a refresh or a hint line coming and going never rebuilds the input the person is typing in.
     const none = v.pick === PO_OTHER;
@@ -5791,7 +5796,7 @@ export default class Inbox extends View {
     const tpanel = this.termPreview(t, v); // #212: the PO terminal's screen end above the input (null while closed)
     return v_flex().id("chat-box").flex_none().px(10).pb(10).pt(6).gap(6).border_t(1).border_color(t.border)
       .on_key_down((e, c) => this.inputKey(e, c))
-      .when(Boolean(this.menu?.items?.length), (el) => el.key_context(MENU_CTX).on_action("inbox_menu_up", (_e, c) => this.menuMove(false, c)).on_action("inbox_menu_down", (_e, c) => this.menuMove(true, c)))
+      .when(Boolean(this.menu?.items?.length), (el) => el.key_context(MENU_CTX).on_action("inbox_menu_up", (_e, c) => this.menuMove(false, c, "action")).on_action("inbox_menu_down", (_e, c) => this.menuMove(true, c, "action")))
       .when(Boolean(tpanel), (el) => el.child(tpanel))
       .when(Boolean(menu), (el) => el.child(menu))
       .when(holdShown(this.changedAt, this.heldAt), (el) => el.child(div().text_size(fz(11)).text_color(t.working).child("한 번 더 Enter로 보냅니다")))

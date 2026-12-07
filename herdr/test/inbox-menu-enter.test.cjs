@@ -18,7 +18,7 @@ const pickSrc = grab("  // Puts the picked mention into the box", "  // Enter in
 const keysSrc = grab("  // Enter in the box:", "  // Keys the open menu handles");
 const menuSrc = grab("  // Keys the open menu handles", "  // Presses Enter in the PO terminal once");
 const names = ["I", "Date", "enterIntent", "needsNewline", "strayBreak", "imeHold", "strayHeld", "editCore", "strayAt", "withoutAt", "replacedAt", "enterPending", "atTextEnd",
-  "slashQuery", "slashMenu", "mentionQuery", "leaderMenu", "soloMode", "namesMemo", "composeChat", "HELD_BREAK_MS", "IME_TAIL", "MENU_MOVE_DEDUPE_MS"];
+  "slashQuery", "slashMenu", "mentionQuery", "leaderMenu", "soloMode", "namesMemo", "composeChat", "HELD_BREAK_MS", "IME_TAIL"];
 const make = new Function(...names, `return class Desk {
   constructor(box) {
     this.chat = box; this.sent = []; this.menu = null; this.pickedAt = 0; this.sentAt = -1e6; this.heldAt = 0; this.nlAt = 0; this.changedAt = 0; this.keyAt = 0;
@@ -67,7 +67,7 @@ function room(leaders = [{ id: "lead-a", label: "lead-a", sub: "" }, { id: "lead
   const box = new Box();
   const D = make(I, Date_, I.enterIntent, I.needsNewline, I.strayBreak, I.imeHold, I.strayHeld, I.editCore, I.strayAt, I.withoutAt, I.replacedAt, I.enterPending, I.atTextEnd,
     I.slashQuery, I.slashMenu, I.mentionQuery, (_t, _n, q) => [{ id: "here", label: "here", sub: "" }, ...leaders].filter((x) => x.id.startsWith(q)),
-    () => false, () => ({}), (x) => x.text, I.HELD_BREAK_MS, /[ᄀ-ᇿ㄰-㆏ꥠ-꥿가-힯぀-ヿ㐀-鿿]$/, 12);
+    () => false, () => ({}), (x) => x.text, I.HELD_BREAK_MS, /[ᄀ-ᇿ㄰-㆏ꥠ-꥿가-힯぀-ヿ㐀-鿿]$/);
   const d = new D(box);
   box.on("submit", () => {}); // (the submit handler is installed by the constructor; the fake keeps it in box.submits)
   const c = { stop_propagation() { r.stopped++; }, notify() {}, timer: { after() {} } };
@@ -82,7 +82,8 @@ function room(leaders = [{ id: "lead-a", label: "lead-a", sub: "" }, { id: "lead
       r.wait(60);
     },
     key(k) { d.inputKey({ key: k, modifiers: {} }, c); r.wait(20); },
-    action(a) { const name = `inbox_menu_${a}`; d.menuMove(name === "inbox_menu_down", c); r.wait(20); },
+    action(a) { const name = `inbox_menu_${a}`; d.menuMove(name === "inbox_menu_down", c, "action"); r.wait(20); },
+    draw() { d.menuMoved = null; }, // (chatBox does this at the start of every draw)
   };
   return r;
 }
@@ -220,11 +221,24 @@ test("#219: 위·아래 호스트 키 바인딩(동작)도 선택을 옮기고 �
   assert.equal(r.d.menu.sel, 0);
   r.action("up");
   assert.equal(r.d.menu.sel, 2);
-  // 같은 누름의 동작과 키 이벤트: 한 칸만
-  r.d.menuMove(true, r.c);
+  // 같은 누름의 동작과 키 이벤트: 한 칸만(시간 창이 아니라 그리기 전까지의 표시로 막으므로 느린 프레임에서도 같다)
+  r.draw();
+  r.d.menuMove(true, r.c, "action");
+  r.wait(500); // (a busy frame: far longer than any time window)
   r.d.inputKey({ key: "down", modifiers: {} }, r.c);
   assert.equal(r.d.menu.sel, 0);
-  r.wait(20);
+  r.draw();
+  r.d.inputKey({ key: "down", modifiers: {} }, r.c); // 키 이벤트가 먼저, 동작이 뒤에 와도 한 칸
+  r.wait(500);
+  r.d.menuMove(true, r.c, "action");
+  assert.equal(r.d.menu.sel, 1);
+  r.draw();
+  r.d.menuMove(true, r.c, "action"); r.d.menuMove(true, r.c, "action"); // 같은 길로 온 두 번째 누름은 다음 그리기 전이라도 움직인다
+  assert.equal(r.d.menu.sel, 0);
+  r.d.inputKey({ key: "up", modifiers: {} }, r.c); // 다른 방향 키는 막히지 않는다
+  assert.equal(r.d.menu.sel, 2);
+  r.draw();
+  r.d.menu.sel = 0;
   r.enter("widget");
   assert.equal(r.box.tokens[0].token.id, "here"); // 고른 항목이 들어간다
   assert.deepEqual(r.d.sent, []);
@@ -238,7 +252,7 @@ test("#219: 위·아래 호스트 키 바인딩(동작)도 선택을 옮기고 �
 test("#219: 소스 — 위·아래 바인딩은 init에서 한 번 깔고, 목록이 열렸을 때만 입력 상자 감싸개가 key_context와 on_action을 갖는다", () => {
   assert.match(MAIN, /const MENU_CTX = "InboxMenu";/);
   const ctx = (c) => c.replace(/\$\{MENU_CTX\}/g, "InboxMenu");
-  const fns = new Function(MAIN.slice(MAIN.indexOf("const MENU_CTX"), MAIN.indexOf("const MENU_MOVE_DEDUPE_MS")) + "; return MENU_BINDINGS;")();
+  const fns = new Function(MAIN.slice(MAIN.indexOf("const MENU_CTX"), MAIN.indexOf("export default class Inbox")) + "; return MENU_BINDINGS;")();
   assert.deepEqual(fns.map((b) => `${b.keystroke}|${b.action}|${b.context}`).sort(), [
     "down|inbox_menu_down|InboxMenu",
     "down|inbox_menu_down|InboxMenu > Input",
@@ -252,5 +266,7 @@ test("#219: 소스 — 위·아래 바인딩은 init에서 한 번 깔고, 목�
   const box = MAIN.slice(MAIN.indexOf("  chatBox(t, v) {"), MAIN.indexOf("  poHint(t) {"));
   assert.doesNotMatch(box, /bind_keys/);
   assert.match(box, /\.when\(Boolean\(this\.menu\?\.items\?\.length\), \(el\) => el\.key_context\(MENU_CTX\)\.on_action\("inbox_menu_up", [^\n]*\.on_action\("inbox_menu_down", /);
-  assert.match(MAIN, /  menuMove\(down, c\) \{/);
+  assert.match(MAIN, /  menuMove\(down, c, via = "key"\) \{/);
+  assert.doesNotMatch(MAIN, /MENU_MOVE_DEDUPE_MS|menuMoveAt/); // no time window
+  assert.match(box, /this\.menuMoved = null;/); // a new draw ends the press
 });
