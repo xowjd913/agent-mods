@@ -3479,6 +3479,9 @@ function shellSendResult(r) {
 const CHANNEL_NAME_MAX = 40;
 // A channel name: trimmed and cut at CHANNEL_NAME_MAX code points (a surrogate pair is never split; createChannel counts the same way).
 const channelName = (s) => [...String(s ?? "").trim()].slice(0, CHANNEL_NAME_MAX).join("");
+// A channel description (optional, one line): whitespace runs become one space, trimmed and cut at CHANNEL_DESC_MAX code points.
+const CHANNEL_DESC_MAX = 200;
+const channelDesc = (s) => [...String(s ?? "").replace(/\s+/g, " ").trim()].slice(0, CHANNEL_DESC_MAX).join("");
 // The channels of a parsed channels.json ({v:1, channels:[...]} or the bare array): only well-formed records, de-duplicated by id. A broken value is no channels.
 // Fields this code does not know stay on the record (a rewrite must not drop what a newer desk wrote).
 function cleanChannels(raw) {
@@ -3488,7 +3491,11 @@ function cleanChannels(raw) {
     const id = typeof c?.id === "string" ? c.id.trim() : "";
     const name = typeof c?.name === "string" ? channelName(c.name) : "";
     if (!id || !name || out.some((x) => x.id === id)) continue;
-    out.push({ ...c, id, name, space: typeof c.space === "string" && c.space ? c.space : null, po: typeof c.po === "string" && c.po ? c.po : null, created: typeof c.created === "string" ? c.created : "" });
+    const { desc, archived, deleted, ...rest } = c;
+    const d = typeof desc === "string" ? channelDesc(desc) : "";
+    // desc (optional text), archived (a channel with no PO put in the 보관함) and deleted (a tombstone of a PO channel, kept so migration does not bring it back) are written only when set.
+    out.push({ ...rest, id, name, space: typeof c.space === "string" && c.space ? c.space : null, po: typeof c.po === "string" && c.po ? c.po : null, created: typeof c.created === "string" ? c.created : "",
+      ...(d ? { desc: d } : {}), ...(archived === true ? { archived: true } : {}), ...(deleted === true ? { deleted: true } : {}) });
   }
   return out;
 }
@@ -3511,7 +3518,7 @@ function createChannel(channels, { name, space } = {}, now = Date.now()) {
   const nm = String(name ?? "").trim();
   if (!nm) return { error: "채널 이름을 입력하세요." };
   if ([...nm].length > CHANNEL_NAME_MAX) return { error: `채널 이름은 ${CHANNEL_NAME_MAX}자 이하여야 합니다.` };
-  if (list.some((c) => c.name.toLowerCase() === nm.toLowerCase())) return { error: "같은 이름의 채널이 이미 있습니다." };
+  if (list.some((c) => !c.deleted && c.name.toLowerCase() === nm.toLowerCase())) return { error: "같은 이름의 채널이 이미 있습니다." };
   let id = "";
   do { id = `ch-${Number(now).toString(36).slice(-5)}${Math.random().toString(36).slice(2, 6)}`; } while (list.some((c) => c.id === id));
   const channel = { id, name: nm, space: typeof space === "string" && space ? space : null, po: null, created: new Date(Number(now) || Date.now()).toISOString() };
@@ -3553,11 +3560,12 @@ const spaceMissing = (channel, liveIds) => Boolean(channel?.space) && Array.isAr
 const poSpaceId = (terms, id) => String((terms ?? []).find((t) => id && poId(t) === id)?.labels?.["herdr.space"] ?? "");
 // The rows of the channel list: the channels, plus a plain row for every live room (`rooms` = the view's tabs) no channel has yet (a room whose migration is not written
 // yet, or "PO 모름"), so no room is ever hidden. A room in the 보관함 has no row, and neither has a channel whose PO it is (it shows under 보관함 only).
-function channelRows(channels, rooms) {
+// `gone` = room ids of deleted channels whose PO is not running (deletedRooms): they get no plain row either. A channel with no PO that sits in the 보관함 has no row.
+function channelRows(channels, rooms, gone = []) {
   const hidden = new Set((rooms ?? []).filter((r) => r?.archived).map((r) => r.id));
-  const out = (channels ?? []).filter((c) => !(c.po && hidden.has(c.po)));
+  const out = (channels ?? []).filter((c) => !(c.po && hidden.has(c.po)) && !(c.archived && !c.po));
   for (const r of rooms ?? []) {
-    if (!r?.id || r.archived || out.some((c) => c.id === r.id || c.po === r.id)) continue;
+    if (!r?.id || r.archived || gone.includes(r.id) || out.some((c) => c.id === r.id || c.po === r.id)) continue;
     out.push({ id: r.id, name: channelName(r.label || r.id), space: null, po: r.id, created: "", virtual: true });
   }
   return out;
@@ -3586,6 +3594,63 @@ function dedupeChannels(channels, alias) {
     else if (out[i].moved && !moved) out[i] = { r, moved };
   }
   return out.map((x) => x.r);
+}
+// The channels to show: the ones not deleted (a tombstone stays in the file, see updateChannel).
+const liveChannels = (channels) => (channels ?? []).filter((c) => !c?.deleted);
+// The room ids a deleted channel keeps hidden: its PO (through the #192 alias) while that room is off or gone. A room whose PO runs is never hidden (its reports must stay visible).
+function deletedRooms(channels, alias, tabs) {
+  const al = alias ?? {}, out = [];
+  for (const c of channels ?? []) {
+    if (!c?.deleted || !c.po) continue;
+    const po = Object.hasOwn(al, c.po) ? al[c.po] : c.po;
+    const tab = (tabs ?? []).find((x) => x.id === po);
+    if (!tab || tab.off) out.push(po);
+  }
+  return out;
+}
+// Edit one channel of the list: `patch` {name?, desc?, deleted?, archived?} -> {channels, channel, removed?} or {error} (a Korean reason). The name follows createChannel's rules
+// (trimmed, 1..CHANNEL_NAME_MAX, unique ignoring case among the channels not deleted, not counting itself); desc is cut by nothing, it must fit CHANNEL_DESC_MAX (empty clears it).
+// deleted: a channel with no PO is removed (nothing recreates it); one with a PO stays as a tombstone ({deleted: true}) so the migration does not add it again. Saving an edit
+// on a tombstone brings it back. `seed` {name, po, space} makes the record first when `id` is a room's plain row that is not in the file yet (id must equal seed.po).
+function updateChannel(channels, id, patch = {}, seed = null, now = Date.now()) {
+  const list = cleanChannels(channels);
+  let i = list.findIndex((c) => c.id === id);
+  if (i < 0) {
+    const po = typeof seed?.po === "string" ? seed.po.trim() : "";
+    if (!po || po !== id) return { error: "채널을 찾지 못했습니다." };
+    list.push({ id, name: channelName(seed.name) || channelName(id), space: typeof seed.space === "string" && seed.space ? seed.space : null, po, created: new Date(Number(now) || Date.now()).toISOString() });
+    i = list.length - 1;
+  }
+  const next = { ...list[i] };
+  if (patch.name !== undefined || patch.desc !== undefined) delete next.deleted;
+  if (patch.name !== undefined) {
+    const nm = String(patch.name ?? "").trim();
+    if (!nm) return { error: "채널 이름을 입력하세요." };
+    if ([...nm].length > CHANNEL_NAME_MAX) return { error: `채널 이름은 ${CHANNEL_NAME_MAX}자 이하여야 합니다.` };
+    if (list.some((c, j) => j !== i && !c.deleted && c.name.toLowerCase() === nm.toLowerCase())) return { error: "같은 이름의 채널이 이미 있습니다." };
+    next.name = nm;
+  }
+  if (patch.desc !== undefined) {
+    const d = String(patch.desc ?? "").replace(/\s+/g, " ").trim();
+    if ([...d].length > CHANNEL_DESC_MAX) return { error: `채널 설명은 ${CHANNEL_DESC_MAX}자 이하여야 합니다.` };
+    if (d) next.desc = d; else delete next.desc;
+  }
+  if (patch.archived !== undefined) { if (patch.archived) next.archived = true; else delete next.archived; }
+  if (patch.deleted === true) {
+    if (!next.po) return { channels: list.filter((_, j) => j !== i), channel: next, removed: true };
+    next.deleted = true;
+  }
+  return { channels: list.map((c, j) => (j === i ? next : c)), channel: next };
+}
+// The entries of a channel's right-click menu: [{id: "edit"|"archive"|"restore"|"delete", label, disabled?}]. `o.live` = its PO runs (it cannot be deleted: its reports must stay
+// visible), `o.canArchive` = its PO room may go to the 보관함 (the room's own rule: only an off room). A channel with no PO can always be put in the 보관함.
+function channelMenuItems(channel, o = {}) {
+  if (!channel) return [];
+  const out = [{ id: "edit", label: "편집" }];
+  if (channel.archived) out.push({ id: "restore", label: "꺼내기" });
+  else if (!channel.po || o.canArchive) out.push({ id: "archive", label: "보관" });
+  out.push(o.live ? { id: "delete", label: "삭제", disabled: "실행 중인 PO가 연결돼 있어 지울 수 없습니다. PO를 끝낸 뒤 지우세요" } : { id: "delete", label: "삭제" });
+  return out;
 }
 // #219-nav:end
 
@@ -3655,6 +3720,17 @@ function migrateChannelsFile(dir, rooms, now = Date.now()) {
     return { channels: next, changed: true, ok: writeChannels(dir, next, cur.top) };
   });
   return r && !r.lockError ? r : { channels: readChannels(dir), changed: false, ok: false, error: r?.lockError ?? CHANNELS_BUSY };
+}
+// Read, edit one channel (updateChannel: rename, description, delete, archive), write. -> {channels, channel?, removed?, error?}
+function updateChannelFile(dir, id, patch, seed = null, now = Date.now()) {
+  const r = withChannelsLock(dir, () => {
+    const cur = readChannelsState(dir);
+    if (cur.state === "bad") return { channels: cur.channels, error: CHANNELS_BAD };
+    const u = updateChannel(cur.channels, id, patch, seed, now);
+    if (u.error) return { channels: cur.channels, error: u.error };
+    return writeChannels(dir, u.channels, cur.top) ? { channels: u.channels, channel: u.channel, ...(u.removed ? { removed: true } : {}) } : { channels: cur.channels, error: "채널 파일을 쓰지 못했습니다." };
+  });
+  return r && !r.lockError ? r : { channels: readChannels(dir), error: r?.lockError ?? CHANNELS_BUSY };
 }
 // Read, create one channel, write. -> {channels, channel?, error?}
 function addChannelFile(dir, spec, now = Date.now()) {
@@ -4100,6 +4176,8 @@ function openPath(raw, platform = process.platform) {
 module.exports = { PATH_CODE_LINK, pathSpans, pathUrl, pathFromUrl, linkPathsMd, openPathResolve, openPathPlan, openPathCommand, openPath, ROLES, roleOf, leaderAbove, STEP_MAX, stepLine, stepFromGet, stepTargets, subRunning, elapsedText, subBubble, subSummary, SUB_TASK_MAX, crewRows, taskId, isDoneCard, doneResult, foldRuns, foldLabel, fwdHash, fwdMarks, ROOM_W_MIN, ROOM_W_MAX, ROOM_W_KEY, roomWidth, soloMode, soloTerm, soloRooms, STOP_LOCK_MS, stopBlock, stopLocked, stopKey, stopWorking, hookProved, initial, cutPoint, cutHead, cutTail, wellFormed, CLIP_TEXT_MAX, clipText, bangCommand, shellIntent, SHELL_TIMEOUT_MS, SHELL_OUT_MAX, SHELL_TIMEOUT_NOTE, shellClip, shellBubble, ghAccountLabel, runShell, promptInput, promptParse, DEFAULT_NAMES, setNames, plainNames, loadNames, isAgentName, isHubTerm, isAgentTerm, labelOf, mentionRe, COST_PRICES, COST_BIG_PROMPT, COST_READ_MAX, COST_IDS, COST_CACHE, PO_SESSION_DIR, modelKey, costTokens, costUsd, costFold, costFresh, costRead, subagentFiles, poSessionFile, sessionRecord, writePoSession, readPoSession, modelName, modelBadge, modelOf, readModel, collectModels, seedSessions, SEED_MAX, MODEL_CACHE, transcriptCwd, roomFolder, roomFolders, mergeRooms, mergePoData, poCosts, costLabel, costTip, handoffFile, readHandoff, HANDOFF_MAX, RESTART_STEPS, RESTART_WAIT_MS, RESTART_POLL_MS, RESTART_CLEAR_MS, RESTART_MARK, restartBlock, handoffAsk, restartConfirm, restartSteps, restartNoteFresh, restartPoll, restartSendResult, restartTerm, restartSendBlock, restartClearState, restartDraft, RESTART_DRAFT_MS, restartSubmitCheck, restartClearCheck, restartClaudeTerm, restartClaudeBlock, restartClaudeConfirm, restartClaudeLine, claudeAcctDir, CLAUDE_ACCT_ID, restartClaudeSteps, shellSendResult, claudeCwdOk, RESTART_REC_MS, SEND_PROOF_BACK_MS, USAGE_FILE, USAGE_REFRESH_MS, USAGE_STALE_MS, USAGE_WARN, USAGE_TRACK_W, USAGE_TRACK_H, usageFill, usageLeft, parseUsage, usageTip, usageFileName, USAGE_STORE, USAGE_LOGIN_CACHE, USAGE_ACCTS_MAX, USAGE_STATE_TEXT, usageAccounts, usageLogins, usageSegment, usageSegText, usageAccountsTip, unwrapTags, clipLong, moreLabel, LONG_LINES, LONG_CHARS, mdText, mdBlocks, MD_ITEM, IMG_TOTAL_MAX, pruneImages, diagAppend, DIAG_MAX, appRoot, imgRel, fitImg, bubbleWidth, imgSize, imageDims, imgDir, sniffExt, saveImage, importImage, clipImage, transcriptImages, pendingImagePids, MAX_IMG_BYTES, imgOk, imgLine, splitImgs, bubbleParts, MAX_IMGS, MAX_FILES, fileLine, FILE_LINE, fileOk, fileName, splitFiles, attachParts, sizeText, fileExt, sanitizeFileName, fileDir, saveFile, importFile, pruneFiles, clipFiles, parseUriList, MAX_FILE_BYTES, FILE_TOTAL_MAX, pinStep, CUT_MS, renderCut, PIN_SLACK, JUMP_MIN, jumpShown, INPUT_MAX_LINES, quietNow, ROW_DROP_LOG, ROW_MOVE, ROW_LOG_MS, sizeFollow, TEXT_FLOOR_MAX, textFloor, decisionFoldPlan, dropHeadLine, PO_OTHER, cleanPoId, poId, poProject, poList, poFile, leaderOwner, choosePick, composeChat, parseMention, enterIntent, needsNewline, strayBreak, imeHold, holdShown, strayHeld, editCore, strayAt, withoutAt, replacedAt, enterPending, atTextEnd, HELD_BREAK_MS, TL_GAP_MS, timeline, groupTimeline, unreadCount, roomUnread, tlMemoKey, tlRetime, seenNext, CHAT_FILTERS, filterEntries, filterCounts, decisionClosed, tlKey, tlFollow, atBottom, chatHtml, chatRecord, setChatStatus, mineNote, mineActs, ENTER_TTL_MS, liveStatus, badgeTurn, cleanText, promptTail, promptSame, PROMPT_TIMER, typingNow, workStates, typingLabel, LABEL_BLOCKED, LABEL_WORKING, LABEL_TEAM, LABEL_GRACE, selRangeOf, bubbleCap, chatColW, BUBBLE_SHARE, BUBBLE_SIDE, typingSync, leaderSaid, graceKey, busyAddrs, TYPING_GRACE_MS, statusSig, promptOptions, promptSig, inputHas, keepWaiting, snapBase, snapStep, SNAP_TTL_MS, tlId, CHAT_KINDS, CHAT_STATUS, dockTarget, decisionOptions, poRecommend, decisionLayout, decisionView, mdPlain, decisionHints, mentionQuery, slashQuery, slashMenu, SLASH_NATIVE, slashNative, TERM_PREVIEW_LINES, TERM_PREVIEW_MS, TERM_STUCK_HINT, termTail, termEscBlock, TERM_WIN_KEY, TERM_WIN_W, TERM_WIN_H, TERM_BAR_PX, TERM_WINDOW_HINT, termWindowSpec, termViewPlan, TERM_AREA_ID, termAreaPresent, slashFront, slashCommands, SLASH_BUILTIN, leaderMenu, chatTarget, parsePoLines, hookLine, readPo, markAnswered, waitingKind, leaderName, rememberNames, liveName, parseBody, toParts, escapeHtml, inlineSegs, linkLabel, linkRef, enrich, parseLines, openAsk, summarize, collect, findPo, answerLine, inboxDir, KINDS, pinCall, COST_KRW_RATE, COST_KRW_NOTE, sendFollow, SEND_FOLLOW_MS, settlePick, staleDrafts, PICK_GRACE_MS, DRAFT_GRACE_MS, DRAFT_KEY_MS, draftWiped, swapDraft, ROOM_DRAFTS_MAX, ROOM_ARCHIVE_DAYS, sessionBreaks, offRooms, claudeGone, entryLeader, roomLeaders, settleLeader, aliveLeaders, leaderEntries, roomWorking, REMOTE_CMD, REMOTE_POLLS, REMOTE_POLL_MS, remoteBlock, remoteScreen, remoteNote, SOLO_DIR, soloEnabled, readSolo, setSolo, SOLO_FLAG, soloFile, decisionGroups, groupAnswer, dropChat, REMOTE_DIR, remoteRecFile, termPid, procStart, bridgeState, readRemoteRec, clearRemote, markRemote, checkRemote, remoteRooms, FONT_BASE, FONT_KEY, FONT_MIN, FONT_MAX, fontOverride, fontScale, NOTICE_KINDS, isNotice, noticeText, hcSender, HC_REPORT_MS, hcMatch, hcSame, CHAT_DRAFT_FILE, DRAFT_FOCUS_MS, DRAFT_KEEP_MS, chatDraftPath, chatDraftSnap, chatDraftWrite, chatDraftRead, chatDraftPart, DRAFT_PART_STALE_MS, shellRunningText,
   // #219 channels (the #219-nav block + channels.json)
   CHANNEL_NAME_MAX, channelName, cleanChannels, migrateChannels, createChannel, channelOfLeader, channelLeaders, inboxAll, spaceMissing, poSpaceId, channelRows, selectedChannel, channelStat, dedupeChannels, CHANNELS_FILE, channelsFile, readChannels, readChannelsState, writeChannels, withChannelsLock, migrateChannelsFile, addChannelFile,
+  // #219: edit, delete and archive of a channel
+  CHANNEL_DESC_MAX, channelDesc, liveChannels, deletedRooms, updateChannel, channelMenuItems, updateChannelFile,
   // #219: leader threads in a channel
   threadsOf, threadRows, threadSendText, threadCommand, threadsRetime, inboxThreads, threadSource, threadSourceLine, threadPreview };
 
@@ -4111,7 +4189,7 @@ if (require.main === module) {
   // `node inbox.cjs draft-read` -> {rooms, focus} of the saved chat draft (#138); `draft-write <json {rooms, focus}>` saves it (no draft and no focus removes the file); `draft-part <id> <i>/<n> <piece>` saves a long one in pieces (#147)
   // `node inbox.cjs subagents` -> {<terminal id>: [{id, type, state, started, ended}]} the subagents each terminal's session runs or just ran (#160; written by po-hook via subagents.cjs)
   // `node inbox.cjs open-path <path>` -> {action: open|folder|reveal|parent|none, ok}: what a click on a path link in a bubble did (#202)
-  // `node inbox.cjs channels-migrate <json rooms>` / `channel-add <name> [space id]` -> channels.json (#219)
+  // `node inbox.cjs channels-migrate <json rooms>` / `channel-add <name> [space id]` / `channel-edit <id> <json> [seed]` / `channel-del <id> [seed]` / `channel-arch <id> <1|0>` -> channels.json (#219)
   // `node inbox.cjs addimg <f>` -> {"path": <saved copy of the picture file f>|null}
   // `node inbox.cjs addfile <f>` -> {path, name, size} of the saved copy of the (non-picture) file f, or {path: null}; `node inbox.cjs clipfiles` -> {paths: [...]} the files on the clipboard (#179)
   const [cmd, arg] = process.argv.slice(2);
@@ -4141,5 +4219,8 @@ if (require.main === module) {
   else if (cmd === "subagents") { let r = {}; try { r = require("./subagents.cjs").readAll(inboxDir()); } catch {} process.stdout.write(JSON.stringify(r)); } // {<terminal id>: [{id, type, state, started, ended}]} (#160)
   else if (cmd === "channels-migrate") { let r = { channels: readChannels(), changed: false, ok: false }; try { r = migrateChannelsFile(inboxDir(), JSON.parse(arg)); } catch {} process.stdout.write(JSON.stringify(r)); } // #219: add a channel for each PO room [{id, name, space}] that has none -> {channels, changed, ok}
   else if (cmd === "channel-add") { let r = { channels: readChannels(), error: "채널을 만들지 못했습니다." }; try { r = addChannelFile(inboxDir(), { name: arg, space: process.argv[4] ?? "" }); } catch {} process.stdout.write(JSON.stringify(r)); } // #219: `channel-add <name> [space id]` -> {channels, channel} or {channels, error}
+  else if (cmd === "channel-edit") { let r = { channels: readChannels(), error: "채널을 고치지 못했습니다." }; try { r = updateChannelFile(inboxDir(), arg, JSON.parse(process.argv[4]), process.argv[5] ? JSON.parse(process.argv[5]) : null); } catch {} process.stdout.write(JSON.stringify(r)); } // #219: `channel-edit <id> <json {name?, desc?}> [json {name, po, space}]` (the last: a room's plain row not in the file yet) -> {channels, channel} or {channels, error}
+  else if (cmd === "channel-del") { let r = { channels: readChannels(), error: "채널을 지우지 못했습니다." }; try { r = updateChannelFile(inboxDir(), arg, { deleted: true }, process.argv[4] ? JSON.parse(process.argv[4]) : null); } catch {} process.stdout.write(JSON.stringify(r)); } // #219: `channel-del <id> [seed json]`: no PO = removed, with a PO = a tombstone (the migration skips it)
+  else if (cmd === "channel-arch") { let r = { channels: readChannels(), error: "채널을 옮기지 못했습니다." }; try { r = updateChannelFile(inboxDir(), arg, { archived: process.argv[4] === "1" }); } catch {} process.stdout.write(JSON.stringify(r)); } // #219: `channel-arch <id> <1|0>`: a channel with no PO into / out of the 보관함
   else process.stdout.write(JSON.stringify(collect()));
 }

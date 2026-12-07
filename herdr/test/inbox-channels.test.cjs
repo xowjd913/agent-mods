@@ -296,7 +296,7 @@ test("channelLeaders: a merged-away room's leaders belong to the channel of its 
 test("#219 main.js: channels resolve po through the room alias, migration skips off rooms and sets its key after a write, remote spaces are not checked", () => {
   const mj = read("main.js");
   const between = (from, to) => { const i = mj.search(from); const j = mj.indexOf(to, i); assert.ok(i >= 0 && j > i); return mj.slice(i, j); };
-  assert.match(between(/^  chans\(terms\) \{/m, "\n  // The channels on screen"), /roomAlias\(terms\)[\s\S]*dedupeChannels\(cleanChannels\(this\.data\?\.channels\), alias\)/);
+  assert.match(between(/^  chans\(terms\) \{/m, "\n  // The channels on screen"), /roomAlias\(terms\)[\s\S]*dedupeChannels\(liveChannels\(cleanChannels\(this\.data\?\.channels\)\), alias\)/);
   assert.match(between(/^  chCur\(v\) \{/m, "\n  // Does the body"), /this\.chans\(v\.terms\)/);
   const mig = between(/^  chMigrate\(cx\) \{/m, "\n  // ---- parts");
   assert.match(mig, /!x\.off/);
@@ -328,7 +328,7 @@ test("dedupeChannels: one channel per resolved po; the one whose own po is not a
   const out = I.dedupeChannels([ch("a", "old1"), ch("n", null), ch("m", null), ch("z", "other")], alias);
   assert.deepEqual(out.map((c) => [c.id, c.po]), [["a", "new"], ["n", null], ["m", null], ["z", "other"]]); // po resolved, no-po channels all kept, order kept
   assert.deepEqual(I.dedupeChannels(undefined, undefined), []);
-  assert.match(read("main.js"), /return dedupeChannels\(cleanChannels\(this\.data\?\.channels\), alias\);/);
+  assert.match(read("main.js"), /return dedupeChannels\(liveChannels\(cleanChannels\(this\.data\?\.channels\)\), alias\);/);
 });
 
 test("channels.json lock: EPERM / EBUSY are retried like EEXIST; another open error is a distinct 'cannot write' answer", () => {
@@ -366,4 +366,131 @@ test("channels.json lock: several writers meeting one stale lock all get in, one
   const src = fs.readFileSync(path.join(__dirname, "../mods/inbox/inbox.cjs"), "utf8");
   assert.match(src, /fs\.renameSync\(lock, gone\)/); // the takeover renames (atomic) instead of unlinking the lock path
   assert.doesNotMatch(src.slice(src.indexOf("function withChannelsLock"), src.indexOf("function migrateChannelsFile")), /unlinkSync\(lock\); continue/);
+});
+
+// ---- #219 edit, delete and archive of a channel
+const rec = (id, name, extra = {}) => ({ id, name, space: null, po: null, created: "t", ...extra });
+
+test("cleanChannels keeps desc / archived / deleted only when set (desc cut and one line), unknown fields stay", () => {
+  const out = I.cleanChannels([rec("a", "A", { desc: "  one\n two  ", archived: true, deleted: false, keep: 7 }), rec("b", "B", { desc: "  ", archived: false, deleted: true }), rec("c", "C", { desc: "x".repeat(300) })]);
+  assert.equal(out[0].desc, "one two"); assert.equal(out[0].archived, true); assert.equal("deleted" in out[0], false); assert.equal(out[0].keep, 7);
+  assert.equal("desc" in out[1], false); assert.equal("archived" in out[1], false); assert.equal(out[1].deleted, true);
+  assert.equal([...out[2].desc].length, I.CHANNEL_DESC_MAX);
+});
+
+test("updateChannel: rename and description follow the create rules (unique ignoring case, not counting itself, deleted ones free their name)", () => {
+  const list = [rec("a", "Dev"), rec("b", "Ops"), rec("c", "Old", { po: "p", deleted: true })];
+  assert.equal(I.updateChannel(list, "a", { name: "dev" }).channel.name, "dev"); // only the case changes: itself does not count
+  assert.match(I.updateChannel(list, "a", { name: "OPS" }).error, /같은 이름/);
+  assert.equal(I.updateChannel(list, "a", { name: "  old " }).channel.name, "old"); // a deleted channel's name is free
+  assert.match(I.updateChannel(list, "a", { name: "  " }).error, /입력/);
+  assert.match(I.updateChannel(list, "a", { name: "x".repeat(I.CHANNEL_NAME_MAX + 1) }).error, /이하/);
+  const d = I.updateChannel(list, "a", { desc: "  결제  개선 " });
+  assert.equal(d.channel.desc, "결제 개선"); assert.equal(d.channel.name, "Dev");
+  assert.match(I.updateChannel(list, "a", { desc: "y".repeat(I.CHANNEL_DESC_MAX + 1) }).error, /설명/);
+  assert.equal("desc" in I.updateChannel(d.channels, "a", { desc: "" }).channel, false); // empty clears it
+  assert.match(I.updateChannel(list, "zz", { name: "n" }).error, /찾지 못/);
+  assert.equal(list[0].name, "Dev"); // the input list is not changed
+});
+
+test("updateChannel: delete removes a channel with no PO, keeps a tombstone for one with a PO; an edit brings a tombstone back", () => {
+  const list = [rec("a", "A"), rec("b", "B", { po: "p1", extra: 1 })];
+  const r = I.updateChannel(list, "a", { deleted: true });
+  assert.equal(r.removed, true); assert.deepEqual(r.channels.map((c) => c.id), ["b"]);
+  const t = I.updateChannel(list, "b", { deleted: true });
+  assert.equal(t.channels[1].deleted, true); assert.equal(t.channels[1].extra, 1); assert.equal(t.removed, undefined);
+  assert.deepEqual(I.liveChannels(t.channels).map((c) => c.id), ["a"]);
+  const back = I.updateChannel(t.channels, "b", { name: "B2" });
+  assert.equal("deleted" in back.channel, false);
+  assert.deepEqual(I.updateChannel(list, "b", { archived: true }).channel.archived, true);
+  assert.equal("archived" in I.updateChannel([rec("a", "A", { archived: true })], "a", { archived: false }).channel, false);
+});
+
+test("updateChannel: a room's plain row (not in the file) is made from the seed; a seed for another id is refused", () => {
+  const seed = { name: "Room", po: "p9", space: "s1" };
+  const r = I.updateChannel([], "p9", { name: "Mine", desc: "d" }, seed, 1700000000000);
+  assert.deepEqual([r.channel.id, r.channel.po, r.channel.space, r.channel.name, r.channel.desc], ["p9", "p9", "s1", "Mine", "d"]);
+  assert.match(I.updateChannel([], "p8", { name: "x" }, seed).error, /찾지 못/);
+  assert.match(I.updateChannel([], "p9", { name: "x" }).error, /찾지 못/);
+  const del = I.updateChannel([], "p9", { deleted: true }, seed);
+  assert.equal(del.channels[0].deleted, true);
+});
+
+test("a renamed or deleted channel is not undone by the migration (it skips an id or po already in the file)", () => {
+  const list = [rec("po1", "내가 바꾼 이름", { po: "po1" }), rec("po2", "Two", { po: "po2", deleted: true })];
+  assert.equal(I.migrateChannels(list, [{ id: "po1", name: "Room One" }, { id: "po2", name: "Two" }]), list);
+});
+
+test("createChannel reuses the name of a deleted channel; channelRows hides deleted rooms (gone) and archived channels with no PO", () => {
+  assert.equal(I.createChannel([rec("a", "Dev", { po: "p", deleted: true })], { name: "dev" }).channel.name, "dev");
+  const rooms = [{ id: "p1", label: "One" }, { id: "p2", label: "Two" }];
+  assert.deepEqual(I.channelRows([], rooms, ["p1"]).map((c) => c.id), ["p2"]);
+  assert.deepEqual(I.channelRows([rec("n", "N", { archived: true }), rec("m", "M")], []).map((c) => c.id), ["m"]);
+  assert.equal(I.channelRows([rec("n", "N", { po: "p1", archived: true })], []).length, 1); // the flag only counts for a channel with no PO
+});
+
+test("deletedRooms: a deleted channel's room stays hidden only while its PO is off or gone (through the alias)", () => {
+  const ch = [rec("a", "A", { po: "p1", deleted: true }), rec("b", "B", { po: "old", deleted: true }), rec("c", "C", { po: "p3" })];
+  assert.deepEqual(I.deletedRooms(ch, {}, []), ["p1", "old"]);
+  assert.deepEqual(I.deletedRooms(ch, { old: "p2" }, [{ id: "p1", off: true }, { id: "p2" }]), ["p1"]); // p2 runs: its channel must show again
+});
+
+test("channelMenuItems: 편집, 보관 or 꺼내기, 삭제 (not while the PO runs, 보관 only when the room may go)", () => {
+  const ids = (ch, o) => I.channelMenuItems(ch, o).map((x) => x.id);
+  assert.deepEqual(ids(rec("a", "A")), ["edit", "archive", "delete"]);
+  assert.deepEqual(ids(rec("a", "A", { archived: true })), ["edit", "restore", "delete"]);
+  assert.deepEqual(ids(rec("a", "A", { po: "p" }), { live: true }), ["edit", "delete"]);
+  assert.match(I.channelMenuItems(rec("a", "A", { po: "p" }), { live: true }).at(-1).disabled, /PO/);
+  assert.deepEqual(ids(rec("a", "A", { po: "p" }), { canArchive: true }), ["edit", "archive", "delete"]);
+  assert.equal(I.channelMenuItems(rec("a", "A", { po: "p" }), { canArchive: true }).at(-1).disabled, undefined);
+  assert.deepEqual(I.channelMenuItems(null), []);
+});
+
+test("the CLI: channel-edit, channel-del and channel-arch write the file; a bad file or argument is refused and left as it was", () => {
+  const d = tmp();
+  const run = (...a) => JSON.parse(spawnSync(process.execPath, [path.join(__dirname, "../mods/inbox/inbox.cjs"), ...a], { env: { ...process.env, HERDR_INBOX_DIR: d }, encoding: "utf8" }).stdout);
+  const a = run("channel-add", "Dev").channel, b = run("channel-add", "Ops").channel;
+  assert.equal(run("channel-edit", a.id, JSON.stringify({ name: "Dev2", desc: "설명" })).channel.desc, "설명");
+  assert.match(run("channel-edit", a.id, JSON.stringify({ name: "ops" })).error, /같은 이름/);
+  assert.match(run("channel-edit", a.id, "not json").error, /고치지 못/);
+  assert.equal(I.readChannels(d).find((c) => c.id === a.id).name, "Dev2");
+  assert.equal(run("channel-arch", b.id, "1").channel.archived, true);
+  assert.equal("archived" in run("channel-arch", b.id, "0").channel, false);
+  const seed = JSON.stringify({ name: "Room", po: "p1", space: null });
+  assert.equal(run("channel-edit", "p1", JSON.stringify({ name: "Mine" }), seed).channel.po, "p1");
+  assert.equal(run("channel-del", "p1", seed).channel.deleted, true);
+  assert.equal(run("channel-del", b.id).removed, true);
+  assert.deepEqual(I.readChannels(d).map((c) => c.id), [a.id, "p1"]);
+  assert.equal(run("channels-migrate", JSON.stringify([{ id: "p1", name: "Room" }])).changed, false); // the deleted one stays deleted
+  const cj = path.join(d, "channels.json");
+  fs.writeFileSync(cj, "{not json");
+  assert.match(run("channel-del", a.id).error, /./);
+  assert.equal(fs.readFileSync(cj, "utf8"), "{not json");
+  fs.rmSync(d, { recursive: true, force: true });
+});
+
+test("#219 main.js: right-click menu, edit dialog, delete confirm and archive are wired", () => {
+  assert.match(body("navRow"), /on_mouse_down\("right"/);
+  assert.match(body("navCell"), /on_mouse_down\("right"/);
+  const rail = body("navRail");
+  assert.match(rail, /openChMenu/);
+  assert.match(rail, /f\.keptCh/);
+  assert.match(body("chMenuView"), /on_mouse_down_out/);
+  assert.match(body("chMenuView"), /channelMenuItems/);
+  assert.match(body("navKey"), /escape/);
+  assert.match(body("mainShell"), /on_key_down\(\(e, c\) => this\.navKey\(e, c\)\)/);
+  assert.match(body("mainShell"), /chEditDialog/);
+  assert.match(body("chEditDialog"), /채널 편집/);
+  assert.match(body("chSave"), /"channel-edit"/);
+  assert.match(body("chDelDialog"), /채널을 지울까요\?/);
+  assert.match(body("chDelDialog"), /지우기/);
+  assert.match(body("chDelete"), /"channel-del"/);
+  assert.match(body("chDelete"), /section: "inbox"/); // the deleted channel on screen: back to the Inbox
+  assert.match(body("openChDel"), /live\) \{ this\.msg/); // not while the PO runs
+  assert.match(body("chArchive"), /"channel-arch"/);
+  assert.match(body("chArchive"), /archiveRoom\(ch\.po/);
+  assert.match(body("channelEmpty"), /ch-edit/);
+  assert.match(body("channelEmpty"), /ch-restore/);
+  assert.match(body("chCreate"), /d\.mode\) return/); // the create path ignores the edit and delete dialogs
+  assert.match(body("chCur"), /deletedRooms\(/);
 });
