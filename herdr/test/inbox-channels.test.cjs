@@ -61,6 +61,9 @@ test("channels.json: read/write helpers tolerate a missing or broken file; write
   assert.deepEqual(I.readChannels(d), []);
   fs.writeFileSync(path.join(d, "channels.json"), "{not json");
   assert.deepEqual(I.readChannels(d), []);
+  assert.match(I.addChannelFile(d, { name: "Dev" }).error, /읽지 못해/); // a broken file is never overwritten (see the #219 write-protection tests below)
+  assert.equal(fs.readFileSync(path.join(d, "channels.json"), "utf8"), "{not json");
+  fs.rmSync(path.join(d, "channels.json"));
   const add = I.addChannelFile(d, { name: "Dev", space: "s1" });
   assert.equal(add.channel.name, "Dev");
   assert.deepEqual(I.readChannels(d).map((c) => c.name), ["Dev"]);
@@ -171,9 +174,15 @@ test("#219 main.js: nav state, channelBody delegates to threadView, full() hands
   assert.match(MAINJS, /this\.nav = \{ section: "channel", channel: null, thread: null \}/);
   assert.match(body("channelBody"), /this\.nav\.thread && typeof this\.threadView === "function"\) return this\.threadView\(t, v, cx\)/);
   assert.equal((MAINJS.match(/^  full\(cx\) \{/gm) ?? []).length, 1);
-  assert.match(MAINJS, /if \(this\.mained && !this\.mainNeedsRoom\(v\)\) return this\.mainShell\(t, v, cx\)/);
-  assert.match(MAINJS, /if \(this\.mained\) \{ this\.roomCol = room; return this\.mainShell\(t, v, cx\); \}/);
-  const shell = body("mainShell");
+  const between = (from, to) => { const i = MAINJS.search(from); const j = MAINJS.indexOf(to, i); assert.ok(i >= 0 && j > i, `${to} follows`); return MAINJS.slice(i, j); };
+  const fullBody = between(/^  full\(cx\) \{/m, "\n  topBar(t, waiting) {");
+  const shell = between(/^  mainShell\(t, v, cx\) \{/m, "\n  openChDlg(c) {");
+  // the room hand-off is in full() (where `room` exists), after `room` is built, and solo keeps the old screen; mainShell never refers to `room`
+  assert.match(fullBody, /if \(this\.mained && !v\.solo && !this\.mainNeedsRoom\(v\)\) return this\.mainShell\(t, v, cx\)/);
+  const hand = fullBody.indexOf("if (this.mained && !v.solo) { this.roomCol = room; return this.mainShell(t, v, cx); }");
+  assert.ok(hand > fullBody.indexOf('const room = v_flex().id("chat-area")'), "hand-off after room is built");
+  assert.ok(hand < fullBody.lastIndexOf("return v_flex().size_full()"), "hand-off before the final return");
+  assert.doesNotMatch(shell, /roomCol = room|\broom\b\s*;|this\.mainShell\(/);
   assert.match(shell, /this\.inboxView\(t, v\)/);
   assert.match(shell, /this\.agentsPanel\(t, v\)/);
   assert.match(shell, /this\.navSlim\(t, v\) : this\.navRail\(t, v\)/);
@@ -193,4 +202,109 @@ test("#219 main.js: the sidebar rows, the missing-space badge and the create dia
   assert.match(body("chCreate"), /"channel-add"/);
   assert.match(body("chMigrate"), /"channels-migrate"/);
   assert.match(body("channelEmpty"), /입력칸도 없습니다/);
+});
+
+// ---- #219 review fixes: write protection, lock, archived rows, code-point names, room alias
+const cj = (d) => path.join(d, "channels.json");
+
+test("channels.json: only a missing file is empty; a broken or wrong-shape file is never overwritten", () => {
+  for (const bad of ["{not json", "", JSON.stringify({ v: 1, channels: "no" }), JSON.stringify("str"), JSON.stringify(null)]) {
+    const d = tmp();
+    fs.writeFileSync(cj(d), bad);
+    assert.equal(I.readChannelsState(d).state, "bad");
+    assert.deepEqual(I.readChannels(d), []); // read only: the screen still works
+    const m = I.migrateChannelsFile(d, [{ id: "po1", name: "A" }]);
+    assert.equal(m.ok, false); assert.equal(m.changed, false); assert.match(m.error, /읽지 못해/);
+    const a = I.addChannelFile(d, { name: "Dev" });
+    assert.ok(a.error && !a.channel);
+    assert.equal(fs.readFileSync(cj(d), "utf8"), bad); // untouched
+    assert.equal(fs.existsSync(`${cj(d)}.lock`), false); // the lock is released
+    fs.rmSync(d, { recursive: true, force: true });
+  }
+  const d = tmp();
+  assert.equal(I.readChannelsState(d).state, "missing");
+  assert.equal(I.addChannelFile(d, { name: "Dev" }).channel.name, "Dev");
+  fs.rmSync(d, { recursive: true, force: true });
+});
+
+test("channels.json: a rewrite keeps unknown record fields and unknown top-level keys", () => {
+  const d = tmp();
+  fs.writeFileSync(cj(d), JSON.stringify({ v: 1, owner: "x", channels: [{ id: "a", name: "A", space: null, po: "p1", created: "t", color: "red", extra: { k: 1 } }] }));
+  assert.equal(I.addChannelFile(d, { name: "B" }).channel.name, "B");
+  assert.equal(I.migrateChannelsFile(d, [{ id: "p2", name: "C" }]).changed, true);
+  const file = JSON.parse(fs.readFileSync(cj(d), "utf8"));
+  assert.equal(file.owner, "x"); assert.equal(file.v, 1);
+  assert.equal(file.channels[0].color, "red"); assert.deepEqual(file.channels[0].extra, { k: 1 });
+  assert.deepEqual(file.channels.map((c) => c.id).slice(0, 1), ["a"]); assert.equal(file.channels.length, 3);
+  fs.rmSync(d, { recursive: true, force: true });
+});
+
+test("channels.json lock: a held lock makes the write refuse; a stale lock is taken over; the lock is gone afterwards", () => {
+  const d = tmp();
+  const lock = `${cj(d)}.lock`;
+  fs.writeFileSync(lock, "9999");
+  assert.equal(I.withChannelsLock(d, () => "ran"), null); // a fresh lock of another writer: waits ~1 s, then gives up
+  assert.match(I.addChannelFile(d, { name: "Dev" }).error, /쓰는 중/);
+  assert.equal(fs.existsSync(cj(d)), false); // nothing written
+  assert.equal(fs.existsSync(lock), true); // and the other writer's lock is not removed
+  fs.rmSync(d, { recursive: true, force: true });
+  const e = tmp();
+  const l2 = `${cj(e)}.lock`;
+  fs.writeFileSync(l2, "9999");
+  const old = new Date(Date.now() - 60000);
+  fs.utimesSync(l2, old, old);
+  assert.equal(I.addChannelFile(e, { name: "Dev" }).channel.name, "Dev"); // stale: taken over
+  assert.equal(fs.existsSync(l2), false);
+  let inner = "unset";
+  const out = I.withChannelsLock(e, () => { inner = I.withChannelsLock(e, () => "nested"); return "outer"; }); // a second taker waits, then gives up
+  assert.equal(out, "outer"); assert.equal(inner, null);
+  assert.equal(fs.existsSync(l2), false);
+  fs.rmSync(e, { recursive: true, force: true });
+});
+
+test("channelRows: a channel whose PO room is archived has no row (only 보관함 lists it); no row id repeats", () => {
+  const ch = [{ id: "po1", name: "A", space: null, po: "po1" }, { id: "ch-x", name: "X", space: null, po: "po2" }, { id: "po3", name: "C", space: null, po: "po3" }];
+  const rows = I.channelRows(ch, [{ id: "po1", label: "A", archived: true }, { id: "po2", label: "B" }, { id: "po3", label: "C" }, { id: "po4", label: "D" }]);
+  assert.deepEqual(rows.map((c) => c.id), ["ch-x", "po3", "po4"]);
+  assert.equal(new Set(rows.map((c) => c.id)).size, rows.length);
+  assert.deepEqual(I.channelRows(ch, [{ id: "po1", label: "A", archived: true }]).map((c) => c.id), ["ch-x", "po3"]); // no live room needed for the others
+  const mj = read("main.js");
+  assert.match(mj, /id: `arch-\$\{x\.id\}`/); // the 보관함 rows never share an element id with the channel rows (`ch-...`)
+  assert.doesNotMatch(mj, /navCell\(t, \{ id: `ch-\$\{x\.id\}`/);
+});
+
+test("channel names are counted and cut in code points (never a split surrogate pair)", () => {
+  const pair = "\u{1F600}"; // one code point, two UTF-16 units
+  const long = pair.repeat(45);
+  assert.equal([...I.cleanChannels([{ id: "a", name: long }])[0].name].length, 40);
+  assert.equal(I.cleanChannels([{ id: "a", name: long }])[0].name, pair.repeat(40));
+  assert.equal(I.createChannel([], { name: pair.repeat(40) }).channel.name, pair.repeat(40)); // 80 units, 40 points: allowed
+  assert.match(I.createChannel([], { name: pair.repeat(41) }).error, /40자/);
+  const odd = "a".repeat(39) + pair + "b"; // the pair straddles the 40-unit mark
+  assert.equal(I.cleanChannels([{ id: "a", name: odd }])[0].name, "a".repeat(39) + pair);
+  assert.equal(I.migrateChannels([], [{ id: "p", name: odd }])[0].name, "a".repeat(39) + pair);
+  assert.equal(I.channelRows([], [{ id: "p", label: odd }])[0].name, "a".repeat(39) + pair);
+});
+
+test("channelLeaders: a merged-away room's leaders belong to the channel of its target (alias)", () => {
+  const terms = [PO("p1"), LEAD("lead-a", "1:po-p1")];
+  const sums = [SUM("lead-a", "p1", [])];
+  assert.deepEqual(I.channelLeaders({ id: "p2", po: "p2" }, terms, sums, {}).map((x) => x.id), []);
+  assert.deepEqual(I.channelLeaders({ id: "p2", po: "p2" }, terms, sums, {}, { p1: "p2" }).map((x) => x.id), ["lead-a"]);
+});
+
+test("#219 main.js: channels resolve po through the room alias, migration skips off rooms and sets its key after a write, remote spaces are not checked", () => {
+  const mj = read("main.js");
+  const between = (from, to) => { const i = mj.search(from); const j = mj.indexOf(to, i); assert.ok(i >= 0 && j > i); return mj.slice(i, j); };
+  assert.match(between(/^  chans\(terms\) \{/m, "\n  // The channels on screen"), /roomAlias\(terms\)[\s\S]*alias\[c\.po\]/);
+  assert.match(between(/^  chCur\(v\) \{/m, "\n  // Does the body"), /this\.chans\(v\.terms\)/);
+  const mig = between(/^  chMigrate\(cx\) \{/m, "\n  // ---- parts");
+  assert.match(mig, /!x\.off/);
+  assert.match(mig, /this\.chans\(v\.terms\)/);
+  assert.ok(mig.indexOf("this.chMigKey = key") > mig.indexOf("await exec(")); // set after the write, not before
+  assert.match(mig, /if \(out\.ok\) this\.chMigKey = key/);
+  const sp = between(/^  spaceIds\(ch, terms\) \{/m, "\n  // The channels of the file");
+  assert.match(sp, /includes\("\/"\)[\s\S]*return null/); // a PO on another machine: nothing to check
+  assert.doesNotMatch(mj, /spaceMissing\([^)]*liveSpaces/);
+  assert.match(mj, /channelLeaders\(sel, v\.terms, this\.data\?\.leaders, namesMemo\(\), this\.roomAlias\(v\.terms\)\)/);
 });
