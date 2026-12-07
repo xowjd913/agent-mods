@@ -134,7 +134,7 @@ test("스레드 UI: threadView 는 ← 채널, 상태, 들여다보기, entryRow
 test("스레드 UI: 스레드 입력은 @리더 글로 PO 에게 가고 리더가 없어도 스레드에 기록된다", () => {
   const sc = grabM("  sendChat(c) {", "  // The chat footer:");
   assert.match(sc, /threadSendText\(th, raw\)/);
-  assert.match(sc, /if \(th && !p\.to\.includes\(th\)\) p = \{ \.\.\.p, to: \[th, \.\.\.p\.to\] \}/);
+  assert.match(sc, /if \(th && !cmdLine && !p\.to\.includes\(th\)\) p = \{ \.\.\.p, to: \[th, \.\.\.p\.to\] \}/);
   assert.ok(sc.indexOf("chatTarget(terms, p.to, v.pick)") < sc.indexOf("p = { ...p, to: [th, ...p.to] }")); // the PO is chosen from the typed mentions
   assert.doesNotMatch(sc, /hc\(["'`]send/);
 });
@@ -155,4 +155,74 @@ test("스레드 UI: 열린 스레드는 방과 리더마다 자기 초안 칸을
   b.syncRoom("r1"); // another call with the thread still open does nothing
   b.nav = { thread: null }; b.syncRoom("r1");
   assert.deepEqual(seen.pop(), ["r1\u0001t:lead-x", "r1"]);
+});
+
+// ---- review fixes (#219)
+test("threadsOf: last 는 지어낸 기다림 항목을 빼고 센다", () => {
+  const entries = [rep("lead-a", 10), rep("lead-a", 30), { key: "w|lead-a", who: "l:lead-a", ms: 99, leader: "lead-a", waiting: "decision", wait: true }];
+  const a = I.threadsOf(entries)[0];
+  assert.equal(a.last, 30);
+  assert.equal(a.items.length, 3); // still shown
+  assert.equal(I.threadsOf([{ key: "w|x", who: "l:lead-x", ms: 50, leader: "lead-x", wait: true }])[0].last, 0);
+});
+
+test("threadsOf: 안 읽은 개수는 리더 자신의 글만 센다 (PO 가 그 리더에게 한 말, 내 글은 아니다)", () => {
+  const entries = [rep("lead-a", 10), me("lead-a", 20), { key: "po|30", who: "po", ms: 30, text: "r", to: "lead-a" }, { key: "po|31", who: "po", ms: 31, text: "r", to: "", about: "lead-a" }, rep("lead-a", 40)];
+  const a = I.threadsOf(entries)[0];
+  assert.equal(a.items.length, 5);
+  assert.equal(a.unread, 2);
+  assert.equal(I.threadsOf(entries, [], { "lead-a": 10 })[0].unread, 1);
+});
+
+test("threadSendText: ! 와 / 로 시작하는 줄은 @리더 를 붙이지 않는다", () => {
+  assert.equal(I.threadSendText("lead-x", "!ls -la"), "!ls -la");
+  assert.equal(I.threadSendText("lead-x", "  /compact "), "/compact");
+  assert.equal(I.threadSendText("lead-x", "!"), "!");
+  assert.equal(I.threadSendText("lead-x", "안녕 !ls"), "@lead-x 안녕 !ls"); // only a leading one
+  assert.equal(I.threadCommand("!x"), true);
+  assert.equal(I.threadCommand("/x"), true);
+  assert.equal(I.threadCommand("@lead-x /x"), false);
+  assert.equal(I.shellIntent(I.threadSendText("lead-x", "!pwd"))?.mode, "run"); // the #163 shell rule still sees the line
+});
+
+test("threadsRetime: 지어낸 기다림 항목만 새 시각으로 옮겨 스레드 끝에 둔다", () => {
+  const th = I.threadsOf([rep("lead-a", 10), { key: "w|lead-a", who: "l:lead-a", ms: 20, leader: "lead-a", waiting: "decision", wait: true }, rep("lead-a", 20, "done")]);
+  const out = I.threadsRetime(th, 500);
+  assert.deepEqual(out[0].items.map((e) => e.ms), [10, 20, 500]);
+  assert.equal(out[0].last, th[0].last); // the rest is the same object data
+  const none = I.threadsOf([rep("lead-b", 1)]);
+  assert.equal(I.threadsRetime(none, 9)[0], none[0]);
+});
+
+test("스레드 UI: 안 읽은 기준은 스레드 자신의 표시 시각이고 없을 때 한 번만 방 표시에서 심는다", () => {
+  const vw = grabM("  view() {", "  markSeen() {");
+  assert.doesNotMatch(vw, /Math\.max\(Number\(base\)/); // the room marker never wins over the thread's own
+  assert.match(vw, /if \(tseen\[k\] === undefined\) seeds\[k\] = Number\(base\) \|\| 0/);
+  assert.match(vw, /setShared\(THREAD_SEEN_KEY, \{ \.\.\.tseen, \.\.\.seeds \}\)/);
+  assert.match(vw, /threadsRetime\(this\.thMemo\.out, now\)/); // threadsOf is memoized on the timeline key + the markers
+  assert.match(vw, /this\.tlMemo\?\.key/);
+});
+
+test("스레드 UI: 스레드는 열린 방(threadRoom)을 기억하고 다른 방이면 닫으며 그런 글은 보내지 않는다", () => {
+  const vw = grabM("  view() {", "  markSeen() {");
+  assert.match(vw, /aliasOf\(this\.nav\.threadRoom \?\? ""\) !== pick \|\| !threads\.some\(\(x\) => x\.lead === nt\)/);
+  assert.match(vw, /thread: null, threadRoom: null/);
+  assert.match(grabM("  openThread(lead, cx) {", "  closeThread(cx) {"), /thread: lead, threadRoom: room/);
+  assert.match(grabM("  openInboxItem(e, c) {", "  // The pills of the sidebar rows"), /thread: lead, threadRoom: lead \? ch\?\.po \?\? null : null/);
+  const sc = grabM("  sendChat(c) {", "  // The chat footer:");
+  assert.match(sc, /const th0 = this\.nav\?\.thread/);
+  assert.match(sc, /th0 && v\.pick !== PO_OTHER && \(!th \|\| this\.nav\?\.threadRoom !== v\.pick\)/);
+  assert.ok(sc.indexOf("this.nav?.threadRoom !== v.pick") < sc.indexOf("chatTarget(terms, p.to, v.pick)")); // refused before any target is chosen
+});
+
+test("스레드 UI: 스레드 목록은 방 타임라인처럼 개수를 자르고 이전 보기를 둔다", () => {
+  const tv = grabM("  threadView(t, v, cx) {", "  moreRow(t, e) {");
+  assert.match(tv, /MAX_ENTRIES \+ \(this\.moreN\.get\(room\) \?\? 0\)/);
+  assert.match(tv, /who: "more", key: `more\|\$\{room\}`, n: all\.length - rows\.length, room/);
+  assert.match(tv, /e\.waiting\)/);
+});
+
+test("스레드 UI: 명령 줄(! /)은 스레드에서도 @리더 를 앞에 붙이지 않고 리더에게 보냄 표시도 하지 않는다", () => {
+  const sc = grabM("  sendChat(c) {", "  // The chat footer:");
+  assert.match(sc, /cmdLine = Boolean\(th\) && threadCommand\(raw\)/);
 });
