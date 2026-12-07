@@ -2232,6 +2232,9 @@ function shellSendResult(r) {
 const CHANNEL_NAME_MAX = 40;
 // A channel name: trimmed and cut at CHANNEL_NAME_MAX code points (a surrogate pair is never split; createChannel counts the same way).
 const channelName = (s) => [...String(s ?? "").trim()].slice(0, CHANNEL_NAME_MAX).join("");
+// A channel description (optional, one line): whitespace runs become one space, trimmed and cut at CHANNEL_DESC_MAX code points.
+const CHANNEL_DESC_MAX = 200;
+const channelDesc = (s) => [...String(s ?? "").replace(/\s+/g, " ").trim()].slice(0, CHANNEL_DESC_MAX).join("");
 // The channels of a parsed channels.json ({v:1, channels:[...]} or the bare array): only well-formed records, de-duplicated by id. A broken value is no channels.
 // Fields this code does not know stay on the record (a rewrite must not drop what a newer desk wrote).
 function cleanChannels(raw) {
@@ -2241,7 +2244,11 @@ function cleanChannels(raw) {
     const id = typeof c?.id === "string" ? c.id.trim() : "";
     const name = typeof c?.name === "string" ? channelName(c.name) : "";
     if (!id || !name || out.some((x) => x.id === id)) continue;
-    out.push({ ...c, id, name, space: typeof c.space === "string" && c.space ? c.space : null, po: typeof c.po === "string" && c.po ? c.po : null, created: typeof c.created === "string" ? c.created : "" });
+    const { desc, archived, deleted, ...rest } = c;
+    const d = typeof desc === "string" ? channelDesc(desc) : "";
+    // desc (optional text), archived (a channel with no PO put in the 보관함) and deleted (a tombstone of a PO channel, kept so migration does not bring it back) are written only when set.
+    out.push({ ...rest, id, name, space: typeof c.space === "string" && c.space ? c.space : null, po: typeof c.po === "string" && c.po ? c.po : null, created: typeof c.created === "string" ? c.created : "",
+      ...(d ? { desc: d } : {}), ...(archived === true ? { archived: true } : {}), ...(deleted === true ? { deleted: true } : {}) });
   }
   return out;
 }
@@ -2264,7 +2271,7 @@ function createChannel(channels, { name, space } = {}, now = Date.now()) {
   const nm = String(name ?? "").trim();
   if (!nm) return { error: "채널 이름을 입력하세요." };
   if ([...nm].length > CHANNEL_NAME_MAX) return { error: `채널 이름은 ${CHANNEL_NAME_MAX}자 이하여야 합니다.` };
-  if (list.some((c) => c.name.toLowerCase() === nm.toLowerCase())) return { error: "같은 이름의 채널이 이미 있습니다." };
+  if (list.some((c) => !c.deleted && c.name.toLowerCase() === nm.toLowerCase())) return { error: "같은 이름의 채널이 이미 있습니다." };
   let id = "";
   do { id = `ch-${Number(now).toString(36).slice(-5)}${Math.random().toString(36).slice(2, 6)}`; } while (list.some((c) => c.id === id));
   const channel = { id, name: nm, space: typeof space === "string" && space ? space : null, po: null, created: new Date(Number(now) || Date.now()).toISOString() };
@@ -2306,11 +2313,12 @@ const spaceMissing = (channel, liveIds) => Boolean(channel?.space) && Array.isAr
 const poSpaceId = (terms, id) => String((terms ?? []).find((t) => id && poId(t) === id)?.labels?.["herdr.space"] ?? "");
 // The rows of the channel list: the channels, plus a plain row for every live room (`rooms` = the view's tabs) no channel has yet (a room whose migration is not written
 // yet, or "PO 모름"), so no room is ever hidden. A room in the 보관함 has no row, and neither has a channel whose PO it is (it shows under 보관함 only).
-function channelRows(channels, rooms) {
+// `gone` = room ids of deleted channels whose PO is not running (deletedRooms): they get no plain row either. A channel with no PO that sits in the 보관함 has no row.
+function channelRows(channels, rooms, gone = []) {
   const hidden = new Set((rooms ?? []).filter((r) => r?.archived).map((r) => r.id));
-  const out = (channels ?? []).filter((c) => !(c.po && hidden.has(c.po)));
+  const out = (channels ?? []).filter((c) => !(c.po && hidden.has(c.po)) && !(c.archived && !c.po));
   for (const r of rooms ?? []) {
-    if (!r?.id || r.archived || out.some((c) => c.id === r.id || c.po === r.id)) continue;
+    if (!r?.id || r.archived || gone.includes(r.id) || out.some((c) => c.id === r.id || c.po === r.id)) continue;
     out.push({ id: r.id, name: channelName(r.label || r.id), space: null, po: r.id, created: "", virtual: true });
   }
   return out;
@@ -2339,6 +2347,63 @@ function dedupeChannels(channels, alias) {
     else if (out[i].moved && !moved) out[i] = { r, moved };
   }
   return out.map((x) => x.r);
+}
+// The channels to show: the ones not deleted (a tombstone stays in the file, see updateChannel).
+const liveChannels = (channels) => (channels ?? []).filter((c) => !c?.deleted);
+// The room ids a deleted channel keeps hidden: its PO (through the #192 alias) while that room is off or gone. A room whose PO runs is never hidden (its reports must stay visible).
+function deletedRooms(channels, alias, tabs) {
+  const al = alias ?? {}, out = [];
+  for (const c of channels ?? []) {
+    if (!c?.deleted || !c.po) continue;
+    const po = Object.hasOwn(al, c.po) ? al[c.po] : c.po;
+    const tab = (tabs ?? []).find((x) => x.id === po);
+    if (!tab || tab.off) out.push(po);
+  }
+  return out;
+}
+// Edit one channel of the list: `patch` {name?, desc?, deleted?, archived?} -> {channels, channel, removed?} or {error} (a Korean reason). The name follows createChannel's rules
+// (trimmed, 1..CHANNEL_NAME_MAX, unique ignoring case among the channels not deleted, not counting itself); desc is cut by nothing, it must fit CHANNEL_DESC_MAX (empty clears it).
+// deleted: a channel with no PO is removed (nothing recreates it); one with a PO stays as a tombstone ({deleted: true}) so the migration does not add it again. Saving an edit
+// on a tombstone brings it back. `seed` {name, po, space} makes the record first when `id` is a room's plain row that is not in the file yet (id must equal seed.po).
+function updateChannel(channels, id, patch = {}, seed = null, now = Date.now()) {
+  const list = cleanChannels(channels);
+  let i = list.findIndex((c) => c.id === id);
+  if (i < 0) {
+    const po = typeof seed?.po === "string" ? seed.po.trim() : "";
+    if (!po || po !== id) return { error: "채널을 찾지 못했습니다." };
+    list.push({ id, name: channelName(seed.name) || channelName(id), space: typeof seed.space === "string" && seed.space ? seed.space : null, po, created: new Date(Number(now) || Date.now()).toISOString() });
+    i = list.length - 1;
+  }
+  const next = { ...list[i] };
+  if (patch.name !== undefined || patch.desc !== undefined) delete next.deleted;
+  if (patch.name !== undefined) {
+    const nm = String(patch.name ?? "").trim();
+    if (!nm) return { error: "채널 이름을 입력하세요." };
+    if ([...nm].length > CHANNEL_NAME_MAX) return { error: `채널 이름은 ${CHANNEL_NAME_MAX}자 이하여야 합니다.` };
+    if (list.some((c, j) => j !== i && !c.deleted && c.name.toLowerCase() === nm.toLowerCase())) return { error: "같은 이름의 채널이 이미 있습니다." };
+    next.name = nm;
+  }
+  if (patch.desc !== undefined) {
+    const d = String(patch.desc ?? "").replace(/\s+/g, " ").trim();
+    if ([...d].length > CHANNEL_DESC_MAX) return { error: `채널 설명은 ${CHANNEL_DESC_MAX}자 이하여야 합니다.` };
+    if (d) next.desc = d; else delete next.desc;
+  }
+  if (patch.archived !== undefined) { if (patch.archived) next.archived = true; else delete next.archived; }
+  if (patch.deleted === true) {
+    if (!next.po) return { channels: list.filter((_, j) => j !== i), channel: next, removed: true };
+    next.deleted = true;
+  }
+  return { channels: list.map((c, j) => (j === i ? next : c)), channel: next };
+}
+// The entries of a channel's right-click menu: [{id: "edit"|"archive"|"restore"|"delete", label, disabled?}]. `o.live` = its PO runs (it cannot be deleted: its reports must stay
+// visible), `o.canArchive` = its PO room may go to the 보관함 (the room's own rule: only an off room). A channel with no PO can always be put in the 보관함.
+function channelMenuItems(channel, o = {}) {
+  if (!channel) return [];
+  const out = [{ id: "edit", label: "편집" }];
+  if (channel.archived) out.push({ id: "restore", label: "꺼내기" });
+  else if (!channel.po || o.canArchive) out.push({ id: "archive", label: "보관" });
+  out.push(o.live ? { id: "delete", label: "삭제", disabled: "실행 중인 PO가 연결돼 있어 지울 수 없습니다. PO를 끝낸 뒤 지우세요" } : { id: "delete", label: "삭제" });
+  return out;
 }
 // #219-nav:end
 // #219-threads:begin
@@ -2709,7 +2774,8 @@ export default class Inbox extends View {
     this.mained = mode === "main"; // the UI-mode layout's main area (`<layout>-ui`, props {mode: "main"}): the whole desk where the terminal would be
     this.paned = mode === "pane" || this.mained; // a pane of its own; neither is the Dock (no props), which owns the app-icon badge and the slow refresh
     this.nav = { section: "channel", channel: null, thread: null }; // #219: what the UI mode shows (the sidebar's choice): a channel's room, the Agents panel or the Inbox view; `thread` = the leader whose thread is open in the channel
-    this.chDlg = null; // #219: the open new-channel dialog {name, space, error, busy}
+    this.chDlg = null; // #219: the open new-channel dialog {name, space, error, busy}; the edit dialog {mode: "edit", ch, name, desc, error, busy}; the delete confirm {mode: "del", ch, error, busy}
+    this.chMenu = null; // #219: the channel row whose right-click menu is open: {id}
     this.roomCol = null; // #219: the room column full() built this draw (the body of a channel)
     this.badged = ""; // what this app's icon badge shows: only changes are sent, and a 0 at start leaves other mods' badges alone
     this.data = null;
@@ -5830,12 +5896,15 @@ export default class Inbox extends View {
   // The channels of the file with each `po` resolved through the room alias (#192): a channel of a merged-away room follows the room it was merged into.
   chans(terms) {
     const alias = this.roomAlias(terms);
-    return dedupeChannels(cleanChannels(this.data?.channels), alias);
+    return dedupeChannels(liveChannels(cleanChannels(this.data?.channels)), alias);
   }
   // The channels on screen (the file's, plus a plain row for each live room not in the file yet) and the selected one.
   chCur(v) {
-    const rows = channelRows(this.chans(v.terms), v.tabs);
+    const gone = deletedRooms(cleanChannels(this.data?.channels), this.roomAlias(v.terms), v.tabs); // a deleted channel's room stays hidden while its PO is off
+    const rows = channelRows(this.chans(v.terms), v.tabs, gone);
     let sel = selectedChannel(rows, this.nav.channel, v.pick);
+    const shelf = this.chans(v.terms).find((c) => c.archived && !c.po && c.id === this.nav.channel); // a channel with no PO opened from the 보관함 has no row of its own
+    if (shelf && this.nav.section === "channel") sel = shelf;
     const kept = v.tabs.find((x) => x.archived && x.id === v.pick); // an archived room opened from the 보관함 bar has no channel row of its own
     if (kept && sel?.po !== v.pick) sel = { id: kept.id, name: kept.label, space: null, po: kept.id, created: "", virtual: true };
     return { rows, sel };
@@ -5864,7 +5933,11 @@ export default class Inbox extends View {
       .child(h_flex().flex_none().h(fz(30)).px(14).gap(6).items_center().border_b(1).border_color(t.border)
         .child(div().min_w(0).truncate().text_size(fz(13)).font_semibold().text_color(t.foreground).child(ch ? `# ${ch.name}` : "채널"))
         .child(div().flex_none().text_size(fz(10.5)).text_color(t.dim).child(space ? `스페이스 ${space.name}` : ch?.space ? "" : "스페이스 없음"))
-        .when(gone, (el) => el.child(this.tag(t, "스페이스 연결 안 됨", "dim"))))
+        .when(gone, (el) => el.child(this.tag(t, "스페이스 연결 안 됨", "dim")))
+        .when(Boolean(ch?.archived), (el) => el.child(this.tag(t, "보관함", "dim")))
+        .when(Boolean(ch), (el) => el.child(div().flex_1().min_w(0)).child(this.button(t, "ch-edit", "편집", (c) => this.openChEdit(ch, c), { tip: "채널 이름과 설명을 고칩니다" })))
+        .when(Boolean(ch?.archived), (el) => el.child(this.button(t, "ch-restore", "꺼내기", (c) => this.chArchive(ch, false, c), { tip: "보관함에서 꺼내 채널 목록으로 되돌립니다" }))))
+      .when(Boolean(ch?.desc), (el) => el.child(div().flex_none().px(14).py(6).text_size(fz(11.5)).text_color(t.muted).border_b(1).border_color(t.border).child(ch.desc)))
       .child(v_flex().flex_1().min_h(0).p(14).gap(6).items_start()
         .child(div().text_size(fz(12)).text_color(t.muted).child(ch ? "이 채널에는 아직 연결된 PO가 없습니다." : "채널이 없습니다."))
         .child(div().text_size(fz(11)).text_color(t.dim).child("PO가 연결되면 대화와 에이전트의 보고가 여기에 나타납니다. 지금은 대화를 보낼 수 없어 입력칸도 없습니다.")));
@@ -5893,6 +5966,7 @@ export default class Inbox extends View {
   navRow(t, o) {
     return h_flex().id(o.id).flex_none().h(fz(o.sub ? 42 : 32)).px(8).gap(8).items_center().rounded(8).cursor_pointer().on_mouse_down("left", stop)
       .bg(o.on ? t.selected : t.chrome).hover((s) => s.bg(o.on ? t.selected : t.hover)).on_click((_e, c) => o.click(c)).when(Boolean(o.faded), (s) => s.opacity(0.6))
+      .when(Boolean(o.menu), (s) => s.on_mouse_down("right", (_e, c) => { c.stop_propagation(); o.menu(c); }))
       .when(Boolean(o.tip), (s) => s.tooltip(o.tip))
       .child(v_flex().flex_1().min_w(0).gap(2)
         .child(div().min_w(0).truncate().text_size(fz(12.5)).font_semibold().text_color(o.on ? t.foreground : t.muted).child(o.title))
@@ -5902,6 +5976,7 @@ export default class Inbox extends View {
   navCell(t, o) {
     return v_flex().id(o.id).flex_none().items_center().py(5).gap(3).rounded(8).cursor_pointer().on_mouse_down("left", stop)
       .bg(o.on ? t.selected : t.chrome).hover((s) => s.bg(o.on ? t.selected : t.hover)).on_click((_e, c) => o.click(c)).when(Boolean(o.faded), (s) => s.opacity(0.6))
+      .when(Boolean(o.menu), (s) => s.on_mouse_down("right", (_e, c) => { c.stop_propagation(); o.menu(c); }))
       .tooltip(o.tip)
       .child(this.circle(t, o.color, o.letter))
       .child(div().w(SLIM_W - 10).min_w(0).truncate().text_center().text_size(fz(9.5)).text_color(o.on ? t.foreground : t.dim).child(o.title))
@@ -5914,7 +5989,9 @@ export default class Inbox extends View {
     const total = chans.reduce((a, x) => ({ unread: a.unread + x.st.unread, n: a.n + x.st.n }), { unread: 0, n: 0 });
     const agents = sel ? channelLeaders(sel, v.terms, this.data?.leaders, namesMemo(), this.roomAlias(v.terms)) : [];
     const kept = v.tabs.filter((x) => x.archived);
-    return { rows, sel, chans, total, agents, kept, archOpen: kept.length > 0 && (this.archOpen || kept.some((x) => x.id === v.pick)) };
+    const keptCh = this.chans(v.terms).filter((c) => c.archived && !c.po); // #219: channels with no PO put in the 보관함 (their row is the same as a kept room's)
+    const nKept = kept.length + keptCh.length;
+    return { rows, sel, chans, total, agents, kept, keptCh, nKept, archOpen: nKept > 0 && (this.archOpen || kept.some((x) => x.id === v.pick) || keptCh.some((c) => c.id === sel?.id)) };
   }
   navBadges(t, st) { return this.roomBadges(t, st); }
   // The wide sidebar: 받은함, 에이전트, then the channels under their "+" header.
@@ -5925,9 +6002,13 @@ export default class Inbox extends View {
       const on = sec === "channel" && f.sel?.id === c.id;
       return this.navRow(t, {
         id: `ch-${c.id}`, on, faded: st.off, title: `# ${c.name}`, click: (cx) => this.openChannel(c, cx), badges: this.navBadges(t, st), ...extra,
-        sub: gone ? this.tag(t, "스페이스 연결 안 됨", "dim") : null,
-        tip: `# ${c.name}${c.po ? ` · po=${c.po}` : " · PO 없음"}${gone ? " · 스페이스가 열려 있지 않습니다(기록은 그대로 있습니다)" : ""}`,
+        sub: gone ? this.tag(t, "스페이스 연결 안 됨", "dim") : null, menu: (cx) => this.openChMenu(c, cx),
+        tip: `# ${c.name}${c.desc ? `\n${c.desc}` : ""}${c.po ? ` · po=${c.po}` : " · PO 없음"}${gone ? " · 스페이스가 열려 있지 않습니다(기록은 그대로 있습니다)" : ""}`,
       });
+    };
+    const withMenu = (c, st, gone, extra) => { // the row and, right under it, its right-click menu when open
+      const row = chanRow(c, st, gone, extra);
+      return this.chMenu?.id === c.id ? v_flex().id(`chw-${c.id}`).flex_none().gap(2).child(row).child(this.chMenuView(t, v, c, st)) : row;
     };
     return v_flex().id("nav-rail").flex_none().w(this.roomWidthNow()).h_full().min_h(0).p(6).gap(3).border_r(1).border_color(t.border).overflow_y_scrollbar()
       .child(this.navRow(t, { id: "nav-inbox", on: sec === "inbox", title: "받은함", tip: "모든 채널의 글을 최신 순으로 봅니다", click: (c) => this.navSection("inbox", c),
@@ -5939,8 +6020,9 @@ export default class Inbox extends View {
         .child(div().id("ch-add").flex_none().w(fz(22)).h(fz(22)).rounded(6).flex().items_center().justify_center().cursor_pointer().on_mouse_down("left", stop)
           .hover((s) => s.bg(t.hover)).on_click((_e, c) => this.openChDlg(c)).tooltip("새 채널 만들기 (이름과 스페이스만 정합니다)")
           .child(div().text_size(fz(14)).text_color(t.muted).child("+"))))
-      .children(f.chans.map((x) => chanRow(x.c, x.st, x.gone)))
-      .when(f.kept.length > 0, (el) => el.child(this.archiveBar(t, { n: f.kept.length, open: f.archOpen }, "row")))
+      .children(f.chans.map((x) => withMenu(x.c, x.st, x.gone)))
+      .when(f.nKept > 0, (el) => el.child(this.archiveBar(t, { n: f.nKept, open: f.archOpen }, "row")))
+      .when(f.archOpen, (el) => el.children(f.keptCh.map((c) => withMenu(c, channelStat(c, v.tabs), false, { id: `archch-${c.id}`, faded: true }))))
       .when(f.archOpen, (el) => el.children(f.kept.map((x) => this.navRow(t, { id: `arch-${x.id}`, on: sec === "channel" && f.sel?.id === x.id, faded: true, title: `# ${x.label}`,
         click: (cx) => this.openChannel({ id: x.id, po: x.id }, cx), badges: this.navBadges(t, channelStat({ po: x.id }, v.tabs)), tip: `보관한 방 · po=${x.id}` }))));
   }
@@ -5958,9 +6040,11 @@ export default class Inbox extends View {
         .child(div().text_size(fz(14)).text_color(t.dim).child("+")))
       .children(f.chans.map(({ c, st, gone }) => this.navCell(t, {
         id: `ch-${c.id}`, on: sec === "channel" && f.sel?.id === c.id, faded: st.off, title: c.name, letter: initial(c.name), color: st.off ? t.dim : tint(t, c.id),
-        tip: `# ${c.name}${c.po ? ` · po=${c.po}` : " · PO 없음"}${gone ? " · 스페이스 연결 안 됨" : ""}`, click: (cx) => this.openChannel(c, cx),
+        tip: `# ${c.name}${c.desc ? `\n${c.desc}` : ""}${c.po ? ` · po=${c.po}` : " · PO 없음"}${gone ? " · 스페이스 연결 안 됨" : ""}\n우클릭: 편집`, click: (cx) => this.openChannel(c, cx), menu: (cx) => this.openChEdit(c, cx),
         badges: [...(gone ? [div().flex_none().text_size(fz(10)).text_color(t.dim).child("!")] : []), ...this.navBadges(t, st)] })))
-      .when(f.kept.length > 0, (el) => el.child(this.archiveBar(t, { n: f.kept.length, open: f.archOpen }, "slim")))
+      .when(f.nKept > 0, (el) => el.child(this.archiveBar(t, { n: f.nKept, open: f.archOpen }, "slim")))
+      .when(f.archOpen, (el) => el.children(f.keptCh.map((c) => this.navCell(t, { id: `archch-${c.id}`, on: sec === "channel" && f.sel?.id === c.id, faded: true, title: c.name, letter: initial(c.name), color: t.dim,
+        tip: `보관한 채널 · ${c.name}${c.desc ? `\n${c.desc}` : ""}\n우클릭: 편집`, click: (cx) => this.openChannel(c, cx), menu: (cx) => this.openChEdit(c, cx) }))))
       .when(f.archOpen, (el) => el.children(f.kept.map((x) => this.navCell(t, { id: `arch-${x.id}`, on: sec === "channel" && f.sel?.id === x.id, faded: true, title: x.label, letter: initial(x.label), color: t.dim,
         tip: `보관한 방 · po=${x.id}`, click: (cx) => this.openChannel({ id: x.id, po: x.id }, cx), badges: this.navBadges(t, channelStat({ po: x.id }, v.tabs)) }))));
   }
@@ -6040,10 +6124,11 @@ export default class Inbox extends View {
       .on_window_mouse_move((e, c) => this.pointer(e, c))
       .on_window_mouse_up("left", (e, c) => this.pointerUp(c, e))
       .on_size_change((size, c) => this.onSize(size.width, c))
+      .on_key_down((e, c) => this.navKey(e, c))
       .child(this.topBar(t, waiting))
       .when(Boolean(this.error), (el) => el.child(div().px(14).pb(6).text_size(fz(11)).text_color(t.blocked).max_h(48).overflow_hidden().child(this.error)))
       .child(h_flex().flex_1().min_h(0).items_stretch().child(this.narrow ? this.navSlim(t, v) : this.navRail(t, v)).when(!this.narrow, (el) => el.child(this.roomGrip(t))).child(body))
-      .when(Boolean(this.chDlg), (el) => el.child(this.chDialog(t)))
+      .when(Boolean(this.chDlg), (el) => el.child(this.chDlg.mode === "edit" ? this.chEditDialog(t) : this.chDlg.mode === "del" ? this.chDelDialog(t) : this.chDialog(t)))
       .when(Boolean(this.msg), (el) => el.child(h_flex().id("inbox-msg-layer").absolute().top(NOTICE_TOP).left(0).right(0).px(14).justify_center()
         .child(div().id("inbox-msg").max_w(NOTICE_MAX_W).px(12).py(5).rounded(6).bg(t.chrome).shadow_md().text_size(fz(11.5)).cursor_pointer().text_color(this.msg.bad ? t.blocked : t.working)
           .on_mouse_down("left", stop).on_click((_e, c) => { this.msg = null; c.notify(); }).tooltip("눌러서 닫기").child(soloWords(this.msg.text)))));
@@ -6064,7 +6149,7 @@ export default class Inbox extends View {
   }
   chCreate(c) {
     const d = this.chDlg;
-    if (!d || d.busy) return;
+    if (!d || d.busy || d.mode) return;
     const name = String(d.name.value() ?? "").trim();
     const pre = createChannel(cleanChannels(this.data?.channels), { name, space: d.space });
     if (pre.error) { d.error = pre.error; c.notify(); return; }
@@ -6107,6 +6192,136 @@ export default class Inbox extends View {
         .child(this.button(t, "ch-dlg-ok", d.busy ? "만드는 중…" : "만들기", (c) => this.chCreate(c), { primary: true })));
     return h_flex().id("ch-dlg-layer").absolute().top(0).left(0).right(0).bottom(0).items_center().justify_center().p(14).bg(t.chrome + "CC")
       .on_mouse_down("left", (_e, c) => { c.stop_propagation(); }).child(card);
+  }
+  // ---- #219: edit, archive and delete a channel (right-click menu on a sidebar row, the 편집 button in the header, the edit dialog)
+  // Runs one channels.json command of the helper; the file's list it answers with replaces this.data.channels at once, then `done(out, cx)` runs.
+  chRun(args, c, done) {
+    c.spawn(async (cx) => {
+      let out = {};
+      try { const r = await exec("node", [HELPER(), ...args], { timeout: 8000 }); out = JSON.parse(r.stdout || "{}"); } catch (e) { out = { error: `채널 파일을 고치지 못했습니다: ${cutHead(String(e?.message ?? e), 120)}` }; }
+      if (this.data && Array.isArray(out.channels)) this.data = { ...this.data, channels: out.channels };
+      try { done(out, cx); } catch {}
+      try { cx.notify(); } catch {}
+    });
+  }
+  openChMenu(ch, c) {
+    this.chMenu = { id: ch.id };
+    c.notify();
+  }
+  closeChMenu(c, id) {
+    if (!this.chMenu || (id && this.chMenu.id !== id)) return;
+    this.chMenu = null;
+    c.notify();
+  }
+  // The small menu drawn under the row (inside the sidebar, not an overlay): 편집 / 보관 (꺼내기) / 삭제. A click outside it closes it.
+  chMenuView(t, v, ch, st) {
+    const items = channelMenuItems(ch, { live: st.live, canArchive: Boolean(v.tabs.find((x) => x.id === ch.po)?.canArchive) });
+    const act = { edit: (c) => this.openChEdit(ch, c), archive: (c) => this.chArchive(ch, true, c), restore: (c) => this.chArchive(ch, false, c), delete: (c) => this.openChDel(ch, c) };
+    return v_flex().id(`ch-menu-${ch.id}`).flex_none().mx(6).p(4).gap(1).rounded(8).bg(t.raised).border(1).border_color(t.border).shadow_md()
+      .on_mouse_down("left", stop).on_mouse_down_out((_e, c) => this.closeChMenu(c, ch.id))
+      .children(items.map((it) => it.disabled
+        ? div().id(`ch-menu-${it.id}`).h(fz(26)).px(8).rounded(6).flex().items_center().text_size(fz(12)).text_color(t.dim).opacity(0.5).tooltip(it.disabled).on_mouse_down("left", stop).child(it.label)
+        : div().id(`ch-menu-${it.id}`).h(fz(26)).px(8).rounded(6).flex().items_center().cursor_pointer().text_size(fz(12)).text_color(it.id === "delete" ? t.blocked : t.foreground)
+          .on_mouse_down("left", stop).hover((s) => s.bg(t.hover)).on_click((_e, c) => { this.chMenu = null; act[it.id](c); }).child(it.label)));
+  }
+  // Escape closes the open row menu or dialog (it reaches here while something inside the shell has the focus).
+  navKey(e, c) {
+    if (String(e?.key ?? "").toLowerCase() !== "escape") return;
+    if (this.chDlg) { if (this.chDlg.busy) return; this.chDlg = null; }
+    else if (this.chMenu) this.chMenu = null;
+    else return;
+    try { c.stop_propagation(); } catch {}
+    c.notify();
+  }
+  openChEdit(ch, c) {
+    this.chMenu = null;
+    if (this.chDlg) { c.notify(); return; }
+    const name = InputState.new({ value: ch.name, placeholder: "채널 이름" });
+    const desc = InputState.new({ value: ch.desc ?? "", placeholder: "무엇을 하는 채널인지 한 줄로 (선택)" });
+    name.on("submit", (_e, cx) => this.chSave(cx));
+    desc.on("submit", (_e, cx) => this.chSave(cx));
+    this.chDlg = { mode: "edit", ch, name, desc, error: "", busy: false };
+    try { c.timer.after(50, () => { try { this.chDlg?.name.focus(); } catch {} }); } catch {}
+    c.notify();
+  }
+  chSave(c) {
+    const d = this.chDlg;
+    if (!d || d.busy || d.mode !== "edit") return;
+    const patch = { name: String(d.name.value() ?? "").trim(), desc: String(d.desc.value() ?? "") };
+    const seed = d.ch.po ? { name: d.ch.name, po: d.ch.po, space: d.ch.space ?? null } : null; // a room's plain row is not in the file yet: the file makes its record from this
+    const pre = updateChannel(cleanChannels(this.data?.channels), d.ch.id, patch, seed);
+    if (pre.error) { d.error = pre.error; c.notify(); return; }
+    d.busy = true;
+    d.error = "";
+    c.notify();
+    this.chRun(["channel-edit", d.ch.id, JSON.stringify(patch), ...(seed ? [JSON.stringify(seed)] : [])], c, (out, cx) => {
+      if (out.channel) { this.chDlg = null; this.load(cx); } else { d.error = String(out.error || "채널을 고치지 못했습니다."); d.busy = false; }
+    });
+  }
+  chEditDialog(t) {
+    const d = this.chDlg;
+    const field = (state) => Input.new(state).h(fz(30)).px(8).items_center().rounded(6).border(1).border_color(t.input).bg(t.background).text_size(fz(12)).text_color(t.foreground);
+    const card = v_flex().id("ch-dlg").w(380).max_w_full().p(16).gap(10).rounded(10).bg(t.chrome).border(1).border_color(t.border).shadow_md().on_mouse_down("left", stop)
+      .child(div().text_size(fz(14)).font_semibold().text_color(t.foreground).child("채널 편집"))
+      .child(div().text_size(fz(11)).text_color(t.dim).child("이름"))
+      .child(field(d.name))
+      .child(div().text_size(fz(11)).text_color(t.dim).child(`설명 (선택, ${CHANNEL_DESC_MAX}자까지)`))
+      .child(field(d.desc))
+      .when(Boolean(d.error), (el) => el.child(div().text_size(fz(11)).text_color(t.blocked).child(d.error)))
+      .child(h_flex().gap(8).items_center()
+        .child(this.button(t, "ch-dlg-del", "삭제", (c) => { if (!d.busy) { this.chDlg = null; this.openChDel(d.ch, c); } }, { tip: "이 채널을 지웁니다(확인을 한 번 더 묻습니다)" }))
+        .child(div().flex_1())
+        .child(this.button(t, "ch-dlg-cancel", "취소", (c) => this.closeChDlg(c)))
+        .child(this.button(t, "ch-dlg-ok", d.busy ? "저장 중…" : "저장", (c) => this.chSave(c), { primary: true })));
+    return h_flex().id("ch-dlg-layer").absolute().top(0).left(0).right(0).bottom(0).items_center().justify_center().p(14).bg(t.chrome + "CC")
+      .on_mouse_down("left", (_e, c) => { c.stop_propagation(); }).child(card);
+  }
+  // Delete: ask first. The rule (updateChannel): a channel with no PO is removed from the file; one with a PO is kept as a hidden mark so the migration does not bring it back,
+  // and only while its PO is not running (a running PO's reports and decisions must stay visible).
+  openChDel(ch, c) {
+    this.chMenu = null;
+    if (this.chDlg) { c.notify(); return; }
+    if (channelStat(ch, this.view().tabs).live) { this.msg = { text: "실행 중인 PO가 연결돼 있어 지울 수 없습니다. PO를 끝낸 뒤 지우세요.", bad: true }; c.notify(); return; }
+    this.chDlg = { mode: "del", ch, error: "", busy: false };
+    c.notify();
+  }
+  chDelete(c) {
+    const d = this.chDlg;
+    if (!d || d.busy || d.mode !== "del") return;
+    d.busy = true;
+    d.error = "";
+    c.notify();
+    const seed = d.ch.po ? [JSON.stringify({ name: d.ch.name, po: d.ch.po, space: d.ch.space ?? null })] : [];
+    this.chRun(["channel-del", d.ch.id, ...seed], c, (out, cx) => {
+      if (out.channel || out.removed) {
+        this.chDlg = null;
+        if (this.nav.channel === d.ch.id) this.nav = { section: "inbox", channel: null, thread: null }; // the channel on screen is gone: back to the Inbox
+        this.load(cx);
+      } else { d.error = String(out.error || "채널을 지우지 못했습니다."); d.busy = false; }
+    });
+  }
+  chDelDialog(t) {
+    const d = this.chDlg;
+    const card = v_flex().id("ch-dlg").w(380).max_w_full().p(16).gap(10).rounded(10).bg(t.chrome).border(1).border_color(t.border).shadow_md().on_mouse_down("left", stop)
+      .child(div().text_size(fz(14)).font_semibold().text_color(t.foreground).child(`‘#${d.ch.name}’ 채널을 지울까요?`))
+      .child(div().text_size(fz(11)).text_color(t.dim).child(d.ch.po
+        ? "목록에서 숨깁니다. 연결된 PO의 대화 기록은 지우지 않으며, 그 PO가 다시 켜지면 채널이 다시 나타납니다."
+        : "채널의 이름과 설명이 지워집니다. 연결된 PO가 없어 대화 기록은 영향받지 않습니다."))
+      .when(Boolean(d.error), (el) => el.child(div().text_size(fz(11)).text_color(t.blocked).child(d.error)))
+      .child(h_flex().gap(8).justify_end()
+        .child(this.button(t, "ch-dlg-cancel", "취소", (c) => this.closeChDlg(c)))
+        .child(this.button(t, "ch-dlg-ok", d.busy ? "지우는 중…" : "지우기", (c) => this.chDelete(c), { primary: true })));
+    return h_flex().id("ch-dlg-layer").absolute().top(0).left(0).right(0).bottom(0).items_center().justify_center().p(14).bg(t.chrome + "CC")
+      .on_mouse_down("left", (_e, c) => { c.stop_propagation(); }).child(card);
+  }
+  // 보관 / 꺼내기. A channel with a PO is its room: the room's own archive (only an off room can go). One with no PO is marked `archived` in the file.
+  chArchive(ch, on, c) {
+    if (ch.po) { if (on) this.archiveRoom(ch.po, c); else this.restoreRoom(ch.po, c); return; }
+    this.chRun(["channel-arch", ch.id, on ? "1" : "0"], c, (out, cx) => {
+      if (!out.channel) { this.msg = { text: String(out.error || "채널을 옮기지 못했습니다."), bad: true }; return; }
+      if (on && this.nav.channel === ch.id) this.nav = { section: "inbox", channel: null, thread: null };
+      this.load(cx);
+    });
   }
   // On load (the UI mode only): every live PO room that has no channel yet gets one in channels.json (once per set of rooms; the file's own migration is idempotent).
   chMigrate(cx) {
@@ -6836,6 +7051,7 @@ export default class Inbox extends View {
     const rpo = v.pick && v.pick !== PO_OTHER ? chatTarget(v.terms, [], v.pick).po ?? "" : ""; // (a solo room's terminal too)
     const rcb = rpo && !curRoom?.off ? this.remoteButton(t, v.pick, rpo, String(v.terms.find((x) => x.address === rpo)?.status ?? "")) : null; // "원격 연결 켜기" (#79): in the room header
     const poModel = curRoom?.off || !v.pick || v.pick === PO_OTHER ? "" : String(this.data?.poModels?.[v.pick] || (rpo && this.data?.models?.[rpo]) || ""); // #194: the PO's model badge (none in an off room); #200: a PO opened before the hook ran has only its terminal's session record
+    const chSel = this.mained ? this.chCur(v).sel : null; // #219: the channel on screen (its 편집 button and description in the header)
     const usage = this.usageLine(t, v.pick); // null before the first read (and when there is no cost to show either)
     const panel = this.promptPanel(t, v, cx); // a blocked PO's screen + its keys (null while the room's PO is not waiting on a prompt)
     const room = v_flex().id("chat-area").flex_1().min_w(0).min_h(0)
@@ -6845,7 +7061,9 @@ export default class Inbox extends View {
         .child(div().min_w(0).truncate().text_size(fz(13)).font_semibold().text_color(t.foreground).child(head))
         .when(Boolean(poModel), (el) => el.child(div().flex_none().max_w(130).truncate().text_size(fz(10)).text_color(t.dim).tooltip("실행 중인 모델(세션 기록의 마지막 응답 기준)").child(poModel)))
         .child(div().flex_none().text_size(fz(10.5)).text_color(t.dim).child(curRoom?.off ? "PO 꺼짐" : v.pick === PO_OTHER ? "채팅 없음" : v.solo ? "터미널" : `리더 ${v.choices?.length ?? 0}명`))
-        .when(Boolean(rcb), (el) => el.child(rcb))))
+        .when(Boolean(rcb), (el) => el.child(rcb))
+        .when(Boolean(chSel), (el) => el.child(this.button(t, "ch-edit", "편집", (c) => this.openChEdit(chSel, c), { tip: "채널 이름과 설명을 고칩니다" })))))
+      .when(!strip && Boolean(head) && Boolean(chSel?.desc), (el) => el.child(div().flex_none().px(14).py(4).text_size(fz(11.5)).text_color(t.muted).border_b(1).border_color(t.border).child(chSel.desc)))
       .when(strip && Boolean(rcb), (el) => el.child(h_flex().flex_none().min_w(0).px(14).pb(4).justify_end().child(rcb))) // the picker layout has no room header
       .when(Boolean(usage), (el) => el.child(usage))
       .when(Boolean(bar), (el) => el.child(bar))
