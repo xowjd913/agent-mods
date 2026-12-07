@@ -2827,6 +2827,15 @@ export default class Inbox extends View {
       const rep = brk < 0 ? replacedAt(prev, value) : null; // ... or an Enter over a selection swapped the selected text for one
       this.lastValue = value;
       if (brk >= 0 && enterPending(this.enterAt, this.changedAt)) { this.dropAt(value, brk, this.editAt); return; } // the Enter (sent or held) left it: take it out, wherever it is
+      if (brk >= 0 && this.menu?.items?.length && !(Date.now() - this.heldAt < HELD_BREAK_MS)) { // #219: the widget's own line break arrives BEFORE the key / submit and no longer matches "@query", so syncMenu below would close the menu and the Enter would send: with the menu open this IS the pick
+        const open = this.menu;
+        this.diag(`menu: line break while the ${open.kind} menu is open -> pick`, c);
+        this.dropAt(value, brk, this.editAt);
+        this.menu = open; // (dropAt's own change event ran syncMenu on the restored text)
+        this.enterAt = this.changedAt;
+        this.menuEnter(c);
+        return;
+      }
       if (rep && enterPending(this.enterAt, this.changedAt)) { this.putBack(prev, rep, this.editAt); return; } // the selected text comes back
       this.brk = brk >= 0 ? { idx: brk, at: this.changedAt, core: this.core, editAt: this.editAt } : rep ? { idx: rep.idx, at: this.changedAt, core: this.core, editAt: this.editAt, rep, prev } : null; // (the key may come after this change: see enterBox)
       const core = editCore(value); // an edit is a change of the text itself: the widget's own line break for an Enter is not one
@@ -2838,7 +2847,7 @@ export default class Inbox extends View {
     });
     // The widget's own submit event: with Shift it is a line break, otherwise Enter. Both also arrive as a key press (inputKey); each
     // handler dedupes, so whichever the widget raises, one send / one line break happens.
-    this.chat.on("submit", (e, c) => { if (this.menu) this.pickMenu(this.menu.sel, c); else this.enterBox(e?.shift ? "newline" : "send", c); });
+    this.chat.on("submit", (e, c) => { if (this.menu) { this.diag(`menu: submit while the ${this.menu.kind} menu is open -> pick`, c); this.menuEnter(c); } else this.enterBox(e?.shift ? "newline" : "send", c); });
     this.pickedAt = 0; // a menu pick just now: the Enter that made it must not also send
     this.tlSeen = ""; // tlKey of the timeline last drawn (follow-the-newest)
     this.drawnAt = 0; // the last time render ran: a view that is not drawn (hidden dock / window) is not reading
@@ -5408,12 +5417,30 @@ export default class Inbox extends View {
     const m = this.menu;
     if (!m) return;
     const key = String(e?.key ?? "").toLowerCase().replace(/^arrow/, "");
+    this.diag(`menu key: ${key} (sel ${m.sel}/${m.items.length})`, c); // #219: shows in the log which keys the multi-line box really lets through to this handler
     if (key === "down" || key === "up") m.sel = (m.sel + (key === "down" ? 1 : m.items.length - 1)) % m.items.length;
     else if (key === "escape") this.menu = null;
-    else if (/^(tab|enter)$/.test(key)) this.pickMenu(m.sel, c);
+    else if (key === "enter") this.menuEnter(c);
+    else if (key === "tab") this.pickMenu(m.sel, c);
     else return;
     try { c.stop_propagation(); } catch {}
     c.notify();
+  }
+
+  // #219: Enter (key, submit event or the widget's own line break, whichever comes first) with the menu open picks the selected item and never sends.
+  // A Korean/Japanese/Chinese query still composing is held once like a send (the IME's confirming Enter is not a pick); `enterAt` lets the
+  // widget's line break that follows a pick be taken out, and `pickedAt` (pickMenu) keeps the second signal of the press from sending.
+  menuEnter(c) {
+    const m = this.menu, now = Date.now();
+    if (!m?.items?.length) return;
+    if (now - this.heldAt < HELD_BREAK_MS) return; // (the key and the submit event of one held press)
+    this.enterAt = now;
+    if (IME_TAIL.test(String(m.query ?? "")) && imeHold(String(m.query), this.editAt, this.heldAt, now, true)) {
+      this.heldAt = now;
+      c.notify();
+      return;
+    }
+    this.pickMenu(m.sel, c);
   }
 
   // Presses Enter in the PO terminal once the paste has landed (`hc keys`, no <hc ...> tag; it needs no focus). The record turns "sent" only
