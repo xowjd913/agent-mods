@@ -20,7 +20,7 @@
 import { View, div, svg, image } from "gpui-kit";
 import { v_flex, h_flex, InputState, Input, TextareaState, Textarea, TextView, ScrollHandle } from "gpui-base";
 import { newSpaceArgs, reopenSpaceArgs, withAccount, PICK_FOLDER } from "./newspace.js";
-import { settings, theme, exec, appHome, checking, window, run, hc, terminals, panes, focused, setBadge, shared, layouts, setShared, props, openOverlay, closeOverlay, watchFolder, pickFiles, home, readTextFile } from "herdr";
+import { settings, theme, exec, appHome, checking, window, run, hc, layout, terminals, panes, focused, setBadge, shared, layouts, setShared, props, openOverlay, closeOverlay, watchFolder, pickFiles, home, readTextFile } from "herdr";
 
 const HELPER = () => `${appHome()}/mods/inbox/inbox.cjs`;
 const ACCT = () => `${appHome()}/mods/inbox/claude-account.cjs`; // which Claude account a session runs on (#121); bundled by the installer
@@ -293,6 +293,43 @@ function termEscBlock(term) {
   if (!term.live) return "PO 터미널이 실행 중이 아니라 Esc를 보내지 않았습니다";
   if (term.status === "working") return "PO가 일하는 중이라 Esc를 보내지 않았습니다(Esc가 작업을 멈춥니다)";
   return "";
+}
+// #212: the interactive PO terminal as a floating window (Herdr openOverlay {kind: "window"} with a layout of a small bar + a `{terminal: <address>}` block). Esc goes to a terminal block
+// (agents use it), so the bar (this mod, props {mode: "termbar"}) has the way to close. The block takes the terminal's `address` (terminals() record: "t7", "<machine>/t7").
+const TERM_WIN_KEY = "inbox-po-term", TERM_WIN_W = 0.6, TERM_WIN_H = 0.7, TERM_BAR_PX = 30;
+const TERM_WINDOW_HINT = "PO 터미널 창을 띄웠습니다 — 떠 있는 선택창이 있으면 그 창에서 Esc로 닫은 뒤 글을 다시 보내세요.";
+// The overlay spec for one terminal record (null without an address: nothing to show). `title` is the bar's PO name.
+function termWindowSpec(term, title = "") {
+  const address = String(term?.address ?? "").trim();
+  if (!address) return null;
+  const name = String(title ?? "").trim().slice(0, 60) || address;
+  return {
+    kind: "window", key: TERM_WIN_KEY, width: TERM_WIN_W, height: TERM_WIN_H,
+    layout: { type: "column", children: [
+      { type: "block", size: { px: TERM_BAR_PX }, content: { mod: "inbox", props: { mode: "termbar", po: address, title: name } } },
+      { type: "block", content: { terminal: address } },
+    ] },
+  };
+}
+// The id of the hidden terminal area the installer adds under the desk of the UI-mode layout (install.cjs TERM_AREA_ID), and whether a layout tree (layout()) has it.
+const TERM_AREA_ID = "inbox-term";
+function termAreaPresent(tree, id = TERM_AREA_ID) {
+  const seen = new Set();
+  const has = (n) => { if (!n || typeof n !== "object" || seen.has(n)) return false; seen.add(n); return n.id === id || (Array.isArray(n.children) && n.children.some(has)); };
+  return has(tree);
+}
+// How "터미널 보기" shows the PO terminal `po` (an address), best first. `caps` = {area: the layout has the area, overlay: the host has openOverlay}.
+//  - {mode: "area", terminal, id}: the area under the desk (`agent.focus {terminal}` then `layout.show {id}`; its agent block shows that terminal),
+//  - {mode: "window", spec}: the floating window,
+//  - {mode: "preview"}: the read-only screen tail (needs neither).
+// Area and window need `terms` (terminals()) to hold that terminal. The bar of the window names the PO by its picker label, else `room`.
+function termViewPlan(terms, po, room = "", caps = {}) {
+  const addr = String(po ?? "").trim();
+  const term = addr ? (Array.isArray(terms) ? terms : []).find((t) => t?.address === addr) : null;
+  if (!term) return { mode: "preview", why: addr ? "terminal" : "address" };
+  if (caps?.area) return { mode: "area", terminal: addr, id: TERM_AREA_ID };
+  const spec = caps?.overlay ? termWindowSpec(term, poList(terms).find((p) => p.address === addr)?.label || room) : null;
+  return spec ? { mode: "window", spec } : { mode: "preview", why: "overlay" };
 }
 // ---- The PO picker. A PO terminal carries the labels role=po and po=<id>; the id is lowercase [a-z0-9-], 1-40 long (never the terminal
 // address, which changes on a restart). Everything in the window is for the one picked PO.
@@ -2474,6 +2511,8 @@ function rememberLeaders() {
 export default class Inbox extends View {
   init(_props, cx) {
     const mode = safeProps().mode;
+    this.termbar = mode === "termbar"; // #212: the bar over the PO terminal window (see termBar): nothing else is set up
+    if (this.termbar) { this.full = () => { syncFont(); return this.termBar(); }; return; } // render() calls full(): this copy draws only the bar
     this.windowed = mode === "window"; // the floating window
     this.mained = mode === "main"; // the UI-mode layout's main area (`<layout>-ui`, props {mode: "main"}): the whole desk where the terminal would be
     this.paned = mode === "pane" || this.mained; // a pane of its own; neither is the Dock (no props), which owns the app-icon badge and the slow refresh
@@ -5003,20 +5042,38 @@ export default class Inbox extends View {
     this.enterBox(intent, c);
   }
 
-  // ---- #212: the terminal preview of the desk ("터미널 보기"): the last TERM_PREVIEW_LINES lines of the room's PO terminal (`hc read`), read-only, read again every
-  // TERM_PREVIEW_MS while it is open and the desk is drawn. A built-in command such as /cost shows its result (often a panel that holds every key) only in the terminal, and
-  // a send that never reaches the PO's input has the same cause, so the desk shows that screen and offers ONE Esc (same safety as stopPo). Real herdr rendering is UNVERIFIED.
+  // ---- #212: the terminal preview of the desk ("터미널 보기"): the room's real PO terminal as an area under the desk or a floating window (termViewPlan: an interactive `{terminal}` block under a small bar, the bar closes it, since Esc goes to the
+  // terminal). Without openOverlay or a live terminal record it falls back to the read-only preview: the last TERM_PREVIEW_LINES lines of the PO terminal (`hc read`), read again every
+  // TERM_PREVIEW_MS while it is open and the desk is drawn, with ONE Esc button (same safety as stopPo). A built-in command such as /cost shows its result (often a panel that holds
+  // every key) only in the terminal, and a send that never reaches the PO's input has the same cause. Real herdr rendering of both is UNVERIFIED.
+  // Returns "area" | "window" | "preview" | "" (nothing opened). The area under the desk is the layout's hidden `inbox-term` (install.cjs), shown with the room's PO terminal through `agent.focus {terminal}` (the agent block
+  // follows it; a `{terminal}` block would need `layout.set`, which rewrites the user's layout file) and hidden by the bar's 닫기; a -ui layout made before it falls back to the window.
   tpOpen(room, po, c) {
-    if (!room || !po || room === PO_OTHER) return;
+    if (!room || !po || room === PO_OTHER) return "";
+    const shown = this.tpWindow(room, po);
+    if (shown) { try { c.notify(); } catch {} return shown; }
     if (!(this.tp?.room === room && this.tp?.po === po)) this.tp = { room, po, text: null, failed: false };
     this.tpTick(++this.tpGen, c);
     try { c.notify(); } catch {}
+    return "preview";
   }
-  // The recovery path of a send that did not get in: opens the preview with the hint line. true = it opened (the caller then keeps its own failure line back).
+  // The area / window path: "area" | "window" = opened, "" = not (a preview that was open is closed). An error of openOverlay (an old herdr) falls back to the preview.
+  tpWindow(room, po) {
+    let plan = null;
+    try { plan = termViewPlan(this.liveTerms(), po, room, { area: termAreaPresent(layout()), overlay: typeof openOverlay === "function" }); } catch {}
+    if (plan?.mode === "area") {
+      try { run("agent.focus", { terminal: plan.terminal }); run("layout.show", { id: plan.id }); this.tp = null; this.tpGen++; return "area"; } catch (e) { this.diag(`terminal area failed: ${cutHead(String(e?.message ?? e), 160)}`); plan = termViewPlan(this.liveTerms(), po, room, { overlay: typeof openOverlay === "function" }); }
+    }
+    if (plan?.mode !== "window") return "";
+    try { openOverlay(plan.spec); } catch (e) { this.diag(`terminal window failed: ${cutHead(String(e?.message ?? e), 160)}`); return ""; }
+    this.tp = null; this.tpGen++;
+    return "window";
+  }
+  // The recovery path of a send that did not get in: opens the terminal (the window, else the preview) with a hint line. true = it opened (the caller then keeps its own failure line back).
   tpShow(room, po, c) {
-    if (!room || !po || room === PO_OTHER) return false;
-    this.tpOpen(room, po, c);
-    this.say(TERM_STUCK_HINT, true);
+    const how = this.tpOpen(room, po, c);
+    if (!how) return false;
+    this.say(how === "preview" ? TERM_STUCK_HINT : TERM_WINDOW_HINT, true);
     return true;
   }
   tpClose(c) { this.tp = null; this.tpGen++; try { c.notify(); } catch {} }
@@ -6018,6 +6075,14 @@ export default class Inbox extends View {
             .when(Boolean(step), (el) => el.child(div().min_w(0).truncate().text_size(fz(10.5)).text_color(t.dim).child(step)))
             .when(Boolean(subLine), (el) => el.child(div().min_w(0).truncate().text_size(fz(10.5)).text_color(t.dim).child(subLine))))
           .child(x.label ? div().flex_none().text_size(fz(11)).text_color(x.label === LABEL_BLOCKED ? t.blocked : t.dim).child(x.label) : div()))), `y:${x.who}`); // #204
+  }
+
+  // #212: the bar of the PO terminal window: the PO's name and a close button (a press on the button must not drag the window).
+  termBar() {
+    const t = theme(), p = safeProps();
+    return h_flex().w_full().h_full().px(10).gap(8).items_center().bg(t.raised)
+      .child(div().flex_1().min_w(0).truncate().text_size(fz(12)).font_semibold().text_color(t.muted).child(p.title || p.po ? `PO 터미널 — ${String(p.title ?? p.po)}` : "PO 터미널"))
+      .child(this.button(t, "termbar-close", "닫기", () => { try { if (p.overlay) closeOverlay(p.overlay); else run("layout.hide", { id: TERM_AREA_ID }); } catch {} }, { tip: "이 터미널 화면을 닫습니다(터미널은 꺼지지 않습니다)" }));
   }
 
   render(cx) {
