@@ -5489,6 +5489,9 @@ export default class Inbox extends View {
     this.say(`'!' 명령을 실행하는 중입니다: ${cutHead(sh.cmd, 60)}`);
     // A "running" bubble stays in the chat until the result replaces it, so the person can see the command was accepted.
     const runId = this.record({ text: shellRunningText(sh.cmd, cwd), po: room, kind: "shell", to: "", tos: [] }, "sent");
+    // #221: the caller returns right after this, so redraw here and follow to the end, or the running bubble only shows at some later redraw.
+    this.sentAt2 = Date.now();
+    try { c.notify(); } catch {}
     const finish = (cx, body) => {
       this.shellBusy = false;
       this.dropRun(runId);
