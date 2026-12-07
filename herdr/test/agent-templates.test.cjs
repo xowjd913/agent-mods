@@ -1,5 +1,5 @@
 // node --test herdr/test/agent-templates.test.cjs
-// #224: 에이전트 템플릿과 팀(agents.cjs): 필드 규칙, agents.json 읽기·쓰기·잠금, @멘션 해석, 실행 계획, 명령줄. 모두 임시 폴더만 쓴다.
+// #224: 에이전트 템플릿(agents.cjs): 필드 규칙, agents.json 읽기·쓰기·잠금, @멘션 해석, 실행 계획, 명령줄. 모두 임시 폴더만 쓴다.
 require("./helpers/po-home.cjs");
 const test = require("node:test");
 const assert = require("node:assert/strict");
@@ -15,23 +15,22 @@ const file = (dir) => path.join(dir, "agents.json");
 const raw = (dir) => JSON.parse(fs.readFileSync(file(dir), "utf8"));
 const good = (over = {}) => ({ name: "reviewer", role: "코드를 검토한다", model: "sonnet", effort: "high", ...over });
 const mkTpl = (dir, over) => { const r = A.saveTemplate(dir, good(over)); assert.equal(r.ok, true, r.error); return r.item; };
-const mkTeam = (dir, over) => { const r = A.saveTeam(dir, { name: "squad", members: [], ...over }); assert.equal(r.ok, true, r.error); return r.item; };
-const store = (templates = [], teams = []) => ({ v: 1, templates, teams });
+const store = (templates = []) => ({ v: 1, templates });
 const mode = (p) => fs.statSync(p).mode & 0o777;
 
 // ---- validateTemplate ----
 test("template: 좋은 입력은 id·created를 붙여 정리된 모양으로 돌아온다", () => {
-  const r = A.validateTemplate(good({ title: "  리뷰어  ", perm: "plan", rules: "a\r\nb\u0007\tc", account: "work-1" }), store());
+  const r = A.validateTemplate(good({ title: "  리뷰어  ", perm: "plan", account: "work-1" }), store());
   assert.equal(r.error, undefined);
   assert.equal(r.created, true);
   assert.match(r.value.id, /^tpl-[0-9a-f]{8}$/);
   assert.ok(Number.isFinite(Date.parse(r.value.created)));
-  assert.deepEqual({ ...r.value, id: 0, created: 0 }, { id: 0, created: 0, name: "reviewer", title: "리뷰어", role: "코드를 검토한다", model: "sonnet", effort: "high", account: "work-1", perm: "plan", rules: "a\nb\tc" });
+  assert.deepEqual({ ...r.value, id: 0, created: 0 }, { id: 0, created: 0, name: "reviewer", title: "리뷰어", role: "코드를 검토한다", model: "sonnet", effort: "high", account: "work-1", perm: "plan" });
 });
-test("template: account는 없거나 null이면 기본 계정(null), perm·rules·title은 비면 키가 빠진다", () => {
-  const v = A.validateTemplate(good({ title: "", perm: "", rules: "  " }), store()).value;
+test("template: account는 없거나 null이면 기본 계정(null), perm·title은 비면 키가 빠진다", () => {
+  const v = A.validateTemplate(good({ title: "", perm: "" }), store()).value;
   assert.equal(v.account, null);
-  for (const k of ["title", "perm", "rules"]) assert.equal(k in v, false, k);
+  for (const k of ["title", "perm"]) assert.equal(k in v, false, k);
 });
 test("template: name 규칙(형식, 예약어, lead- 접두, 소문자로 바꿈)", () => {
   const bad = ["", "1abc", "-abc", "a_b", "a".repeat(31), "한글", "전체", "all", "po", "lead-x", "lead-"];
@@ -70,32 +69,18 @@ test("template: perm은 herdr-team.sh 허용 목록만", () => {
   for (const perm of ["default", "acceptEdits", "plan", "auto"]) assert.equal(A.validateTemplate(good({ perm }), store()).value.perm, perm);
   for (const perm of ["bypassPermissions", "Plan", "dontAsk", 1]) assert.match(A.validateTemplate(good({ perm }), store()).error ?? "", /perm/, String(perm));
 });
-test("template: rules는 \\n·\\t만 남기고 제어문자를 빼며 4000자까지", () => {
-  assert.equal(A.validateTemplate(good({ rules: "  첫 줄\r\n\u0000둘째‮\t셋째\r끝  " }), store()).value.rules, "첫 줄\n둘째\t셋째\n끝");
-  assert.equal(A.validateTemplate(good({ rules: "r".repeat(4000) }), store()).error, undefined);
-  assert.match(A.validateTemplate(good({ rules: "r".repeat(4001) }), store()).error, /rules/);
-});
 test("template: 입력이 객체가 아니면 오류", () => {
   for (const v of [null, "x", 3, [], undefined]) assert.ok(A.validateTemplate(v, store()).error);
 });
 
-// ---- 이름 공간 ----
-test("이름은 템플릿과 팀이 한 공간을 쓰고 대소문자를 가리지 않는다", () => {
+// ---- 이름 ----
+test("이름은 대소문자를 가리지 않고 겹치지 않으며, 자기 자신과는 겹치지 않는다", () => {
   const dir = tmp();
   const t = mkTpl(dir, { name: "dev" });
   assert.match(A.saveTemplate(dir, good({ name: "DEV" })).error, /이미 쓰는 이름/);
-  const clash = A.saveTeam(dir, { name: "Dev", members: [t.id] });
-  assert.equal(clash.ok, false);
-  assert.match(clash.error, /이미 쓰는 이름/);
-  const team = mkTeam(dir, { name: "squad", members: [t.id] });
-  assert.match(A.saveTemplate(dir, good({ name: "squad" })).error, /이미 쓰는 이름/);
-  assert.equal(A.saveTeam(dir, { id: team.id, name: "squad", members: [t.id] }).ok, true); // 자기 자신과는 겹치지 않는다
-  assert.match(A.saveTeam(dir, { id: team.id, name: "dev" }).error, /이미 쓰는 이름/);
-});
-test("lead- 접두와 예약어는 팀 이름에도 막힌다", () => {
-  const dir = tmp();
-  const t = mkTpl(dir, {});
-  for (const name of ["lead-a", "po", "all"]) assert.match(A.saveTeam(dir, { name, members: [t.id] }).error, /name/, name);
+  assert.equal(A.saveTemplate(dir, { id: t.id, name: "Dev" }).ok, true);
+  const o = mkTpl(dir, { name: "other" });
+  assert.match(A.saveTemplate(dir, { id: o.id, name: "dev" }).error, /이미 쓰는 이름/);
 });
 
 // ---- 저장, 고치기, 지우기 ----
@@ -127,45 +112,12 @@ test("검증에 실패하면 파일은 건드리지 않는다", () => {
   assert.equal(A.saveTemplate(dir, good({ name: "second", model: "" })).ok, false);
   assert.equal(fs.readFileSync(file(dir), "utf8"), before);
 });
-test("team: 멤버 규칙(1~8개, 중복 없음, 있는 템플릿만)", () => {
-  const dir = tmp();
-  const ids = Array.from({ length: 9 }, (_, i) => mkTpl(dir, { name: `t${i}` }).id);
-  assert.match(A.saveTeam(dir, { name: "none", members: [] }).error, /members/);
-  assert.match(A.saveTeam(dir, { name: "none" }).error, /members/);
-  assert.match(A.saveTeam(dir, { name: "dup", members: [ids[0], ids[0]] }).error, /members/);
-  assert.match(A.saveTeam(dir, { name: "ghost", members: ["tpl-00000000"] }).error, /members/);
-  assert.match(A.saveTeam(dir, { name: "str", members: "x" }).error, /members/);
-  assert.match(A.saveTeam(dir, { name: "nine", members: ids }).error, /members/);
-  const ok = A.saveTeam(dir, { name: "eight", title: "여덟", members: ids.slice(0, 8) });
-  assert.equal(ok.ok, true);
-  assert.match(ok.item.id, /^team-[0-9a-f]{8}$/);
-  const up = A.saveTeam(dir, { id: ok.item.id, members: [ids[1], ids[0]] });
-  assert.deepEqual(up.item.members, [ids[1], ids[0]]);
-  assert.equal(up.item.title, "여덟");
-  assert.equal(A.saveTeam(dir, { id: ok.item.id, name: "x" }).item.members.length, 2);
-  assert.match(A.saveTeam(dir, { id: "team-00000000", name: "q" }).error, /찾을 수 없습니다/);
-  assert.equal(A.deleteTeam(dir, ok.item.id).ok, true);
-  assert.deepEqual(raw(dir).teams, []);
-  assert.match(A.deleteTeam(dir, ok.item.id).error, /찾을 수 없습니다/);
-});
-test("템플릿을 지우면 모든 팀에서 빠지고, 비게 된 팀은 남는다", () => {
-  const dir = tmp();
-  const a = mkTpl(dir, { name: "aa" });
-  const b = mkTpl(dir, { name: "bb" });
-  mkTeam(dir, { name: "both", members: [a.id, b.id] });
-  mkTeam(dir, { name: "onlya", members: [a.id] });
-  const r = A.deleteTemplate(dir, a.id);
-  const by = Object.fromEntries(r.store.teams.map((t) => [t.name, t.members]));
-  assert.deepEqual(by, { both: [b.id], onlya: [] });
-  assert.deepEqual(raw(dir).teams.map((t) => t.members), [[b.id], []]);
-});
-
 // ---- 파일 ----
-test("파일 모양과 권한: {v:1, templates, teams}, 파일 0600, 폴더 0700, 임시·잠금 파일은 남지 않는다", () => {
+test("파일 모양과 권한: {v:1, templates}, 파일 0600, 폴더 0700, 임시·잠금 파일은 남지 않는다", () => {
   const base = tmp();
   const dir = path.join(base, "nested", "inbox");
   mkTpl(dir, {});
-  assert.deepEqual(Object.keys(raw(dir)), ["v", "templates", "teams"]);
+  assert.deepEqual(Object.keys(raw(dir)), ["v", "templates"]);
   assert.equal(raw(dir).v, 1);
   assert.deepEqual(fs.readdirSync(dir), ["agents.json"]);
   if (!WIN) { assert.equal(mode(file(dir)), 0o600); assert.equal(mode(dir), 0o700); }
@@ -189,29 +141,27 @@ test("모르는 필드와 최상위 키는 다시 써도 남는다", () => {
 test("읽기는 잘 만들어진 항목만 남기고 파일을 다시 쓰지 않는다", () => {
   const dir = tmp();
   const t = { id: "tpl-0123abcd", name: "ok", role: "r", model: "sonnet", effort: "low", account: null, created: "2026-01-01T00:00:00.000Z" };
-  const text = JSON.stringify({ v: 1, templates: [t, { ...t, id: "tpl-aaaaaaaa", name: "OK2", effort: "ultra" }, { ...t, id: "bad" }, { ...t, id: "tpl-bbbbbbbb", created: "nope" }, { ...t, id: "tpl-0123abcd", name: "dupid" }, { ...t, id: "tpl-cccccccc" }, 7, null],
-    teams: [{ id: "team-11111111", name: "tm", members: ["tpl-0123abcd", "tpl-gone0000", "tpl-0123abcd"], created: t.created }, { id: "team-22222222", name: "ok", members: ["tpl-0123abcd"], created: t.created }, { id: "team-33333333", name: "nomem", created: t.created }] });
+  const text = JSON.stringify({ v: 1, templates: [t, { ...t, id: "tpl-aaaaaaaa", name: "OK2", effort: "ultra" }, { ...t, id: "bad" }, { ...t, id: "tpl-bbbbbbbb", created: "nope" }, { ...t, id: "tpl-0123abcd", name: "dupid" }, { ...t, id: "tpl-cccccccc" }, 7, null] });
   fs.writeFileSync(file(dir), text);
   const r = A.readStore(dir);
   assert.equal(r.ok, true);
   assert.deepEqual(r.store.templates.map((x) => x.id), ["tpl-0123abcd"]); // 나머지는 틀린 항목, 같은 id, 같은 이름
-  assert.deepEqual(r.store.teams.map((x) => [x.name, x.members]), [["tm", ["tpl-0123abcd"]]]);
   assert.equal(fs.readFileSync(file(dir), "utf8"), text);
 });
 test("파일이 없으면(ENOENT) 빈 저장소이고 읽어도 파일이 생기지 않는다", () => {
   const dir = path.join(tmp(), "none");
   const r = A.readStore(dir);
-  assert.deepEqual(r, { ok: true, store: { v: 1, templates: [], teams: [] }, missing: true });
+  assert.deepEqual(r, { ok: true, store: { v: 1, templates: [] }, missing: true });
   assert.equal(fs.existsSync(dir), false);
 });
 test("깨진 JSON·틀린 모양·읽을 수 없는 파일은 오류이고 쓰는 쪽은 덮어쓰지 않는다", () => {
-  for (const text of ["{nope", "[]", "null", '"x"', '{"v":2,"templates":[]}', '{"templates":{}}', '{"teams":"x"}']) {
+  for (const text of ["{nope", "[]", "null", '"x"', '{"v":2,"templates":[]}', '{"templates":{}}']) {
     const dir = tmp();
     fs.writeFileSync(file(dir), text);
     const r = A.readStore(dir);
     assert.equal(r.ok, false, text);
     assert.match(r.error, /agents\.json/);
-    for (const w of [A.saveTemplate(dir, good()), A.saveTeam(dir, { name: "t", members: ["tpl-00000000"] }), A.deleteTemplate(dir, "tpl-00000000"), A.deleteTeam(dir, "team-00000000")]) {
+    for (const w of [A.saveTemplate(dir, good()), A.deleteTemplate(dir, "tpl-00000000")]) {
       assert.equal(w.ok, false);
       assert.match(w.error, /agents\.json/);
     }
@@ -222,6 +172,19 @@ test("깨진 JSON·틀린 모양·읽을 수 없는 파일은 오류이고 쓰�
   fs.mkdirSync(file(dir)); // 폴더라서 읽을 수 없다(ENOENT가 아니다)
   assert.equal(A.readStore(dir).ok, false);
   assert.equal(A.saveTemplate(dir, good()).ok, false);
+});
+test("옛 초안의 teams 키는 조용히 버리고 다시 쓸 때 사라진다", () => {
+  const dir = tmp();
+  const t = { id: "tpl-0123abcd", name: "ok", role: "r", model: "sonnet", effort: "low", account: null, created: "2026-01-01T00:00:00.000Z" };
+  fs.writeFileSync(file(dir), JSON.stringify({ v: 1, templates: [t], teams: [{ id: "team-11111111", name: "tm", members: [t.id] }] }));
+  const r = A.readStore(dir);
+  assert.equal(r.ok, true);
+  assert.deepEqual(Object.keys(r.store), ["v", "templates"]);
+  assert.equal(A.saveTemplate(dir, good({ name: "second" })).ok, true);
+  assert.equal("teams" in raw(dir), false);
+  const bad = tmp();
+  fs.writeFileSync(file(bad), '{"teams":"x"}'); // 틀린 모양의 teams도 오류가 아니다
+  assert.equal(A.readStore(bad).ok, true);
 });
 test("빈 객체 {}는 빈 저장소로 읽고 첫 저장이 v를 채운다", () => {
   const dir = tmp();
@@ -293,8 +256,7 @@ test("동시에 여러 프로세스가 저장해도 서로의 항목을 덮어�
 // ---- resolveMention ----
 const TPL = { id: "tpl-aaaaaaaa", name: "dev", title: "개발자", role: "구현한다", model: "sonnet", effort: "high", account: null, created: "2026-01-01T00:00:00.000Z" };
 const TPL2 = { ...TPL, id: "tpl-bbbbbbbb", name: "qa", title: "", role: "검증한다" };
-const TEAM = { id: "team-11111111", name: "squad", title: "스쿼드", members: ["tpl-bbbbbbbb", "tpl-aaaaaaaa", "tpl-gone0000"], created: TPL.created };
-const ST = store([TPL, TPL2], [TEAM, { id: "team-22222222", name: "empty", members: [], created: TPL.created }]);
+const ST = store([TPL, TPL2]);
 
 test("resolveMention: 살아 있는 리더가 이름이면 leader (대소문자 무시, 목록의 철자로 돌려준다)", () => {
   assert.deepEqual(A.resolveMention("@Lead-Foo  고쳐 줘 \n", ST, ["lead-bar", "lead-foo"]), { kind: "leader", name: "lead-foo", text: "고쳐 줘" });
@@ -310,24 +272,11 @@ test("resolveMention: 템플릿", () => {
 test("resolveMention: 할 일이 비면 error", () => {
   assert.deepEqual(A.resolveMention("@dev", ST, []), { kind: "template", template: TPL, task: "", error: "할 일을 함께 적어 주세요" });
   assert.equal(A.resolveMention("@dev   \n ", ST, []).error, "할 일을 함께 적어 주세요");
-  const t = A.resolveMention("@squad", ST, []);
-  assert.equal(t.kind, "team");
-  assert.equal(t.error, "할 일을 함께 적어 주세요");
 });
-test("resolveMention: 팀은 멤버 순서대로, 없어진 멤버는 빼고", () => {
-  const r = A.resolveMention("@squad 같이 검토", ST, []);
-  assert.equal(r.kind, "team");
-  assert.equal(r.team, TEAM);
-  assert.deepEqual(r.templates.map((t) => t.name), ["qa", "dev"]);
-  assert.equal(r.task, "같이 검토");
-  assert.equal("error" in r, false);
-});
-test("resolveMention: 멤버가 없는 팀은 none + error", () => {
-  const r = A.resolveMention("@empty 뭐든", ST, []);
-  assert.equal(r.kind, "none");
-  assert.match(r.error, /멤버/);
-  const gone = store([], [{ ...TEAM }]);
-  assert.equal(A.resolveMention("@squad x", gone, []).kind, "none");
+test("resolveMention: 팀은 더 이상 없다 (옛 teams 키가 있어도 none)", () => {
+  const st = { ...ST, teams: [{ id: "team-11111111", name: "squad", members: [TPL.id] }] };
+  assert.deepEqual(A.resolveMention("@squad 같이 검토", st, []), { kind: "none" });
+  assert.deepEqual(A.mentionChoices("sq", st, []), []);
 });
 test("resolveMention: 맨 앞 @가 아니거나 핸들 뒤가 공백·끝이 아니면 none", () => {
   for (const s of ["dev 안녕", " @dev x", "hi @dev x", "@dev, x", "@devx y", "@", "@ dev x", "", null, undefined, 5]) assert.deepEqual(A.resolveMention(s, ST, []), { kind: "none" }, String(s));
@@ -335,10 +284,10 @@ test("resolveMention: 맨 앞 @가 아니거나 핸들 뒤가 공백·끝이 아
 });
 
 // ---- mentionChoices ----
-test("mentionChoices: 리더, 템플릿, 팀 순서와 접두 필터", () => {
-  const st = store([{ ...TPL, name: "dev" }, TPL2, { ...TPL, id: "tpl-cccccccc", name: "docs", title: "", role: "r".repeat(60) }], [TEAM]);
+test("mentionChoices: 리더, 템플릿 순서와 접두 필터", () => {
+  const st = store([{ ...TPL, name: "dev" }, TPL2, { ...TPL, id: "tpl-cccccccc", name: "docs", title: "", role: "r".repeat(60) }]);
   const all = A.mentionChoices("", st, ["lead-dev"]);
-  assert.deepEqual(all.map((c) => [c.kind, c.name]), [["leader", "lead-dev"], ["template", "dev"], ["template", "qa"], ["template", "docs"], ["team", "squad"]]);
+  assert.deepEqual(all.map((c) => [c.kind, c.name]), [["leader", "lead-dev"], ["template", "dev"], ["template", "qa"], ["template", "docs"]]);
   assert.deepEqual(A.mentionChoices("@D", st, ["lead-dev"]).map((c) => c.name), ["dev", "docs"]);
   assert.deepEqual(A.mentionChoices("LEAD", st, ["lead-dev"]).map((c) => c.kind), ["leader"]);
   assert.deepEqual(A.mentionChoices("zz", st, []), []);
@@ -346,7 +295,6 @@ test("mentionChoices: 리더, 템플릿, 팀 순서와 접두 필터", () => {
   assert.equal(by.dev, "개발자 · 구현한다");
   assert.equal(by.qa, "검증한다");
   assert.ok(by.docs.endsWith("…") && Array.from(by.docs).length <= 40);
-  assert.equal(by.squad, "스쿼드 · 팀 3명");
   assert.ok(by["lead-dev"]);
   for (const c of all) assert.deepEqual(Object.keys(c), ["kind", "name", "label"]);
 });
@@ -396,11 +344,10 @@ test("launchPlan: 세션 이름은 할 일을 30자로 자르고 한 줄로 합�
   const emoji = A.launchPlan({ template: TPL, task: "😀".repeat(40), channel: CH });
   assert.equal(emoji.session.split(" · ")[2], "😀".repeat(30));
 });
-test("launchPlan: firstMessage는 할 일 원문, 역할, 규칙 제목 아래 규칙, 채널 줄 순서", () => {
+test("launchPlan: firstMessage는 할 일 원문, 역할, 채널 줄 순서", () => {
   const task = "버튼을 만들어 줘\n  (들여쓰기 그대로)";
-  const rules = "- 한국어로 답한다\n- 커밋 전에 테스트";
-  const m = A.launchPlan({ template: { ...TPL, rules }, task, channel: CH }).firstMessage;
-  assert.equal(m, `Task:\n${task}\n\nRole: 구현한다\n\nRules (template @dev):\n${rules}\n\nChannel: 개발방 (ch-1)`);
+  const m = A.launchPlan({ template: TPL, task, channel: CH }).firstMessage;
+  assert.equal(m, `Task:\n${task}\n\nRole: 구현한다\n\nChannel: 개발방 (ch-1)`);
   const none = A.launchPlan({ template: TPL, task: "t", channel: { id: "c9" } }).firstMessage;
   assert.equal(none, "Task:\nt\n\nRole: 구현한다\n\nChannel: c9");
 });
@@ -420,34 +367,27 @@ test("CLI: 저장·목록·해석·고르기·지우기가 한 줄 JSON으로 �
   const dir = tmp();
   let r = cli(dir, "list");
   assert.equal(r.status, 0);
-  assert.deepEqual(r.json, { ok: true, store: { v: 1, templates: [], teams: [] }, missing: true });
+  assert.deepEqual(r.json, { ok: true, store: { v: 1, templates: [] }, missing: true });
   r = cli(dir, "template-save", JSON.stringify(good({ name: "dev", title: "개발자" })));
   assert.equal(r.status, 0);
   assert.equal(r.out.trim().split("\n").length, 1);
   assert.equal(r.json.ok, true);
   const t = r.json.item;
-  r = cli(dir, "team-save", JSON.stringify({ name: "squad", members: [t.id] }));
-  assert.equal(r.json.ok, true);
-  const team = r.json.item;
   assert.deepEqual(raw(dir).templates, [t]);
   r = cli(dir, "list");
   assert.equal(r.json.store.templates.length, 1);
-  assert.equal(r.json.store.teams.length, 1);
   r = cli(dir, "resolve", "@dev 버튼", JSON.stringify(["lead-x"]));
   assert.equal(r.json.kind, "template");
   assert.equal(r.json.task, "버튼");
   assert.equal(r.json.template.id, t.id);
   r = cli(dir, "resolve", "@lead-x 안녕", JSON.stringify(["lead-x"]));
   assert.deepEqual(r.json, { kind: "leader", name: "lead-x", text: "안녕" });
-  r = cli(dir, "resolve", "@squad");
+  r = cli(dir, "resolve", "@dev");
   assert.equal(r.json.error, "할 일을 함께 적어 주세요");
   r = cli(dir, "choices", "@", JSON.stringify(["lead-x"]));
-  assert.deepEqual(r.json.choices.map((c) => c.name), ["lead-x", "dev", "squad"]);
-  r = cli(dir, "choices", "s");
-  assert.deepEqual(r.json.choices.map((c) => c.name), ["squad"]);
-  r = cli(dir, "team-delete", team.id);
-  assert.equal(r.json.ok, true);
-  assert.deepEqual(r.json.store.teams, []);
+  assert.deepEqual(r.json.choices.map((c) => c.name), ["lead-x", "dev"]);
+  r = cli(dir, "choices", "zz");
+  assert.deepEqual(r.json.choices, []);
   r = cli(dir, "template-delete", t.id);
   assert.equal(r.json.ok, true);
   assert.deepEqual(raw(dir).templates, []);
@@ -478,7 +418,7 @@ test("CLI: 검증 오류·잘못된 JSON·깨진 파일은 exit 0과 {error}, �
   assert.equal(r.json.kind, "none");
   assert.match(r.json.storeError, /agents\.json/);
   assert.equal(fs.readFileSync(file(dir), "utf8"), "{broken");
-  for (const args of [[], ["nope"], ["template-save"], ["team-delete"], ["resolve"], ["choices"]]) {
+  for (const args of [[], ["nope"], ["template-save"], ["team-save", "{}"], ["team-delete", "x"], ["resolve"], ["choices"]]) {
     r = cli(dir, ...args);
     assert.equal(r.status, 2, args.join(" "));
     assert.equal(r.out, "");
