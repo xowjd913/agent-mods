@@ -21,7 +21,8 @@ import { View, div, svg, image } from "gpui-kit";
 import { v_flex, h_flex, InputState, Input, TextareaState, Textarea, TextView, ScrollHandle } from "gpui-base";
 import { newSpaceArgs, reopenSpaceArgs, withAccount, PICK_FOLDER } from "./newspace.js";
 import { spaceRows, spaceBadge, gitTail, parseAheadBehind, spaceColor, spaceStatus, SP_GIT_MS, AHEAD_BEHIND } from "./spacelist.js";
-import { settings, theme, exec, appHome, checking, window, run, hc, layout, terminals, panes, focused, setBadge, shared, layouts, setShared, props, openOverlay, closeOverlay, watchFolder, pickFiles, home, readTextFile, spaces } from "herdr";
+import { agentRows, agentGroups, agStamps, agAge, AG_STATUS_LABEL } from "./agenttree.js";
+import { settings, theme, exec, appHome, checking, window, run, hc, layout, terminals, panes, focused, setBadge, shared, layouts, setShared, props, openOverlay, closeOverlay, watchFolder, pickFiles, home, readTextFile, spaces, agents } from "herdr";
 
 const HELPER = () => `${appHome()}/mods/inbox/inbox.cjs`;
 const ACCT = () => `${appHome()}/mods/inbox/claude-account.cjs`; // which Claude account a session runs on (#121); bundled by the installer
@@ -3677,6 +3678,9 @@ export default class Inbox extends View {
     this.chFold = false; // #225: the sidebar's 채널 section is folded (the selected channel stays), not saved
     this.spFold = false; // #241: the sidebar's 스페이스 section is folded (the active space stays), not saved
     this.spGitM = new Map(); // #241: folder -> {at, busy, ab, branch}: the ahead/behind counts read in the background (spGit)
+    this.agFold = false; // #242: the sidebar's 실행 중인 에이전트 section is folded (the header stays), not saved
+    this.agMenu = null; // #242: the agent row whose right-click menu is open: {address}
+    this.agStampM = new Map(); // #242: address -> {key, at}: when a terminal without an agents() `since` last changed status (agStamps)
     this.inPastAuto = ""; // #219: the opened thread ("channel|leader") the fold was opened for by itself (once: closing it again sticks)
     this.error = null;
     this.busy = false;
@@ -7387,6 +7391,7 @@ export default class Inbox extends View {
       .when(f.archOpen, (el) => el.children(f.kept.map((x) => this.navRow(t, { id: `arch-${x.id}`, on: sec === "channel" && f.sel?.id === x.id, faded: true, icon: OWN("hash"), title: x.label,
         click: (cx) => this.openChannel({ id: x.id, po: x.id }, cx), badges: this.navBadges(t, channelStat({ po: x.id }, v.tabs)), tip: `보관한 방 · po=${x.id}` }))))
       .children(this.spSection(t, f)) // #241: the 스페이스 section (the Herdr sidebar's spaces list)
+      .children(this.agSection(t)) // #242: the 실행 중인 에이전트 section (the Herdr sidebar's agents list)
       .child(div().flex_1().min_h(0))
       .children([this.navPo(t, v)].filter(Boolean)); // #225: built once; nothing when no channel is selected
   }
@@ -7534,6 +7539,103 @@ export default class Inbox extends View {
       .child(this.spBadge(t, r, 28))
       .child(div().w(SLIM_W - 10).min_w(0).truncate().text_center().text_size(fz(9.5)).when(r.active, (d) => d.font_semibold()).text_color(r.active ? t.foreground : t.dim).child(r.name))
       .children(dot ? [dot] : []);
+  }
+  // ---- #242: the 실행 중인 에이전트 section of the chat sidebar (the Herdr sidebar's agents list, ported from agent-groups). Rows come from
+  // terminals() through agenttree.js, grouped by space; the narrow sidebar draws none of it.
+  // The rows on screen, built once per render: every live agent-like terminal (PO, leaders, reporting programs) and its live children.
+  agRows() {
+    let terms = [], sp = [], ag = null, pn = null;
+    try { terms = terminals() ?? []; } catch {}
+    try { sp = spaces() ?? []; } catch {}
+    try { ag = typeof agents === "function" ? agents() ?? null : null; } catch {}
+    try { pn = panes() ?? null; } catch {}
+    const now = Date.now();
+    this.agStampM = agStamps(this.agStampM, terms, now);
+    const memo = namesMemo();
+    return agentRows(terms, sp, {
+      agents: ag, panes: pn, stamps: this.agStampM, now,
+      isAgent: (t) => t?.program?.agent === true || Boolean(t?.report) || isHubTerm(t) || isAgentTerm(t) || isAgentName(t?.name),
+      isHub: (t) => isHubTerm(t),
+      label: (t) => (isHubTerm(t) ? (poId(t) ? `PO · ${poId(t)}` : "PO") : isAgentName(t?.name) || isAgentTerm(t) ? leaderName(t?.name, t, memo) : liveName(t) || String(t?.name ?? "") || String(t?.program?.name ?? "")),
+      acct: (t) => this.accts?.get(isAgentName(t?.name) ? t.name : isHubTerm(t) ? acctHubKey(t.address) : "")?.label ?? "",
+    });
+  }
+  agSection(t) {
+    const rows = this.agRows();
+    const head = h_flex().id("ag-head").flex_none().h(fz(30)).px(8).mt(6).items_center()
+      .child(h_flex().id("ag-fold").flex_1().min_w(0).h_full().gap(4).items_center().rounded(6).cursor_pointer().on_mouse_down("left", stop).hover((s) => s.bg(t.hover))
+        .on_click((_e, c) => { this.agFold = !this.agFold; c.notify(); }).tooltip("실행 중인 에이전트 목록 접기/펼치기")
+        .child(svg(ICON(this.agFold ? "chevron-right" : "chevron-down")).size(fz(12)).text_color(t.dim).flex_none())
+        .child(div().text_size(fz(11)).font_semibold().text_color(t.dim).child("실행 중인 에이전트"))
+        .when(rows.length > 0, (el) => el.child(div().flex_none().text_size(fz(10.5)).text_color(t.dim).child(String(rows.length)))));
+    if (this.agFold) return [head];
+    return [head, ...agentGroups(rows).flatMap((g) => [
+      div().id(`ag-sp-${g.space}`).flex_none().h(fz(22)).px(10).pt(4).min_w(0).truncate().text_size(fz(10.5)).text_color(t.dim).child(g.name),
+      ...g.rows.map((r) => this.agWithMenu(t, r)),
+    ])];
+  }
+  // One row: the tree lines, the status dot, the label, the account tag, the age at the right. A click opens the terminal; a right-click, its menu.
+  agRow(t, r) {
+    const st = { key: r.status, label: AG_STATUS_LABEL[r.status] ?? r.status };
+    const age = agAge(r.age);
+    return h_flex().id(`ag-${r.address}`).flex_none().h(fz(26)).pl(10).pr(8).gap(6).items_center().rounded(6).cursor_pointer().on_mouse_down("left", stop)
+      .bg(this.agMenu?.address === r.address ? t.hover : t.chrome).hover((s) => s.bg(t.hover))
+      .on_click((_e, c) => this.agOpen(r, c)).on_mouse_down("right", (_e, c) => { c.stop_propagation(); this.openAgMenu(r, c); })
+      .tooltip(`${r.label} · ${st.label}${r.acct ? ` · ${r.acct}` : ""}\n눌러서 터미널 보기 · 우클릭: 메뉴`)
+      .when(Boolean(r.lead), (el) => el.child(div().flex_none().text_size(fz(11)).text_color(t.dim).child(r.lead)))
+      .child(div().flex_none().size(6).rounded(3).bg(t[st.key] ?? t.dim))
+      .child(div().flex_1().min_w(0).truncate().text_size(fz(12)).text_color(r.depth === 0 ? t.foreground : t.muted).child(r.label))
+      .when(Boolean(r.acct), (el) => el.child(div().flex_none().max_w(72).truncate().text_size(fz(10)).text_color(t.dim).child(r.acct)))
+      .when(Boolean(age), (el) => el.child(div().flex_none().text_size(fz(10)).text_color(t.dim).child(age)));
+  }
+  agWithMenu(t, r) {
+    const row = this.agRow(t, r);
+    return this.agMenu?.address === r.address ? v_flex().id(`agw-${r.address}`).flex_none().gap(2).child(row).child(this.agMenuView(t, r)) : row;
+  }
+  // A click: the terminal in the chat terminal area when the layout has one (agent.focus + layout.show), else in a window, else the peek.
+  agOpen(r, c) {
+    const terminal = r?.address;
+    if (!terminal) return;
+    const terms = this.liveTerms();
+    let plan = null;
+    try { plan = termViewPlan(terms, terminal, r.label, { area: termAreaPresent(layout()), overlay: typeof openOverlay === "function" }); } catch {}
+    if (plan?.mode === "area") {
+      try { run("agent.focus", { terminal: plan.terminal }); run("layout.show", { id: plan.id }); termKeys(plan.terminal); c.notify(); return; }
+      catch (e) { this.diag(`agent tree: terminal area failed: ${cutHead(String(e?.message ?? e), 120)}`); plan = termViewPlan(terms, terminal, r.label, { overlay: typeof openOverlay === "function" }); }
+    }
+    if (plan?.mode === "window") {
+      try { openOverlay(plan.spec); termKeys(terminal); c.notify(); return; }
+      catch (e) { this.diag(`agent tree: terminal window failed: ${cutHead(String(e?.message ?? e), 120)}`); }
+    }
+    this.agRun("terminal.peek", { terminal }, "터미널을 열지 못했습니다", c);
+  }
+  // One run command from the row or its menu; a failure is said in the status line and logged.
+  agRun(cmd, args, fail, c) {
+    try { run(cmd, args); }
+    catch (e) { const msg = cutHead(String(e?.message ?? e), 120); this.diag(`agent tree: ${cmd} failed: ${msg}`); this.say(`${fail}: ${msg}`, true); }
+    c.notify();
+  }
+  openAgMenu(r, c) {
+    this.agMenu = { address: r.address };
+    c.notify();
+  }
+  closeAgMenu(c, address) {
+    if (!this.agMenu || (address && this.agMenu.address !== address)) return;
+    this.agMenu = null;
+    c.notify();
+  }
+  // The small menu under the row (inside the sidebar, like the channel menu): 미리보기 / Herdr에서 열기 / 고정 (only for a terminal with no pane,
+  // or always when that is unknown). A click outside it closes it.
+  agMenuView(t, r) {
+    const items = [
+      { id: "peek", label: "미리보기", act: (c) => this.agRun("terminal.peek", { terminal: r.address }, "미리보기를 열지 못했습니다", c) },
+      { id: "focus", label: "Herdr에서 열기", act: (c) => this.agRun("agent.focus", { terminal: r.address }, "Herdr에서 열지 못했습니다", c) },
+      ...(r.paneless === false ? [] : [{ id: "keep", label: "고정", act: (c) => this.agRun("terminal.keep", { terminal: r.address }, "고정하지 못했습니다", c) }]),
+    ];
+    return v_flex().id(`ag-menu-${r.address}`).flex_none().mx(6).p(4).gap(1).rounded(8).bg(t.popover ?? t.raised).border(1).border_color(t.border).shadow_md()
+      .on_mouse_down("left", stop).on_mouse_down_out((_e, c) => this.closeAgMenu(c, r.address))
+      .children(items.map((it) => div().id(`ag-menu-${it.id}`).h(fz(28)).px(8).gap(8).rounded(6).flex().items_center().cursor_pointer().text_size(fz(12)).text_color(t.foreground)
+        .on_mouse_down("left", stop).hover((s) => s.bg(t.hover)).on_click((_e, c) => { this.agMenu = null; it.act(c); }).child(it.label)));
   }
   // The head line of the Agents panel and the Inbox view.
   navHead(t, title, sub) {
@@ -7996,6 +8098,7 @@ export default class Inbox extends View {
     if (this.escComposing()) return;
     if (this.chDlg) { if (this.chDlg.busy) return; this.chDlg = null; }
     else if (this.chMenu) this.chMenu = null;
+    else if (this.agMenu) this.agMenu = null;
     else if (this.rxMenu) this.rxMenu = null;
     else if (this.menu) this.menu = null;
     else if (this.tp && this.tpVisible((() => { try { return this.view(); } catch { return null; } })())) { this.tp = null; this.tpGen++; }
