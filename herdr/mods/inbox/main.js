@@ -42,6 +42,12 @@ const SOFT_GAP_MS = 700; // a background redraw waits until the last draw is thi
 const SETTLE_MS = 3000, SETTLE_GAP_MS = 2000; // after the person's own action (a room switch, a send) background redraws wait SETTLE_GAP_MS since the last draw for SETTLE_MS: the room switch is the heaviest draw, and a background one landing on it made the host drop it ("interrupted", #171)
 // True when a background redraw may go: the last draw is old enough (longer right after the person's own action).
 const gapOk = (v) => { const now = Date.now(); return !(now - v.drawnAt < (v.settleAt && now - v.settleAt < SETTLE_MS ? SETTLE_GAP_MS : SOFT_GAP_MS)); };
+// #255: a terminal status change comes in a burst (the worker's status, then its leader's and the PO's as the report lands, each seen by a
+// different poll a second apart), and a draw built while the next change of the burst lands is cut off by the host. So a redraw for a host
+// change (host:…, agents, status) waits until no such change came for BURST_QUIET_MS, and at most BURST_MAX_MS since the first one: one draw per burst.
+const BURST_QUIET_MS = 1200, BURST_MAX_MS = 2500;
+const burstWhy = (why) => /^(host|agents$|status$)/.test(String(why ?? ""));
+const burstOk = (v, now = Date.now()) => !v.burst0 || now - (v.burstAt ?? 0) >= BURST_QUIET_MS || now - v.burst0 >= BURST_MAX_MS;
 const SLOW_DRAW_MS = 25; // a redraw whose script side takes at least this long is written to diag.log
 const SNAP_KEY = "inbox.snap"; // {<room id>: {seen, ts}}: the "안 읽은 것" base of a room as it was when opened, shared by every copy for a while
 const SEEN_KEY = "inbox.seen"; // {<room id>: ms of the newest message the person had on screen when last opening that room}
@@ -455,7 +461,30 @@ const poProject = (t) => {
 };
 // The live PO terminals that have a po id, in terminal order: [{id, address, label, n}]. `label` is the terminal title ("PO · DevNotes"),
 // else the id; `n` the live lead-* terminals under it. Two terminals with the same id: the first one is the PO.
-function poList(terms) {
+// #255: one draw asks the same things of the same terminal list many times (on a busy setup poList ~60 and leaderOwner ~540 times a draw), and Herdr
+// stops a draw that runs past about 50 ms ("This view could not be re-rendered"). So while render runs (DRAW.on) these answers are kept per list
+// object; render starts each draw with empty maps, and nothing outside a draw keeps them (timers and clicks read the host fresh).
+const DRAW = { on: false, po: new WeakMap(), solo: new WeakMap(), idx: new WeakMap(), remote: new WeakMap() };
+const drawStart = () => { DRAW.on = true; DRAW.po = new WeakMap(); DRAW.solo = new WeakMap(); DRAW.idx = new WeakMap(); DRAW.remote = new WeakMap(); };
+const drawEnd = () => { DRAW.on = false; };
+const drawMemo = (map, key, make) => {
+  if (!DRAW.on || !key || typeof key !== "object") return make();
+  if (map.has(key)) return map.get(key);
+  const v = make();
+  map.set(key, v);
+  return v;
+};
+// The terminals of a list by name and by address (the first one wins, as list.find does), kept for the draw.
+const termIdx = (list) => drawMemo(DRAW.idx, list, () => {
+  const byName = new Map(), byAddr = new Map();
+  for (const t of list ?? []) {
+    if (t?.name != null && !byName.has(t.name)) byName.set(t.name, t);
+    if (t?.address != null && !byAddr.has(t.address)) byAddr.set(t.address, t);
+  }
+  return { byName, byAddr };
+});
+function poList(terms) { return drawMemo(DRAW.po, terms, () => poListOf(terms)); }
+function poListOf(terms) {
   const list = terms ?? [];
   const out = [];
   const kids = new Map(); // live lead-* terminals per parent, counted once (not a filter per PO)
@@ -477,10 +506,12 @@ let CHANNEL_ROOMS = new Map(); // channel id -> room id
 const setChannelRooms = (channels) => { CHANNEL_ROOMS = new Map((channels ?? []).filter((c) => c?.id && !c.deleted).map((c) => [c.id, c.po || c.id])); };
 function leaderOwner(terms, leaderName, address, reportPo = "", reportCh = "") {
   const list = terms ?? [];
-  const leader = (leaderName && list.find((t) => t.name === leaderName)) || (address && list.find((t) => t.address === address)) || null;
+  const ix = DRAW.on ? termIdx(list) : null; // #255: called for every leader of every room on each draw
+  const byName = (n) => (ix ? ix.byName.get(n) : list.find((t) => t.name === n)), byAddr = (a) => (ix ? ix.byAddr.get(a) : list.find((t) => t.address === a));
+  const leader = (leaderName && byName(leaderName)) || (address && byAddr(address)) || null;
   const named = CHANNEL_ROOMS.get(leader ? String(leader.labels?.channel ?? "").trim() : String(reportCh ?? "")); // the channel label wins over the parent PO
   if (named) return named;
-  return (leader ? poId(leader.parent ? list.find((t) => t.address === leader.parent) : null) : cleanPoId(reportPo)) || PO_OTHER;
+  return (leader ? poId(leader.parent ? byAddr(leader.parent) : null) : cleanPoId(reportPo)) || PO_OTHER;
 }
 // The PO shown when the window opens: the last one picked while it is still live (PO_OTHER while something still belongs there), else
 // the PO with the most live leaders (the first one on a tie), else PO_OTHER when only that exists, else "".
@@ -656,7 +687,7 @@ function leaderMenu(terms, memo, query = "", limit = 8, pick = "") {
 }
 // #90 solo mode: with NO live PO and NO live lead-* leader, every plain Claude terminal the hook has written lines for is a room of its own (the room id
 // is the terminal's address). One PO or one leader anywhere and the desk is the PO structure again (solo rooms are hidden, nothing else changes).
-const soloMode = (terms) => { const l = terms ?? []; return poList(l).length === 0 && !l.some((t) => isAgentName(t?.name)); };
+const soloMode = (terms) => drawMemo(DRAW.solo, terms, () => { const l = terms ?? []; return poList(l).length === 0 && !l.some((t) => isAgentName(t?.name)); });
 // A terminal the solo hook records: no agent name, no parent, no role label (the same test the hook makes).
 const soloTerm = (t) => Boolean(t?.address) && !isAgentName(t.name) && !t.parent && !t.labels?.role;
 // The solo rooms, in terminal order, as poList's rows ({id, address, label, title, n}): a live plain terminal with at least one recorded line
@@ -1379,7 +1410,11 @@ function roomLeaders(entries, label = (id) => id) {
 const settleLeader = (choices, leader) => (leader && (choices ?? []).length >= 1 && (choices ?? []).some((x) => x.id === leader) ? String(leader) : "");
 // Only the leaders whose terminal is open now stay as choices (a closed leader's session is gone: its history stays under "전체"). A leader is live when a
 // terminal carries its hc name, or sits at the address its summary recorded. `sums` = [{leader, terminal}].
-const aliveLeaders = (choices, terms, sums) => (choices ?? []).filter((c) => (terms ?? []).some((t) => t.name === c.id || (t.address && (sums ?? []).some((s) => s.leader === c.id && s.terminal === t.address))));
+const aliveLeaders = (choices, terms, sums) => { // #255: sets, not a scan of every terminal and summary per choice (a busy draw ran past the host's limit)
+  const names = new Set((terms ?? []).map((t) => t?.name)), addrs = new Set((terms ?? []).map((t) => t?.address).filter(Boolean));
+  const atAddr = new Set((sums ?? []).filter((s) => addrs.has(s?.terminal)).map((s) => s.leader));
+  return (choices ?? []).filter((c) => names.has(c.id) || atAddr.has(c.id));
+};
 // Attributed by a field only, never by guessing from the text: the person's line whose `to` / `tos` names the leader (a chat with @lead-x, an
 // answer button of its card, or a line the PO forwarded to it: `fwd`, #82), and the PO's line whose `to` names it or whose `about` does (its reply to a prompt the desk sent to that leader).
 const leaderEntries = (entries, leader) => (leader ? (entries ?? []).filter((e) => entryLeader(e) === leader
@@ -2677,6 +2712,58 @@ function workChipText(whos) {
   const names = n.length > 2 ? `${n.slice(0, 2).join(", ")} 외 ${n.length - 2}명` : n.join(", ");
   return names ? `⚙️ ${names} 작업 중` : "⚙️ 작업 중";
 }
+// #255: what made the inbox redraw. Every redraw request this view makes carries a short reason; render() counts the reason of the request that
+// started it ("external" when this view asked for none: another mod's setShared, a host change), and pinTick writes one diag line per WHY_MS.
+const WHY_MS = 10000, SHARED_NOTE_MS = 800, INPUT_WHY_MS = 600;
+function whyCount(m, why) { const k = String(why || "?"); m[k] = (m[k] || 0) + 1; return m; }
+// "redraws 10s: 12 (steps=7 subs=2 lag=1 external=2)", most first; "" when nothing was counted. Pure.
+function whySummary(m, secs = WHY_MS / 1000) {
+  const e = Object.entries(m ?? {}).filter(([, n]) => n > 0).sort((a, b) => b[1] - a[1] || (a[0] < b[0] ? -1 : 1));
+  return e.length ? `redraws ${secs}s: ${e.reduce((s, [, n]) => s + n, 0)} (${e.map(([k, n]) => `${k}=${n}`).join(" ")})` : "";
+}
+// #255: the shared keys this mod wrote lately ({key, at}, newest last): a setShared re-renders every mod, so the "render cut off" line names them.
+const SHARED_LOG = [];
+function putShared(key, value) {
+  SHARED_LOG.push({ key, at: Date.now() });
+  if (SHARED_LOG.length > 40) SHARED_LOG.splice(0, SHARED_LOG.length - 40);
+  return setShared(key, value);
+}
+// The keys written from `from` to `from + ms`, each once. Pure.
+const sharedSince = (log, from, ms = SHARED_NOTE_MS) => [...new Set((log ?? []).filter((x) => x.at >= from && x.at <= from + ms).map((x) => x.key))];
+// #255: the ahead/behind cache key: one entry per folder and branch, so two spaces on one folder never evict each other.
+const spGitKey = (folder, branch) => `${folder}\n${branch}`;
+// #255: a shared write a draw wants is queued, never done inside view(): a setShared there re-renders every mod while this draw is still laid out.
+// q: Map key -> {v, mode, base} | {mode: "obj", seed, patch}. "set" (a scalar): the last value wins, and only while the key still holds `base`, its shared
+// value when queued (a write made since, a click picking a room, wins); "seed": an object patch merged per subkey that only fills subkeys the shared
+// value lacks; "patch": an object patch whose subkeys win over the shared value's (a thread marked read, "now").
+function lateSet(q, key, v, mode = "set", base = undefined) {
+  if (mode !== "seed" && mode !== "patch") { q.set(key, { v, mode, base }); return q; }
+  const cur = q.get(key)?.mode === "obj" ? q.get(key) : { mode: "obj", seed: {}, patch: {} };
+  if (mode === "seed") cur.seed = { ...v, ...cur.seed };
+  else cur.patch = { ...cur.patch, ...v };
+  q.set(key, cur);
+  return q;
+}
+// What `key` reads as with the queue over its shared value `cur`, so later reads (same draw, next draws) see the intended value. Pure.
+function lateRead(q, key, cur) {
+  const p = q?.get(key);
+  if (!p) return cur;
+  return p.mode === "obj" ? { ...p.seed, ...(cur ?? {}), ...p.patch } : cur === p.base ? p.v : cur;
+}
+// Writes each queued value whose shared value differs (a seed: only when it adds a subkey; a patch: only when a subkey changes; a set: only while
+// the key still holds its base) and empties the queue. -> the keys written.
+function lateFlush(q, read, write) {
+  const done = [];
+  for (const [key, p] of q) {
+    const cur = read(key);
+    const skip = p.mode === "obj"
+      ? Object.keys(p.seed).every((k) => cur?.[k] !== undefined) && Object.keys(p.patch).every((k) => cur?.[k] === p.patch[k])
+      : cur !== p.base || cur === p.v;
+    if (!skip) { try { write(key, lateRead(q, key, cur)); done.push(key); } catch {} }
+  }
+  q.clear();
+  return done;
+}
 // #226: the collector prints a short form (inbox.cjs wire): this puts back, in place, what it left out. Only a missing field is filled, so data in
 // the full form (collect(), the tests) passes unchanged.
 function fillItem(it) {
@@ -3356,7 +3443,24 @@ const hostSnap = { on: false, terms: null, spaces: null };
 const termsNow = () => (hostSnap.on && hostSnap.terms ? hostSnap.terms : terminals());
 const spacesNow = () => (hostSnap.on && hostSnap.spaces ? hostSnap.spaces : spaces());
 // What a draw shows of the terminals: the title without its leading spinner glyph (sessionName), no selection. A redraw is asked only when it changes.
-const termsSig = (list) => JSON.stringify((list ?? []).map((t) => { const { selection, ...r } = t ?? {}; return { ...r, title: sessionName(r.title) }; }));
+// #255: no turn counter (only timers read it) and only whether there is a report (its text changes with every step; a draw reads only Boolean(report)).
+const termRow = (t) => { const { selection, turn, report, ...r } = t ?? {}; return { ...r, report: Boolean(report), title: sessionName(r.title) }; };
+const termsSig = (list) => JSON.stringify((list ?? []).map(termRow));
+// #255: what a draw shows of the spaces: their tabs without the change / settle / work times (no draw reads them; changed_at moves with every status).
+const spacesSig = (list) => JSON.stringify((list ?? []).map((s) => ({ ...s, tabs: (s?.tabs ?? []).map(({ changed_at, settled_at, working_since, ...x }) => x) })));
+// #255: the first thing a host change touched, for the redraw reason ("host:t12.status", "host:spaces"): the diag names what keeps redrawing.
+function hostWhat(prev, next) {
+  const a = new Map((prev ?? []).map((t) => [t?.address, t])), seen = new Set();
+  for (const t of next ?? []) {
+    const o = a.get(t?.address); seen.add(t?.address);
+    if (!o) return `${t?.address}+`;
+    const r = termRow(t), q = termRow(o);
+    const k = [...new Set([...Object.keys(r), ...Object.keys(q)])].find((x) => JSON.stringify(r[x]) !== JSON.stringify(q[x]));
+    if (k) return `${t?.address}.${k}`;
+  }
+  const gone = [...a.keys()].find((x) => !seen.has(x));
+  return gone ? `${gone}-` : "spaces";
+}
 const NEW_SPACE_OK = () => window()?.platform === "macos"; // the folder picker is osascript, so the "새 스페이스" button exists only on macOS
 // A notice says "터미널(<address>)" for a solo room (there is no PO there); every other notice keeps "PO(<address>)". The same for the few fixed phrases
 // the shared blocks use ("PO 터미널", "이 PO를", "PO가").
@@ -3412,6 +3516,12 @@ const DIAG_FLUSH_MS = 2000; // the diag queue is written out this often (one tim
 const NOTICE_TOP = 44; // just under the 38px header
 const NOTICE_MAX_W = 560;
 const THREAD_OPEN_MS = [80, 250, 600, 1200]; // #250: when a just-opened thread goes to its end again (its rows and pictures land over several frames)
+// #255: the first draw of a thread just opened builds only its newest THREAD_FIRST_N rows (and the root, a waiting card) with no picture; the rest
+// follows on the next draw. A long thread (40 replies, pictures) drew every row at once, and a redraw landing on that long draw cut it off.
+const THREAD_FIRST_N = 4;
+// The rows of that first draw: the newest `n`, a waiting card, and the root `rootKey` when the full draw has it. Pure.
+// cardKey: the card jumpToCard opens the thread at, kept too, so the first draw already lands on it (not at the end, then on the card).
+const firstRows = (rows, n = THREAD_FIRST_N, rootKey = null, cardKey = null) => (rows ?? []).filter((e, i, a) => i >= a.length - n || e.waiting || (rootKey != null && e.key === rootKey) || (cardKey != null && e.key === cardKey));
 const MSG_MS = 5000; // how long a floating notice stays before it hides itself (a click hides it sooner)
 const MSG_TICK_MS = 500; // how often the notice is checked for expiry
 // #138: the chat draft file (see chatDraftWrite in inbox.cjs). A change is written after DRAFT_SAVE_MS of quiet (at most DRAFT_WAIT_MS of typing later);
@@ -3664,7 +3774,7 @@ function shortName(leader) {
 function rememberLeaders() {
   try {
     const next = rememberNames(namesMemo(), termsNow() ?? []);
-    if (next) setShared(NAMES_KEY, next);
+    if (next) putShared(NAMES_KEY, next);
   } catch {}
 }
 
@@ -3796,7 +3906,7 @@ export default class Inbox extends View {
     this.inPast = false; // #219: the Inbox's "지난 스레드" fold is open
     this.chFold = false; // #225: the sidebar's 채널 section is folded (the selected channel stays), not saved
     this.spFold = false; // #241: the sidebar's 스페이스 section is folded (the active space stays), not saved
-    this.spGitM = new Map(); // #241: folder -> {at, busy, ab, branch}: the ahead/behind counts read in the background (spGit)
+    this.spGitM = new Map(); // #241: spGitKey(folder, branch) -> {at, busy, ab}: the ahead/behind counts read in the background (spGit)
     this.spPress = null; // #243: the space row id a left press started on (a drag to reorder, or a click on release); null when no press
     this.spOver = null; // #243: the row of the same machine the pointer is over during that press (the drop target), else null
     this.spDownId = null; // #243: the space row the last left press went down on (cleared by any release in the section)
@@ -3891,6 +4001,8 @@ export default class Inbox extends View {
     this.imgd = new Map(); // path -> [w, h] of pictures added here (the helper's list covers the others)
     this.ui = { sels: new Map(), sel: false, selAt: 0, press: false, pressAt: 0 }; // a drag-select in the list: redraws wait while it is held
     this.dirty = false; // a redraw was held back
+    this.dirtyWhy = ""; this.whyQ = ""; this.whys = {}; this.whyAt = Date.now(); this.inputAt = 0; // #255: why the held-back / asked-for redraw happens, the counts since whyAt, the person's last input
+    this.lateQ = new Map(); // #255: shared writes a draw wanted (see lateSet), flushed by pinTick
     this.pin = { pinned: true, ct: 0 }; // the timeline's pin to the newest (see pinStep)
     this.jump = false; // #72: the jump-to-newest button is shown (set by pinTick from the scroll position)
     this.pinCh = 0; // the content height at the last re-pin look/call (see pinCall)
@@ -3984,14 +4096,14 @@ export default class Inbox extends View {
     cx.timer.every(STATUS_POLL_MS, (cx) => this.pollStatus(cx));
     // #80: Herdr has no event for a changed text size, so the setting is read here and the view is redrawn only when the factor moved.
     syncFont(true);
-    cx.timer.every(FONT_POLL_MS, (cx) => { if (syncFont(true)) this.softNotify(cx); });
+    cx.timer.every(FONT_POLL_MS, (cx) => { if (syncFont(true)) this.softNotify(cx, "font"); });
     // The timeline keeps its place at the newest: the handle's numbers are those of the last layout, so content that grew after a draw (a
     // row, the dots, a picture that finished loading) is seen here and the view goes back to the bottom. A held-back redraw is let go
     // once the selection / press is over.
     cx.timer.every(PIN_TICK_MS, (cx) => this.pinTick(cx));
     this.hostPoll(null); // #250: render reads these copies, never the Live lists (see hostSnap)
     cx.timer.every(AG_POLL_MS, (cx) => { this.hostPoll(cx); this.agPoll(cx); }); // #250: the agent rows are read here, not in render (see agRows)
-    cx.timer.every(MSG_TICK_MS, (cx) => { if (this.msg && Date.now() - this.msg.at >= MSG_MS) { this.msg = null; this.softNotify(cx); } });
+    cx.timer.every(MSG_TICK_MS, (cx) => { if (this.msg && Date.now() - this.msg.at >= MSG_MS) { this.msg = null; this.softNotify(cx, "msg"); } });
     cx.timer.every(DIAG_FLUSH_MS, () => this.flushDiag());
     try { // #219: Up/Down for the open "@" / "/" menu through host key bindings (see MENU_BINDINGS); once per process, never from render
       if (!globalThis.__inboxMenuKeys && typeof cx.bind_keys === "function") {
@@ -4037,7 +4149,7 @@ export default class Inbox extends View {
         const prev = this.accts.get(key);
         this.accts.set(key, { addr: t.address, label, dir, at: Date.now(), busy: false });
         if (dir && dir !== (prev?.dir ?? null) && key !== t.name) this.loadUsage(cx); // a PO on another account: read that account's usage file now
-        if (label !== (prev?.label ?? null)) this.softNotify(cx);
+        if (label !== (prev?.label ?? null)) this.softNotify(cx, "account");
       });
     }
     for (const k of [...this.accts.keys()]) if (k.startsWith("hub:") && !hubs.has(k)) this.accts.delete(k); // a PO that is gone: its usage file is no longer read
@@ -4082,7 +4194,7 @@ export default class Inbox extends View {
       this.usageSegs = segs;
       if (sig === this.usageSig) return;
       this.usageSig = sig;
-      this.softNotify(cx);
+      this.softNotify(cx, "usage");
     });
   }
 
@@ -4143,14 +4255,16 @@ export default class Inbox extends View {
   // ---- redraw gating (a drag-select must not be rebuilt under the pointer) and the pin to the newest
   pinTick(cx) {
     this.guardAll();
-    if (this.dirty && !quietNow(this.ui, Date.now()) && gapOk(this)) { this.dirty = false; try { cx.notify(); } catch {} }
+    if (this.dirty && !quietNow(this.ui, Date.now()) && gapOk(this) && burstOk(this)) { this.dirty = false; this.burst0 = 0; this.noteReq(this.dirtyWhy || "held"); this.dirtyWhy = ""; try { cx.notify(); } catch {} }
     // #181: a render the host cut off never reaches the end of render(), so its breadcrumb is still set: log it once and draw again (the list keeps its full length: a shorter list left an empty gap under the bubbles, and the cuts went on at 4 entries anyway).
     const nowCut = Date.now();
     if (renderCut(this.rOpen, nowCut)) {
-      this.diag(`render cut off: started ${nowCut - this.rOpen}ms ago, cap=${this.lastCap ?? MAX_ENTRIES}, text views so far=${this.tvN ?? 0}`);
+      this.diag(`render cut off: started ${nowCut - this.rOpen}ms ago, cap=${this.lastCap ?? MAX_ENTRIES}, text views so far=${this.tvN ?? 0}, why=${this.rWhy || "?"}, shared=[${sharedSince(SHARED_LOG, this.rOpen).join(",")}]`); // #255: what asked for the cut draw, and the shared keys written around it
       this.rOpen = 0;
+      this.noteReq?.("cut");
       try { cx.notify(); } catch {}
     }
+    this.lateTick(nowCut);
     if (!this.scroll || !this.drawnAt) return;
     try {
       const o = this.scroll.offset(), vp = this.scroll.viewport_size(), ct = this.scroll.content_size();
@@ -4174,11 +4288,22 @@ export default class Inbox extends View {
     } catch {}
   }
 
+  // #255: from pinTick: the shared writes a draw queued go out once no draw is open and the gap allows (only values that differ), and the redraw
+  // reasons counted since whyAt are written as one diag line every WHY_MS.
+  lateTick(now) {
+    if (this.lateQ?.size && !this.rOpen && gapOk(this)) { const done = lateFlush(this.lateQ, (k) => shared(k), putShared); if (done.length) this.noteReq(`late:${done.join(",")}`); }
+    if (now - (this.whyAt ?? 0) < WHY_MS) return;
+    const line = whySummary(this.whys);
+    this.whys = {};
+    this.whyAt = now;
+    if (line) this.diag(line);
+  }
+
   // #72: the jump button follows the scroll position: a redraw only when it has to appear or go away.
   syncJump(cx, on) {
     if (on === Boolean(this.jump)) return;
     this.jump = on;
-    this.softNotify(cx);
+    this.softNotify(cx, "jump");
   }
   // The button: back to the newest bubble, and the view follows again from there (pinned) like at the bottom.
   jumpToEnd(c) {
@@ -4217,7 +4342,7 @@ export default class Inbox extends View {
     if (this.tdrag) { this.threadDrag(e, cx); return; }
     if (this.spPress != null && e?.pressed_button !== "left") this.spDragEnd(cx); // #243: a space press released somewhere no row saw
     if (e?.pressed_button === "left") { if (!this.ui.press) this.diag("press (left held, window move)", cx); this.ui.press = true; this.ui.pressAt = Date.now(); return; }
-    if (this.ui.press) { this.diag("release (move without button)", cx); this.ui.press = false; if (this.dirty) this.softNotify(cx); }
+    if (this.ui.press) { this.diag("release (move without button)", cx); this.ui.press = false; if (this.dirty) this.softNotify(cx, "held"); }
   }
   // Diagnostics for the leader (the person does not read consoles): lines are buffered and written by inbox.cjs in one call at most every 2s
   // to <app root>/data/inbox/diag.log (capped, 0600). Ids and lengths only, never message text.
@@ -4230,6 +4355,15 @@ export default class Inbox extends View {
   }
   // Only queues a line; flushDiag (a timer started in init, on the view's own cx) writes it. A caller never needs a timer of its own: render,
   // selection and pointer callbacks may carry a cx without .timer, which once made every line vanish.
+  // #255: an on_hover handler that writes how long the pointer rested and how many draws happened meanwhile (a tooltip needs a half-second rest): no redraw.
+  hoverDiag(tag) {
+    return (on) => {
+      const now = Date.now();
+      if (on) { this.hov = { tag, at: now, n: this.drawN ?? 0 }; return; }
+      const h = this.hov; this.hov = null;
+      if (h && h.tag === tag && now - h.at >= 300) this.diag(`hover ${tag}: ${now - h.at}ms, draws meanwhile=${(this.drawN ?? 0) - h.n}`);
+    };
+  }
   diag(msg, _cx) {
     try {
       const q = (this.diagQ ??= []);
@@ -4444,7 +4578,7 @@ export default class Inbox extends View {
 
   // A held Enter whose second Enter never came (the person kept typing): the "한 번 더 Enter" hint goes away. The redraw respects the selection hold.
   heldTick(c) {
-    if (this.heldAt && !holdShown(this.editAt, this.heldAt)) { this.heldAt = 0; this.softNotify(c); }
+    if (this.heldAt && !holdShown(this.editAt, this.heldAt)) { this.heldAt = 0; this.softNotify(c, "held-enter"); }
   }
 
   // The mod's own clear of a list selection (a press in the list, a press outside): the selection state and the diag mark go together, so no
@@ -4463,7 +4597,7 @@ export default class Inbox extends View {
 
   pointerUp(cx, e) {
     const out = this.pressOut; // #233: read and cleared first, so no release (a drag's, a right button's) leaves it standing for the next press
-    this.pressOut = false;
+    this.pressOut = false; this.inputAt = Date.now(); // #255: a click's redraw counts as "user"
     if (this.rdrag) { this.roomDragEnd(cx); return; }
     if (this.tdrag) { this.threadDragEnd(cx); return; }
     // A release seen after a settled selection is the clue to what cleared it: a press-and-release a moment after the settle is a second click
@@ -4472,7 +4606,7 @@ export default class Inbox extends View {
     if (m) { m.ups++; m.click = e?.click_count ?? 0; }
     this.diag(`release (window mouse up)${e?.click_count ? `, click ${e.click_count}` : ""}${m && ago >= 0 ? `, ${ago}ms after the last settle` : ""}`, cx);
     this.ui.press = false;
-    if (this.dirty && !this.ui.sel) this.softNotify(cx);
+    if (this.dirty && !this.ui.sel) this.softNotify(cx, "held");
     if (this.shellOn && !out) this.navFocusSoon(cx); // #233: a press inside the shell that left no text box with the keyboard gives the shell the keyboard (Esc then reaches navKey)
   }
   // #233: after NAV_FOCUS_MS (the text boxes report their focus by then), the shell takes the keyboard unless a drawn text box has it, a selection
@@ -4526,11 +4660,36 @@ export default class Inbox extends View {
   }
 
   // A background redraw: held back while a selection or a press is held (pinTick lets it go afterwards).
-  softNotify(cx) {
-    if (quietNow(this.ui, Date.now()) || !gapOk(this)) { this.dirty = true; return; } // pinTick sends it once the gap has passed
-    this.dirty = false;
+  // #255: `why` is a short tag counted by render() (see whySummary); a held-back redraw keeps the first tag until pinTick sends it.
+  softNotify(cx, why = "?") {
+    const now = Date.now();
+    if (burstWhy(why)) { if (!this.dirty) this.burst0 = 0; this.burstAt = now; this.burst0 ||= now; } // #255: one draw per burst of host changes (burstOk)
+    if (quietNow(this.ui, now) || !gapOk(this) || !burstOk(this, now)) { this.dirty = true; this.dirtyWhy ||= why; return; } // pinTick sends it once the gap has passed
+    this.dirty = false; this.burst0 = 0;
+    this.noteReq(this.dirtyWhy || why);
+    this.dirtyWhy = "";
     try { cx.notify(); } catch {}
   }
+
+  // #255: the reason a draw starting at `now` is counted under: this view's own request since the last draw, else this mod's own shared write since
+  // then ("shared"), else the person's input just before ("user"), else "external" (another mod's setShared, a host change).
+  drawWhy(now) {
+    const since = this.rAt ?? 0, last = SHARED_LOG[SHARED_LOG.length - 1];
+    this.rAt = now;
+    if (this.whyQ) return this.whyQ;
+    if (last && last.at >= since) return `shared:${last.key}`;
+    return now - Math.max(this.inputAt ?? 0, this.keyAt ?? 0, this.ui?.pressAt ?? 0) < INPUT_WHY_MS ? "user" : "external";
+  }
+
+  // #255: a shared value as this view's draws see it: the shared one with the writes a draw queued (lateQ) over it.
+  lateGet(key) { let cur; try { cur = shared(key); } catch {} return lateRead(this.lateQ, key, cur); }
+  // #255: a shared write wanted inside a draw: queued for pinTick (lateTick), seen at once through lateGet.
+  lateWant(key, v, mode = "set") { let base; try { base = shared(key); } catch {} lateSet(this.lateQ ??= new Map(), key, v, mode, base); }
+
+  // #255: a redraw this view asks for: the first reason since the last draw is the one render() counts.
+  noteReq(why) { this.whyQ ||= String(why || "?"); }
+  // #255: a direct cx.notify() from a timer or an async callback, with its reason.
+  ask(cx, why) { this.noteReq(why); try { cx.notify(); } catch {} }
 
   // A TextView's selection settled (sel) or cleared (null): only the hold on background redraws (ui.sel / selAt) and the diag.log lines, which
   // show whether a drag-copy sees the selection come and go (the range is logged when the app sends one). Nothing is painted for a selection.
@@ -4547,7 +4706,7 @@ export default class Inbox extends View {
     this.ui.sel = this.ui.sels.size > 0;
     if (sel) { this.ui.selAt = now; this.selMark = { renders: this.renderN ?? 0, ups: 0, downs: 0, click: 0 }; } else this.selMark = null;
     this.ui.press = false;
-    if (this.dirty) this.softNotify(cx); // a redraw held back by the selection or a press goes out once nothing holds it (pinTick too)
+    if (this.dirty) this.softNotify(cx, "held"); // a redraw held back by the selection or a press goes out once nothing holds it (pinTick too)
   }
 
   // ---- pictures in the box
@@ -4594,7 +4753,7 @@ export default class Inbox extends View {
       }
       this.msg = null;
     } catch (e) { this.say(`${isFile ? "파일을" : "그림을"} 붙이지 못했습니다: ${cutHead(String(e?.message ?? e), 140)}`, true); }
-    finally { this.bumpBusy(key, -1, room); try { c.notify(); } catch {} }
+    finally { this.bumpBusy(key, -1, room); this.noteReq?.("pic"); try { c.notify(); } catch {} }
   }
   // Files (any kind) picked, dropped or found on the clipboard: a picture file takes the picture path, every other file the file path (#179).
   async addPaths(paths, c, key = null, room = this.draftRoom) {
@@ -4694,7 +4853,7 @@ export default class Inbox extends View {
     this.sig = sig;
     if (first) return;
     this.badge();
-    this.softNotify(cx);
+    this.softNotify(cx, "status");
   }
 
   refreshMs() { return this.windowed || this.paned ? WINDOW_REFRESH_MS : PANE_REFRESH_MS; }
@@ -4718,10 +4877,13 @@ export default class Inbox extends View {
         const prev = this.steps.get(a);
         if (!prev) return;
         this.steps.set(a, { msg, at: Date.now(), busy: false });
-        if (msg !== prev.msg) this.softNotify(cx);
+        // #255: a step line no draw shows asks for no redraw (the steady ~0.8 s redraws): only one the last draw read (stepOf), or one whose error line changes (liveOf).
+        if (msg !== prev.msg && (this.stepSeen?.has(a) || agentError(msg) !== agentError(prev.msg))) this.softNotify(cx, "steps");
       });
     }
   }
+  // #255: a terminal's current step as a draw reads it; the address is kept (stepSeen, reset per draw in full) so loadSteps asks for a redraw only when a drawn step changes.
+  stepOf(addr) { (this.stepSeen ??= new Set()).add(addr); return String(this.steps?.get?.(addr)?.msg ?? ""); }
   // #192: a PO terminal whose Claude exited (a shell in front) makes its room "off". One `hc get` per PO terminal, cached, short timeout; `n` counts the reads in a row that saw Claude gone
   // (GONE_READS needed, so a restart never flashes "꺼짐"). A working or blocked terminal is never gone; an unreadable one keeps its count.
   loadGone(cx, terms) {
@@ -4731,7 +4893,7 @@ export default class Inbox extends View {
     for (const a of want) {
       const e = this.goneAt.get(a);
       const status = String(terms.find((x) => x.address === a)?.status ?? "").trim().toLowerCase();
-      if (status === "working" || status === "blocked") { if (e?.n) { this.goneAt.set(a, { n: 0, at: now, busy: false }); this.softNotify(cx); } continue; }
+      if (status === "working" || status === "blocked") { if (e?.n) { this.goneAt.set(a, { n: 0, at: now, busy: false }); this.softNotify(cx, "gone"); } continue; }
       if (e && (e.busy ? now - e.at < GONE_TIMEOUT_MS * 2 : now - e.at < GONE_TTL_MS)) continue;
       this.goneAt.set(a, { n: e?.n ?? 0, at: now, busy: true });
       cx.spawn(async (cx) => {
@@ -4744,7 +4906,7 @@ export default class Inbox extends View {
         if (!prev) return;
         const n = !term ? prev.n : claudeGone(term) ? Math.min(prev.n + 1, GONE_READS) : 0;
         this.goneAt.set(a, { n, at: Date.now(), busy: false });
-        if ((prev.n >= GONE_READS) !== (n >= GONE_READS)) this.softNotify(cx);
+        if ((prev.n >= GONE_READS) !== (n >= GONE_READS)) this.softNotify(cx, "gone");
       });
     }
   }
@@ -4762,7 +4924,7 @@ export default class Inbox extends View {
         if (j && typeof j === "object" && !Array.isArray(j)) {
           const next = new Map(Object.entries(j).filter(([, f]) => isAbsFolder(f)));
           const same = next.size === this.roomFolders.size && [...next].every(([id, f]) => this.roomFolders.get(id) === f);
-          if (!same) { this.roomFolders = next; this.softNotify(cx); }
+          if (!same) { this.roomFolders = next; this.softNotify(cx, "folders"); }
         }
       } catch {}
       finally { this.folderBusy = false; }
@@ -4855,7 +5017,7 @@ export default class Inbox extends View {
         const j = r?.code === 0 ? JSON.parse(String(r.stdout ?? "")) : null;
         if (j && typeof j === "object" && !Array.isArray(j)) {
           const sig = JSON.stringify(j);
-          if (sig !== this.subSig) { this.subSig = sig; this.subs = j; this.softNotify(cx); }
+          if (sig !== this.subSig) { this.subSig = sig; this.subs = j; this.softNotify(cx, "subs"); }
         }
       } catch {}
       finally { this.subBusy = false; }
@@ -4886,7 +5048,7 @@ export default class Inbox extends View {
       const now = Date.now(), lease = shared(BADGE_KEY);
       if (badgeTurn(lease, this.uid, now) !== "write") return;
       if (lease?.id !== this.uid) this.badged = null; // just took over: write the number again
-      if (lease?.id !== this.uid || now - (Number(lease.ts) || 0) > 20000) setShared(BADGE_KEY, { id: this.uid, ts: now });
+      if (lease?.id !== this.uid || now - (Number(lease.ts) || 0) > 20000) putShared(BADGE_KEY, { id: this.uid, ts: now });
     } catch {}
     if (text !== this.badged) { this.badged = text; try { setBadge(text || null); } catch {} }
   }
@@ -4911,7 +5073,7 @@ export default class Inbox extends View {
     try {
       const cur = shared(SENT_KEY) ?? {};
       const keep = Object.fromEntries(Object.entries(cur).filter(([k]) => asks.some((a) => a.s.leader === k)));
-      if (Object.keys(keep).length !== Object.keys(cur).length) setShared(SENT_KEY, keep);
+      if (Object.keys(keep).length !== Object.keys(cur).length) putShared(SENT_KEY, keep);
     } catch {}
   }
 
@@ -4925,7 +5087,7 @@ export default class Inbox extends View {
       if (cur[k]) delete cur[k]; else cur[k] = 1;
       const keys = Object.keys(cur);
       for (const old of keys.slice(0, Math.max(0, keys.length - MAX_OPEN))) delete cur[old];
-      setShared(OPEN_KEY, cur);
+      putShared(OPEN_KEY, cur);
     } catch {}
   }
 
@@ -4939,10 +5101,10 @@ export default class Inbox extends View {
 
   // A command's copy button: exactly that text goes on the clipboard (no paste, no send); the button says "복사됨" for a moment.
   copy(key, text, cx) {
-    try { cx.write_to_clipboard(String(text)); } catch (e) { this.say(`복사하지 못했습니다: ${cutHead(String(e?.message ?? e), 120)}`, true); this.softNotify(cx); return; }
+    try { cx.write_to_clipboard(String(text)); } catch (e) { this.say(`복사하지 못했습니다: ${cutHead(String(e?.message ?? e), 120)}`, true); this.softNotify(cx, "copy"); return; }
     this.copied = key;
-    this.softNotify(cx); // a selection held in another bubble is not rebuilt by this
-    try { cx.timer.after(1800, (c) => { if (this.copied === key) { this.copied = null; this.softNotify(c); } }); } catch {}
+    this.softNotify(cx, "copy"); // a selection held in another bubble is not rebuilt by this
+    try { cx.timer.after(1800, (c) => { if (this.copied === key) { this.copied = null; this.softNotify(c, "copy"); } }); } catch {}
   }
 
   // "옆에 열기": the PO desk as a pane beside the tab's leader (else the focused terminal); a tab that has one already focuses it.
@@ -5022,7 +5184,7 @@ export default class Inbox extends View {
           this.busy = false;
           this.badge();
           // An unchanged answer is not redrawn (a redraw rebuilds every row and drops a drag-select); the clock still moves now and then.
-          if (this.changed || !this.drawnAt) this.softNotify(cx);
+          if (this.changed || !this.drawnAt) this.softNotify(cx, "load");
           if (this.again) this.load(cx);
         }
       }
@@ -5134,7 +5296,7 @@ export default class Inbox extends View {
   activityOf(x) {
     const now = Date.now(), w = String(x?.who ?? "");
     if (w.startsWith("s:")) return subBubble(x, now)?.head ?? "";
-    const step = x?.addr ? String(this.steps?.get?.(x.addr)?.msg ?? "") : "";
+    const step = x?.addr ? this.stepOf(x.addr) : "";
     if (step) return step.split("\n")[0];
     return x?.addr && !w.startsWith("m:") ? subSummary(subRunning(this.subs, x.addr, now)) : "";
   }
@@ -5172,19 +5334,27 @@ export default class Inbox extends View {
   }
 
   // Everything else, newest first: not start/answered lines, and not the report a lane-1 card already shows. Each carries its owner PO.
+  // #255: kept while the leaders (a new array on each load), the cards shown and every leader's owner stay the same: the scan of every report took a busy draw past the host's limit.
   reports(asks) {
-    const shown = new Set(asks.map((a) => `${a.s.leader}|${a.item?.ts}`));
+    const shownKeys = asks.map((a) => `${a.s.leader}|${a.item?.ts}`);
     const list = this.liveTerms();
     const alias = this.roomAlias(list);
+    const leaders = this.data?.leaders ?? [];
+    const owners = leaders.map((s) => { const owner0 = leaderOwner(list, s.leader, s.terminal, s.po, s.channel), owner = Object.hasOwn(alias, owner0) ? alias[owner0] : owner0; return owner; }); // #192: a merged-away room's reports belong to its target
+    const key = `${shownKeys.join("\u0001")}\u0002${owners.join("\u0001")}`, m = this.repMemo;
+    if (m && m.leaders === leaders && m.key === key) return m.out;
+    const shown = new Set(shownKeys);
     const out = [];
-    for (const s of this.data?.leaders ?? []) {
-      const owner0 = leaderOwner(list, s.leader, s.terminal, s.po, s.channel), owner = Object.hasOwn(alias, owner0) ? alias[owner0] : owner0; // #192: a merged-away room's reports belong to its target
+    for (const [i, s] of leaders.entries()) {
+      const owner = owners[i];
       for (const it of s.items) {
         if (it.kind === "answered" || it.kind === "start" || it.kind === "auto" || shown.has(`${s.leader}|${it.ts}`)) continue;
         out.push({ s, it, owner });
       }
     }
-    return out.sort((a, b) => b.it.ms - a.it.ms);
+    out.sort((a, b) => b.it.ms - a.it.ms);
+    this.repMemo = { leaders, key, out };
+    return out;
   }
 
   // What the window shows: the rooms (the live POs, plus "중재자 모름" while a leader or report belongs to none), the picked one with its
@@ -5205,8 +5375,8 @@ export default class Inbox extends View {
     const aliasOf = (id) => (Object.hasOwn(alias, id) ? alias[id] : id);
     const leaders = solo ? [] : (this.data?.leaders ?? []).map((s) => ({ s, owner: aliasOf(leaderOwner(terms, s.leader, s.terminal, s.po, s.channel)) }));
     let last = "";
-    try { last = aliasOf(shared(PICK_KEY) ?? ""); } catch {}
-    if (solo) { try { last = shared(SOLO_PICK_KEY) ?? ""; } catch {} }
+    try { last = aliasOf(this.lateGet(PICK_KEY) ?? ""); } catch {} // #255: with a pick a draw queued and pinTick has not written yet
+    if (solo) { try { last = this.lateGet(SOLO_PICK_KEY) ?? ""; } catch {} }
     const now = Date.now();
     for (const p of pos) this.roomLabels.set(p.id, p.label);
     const life = solo ? null : this.roomLife(pos, leaders, reps, asks, hasOther, now, alias); // #192: off rooms stay (history); archived ones sit in the 보관함
@@ -5217,7 +5387,7 @@ export default class Inbox extends View {
     const pick = settled.pick;
     if (!settled.ghost) {
       if (last && (pos.some((p) => p.id === last) || (last === PO_OTHER && hasOther))) this.pickLive = { id: last, at: now, label: last === PO_OTHER ? OTHER_LABEL : pos.find((p) => p.id === last)?.label ?? last };
-      if (pick && pick !== last) { try { setShared(solo ? SOLO_PICK_KEY : PICK_KEY, pick); } catch {} } // the room shown is the room kept: an automatic pick no longer floats with the leader counts
+      if (pick && pick !== last) this.lateWant(solo ? SOLO_PICK_KEY : PICK_KEY, pick); // the room shown is the room kept: an automatic pick no longer floats with the leader counts (#255: written by pinTick after the draw, never inside it)
     }
     let mine = [], seen = {};
     try { mine = shared(CHAT_KEY) ?? []; } catch {}
@@ -5264,14 +5434,14 @@ export default class Inbox extends View {
     let threads = [], roots = [], msgModel = false; // msgModel: the channel draws the person's messages only (rootRows): no "···" rows there either
     if (this.mained && !solo && pick) {
       let tseen = {};
-      try { tseen = shared(THREAD_SEEN_KEY) ?? {}; } catch {}
+      try { tseen = this.lateGet(THREAD_SEEN_KEY) ?? {}; } catch {}
       const sn = {}, seeds = {}; // each leader's read marker: the thread's own; a leader with none yet starts from the room's marker (from before opening), saved once below
       for (const x of roomLeaders(raw)) {
         const k = `${pick}|${x.id}`;
         if (tseen[k] === undefined) seeds[k] = Number(base) || 0;
         sn[x.id] = Number(tseen[k] ?? seeds[k]) || 0;
       }
-      if (Object.keys(seeds).length) { try { setShared(THREAD_SEEN_KEY, { ...tseen, ...seeds }); } catch {} }
+      if (Object.keys(seeds).length) this.lateWant(THREAD_SEEN_KEY, seeds, "seed"); // #255: queued, written by pinTick after the draw (lateTick)
       this.thMemo = this.roomThreads(pick, this.tlMemo?.key, raw, mineIn, sn); // the room timeline's memo key plus the read markers (shared with the Inbox)
       threads = threadsRetime(this.thMemo.out, now);
       // #226 (the thread model): the channel shows the person's messages; the agents' lines are replies in each message's thread (msgThreads)
@@ -5281,7 +5451,7 @@ export default class Inbox extends View {
       roots = threadsRetime(this.rtMemo.out, now);
       const rseeds = {}; // a message's thread never opened counts from the room's marker from before opening, saved once
       for (const r of roots) if (r.kind === "m" && !Object.hasOwn(snM, r.key)) rseeds[`${mk}${r.key}`] = Number(base) || 0;
-      if (Object.keys(rseeds).length) { try { setShared(THREAD_SEEN_KEY, { ...(shared(THREAD_SEEN_KEY) ?? {}), ...rseeds }); } catch {} }
+      if (Object.keys(rseeds).length) this.lateWant(THREAD_SEEN_KEY, rseeds, "seed"); // #255: queued like the seeds above
       if (filter === "all" && !who) keep = rootRows(keep, roots);
       msgModel = filter === "all" && !who;
     }
@@ -5305,9 +5475,9 @@ export default class Inbox extends View {
     try {
       const v = this.view();
       const was = shared(SEEN_KEY) ?? {};
-      if (v.pick) { const st = snapStep(shared(SNAP_KEY), v.pick, was, Date.now()); if (st.next) setShared(SNAP_KEY, st.next); } // taken before the marker moves
+      if (v.pick) { const st = snapStep(shared(SNAP_KEY), v.pick, was, Date.now()); if (st.next) putShared(SNAP_KEY, st.next); } // taken before the marker moves
       const next = seenNext(was, v.pick, v.raw);
-      if (next) setShared(SEEN_KEY, next);
+      if (next) putShared(SEEN_KEY, next);
       this.markThread(v); // #219: the thread on screen is read too
     } catch {}
   }
@@ -5322,17 +5492,17 @@ export default class Inbox extends View {
     const key = m ? `${view.pick}|m:${lead}` : `${view.pick}|${lead}`;
     const th = m ? (view.roots ?? []).find((x) => x.key === lead) : (view.threads ?? []).find((x) => x.lead === lead);
     try {
-      const cur = shared(THREAD_SEEN_KEY) ?? {};
+      const cur = this.lateGet(THREAD_SEEN_KEY) ?? {};
       if (!force && !((th?.last ?? 0) > (Number(cur[key]) || 0)) && !(th?.unread > 0)) return;
       const now = Date.now();
-      setShared(THREAD_SEEN_KEY, { ...cur, [key]: now, ...(m && th?.kind === "lead" ? { [`${view.pick}|${th.lead}`]: now } : {}) });
+      this.lateWant(THREAD_SEEN_KEY, { [key]: now, ...(m && th?.kind === "lead" ? { [`${view.pick}|${th.lead}`]: now } : {}) }, "patch"); // #255: queued (lateTick writes it once no draw is open): a setShared at the open re-rendered every mod over the thread's first draw
     } catch {}
   }
 
   pickPo(id, c) {
     this.heldAt = 0;
     this.syncRoom(id);
-    try { if (soloMode(this.liveTerms())) setShared(SOLO_PICK_KEY, id); else setShared(PICK_KEY, id); } catch {}
+    try { if (soloMode(this.liveTerms())) putShared(SOLO_PICK_KEY, id); else putShared(PICK_KEY, id); } catch {}
     this.menu = null;
     this.markSeen();
     c.notify();
@@ -5342,15 +5512,15 @@ export default class Inbox extends View {
   archiveRoom(id, c) {
     if (!id) return;
     try {
-      setShared(ARCHIVE_KEY, { ...(shared(ARCHIVE_KEY) ?? {}), [id]: Date.now() });
-      if (shared(PICK_KEY) === id) setShared(PICK_KEY, ""); // the room shown moves on to another one
+      putShared(ARCHIVE_KEY, { ...(shared(ARCHIVE_KEY) ?? {}), [id]: Date.now() });
+      if (shared(PICK_KEY) === id) putShared(PICK_KEY, ""); // the room shown moves on to another one
     } catch {}
     this.menu = null;
     c.notify();
   }
   restoreRoom(id, c) {
     if (!id) return;
-    try { setShared(ARCHIVE_KEY, { ...(shared(ARCHIVE_KEY) ?? {}), [id]: -Date.now() }); } catch {}
+    try { putShared(ARCHIVE_KEY, { ...(shared(ARCHIVE_KEY) ?? {}), [id]: -Date.now() }); } catch {}
     c.notify();
   }
 
@@ -5409,7 +5579,7 @@ export default class Inbox extends View {
     const giveUp = (cx) => {
       this.opening.delete(po); this.backs.delete(id); this.mark(id, "nopane");
       this.say(`중재자(${po})의 칸이 열리지 않아 보내지 못했습니다. 말풍선의 '다시 보내기'를 누르세요.`, true);
-      try { cx.notify(); } catch {}
+      this.noteReq?.("send"); try { cx.notify(); } catch {}
     };
     const poll = (cx) => {
       let has = false;
@@ -5423,7 +5593,7 @@ export default class Inbox extends View {
         try { const r = this.deliver(po, text, c2, rec, ok, id, true); if (r === "sent" || r === "held") { try { ok?.(r); } catch {} } }
         catch (e) { this.say(`붙여 넣지 못했습니다: ${cutHead(String(e?.message ?? e), 160)}`, true); }
         this.opening.delete(po);
-        try { c2.notify(); } catch {}
+        this.noteReq?.("send"); try { c2.notify(); } catch {}
       };
       try { cx.timer.after(PASTE_SETTLE_MS, go); } catch { go(cx); } // the new pane's terminal needs a moment before it takes a paste
     };
@@ -5450,7 +5620,7 @@ export default class Inbox extends View {
     const fail = (why, cx) => {
       this.opening.delete(po); this.mark(id, "failed");
       if (lead || !this.tpShow?.(rec?.po, po, cx)) this.say(`${dat} 보내지 못했습니다: ${why}. 말풍선의 '다시 보내기'를 누르세요.`, true); // #212: a window of the PO terminal may be holding the keys: show the screen
-      try { cx.notify(); } catch {}
+      this.noteReq?.("send"); try { cx.notify(); } catch {}
     };
     try {
       c.spawn(async (cx) => {
@@ -5466,7 +5636,7 @@ export default class Inbox extends View {
             if (rd && rd.code === 0 && inputHas(String(rd.stdout ?? ""), text) && !this.isBlocked(po)) {
               this.opening.delete(po); this.mark(id, "noenter");
               if (lead || !this.tpShow?.(rec?.po, po, cx)) this.say(`${who}의 입력창에 글은 들어갔지만 시작되지 않았습니다. 말풍선의 'Enter 누르기'를 누르세요.`, true);
-              try { cx.notify(); } catch {}
+              this.noteReq?.("send"); try { cx.notify(); } catch {}
               return;
             }
           }
@@ -5478,7 +5648,7 @@ export default class Inbox extends View {
             this.opening.delete(po); this.mark(id, "sent");
             try { ok?.("sent"); } catch {}
             this.say(`${dat} 보냈습니다.`);
-            try { cx.notify(); } catch {}
+            this.noteReq?.("send"); try { cx.notify(); } catch {}
             return;
           }
           fail(res.why, cx);
@@ -5488,7 +5658,7 @@ export default class Inbox extends View {
         this.mark(id, "sent");
         try { ok?.("sent"); } catch {}
         this.say(`${dat} 보냈습니다.`);
-        try { cx.notify(); } catch {}
+        this.noteReq?.("send"); try { cx.notify(); } catch {}
       });
     } catch (e) { fail(cutHead(String(e?.message ?? e), 80), c); return "failed"; }
     return "opening";
@@ -5500,7 +5670,7 @@ export default class Inbox extends View {
       if (id) this.backs.delete(id);
       if (back) { try { keysAway(); run("pane.focus", { pane: back }); } catch {} }
       try { this.chat.focus(); } catch {}
-      try { cx.notify(); } catch {}
+      this.noteReq?.("restore"); try { cx.notify(); } catch {}
     };
     if (after > 0) { try { c.timer.after(after, go); return; } catch {} }
     go(c);
@@ -5520,20 +5690,20 @@ export default class Inbox extends View {
     try {
       const x = chatRecord(rec, status, Date.now(), `${this.uid}${++this.seq}`);
       if (!x) return "";
-      setShared(CHAT_KEY, [...(shared(CHAT_KEY) ?? []), x].slice(-MAX_CHAT));
+      putShared(CHAT_KEY, [...(shared(CHAT_KEY) ?? []), x].slice(-MAX_CHAT));
       return x.id;
     } catch { return ""; }
   }
   // Moves record `id` to `status` (a no-op when it already has it).
   mark(id, status) {
     if (!id) return;
-    try { const next = setChatStatus(shared(CHAT_KEY) ?? [], id, status, Date.now()); if (next) setShared(CHAT_KEY, next); } catch {}
+    try { const next = setChatStatus(shared(CHAT_KEY) ?? [], id, status, Date.now()); if (next) putShared(CHAT_KEY, next); } catch {}
   }
   // The bubble's "삭제": a bubble that failed to send is removed from the chat for good (it does not come back when the chat is opened again).
   discard(id, c) {
     const r = this.recordOf(id);
     if (!r || !this.recordActs(r, this.recordPo(r)).includes("delete")) return;
-    try { const next = dropChat(shared(CHAT_KEY) ?? [], id); if (next) setShared(CHAT_KEY, next); } catch {}
+    try { const next = dropChat(shared(CHAT_KEY) ?? [], id); if (next) putShared(CHAT_KEY, next); } catch {}
     this.backs.delete(id);
     c.notify();
   }
@@ -5542,7 +5712,7 @@ export default class Inbox extends View {
   // The ask card a send answered (record field `ak`) is marked sent / held, so a resend or Enter that went through closes it like the first send.
   markAsk(r, how) {
     if (!r?.ak || !r?.to) return;
-    try { setShared(SENT_KEY, { ...(shared(SENT_KEY) ?? {}), [r.to]: r.ak + (how === "held" ? "|held" : "") }); } catch {}
+    try { putShared(SENT_KEY, { ...(shared(SENT_KEY) ?? {}), [r.to]: r.ak + (how === "held" ? "|held" : "") }); } catch {}
   }
 
   // The PO terminal a record goes to, and the buttons its bubble offers right now (its status, whether the PO is blocked, the age of the status).
@@ -5594,7 +5764,7 @@ export default class Inbox extends View {
         if (out === "busy") this.mark(id, before);
         else if (out === "sent" || out === "held") this.markAsk(r, out);
       } catch (e) { this.say(`붙여 넣지 못했습니다: ${cutHead(String(e?.message ?? e), 160)}`, true); }
-      try { cx.notify(); } catch {}
+      this.noteReq?.("send"); try { cx.notify(); } catch {}
     });
   }
 
@@ -5623,7 +5793,7 @@ export default class Inbox extends View {
       const okk = Boolean(k && k.code === 0);
       this.mark(id, okk ? "sent" : "noenter");
       if (okk) this.markAsk(r, "sent");
-    }).catch(() => back("noenter", "")).then(() => { try { c.notify(); } catch {} });
+    }).catch(() => back("noenter", "")).then(() => { this.noteReq?.("send"); try { c.notify(); } catch {} });
   }
 
   // ---- A blocked PO's screen in the desk (so the person answers it without opening the terminal). Only shown while the room's PO is "blocked".
@@ -5646,7 +5816,7 @@ export default class Inbox extends View {
       const same = !failed && cur && !cur.failed && promptSame(cur.text, text);
       this.prompt = same ? { ...cur, at: Date.now() } : { po, at: Date.now(), text: failed ? "" : text, failed };
       const chain = ++this.promptChain;
-      if (!same) this.softNotify(c2);
+      if (!same) this.softNotify(c2, "prompt");
       try { c2.timer.after((failed ? PROMPT_RETRY_MS : PROMPT_REFRESH_MS) + 100, (c3) => { if (chain === this.promptChain && this.isBlocked(po)) this.readPrompt(po, c3); }); } catch {}
     };
     try { cx.timer.after(PROMPT_TIMEOUT_MS, (c2) => fin("", c2)); } catch {}
@@ -6143,7 +6313,7 @@ export default class Inbox extends View {
       try { const o = await exec("node", [HELPER(), "solo-on"], { timeout: 5000 }); if (o.code === 0) r = JSON.parse(o.stdout); else r.error = "도우미를 실행하지 못했습니다"; } catch (e) { r.error = cutHead(String(e?.message ?? e), 100); }
       if (r.on) { this.say("혼자 모드 기록을 켰습니다. 터미널에서 프롬프트를 보내면 방으로 나타납니다(중재자 훅이 들어 있어야 합니다)."); try { this.load(cx); } catch {} }
       else this.say(`혼자 모드를 켜지 못했습니다${r.error ? `: ${r.error}` : ""}`, true);
-      try { cx.notify(); } catch {}
+      this.noteReq?.("solo"); try { cx.notify(); } catch {}
     });
   }
   // ---- #90 solo "새로 시작": a solo room's terminal has no handoff note and no /PO, so a new start is the confirm and then ONE line, `/clear`. State in this.ss[room]
@@ -6346,7 +6516,7 @@ export default class Inbox extends View {
         const r = this.rc.get(p.id);
         if (r && r.phase !== "on" && r.phase !== "already") return; // a try of this session (sending, failed, unknown) is newer than the screen
         this.rc.set(p.id, { ...(r ?? {}), phase: "on", at: Date.now(), url: url || r?.url || "", why: "" });
-        try { c.notify(); } catch {}
+        this.noteReq?.("remote"); try { c.notify(); } catch {}
       });
     }
   }
@@ -6413,7 +6583,7 @@ export default class Inbox extends View {
   // pictures added meanwhile stay in the box. Without `sent` the whole box is cleared.
   clearBox(a, how = "sent", sent = null) {
     const leader = a.s.leader;
-    try { setShared(SENT_KEY, { ...(shared(SENT_KEY) ?? {}), [leader]: this.askKey(a) + (how === "held" ? "|held" : "") }); } catch {}
+    try { putShared(SENT_KEY, { ...(shared(SENT_KEY) ?? {}), [leader]: this.askKey(a) + (how === "held" ? "|held" : "") }); } catch {}
     const st = this.inputs.get(leader);
     if (st && (!sent || String(st.value() ?? "").trim() === sent.text)) this.wipe(leader, st);
     this.setPics(leader, sent ? this.picsOf(leader).filter((x) => !sent.imgs.includes(x.path)) : []);
@@ -6802,13 +6972,13 @@ export default class Inbox extends View {
   // Takes one read: a failed read keeps the screen already shown (only the first read can show "could not read"); a changed screen redraws and scrolls to its last line.
   tpApply(tp, raw, cx) {
     if (this.tp !== tp) return;
-    if (raw === null) { if (tp.text === null && !tp.failed) { tp.failed = true; this.softNotify(cx); } return; }
+    if (raw === null) { if (tp.text === null && !tp.failed) { tp.failed = true; this.softNotify(cx, "term"); } return; }
     const lines = termTail(raw, TERM_PREVIEW_LINES);
     const text = lines.join("\n");
     if (text === tp.text && !tp.failed) return;
     tp.text = text; tp.failed = false;
-    this.softNotify(cx);
-    try { cx.timer.after(120, (c2) => { if (this.tp === tp) { this.tpPin(lines.length); try { c2.notify(); } catch {} } }); } catch {}
+    this.softNotify(cx, "term");
+    try { cx.timer.after(120, (c2) => { if (this.tp === tp) { this.tpPin(lines.length); this.noteReq?.("term-pin"); try { c2.notify(); } catch {} } }); } catch {}
   }
   // Shows the last line of the preview (after the new text has been laid out, hence the timer above).
   tpPin(n) { try { this.tpScroll?.scroll_to_item(Math.max(0, n - 1)); } catch {} }
@@ -6819,11 +6989,11 @@ export default class Inbox extends View {
     const now = Date.now();
     if (!tp || stopLocked(this.tpEscAt, now)) return;
     this.tpEscAt = now;
-    try { c.timer.after(STOP_LOCK_MS + 50, (c2) => this.softNotify(c2)); } catch {} // the button turns live again
+    try { c.timer.after(STOP_LOCK_MS + 50, (c2) => this.softNotify(c2, "stop-lock")); } catch {} // the button turns live again
     try { c.notify(); } catch {}
     try {
       c.spawn(async (cx) => {
-        const say = (text, bad = false) => { this.say(text, bad); try { cx.notify(); } catch {} };
+        const say = (text, bad = false) => { this.say(text, bad); this.noteReq?.("term"); try { cx.notify(); } catch {} };
         const term = await this.poTerm(tp.po);
         const why = termEscBlock(term);
         if (why) { this.tpEscAt = 0; say(why, true); return; }
@@ -6929,7 +7099,7 @@ export default class Inbox extends View {
         this.mark(id, "held");
         this.markAsk(this.recordOf(id), "held");
         this.say(`중재자(${po})가 그 사이 질문 중이 되어 Enter를 누르지 않았습니다. 질문에 먼저 답하세요.`, true);
-        try { cx.notify(); } catch {}
+        this.noteReq?.("send"); try { cx.notify(); } catch {}
         this.restore(back, cx, id);
         return;
       }
@@ -6968,7 +7138,7 @@ export default class Inbox extends View {
           if (composeChat(this.chat.content()) === text) { this.wipe("chat", this.chat); this.menu = null; }
         }
       } catch (e) { this.say(`붙여 넣지 못했습니다: ${cutHead(String(e?.message ?? e), 160)}`, true); }
-      try { cx.notify(); } catch {}
+      this.noteReq?.("send"); try { cx.notify(); } catch {}
     });
   }
 
@@ -7003,7 +7173,7 @@ export default class Inbox extends View {
         this.sentAt2 = Date.now();
         this.msg = null;
       } else this.say("'!' 명령을 실행하지 못했습니다.", true);
-      try { cx.notify(); } catch {}
+      this.noteReq?.("shell"); try { cx.notify(); } catch {}
     };
     try {
       c.spawn((cx) => (async () => {
@@ -7019,7 +7189,7 @@ export default class Inbox extends View {
 
   dropRun(id) {
     if (!id) return;
-    try { const next = dropChat(shared(CHAT_KEY) ?? [], id); if (next) setShared(CHAT_KEY, next); } catch {}
+    try { const next = dropChat(shared(CHAT_KEY) ?? [], id); if (next) putShared(CHAT_KEY, next); } catch {}
   }
 
   // The checks that need no screen read: the PO's pane is open and the PO is neither working nor on a question. "" when it may go on, else the reason.
@@ -7351,7 +7521,7 @@ export default class Inbox extends View {
   // The ids of every space the host lists (remote machines' too), for the "스페이스 연결 안 됨" mark; null when the list cannot be read, or when the channel's PO runs
   // on another machine (its space cannot be checked here, so it is never called missing).
   spaceIds(ch, terms) {
-    const remote = ch?.po && (terms ?? []).some((t) => poId(t) === ch.po && String(t.address ?? "").includes("/"));
+    const remote = ch?.po && drawMemo(DRAW.remote, terms, () => new Set((terms ?? []).filter((t) => String(t.address ?? "").includes("/")).map((t) => poId(t)).filter(Boolean))).has(ch.po); // #255: once per draw, not per channel row
     if (remote) return null;
     try { const all = spacesNow(); return all ? all.map((s) => String(s.id)) : null; } catch { return null; }
   }
@@ -7606,35 +7776,39 @@ export default class Inbox extends View {
   }
   // The row's branch with its cached ahead/behind counts ("main ↑2 ↓5"); the counts only while the cache is for the same branch.
   spTail(r) {
-    const e = r.folder && !r.machine ? this.spGitM?.get(r.folder) : null;
-    return gitTail({ branch: r.branch, ...(e && e.branch === r.branch ? e.ab ?? {} : {}) });
+    const e = r.folder && !r.machine && r.branch ? this.spGitM?.get(spGitKey(r.folder, r.branch)) : null;
+    return gitTail({ branch: r.branch, ...(e?.ab ?? {}) });
   }
   spTip(r, tail, wide) {
     return [r.name, r.machine ? `${r.machine}의 스페이스` : null, r.folder, tail || r.branch].filter(Boolean).join("\n") + (r.active ? "\n지금 스페이스" : "")
       + (wide ? "\n끌어서 순서 바꾸기 · 우클릭: 메뉴" : "\n우클릭: 메뉴");
   }
-  // Read each local space's ahead/behind counts in the background: at most once per SP_GIT_MS per folder (sooner when its branch changes),
-  // at most 4 reads at a time. A git failure (no upstream, not a repo) leaves no counts. A changed count redraws through softNotify.
+  // Read each local space's ahead/behind counts in the background: at most once per SP_GIT_MS per folder and branch, at most 4 reads at a time.
+  // A git failure (no upstream, not a repo) leaves no counts. #255: the cache is keyed by folder AND branch (spGitKey): keyed by folder alone, two
+  // spaces on one folder with different branches replaced each other's entry on every draw, re-read git and redrew about once a second (why=git),
+  // cutting long draws off. A read redraws (softNotify) only when the row text it gives (gitTail) differs from what the rows last showed.
   spGit(cx) {
-    const rows = spaceRows(this.spList(), null).filter((r) => r.folder && r.branch);
+    const rows = spaceRows(this.spList(), null).filter((r) => r.folder && r.branch && !r.machine);
     const m = (this.spGitM ??= new Map()), now = Date.now();
-    for (const k of [...m.keys()]) if (!rows.some((r) => r.folder === k)) m.delete(k);
+    const want = new Set(rows.map((r) => spGitKey(r.folder, r.branch)));
+    for (const k of [...m.keys()]) if (!want.has(k)) m.delete(k);
     const stuck = (e) => e.busy && now - e.at > 20000; // a read that never came back does not block the folder forever
     let busy = [...m.values()].filter((e) => e.busy && !stuck(e)).length;
-    for (const r of rows) {
+    for (const key of want) {
       if (busy >= 4) break;
-      const e = m.get(r.folder);
-      if (e && !stuck(e) && (e.busy || (e.branch === r.branch && now - e.at < SP_GIT_MS))) continue;
-      const ent = { at: now, busy: true, ab: e?.branch === r.branch ? e.ab : null, branch: r.branch };
-      m.set(r.folder, ent); busy++;
+      const e = m.get(key);
+      if (e && !stuck(e) && (e.busy || now - e.at < SP_GIT_MS)) continue;
+      const [folder, branch] = key.split("\n");
+      const ent = { at: now, busy: true, ab: e?.ab ?? null };
+      m.set(key, ent); busy++;
       const read = async () => {
-        try { const o = await exec("git", AHEAD_BEHIND, { cwd: r.folder, timeout: 8000 }); return o && o.code === 0 ? parseAheadBehind(o.stdout) : null; } catch { return null; }
+        try { const o = await exec("git", AHEAD_BEHIND, { cwd: folder, timeout: 8000 }); return o && o.code === 0 ? parseAheadBehind(o.stdout) : null; } catch { return null; }
       };
       const fin = (ab, c) => {
-        if (m.get(r.folder) !== ent) return; // pruned or replaced meanwhile
-        const same = ent.ab?.ahead === ab?.ahead && ent.ab?.behind === ab?.behind;
+        if (m.get(key) !== ent) return; // pruned or replaced meanwhile
+        const was = gitTail({ branch, ...(ent.ab ?? {}) });
         ent.busy = false; ent.at = Date.now(); ent.ab = ab;
-        if (!same) this.softNotify(c);
+        if (gitTail({ branch, ...(ab ?? {}) }) !== was) this.softNotify(c, "git");
       };
       try { cx.spawn(async (c2) => { fin(await read(), c2); }); } catch { read().then((ab) => fin(ab, cx)); }
     }
@@ -7814,13 +7988,15 @@ export default class Inbox extends View {
     let terms = null, sp = null;
     try { terms = terminals() ?? []; } catch {}
     try { sp = spaces() ?? []; } catch {}
-    const sig = `${terms ? termsSig(terms) : ""}\n${sp ? JSON.stringify(sp) : ""}`;
-    if (terms) this.hTerms = terms;
-    if (sp) this.hSpaces = sp;
+    const tSig = terms ? termsSig(terms) : "", sSig = sp ? spacesSig(sp) : "", sig = `${tSig}\n${sSig}`;
+    const prev = this.hTerms;
+    // #255: the copy stays the same object while what a draw shows of it is the same, so the memos kept per list object (chans, pills, the room alias, reports) hold across draws
+    if (terms && (!this.hTerms || tSig !== this.hTSig)) { this.hTerms = terms; this.hTSig = tSig; }
+    if (sp && (!this.hSpaces || sSig !== this.hSSig)) { this.hSpaces = sp; this.hSSig = sSig; }
     if (sig === this.hSig) return;
     const first = this.hSig === undefined;
     this.hSig = sig;
-    if (cx && !first) this.softNotify(cx);
+    if (cx && !first) this.softNotify(cx, `host:${hostWhat(prev, terms ?? prev)}`); // #255: the reason names what changed (diag "redraws 10s")
   }
   // The rows as drawn (the age as its label): a redraw is asked only when this changes.
   agSigOf(rows) { return rows.map((r) => [r.address, r.label, r.depth, r.lead, r.status, r.acct, agAge(r.age), r.space, r.spaceName, r.paneless].join("\u0001")).join("\n"); }
@@ -7832,7 +8008,7 @@ export default class Inbox extends View {
     this.agCache = rows;
     if (sig === this.agSig) return;
     this.agSig = sig;
-    this.softNotify(cx);
+    this.softNotify(cx, "agents");
   }
   agBuild() {
     let terms = [], sp = [], ag = null, pn = null;
@@ -7981,7 +8157,7 @@ export default class Inbox extends View {
         s.at = Date.now();
         if (read) s.busy = false;
         try { done?.(out); } catch {}
-        if (done || JSON.stringify([s.list, s.error]) !== before) { try { cx.notify(); } catch {} }
+        if (done || JSON.stringify([s.list, s.error]) !== before) { this.noteReq?.("templates"); try { cx.notify(); } catch {} }
       });
     } catch { if (read) s.busy = false; }
   }
@@ -8087,7 +8263,7 @@ export default class Inbox extends View {
       if (room) { this.record({ text: `${head}\n${n.text}`, po: room, kind: "shell", to: "", tos: [] }, "sent"); this.sentAt2 = Date.now(); }
       this.say(n.text.split("\n")[0], n.bad);
       if (!n.bad) { try { this.load(cx); } catch {} }
-      try { cx.notify(); } catch {}
+      this.noteReq?.("template"); try { cx.notify(); } catch {}
     };
     try {
       c.spawn((cx) => (async () => {
@@ -8158,7 +8334,7 @@ export default class Inbox extends View {
     if (this.inFrame?.v === v) return this.inFrame.out; // the sidebar pill and the Inbox view of one frame read the same view: built once
     const chans = this.chCur(v).rows.filter((c) => c.po);
     let tseen = {}, rseen = {};
-    try { tseen = shared(THREAD_SEEN_KEY) ?? {}; } catch {}
+    try { tseen = this.lateGet(THREAD_SEEN_KEY) ?? {}; } catch {} // #255: with the seeds view() queued
     try { rseen = shared(SEEN_KEY) ?? {}; } catch {}
     const { leaders, all, alias, mineIn, poData } = v.inb; // made by view() for this frame (no second asks() / leaderOwner pass)
     const aliasOf = (id) => (Object.hasOwn(alias, id) ? alias[id] : id);
@@ -8189,7 +8365,7 @@ export default class Inbox extends View {
       this.inRows.set(c.id, rows);
       parts.push(rows);
     }
-    if (lag) this.dirty = true; // pinTick draws again shortly: the channels left out are built then
+    if (lag) { this.dirty = true; this.dirtyWhy ||= "lag"; } // pinTick draws again shortly: the channels left out are built then
     const live = inboxLive(chans, v.terms, sums, alias);
     const lk = [...live].join(",");
     const m = this.inMemo;
@@ -8327,7 +8503,7 @@ export default class Inbox extends View {
           this.load(cx);
         } else { d.error = String(out.error || "채널을 만들지 못했습니다."); d.busy = false; }
       } catch (e) { d.error = `채널을 만들지 못했습니다: ${cutHead(String(e?.message ?? e), 120)}`; d.busy = false; }
-      try { cx.notify(); } catch {}
+      this.noteReq?.("channel"); try { cx.notify(); } catch {}
     });
   }
   chDialog(t) {
@@ -8359,7 +8535,7 @@ export default class Inbox extends View {
       try { const r = await exec("node", [HELPER(), ...args], { timeout: 8000 }); out = JSON.parse(r.stdout || "{}"); } catch (e) { out = { error: `채널 파일을 고치지 못했습니다: ${cutHead(String(e?.message ?? e), 120)}` }; }
       if (this.data && Array.isArray(out.channels)) { this.data = { ...this.data, channels: out.channels }; this.chTick++; } // a load that began before this write holds the older list (see load)
       try { done(out, cx); } catch {}
-      try { cx.notify(); } catch {}
+      this.noteReq?.("channel"); try { cx.notify(); } catch {}
     });
   }
   openChMenu(ch, c) {
@@ -8389,6 +8565,7 @@ export default class Inbox extends View {
   // #233: the shell tracks navH (pointerUp gives it the keyboard), so this runs from any focus inside the inbox. Order: an Esc right after an IME edit
   // is the composition's (once), then a dialog, the row menu, the @ / "/" menu, the terminal preview on screen, and last the thread. Drafts stay.
   navKey(e, c) {
+    this.inputAt = Date.now(); // #255
     if (String(e?.key ?? "").toLowerCase() !== "escape") return;
     if (this.escComposing()) return;
     if (this.chDlg) { if (this.chDlg.busy) return; this.chDlg = null; }
@@ -8426,7 +8603,7 @@ export default class Inbox extends View {
     try { const al = this.roomAlias(this.liveTerms()); const raw = shared(PICK_KEY) ?? ""; pick = Object.hasOwn(al, raw) ? al[raw] : raw; } catch {}
     const room = ch.po && pick === ch.po;
     if (this.nav.channel === ch.id || room) this.nav = { section: "inbox", channel: null, thread: null }; // the channel on screen is gone: back to the Inbox
-    if (room) { try { setShared(PICK_KEY, ""); } catch {} } // the room shown moves on to another one
+    if (room) { try { putShared(PICK_KEY, ""); } catch {} } // the room shown moves on to another one
   }
   openChEdit(ch, c) {
     this.chMenu = null;
@@ -8705,7 +8882,7 @@ export default class Inbox extends View {
 
   // #237: the person adds / removes their own reaction on a message (kept in REACT_KEY; never sent to any session).
   rxToggle(e, emoji, c) {
-    try { setShared(REACT_KEY, reactToggle(shared(REACT_KEY) ?? [], rxKey(e), emoji, Date.now())); } catch {}
+    try { putShared(REACT_KEY, reactToggle(shared(REACT_KEY) ?? [], rxKey(e), emoji, Date.now())); } catch {}
     this.rxMenu = null;
     c.notify();
   }
@@ -8727,7 +8904,7 @@ export default class Inbox extends View {
   // #251: the step a session working on this message is at: [Korean text (workStep, else its running subagents), the full step line]; the first session with text wins.
   rxWorkText(v, key) {
     const ws = v?.rxWork?.get(key) ?? [], now = Date.now();
-    const rows = ws.map(({ addr }) => { const msg = addr ? String(this.steps?.get?.(addr)?.msg ?? "") : ""; return [workStep(msg) || (addr ? subSummary(subRunning(this.subs, addr, now)) : ""), stepLine(msg, 1e4)]; });
+    const rows = ws.map(({ addr }) => { const msg = addr ? this.stepOf(addr) : ""; return [workStep(msg) || (addr ? subSummary(subRunning(this.subs, addr, now)) : ""), stepLine(msg, 1e4)]; });
     return rows.find((r) => r[0]) ?? rows.find((r) => r[1]) ?? ["", ""];
   }
   // #251: "⚙️ 작업 중" and that step (one short line, the full line on hover) after the chips while a session works on the message; it wraps under them when the row is full.
@@ -8735,8 +8912,17 @@ export default class Inbox extends View {
     if (!v?.rxWork?.get(e.key)?.length) return null;
     const [text, full] = this.rxWorkText(v, e.key);
     const label = workChipText(v.rxWork.get(e.key).map((w) => w.who));
-    return h_flex().id(`rxw-${tlId(e.key)}`).flex_none().min_w(0).gap(5).items_center().tooltip(full || label.slice(3)).child(this.tag(t, label, "working"))
+    return h_flex().id(`rxw-${tlId(e.key)}`).flex_none().min_w(0).gap(5).items_center().tooltip(full || label.slice(3)).on_hover(this.hoverDiag("work")).child(this.tag(t, label, "working"))
+      .when(Boolean(full), (el) => el.cursor_pointer().on_mouse_down("left", stop).on_click((_e, c) => this.workToggle(e, c))) // #255: a click shows / hides the whole step line (rxWorkFull)
       .when(Boolean(text), (el) => el.child(div().min_w(0).max_w(fz(320)).truncate().text_size(fz(11)).text_color(t.dim).child(text)));
+  }
+  // #255: a click on the work chip opens / closes the whole step line under the chips; one message at a time (workOpen = its entry key).
+  workToggle(e, c) { try { c.stop_propagation?.(); } catch {} this.workOpen = this.workOpen === e.key ? null : e.key; this.ask(c, "work"); }
+  // #255: the whole step line (stepLine(msg, 1e4)) under the chips of the message whose work chip was clicked: small, dim, wrapped; null when there is none.
+  rxWorkFull(t, e, v) {
+    if (this.workOpen !== e.key || !v?.rxWork?.get(e.key)?.length) return null;
+    const full = this.rxWorkText(v, e.key)[1];
+    return full ? div().id(`rxwf-${tlId(e.key)}`).min_w(0).text_size(fz(11)).text_color(t.dim).child(full) : null;
   }
   // The picker under the message whose menu is open (right-click or the ☺ tool): the fixed set, one click each; Esc closes it.
   rxPicker(t, e) {
@@ -8749,9 +8935,9 @@ export default class Inbox extends View {
   }
   // The row's part for reactions: the chips and, when this message's menu is open, the picker. Appended to the column of a message.
   rxBlock(t, e, v) {
-    const chips = this.rxChips(t, e, v), pick = this.rxMenu === e.key ? this.rxPicker(t, e) : null;
+    const chips = this.rxChips(t, e, v), wf = chips ? this.rxWorkFull(t, e, v) : null, pick = this.rxMenu === e.key ? this.rxPicker(t, e) : null;
     if (!chips && !pick) return null;
-    return v_flex().min_w(0).gap(4).when(Boolean(chips), (el) => el.child(chips)).when(Boolean(pick), (el) => el.child(pick));
+    return v_flex().min_w(0).gap(4).when(Boolean(chips), (el) => el.child(chips)).when(Boolean(wf), (el) => el.child(wf)).when(Boolean(pick), (el) => el.child(pick));
   }
   // The ☺ hover tool and the right-click of a message open / close its picker.
   rxOpen(e, c) { this.rxMenu = this.rxMenu === e.key ? null : e.key; c.notify(); }
@@ -8989,7 +9175,7 @@ export default class Inbox extends View {
     const wb = Math.round(width / 16);
     const grew = wb !== this.winB;
     this.winW = width; this.winB = wb;
-    if (x !== this.compact || n !== this.narrow || grew) { this.compact = x; this.narrow = n; this.softNotify(cx); }
+    if (x !== this.compact || n !== this.narrow || grew) { this.compact = x; this.narrow = n; this.softNotify(cx, "size"); }
   }
 
   // #68: the room list's width now (the dragged one, kept within the window), and the grip on its right edge. A press on the grip starts a
@@ -9014,8 +9200,8 @@ export default class Inbox extends View {
   roomDragEnd(cx) {
     this.rdrag = null;
     this.ui.press = false;
-    try { setShared(ROOM_W_KEY, this.roomW); } catch {}
-    if (this.dirty && !this.ui.sel) this.softNotify(cx);
+    try { putShared(ROOM_W_KEY, this.roomW); } catch {}
+    if (this.dirty && !this.ui.sel) this.softNotify(cx, "held");
     try { cx.notify(); } catch {}
   }
 
@@ -9042,8 +9228,8 @@ export default class Inbox extends View {
   threadDragEnd(cx) {
     this.tdrag = null;
     this.ui.press = false;
-    if (this.threadW != null) { try { setShared(THREAD_W_KEY, this.threadW); } catch {} }
-    if (this.dirty && !this.ui.sel) this.softNotify(cx);
+    if (this.threadW != null) { try { putShared(THREAD_W_KEY, this.threadW); } catch {} }
+    if (this.dirty && !this.ui.sel) this.softNotify(cx, "held");
     try { cx.notify(); } catch {}
   }
 
@@ -9094,7 +9280,8 @@ export default class Inbox extends View {
     let room = null, to = null;
     try { const v = this.view(); room = v.pick || null; if (kind === "m") to = msgReplyTo((v.roots ?? []).find((x) => x.key === lead)); } catch {}
     this.nav = { ...was, section: "channel", thread: lead, threadRoom: room, threadKind: kind === "m" ? "m" : null, threadLead: kind === "m" ? to ?? "" : null }; // #219: the room the thread belongs to (view() closes it when the room on screen is another one)
-    try { this.markThread(null, true); } catch {}
+    this.tFresh = `${kind === "m" ? "m" : "t"}:${lead}`; // #255: its first draw is a short one (threadFirst)
+    try { this.markThread(null, true); } catch {} // #255: queued, no setShared during the open
     cx?.notify?.();
   }
   // #226 (D): open a message's thread (msgThreads) at the card that waits on the person (its newest open one); with no card, at its end as usual.
@@ -9111,6 +9298,21 @@ export default class Inbox extends View {
     cx?.notify?.();
   }
 
+  // #255: true on the first draw of the thread `id` just opened (openThread): that draw builds firstRows with no picture and asks for one more
+  // draw (dirty: after the redraw gap), which builds the rest and goes to the end again (tJump: the rows above the newest moved it), or to the
+  // card jumpToCard opened it at (tCard again).
+  threadFirst(id) {
+    if (this.tPart === id) { if (this.tPartCard) this.tCard = this.tPartCard; else this.tJump = true; }
+    if (this.tPart) { this.tPart = null; this.tPartCard = null; }
+    if (this.tFresh !== id) return false;
+    this.tFresh = null;
+    this.tPart = id;
+    this.tPartCard = this.tCard ?? null;
+    this.dirty = true;
+    this.dirtyWhy ||= "thread-rest";
+    return true;
+  }
+
   // #219: one leader's thread as the body of a channel: a header (← 채널, the name, its status, 들여다보기), the thread's items oldest first (cards keep their
   // answer buttons), and the thread's own input at the bottom (its draft is its own; a send goes to the leader through the PO).
   threadView(t, v, cx) {
@@ -9124,15 +9326,17 @@ export default class Inbox extends View {
     const room = `${v.pick}\u0001t:${lead}`; // the "이전 보기" counter of this thread (like a room's)
     const cap = this.lastCap = MAX_ENTRIES + (this.moreN.get(room) ?? 0);
     const rows = all.filter((e, i) => i >= all.length - cap || e.waiting); // only the newest are drawn (each redraw rebuilds every bubble); a waiting card always is
-    const items = groupTimeline(rows);
+    const first = this.threadFirst(`t:${lead}`); // #255
+    const items = groupTimeline(first ? firstRows(rows) : rows);
     if (all.length > rows.length) items.unshift({ who: "more", key: `more|${room}`, n: all.length - rows.length, room });
     const inb = this.nav?.section === "inbox"; // opened from the Inbox: the list is beside it (wide) or it replaced the list (a back button)
     const chName = this.chCur(v).sel?.name ?? "";
     this.tLast = items.length; // #226: the end sentinel below (not the last row: a row taller than the list would show its top)
     const side = !inb && this.threadBeside(); // #225: the right side pane: a fixed-height header with a close icon instead of the "← 채널" button
     this.inPane = true;
+    this.noPics = first; // #255: no picture on the first draw (its box keeps the size)
     let trows;
-    try { trows = items.map((e) => this.entryRow(t, e, v, cx)); } finally { this.inPane = false; }
+    try { trows = items.map((e) => this.entryRow(t, e, v, cx)); } finally { this.inPane = false; this.noPics = false; }
     this.threadFollow(tlKey(`${v.pick}~t:${lead}`, all), cx);
     return v_flex().id("thread-view").flex_1().min_h(0).min_w(0)
       .on_drop((ev, c) => { try { c.stop_propagation(); } catch {} return this.dropPics(ev?.paths, c); }) // #253: a drop anywhere in an open thread joins its composer (the one chat box), like the room's chat area
@@ -9166,7 +9370,8 @@ export default class Inbox extends View {
     const room = `${v.pick}\u0001m:${key}`; // the "이전 보기" counter of this thread
     const cap = this.lastCap = MAX_ENTRIES + (this.moreN.get(room) ?? 0);
     const rows = all.filter((e, i) => i >= all.length - cap || e.waiting);
-    const items = groupTimeline(rows);
+    const first = this.threadFirst(`m:${key}`); // #255
+    const items = groupTimeline(first ? firstRows(rows, THREAD_FIRST_N, th?.root?.key ?? null, this.tCard ?? null) : rows);
     if (all.length > rows.length) items.unshift({ who: "more", key: `more|${room}`, n: all.length - rows.length, room });
     const inb = this.nav?.section === "inbox";
     const chName = this.chCur(v).sel?.name ?? "";
@@ -9176,6 +9381,7 @@ export default class Inbox extends View {
     // bubbles at the end (the "작업 중…" line under that message is the one place that says an agent works on it)
     const mk = th ? (th.mine === undefined ? th.root : th.mine)?.key ?? null : null;
     this.inPane = true;
+    this.noPics = first; // #255: no picture on the first draw (its box keeps the size)
     const trows = [];
     let cardAt = null; // #226 (D): the row of the card jumpToCard asked for
     try {
@@ -9186,7 +9392,7 @@ export default class Inbox extends View {
         if (!put && mk && e.key === mk) { const s = this.paneStatus(t, th, v); if (s) trows.push(s); put = true; }
       }
       if (!put && th) { const s = this.paneStatus(t, th, v); if (s) trows.push(s); } // no message of the person shown (a "lead" thread): at the end
-    } finally { this.inPane = false; }
+    } finally { this.inPane = false; this.noPics = false; }
     this.tLast = trows.length; // the index of the end sentinel
     this.threadFollow(tlKey(`${v.pick}~m:${key}`, all), cx, cardAt);
     const chip = to
@@ -9228,7 +9434,7 @@ export default class Inbox extends View {
     const typers = open || shown ? [] : this.holdTypers(v, th);
     const act = typers.length ? `작업 중… ${typers.map((x) => this.activityOf(x)).find(Boolean) ?? ""}`.trim() : "";
     if (shown && st === "work") chip = null;
-    const actEl = () => div().id(`rm-act-${id}`).min_w(0).truncate().text_size(fz(11)).text_color(t.dim).child(act);
+    const actEl = () => div().id(`rm-act-${id}`).min_w(0).truncate().text_size(fz(11)).text_color(t.dim).tooltip(act).on_hover(this.hoverDiag("act")).child(act); // #255: the whole line on hover (it is cut to the width)
     if (!chip && !n && !act) return div().id(`rm-${id}`).flex_none();
     const line = h_flex().id(`rm-${id}`).min_w(0).px(6).py(3).gap(6).items_center().rounded(6).cursor_pointer().on_mouse_down("left", stop)
       .hover((x) => x.bg(t.hover)).on_click((_e, c) => this.jumpToCard(th, c)).tooltip(th?.open?.length ? "눌러서 스레드의 카드로 가기" : "눌러서 이 메시지의 스레드 열기")
@@ -9388,7 +9594,7 @@ export default class Inbox extends View {
           .child(v_flex().flex_none().w(width).max_w(cap ?? "75%").min_w(0).gap(6).when(bad, (x) => x.pl(8).border_l(2).border_color(t.blocked)).text_size(fz(12.5)).text_color(t.foreground)
             .children(bp.imgs.map((p, i) => div().id(`${id}-img${i}`).flex_none().w(sizes[i].w).h(sizes[i].h).rounded(6).overflow_hidden().cursor_pointer().on_mouse_down("left", stop)
               .on_click(() => openFile(p)).tooltip("눌러서 그림 열기")
-              .child(image(imgRel(root, p)).w(sizes[i].w).h(sizes[i].h)))) // image() loads only paths under the app folder: data/inbox/img/<file>
+              .child(this.noPics ? div().size_full().bg(t.raised) : image(imgRel(root, p)).w(sizes[i].w).h(sizes[i].h)))) // image() loads only paths under the app folder: data/inbox/img/<file>; #255: a thread's first draw decodes none
             .children(bp.files.map((x, i) => h_flex().id(`${id}-file${i}`).flex_none().min_w(0).h(fz(30)).pl(4).pr(8).gap(6).items_center().rounded(8).bg(t.raised).border(1).border_color(t.border).cursor_pointer().on_mouse_down("left", stop)
               .hover((z) => z.bg(t.hover)).on_click(() => revealFile(x.path)).tooltip("눌러서 폴더에서 보기")
               .child(this.fileBadge(t, x.name))
@@ -9516,7 +9722,7 @@ export default class Inbox extends View {
     const crew = x.who.startsWith("m:") || x.who.startsWith("s:"); // #171: a team member or a subagent: its own role avatar and name
     const color = po ? t.working : crew ? roleTint(t, x.role) : tint(t, x.who.slice(2));
     const isSub = x.who.startsWith("s:");
-    let step = x.addr && !isSub ? this.steps.get(x.addr)?.msg ?? "" : ""; // #171: the current step (hc status.msg), "" when none was read
+    let step = x.addr && !isSub ? this.stepOf(x.addr) : ""; // #171: the current step (hc status.msg), "" when none was read
     let subLine = ""; // #171: a leader's terminal also says which subagents it runs right now
     if (x.addr && !isSub && !crew) {
       const run = subRunning(this.subs, x.addr, Date.now());
@@ -9549,11 +9755,11 @@ export default class Inbox extends View {
 
   render(cx) {
     const t0 = Date.now();
-    this.rOpen = t0; // #181: breadcrumb: still set when the host cut this draw off (see pinTick)
+    this.rOpen = t0; this.rWhy = this.drawWhy(t0); this.whyQ = ""; whyCount(this.whys ??= {}, this.rWhy); // #181: breadcrumb: still set when the host cut this draw off (see pinTick); #255: why this draw happens (counted, named on a cut)
     let out;
-    hostSnap.on = true; hostSnap.terms = this.hTerms ?? null; hostSnap.spaces = this.hSpaces ?? null; // #250: this draw reads its view's copies
+    hostSnap.on = true; hostSnap.terms = this.hTerms ?? null; hostSnap.spaces = this.hSpaces ?? null; drawStart(); // #250: this draw reads its view's copies; #255: and keeps its answers (DRAW)
     try { out = this.full(cx); }
-    catch (e) { this.rOpen = 0; this.diag(`render threw: ${cutHead(String(e?.stack ?? e?.message ?? e).replace(/\s+/g, " "), 400)} (text views so far=${this.tvN ?? 0})`); throw e; } finally { hostSnap.on = false; hostSnap.terms = null; hostSnap.spaces = null; } // #183: say WHAT broke the draw (it is not a "cut off")
+    catch (e) { this.rOpen = 0; this.diag(`render threw: ${cutHead(String(e?.stack ?? e?.message ?? e).replace(/\s+/g, " "), 400)} (text views so far=${this.tvN ?? 0})`); throw e; } finally { hostSnap.on = false; hostSnap.terms = null; hostSnap.spaces = null; drawEnd(); } // #183: say WHAT broke the draw (it is not a "cut off")
     this.rOpen = 0;
     const ms = Date.now() - t0;
     if (ms >= SLOW_DRAW_MS) this.diag(`slow draw: ${ms}ms building the view (script side; ${this.tvN ?? 0} text views so far)`); // evidence for the "interrupted" warning: how long the script takes per redraw
@@ -9570,6 +9776,7 @@ export default class Inbox extends View {
     this.guardAll();
     this.shellOn = false; // #233: set again by mainShell
     this.kbDrawn = new Set(); // #233: the text states drawn in this draw (a box no longer drawn does not hold the keyboard back)
+    this.stepSeen = new Set(); // #255: the step lines this draw reads (stepOf)
     Promise.resolve().then(() => { // once per draw (only when the count changed or 10s passed, so a busy desk does not flood the file)
       const now = Date.now();
       if (this.tvLast !== this.tvN || now - (this.tvLogAt ?? 0) > 10000) { this.tvLast = this.tvN; this.tvLogAt = now; this.diag(`draw: ${this.tvN} selectable TextView(s)`, cx); }
@@ -9579,6 +9786,7 @@ export default class Inbox extends View {
     this.phTl = 0;
     const v = this.view();
     this.syncRoom(v.pick); // the room can move by itself (a closed PO, the first pick): the box follows it
+    this.drawN = (this.drawN ?? 0) + 1; // #255: counted for hoverDiag
     this.drawnAt = Date.now(); // a draw happened (also the shell below): drawing() stays true, so markSeen / markThread keep running
     if (this.mained && !v.solo && !this.mainNeedsRoom(v)) return this.mainShell(t, v, cx); // #219: the Agents panel, the Inbox view, a thread or a channel with no PO: no room column to build
     const tv1 = Date.now();
@@ -9650,7 +9858,7 @@ export default class Inbox extends View {
     const lines = v_flex().id("inbox-list").flex_1().min_h(0).overflow_y_scrollbar().mode("always")
       .on_mouse_down("left", (e, c) => { this.listDown(e); this.ui.press = true; this.ui.pressAt = Date.now(); this.dropSel(); c.stop_propagation(); })
       .on_mouse_up("left", () => { this.ui.press = false; })
-      .on_mouse_down_out((_e, c) => { this.ui.press = false; if (this.ui.sel) this.dropSel(); if (this.dirty) this.softNotify(c); })
+      .on_mouse_down_out((_e, c) => { this.ui.press = false; if (this.ui.sel) this.dropSel(); if (this.dirty) this.softNotify(c, "held"); })
       .when(Boolean(this.scroll), (el) => el.track_scroll(this.scroll)).children(blocks);
     // #72: the round jump-to-newest button in the list's bottom-right corner (inside the list's own box: it never reaches the input below), shown only
     // while the view is scrolled up from the end. The list itself is unchanged inside this box.
@@ -9755,7 +9963,7 @@ export default class Inbox extends View {
         const log = (this.rowLog ??= new Map()), now = Date.now();
         if (now - (log.get(key) ?? 0) >= ROW_LOG_MS) { log.set(key, now); this.diag(`row height fell: ${this.diagId(key)} ${Math.round(prev)} -> ${Math.round(h)} (pinned ${Boolean(this.pin?.pinned)}${f.go ? ", re-anchor" : ""})`); }
       }
-      if (f.go && this.scroll) { this.scroll.scroll_to_item(this.lastIdx); try { cx.notify(); } catch {} }
+      if (f.go && this.scroll) { this.scroll.scroll_to_item(this.lastIdx); this.noteReq?.("row-size"); try { cx.notify(); } catch {} }
     } catch {}
   }
 }

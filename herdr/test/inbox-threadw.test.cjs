@@ -37,7 +37,7 @@ test("wiring: a grip before the pane, the pane and the bubble cap use the dragge
   assert.match(MAIN, /id\("thread-grip"\)[^\n]*cursor_col_resize\(\)/);
   assert.match(MAIN, /pointer\(e, cx\) \{\n    if \(this\.rdrag\) \{ this\.roomDrag\(e, cx\); return; \}\n    if \(this\.tdrag\) \{ this\.threadDrag\(e, cx\); return; \}/);
   assert.match(MAIN, /pointerUp\(cx, e\) \{\n(?:    [^\n]*pressOut[^\n]*\n)*    if \(this\.rdrag\) \{ this\.roomDragEnd\(cx\); return; \}\n    if \(this\.tdrag\) \{ this\.threadDragEnd\(cx\); return; \}/);
-  assert.match(MAIN, /setShared\(THREAD_W_KEY, this\.threadW\)/);
+  assert.match(MAIN, /putShared\(THREAD_W_KEY, this\.threadW\)/);
   assert.match(MAIN, /return bubbleCap\(this\.threadWidthNow\(\), minInner\)/);
   assert.equal(/\.w\(THREAD_W\)/.test(MAIN), false, "no fixed pane width is left");
 });
@@ -47,7 +47,7 @@ function drive(over = {}) {
   const grab = (head, next) => { const a = MAIN.indexOf(head); return MAIN.slice(a, MAIN.indexOf(next, a)); };
   const src = `({ ${grab("  threadColW() {", "  threadWidthNow() {")}, ${grab("  threadWidthNow() {", "  threadGrip(t) {")}, ${grab("  threadDrag(e, cx) {", "  threadDragEnd(cx) {")}, ${grab("  threadDragEnd(cx) {", "\n  // The most px a message bubble")} })`;
   const saved = [];
-  const g = { threadWidth: I.threadWidth, chatColW: I.chatColW, setShared: (k, v) => saved.push([k, v]), THREAD_W_KEY: I.THREAD_W_KEY, THREAD_W: 380, SLIM_W: 52 };
+  const g = { threadWidth: I.threadWidth, chatColW: I.chatColW, putShared: (k, v) => saved.push([k, v]), THREAD_W_KEY: I.THREAD_W_KEY, THREAD_W: 380, SLIM_W: 52 };
   const m = new Function(...Object.keys(g), `return ${src};`)(...Object.values(g));
   // a 1368px window with a 168px room list: a 1200px chat column
   const v = { tdrag: { x: 800, w: 380 }, threadW: null, winW: 1368, narrow: false, windowed: false, roomWidthNow: () => 168, ui: { press: true }, dirty: false, softNotify() {}, ...m, ...over };
