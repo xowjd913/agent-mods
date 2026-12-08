@@ -180,6 +180,7 @@ $env:AGENT_MODS_REF = 'feature/x'
   - `memo`: `tabs-mine`
 - 남은 모드가 쓰는 모드는 지우지 않습니다.
   - 예: `work`가 설치돼 있으면 `--remove wt-menu`는 아무것도 지우지 않고, 함께 지울 이름을 알려 줍니다.
+  - 쓰는 모드를 같이 넘기면(`--remove wt-menu,work,prs`) 한 번에 모두 지웁니다. 설정 창의 `함께 제거`가 이렇게 돌립니다.
 - `--remove`(Windows는 `-Remove`)는 고른 모드 폴더를 지우고, 그 모드가 바꾼 레이아웃 블록을 되돌립니다.
   - 모드 폴더 밖의 예약 기록, PRs `옆에 열기` 기록, 캐시는 남습니다([데이터가 저장되는 곳](#데이터가-저장되는-곳)).
 
@@ -270,7 +271,7 @@ Get-ChildItem (Join-Path $H 'mods') -Directory |
 1. **모드 복사**: `herdr/mods/<모드>/`를 `<설정 폴더>/mods/<모드>/`에 복사합니다.
    - `.installed-by-herdr-installer` 표시 파일을 남깁니다.
    - 표시가 없는 같은 이름 폴더는 직접 만든 모드로 보고 덮어쓰지 않습니다.
-   - `settings`를 복사할 때 설치 출처를 `<설정 폴더>/mods/settings/.source.json`에 적습니다. 저장소에서 돌렸으면 `{"kind":"local","dir":"<저장소의 herdr 폴더>"}`, 원격 한 줄로 돌렸으면 `{"kind":"remote","ref":"<AGENT_MODS_REF>"}`입니다. 설정 창의 모드 칸이 이 출처의 설치기를 돌립니다(`main`으로 못 박지 않음). 원격 실행에서만 스크립트가 `--ref`를 `install.cjs`에 넘깁니다.
+   - `settings`를 복사할 때 설치 출처를 `<설정 폴더>/mods/settings/.source.json`에 적습니다. 저장소에서 돌렸으면 `{"kind":"local","dir":"<저장소의 herdr 폴더>"}`, 원격 한 줄로 돌렸으면 `{"kind":"remote","ref":"<AGENT_MODS_REF>"}`입니다. 설정 창의 모드 칸이 이 출처의 설치기를 돌립니다(`main`으로 못 박지 않음). 원격 실행에서만 스크립트가 `--ref`를 `install.cjs`에 넘깁니다. `--remove`도 원격 실행이면 `--ref`를 넘겨, 설정 창이 지워진 브랜치 대신 `main`으로 돌렸을 때 기록이 실제로 돌린 브랜치를 따릅니다(`settings`를 지우거나 막힌 제거면 적지 않음).
    - `inbox`는 Claude Code 설정(`~/.claude/settings.json`)에 리더 보고 훅 한 줄도 더합니다(다른 훅은 그대로 두고, 쓰기 전에 백업하며, `--remove inbox`가 우리 줄만 뺍니다). 이미 켜진 중재자 세션은 다시 시작해야 합니다. 규칙은 [inbox](../docs/mods/inbox.md#리더-보고-훅)에 있습니다.
 2. **레이아웃 만들기**: `dashboard` 레이아웃이 없으면 실행 중인 앱에 `herdr-app do layout.clone`을 보냅니다.
    - `main`을 복제하고, 그 레이아웃으로 바꿉니다.

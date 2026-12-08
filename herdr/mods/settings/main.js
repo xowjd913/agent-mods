@@ -7,7 +7,8 @@
 // (프로필 파일을 inbox의 loadProfile로 검사한 뒤 백업하고 한 번에 바꾼다), 이 창은 herdr `exec`로 부르기만 한다.
 // `리소스 모니터` 칸(#214)은 상태 줄 resource-monitor의 갱신 간격(5·10·30·60초, 기본 10초)을 공유 값(settings.resourceRefreshSec)에 올린다.
 // 설치·제거는 `모드` 칸에서 한다.
-// `모드` 칸은 README의 설치 한 줄(curl | sh, Windows는 PowerShell)을 herdr `exec`로 돌려 설치·제거한다(기본 모드는 제거하지 않는다).
+// `모드` 칸은 설치기(install.sh, Windows는 install.ps1)를 herdr `exec`로 돌려 설치·제거한다(기본 모드는 제거하지 않는다).
+// 원격 설치기는 임시 파일로 받아 돌리고, 기록된 브랜치를 못 받으면 main에서 돌린다(#238). 다른 모드가 쓰는 모드는 쓰는 모드까지 함께 지운다.
 import { View, div, svg } from "gpui-kit";
 import { v_flex, h_flex, InputState, Input } from "gpui-base";
 import { theme, props, openOverlay, closeOverlay, setShared, appHome, readTextFile, exec, window, shared, settings } from "herdr";
@@ -86,10 +87,17 @@ const usersOf = (name, installed) => {
   };
   return MODS.map((m) => m.name).filter((m) => m !== name && installed?.[m] === true && need(m).has(name));
 };
+// name을 지울 때 함께 지울 모드(name을 쓰는 설치된 모드)와, 지울 수 없으면 그 까닭. 지울 수 없는 모드가 name을 쓰면 함께 지울 수 없으니 name도 막는다.
+const removePlan = (name, installed) => {
+  const users = KEEP[name] ? [] : usersOf(name, installed);
+  const keepUser = users.find((u) => KEEP[u]);
+  return { users, keep: KEEP[name] ?? (keepUser ? `${keepUser}이(가) 이 모드를 씁니다. ${KEEP[keepUser]}` : null) };
+};
 // 설치기가 막았을 때 남기는 "A 이(가) B 을(를) 씁니다." 줄에서 막은 모드 이름들을 꺼낸다(Windows는 막아도 종료 코드가 0이라 출력으로 본다).
 const blockedBy = (r) => [...new Set(`${r.stdout ?? ""}\n${r.stderr ?? ""}`.split("\n").map((l) => l.trim().match(/^(\S+) 이\(가\) .+ 을\(를\) 씁니다\.$/)?.[1]).filter(Boolean))];
 // 설치기 출처. install.cjs가 설치할 때 settings 모드 폴더의 .source.json에 남긴다.
-//   원격(curl|sh, irm): { kind: "remote", ref }  /  저장소 복제본: { kind: "local", dir }  /  기록 없음: 직접 돌리지 않는다(명령 복사만).
+//   원격(curl|sh, irm): { kind: "remote", ref }  /  저장소 복제본: { kind: "local", dir }
+//   복제본 폴더가 없어짐: { kind: "gone", dir } → 원격 main에서 돌린다  /  기록 없음: 직접 돌리지 않는다(명령 복사만).
 const REPO_RAW = "https://raw.githubusercontent.com/xowjd913/agent-mods";
 const REF_RE = /^[A-Za-z0-9][A-Za-z0-9._/-]{0,99}$/;
 const isWin = () => { try { return window()?.platform === "windows"; } catch { return false; } };
@@ -108,8 +116,10 @@ const readSource = async (home) => {
   } catch {}
   return null;
 };
-const canRun = (src) => src?.kind === "local" || src?.kind === "remote";
-const sourceText = (src) => (src?.kind === "local" ? `로컬 ${src.dir}` : src?.kind === "remote" ? `원격 ${src.ref}` : "알 수 없음");
+const canRun = (src) => src?.kind === "local" || src?.kind === "remote" || src?.kind === "gone";
+const sourceText = (src) => (src?.kind === "local" ? `로컬 ${src.dir}` : src?.kind === "remote" ? `원격 ${src.ref}` : src?.kind === "gone" ? "원격 main" : "알 수 없음");
+// 원격으로 돌릴 때 먼저 받아 볼 브랜치. 복제본 폴더가 없어졌으면 main이다.
+const remoteRef = (src) => (src?.kind === "remote" ? src.ref : "main");
 // 터미널에서 직접 돌릴 한 줄. 출처를 모르면 README의 main 한 줄이다(어느 버전이 깔릴지 모르는 줄이라 직접 돌리지 않는다).
 const copyCmd = (src, action, mod) => {
   const flag = (action === "remove" ? "Remove" : "Add");
@@ -119,16 +129,37 @@ const copyCmd = (src, action, mod) => {
   if (isWin()) return `${src?.kind === "remote" ? `$env:AGENT_MODS_REF=${psq(ref)}; ` : ""}& ([scriptblock]::Create((irm ${raw}/install.ps1))) -${flag} ${mod}`;
   return `curl -fsSL ${raw}/install.sh | ${src?.kind === "remote" ? `AGENT_MODS_REF=${ref} ` : ""}sh -s -- --${action} ${mod}`;
 };
-// 설치기를 이 컴퓨터에서 돌린다. 설치한 출처 그대로(복제본이면 그 스크립트, 원격이면 기록된 브랜치의 한 줄)이고, HERDR_APP_HOME을 이 Herdr 설정 폴더로 맞춰 같은 곳을 고친다.
-const runInstaller = (src, action, mod, home) => {
+// 원격 설치기를 임시 파일로 받아 돌리는 셸 조각(인자: 브랜치, 설치기 인자들). curl을 sh에 바로 잇지 않는다:
+// 이으면 내려받기가 실패해도 sh가 0으로 끝나 성공처럼 보였다(#238). 브랜치를 못 받으면 main을 받고, 둘 다 못 받으면 3으로 끝낸다.
+// [installer]로 시작하는 줄은 설정 창이 읽는 표시다(영문이라 Windows에서 글자가 깨지지 않는다).
+const FETCH_SH = [
+  `d=$(mktemp -d) || exit 1; trap 'rm -rf "$d"' EXIT; ref=$1; shift`,
+  `if ! curl -fsSL "${REPO_RAW}/$ref/herdr/install.sh" -o "$d/run.sh"; then`,
+  `  if [ "$ref" = main ] || ! curl -fsSL "${REPO_RAW}/main/herdr/install.sh" -o "$d/run.sh"; then echo "[installer] download-failed $ref"; exit 3; fi`,
+  `  echo "[installer] fallback-main $ref"; ref=main`,
+  `fi`,
+  `AGENT_MODS_REF=$ref sh "$d/run.sh" "$@"`,
+].join("\n");
+// Windows에서 같은 일을 하는 PowerShell 명령. names는 이미 따옴표를 친 모드 이름 목록('a','b')이다.
+const fetchPs = (home, ref, flag, names) => [
+  `$env:HERDR_APP_HOME=${psq(home)}`, `$ref=${psq(ref)}`, `$u=${psq(REPO_RAW)}`, `$s=$null`, `$e=''`,
+  `try { $s = irm "$u/$ref/herdr/install.ps1" -ErrorAction Stop } catch { $e = $_.Exception.Message }`,
+  `if ($null -eq $s -and $ref -ne 'main') { try { $s = irm "$u/main/herdr/install.ps1" -ErrorAction Stop; Write-Output "[installer] fallback-main $ref"; $ref = 'main' } catch { $e = $_.Exception.Message } }`,
+  `if ($null -eq $s) { Write-Output "[installer] download-failed $ref"; Write-Output $e; exit 3 }`,
+  `$env:AGENT_MODS_REF=$ref`,
+  `& ([scriptblock]::Create($s)) -${flag} ${names}`,
+].join("; ");
+// 설치기를 이 컴퓨터에서 돌린다. 복제본이면 그 스크립트, 원격(또는 복제본이 없어짐)이면 받은 설치기다. mods는 한 번에 넘길 모드 이름들이고,
+// HERDR_APP_HOME을 이 Herdr 설정 폴더로 맞춰 같은 곳을 고친다. 원격 실행은 설치기가 실제로 쓴 브랜치를 출처 기록에 남긴다.
+const runInstaller = (src, action, mods, home) => {
   const flag = action === "remove" ? "Remove" : "Add";
   if (isWin()) {
-    const pre = `$env:HERDR_APP_HOME=${psq(home)}; `;
-    if (src.kind === "local") return exec("powershell.exe", ["-NoProfile", "-ExecutionPolicy", "Bypass", "-Command", `${pre}& ${psq(src.script)} -${flag} ${mod}`], { timeout: 600000 });
-    return exec("powershell.exe", ["-NoProfile", "-Command", `${pre}$env:AGENT_MODS_REF=${psq(src.ref)}; & ([scriptblock]::Create((irm ${rawOf(src.ref)}/install.ps1))) -${flag} ${mod}`], { timeout: 600000 });
+    const names = mods.map(psq).join(",");
+    if (src.kind === "local") return exec("powershell.exe", ["-NoProfile", "-ExecutionPolicy", "Bypass", "-Command", `$env:HERDR_APP_HOME=${psq(home)}; & ${psq(src.script)} -${flag} ${names}`], { timeout: 600000 });
+    return exec("powershell.exe", ["-NoProfile", "-Command", fetchPs(home, remoteRef(src), flag, names)], { timeout: 600000 });
   }
-  if (src.kind === "local") return exec("env", [`HERDR_APP_HOME=${home}`, "sh", src.script, `--${action}`, mod], { timeout: 600000 });
-  return exec("env", [`HERDR_APP_HOME=${home}`, `AGENT_MODS_REF=${src.ref}`, "sh", "-c", `curl -fsSL ${rawOf(src.ref)}/install.sh | sh -s -- --${action} ${mod}`], { timeout: 600000 });
+  if (src.kind === "local") return exec("env", [`HERDR_APP_HOME=${home}`, "sh", src.script, `--${action}`, mods.join(",")], { timeout: 600000 });
+  return exec("env", [`HERDR_APP_HOME=${home}`, "sh", "-c", FETCH_SH, "sh", remoteRef(src), `--${action}`, mods.join(",")], { timeout: 600000 });
 };
 // 도는 중 표시는 창을 닫았다 열어도 남도록 공유 값에 둔다. 10분이 지난 표시는 죽은 것으로 보고 무시한다.
 const BUSY_KEY = "settings.busy";
@@ -180,7 +211,28 @@ const REFRESH_DEFAULT = 10;
 const refreshSec = (v) => (REFRESH_CHOICES.includes(v) ? v : REFRESH_DEFAULT);
 const FONT_SAMPLE = "리더 보고를 채팅처럼 봅니다 · Aa 가나다 0123";
 const NAMES_SHARED = "inbox.names"; // 모드들이 따르는 이름 규칙(NAMES 블록의 공유 값). 저장하면 여기에 바로 올려 열린 패널이 다음 갱신에 따른다
-const lastLine = (r) => [...String(r.stderr || "").split("\n"), ...String(r.stdout || "").split("\n")].map((l) => l.trim()).filter(Boolean).pop() ?? "";
+const lastLine = (r) => [...String(r.stderr || "").split("\n"), ...String(r.stdout || "").split("\n")].map((l) => l.trim()).filter((l) => l && !l.startsWith("[installer]")).pop() ?? "";
+// 설치기 결과를 한 줄로. 까닭 순서: 내려받기 실패 → 다른 모드가 써서 막힘 → 끝났는데 모드가 남음 → 성공 → 그 밖의 실패.
+//   left는 끝난 뒤에도 mod.json이 남은 모드들이다(Windows 설치기는 막혀도 0으로 끝나고 한국어 줄이 깨져 올 수 있다).
+const resultOf = ({ action, src, mods, r, stuck = [], left = [] }) => {
+  const all = `${r.stdout ?? ""}\n${r.stderr ?? ""}`;
+  const out = lastLine(r);
+  const ref = remoteRef(src);
+  const fellBack = /^\[installer\] fallback-main\b/m.test(all);
+  const noScript = /^\[installer\] download-failed\b/m.test(all);
+  if (noScript || all.includes("저장소를 내려받지 못했습니다")) {
+    const what = noScript ? (ref === "main" ? "main 브랜치" : `${ref} 브랜치와 main 모두`) : `${fellBack ? "main" : ref} 브랜치의 저장소`;
+    return { ok: false, text: `설치기를 내려받지 못했습니다(${what}). 네트워크를 확인하세요${out ? `: ${out.slice(0, 100)}` : ""}` };
+  }
+  if (stuck.length) return { ok: false, text: `이 모드를 쓰는 모드가 있어 아무것도 지우지 않았습니다. ${stuck.join(", ")} 모드를 먼저 지우세요.` };
+  if (left.length) return { ok: false, text: `제거되지 않았습니다: ${left.join(", ")}이(가) 그대로 있습니다${out ? ` (${out.slice(0, 100)})` : ""}` };
+  if (r.code === 0) {
+    const done = action === "remove" ? `제거했습니다${mods.length > 1 ? `(${mods.join(", ")})` : ""}` : "설치했습니다";
+    const why = fellBack ? `${ref} 브랜치를 받지 못해 main에서 돌렸습니다. ` : src?.kind === "gone" ? "출처 폴더가 없어 main에서 돌렸습니다. " : "";
+    return { ok: true, text: `${done}. ${why}적용하려면 Herdr를 다시 시작하세요.${out ? ` (${out.slice(0, 90)})` : ""}` };
+  }
+  return { ok: false, text: `실패했습니다(${r.code}): ${out.slice(0, 140) || "출력 없음"}` };
+};
 
 const safeProps = () => { try { return props() ?? {}; } catch { return {}; } };
 // 창을 끌 때 쓰는 눌림은 모드가 처리하는 컨트롤에서 멈춘다.
@@ -278,8 +330,9 @@ export default class Settings extends View {
       }));
   }
 
-  // 설치기를 돌린다. 끝나면 설치 여부를 다시 읽고, 모드를 바꿨으니 Herdr를 다시 시작하라고 알린다.
-  run(cx, action, name) {
+  // 설치기를 돌린다. mods는 한 번에 넘길 모드들(함께 지우기면 name과 그것을 쓰는 모드들)이고, 결과는 name 줄에 보인다.
+  // 끝나면 설치 여부와 출처를 다시 읽고, 모드를 바꿨으니 Herdr를 다시 시작하라고 알린다.
+  run(cx, action, name, mods = [name]) {
     const src = this.source;
     if (busyNow() || !canRun(src)) return;
     setBusy({ name, action, at: Date.now() });
@@ -288,23 +341,17 @@ export default class Settings extends View {
     cx.notify();
     const home = String(appHome() ?? "");
     let started;
-    try { started = Promise.resolve(runInstaller(src, action, name, home)); } catch (e) { started = Promise.reject(e); }
+    try { started = Promise.resolve(runInstaller(src, action, mods, home)); } catch (e) { started = Promise.reject(e); }
     started.then(async (r) => {
       const stuck = action === "remove" ? blockedBy(r) : [];
-      // Windows 설치기는 막혀도 종료 코드 0이고 한국어 줄이 깨져 올 수 있어, 제거가 성공으로 보이면 mod.json이 정말 없어졌는지 본다.
-      let left = false;
+      // 제거가 0으로 끝났으면 mod.json이 정말 없어졌는지 본다(Windows 설치기는 막혀도 0이다).
+      const left = [];
       if (action === "remove" && r.code === 0 && !stuck.length) {
-        try { left = (await readTextFile(`${home}/mods/${name}/mod.json`)) != null; } catch { left = false; }
+        for (const m of mods) {
+          try { if ((await readTextFile(`${home}/mods/${m}/mod.json`)) != null) left.push(m); } catch {}
+        }
       }
-      const ok = r.code === 0 && !stuck.length && !left;
-      const out = lastLine(r);
-      this.result[name] = stuck.length
-        ? { ok: false, text: `이 모드를 쓰는 모드가 있어 아무것도 지우지 않았습니다. ${stuck.join(", ")} 모드를 먼저 지우세요.` }
-        : left
-        ? { ok: false, text: `제거되지 않았습니다. 이 모드를 쓰는 모드가 설치돼 있을 수 있습니다${lastLine(r) ? `: ${lastLine(r).slice(0, 100)}` : ""}` }
-        : ok
-        ? { ok, text: `${action === "remove" ? "제거했습니다" : "설치했습니다"}. 적용하려면 Herdr를 다시 시작하세요.${out ? ` (${out.slice(0, 90)})` : ""}` }
-        : { ok, text: `실패했습니다(${r.code}): ${out.slice(0, 140) || "출력 없음"}` };
+      this.result[name] = resultOf({ action, src, mods, r, stuck, left });
     }, (e) => {
       this.result[name] = { ok: false, text: `설치기를 시작하지 못했습니다: ${String(e?.message ?? e).slice(0, 140)}` };
     }).finally(() => { setBusy(null); this.load(cx); cx.notify(); });
@@ -326,29 +373,28 @@ export default class Settings extends View {
     };
     const actions = h_flex().gap(6).items_center().flex_wrap();
     const src = sourceText(this.source);
-    const keep = KEEP[m.name];
-    const users = on && !keep ? usersOf(m.name, this.installed) : [];
+    const { users, keep } = on ? removePlan(m.name, this.installed) : { users: [], keep: null };
+    const gone = [m.name, ...users]; // 제거하면 함께 지울 모드들
     if (busyHere) actions.child(div().text_size(11).text_color(t.muted).child(busy.action === "remove" ? "제거하는 중…" : "설치하는 중…"));
     else if (busy) actions.child(div().text_size(11).text_color(t.dim).child(busyText(busy)));
     else if (on && !ask && keep) actions.child(div().text_size(11).text_color(t.dim).child(`제거할 수 없습니다: ${keep}`));
-    else if (on && !ask && users.length) actions.child(div().text_size(11).text_color(t.dim).child(`${users.join(", ")} 모드를 먼저 지우세요(그 모드가 이 모드를 씁니다)`));
     if (!busy && run) {
       if (ask === "add") {
         actions.child(div().text_size(11).text_color(t.muted).child(`${m.name}을(를) 설치할까요? 설치된 모드 전체를 ${src}에서 다시 복사합니다.`))
           .child(btn("mod-add-yes", "설치", (cx) => this.run(cx, "add", m.name)))
           .child(btn("mod-add-no", "취소", (cx) => { this.confirm = null; cx.notify(); }));
       } else if (ask === "remove") {
-        actions.child(div().text_size(11).text_color(t.muted).child(`${m.name}을(를) 제거할까요? (설치기 출처: ${src})`))
-          .child(btn("mod-remove-yes", "제거", (cx) => this.run(cx, "remove", m.name), "danger"))
+        const q = users.length ? `${m.name}을(를) 지우면 이 모드를 쓰는 ${users.join(", ")}도 함께 지웁니다. 함께 제거할까요?` : `${m.name}을(를) 제거할까요?`;
+        actions.child(div().text_size(11).text_color(t.muted).child(`${q} (설치기 출처: ${src})`))
+          .child(btn("mod-remove-yes", users.length ? "함께 제거" : "제거", (cx) => this.run(cx, "remove", m.name, gone), "danger"))
           .child(btn("mod-remove-no", "취소", (cx) => { this.confirm = null; cx.notify(); }));
       } else if (on === false) actions.child(btn("mod-add", "설치", (cx) => { this.confirm = { name: m.name, action: "add" }; cx.notify(); }));
-      else if (on && !keep && !users.length) actions.child(btn("mod-remove", "제거", (cx) => { this.confirm = { name: m.name, action: "remove" }; cx.notify(); }));
+      else if (on && !keep) actions.child(btn("mod-remove", "제거", (cx) => { this.confirm = { name: m.name, action: "remove" }; cx.notify(); }));
     }
     // 직접 돌리지 못하거나(출처 기록 없음) 돌렸는데 실패했으면 터미널에서 돌릴 한 줄을 복사한다.
-    // 제거할 수 없거나 다른 모드가 쓰는 모드는 제거 명령을 복사해 주지 않는다.
-    const noRemove = on && (keep || users.length);
-    if (on != null && this.source !== undefined && !busy && !noRemove && (!run || (res && !res.ok))) {
-      actions.child(btn("mod-copy", "명령 복사", (cx) => this.copy(cx, copyCmd(this.source, on ? "remove" : "add", m.name))));
+    // 제거할 수 없는 모드는 제거 명령을 복사해 주지 않는다. 다른 모드가 쓰면 그 모드까지 함께 지우는 명령이다.
+    if (on != null && this.source !== undefined && !busy && !keep && (!run || (res && !res.ok))) {
+      actions.child(btn("mod-copy", "명령 복사", (cx) => this.copy(cx, copyCmd(this.source, on ? "remove" : "add", on ? gone.join(",") : m.name))));
     }
     return v_flex().id(`mod-${m.name}`).px(10).py(7).gap(4).rounded(6).bg(t.chrome).border_1().border_color(t.border)
       .child(h_flex().gap(8).items_center()
@@ -366,8 +412,8 @@ export default class Settings extends View {
     const src = this.source;
     if (src === undefined) return "설치 출처 확인 중…";
     if (src?.kind === "local") return `설치 출처: 로컬 ${src.dir}. 설치는 설치된 모드 전체를 여기서 다시 복사합니다.`;
-    if (src?.kind === "remote") return `설치 출처: 원격 ${src.ref} 브랜치. 설치는 설치된 모드 전체를 그 브랜치에서 다시 복사합니다.`;
-    if (src?.kind === "gone") return `설치 출처(${src.dir})의 설치 스크립트가 없어 직접 돌리지 않습니다. 아래 명령 복사로 터미널에서 돌리세요(main 기준 한 줄입니다).`;
+    if (src?.kind === "remote") return `설치 출처: 원격 ${src.ref} 브랜치. 설치는 설치된 모드 전체를 그 브랜치에서 다시 복사합니다(그 브랜치를 받지 못하면 main에서 돌립니다).`;
+    if (src?.kind === "gone") return `설치 출처 폴더(${src.dir})가 없어져 원격 main 브랜치에서 돌립니다. 설치는 설치된 모드 전체를 main에서 다시 복사합니다.`;
     return "설치 출처 기록(.source.json)이 없어 직접 돌리지 않습니다. 아래 명령 복사로 터미널에서 돌리면 기록이 남습니다(main 기준 한 줄입니다).";
   }
 
