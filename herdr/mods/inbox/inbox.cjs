@@ -3844,6 +3844,9 @@ function channelMenuItems(channel, o = {}) {
   out.push(o.live ? { id: "delete", label: "삭제", disabled: "실행 중인 중재자가 연결돼 있어 지울 수 없습니다. 중재자를 끝낸 뒤 지우세요" } : { id: "delete", label: "삭제" });
   return out;
 }
+// The name a room (= the PO id `po`) shows wherever it names the channel (room header, room lists, thread head): the name of the channel whose po is that room
+// (`channels` with each po already resolved through the #192 alias, deleted ones left out, as chans() gives them), else `fallback` (the PO label, as before channels).
+const channelTitle = (channels, po, fallback = "") => (po && (channels ?? []).find((c) => c?.po === po)?.name) || fallback;
 // #219-nav:end
 
 // #219: channels.json on disk (the file side of the block above; main.js writes it only through the `channels-*` subcommands below).
@@ -4663,7 +4666,9 @@ module.exports = { PATH_CODE_LINK, pathSpans, pathUrl, pathFromUrl, linkPathsMd,
   // #219: leader threads in a channel
   threadsOf, threadRows, threadSendText, threadCommand, threadsRetime, msgThreads, msgStatus, msgErr, msgReplyTo, rootRows, rootKeyOf, isAuto, isRaw, rawFold, agentError, setAutoWaits, leaderWait, HUB_ROUTE_MS, RESTATE_MS, restatedSays, hcCopyOf, MSG_CHIP, MSG_ERR_HINT, inboxThreads, inboxRowsOf, inboxOrder, inboxSplit, INBOX_PAST_MAX, inboxLive, threadSource, threadSourceLine, threadPreview,
   // #219: the opened 완료 card without the repeated 핵심 line
-  doneKey, doneParts };
+  doneKey, doneParts,
+  // #219: a renamed channel's name on every room title
+  channelTitle };
 
 if (require.main === module) {
   // `node inbox.cjs`            -> the panel's data (JSON)
