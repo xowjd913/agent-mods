@@ -322,7 +322,7 @@ test("R16: the same closing-tag regex is in the mod copy, and the terminal-line 
 function replyDesk(store = {}) {
   const grab = (name, end) => { const a = MAIN.indexOf(name), b = MAIN.indexOf(end, a); assert.ok(a > 0 && b > a, name); return MAIN.slice(a, b); };
   const body = [grab("  picsOf(key = null)", "  bumpBusy("), grab("  pruneReply(asks)", "  pruneSent(asks)"), grab("  clearBox(a, how", "  box(leader, cx)"), grab("  // #74: the draft mirror.", "  // A held Enter whose second Enter")].join("\n");
-  const make = new Function("shared", "setShared", "SENT_KEY", "staleDrafts", "draftWiped", `return class Desk { ownSet(st, v) { return st.set_value(v); }
+  const make = new Function("shared", "putShared", "SENT_KEY", "staleDrafts", "draftWiped", `return class Desk { ownSet(st, v) { return st.set_value(v); }
     constructor() { this.pics = []; this.replyPics = new Map(); this.replyBusy = new Map(); this.inputs = new Map(); this.inputSeen = new Map(); this.writing = null; this.mirror = new Map(); this.keyAt = 0; this.chat = null; }
     diag() {}
     askKey(a) { return a.kind + "|" + a.link; }
@@ -437,8 +437,8 @@ test("R17: each bubble has a 복사 chip that copies the unwrapped text; backgro
   assert.match(MAIN.slice(MAIN.indexOf("  iconBtn("), MAIN.indexOf("  iconBtn(") + 900), /on_mouse_down\("left", stop\)/); // the copy button is an iconBtn, which stops the press
   assert.equal((MAIN.match(/this\.sideTools\(t, id, e\.text, e\.head \? 0 : e\.ms, "", e\)/g) ?? []).length, 2, "mine and the PO's");
   // every background source goes through softNotify or the quiet check
-  assert.match(MAIN, /if \(!same\) this\.softNotify\(c2\);/);
-  assert.match(MAIN, /this\.narrow = n; this\.softNotify\(cx\)/, "a resize redraw goes through softNotify (onSize)");
+  assert.match(MAIN, /if \(!same\) this\.softNotify\(c2, "prompt"\);/);
+  assert.match(MAIN, /this\.narrow = n; this\.softNotify\(cx, "size"\)/, "a resize redraw goes through softNotify (onSize)");
   assert.match(MAIN, /if \(r\.go && quietNow\(this\.ui, Date\.now\(\)\)\) return;/);
   assert.doesNotMatch(MAIN, /!this\.ui\.press\) this\.scroll/);
   // TextView ids are the content-keyed timeline ids (or the same id + part index): they do not change between draws
@@ -987,7 +987,7 @@ test("R23 diag: a redraw while a selection is settled is counted and logged", ()
 
 test("R23: the held-Enter redraw timer respects the selection hold (it used to call notify directly under a selection)", () => {
   assert.doesNotMatch(MAIN, /this\.heldAt = 0; try \{ c\.notify\(\); \} catch \{\} \}/);
-  assert.match(MAIN, /heldTick\(c\) \{\s*if \(this\.heldAt && !holdShown\(this\.editAt, this\.heldAt\)\) \{ this\.heldAt = 0; this\.softNotify\(c\); \}/);
+  assert.match(MAIN, /heldTick\(c\) \{\s*if \(this\.heldAt && !holdShown\(this\.editAt, this\.heldAt\)\) \{ this\.heldAt = 0; this\.softNotify\(c, "held-enter"\); \}/);
   assert.match(MAIN, /on_window_mouse_up\("left", \(e, c\) => this\.pointerUp\(c, e\)\)/);
 });
 

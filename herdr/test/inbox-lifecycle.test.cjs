@@ -282,7 +282,7 @@ test("main.js wiring: the alias hides merged-away rooms, merges their history, r
   for (const name of ["mergeRooms", "mergePoData", "NO_ALIAS"]) assert.ok(block.includes(name), name);
   const view = MAIN.slice(MAIN.indexOf("    const alias = solo ? NO_ALIAS : this.roomAlias(terms);"), MAIN.indexOf("    const room = (id) => timeline("));
   assert.match(view, /owner: aliasOf\(leaderOwner\(terms, s\.leader, s\.terminal, s\.po, s\.channel\)\)/);
-  assert.match(view, /last = aliasOf\(shared\(PICK_KEY\) \?\? ""\)/);
+  assert.match(view, /last = aliasOf\(this\.lateGet\(PICK_KEY\) \?\? ""\)/);
   assert.match(view, /this\.mergedPo\(alias\)/);
   assert.match(view, /mine\.map\(\(m\) => \(Object\.hasOwn\(alias, m\?\.po\) \? \{ \.\.\.m, po: alias\[m\.po\] \} : m\)\)/);
   const ra = MAIN.slice(MAIN.indexOf("  roomAlias(terms) {"), MAIN.indexOf("  mergedPo(alias) {"));
