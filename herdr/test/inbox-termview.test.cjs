@@ -310,6 +310,11 @@ test("deriveUiLayout: 데스크 밑에 숨은 inbox-term 영역(막대 + 에이�
   assert.equal(I.termAreaPresent(ui), true);
   assert.equal(I.termAreaPresent(base), false);
   assert.equal(base.children[0].id, "main", "the base layout is not changed");
+  // #240: the sidebar is hidden in the chat layout only; a layout without one is fine.
+  const withSide = { id: "root", type: "row", children: [{ id: "sidebar", type: "column", children: [] }, { id: "main", type: "block", content: { tab: "active" } }] };
+  const ui2 = INSTALL.deriveUiLayout(withSide);
+  assert.equal(ui2.children[0].hidden, true);
+  assert.equal(withSide.children[0].hidden, undefined);
 });
 
 test("termKeys: 터미널 칸·창을 열면 pane.focus로 키보드를 그 PO 터미널에 준다(그려진 뒤 한 번 더)", () => {
