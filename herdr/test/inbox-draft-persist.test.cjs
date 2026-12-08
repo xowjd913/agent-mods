@@ -71,7 +71,7 @@ const wipeSrc = grab(MAIN, "  wipe(key, st) {", "  guard(key, st, value) {");
 const draftSrc = grab(MAIN, "  draftDirty() {", "  // Every box is looked at once per draw");
 const consts = grab(MAIN, "const DRAFT_TICK_MS", "const PIN_TICK_MS");
 const DeskClass = new Function("swapDraft", "editCore", "exec", "HELPER", "Date", "cutHead", `${consts}
-return class Desk {
+return class Desk { ownSet(st, v) { return st.set_value(v); }
   constructor(box) { this.chat = box; this.mirror = new Map(); this.roomDrafts = new Map(); this.picBusyBy = new Map(); this.picBusy = 0; this.draftRoom = null; this.pics = []; this.menu = null; this.heldAt = 0; this.lastValue = ""; this.core = ""; this.brk = null; this.log = [];
     this.chatFocus = false; this.draftDue = 0; this.draftSince = 0; this.draftSig = ""; this.draftWroteAt = 0; this.draftBusy = false; this.draftOwn = false; this.draftLoaded = false; this.draftReady = false; this.draftSaved = null; this.focusWant = 0; this.drawnAt = 0;
     box.on("focus", () => { this.chatFocus = true; this.draftDirty(); }); box.on("blur", () => { this.chatFocus = false; this.draftDirty(); }); box.on("change", () => this.draftDirty()); }

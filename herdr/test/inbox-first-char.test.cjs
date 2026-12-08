@@ -10,7 +10,7 @@ const I = require("../mods/inbox/inbox.cjs");
 
 const MAIN = fs.readFileSync(path.join(__dirname, "../mods/inbox/main.js"), "utf8");
 const cut = (a, b) => { const i = MAIN.indexOf(a), j = MAIN.indexOf(b, i + 1); assert.ok(i >= 0 && j > i, a); return MAIN.slice(i, j); };
-const Desk = new Function("draftWiped", "DRAFT_KEY_MS", `return class Desk {
+const Desk = new Function("draftWiped", "DRAFT_KEY_MS", `return class Desk { ownSet(st, v) { return st.set_value(v); }
   constructor() { this.mirror = new Map(); this.keyAt = 0; this.diag = () => {}; }
   ${cut("  keep(key, st, value) {", "  // #66: the chat box holds the draft")}
   ${cut("  wipe(key, st) {", "  // Every box is looked at once per draw")}

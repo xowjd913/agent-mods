@@ -32,6 +32,7 @@ function adopt(a) {
   if (st.added) throw single(st.tag);
   st.added = true;
 }
+const HELD = new Set(["on_key_down", "track_focus", "on_mouse_down_out"]);
 function el(tag, log) {
   const st = { tag, added: false };
   log.push(st);
@@ -44,6 +45,7 @@ function el(tag, log) {
         if (k === "when") return args[0] ? args[1](p) : p; // the callback gets this element and returns it (or a chain from it)
         if (k === "child" && typeof args[0] === "string") (st.texts ??= []).push(args[0]); // the plain text children, for tests that read what was drawn
         if (k === "id") st.id = String(args[0]);
+        if (HELD.has(k)) st[k] = args[0]; // #233: the keyboard hooks, for tests that call them as the runtime would
         args.forEach(adopt);
         return p;
       };
@@ -66,6 +68,21 @@ const WAITING = [
 ];
 const execCut = { n: null }; // #226: when set, the collector's stdout reaches load() cut to this many characters (as an exec past its output cap)
 const execDir = { dir: null }; // #226: when set, the collector reads this inbox folder instead of the fixture (the real-size perf test)
+// #233: when set, layout() returns this tree (the terminal area of the UI-mode layout), and the text box states (TextareaState.new) are live
+// boxes whose listeners fire (liveBox) instead of the loose stand-in
+const host = { layout: null, live: false, runs: null }; // runs: when an array, every run(...) call is pushed to it
+const liveCx = new Proxy({}, { get: () => () => {} });
+function liveBox(value = "") {
+  const on = {};
+  const s = { v: String(value ?? "") };
+  const fire = (ev) => (on[ev] ?? []).slice().forEach((f) => f({}, liveCx));
+  const own = {
+    on: (ev, fn) => { (on[ev] ??= []).push(fn); }, fire, value: () => s.v, content: () => s.v,
+    set_value: (x) => { s.v = typeof x === "string" ? x : String(x?.text ?? ""); fire("change"); }, // the widget reports its own change at once
+    type: (x) => { s.v = x; fire("change"); }, // the person typing
+  };
+  return new Proxy(own, { get: (o, k) => (k in o ? o[k] : k === "then" ? undefined : () => undefined) });
+}
 function loadInbox(log, mode, terms = TERMS) {
   const store = new Map();
   const mk = (tag) => () => el(tag, log);
@@ -82,9 +99,9 @@ function loadInbox(log, mode, terms = TERMS) {
   const mods = {
     "gpui-kit": { View, div: mk("div"), svg: mk("svg"), image: mk("image") },
     "./newspace.js": { newSpaceArgs: () => null, reopenSpaceArgs: () => null, withAccount: (a) => a, PICK_FOLDER: [] },
-    "gpui-base": { v_flex: mk("v_flex"), h_flex: mk("h_flex"), TextView: factory("TextView"), Input: factory("Input"), Textarea: factory("Textarea"), InputState: loose, TextareaState: loose, ScrollHandle: loose },
+    "gpui-base": { v_flex: mk("v_flex"), h_flex: mk("h_flex"), TextView: factory("TextView"), Input: factory("Input"), Textarea: factory("Textarea"), InputState: loose, TextareaState: host.live ? { new: (o) => liveBox(o?.value) } : loose, ScrollHandle: loose },
     herdr: {
-      settings: () => ({}), theme: () => ({}), exec, appHome: () => ROOT, checking: () => false, window: () => ({ platform: "macos" }), run: loose, hc: () => Promise.resolve({}), layout: () => null, layouts: () => [],
+      settings: () => ({}), theme: () => ({}), exec, appHome: () => ROOT, checking: () => false, window: () => ({ platform: "macos" }), run: (...a) => { host.runs?.push(a); return loose(...a); }, hc: () => Promise.resolve({}), layout: () => host.layout, layouts: () => [],
       terminals: () => terms, panes: () => [], focused: () => null, setBadge: () => {}, shared: (k) => store.get(k), setShared: (k, v) => store.set(k, v), props: () => ({ mode }),
       openOverlay: () => {}, closeOverlay: () => {}, watchFolder: () => {}, pickFiles: () => Promise.resolve([]), home: () => "/nonexistent-home", readTextFile: () => Promise.resolve(""), spaces: () => [],
     },
@@ -235,7 +252,7 @@ test("#226 pills: '@lead-x' of a known leader in a 나 / 중재자 / say row dra
   d.render(cx); // the whole room still draws
 });
 
-test("#226 room buttons: Claude 새로 시작 / 중재자 새로 시작 are icons in the input's toolbar after the attach icon; no restart row, no 터미널 보기; 멈추기 in the chat box head", async () => {
+test("#226 room buttons: Claude 새로 시작 / 터미널 보기 (#233) / 중재자 새로 시작 are icons in the input's toolbar after the attach icon; no restart row; 멈추기 in the chat box head", async () => {
   const BUSY = [{ ...TERMS[0], status: "working" }, TERMS[1]];
   const { d, cx, store } = await ready("main", BUSY);
   store.set("inbox.po", "herdr-mods");
@@ -256,7 +273,8 @@ test("#226 room buttons: Claude 새로 시작 / 중재자 새로 시작 are icon
   assert.ok(!ids.includes("cr-open") && !ids.includes("rs-open"), "no restart button row");
   assert.ok(rows.length > 0 && rows.every((r) => r === null), "idle: restartRow draws nothing above the input");
   assert.equal(icons.filter((x) => x === "chat-stop").length, 1, "멈추기 once (an icon in the toolbar)"); assert.ok(!ids.includes("chat-stop"), "no 멈추기 button row");
-  assert.ok(!ids.includes("chat-term") && !icons.includes("chat-term"), "터미널 보기 is gone");
+  assert.ok(!ids.includes("chat-term") && !icons.includes("chat-term"), "no 터미널 보기 button row (#233: it is the cr-term icon now)");
+  assert.ok(icons.indexOf("cr-term") === icons.indexOf("cr-open") + 1, "#233: 터미널 보기 right after Claude 새로 시작");
   // #226 batch 2: three clearly different shapes, and each tooltip names exactly what is reset
   assert.match(meta["cr-open"].path, /icons\/power\.svg$/);
   assert.match(meta["rs-open"].path, /icons\/eraser\.svg$/);
@@ -862,4 +880,358 @@ test("#226 perf: a real-size history renders within the host's time for one rend
     execDir.dir = null;
     fs.rmSync(dir, { recursive: true, force: true });
   }
+});
+
+// ---- #233: 터미널 보기 in both toolbars, and Esc closes an open thread from any focus inside the inbox
+// the icons drawn in one render: id -> {path, tip, click}
+function iconsOf(d) {
+  const got = {};
+  const oi = d.iconBtn.bind(d);
+  d.iconBtn = (t, id, path, tip, onClick, o) => { got[id] = { path, tip, click: onClick }; return oi(t, id, path, tip, onClick, o); };
+  return got;
+}
+function tpCalls(d) {
+  const calls = [];
+  d.tpOpen = (...a) => { calls.push(a.slice(0, 2).concat(a.slice(3))); return "preview"; };
+  return calls;
+}
+const ESC = { key: "escape" };
+const keyCx = () => { const c = { stops: 0, notifies: 0, stop_propagation() { c.stops++; }, notify() { c.notifies++; } }; return c; };
+// a text box state with real listeners (the test runtime's states are one loose stand-in)
+function fakeBox(value = "") {
+  const on = {};
+  const st = { v: value, on: (ev, fn) => { (on[ev] ??= []).push(fn); }, value: () => st.v, fire: (ev) => (on[ev] ?? []).forEach((f) => f({}, {})) };
+  return st;
+}
+function fakeHandle() { const h = { focused: false, calls: 0, focus() { h.calls++; h.focused = true; }, is_focused: () => h.focused }; return h; }
+async function leadThread(terms = TERMS) {
+  const r = await ready("main", terms);
+  r.store.set("inbox.po", "herdr-mods");
+  r.d.nav = { section: "channel", channel: "herdr-mods", thread: null };
+  r.d.openThread("lead-agent-templates", r.cx);
+  r.d.render(r.cx);
+  assert.equal(r.d.nav.thread, "lead-agent-templates");
+  return r;
+}
+
+test("#233 room toolbar: 터미널 보기 (cr-term) draws beside the power icon and its click opens the room's 중재자 terminal", async () => {
+  const { d, cx, store } = await ready("main");
+  store.set("inbox.po", "herdr-mods");
+  d.nav = { section: "channel", channel: "herdr-mods", thread: null };
+  const got = iconsOf(d), calls = tpCalls(d);
+  d.render(cx);
+  assert.ok(got["cr-term"], "drawn");
+  assert.match(got["cr-term"].path, /icons\/terminal\.svg$/);
+  assert.match(got["cr-term"].tip, /^터미널 보기 \(중재자 터미널\): /);
+  got["cr-term"].click(cx);
+  assert.deepEqual(calls, [["herdr-mods", "1:po"]]);
+});
+
+test("#233 room toolbar: in a thread and in solo mode there is no cr-term (the same rule as the power icon)", async () => {
+  const { d, cx } = await leadThread();
+  const got = iconsOf(d);
+  d.render(cx);
+  assert.ok(!got["cr-term"] && !got["cr-open"], "a thread's toolbar has no room icons");
+  assert.ok(got["thread-term"], "it has its own 터미널 보기");
+});
+
+test("#233 thread toolbar: a leader's thread has 터미널 보기 (thread-term) and its click opens that leader's terminal in the thread", async () => {
+  const { d, cx } = await leadThread();
+  const got = iconsOf(d), calls = tpCalls(d);
+  d.render(cx);
+  assert.ok(got["thread-term"], "drawn");
+  assert.match(got["thread-term"].path, /icons\/terminal\.svg$/);
+  assert.match(got["thread-term"].tip, /^터미널 보기 \(agent templates 터미널\): /);
+  got["thread-term"].click(cx);
+  assert.deepEqual(calls, [["herdr-mods", "t1kn", "herdr-mods\u0001t:lead-agent-templates", "agent templates"]]);
+});
+
+test("#233 thread toolbar: a message's thread opens its tagged leader's terminal; with the 중재자 chip, the room's 중재자 terminal", async () => {
+  const { d, cx, store } = await ready("main", WAITING);
+  store.set("inbox.po", "herdr-mods");
+  d.nav = { section: "channel", channel: "herdr-mods", thread: null };
+  const th = rootOf(d.view());
+  d.openThread(th.key, cx, "m");
+  let got = iconsOf(d);
+  const calls = tpCalls(d);
+  d.render(cx);
+  got["thread-term"].click(cx);
+  assert.deepEqual(calls.at(-1), ["herdr-mods", "t1kn", `herdr-mods\u0001m:${th.key}`, "agent templates"]);
+  d.nav = { ...d.nav, threadLead: "" }; // the 중재자 chip
+  got = iconsOf(d);
+  d.render(cx);
+  assert.match(got["thread-term"].tip, /^터미널 보기 \(중재자 터미널\): /);
+  got["thread-term"].click(cx);
+  assert.deepEqual(calls.at(-1), ["herdr-mods", "1:po", `herdr-mods\u0001m:${th.key}`, "중재자"]);
+});
+
+test("#233 no terminal: both 터미널 보기 icons are dim, say why and do nothing", async () => {
+  const { d, cx } = await leadThread([TERMS[0]]); // the leader's terminal is gone
+  let got = iconsOf(d);
+  const calls = tpCalls(d);
+  d.render(cx);
+  assert.match(got["thread-term"].tip, / — agent templates의 터미널이 지금 없습니다$/);
+  got["thread-term"].click(cx);
+  assert.equal(calls.length, 0);
+  // the room with its 중재자 known but its terminal gone for a moment: the icon stays, dim
+  d.closeThread(cx);
+  const k = d.restartCtx(d.view());
+  d.restartCtx = () => ({ ...k, po: "", offRoom: false });
+  got = iconsOf(d);
+  d.render(cx);
+  assert.match(got["cr-term"].tip, / — 이 방의 중재자 터미널이 지금 없습니다$/);
+  got["cr-term"].click(cx);
+  assert.equal(calls.length, 0);
+});
+
+test("#233 the main screen's shell holds the keyboard: it tracks navH, its key handler closes the thread on Esc, a press outside it is noted", async () => {
+  const { d, cx, log } = await leadThread();
+  d.navH = fakeHandle();
+  log.length = 0;
+  d.render(cx);
+  const shell = log.filter((st) => st.track_focus);
+  assert.equal(shell.length, 1, "one element tracks a focus handle");
+  assert.equal(shell[0].track_focus, d.navH, "the shell tracks its own handle");
+  assert.equal(typeof shell[0].on_key_down, "function", "and takes the keys on its focus path");
+  d.pressOut = false;
+  shell[0].on_mouse_down_out({}, cx);
+  assert.equal(d.pressOut, true, "a press outside the shell is noted");
+  const c = keyCx();
+  shell[0].on_key_down(ESC, c);
+  assert.equal(d.nav.thread, null, "Esc through the shell's handler closes the thread");
+  assert.equal(c.stops, 1);
+});
+
+test("#233 Esc root cause: after a press on the list / a bubble / a button (no text box takes the keyboard) the shell takes it, and Esc closes the thread", async () => {
+  const { d, cx } = await leadThread();
+  const later = [];
+  cx.timer = { every() {}, after: (ms, fn) => { if (ms === 150) later.push(fn); } }; // NAV_FOCUS_MS only
+  d.navH = fakeHandle();
+  d.render(cx);
+  assert.equal(d.shellOn, true, "the main screen drew its shell");
+  d.pointerUp(cx, { click_count: 1 }); // a click on a bubble or the list
+  assert.equal(later.length, 1);
+  later[0]();
+  assert.equal(d.navH.calls, 1, "the shell took the keyboard");
+  const c = keyCx();
+  d.navKey(ESC, c);
+  assert.equal(d.nav.thread, null, "the thread closed");
+  assert.equal(c.stops, 1);
+});
+
+test("#233 shell focus is not taken: a press outside the shell, a held selection, a drawn text box with the keyboard, the panel copy", async () => {
+  const { d, cx } = await leadThread();
+  const later = [];
+  cx.timer = { every() {}, after: (ms, fn) => { if (ms === 150) later.push(fn); } }; // NAV_FOCUS_MS only
+  d.navH = fakeHandle();
+  d.render(cx);
+  d.pressOut = true; d.pointerUp(cx, {}); // a press outside (on another pane)
+  assert.equal(later.length, 0);
+  d.pointerUp(cx, {}); later.pop()();
+  d.navH.focused = false; d.navH.calls = 0;
+  d.ui.sel = true; assert.equal(d.navFocus(), false, "a held selection keeps its place"); d.ui.sel = false;
+  const box = fakeBox(); d.kbWatch(box, "card", "lead-agent-templates"); box.fire("focus"); d.kbDrawn.add(box);
+  assert.equal(d.navFocus(), false, "a drawn text box keeps the keyboard");
+  d.kbDrawn = new Set(); assert.equal(d.navFocus(), true, "a box no longer drawn does not hold it back");
+  box.fire("blur"); assert.equal(d.kbBox, null);
+  d.shellOn = false; d.navH.focused = false; assert.equal(d.navFocus(), false, "not drawn by mainShell (the panel copy)");
+});
+
+test("#233 Esc in a thread from the thread's input, the card answer box, the main input (channel + side thread), and with nothing focused", async () => {
+  for (const kind of ["chat", "card", "main", "none"]) {
+    host.live = kind === "main";
+    let r;
+    try { r = await leadThread(); } finally { host.live = false; }
+    const { d, cx } = r;
+    if (kind === "main") {
+      // the real composer: in a wide window the thread is a pane beside the channel and carries the one composer (d.chat)
+      d.navH = fakeHandle();
+      d.render(cx);
+      assert.equal(d.threadBeside(), true, "main: the thread is a side pane of the channel");
+      assert.ok(d.kbDrawn.has(d.chat), "main: the composer is drawn");
+      d.chat.fire("focus");
+      d.chat.type("다 됐어요?");
+      assert.equal(d.chatFocus, true);
+      assert.equal(d.navFocus(), false, "main: the composer keeps the keyboard");
+    }
+    if (kind === "chat" || kind === "card") { const box = fakeBox("다 됐어요?"); d.kbWatch(box, kind, "lead-agent-templates"); box.fire("focus"); d.kbDrawn.add(box); }
+    const c = keyCx();
+    d.navKey(ESC, c);
+    assert.equal(d.nav.thread, null, `${kind}: closed`);
+    assert.equal(c.stops, 1, `${kind}: the Esc is used`);
+  }
+});
+
+test("#233 Esc: a popup closes first (chDlg, chMenu, menu), a busy dialog holds it, the next Esc closes the thread", async () => {
+  for (const key of ["chDlg", "chMenu", "menu"]) {
+    const { d } = await leadThread();
+    d[key] = { kind: "x" };
+    d.navKey(ESC, keyCx());
+    assert.equal(d[key], null, `${key} closed first`);
+    assert.equal(d.nav.thread, "lead-agent-templates", `${key}: the thread stays`);
+    d.navKey(ESC, keyCx());
+    assert.equal(d.nav.thread, null, `${key}: then the thread`);
+  }
+  const { d } = await leadThread();
+  d.chDlg = { busy: true };
+  const c = keyCx();
+  d.navKey(ESC, c);
+  assert.ok(d.chDlg && d.nav.thread, "a busy dialog holds everything");
+});
+
+test("#233 Esc: the thread's preview closes first, then the thread; a room preview is not the thread's", async () => {
+  const { d } = await leadThread();
+  d.tp = { room: "herdr-mods", po: "t1kn", where: d.tpThreadWhere(d.view()), who: "agent templates", text: "x", failed: false };
+  assert.equal(d.tpVisible(d.view()), true);
+  d.navKey(ESC, keyCx());
+  assert.equal(d.tp, null, "the preview closed");
+  assert.equal(d.nav.thread, "lead-agent-templates");
+  d.navKey(ESC, keyCx());
+  assert.equal(d.nav.thread, null);
+  // a room preview (not drawn in the thread) does not take the Esc, and stays for the room
+  const r = await leadThread();
+  r.d.tp = { room: "herdr-mods", po: "1:po", where: "herdr-mods", who: "중재자", text: "x", failed: false };
+  r.d.navKey(ESC, keyCx());
+  assert.equal(r.d.nav.thread, null);
+  assert.ok(r.d.tp, "the room's preview stays");
+  // the thread's preview goes with its thread
+  const q = await leadThread();
+  q.d.tp = { room: "herdr-mods", po: "t1kn", where: q.d.tpThreadWhere(q.d.view()), who: "agent templates", text: "x", failed: false };
+  q.d.closeThread(q.cx);
+  assert.equal(q.d.tp, null);
+});
+
+test("#233 Esc: an IME composition takes the first Esc (fresh Hangul in the focused box), the next one closes the thread", async () => {
+  const { d } = await leadThread();
+  const box = fakeBox(""); d.kbWatch(box, "chat"); box.fire("focus"); d.kbDrawn.add(box);
+  box.v = "안녕"; box.fire("change");
+  const c = keyCx();
+  d.navKey(ESC, c);
+  assert.equal(d.nav.thread, "lead-agent-templates", "the composition got it");
+  assert.equal(c.stops, 0, "not used here: it goes on to the box");
+  d.navKey(ESC, keyCx());
+  assert.equal(d.nav.thread, null, "the second Esc closes the thread");
+  // Latin text, or Hangul typed a while ago: no hold
+  const r = await leadThread();
+  const b2 = fakeBox(""); r.d.kbWatch(b2, "chat"); b2.fire("focus"); r.d.kbDrawn.add(b2);
+  b2.v = "hello"; b2.fire("change");
+  r.d.navKey(ESC, keyCx());
+  assert.equal(r.d.nav.thread, null);
+});
+
+// the shell's timers (NAV_FOCUS_MS) of a draw, in order
+function navTimers(cx) {
+  const later = [];
+  cx.timer = { every() {}, after: (ms, fn) => { if (ms === 150) later.push(fn); } };
+  return later;
+}
+const AREA = { id: "root", children: [{ id: "desk" }, { id: "inbox-term" }] }; // a UI-mode layout with the terminal area (TERM_AREA_ID)
+
+test("#233 터미널 보기 gives the keyboard to the terminal: that click's release does not take it back for the shell (area and window, either order)", async () => {
+  for (const area of [true, false]) {
+    for (const upFirst of [false, true]) {
+      const tag = `${area ? "area" : "window"}, ${upFirst ? "release first" : "click first"}`;
+      host.layout = area ? AREA : null;
+      host.runs = [];
+      try {
+        const { d, cx } = await leadThread();
+        const later = navTimers(cx);
+        d.navH = fakeHandle();
+        const got = iconsOf(d);
+        d.render(cx);
+        if (upFirst) d.pointerUp(cx, { click_count: 1 });
+        got["thread-term"].click(cx); // the real tpOpen -> tpWindow -> termKeys
+        if (!upFirst) d.pointerUp(cx, { click_count: 1 });
+        assert.ok(host.runs.some(([m, a]) => m === "pane.focus" && a?.terminal === "t1kn"), `${tag}: the leader's terminal got the keyboard`);
+        assert.equal(host.runs.some(([m]) => m === "layout.show"), area, `${tag}: the area is shown only on the area path`);
+        assert.equal(later.length, 1);
+        later[0]();
+        assert.equal(d.navH.calls, 0, `${tag}: the shell did not take the keyboard back`);
+        // a click some time later (past NAV_TERM_MS) on the list gives it to the shell again
+        const now = Date.now;
+        Date.now = () => now() + 700;
+        try { d.pointerUp(cx, {}); later.at(-1)(); } finally { Date.now = now; }
+        assert.equal(d.navH.calls, 1, `${tag}: a later click does`);
+      } finally { host.layout = null; host.runs = null; }
+    }
+  }
+});
+
+test("#233 shell focus: only the last release's timer acts, and a drag's release clears a press-outside mark", async () => {
+  const { d, cx } = await leadThread();
+  const later = navTimers(cx);
+  d.navH = fakeHandle();
+  d.render(cx);
+  d.pointerUp(cx, {});
+  d.pointerUp(cx, {});
+  assert.equal(later.length, 2);
+  later[0]();
+  assert.equal(d.navH.calls, 0, "an older release's timer does nothing");
+  later[1]();
+  assert.equal(d.navH.calls, 1, "the last one does");
+  // a press outside, then a release that ends a drag (it returns early): the mark is cleared anyway
+  d.navH.focused = false;
+  d.pressOut = true;
+  d.rdrag = { x: 0 };
+  d.roomDragEnd = () => { d.rdrag = null; };
+  d.pointerUp(cx, {});
+  assert.equal(d.pressOut, false, "the drag's release cleared the mark");
+  assert.equal(later.length, 2, "a drag's release schedules nothing");
+  d.pointerUp(cx, {}); // the next click inside the shell
+  assert.equal(later.length, 3);
+  later[2]();
+  assert.equal(d.navH.calls, 2, "the next click inside gives the shell the keyboard");
+});
+
+test("#233 Esc and the IME hold: the mod's own set_value is no edit, and a Hangul edit a moment before is no composition", async () => {
+  host.live = true;
+  let r;
+  try { r = await leadThread(); } finally { host.live = false; }
+  const { d, cx } = r;
+  d.render(cx);
+  d.chat.fire("focus");
+  // the mod writes Hangul into the composer (a draft restore): its change event comes inside set_value
+  d.ownSet(d.chat, "안녕하세요");
+  let c = keyCx();
+  d.navKey(ESC, c);
+  assert.equal(d.nav.thread, null, "set_value inside: one Esc closes the thread");
+  assert.equal(c.stops, 1);
+  // a box whose change event comes just after the set_value (not inside it)
+  const q = await leadThread();
+  const box = fakeBox("");
+  box.set_value = (x) => { box.v = x; };
+  q.d.kbWatch(box, "card", "lead-agent-templates"); box.fire("focus"); q.d.kbDrawn.add(box);
+  q.d.ownSet(box, "답을 적는 중");
+  box.fire("change");
+  q.d.navKey(ESC, keyCx());
+  assert.equal(q.d.nav.thread, null, "change right after set_value: one Esc closes the thread");
+  // the person typed Hangul and paused: the Esc 200 ms later is not the composition's
+  const p = await leadThread();
+  const b2 = fakeBox(""); p.d.kbWatch(b2, "chat"); b2.fire("focus"); p.d.kbDrawn.add(b2);
+  b2.v = "안녕"; b2.fire("change");
+  p.d.kbBox.at = Date.now() - 200;
+  c = keyCx();
+  p.d.navKey(ESC, c);
+  assert.equal(p.d.nav.thread, null, "a pause before the Esc: one Esc closes the thread");
+  assert.equal(c.stops, 1);
+  // the person's own Hangul edit right before the Esc is still held once
+  const h = await leadThread();
+  const b3 = fakeBox(""); h.d.kbWatch(b3, "chat"); h.d.kbDrawn.add(b3); b3.fire("focus");
+  b3.v = "안녕"; b3.fire("change");
+  h.d.navKey(ESC, keyCx());
+  assert.equal(h.d.nav.thread, "lead-agent-templates", "a fresh composition still takes the first Esc");
+});
+
+test("#233 Esc keeps the drafts: the thread's input text and a card's answer stay", async () => {
+  const { d, cx } = await leadThread();
+  let chatSet = 0;
+  const chat = d.chat;
+  d.chat = new Proxy(chat, { get: (t, k) => (k === "set_value" ? () => { chatSet++; } : t[k]) });
+  const roomDrafts = JSON.stringify([...(d.roomDrafts?.entries?.() ?? [])]);
+  d.navKey(ESC, keyCx());
+  assert.equal(d.nav.thread, null);
+  assert.equal(chatSet, 0, "the input's text is not touched");
+  assert.equal(JSON.stringify([...(d.roomDrafts?.entries?.() ?? [])]), roomDrafts);
+  d.chat = chat;
+  d.render(cx);
 });

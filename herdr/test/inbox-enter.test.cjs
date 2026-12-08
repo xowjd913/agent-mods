@@ -12,7 +12,7 @@ const grab = (a, b) => { const i = MAIN.indexOf(a), j = MAIN.indexOf(b, i + a.le
 
 const changeSrc = grab('    this.chat.on("change", (_e, c) => {', "\n    });\n") + "\n    });\n";
 const keysSrc = grab("  // Enter in the box:", "  // Keys the open menu handles");
-const make = new Function("I", "Date", "enterIntent", "needsNewline", "strayBreak", "imeHold", "strayHeld", "editCore", "strayAt", "withoutAt", "replacedAt", "enterPending", "atTextEnd", `return class Desk {
+const make = new Function("I", "Date", "enterIntent", "needsNewline", "strayBreak", "imeHold", "strayHeld", "editCore", "strayAt", "withoutAt", "replacedAt", "enterPending", "atTextEnd", `return class Desk { ownSet(st, v) { return st.set_value(v); }
   constructor(box, clock) {
     this.chat = box; this.sent = []; this.menu = null; this.pickedAt = 0; this.sentAt = -1e6; this.heldAt = 0; this.nlAt = 0; this.changedAt = 0; this.keyAt = 0;
     this.core = ""; this.lastValue = ""; this.enterAt = 0; this.brk = null; this.editAt = 0;
@@ -197,7 +197,7 @@ test("main.js 배선(#83): Enter는 커서 위치를 읽어 imeHold에 넘기고
   assert.match(MAIN, /this\.enterAt = now;/);
   // 걷을 때 글 칩이 사라지지 않게 그 한 글자만 지운다(set_value는 바탕 글만 쓰는 마지막 수단)
   const drop = grab("  dropAt(value, idx, editAt) {", "  // Takes the one trailing line break");
-  assert.ok(drop.indexOf("replace(\"\")") > 0 && drop.indexOf("replace(\"\")") < drop.indexOf("set_value"));
+  assert.ok(drop.indexOf("replace(\"\")") > 0 && drop.indexOf("replace(\"\")") < drop.indexOf("ownSet(")); // #233: the set_value goes through ownSet
   // 순수 함수는 mod 쪽과 시험 쪽 사본이 같다
   const cjs = fs.readFileSync(path.join(__dirname, "../mods/inbox/inbox.cjs"), "utf8").replace(/\r\n/g, "\n");
   for (const name of ["strayAt", "withoutAt", "replacedAt", "enterPending", "atTextEnd", "imeHold"]) {
@@ -241,5 +241,5 @@ test("main.js 배선(#83): 선택을 바꾼 줄바꿈은 putBack으로 되살리
   assert.match(MAIN, /if \(rep && enterPending\(this\.enterAt, this\.changedAt\)\) \{ this\.putBack\(prev, rep, this\.editAt\); return; \}/);
   assert.match(MAIN, /if \(b\.rep\) \{/);
   const put = grab("  putBack(prev, rep, editAt) {", "  // Takes the one trailing line break");
-  assert.ok(put.indexOf("replace(prev.slice") > 0 && put.indexOf("replace(prev.slice") < put.indexOf("set_value"));
+  assert.ok(put.indexOf("replace(prev.slice") > 0 && put.indexOf("replace(prev.slice") < put.indexOf("ownSet(")); // #233: the set_value goes through ownSet
 });

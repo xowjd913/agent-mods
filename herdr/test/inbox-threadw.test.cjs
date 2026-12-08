@@ -36,7 +36,7 @@ test("wiring: a grip before the pane, the pane and the bubble cap use the dragge
   assert.match(MAIN, /\.child\(this\.threadGrip\(t\)\)[^\n]*\n\s*\.child\(this\.shellPanel\(t, "thread-pane", this\.threadView\(t, v, cx\), this\.threadWidthNow\(\)\)\)/);
   assert.match(MAIN, /id\("thread-grip"\)[^\n]*cursor_col_resize\(\)/);
   assert.match(MAIN, /pointer\(e, cx\) \{\n    if \(this\.rdrag\) \{ this\.roomDrag\(e, cx\); return; \}\n    if \(this\.tdrag\) \{ this\.threadDrag\(e, cx\); return; \}/);
-  assert.match(MAIN, /pointerUp\(cx, e\) \{\n    if \(this\.rdrag\) \{ this\.roomDragEnd\(cx\); return; \}\n    if \(this\.tdrag\) \{ this\.threadDragEnd\(cx\); return; \}/);
+  assert.match(MAIN, /pointerUp\(cx, e\) \{\n(?:    [^\n]*pressOut[^\n]*\n)*    if \(this\.rdrag\) \{ this\.roomDragEnd\(cx\); return; \}\n    if \(this\.tdrag\) \{ this\.threadDragEnd\(cx\); return; \}/);
   assert.match(MAIN, /setShared\(THREAD_W_KEY, this\.threadW\)/);
   assert.match(MAIN, /return bubbleCap\(this\.threadWidthNow\(\), minInner\)/);
   assert.equal(/\.w\(THREAD_W\)/.test(MAIN), false, "no fixed pane width is left");
