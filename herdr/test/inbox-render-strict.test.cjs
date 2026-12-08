@@ -626,3 +626,69 @@ test("#226 D: the root's chip reads ❓ 결정 필요 / ✅ 확인 필요; a cli
   const lead = th.open[th.open.length - 1].leader;
   assert.ok(ids.some((x) => x.startsWith(`opt-${lead}`) || x === `ok-${lead}` || x.includes(lead)), `the card's buttons in the thread: ${ids}`);
 });
+
+// #226 (D) follow-up. User report (original): "메인 화면이랑 쓰레드의 결정 부분 댓글다는부분이랑 동기화 되던데 그럴 필요가 있을까싶네 ?" The old
+// build drew the waiting card twice (channel + thread) on one answer box, so a draft typed in one showed in the other. Pinned for both kinds: the
+// channel draws no card (no bubble, no askActions, no card button), the thread pane draws it once, and the card's answer box, the thread's composer
+// and the channel's composer keep their own drafts.
+const textBox = (text = "") => {
+  const s = { v: text, r: { start: text.length, end: text.length } };
+  const own = {
+    value: () => s.v, content: () => s.v, selected_range: () => s.r, set_selected_range: (x) => { s.r = x; },
+    set_value: (x) => { s.v = typeof x === "string" ? x : String(x?.text ?? ""); s.r = { start: s.v.length, end: s.v.length }; },
+  };
+  return new Proxy(own, { get: (o, k) => (k in o ? o[k] : k === "then" ? undefined : () => undefined) });
+};
+for (const kind of ["verify", "decision"]) {
+  test(`#226 D (${kind}): the card and its answer box draw only in the thread pane, never in the channel; the drafts do not mirror`, async () => {
+    const { d, cx, store } = await ready("main", [TERMS[0], { ...TERMS[1], labels: { role: "leader", wait: kind } }]);
+    store.set("inbox.po", "herdr-mods");
+    d.nav = { section: "channel", channel: "herdr-mods", thread: null };
+    const lead = "lead-agent-templates";
+    const th = (d.view().roots ?? []).find((x) => x.open?.length);
+    assert.ok(th, `a thread holds the ${kind} card`);
+    assert.equal(th.open[th.open.length - 1].waiting, kind);
+    const log = [];
+    for (const m of ["bubble", "askActions"]) { const o = d[m].bind(d); d[m] = (...a) => { log.push({ m, pane: Boolean(d.inPane) }); return o(...a); }; }
+    const ob = d.button.bind(d);
+    d.button = (...a) => { log.push({ m: "button", id: String(a[1]), pane: Boolean(d.inPane) }); return ob(...a); };
+    const cardPart = (x) => x.m !== "button" || [`ok-${lead}`, `write-${lead}`, `send-${lead}`].includes(x.id) || x.id.startsWith(`opt-${lead}`);
+    d.chat = textBox("");
+    d.render(cx);
+    d.chat.set_value("채널 초안");
+    d.keep("chat", d.chat);
+    d.writing = lead; // the answer box would be open wherever the card is drawn
+    d.inputs.set(lead, textBox(""));
+    log.length = 0;
+    d.render(cx);
+    assert.deepEqual(log.filter(cardPart), [], `the channel draws no ${kind} card, button or answer box`);
+    // open the thread at the card; the window is wide, so the channel column and the thread pane are drawn in one frame
+    d.jumpToCard(th, cx);
+    assert.ok(d.threadBeside(), "the thread is a pane beside the channel");
+    log.length = 0;
+    d.render(cx);
+    const parts = log.filter(cardPart);
+    assert.equal(parts.filter((x) => x.m === "askActions").length, 1, `the card's actions are drawn once: ${JSON.stringify(parts)}`);
+    assert.ok(parts.every((x) => x.pane), `every card part is inside the thread pane: ${JSON.stringify(parts)}`);
+    assert.ok(parts.some((x) => x.id === `send-${lead}`), "the answer box (보내기) is in the pane");
+    if (kind === "verify") assert.ok(parts.some((x) => x.id === `ok-${lead}`), "확인 완료 is in the pane");
+    // drafts: the thread's composer has its own slot, the card's box is its own state
+    assert.equal(d.chat.value(), "", "the thread's composer does not show the channel's draft");
+    const card = d.inputs.get(lead);
+    assert.notEqual(card, d.chat, "the answer box is not the composer");
+    card.set_value("카드 답");
+    d.keep(lead, card);
+    d.render(cx);
+    assert.equal(d.chat.value(), "", "typing in the card's box leaves the thread's composer alone");
+    d.chat.set_value("스레드 글");
+    d.keep("chat", d.chat);
+    d.render(cx);
+    assert.equal(card.value(), "카드 답", "typing in the thread's composer leaves the card's box alone");
+    d.closeThread(cx);
+    log.length = 0;
+    d.render(cx);
+    assert.equal(d.chat.value(), "채널 초안", "the channel's own draft comes back");
+    assert.equal(card.value(), "카드 답", "and the card's box kept its own");
+    assert.deepEqual(log.filter(cardPart), [], "back in the channel: still no card");
+  });
+}

@@ -479,6 +479,30 @@ test("rootRows (#226 D): 채널에는 내 글과 그 아래 root-meta 줄만 남
   assert.ok(!rows.some((e) => I.isAuto(e)));
 });
 
+test("rootRows (#226 D): 결정·확인 카드는 어느 경로로도 채널 줄이 되지 않는다(내 글 스레드, 스레드 답글 뒤, lead:<이름> 스레드)", () => {
+  for (const kind of ["decision", "verify"]) {
+    const card = (ms) => ({ ...rep("lead-a", ms, kind), waiting: kind });
+    // (1) a card answering my message, (2) a card after a reply typed in that thread
+    const root = me("lead-a", 10, "해줘");
+    const a = [root, rep("lead-a", 20, "say"), card(30)];
+    const b = [...a.slice(0, 2), me("lead-a", 25, "더 해줘", { re: root.key }), card(30)];
+    // (3) no message of mine to that leader: the card falls back to its own "lead:lead-a" thread
+    const c = [rep("lead-a", 20, "start"), card(30)];
+    for (const [name, entries] of [["root", a], ["reply", b], ["lead", c]]) {
+      const ths = I.msgThreads(entries);
+      const rows = I.rootRows(entries, ths);
+      assert.ok(!rows.some((e) => e.waiting), `${kind}/${name}: no card row in the channel: ${rows.map((e) => e.who)}`);
+      const th = ths.find((x) => x.open.length);
+      assert.ok(th && th.items.some((e) => e.waiting === kind), `${kind}/${name}: the card is a reply in a thread`);
+      assert.equal(I.msgStatus(th), kind, `${kind}/${name}: the root's chip`);
+      assert.ok(rows.some((e) => e.thread === th), `${kind}/${name}: the channel keeps the one row that opens it (root-meta or thread row)`);
+    }
+    assert.equal(I.msgThreads(c)[0].key, "lead:lead-a");
+  }
+  assert.deepEqual(I.MSG_CHIP.decision.slice(0, 2), ["❓", "결정 필요"]);
+  assert.deepEqual(I.MSG_CHIP.verify.slice(0, 2), ["✅", "확인 필요"]);
+});
+
 // #226 (F) tests: leader reports are thread replies, raw AI-to-AI traffic folds, a 중재자 restatement is no second copy, an auto-forward never waits.
 const jl = (...xs) => xs.map((x) => JSON.stringify(x)).join("\n");
 const AT = (m) => new Date(Date.UTC(2026, 0, 1, 0, m)).toISOString();
