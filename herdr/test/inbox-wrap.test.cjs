@@ -420,10 +420,10 @@ test("R17: init starts the flush timer on the view's own cx and logs one init li
 });
 
 test("R17: each bubble has a 복사 chip that copies the unwrapped text; background redraws and the pin wait for a drag", () => {
-  const side = MAIN.slice(MAIN.indexOf("  sideTools(t, id, text, ms, lead = \"\") {"), MAIN.indexOf("  codeBlock("));
+  const side = MAIN.slice(MAIN.indexOf("  sideTools(t, id, text, ms, lead = \"\", rxe = null) {"), MAIN.indexOf("  codeBlock("));
   assert.match(side, /this\.copy\(key, unwrapTags\(text\), cx\)/);
   assert.match(MAIN.slice(MAIN.indexOf("  iconBtn("), MAIN.indexOf("  iconBtn(") + 900), /on_mouse_down\("left", stop\)/); // the copy button is an iconBtn, which stops the press
-  assert.equal((MAIN.match(/this\.sideTools\(t, id, e\.text, e\.head \? 0 : e\.ms\)/g) ?? []).length, 2, "mine and the PO's");
+  assert.equal((MAIN.match(/this\.sideTools\(t, id, e\.text, e\.head \? 0 : e\.ms, "", e\)/g) ?? []).length, 2, "mine and the PO's");
   // every background source goes through softNotify or the quiet check
   assert.match(MAIN, /if \(!same\) this\.softNotify\(c2\);/);
   assert.match(MAIN, /this\.narrow = n; this\.softNotify\(cx\)/, "a resize redraw goes through softNotify (onSize)");
