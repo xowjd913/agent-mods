@@ -230,3 +230,38 @@ test("thread open: firstRows keeps the newest THREAD_FIRST_N, the root and waiti
   assert.match(method("threadFirst"), /this\.dirtyWhy \|\|= "thread-rest"/);
   assert.match(SRC, /this\.noPics \? div\(\)/, "the picture is a placeholder on the first draw");
 });
+
+test("spGit: two spaces on one folder with different branches keep their own counts and redraw only when a row's text changes (#255 why=git)", async () => {
+  const body = method("spGit").replace(/^  spGit\(cx\) \{/, "").replace(/\n  \}$/, "");
+  const keyLine = SRC.slice(SRC.indexOf("const spGitKey = "), SRC.indexOf("\n", SRC.indexOf("const spGitKey = ")));
+  const sl = require("node:fs").readFileSync(path.join(__dirname, "../mods/inbox/spacelist.js"), "utf8");
+  assert.match(sl, /export const SP_GIT_MS = 30000;/);
+  let reads = 0, ab = "2\t5\n";
+  const exec = async () => { reads++; return { code: 0, stdout: ab }; };
+  const gitTail = (o) => [o.branch, o.ahead ? `↑${o.ahead}` : "", o.behind ? `↓${o.behind}` : ""].filter(Boolean).join(" ");
+  const parseAheadBehind = (s) => { const m = /^\s*(\d+)\s+(\d+)\s*$/.exec(s); return m ? { ahead: +m[1], behind: +m[2] } : null; };
+  const spaceRows = (list) => list;
+  const fn = new Function("spaceRows", "exec", "gitTail", "parseAheadBehind", "AHEAD_BEHIND", "SP_GIT_MS", `${keyLine}\nreturn function (cx) {${body}\n};`)(spaceRows, exec, gitTail, parseAheadBehind, [], 30000);
+  let notes = 0;
+  const pend = [];
+  const view = {
+    spList: () => [{ folder: "/repo", branch: "main" }, { folder: "/repo", branch: "feature/x" }],
+    softNotify: () => { notes++; },
+    spGit: fn,
+  };
+  const cx = { spawn: (f) => { pend.push(f({})); } };
+  view.spGit(cx); await Promise.all(pend.splice(0));
+  assert.equal(reads, 2); // one read per folder and branch
+  assert.equal(notes, 2); // each row gained its counts
+  for (let i = 0; i < 20; i++) { view.spGit(cx); await Promise.all(pend.splice(0)); } // draw after draw within SP_GIT_MS
+  assert.equal(reads, 2, "no re-read: the two rows no longer evict each other's entry");
+  assert.equal(notes, 2, "no redraw loop");
+  for (const e of view.spGitM.values()) e.at -= 31000; // the next poll: same counts
+  view.spGit(cx); await Promise.all(pend.splice(0));
+  assert.equal(reads, 4);
+  assert.equal(notes, 2, "same row text, no redraw");
+  for (const e of view.spGitM.values()) e.at -= 31000;
+  ab = "0\t6\n";
+  view.spGit(cx); await Promise.all(pend.splice(0));
+  assert.equal(notes, 4, "a changed count redraws");
+});

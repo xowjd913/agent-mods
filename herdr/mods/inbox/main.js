@@ -2658,6 +2658,8 @@ function putShared(key, value) {
 }
 // The keys written from `from` to `from + ms`, each once. Pure.
 const sharedSince = (log, from, ms = SHARED_NOTE_MS) => [...new Set((log ?? []).filter((x) => x.at >= from && x.at <= from + ms).map((x) => x.key))];
+// #255: the ahead/behind cache key: one entry per folder and branch, so two spaces on one folder never evict each other.
+const spGitKey = (folder, branch) => `${folder}\n${branch}`;
 // #255: a shared write a draw wants is queued, never done inside view(): a setShared there re-renders every mod while this draw is still laid out.
 // q: Map key -> {v, mode, base} | {mode: "obj", seed, patch}. "set" (a scalar): the last value wins, and only while the key still holds `base`, its shared
 // value when queued (a write made since, a click picking a room, wins); "seed": an object patch merged per subkey that only fills subkeys the shared
@@ -3805,7 +3807,7 @@ export default class Inbox extends View {
     this.inPast = false; // #219: the Inbox's "지난 스레드" fold is open
     this.chFold = false; // #225: the sidebar's 채널 section is folded (the selected channel stays), not saved
     this.spFold = false; // #241: the sidebar's 스페이스 section is folded (the active space stays), not saved
-    this.spGitM = new Map(); // #241: folder -> {at, busy, ab, branch}: the ahead/behind counts read in the background (spGit)
+    this.spGitM = new Map(); // #241: spGitKey(folder, branch) -> {at, busy, ab}: the ahead/behind counts read in the background (spGit)
     this.spPress = null; // #243: the space row id a left press started on (a drag to reorder, or a click on release); null when no press
     this.spOver = null; // #243: the row of the same machine the pointer is over during that press (the drop target), else null
     this.spDownId = null; // #243: the space row the last left press went down on (cleared by any release in the section)
@@ -7633,35 +7635,39 @@ export default class Inbox extends View {
   }
   // The row's branch with its cached ahead/behind counts ("main ↑2 ↓5"); the counts only while the cache is for the same branch.
   spTail(r) {
-    const e = r.folder && !r.machine ? this.spGitM?.get(r.folder) : null;
-    return gitTail({ branch: r.branch, ...(e && e.branch === r.branch ? e.ab ?? {} : {}) });
+    const e = r.folder && !r.machine && r.branch ? this.spGitM?.get(spGitKey(r.folder, r.branch)) : null;
+    return gitTail({ branch: r.branch, ...(e?.ab ?? {}) });
   }
   spTip(r, tail, wide) {
     return [r.name, r.machine ? `${r.machine}의 스페이스` : null, r.folder, tail || r.branch].filter(Boolean).join("\n") + (r.active ? "\n지금 스페이스" : "")
       + (wide ? "\n끌어서 순서 바꾸기 · 우클릭: 메뉴" : "\n우클릭: 메뉴");
   }
-  // Read each local space's ahead/behind counts in the background: at most once per SP_GIT_MS per folder (sooner when its branch changes),
-  // at most 4 reads at a time. A git failure (no upstream, not a repo) leaves no counts. A changed count redraws through softNotify.
+  // Read each local space's ahead/behind counts in the background: at most once per SP_GIT_MS per folder and branch, at most 4 reads at a time.
+  // A git failure (no upstream, not a repo) leaves no counts. #255: the cache is keyed by folder AND branch (spGitKey): keyed by folder alone, two
+  // spaces on one folder with different branches replaced each other's entry on every draw, re-read git and redrew about once a second (why=git),
+  // cutting long draws off. A read redraws (softNotify) only when the row text it gives (gitTail) differs from what the rows last showed.
   spGit(cx) {
-    const rows = spaceRows(this.spList(), null).filter((r) => r.folder && r.branch);
+    const rows = spaceRows(this.spList(), null).filter((r) => r.folder && r.branch && !r.machine);
     const m = (this.spGitM ??= new Map()), now = Date.now();
-    for (const k of [...m.keys()]) if (!rows.some((r) => r.folder === k)) m.delete(k);
+    const want = new Set(rows.map((r) => spGitKey(r.folder, r.branch)));
+    for (const k of [...m.keys()]) if (!want.has(k)) m.delete(k);
     const stuck = (e) => e.busy && now - e.at > 20000; // a read that never came back does not block the folder forever
     let busy = [...m.values()].filter((e) => e.busy && !stuck(e)).length;
-    for (const r of rows) {
+    for (const key of want) {
       if (busy >= 4) break;
-      const e = m.get(r.folder);
-      if (e && !stuck(e) && (e.busy || (e.branch === r.branch && now - e.at < SP_GIT_MS))) continue;
-      const ent = { at: now, busy: true, ab: e?.branch === r.branch ? e.ab : null, branch: r.branch };
-      m.set(r.folder, ent); busy++;
+      const e = m.get(key);
+      if (e && !stuck(e) && (e.busy || now - e.at < SP_GIT_MS)) continue;
+      const [folder, branch] = key.split("\n");
+      const ent = { at: now, busy: true, ab: e?.ab ?? null };
+      m.set(key, ent); busy++;
       const read = async () => {
-        try { const o = await exec("git", AHEAD_BEHIND, { cwd: r.folder, timeout: 8000 }); return o && o.code === 0 ? parseAheadBehind(o.stdout) : null; } catch { return null; }
+        try { const o = await exec("git", AHEAD_BEHIND, { cwd: folder, timeout: 8000 }); return o && o.code === 0 ? parseAheadBehind(o.stdout) : null; } catch { return null; }
       };
       const fin = (ab, c) => {
-        if (m.get(r.folder) !== ent) return; // pruned or replaced meanwhile
-        const same = ent.ab?.ahead === ab?.ahead && ent.ab?.behind === ab?.behind;
+        if (m.get(key) !== ent) return; // pruned or replaced meanwhile
+        const was = gitTail({ branch, ...(ent.ab ?? {}) });
         ent.busy = false; ent.at = Date.now(); ent.ab = ab;
-        if (!same) this.softNotify(c, "git");
+        if (gitTail({ branch, ...(ab ?? {}) }) !== was) this.softNotify(c, "git");
       };
       try { cx.spawn(async (c2) => { fin(await read(), c2); }); } catch { read().then((ab) => fin(ab, cx)); }
     }
