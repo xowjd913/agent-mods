@@ -854,6 +854,33 @@ test("대화: 표시 없는 같은 이름 레이아웃은 건드리지 않고, i
   assert.match(gone.out, /터미널 모드'로 먼저 돌아오세요/); // 보던 -ui 레이아웃이 사라지니 먼저 돌아오라는 안내(review-59 R1 P3)
 });
 
+// #238: inbox를 남기고 다른 모드를 지우면 -ui 레이아웃도 되돌린 기본 레이아웃으로 다시 만든다(지운 모드의 블록이 남으면 대화 모드를 잃는다).
+test("대화: work·prs를 지우면 -ui 레이아웃에서도 그 블록이 빠지고, 사용자가 고친 -ui는 그대로 둔다", () => {
+  const setup = () => {
+    const home = tempHome();
+    quiet(() => inst.installMods(home, false));
+    quiet(() => inst.installMods(home, { add: ["inbox"] }));
+    cloneInto(home, inst.LAYOUT_NAME);
+    quiet(() => inst.applyLayout(home, true));
+    const ui = mods(readJson(uiFile(home)));
+    assert.ok(ui.includes("work") && ui.includes("prs"), "설치 직후 -ui에 work·prs 블록이 있다");
+    return home;
+  };
+  const home = setup();
+  quiet(() => inst.removeMods(home, ["work", "prs"]));
+  const ui = readJson(uiFile(home));
+  assert.ok(!mods(ui).includes("work") && !mods(ui).includes("prs"), JSON.stringify(mods(ui)));
+  assert.deepEqual(findNode(ui, "main").content, { mod: "inbox", props: { mode: "main" } });
+  assert.equal(quiet(() => inst.applyLayout(home, false)).result.ui, "same");
+
+  const edited = setup();
+  const mine = fs.readFileSync(uiFile(edited), "utf8").replace('"id": "brand"', '"id": "my-brand"');
+  assert.notEqual(mine, fs.readFileSync(uiFile(edited), "utf8"));
+  fs.writeFileSync(uiFile(edited), mine);
+  quiet(() => inst.removeMods(edited, ["work", "prs"]));
+  assert.equal(fs.readFileSync(uiFile(edited), "utf8"), mine);
+});
+
 // 설정 창이 같은 출처의 설치기를 다시 돌리도록, 설치기는 출처를 settings 모드 폴더(.source.json)에 남긴다.
 const sourceOf = (home) => readJson(path.join(home, "mods", "settings", inst.SOURCE_FILE));
 test("출처 기록: 저장소 복제본에서 돌리면 그 herdr 폴더가, --ref를 주면 원격 브랜치가 남는다", () => {
