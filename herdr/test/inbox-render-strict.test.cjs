@@ -436,7 +436,7 @@ test("#226 look: the main screen is rounded panels on the tinted window backgrou
 // the same channel with its 중재자 and leader working now (hc status only)
 const WORKING = [{ ...TERMS[0], status: "working" }, { ...TERMS[1], status: "working" }];
 
-test("#226 fix: working agents are no '···' row at the end of the channel; their open message reads ⚙️ and the bubble sits in that message's thread", async () => {
+test("#226 fix + G: working agents are no '···' row anywhere; their open message reads ⚙️ in the channel and right under it inside its thread", async () => {
   const { d, cx, store, log } = await ready("main", WORKING);
   store.set("inbox.po", "herdr-mods");
   for (const x of WORKING) d.steps.set(x.address, { msg: `Reading ~/work/${x.name}.png`, at: Date.now() + 60000, busy: false }); // the current step (hc status.msg)
@@ -463,32 +463,40 @@ test("#226 fix: working agents are no '···' row at the end of the channel; th
   assert.equal(act.length, 1, `one live activity line under the message: ${act}`);
   assert.match(act[0], /^작업 중… Reading ~\/work\/.+\.png$/);
   assert.ok(log.filter((s) => s.id?.startsWith("typing-")).length === 0, "no '···' row element anywhere in the channel");
-  // the thread beside the channel: the bubbles of the agents holding it are at its bottom, and still none in the channel
+  // the thread beside the channel (#226 G): the status of the message sits right under it inside the thread (⚙️ + "작업 중… <activity>", once);
+  // no '···' bubble at the thread's end, no status text in the thread's header, and still none in the channel
   d.onSize(1400, cx);
   d.openThread(th.key, cx, "m");
   typed.length = 0;
-  const ends = [];
+  tags.length = 0;
+  const ends = [], seq = [];
   const om = d.msgThreadView.bind(d);
-  d.msgThreadView = (...a) => { const out = om(...a); ends.push(d.tLast); return out; };
+  d.msgThreadView = (...a) => { seq.length = 0; const out = om(...a); ends.push(d.tLast); return out; };
+  const oe = d.entryRow.bind(d);
+  d.entryRow = (tt, e, ...rest) => { seq.push(e.key); return oe(tt, e, ...rest); };
+  const ops = d.paneStatus.bind(d);
+  d.paneStatus = (...a) => { const out = ops(...a); if (out) seq.push("STATUS"); return out; };
   log.length = 0;
   d.render(cx);
   assert.ok(ends.length >= 1, "the thread is drawn");
   assert.deepEqual(drawn("rm-act-"), [], "the thread is open: the meta row no longer repeats the activity");
   const ids = log.map((s) => s.id).filter(Boolean);
-  const rowIds = ids.slice(0, ids.lastIndexOf("thread-view")).filter((x) => !x.startsWith("thread-")); // the thread's rows, made before its frame
-  assert.match(rowIds.at(-1) ?? "", /^typing-/, `the open thread's last row is the working bubble: ${rowIds.slice(-6)}`);
-  assert.ok(log.some((s) => (s.texts ?? []).some((x) => /^Reading ~\/work\//.test(x))), "the bubble carries the activity line");
+  assert.equal(seq.filter((x) => x === "STATUS").length, 1, `one status row in the thread: ${seq}`);
+  assert.equal(seq[seq.indexOf("STATUS") - 1], th.root.key, `the status row sits right under the root: ${seq}`);
+  assert.ok(tags.includes("⚙️ 작업 중"), `the root inside the thread reads ⚙️: ${tags}`);
+  const tact = drawn("thread-act");
+  assert.equal(tact.length, 1, `'작업 중…' once in the thread: ${tact}`);
+  assert.match(tact[0], /^작업 중… Reading ~\/work\/.+\.png$/);
+  assert.ok(!ids.some((x) => x.startsWith("typing-")), "no '···' bubble in the thread");
+  assert.equal(typed.length, 0, "no typing row drawn");
+  assert.ok(!/const sub = st \?/.test(MAIN), "no status text in the thread's header");
   // the thread's bottom is the composer only: no target row, no 멈추기 row; its addressee chip and 멈추기 sit in the composer's toolbar
   assert.ok(!ids.includes("thread-to"), `no '받는 대상' row under the thread: ${ids.filter((x) => x.startsWith("thread-to"))}`);
   const toolbar = log.find((s) => s.id === "chat-attach");
   assert.ok(ids.includes("thread-to-chip") && toolbar, "the addressee chip and the composer toolbar are drawn");
   assert.ok(!log.some((s) => s.id === "chat-stop" && (s.texts ?? []).includes("멈추기")), "no text 멈추기 button");
   assert.ok(log.filter((s) => s.id === "chat-stop").length >= 1, "멈추기 is an icon in the toolbar while the agent works");
-  assert.ok(typed.length >= 1, `the thread draws the working agents' bubbles: ${typed.map((x) => x.who)}`);
-  const v2 = d.view();
-  assert.ok(typed.every((x) => th.holds.includes(d.typerOf(v2, x))), `only agents holding this message: ${typed.map((x) => x.who)} / ${th.holds}`);
-  assert.equal(typed.length, d.typing(v2).filter((x) => th.holds.includes(d.typerOf(v2, x))).length, "drawn once, in the thread only");
-  assert.ok(ends.at(-1) > typed.length, "the thread's end sentinel comes after the message rows and the bubbles");
+  assert.ok(ends.at(-1) >= seq.length, "the thread's end sentinel comes after the message rows and the status row");
   // the dock / window copy (no thread model) keeps its bubbles at the end of the room
   const w = await ready("window", WORKING);
   w.store.set("inbox.po", "herdr-mods");
@@ -497,4 +505,54 @@ test("#226 fix: working agents are no '···' row at the end of the channel; th
   w.d.typingRow = (t, x) => { wt.push(x.who); return wy(t, x); };
   w.d.render(w.cx);
   assert.ok(wt.length >= 1, `the dock / window draws the bubbles: ${wt}`);
+});
+
+// #226 (E, G): a reply the person types inside a thread carries the thread's status: the root's chips come back in the channel (next to "답 N개")
+// and the chip sits right under that reply inside the thread; an agent's answer after it clears them.
+test("#226 E/G: a reply typed in the thread brings ⚙️ back (channel meta row and under the reply in the thread); an answer after it clears the chips", async () => {
+  const drawThread = (d, cx, v, th) => {
+    const seq = [], tags = [];
+    const oe = d.entryRow.bind(d), ops = d.paneStatus.bind(d), ot = d.tag.bind(d);
+    d.entryRow = (tt, e, ...rest) => { seq.push(e.key); return oe(tt, e, ...rest); };
+    d.paneStatus = (...a) => { const out = ops(...a); if (out) seq.push("STATUS"); return out; };
+    d.tag = (tt, text, ...rest) => { tags.push(text); return ot(tt, text, ...rest); };
+    try {
+      d.nav = { section: "channel", channel: "herdr-mods", thread: th.key, threadKind: "m", threadLead: "" };
+      d.msgThreadView({}, v, cx);
+      const meta = []; d.tag = (tt, text, ...rest) => { meta.push(text); return ot(tt, text, ...rest); };
+      d.nav = { section: "channel", channel: "herdr-mods", thread: null };
+      d.rootMeta({}, { key: `rm|${th.key}`, who: "root-meta", thread: th }, v);
+      return { seq, tags, meta };
+    } finally { d.entryRow = oe; d.paneStatus = ops; d.tag = ot; }
+  };
+  const swap = (v, th) => ({ ...v, roots: v.roots.map((x) => (x.key === th.key ? th : x)) });
+  // an agent holding the message works: ⚙️ under the reply (not under the root), and in the channel next to "답 N개"
+  const w = await ready("main", WORKING);
+  w.store.set("inbox.po", "herdr-mods");
+  w.d.nav = { section: "channel", channel: "herdr-mods", thread: null };
+  const v = w.d.view();
+  const th = rootOf(v);
+  const last = Math.max(...th.items.map((e) => Number(e.ms) || 0));
+  const reply = { key: "me|reply-eg", who: "me", id: "reply-eg", ms: last + 1000, at: last + 1000, ts: "", text: "하나 더 물어볼게", kind: "chat", status: "sent", re: th.key };
+  const thW = { ...th, items: [...th.items, reply], mine: reply, answered: false, replies: th.replies + 1 };
+  const a = drawThread(w.d, w.cx, swap(v, thW), thW);
+  assert.equal(a.seq.filter((x) => x === "STATUS").length, 1, `one status row: ${a.seq}`);
+  assert.equal(a.seq[a.seq.indexOf("STATUS") - 1], reply.key, `the status row sits under the reply being worked on: ${a.seq}`);
+  assert.ok(a.tags.includes("⚙️ 작업 중"), `the reply reads ⚙️ inside the thread: ${a.tags}`);
+  assert.ok(a.meta.includes("⚙️ 작업 중"), `the channel's meta row reads ⚙️ again next to the reply count: ${a.meta}`);
+  // nobody works now: the unanswered reply reads 👀; once an agent answers after it, no chip anywhere
+  const i = await ready("main");
+  i.store.set("inbox.po", "herdr-mods");
+  i.d.nav = { section: "channel", channel: "herdr-mods", thread: null };
+  const vi = i.d.view();
+  const ti = rootOf(vi);
+  const thI = { ...ti, items: [...ti.items, reply], mine: reply, answered: false, holds: [] };
+  const b = drawThread(i.d, i.cx, swap(vi, thI), thI);
+  assert.equal(b.seq[b.seq.indexOf("STATUS") - 1], reply.key, `👀 under the reply: ${b.seq}`);
+  assert.ok(b.tags.includes("👀 전달됨") && b.meta.includes("👀 전달됨"), `${b.tags} / ${b.meta}`);
+  const ans = { key: "po|ans-eg", who: "po", ms: last + 2000, ts: "", text: "답했습니다", to: "" };
+  const thA = { ...thI, items: [...thI.items, ans], answered: true };
+  const c = drawThread(i.d, i.cx, swap(vi, thA), thA);
+  assert.ok(!c.seq.includes("STATUS"), `the answer clears the thread's status row: ${c.seq}`);
+  assert.deepEqual(c.meta, [], "and the channel's chip");
 });

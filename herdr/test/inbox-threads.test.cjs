@@ -438,6 +438,29 @@ test("msgStatus: 이 글을 열어 둔 에이전트가 지금 일하면 답이 �
   assert.equal(I.msgStatus(th, { working: new Set(["lead-a"]), err: new Map([["lead-a", "API Error"]]) }), "err"); // ⚠️ still wins
 });
 
+test("msgThreads/msgStatus (#226 E): 스레드 안에서 내가 단 답글이 상태를 다시 켜고(👀 / ⚙️), 그 뒤 에이전트 답이 오면 꺼진다", () => {
+  const root = me("lead-a", 10, "해줘");
+  const answered = I.msgThreads([root, rep("lead-a", 20, "say")])[0];
+  assert.equal(answered.mine, root);
+  assert.equal(answered.answered, true);
+  assert.equal(I.msgStatus(answered), "");
+  const reply = me("", 30, "하나 더", { re: root.id });
+  const again = I.msgThreads([root, rep("lead-a", 20, "say"), reply])[0];
+  assert.equal(again.mine, reply, "my newest message in the thread carries the status");
+  assert.equal(again.answered, false);
+  assert.equal(I.msgStatus(again), "eyes");
+  assert.equal(I.msgStatus(again, { working: new Set(["lead-a"]) }), "work", "the agent holding the thread works on the reply: ⚙️ again");
+  const done = I.msgThreads([root, rep("lead-a", 20, "say"), reply, rep("lead-a", 40, "say")])[0];
+  assert.equal(done.answered, true);
+  assert.equal(I.msgStatus(done), "", "its answer clears the chips");
+  // an auto-forward before my reply no longer counts; one after it does
+  const stale = I.msgThreads([root, auto("lead-a", 20, "- 핵심: 골라 주세요 (추정: 결정 필요)"), reply])[0];
+  assert.equal(stale.auto, null);
+  assert.equal(I.msgStatus(stale), "eyes");
+  const fresh = I.msgThreads([root, reply, auto("lead-a", 40, "- 핵심: 구현 중")])[0];
+  assert.equal(I.msgStatus(fresh), "work");
+});
+
 test("rootRows: 채널에는 내 글과 그 아래 root-meta 줄, 기다리는 카드만 남는다", () => {
   const card = { key: "w|lead-a", who: "l:lead-a", ms: 40, leader: "lead-a", waiting: "decision", wait: true };
   const entries = [me("lead-a", 10, "해줘"), rep("lead-a", 20, "say"), auto("lead-a", 30, "- 핵심: x"), card];

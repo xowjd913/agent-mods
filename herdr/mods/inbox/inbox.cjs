@@ -4027,7 +4027,12 @@ function msgThreads(entries, chatLines = [], seen = {}) {
     const real = rest.filter((e) => !made(e) && !isAuto(e));
     const agent = real.filter((e) => e.who !== "me");
     const lastReply = agent.length ? Math.max(...agent.map((e) => Number(e.ms) || 0)) : -1;
-    const autos = rest.filter((e) => isAuto(e) && (Number(e.ms) || 0) >= lastReply);
+    // #226 (E): the person's newest message in the thread (the root or a reply typed there) carries the thread's status: an agent line after it answers it.
+    let mi = -1;
+    th.items.forEach((e, i) => { if (e.who === "me") mi = i; });
+    const mine = mi >= 0 ? th.items[mi] : null;
+    const answered = !mine || th.items.slice(mi + 1).some((e) => e.who !== "me" && !made(e) && !isAuto(e));
+    const autos = rest.filter((e) => isAuto(e) && (Number(e.ms) || 0) >= lastReply && th.items.indexOf(e) > mi);
     const au = autos[autos.length - 1];
     const err = autos.map((e) => agentError(`${e.it.title}\n${e.it.body}`)).filter(Boolean).pop() ?? "";
     const repliers = [];
@@ -4036,7 +4041,7 @@ function msgThreads(entries, chatLines = [], seen = {}) {
     let last = 0;
     for (const e of th.items) if (!made(e) && !isAuto(e)) last = Math.max(last, Number(e.ms) || 0);
     return {
-      ...th, replies: th.kind === "lead" ? Math.max(0, real.length - 1) : real.length, agentReplies: agent.length, repliers, last,
+      ...th, replies: th.kind === "lead" ? Math.max(0, real.length - 1) : real.length, agentReplies: agent.length, repliers, last, mine, answered,
       unread: agent.filter((e) => !e.hc && (Number(e.ms) || 0) > since).length,
       open: th.items.filter((e) => e.waiting), waiting: th.items.find((e) => e.waiting)?.waiting ?? "",
       head: [...reports].reverse().find((e) => e.it && e.it.kind !== "say" && e.it.kind !== "auto") ?? null, reports: reports.length,
@@ -4047,8 +4052,9 @@ function msgThreads(entries, chatLines = [], seen = {}) {
 }
 // #226: a message's status chip: "err" (⚠️ an agent answering it hit an error: the thread's auto-forward said so, or `live.err` has a line for an agent
 // answering here), "ask" (❓ a card waits on the person, or the auto-forward says the leader waits), "work" (⚙️ an auto-forward came, or an agent whose
-// open message this is works now: `live.working`, also after it replied), "" (answered: replies clear the other chips), "eyes" (👀 delivered, nothing yet),
-// else "". live = {working: Set, err: Map name -> line}.
+// open message this is works now: `live.working`, also after it replied), "" (answered: an agent line came after the person's newest message in the
+// thread, `th.mine`: the root or a reply typed there), "eyes" (👀 that newest message was delivered, nothing yet), else "". The status belongs to
+// `th.mine`: a reply typed in the thread brings the chips back until its answer lands. live = {working: Set, err: Map name -> line}.
 function msgStatus(th, live = {}) {
   if (!th) return "";
   const holds = th.holds ?? [];
@@ -4056,8 +4062,9 @@ function msgStatus(th, live = {}) {
   if (th.open?.length || th.auto?.ask) return "ask";
   if (th.auto) return "work";
   if (holds.some((n) => live?.working?.has?.(n))) return "work";
-  if (th.agentReplies > 0) return "";
-  return th.kind === "m" && th.root?.status === "sent" ? "eyes" : "";
+  const mine = th.mine === undefined ? (th.kind === "m" ? th.root : null) : th.mine;
+  if (th.answered ?? th.agentReplies > 0) return "";
+  return mine?.status === "sent" ? "eyes" : "";
 }
 // The chip of a status: [emoji, label, colour key]; null for none.
 const MSG_CHIP = { err: ["⚠️", "오류", "blocked"], ask: ["❓", "답 기다림", "blocked"], work: ["⚙️", "작업 중", "working"], eyes: ["👀", "전달됨", "dim"] };

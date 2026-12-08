@@ -2695,7 +2695,12 @@ function msgThreads(entries, chatLines = [], seen = {}) {
     const real = rest.filter((e) => !made(e) && !isAuto(e));
     const agent = real.filter((e) => e.who !== "me");
     const lastReply = agent.length ? Math.max(...agent.map((e) => Number(e.ms) || 0)) : -1;
-    const autos = rest.filter((e) => isAuto(e) && (Number(e.ms) || 0) >= lastReply);
+    // #226 (E): the person's newest message in the thread (the root or a reply typed there) carries the thread's status: an agent line after it answers it.
+    let mi = -1;
+    th.items.forEach((e, i) => { if (e.who === "me") mi = i; });
+    const mine = mi >= 0 ? th.items[mi] : null;
+    const answered = !mine || th.items.slice(mi + 1).some((e) => e.who !== "me" && !made(e) && !isAuto(e));
+    const autos = rest.filter((e) => isAuto(e) && (Number(e.ms) || 0) >= lastReply && th.items.indexOf(e) > mi);
     const au = autos[autos.length - 1];
     const err = autos.map((e) => agentError(`${e.it.title}\n${e.it.body}`)).filter(Boolean).pop() ?? "";
     const repliers = [];
@@ -2704,7 +2709,7 @@ function msgThreads(entries, chatLines = [], seen = {}) {
     let last = 0;
     for (const e of th.items) if (!made(e) && !isAuto(e)) last = Math.max(last, Number(e.ms) || 0);
     return {
-      ...th, replies: th.kind === "lead" ? Math.max(0, real.length - 1) : real.length, agentReplies: agent.length, repliers, last,
+      ...th, replies: th.kind === "lead" ? Math.max(0, real.length - 1) : real.length, agentReplies: agent.length, repliers, last, mine, answered,
       unread: agent.filter((e) => !e.hc && (Number(e.ms) || 0) > since).length,
       open: th.items.filter((e) => e.waiting), waiting: th.items.find((e) => e.waiting)?.waiting ?? "",
       head: [...reports].reverse().find((e) => e.it && e.it.kind !== "say" && e.it.kind !== "auto") ?? null, reports: reports.length,
@@ -2715,8 +2720,9 @@ function msgThreads(entries, chatLines = [], seen = {}) {
 }
 // #226: a message's status chip: "err" (⚠️ an agent answering it hit an error: the thread's auto-forward said so, or `live.err` has a line for an agent
 // answering here), "ask" (❓ a card waits on the person, or the auto-forward says the leader waits), "work" (⚙️ an auto-forward came, or an agent whose
-// open message this is works now: `live.working`, also after it replied), "" (answered: replies clear the other chips), "eyes" (👀 delivered, nothing yet),
-// else "". live = {working: Set, err: Map name -> line}.
+// open message this is works now: `live.working`, also after it replied), "" (answered: an agent line came after the person's newest message in the
+// thread, `th.mine`: the root or a reply typed there), "eyes" (👀 that newest message was delivered, nothing yet), else "". The status belongs to
+// `th.mine`: a reply typed in the thread brings the chips back until its answer lands. live = {working: Set, err: Map name -> line}.
 function msgStatus(th, live = {}) {
   if (!th) return "";
   const holds = th.holds ?? [];
@@ -2724,8 +2730,9 @@ function msgStatus(th, live = {}) {
   if (th.open?.length || th.auto?.ask) return "ask";
   if (th.auto) return "work";
   if (holds.some((n) => live?.working?.has?.(n))) return "work";
-  if (th.agentReplies > 0) return "";
-  return th.kind === "m" && th.root?.status === "sent" ? "eyes" : "";
+  const mine = th.mine === undefined ? (th.kind === "m" ? th.root : null) : th.mine;
+  if (th.answered ?? th.agentReplies > 0) return "";
+  return mine?.status === "sent" ? "eyes" : "";
 }
 // The chip of a status: [emoji, label, colour key]; null for none.
 const MSG_CHIP = { err: ["⚠️", "오류", "blocked"], ask: ["❓", "답 기다림", "blocked"], work: ["⚙️", "작업 중", "working"], eyes: ["👀", "전달됨", "dim"] };
@@ -8021,8 +8028,6 @@ export default class Inbox extends View {
     const to = this.nav?.threadLead || "";
     const s = to ? (this.data?.leaders ?? []).find((l) => l.leader === to) ?? { leader: to } : null;
     const term = to ? (v.terms ?? []).find((x) => x.name === to) ?? null : null;
-    const live = this.liveOf(v);
-    const st = msgStatus(th, live);
     const all = th?.items ?? [];
     const room = `${v.pick}\u0001m:${key}`; // the "이전 보기" counter of this thread
     const cap = this.lastCap = MAX_ENTRIES + (this.moreN.get(room) ?? 0);
@@ -8033,16 +8038,20 @@ export default class Inbox extends View {
     const chName = this.chCur(v).sel?.name ?? "";
     const side = !inb && this.threadBeside();
     const title = th?.root ? String(th.root.text ?? "").split("\n").find((x) => x.trim()) ?? "" : th?.lead ? shortName(th.lead) : "";
-    const sub = st ? `${MSG_CHIP[st][0]} ${MSG_CHIP[st][1]}` : th?.replies ? `답 ${th.replies}개` : "아직 답이 없습니다";
-    // the "···" bubbles of the agents working on this message now (its holds: their open message is this one); the channel draws none (full)
-    const typers = this.holdTypers(v, th);
+    // #226 (G): the status sits under the person's newest message here (th.mine), like the channel's meta row; no header status text and no "···"
+    // bubbles at the end (the "작업 중…" line under that message is the one place that says an agent works on it)
+    const mk = th ? (th.mine === undefined ? th.root : th.mine)?.key ?? null : null;
     this.inPane = true;
-    let trows, yrows;
+    const trows = [];
     try {
-      trows = items.map((e) => this.entryRow(t, e, v, cx));
-      yrows = typers.map((x) => this.typingRow(t, x));
+      let put = false;
+      for (const e of items) {
+        trows.push(this.entryRow(t, e, v, cx));
+        if (!put && mk && e.key === mk) { const s = this.paneStatus(t, th, v); if (s) trows.push(s); put = true; }
+      }
+      if (!put && th) { const s = this.paneStatus(t, th, v); if (s) trows.push(s); } // no message of the person shown (a "lead" thread): at the end
     } finally { this.inPane = false; }
-    this.tLast = trows.length + yrows.length; // the index of the end sentinel
+    this.tLast = trows.length; // the index of the end sentinel
     this.threadFollow(tlKey(`${v.pick}~m:${key}`, all), cx);
     const chip = to
       ? h_flex().id("thread-to-chip").flex_none().h(fz(20)).pl(8).pr(2).gap(2).rounded(10).bg(tint(t, to) + "26").items_center().text_size(fz(11)).font_semibold().text_color(tint(t, to))
@@ -8057,13 +8066,11 @@ export default class Inbox extends View {
         .when(inb && !this.inboxWide(), (el) => el.child(this.button(t, "thread-back", "← 받은함", (c) => this.closeThread(c), { tip: "받은함 목록으로 돌아가기" })))
         .child(v_flex().flex_1().min_w(0)
           .child(div().min_w(0).truncate().text_size(fz(12.5)).font_semibold().text_color(t.foreground).child(`스레드${chName ? ` · #${chName}` : ""}`))
-          .child(h_flex().min_w(0).gap(6).items_center().text_size(fz(10.5))
-            .child(div().min_w(0).truncate().text_color(t.muted).child(title))
-            .child(div().flex_none().text_color(st === "err" || st === "ask" ? t.blocked : t.dim).child(sub))))
+          .child(div().min_w(0).truncate().text_size(fz(10.5)).text_color(t.muted).child(title)))
         .when(Boolean(s), (el) => el.child(this.button(t, "thread-peek", "들여다보기", () => this.peek(s), { tip: "그 리더 터미널 들여다보기", disabled: term ? "" : "그 리더 터미널이 지금 없습니다." })))
         .when(side, (el) => el.child(this.iconBtn(t, "thread-back", OWN("close"), "스레드 닫기", (c) => this.closeThread(c), { box: 26, size: 14 }))))
       .child(v_flex().id("thread-items").flex_1().min_h(0).overflow_y_scrollbar().pb(10).when(Boolean(this.tscroll), (el) => el.track_scroll(this.tscroll))
-        .children(items.length || yrows.length ? [...trows, ...yrows, div().id("thread-end").flex_none().h(1)] : [div().id("thread-empty").px(14).pt(14).text_size(fz(12)).text_color(t.dim).child("이 스레드의 글이 아직 없습니다.")]))
+        .children(trows.length ? [...trows, div().id("thread-end").flex_none().h(1)] : [div().id("thread-empty").px(14).pt(14).text_size(fz(12)).text_color(t.dim).child("이 스레드의 글이 아직 없습니다.")]))
       .child(this.chatBox(t, v, chip)); // #226: the composer only: the addressee chip sits in its toolbar (no 받는 대상 row, no 멈추기 row)
   }
 
@@ -8095,6 +8102,22 @@ export default class Inbox extends View {
       .when((th?.unread ?? 0) > 0, (el) => el.child(div().flex_none().px(5).h(fz(15)).rounded(8).bg(t.working).flex().items_center().text_size(fz(10)).font_semibold().text_color(t.chrome).child(String(th.unread))));
     return v_flex().flex_none().pl((this.compact ? 8 : 14) + this.gutW() + (this.compact ? 8 : 10) - 6).pr(14).pt(2).gap(2)
       .child(line)
+      .when(Boolean(err), (el) => el.child(div().min_w(0).px(6).text_size(fz(11)).text_color(t.blocked).child(`⚠️ ${err} — ${MSG_ERR_HINT}`)));
+  }
+
+  // #226 (G): inside an open thread, the status of the person's newest message there (th.mine: msgStatus belongs to it), drawn right under that message
+  // the way the channel's meta row draws it: the chip, "작업 중… <activity>" while an agent holding the message works, and ⚠️'s line. null: no status.
+  paneStatus(t, th, v) {
+    const live = this.liveOf(v);
+    const st = msgStatus(th, live), chip = st ? MSG_CHIP[st] : null;
+    const err = st === "err" ? msgErr(th, live) : "";
+    const typers = this.holdTypers(v, th);
+    const act = typers.length ? `작업 중… ${typers.map((x) => this.activityOf(x)).find(Boolean) ?? ""}`.trim() : "";
+    if (!chip && !act) return null;
+    return v_flex().id("thread-status").flex_none().pl((this.compact ? 8 : 14) + this.gutW() + (this.compact ? 8 : 10) - 6).pr(14).pt(2).gap(2)
+      .child(h_flex().min_w(0).px(6).py(3).gap(6).items_center()
+        .when(Boolean(chip), (el) => el.child(this.tag(t, `${chip[0]} ${chip[1]}`, chip[2])))
+        .when(Boolean(act), (el) => el.child(div().id("thread-act").min_w(0).truncate().text_size(fz(11)).text_color(t.dim).child(act))))
       .when(Boolean(err), (el) => el.child(div().min_w(0).px(6).text_size(fz(11)).text_color(t.blocked).child(`⚠️ ${err} — ${MSG_ERR_HINT}`)));
   }
 
