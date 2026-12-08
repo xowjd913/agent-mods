@@ -167,6 +167,6 @@ test("방 전환: 같은 방을 다시 알려도(그리기마다) 아무 일도 
   assert.equal(d.chat.v, "쓰는 중");
 });
 test("방 전환은 pickPo와 그리기(view의 자동 방)에서 호출된다", () => {
-  assert.match(grab(MAIN, "  pickPo(id, c) {", "setShared(PICK_KEY, id)"), /this\.syncRoom\(id\)/);
+  assert.match(grab(MAIN, "  pickPo(id, c) {", "putShared(PICK_KEY, id)"), /this\.syncRoom\(id\)/);
   assert.match(MAIN, /const v = this\.view\(\);\n    this\.syncRoom\(v\.pick\);/);
 });

@@ -32,7 +32,7 @@ test("wiring: grip beside the wide list, drag in the window mouse move, saved on
   assert.match(MAIN, /id\("po-rooms-grip"\)[^\n]*cursor_col_resize\(\)/);
   assert.match(MAIN, /pointer\(e, cx\) \{\n    if \(this\.rdrag\) \{ this\.roomDrag\(e, cx\); return; \}/);
   assert.match(MAIN, /pointerUp\(cx, e\) \{\n(?:    [^\n]*pressOut[^\n]*\n)*    if \(this\.rdrag\) \{ this\.roomDragEnd\(cx\); return; \}/);
-  assert.match(MAIN, /setShared\(ROOM_W_KEY, this\.roomW\)/);
+  assert.match(MAIN, /putShared\(ROOM_W_KEY, this\.roomW\)/);
   assert.match(MAIN, /\.tooltip\(x\.id === PO_OTHER \? OTHER_TIP : `\$\{x\.label\} · po=/);
 });
 
@@ -41,7 +41,7 @@ function drive() {
   const grab = (head, next) => { const a = MAIN.indexOf(head); return MAIN.slice(a, MAIN.indexOf(next, a)); };
   const src = `({ ${grab("  roomDrag(e, cx) {", "  roomDragEnd(cx) {")}, ${grab("  roomDragEnd(cx) {", "\n\n  // #226: the thread side pane")} })`;
   const saved = [];
-  const g = { roomWidth: I.roomWidth, setShared: (k, v) => saved.push([k, v]), ROOM_W_KEY: I.ROOM_W_KEY };
+  const g = { roomWidth: I.roomWidth, putShared: (k, v) => saved.push([k, v]), ROOM_W_KEY: I.ROOM_W_KEY };
   const m = new Function(...Object.keys(g), `return ${src};`)(...Object.values(g));
   const v = { rdrag: { x: 200, w: 168 }, roomW: 168, winW: 720, ui: { press: true }, dirty: false, softNotify() {}, ...m };
   let notes = 0; const cx = { notify() { notes++; } };

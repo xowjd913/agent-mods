@@ -203,7 +203,7 @@ test("스레드 UI: 안 읽은 기준은 스레드 자신의 표시 시각이고
   const vw = grabM("  view() {", "  markSeen() {");
   assert.doesNotMatch(vw, /Math\.max\(Number\(base\)/); // the room marker never wins over the thread's own
   assert.match(vw, /if \(tseen\[k\] === undefined\) seeds\[k\] = Number\(base\) \|\| 0/);
-  assert.match(vw, /setShared\(THREAD_SEEN_KEY, \{ \.\.\.tseen, \.\.\.seeds \}\)/);
+  assert.match(vw, /this\.lateWant\(THREAD_SEEN_KEY, seeds, "seed"\)/);
   assert.match(vw, /threadsRetime\(this\.thMemo\.out, now\)/); // threadsOf is memoized on the timeline key + the markers
   assert.match(vw, /this\.tlMemo\?\.key/);
 });
