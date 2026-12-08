@@ -1,5 +1,6 @@
-// #226: tinted inline pills in a chat message (chatPills): leader names, #issue / PR numbers, commit shas, branches, file paths, terminal ids and
-// versions get a soft background of their kind, painted by the TextView's highlight_range over the token's source range (bold still gets none, R18).
+// #226: neutral inline pills in a chat message (chatPills): leader names, commit shas, branches, file paths, terminal ids and versions are set as
+// inline code spans (the view's gray box); with the thread's repo known, #N / repo#N / owner/repo#N become links to the GitHub issue or PR
+// (GitHub sends /issues/N on to the PR) and shas link to the commit; with no repo they stay plain; URLs stay as written. Nothing is tinted (no highlight_range, R18).
 // The look in the app is NOT verified here (no app run).
 const test = require("node:test");
 const assert = require("node:assert/strict");
@@ -10,36 +11,35 @@ const I = require("../mods/inbox/inbox.cjs");
 const MAIN = fs.readFileSync(path.join(__dirname, "../mods/inbox/main.js"), "utf8");
 const pills = (s, o) => { const r = I.chatPills(s, o); return r.spans.map((x) => [x.kind, r.s.slice(x.start, x.end)]); };
 
-test("#226 chatPills: each kind is found and spans point at the token in the new text", () => {
+test("#226 chatPills: each kind is found, set in code, and spans point at the visible token in the new text", () => {
   const src = "lead-x 가 t1kt 에서 feature/226-po-removal 의 392a500ae 를 올림 (#431), herdr/mods/inbox/main.js:7381 수정, v1.2.3-rc.1";
+  const r = I.chatPills(src, { names: ["lead-x"] });
+  assert.equal(r.s, "`🤖 lead-x` 가 `t1kt` 에서 `feature/226-po-removal` 의 `392a500ae` 를 올림 (#431), `herdr/mods/inbox/main.js:7381` 수정, `v1.2.3-rc.1`");
   assert.deepEqual(pills(src, { names: ["lead-x"] }), [
     ["mention", "lead-x"], ["term", "t1kt"], ["branch", "feature/226-po-removal"], ["sha", "392a500ae"], ["issue", "#431"],
     ["path", "herdr/mods/inbox/main.js:7381"], ["version", "v1.2.3-rc.1"]]);
-  const r = I.chatPills("see 392a500ae");
-  assert.equal(r.s, "see `392a500ae`", "a bare sha is set in code (monospace)");
 });
 
-test("#226 chatPills: with the repo known, #N and a sha link to GitHub", () => {
+test("#226 chatPills: with the repo known, #N links to its issue/PR and a sha links to its commit", () => {
   const r = I.chatPills("#12 and 392a500ae", { repo: "o/r" });
   assert.equal(r.s, "[#12](https://github.com/o/r/issues/12) and [`392a500ae`](https://github.com/o/r/commit/392a500ae)");
   assert.deepEqual(r.spans.map((x) => [x.kind, r.s.slice(x.start, x.end)]), [["issue", "#12"], ["sha", "392a500ae"]]);
+  const c = I.chatPills("`392a500ae`", { repo: "o/r" });
+  assert.equal(c.s, "[`392a500ae`](https://github.com/o/r/commit/392a500ae)");
 });
 
-test("#226 chatPills: a GitHub issue / PR / commit URL is shown short; other URLs and links stay", () => {
-  const r = I.chatPills("PR https://github.com/o/r/pull/228 and https://github.com/o/r/commit/0123456789abcdef0123456789abcdef01234567.");
-  assert.equal(r.s, "PR [#228](https://github.com/o/r/pull/228) and [`0123456`](https://github.com/o/r/commit/0123456789abcdef0123456789abcdef01234567).");
-  assert.deepEqual(r.spans.map((x) => [x.kind, r.s.slice(x.start, x.end)]), [["issue", "#228"], ["sha", "0123456"]]);
-  for (const s of ["https://example.com/a/b#5", "[문서](https://example.com/v1.2)", "<https://example.com/x>"]) assert.deepEqual(I.chatPills(s), { s, spans: [] }, s);
-  const l = I.chatPills("[이슈](https://github.com/o/r/issues/7)");
-  assert.equal(l.s, "[이슈](https://github.com/o/r/issues/7)");
-  assert.deepEqual(l.spans.map((x) => [x.kind, l.s.slice(x.start, x.end)]), [["issue", "이슈"]]);
+test("#226 chatPills: URLs and links stay exactly as written (GitHub issue / PR / commit URLs are not shortened)", () => {
+  for (const s of ["PR https://github.com/o/r/pull/228 and https://github.com/o/r/commit/0123456789abcdef0123456789abcdef01234567.", "https://example.com/a/b#5", "[문서](https://example.com/v1.2)", "<https://github.com/o/r/issues/7>", "[이슈](https://github.com/o/r/issues/7)"])
+    assert.deepEqual(I.chatPills(s, { repo: "o/r" }), { s, spans: [] }, s);
 });
 
-test("#226 chatPills: the code-span pill of mentionPills and a path link of linkPathsMd are tinted in place", () => {
+test("#226 chatPills: the code-span pill of mentionPills stays; a file link gets a code label; code tokens stay in place", () => {
   const m = I.chatPills(I.mentionPills("@lead-x 봐", ["lead-x"]));
+  assert.equal(m.s, "`🤖 lead-x` 봐");
   assert.deepEqual(m.spans.map((x) => [x.kind, m.s.slice(x.start, x.end)]), [["mention", "🤖 lead-x"]]);
-  const p = I.chatPills("[main.js](file:///a/main.js) 와 `feature/x-y` 와 `v2.0`");
-  assert.deepEqual(p.spans.map((x) => [x.kind, p.s.slice(x.start, x.end)]), [["path", "main.js"], ["branch", "feature/x-y"], ["version", "v2.0"]]);
+  const p = I.chatPills("[main.js](file:///a/main.js) 와 `feature/x-y` 와 `v2.0` 와 [`b.js`](file:///a/b.js)");
+  assert.equal(p.s, "[`main.js`](file:///a/main.js) 와 `feature/x-y` 와 `v2.0` 와 [`b.js`](file:///a/b.js)");
+  assert.deepEqual(p.spans.map((x) => [x.kind, p.s.slice(x.start, x.end)]), [["path", "main.js"], ["branch", "feature/x-y"], ["version", "v2.0"], ["path", "b.js"]]);
 });
 
 test("#226 chatPills: no pills on ordinary words, numbers, fences or other code", () => {
@@ -54,19 +54,37 @@ test("#226 chatPills: spans are UTF-16 offsets (text before a token may hold emo
   assert.equal(r.s.slice(r.spans[0].start, r.spans[0].end), "#9");
 });
 
-test("#226 pillRepo and pillTint: the most linked repo; a hex theme color with the pill alpha, else nothing", () => {
+test("#226 pillRepo: the most linked repo", () => {
   assert.equal(I.pillRepo(["https://github.com/o/r/pull/1", "https://github.com/a/b/issues/2", "https://github.com/o/r/issues/3", null, "x"]), "o/r");
   assert.equal(I.pillRepo([]), "");
-  assert.deepEqual(I.PILL_KINDS.filter((k) => !I.PILL_TINT[k]), [], "every kind has a tint");
-  assert.equal(new Set(Object.values(I.PILL_TINT)).size, I.PILL_KINDS.length, "one tint per kind");
-  assert.equal(I.pillTint({ ansi4: "#3b82f6" }, "mention"), "#3b82f62e");
-  assert.equal(I.pillTint({ ansi4: "blue" }, "mention"), "");
-  assert.equal(I.pillTint({}, "issue"), "");
+  assert.equal(I.PILL_TINT, undefined);
+  assert.equal(I.pillTint, undefined);
 });
 
-test("#226 source: md() runs chatPills on every block and paints each span with highlight_range in its kind's tint", () => {
+test("#226 source: md() runs chatPills on every block and paints nothing (no highlight_range, no tNow)", () => {
   const md = MAIN.slice(MAIN.indexOf("  md(id, src) {"), MAIN.indexOf("  mdFolded(id, src, t) {"));
   assert.match(md, /const p = this\.pillsOf\(wellFormed\(s0\), pillOpt\);/);
-  assert.match(md, /for \(const sp of p\.spans\) \{ const c = pillTint\(th, sp\.kind\);/);
-  assert.match(MAIN, /this\.tNow = t; \/\/ #226/);
+  assert.doesNotMatch(MAIN, /highlight_range|pillTint|PILL_TINT|PILL_ALPHA|this\.tNow/);
+});
+
+test("#226 a line with a stray backtick gets no new code span (it could pair with the stray one)", () => {
+  const r = I.chatPills("see feature/a-b and t1ab `oops", { names: ["lead-x"] });
+  assert.equal(r.s, "see feature/a-b and t1ab `oops");
+  assert.deepEqual(r.spans, []);
+});
+
+test("#235 chatPills: repo#N and owner/repo#N link; an unknown repo name and no repo leave text plain", () => {
+  const o = { repo: "o/agent-mods", repos: ["o/agent-mods", "x/other"] };
+  const r = I.chatPills("PR #236 병합, agent-mods#12, other#3, a/b#4, unknown#5, C#7", o);
+  assert.equal(r.s, "PR [#236](https://github.com/o/agent-mods/issues/236) 병합, [agent-mods#12](https://github.com/o/agent-mods/issues/12), [other#3](https://github.com/x/other/issues/3), [a/b#4](https://github.com/a/b/issues/4), unknown#5, C#7");
+  assert.deepEqual(r.spans.map((x) => [x.kind, r.s.slice(x.start, x.end)]), [["issue", "#236"], ["issue", "agent-mods#12"], ["issue", "other#3"], ["issue", "a/b#4"]]);
+  const n = I.chatPills("PR #236 와 agent-mods#12 와 392a500ae");
+  assert.equal(n.s, "PR #236 와 agent-mods#12 와 `392a500ae`");
+  assert.deepEqual(n.spans.map((x) => [x.kind, n.s.slice(x.start, x.end)]), [["issue", "#236"], ["sha", "392a500ae"]]);
+  assert.deepEqual(I.chatPills("https://github.com/o/agent-mods/issues/9#issuecomment-1 and [#4](https://x.y/4)", o).spans, []);
+});
+
+test("#235 pillRepos: every linked repo once, first seen first", () => {
+  assert.deepEqual(I.pillRepos(["https://github.com/o/r/pull/1", "https://github.com/a/b/issues/2", "https://github.com/o/r/issues/3", null, "x"]), ["o/r", "a/b"]);
+  assert.deepEqual(I.pillRepos(undefined), []);
 });

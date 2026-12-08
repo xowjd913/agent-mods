@@ -474,10 +474,10 @@ test("R18: main.js loads and init() runs to the end: the flush timer is set and 
   assert.equal(cx.bound.length, 4, "the four menu key bindings are installed once at init");
 });
 
-test("R18: md() paints nothing behind bold (highlight_range only for the #226 inline pills), and a line of only bold text gets the bold weight (#66)", () => {
+test("R18: md() paints nothing behind bold (no highlight_range at all), and a line of only bold text gets the bold weight (#66)", () => {
   assert.match(MAIN, /^const DIAG_FLUSH_MS = \d+/m);
   assert.doesNotMatch(MAIN, /tintHex|boldRanges|BOLD_TINT|HL_ECHO_MS/, "no bold tint machinery is left");
-  assert.match(MAIN, /const c = pillTint\(th, sp\.kind\); if \(c [^\n]*tv\.highlight_range\(sp\.start, sp\.end, c\)/, "highlight_range paints only a chatPills span");
+  assert.doesNotMatch(MAIN, /highlight_range/, "R18: no highlight_range anywhere in main.js");
   const views = [];
   const mk = (id, s) => { const v = { id, s, w: 0, raw_html() { return this; }, selectable() { return this; }, on_link_click() { return this; }, on_selection_change() { return this; }, font_weight(n) { this.w = n; return this; } }; views.push(v); return v; };
   const Inbox = loadInbox({ base: { TextView: { markdown: mk } } });
@@ -492,16 +492,13 @@ test("R18: md() paints nothing behind bold (highlight_range only for the #226 in
   assert.deepEqual(views.map((v) => [v.id, v.w, v.s]), [["y-0", 700, "【결과】"], ["y-1", 0, "first\n\n- a\n- b"], ["y-2", 700, "끝"]]);
 });
 
-test("#226: md() tints each inline pill of its kind from the chat theme, and nothing without a hex theme", () => {
+test("#226: md() sets the pills as plain code spans (neutral gray box of the view) and calls no highlight_range", () => {
   const views = [];
-  const mk = (id, s) => { const v = { id, s, hl: [], raw_html() { return this; }, selectable() { return this; }, on_link_click() { return this; }, on_selection_change() { return this; }, font_weight() { return this; }, highlight_range(a, b, c) { this.hl.push([s.slice(a, b), c]); return this; } }; views.push(v); return v; };
+  const mk = (id, s) => { const v = { id, s, hl: 0, raw_html() { return this; }, selectable() { return this; }, on_link_click() { return this; }, on_selection_change() { return this; }, font_weight() { return this; }, highlight_range() { this.hl++; return this; } }; views.push(v); return v; };
   const d = new (loadInbox({ base: { TextView: { markdown: mk } } }))();
-  d.tNow = { ansi2: "#22aa22", ansi3: "#aaaa22", ansi5: "#aa22aa" };
   d.md("x", "#5 와 392a500ae, feature/a-b **굵게**");
-  assert.deepEqual(views[0].hl, [["#5", "#22aa222e"], ["392a500ae", "#aaaa222e"], ["feature/a-b", "#aa22aa2e"]]);
-  views.length = 0; d.tNow = {};
-  d.md("y", "#5");
-  assert.deepEqual(views[0].hl, []);
+  assert.equal(views[0].s, "#5 와 `392a500ae`, `feature/a-b` **굵게**");
+  assert.equal(views[0].hl, 0);
 });
 
 test("R18: pinTick keeps the pin when a scroll is held back, so the view goes to the bottom after the release", () => {
