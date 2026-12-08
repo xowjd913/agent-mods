@@ -6854,15 +6854,17 @@ export default class Inbox extends View {
       .child(svg(ICON(pastOpen ? "chevron-down" : "chevron-right")).size(fz(12)).text_color(t.dim).flex_none())
       .child(div().flex_1().min_w(0).truncate().text_size(fz(11)).font_semibold().text_color(t.dim).child(`지난 스레드 ${past.length}개`));
     // #225 look (segmented chips) over #226 behavior (전체 / 기다림 / 안 읽음 with counts, applied to the live rows and the past fold, next unread)
-    const fchip = (k, label) => div().id(`inbf-${k}`).flex_none().h(fz(22)).px(10).flex().items_center().rounded(11).cursor_pointer().on_mouse_down("left", stop)
+    const fchip = (k, label) => div().id(`inbf-${k}`).min_w(0).h(fz(22)).px(7).flex().items_center().rounded(11).cursor_pointer().overflow_hidden().on_mouse_down("left", stop)
       .bg(fk === k ? t.selected : t.raised).hover((s) => s.bg(fk === k ? t.selected : t.hover))
       .on_click((_e, c) => { this.inFilter = k; c.notify(); })
-      .text_size(fz(11)).font_semibold().text_color(fk === k ? t.foreground : t.muted).child(`${label} ${counts[k]}`);
-    const next = nextUnread(all.rows, on), jump = div().id("inbox-next").flex_none().h(fz(22)).px(10).flex().items_center().rounded(11).cursor_pointer().on_mouse_down("left", stop)
-      .bg(t.raised).hover((s) => s.bg(t.hover)).when(!next, (s) => s.opacity(0.5)).tooltip("다음 안 읽은 스레드를 엽니다")
+      .child(div().min_w(0).truncate().text_size(fz(11)).font_semibold().text_color(fk === k ? t.foreground : t.muted).child(`${label} ${counts[k]}`));
+    // The next-unread button is a compact icon pinned at the right end (flex_none); the chips take the rest and clip, so the row never sticks out of the list column.
+    const next = nextUnread(all.rows, on), jump = div().id("inbox-next").flex_none().w(fz(24)).h(fz(22)).flex().items_center().justify_center().rounded(11).cursor_pointer().on_mouse_down("left", stop)
+      .bg(t.raised).hover((s) => s.bg(t.hover)).when(!next, (s) => s.opacity(0.5)).tooltip("다음 안 읽음으로")
       .on_click((_e, c) => { if (next) this.openInboxItem(next, c); })
-      .text_size(fz(11)).font_semibold().text_color(t.muted).child("다음 안 읽음 ›");
-    const bar = h_flex().id("inbox-filter").flex_none().px(12).pt(8).pb(2).gap(4).items_center().child(fchip("all", "전체")).child(fchip("waiting", "기다림")).child(fchip("unread", "안 읽음")).child(div().flex_1()).child(jump);
+      .child(div().text_size(fz(13)).font_semibold().text_color(t.muted).child("›"));
+    const chips = h_flex().id("inbox-filter-chips").flex_1().min_w(0).overflow_hidden().gap(4).items_center().child(fchip("all", "전체")).child(fchip("waiting", "기다림")).child(fchip("unread", "안 읽음"));
+    const bar = h_flex().id("inbox-filter").min_w(0).px(12).pt(8).pb(2).gap(4).items_center().child(chips).child(jump);
     const body = v_flex().id("inbox-all").flex_1().min_h(0).overflow_y_scrollbar().p(8).gap(2)
       .children(rows.map((r) => item(r)))
       .when(!rows.length, (el) => el.child(div().p(6).text_size(fz(12)).text_color(t.dim).child(this.data ? (fk === "all" ? "지금 나를 기다리거나 일하는 리더가 없습니다." : "이 조건의 스레드가 없습니다.") : "불러오는 중…")))

@@ -110,6 +110,15 @@ test("main.js: 필터 칩과 다음 안 읽음 버튼은 openInboxItem 을 다�
   assert.match(iv, /inboxf-|inbf-/);
 });
 
+test("main.js: 필터 줄은 칸을 넘지 않는다 (칩 묶음 min_w(0)+overflow_hidden, 다음 단추 flex_none+툴팁)", () => {
+  const iv = grab("  inboxView(t, v, cx) {", "  // The UI mode's whole screen");
+  assert.match(iv, /id\("inbox-next"\)\.flex_none\(\)/);
+  assert.match(iv, /id\("inbox-next"\)[^\n]*\n[^\n]*\.tooltip\("다음 안 읽음으로"\)/);
+  assert.match(iv, /id\("inbox-filter-chips"\)\.flex_1\(\)\.min_w\(0\)\.overflow_hidden\(\)/);
+  assert.match(iv, /id\("inbox-filter"\)\.min_w\(0\)/);
+  assert.doesNotMatch(iv, /다음 안 읽음 ›/);
+});
+
 test("직접 모드 리더는 받은함 줄이 된다 (inboxLive: PO 없는 채널도 줄을 낸다)", () => {
   I.setChannelRooms([{ id: "ch-solo" }]);
   try {
