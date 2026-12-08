@@ -867,6 +867,32 @@ test("출처 기록: 저장소 복제본에서 돌리면 그 herdr 폴더가, --
   assert.equal(sourceOf(home).kind, "local");
 });
 
+// 설정 창의 함께 제거: 쓰는 모드까지 한 번에 넘기면 막히지 않고 모두 지운다(#238).
+test("함께 제거: 쓰는 모드를 같이 넘기면 막히지 않고 모두 지운다", () => {
+  const home = tempHome();
+  quiet(() => inst.installMods(home, false));
+  const { result } = quiet(() => inst.removeMods(home, ["work", "prs"]));
+  assert.deepEqual(result.blocked, []);
+  assert.ok(!installed(home).includes("work") && !installed(home).includes("prs"));
+  const r = cli("remove", "--home", home, "--mods", "wt-menu,schedules");
+  assert.equal(r.status, 0, r.stdout + r.stderr);
+  for (const m of ["wt-menu", "schedules"]) assert.ok(!installed(home).includes(m), m);
+});
+
+test("remove --ref는 실제로 돌린 원격 브랜치를 출처로 남기고, 막히면 남기지 않는다", () => {
+  const home = tempHome();
+  quiet(() => inst.installMods(home, false));
+  assert.equal(sourceOf(home).kind, "local");
+  assert.equal(cli("remove", "--home", home, "--mods", "work", "--ref", "feature/x").status, 2);
+  assert.equal(sourceOf(home).kind, "local", "막힌 제거는 출처를 바꾸지 않는다");
+  assert.equal(cli("remove", "--home", home, "--mods", "work,prs", "--ref", "main").status, 0);
+  assert.deepEqual(sourceOf(home), { kind: "remote", ref: "main" });
+  assert.equal(cli("remove", "--home", home, "--mods", "inbox", "--ref", "a b").status, 2);
+  const sh = fs.readFileSync(path.join(__dirname, "..", "install.sh"), "utf8");
+  assert.match(sh, /install\.cjs" remove [^\n]*\$\{REF_ARG:\+--ref "\$REF_ARG"\}/);
+  assert.match(fs.readFileSync(path.join(__dirname, "..", "install.ps1"), "utf8"), /\$RemoveArgs \+= @\('--ref', \$Branch\)/);
+});
+
 test("--ref는 셸·주소에 안전한 브랜치 이름만 받는다", () => {
   const home = tempHome();
   for (const bad of ["", "main; rm -rf ~", "-x", "a b", "$(id)", "a`b`"]) {
