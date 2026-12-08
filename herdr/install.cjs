@@ -4,7 +4,7 @@
 //     모드 폴더를 <home>/mods/<모드>/에 복사한다. 인자가 없으면 설치된 모드만 갱신하고, 처음이면 기본 모드를 넣는다.
 //     --extras는 모든 모드, --only는 고른 모드만, --add는 설치된 모드에 더한다. 필요한 모드는 함께 넣는다.
 //     이 설치기가 만들지 않은 같은 이름 폴더는 건드리지 않는다.
-//   node install.cjs remove --home <home> --mods <모드,..>
+//   node install.cjs remove --home <home> --mods <모드,..> [--ref <브랜치>]
 //     표시가 있는 모드 폴더만 지우고, 그 모드가 바꾼 레이아웃 블록을 되돌린다. 모드 폴더 밖의 기록은 지우지 않는다.
 //   node install.cjs list --home <home>
 //     모드마다 설명과 설치 상태를 한 줄씩 보여 준다.
@@ -112,6 +112,13 @@ const ours = (dir) => fs.existsSync(path.join(dir, MARK)) || fs.existsSync(path.
 const available = (home, mod) => ours(modDir(home, mod)) && fs.existsSync(path.join(modDir(home, mod), "main.js"));
 
 const installedMods = (home) => ALL.filter((m) => ours(modDir(home, m)));
+// 출처를 적는다. ref가 있으면 원격 그 브랜치, 없으면 이 복제본이다. settings가 우리 폴더로 있을 때만 쓴다.
+function writeSource(home, ref) {
+  const dir = modDir(home, "settings");
+  if (!ours(dir)) return false;
+  fs.writeFileSync(path.join(dir, SOURCE_FILE), JSON.stringify(ref ? { kind: "remote", ref } : { kind: "local", dir: __dirname }) + "\n");
+  return true;
+}
 
 // 고른 모드에 필요한 모드를 더한다. added는 [더한 모드, 그것이 필요한 모드] 목록이다.
 function withDeps(list) {
@@ -152,10 +159,7 @@ function installMods(home, opts = {}) {
     fs.cpSync(path.join(SRC, mod), target, { recursive: true, force: true });
     for (const [from, to] of BUNDLE[mod] || []) fs.copyFileSync(path.join(__dirname, from), path.join(target, to));
     fs.writeFileSync(path.join(target, MARK), "");
-    if (mod === "settings") {
-      const source = opts.ref ? { kind: "remote", ref: opts.ref } : { kind: "local", dir: __dirname };
-      fs.writeFileSync(path.join(target, SOURCE_FILE), JSON.stringify(source) + "\n");
-    }
+    if (mod === "settings") writeSource(home, opts.ref);
     log(`모드 설치: ${target}`);
     result.installed.push(mod);
   }
@@ -451,6 +455,7 @@ const hashOf = (text) => require("node:crypto").createHash("sha1").update(text).
 const uiMarkFile = (home) => path.join(modDir(home, UI_MARK[0]), UI_MARK[1]);
 const readMark = (home) => { try { return fs.readFileSync(uiMarkFile(home), "utf8").trim(); } catch { return ""; } };
 const uiText = (layout) => JSON.stringify(layout, null, 2) + "\n";
+const uiLayoutFile = (baseFile) => path.join(path.dirname(baseFile), path.basename(baseFile, ".json") + UI_SUFFIX + ".json");
 
 // 기본 레이아웃 객체에서 대화 레이아웃 객체를 만든다. main 칸이 없으면 null.
 function deriveUiLayout(base) {
@@ -460,6 +465,12 @@ function deriveUiLayout(base) {
   if (!main) walk(ui, (n) => { if (!main && n.type === "block" && n.id === "main") main = n; });
   if (!main) return null;
   main.content = { mod: "inbox", props: { mode: "main" } };
+  // 대화 모드에서는 가운데 칸이 대화이므로, 오른쪽 패널의 예전 대화 블록(inbox-board: mode 없는 inbox)은 빼서 대화가 두 번 보이지 않게 한다.
+  const body = panelBody(ui);
+  if (body) {
+    body.children = body.children.filter((k) => !(k?.content?.mod === "inbox" && !k.content.props?.mode));
+    fixActive(body);
+  }
   // #212: under the desk, a hidden terminal area ("터미널 보기" shows it with the room's PO terminal): a small bar (닫기) over an agent block. The wrapper takes over the desk's size.
   let parent = null;
   walk(ui, (n) => { if (!parent && Array.isArray(n.children) && n.children.includes(main)) parent = n; });
@@ -481,7 +492,7 @@ function deriveUiLayout(base) {
 
 function applyUiLayout(home, baseFile, baseLayout) {
   if (!available(home, "inbox")) return "skipped";
-  const file = path.join(path.dirname(baseFile), path.basename(baseFile, ".json") + UI_SUFFIX + ".json");
+  const file = uiLayoutFile(baseFile);
   const ui = deriveUiLayout(baseLayout);
   if (!ui) { log("대화 레이아웃: main(터미널) 칸을 찾지 못해 만들지 않았습니다."); return "skipped"; }
   const text = uiText(ui);
@@ -501,7 +512,7 @@ function applyUiLayout(home, baseFile, baseLayout) {
 
 // inbox를 지울 때: 우리가 만든 그대로인 대화 레이아웃만 지운다.
 function removeUiLayout(home, baseFile) {
-  const file = path.join(path.dirname(baseFile), path.basename(baseFile, ".json") + UI_SUFFIX + ".json");
+  const file = uiLayoutFile(baseFile);
   let current;
   try { current = fs.readFileSync(file, "utf8"); } catch { return false; }
   if (hashOf(current) !== readMark(home)) return false;
@@ -563,8 +574,9 @@ function pendingLayout(home) {
   return found ? "" : LAYOUT_NAME;
 }
 
-// 3) 제거. 남는 모드가 지우려는 모드를 쓰면 아무것도 지우지 않는다(blocked).
-function removeMods(home, names) {
+// 3) 제거. 남는 모드가 지우려는 모드를 쓰면 아무것도 지우지 않는다(blocked). 쓰는 모드까지 함께 주면(여러 개) 막지 않는다.
+// opts.ref(원격 실행의 브랜치)가 있으면 막히지 않은 경우 출처 기록을 그 브랜치로 맞춘다(설정 창이 지워진 브랜치 대신 main으로 돌렸을 때 다음부터 main을 쓴다).
+function removeMods(home, names, opts = {}) {
   const result = { removed: [], kept: [], missing: [], blocked: [] };
   const going = new Set(names);
   result.blocked = installedMods(home).filter((m) => !going.has(m) && withDeps([m]).mods.some((d) => going.has(d)));
@@ -576,6 +588,7 @@ function removeMods(home, names) {
     log(`아무것도 지우지 않았습니다. 함께 지우려면 이 이름으로 다시 실행하세요: ${ALL.filter((m) => going.has(m) || result.blocked.includes(m)).join(",")}`);
     return result;
   }
+  if (opts.ref && !going.has("settings")) writeSource(home, opts.ref);
   const targets = [];
   for (const mod of ALL.filter((m) => going.has(m))) {
     const dir = modDir(home, mod);
@@ -613,9 +626,13 @@ function revertLayout(home, mods) {
   for (const step of STEPS) {
     if (mods.includes(step.mark[0]) && step.undo(layout)) names.push(step.name);
   }
-  if (!names.length) return;
-  writeLayout(found.file, layout);
-  log(`레이아웃을 되돌렸습니다: ${names.join(", ")} (${found.file})`);
+  if (names.length) {
+    writeLayout(found.file, layout);
+    log(`레이아웃을 되돌렸습니다: ${names.join(", ")} (${found.file})`);
+  }
+  // inbox가 남으면 대화 레이아웃(-ui)도 되돌린 기본 레이아웃으로 다시 만든다. 지운 모드의 블록이 남으면 Herdr가 대화 모드를 잃는다.
+  // 이미 같으면 그대로("same"), 사용자가 고친 파일은 해시가 달라 건드리지 않는다. 없는 파일을 새로 만들지는 않는다.
+  if (!mods.includes("inbox") && fs.existsSync(uiLayoutFile(found.file))) applyUiLayout(home, found.file, layout);
 }
 
 // 4) 목록
@@ -860,7 +877,7 @@ if (require.main === module) {
       if (!cur.error && !isOurStatusLine(cur.settings.statusLine)) log("usage-status는 ~/.claude/usage-limits.json을 읽기만 합니다. 이 파일을 쓰는 다른 도구가 없다면 기록기를 켜세요: --statusline (Windows: -StatusLine). 설정 파일은 이 옵션을 줄 때만 바꿉니다.");
     }
   }
-  else if (args.cmd === "remove") { if (removeMods(args.home, args.mods).blocked.length) process.exit(2); }
+  else if (args.cmd === "remove") { if (removeMods(args.home, args.mods, { ref: args.ref }).blocked.length) process.exit(2); }
   else if (args.cmd === "list") listMods(args.home);
   else if (args.cmd === "pending-layout") { const name = pendingLayout(args.home); if (name) log(name); }
   else if (args.cmd === "layout") applyLayout(args.home, args.created);

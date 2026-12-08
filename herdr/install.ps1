@@ -80,7 +80,10 @@ try {
     return
   }
   if ($Remove) {
-    $R = Invoke-Helper @('remove', '--home', $AppHome, '--mods', ($Remove -join ','))
+    # 원격이면 받은 브랜치를 넘겨 설정 창의 출처 기록을 실제로 쓴 브랜치로 맞춘다.
+    $RemoveArgs = @('remove', '--home', $AppHome, '--mods', ($Remove -join ','))
+    if ($Remote) { $RemoveArgs += @('--ref', $Branch) }
+    $R = Invoke-Helper $RemoveArgs
     Write-Host -NoNewline $R.Out
     if ($R.Code -ne 0 -and $R.Code -ne 2) { Write-Host '모드를 지우지 못했습니다.' }
     # PO 훅(inbox): Claude Code 설정의 한 줄을 뺀다. 다른 훅은 건드리지 않는다.

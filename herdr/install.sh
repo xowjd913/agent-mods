@@ -105,7 +105,10 @@ if [ "$OPT" = "--list" ]; then
   exit 0
 fi
 if [ "$OPT" = "--remove" ]; then
-  node "$DIR/install.cjs" remove --home "$HOME_DIR" --mods "$VAL" || {
+  # 원격이면 받은 브랜치를 넘겨 설정 창의 출처 기록을 실제로 쓴 브랜치로 맞춘다.
+  REF_ARG=""
+  [ -n "$REMOTE" ] && REF_ARG="$BRANCH"
+  node "$DIR/install.cjs" remove --home "$HOME_DIR" --mods "$VAL" ${REF_ARG:+--ref "$REF_ARG"} || {
     CODE=$?
     [ "$CODE" -eq 2 ] && exit 2
     echo "모드를 지우지 못했습니다."

@@ -796,6 +796,30 @@ test("대화: inbox를 설치하면 main 칸만 대화(mode main)로 바뀐 -ui 
   assert.equal(ui.cloned_from, undefined);
 });
 
+test("대화: -ui 레이아웃에서는 오른쪽 패널의 예전 대화 블록(inbox-board)을 빼고, 그 블록이 열려 있었으면 첫 블록을 연다", () => {
+  const home = tempHome();
+  quiet(() => inst.installMods(home, false));
+  quiet(() => inst.installMods(home, { add: ["inbox"] }));
+  const base = cloneInto(home, inst.LAYOUT_NAME);
+  quiet(() => inst.applyLayout(home, true));
+  const layout = readJson(base);
+  findNode(layout, "panel-body").active = "inbox-board";
+  fs.writeFileSync(base, JSON.stringify(layout));
+  quiet(() => inst.applyLayout(home, false));
+  const body = findNode(readJson(uiFile(home)), "panel-body");
+  assert.ok(!body.children.some((k) => k.id === "inbox-board" || (k.content?.mod === "inbox" && !k.content.props?.mode)), JSON.stringify(body));
+  assert.equal(body.active, body.children[0].id);
+  assert.ok(body.children.some((k) => k.content?.mod === "work"), "다른 패널 블록은 그대로");
+  // 기본 레이아웃(터미널 모드)은 그대로 둔다.
+  const kept = findNode(readJson(base), "panel-body");
+  assert.equal(kept.active, "inbox-board");
+  assert.ok(kept.children.some((k) => k.id === "inbox-board"));
+  // 순수 함수: 넘긴 기본 레이아웃 객체도 바꾸지 않는다.
+  const before = JSON.stringify(layout);
+  inst.deriveUiLayout(layout);
+  assert.equal(JSON.stringify(layout), before);
+});
+
 test("대화: main 칸이 content.tab active인 실제 모양도 바꾼다", () => {
   const home = tempHome();
   quiet(() => inst.installMods(home, { add: ["inbox"] }));
@@ -854,6 +878,33 @@ test("대화: 표시 없는 같은 이름 레이아웃은 건드리지 않고, i
   assert.match(gone.out, /터미널 모드'로 먼저 돌아오세요/); // 보던 -ui 레이아웃이 사라지니 먼저 돌아오라는 안내(review-59 R1 P3)
 });
 
+// #238: inbox를 남기고 다른 모드를 지우면 -ui 레이아웃도 되돌린 기본 레이아웃으로 다시 만든다(지운 모드의 블록이 남으면 대화 모드를 잃는다).
+test("대화: work·prs를 지우면 -ui 레이아웃에서도 그 블록이 빠지고, 사용자가 고친 -ui는 그대로 둔다", () => {
+  const setup = () => {
+    const home = tempHome();
+    quiet(() => inst.installMods(home, false));
+    quiet(() => inst.installMods(home, { add: ["inbox"] }));
+    cloneInto(home, inst.LAYOUT_NAME);
+    quiet(() => inst.applyLayout(home, true));
+    const ui = mods(readJson(uiFile(home)));
+    assert.ok(ui.includes("work") && ui.includes("prs"), "설치 직후 -ui에 work·prs 블록이 있다");
+    return home;
+  };
+  const home = setup();
+  quiet(() => inst.removeMods(home, ["work", "prs"]));
+  const ui = readJson(uiFile(home));
+  assert.ok(!mods(ui).includes("work") && !mods(ui).includes("prs"), JSON.stringify(mods(ui)));
+  assert.deepEqual(findNode(ui, "main").content, { mod: "inbox", props: { mode: "main" } });
+  assert.equal(quiet(() => inst.applyLayout(home, false)).result.ui, "same");
+
+  const edited = setup();
+  const mine = fs.readFileSync(uiFile(edited), "utf8").replace('"id": "brand"', '"id": "my-brand"');
+  assert.notEqual(mine, fs.readFileSync(uiFile(edited), "utf8"));
+  fs.writeFileSync(uiFile(edited), mine);
+  quiet(() => inst.removeMods(edited, ["work", "prs"]));
+  assert.equal(fs.readFileSync(uiFile(edited), "utf8"), mine);
+});
+
 // 설정 창이 같은 출처의 설치기를 다시 돌리도록, 설치기는 출처를 settings 모드 폴더(.source.json)에 남긴다.
 const sourceOf = (home) => readJson(path.join(home, "mods", "settings", inst.SOURCE_FILE));
 test("출처 기록: 저장소 복제본에서 돌리면 그 herdr 폴더가, --ref를 주면 원격 브랜치가 남는다", () => {
@@ -865,6 +916,32 @@ test("출처 기록: 저장소 복제본에서 돌리면 그 herdr 폴더가, --
   // 다시 복제본에서 갱신하면 복제본으로 돌아온다
   assert.equal(cli("mods", "--home", home).status, 0);
   assert.equal(sourceOf(home).kind, "local");
+});
+
+// 설정 창의 함께 제거: 쓰는 모드까지 한 번에 넘기면 막히지 않고 모두 지운다(#238).
+test("함께 제거: 쓰는 모드를 같이 넘기면 막히지 않고 모두 지운다", () => {
+  const home = tempHome();
+  quiet(() => inst.installMods(home, false));
+  const { result } = quiet(() => inst.removeMods(home, ["work", "prs"]));
+  assert.deepEqual(result.blocked, []);
+  assert.ok(!installed(home).includes("work") && !installed(home).includes("prs"));
+  const r = cli("remove", "--home", home, "--mods", "wt-menu,schedules");
+  assert.equal(r.status, 0, r.stdout + r.stderr);
+  for (const m of ["wt-menu", "schedules"]) assert.ok(!installed(home).includes(m), m);
+});
+
+test("remove --ref는 실제로 돌린 원격 브랜치를 출처로 남기고, 막히면 남기지 않는다", () => {
+  const home = tempHome();
+  quiet(() => inst.installMods(home, false));
+  assert.equal(sourceOf(home).kind, "local");
+  assert.equal(cli("remove", "--home", home, "--mods", "work", "--ref", "feature/x").status, 2);
+  assert.equal(sourceOf(home).kind, "local", "막힌 제거는 출처를 바꾸지 않는다");
+  assert.equal(cli("remove", "--home", home, "--mods", "work,prs", "--ref", "main").status, 0);
+  assert.deepEqual(sourceOf(home), { kind: "remote", ref: "main" });
+  assert.equal(cli("remove", "--home", home, "--mods", "inbox", "--ref", "a b").status, 2);
+  const sh = fs.readFileSync(path.join(__dirname, "..", "install.sh"), "utf8");
+  assert.match(sh, /install\.cjs" remove [^\n]*\$\{REF_ARG:\+--ref "\$REF_ARG"\}/);
+  assert.match(fs.readFileSync(path.join(__dirname, "..", "install.ps1"), "utf8"), /\$RemoveArgs \+= @\('--ref', \$Branch\)/);
 });
 
 test("--ref는 셸·주소에 안전한 브랜치 이름만 받는다", () => {
