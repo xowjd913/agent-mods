@@ -969,7 +969,7 @@ function timeline(room, leaders, says, mine, waits = [], now = 0) {
 //  - automatic ones, nothing written: for the NEWEST message to a session, 👀 while the turn that began at / after it is running, ✅ when that turn ended and the
 //    session has said nothing since (a 자동 전달 is no reply); a reply (a report or a line of that session after the message) means no automatic reaction;
 //  - the person's own: a small fixed set (REACT_SET), kept in the desk's own records (REACT_KEY, main.js), never sent to any session.
-const REACT_SET = ["👍", "✅", "👀", "❤️", "🎉", "🙏"];
+const REACT_SET = ["👍", "✅", "❌", "👀", "❤️", "🎉", "🙏"]; // #250: ❌ marks a message as "won't do"
 const REACT_MAX = 400; // how many messages keep the person's own reactions (the oldest go first)
 const REACT_SLACK_MS = 1000; // a react line's ts has whole seconds, and the hook stamps a prompt a little after the desk pasted it
 const rxHash = (s) => { let h = 5381; for (let i = 0; i < s.length; i++) h = ((h * 33) ^ s.charCodeAt(i)) >>> 0; return h.toString(36); };
@@ -3294,6 +3294,7 @@ const PROMPT_LINES_H = 240, PROMPT_MAX_H = 340;
 const DIAG_FLUSH_MS = 2000; // the diag queue is written out this often (one timer started in init)
 const NOTICE_TOP = 44; // just under the 38px header
 const NOTICE_MAX_W = 560;
+const THREAD_OPEN_MS = [80, 250, 600, 1200]; // #250: when a just-opened thread goes to its end again (its rows and pictures land over several frames)
 const MSG_MS = 5000; // how long a floating notice stays before it hides itself (a click hides it sooner)
 const MSG_TICK_MS = 500; // how often the notice is checked for expiry
 // #138: the chat draft file (see chatDraftWrite in inbox.cjs). A change is written after DRAFT_SAVE_MS of quiet (at most DRAFT_WAIT_MS of typing later);
@@ -5237,7 +5238,7 @@ export default class Inbox extends View {
     else this.say("그 리더 터미널이 지금 없습니다.", true);
   }
 
-  say(text, bad = false) { this.msg = { text, bad, at: Date.now() }; } // drawn as a floating notice over the top of the room (see render), gone after MSG_MS
+  say(text, bad = false) { this.msg = { text, bad, at: Date.now() }; if (bad) this.diag(`notice: ${cutHead(String(text ?? ""), 200)}`); } // drawn as a floating notice over the top of the room (see render), gone after MSG_MS; #250: diag.log keeps what a red one said
 
   // The ONE way the panel puts text into a PO terminal (answer buttons, the answer box, option chips and the chat box):
   // clipboard -> focus the PO pane -> terminal.paste -> Enter after PASTE_SETTLE_MS (submitPo) -> the keyboard goes back to where it was.
@@ -7384,11 +7385,12 @@ export default class Inbox extends View {
         badges: [f.inbox.unread > 0 ? this.navPill(t, String(f.inbox.unread), t.working) : null, f.total.n > 0 ? this.navPill(t, String(f.total.n), t.blocked) : null].filter(Boolean) }))
       .child(this.navRow(t, { id: "nav-agents", on: sec === "agents", icon: OWN("bot"), title: "에이전트", tip: "고른 채널에서 일하는 리더들", click: (c) => this.navSection("agents", c),
         badges: [waitN > 0 ? this.navPill(t, String(waitN), t.blocked) : null, f.agents.length > 0 ? this.navPill(t, String(f.agents.length), t.dim) : null].filter(Boolean) }))
-      .child(h_flex().id("ch-head").flex_none().h(fz(30)).px(8).mt(6).items_center().justify_between()
+      .child(this.navRule(t))
+      .child(h_flex().id("ch-head").flex_none().h(fz(30)).px(8).mt(2).items_center().justify_between()
         .child(h_flex().id("ch-fold").flex_1().min_w(0).h_full().gap(4).items_center().rounded(6).cursor_pointer().on_mouse_down("left", stop).hover((s) => s.bg(t.hover))
           .on_click((_e, c) => { this.chFold = !this.chFold; c.notify(); }).tooltip("채널 목록 접기/펼치기") // #225: the fold toggle is the left part only, so "+" never toggles it
           .child(svg(ICON(this.chFold ? "chevron-right" : "chevron-down")).size(fz(12)).text_color(t.dim).flex_none())
-          .child(div().text_size(fz(11)).font_semibold().text_color(t.dim).child("채널")))
+          .child(div().text_size(fz(12)).font_semibold().text_color(t.muted).child("채널")))
         .child(this.iconBtn(t, "ch-add", ICON("plus"), "새 채널 만들기 (이름과 스페이스만 정합니다)", (c) => this.openChDlg(c), { box: 22, size: 13 })))
       .children(f.chans.filter((x) => !this.chFold || x.c.id === f.sel?.id).map((x) => withMenu(x.c, x.st, x.gone)))
       .when(f.nKept > 0, (el) => el.child(this.archiveBar(t, { n: f.nKept, open: f.archOpen }, "row")))
@@ -7504,11 +7506,13 @@ export default class Inbox extends View {
   }
   // A new space on a machine ("" = this computer; #243: a machine sub-header's "+" gives its name).
   spaceNew(machine = "") { try { run("space.new", { machine: machine ?? "" }); } catch (e) { this.say(`새 스페이스를 만들지 못했습니다: ${cutHead(String(e?.message ?? e), 120)}`, true); } }
+  // #243: the rule above a rail section: a thin line with room on both sides.
+  navRule(t) { return div().flex_none().h(1).mx(8).mt(8).mb(2).bg(t.border); }
   // The round badge of a space: its emoji or first letter on a tint of its color.
   spBadge(t, r, size) {
     const color = this.spColor(t, r.id);
     return div().flex_none().size(size).rounded(size / 2).bg(color + "33").flex().items_center().justify_center()
-      .text_size(fz(size >= 26 ? 12 : 10.5)).font_semibold().text_color(color).child(spaceBadge(r.name));
+      .text_size(fz(size >= 26 ? 12 : size >= 18 ? 10.5 : 9)).font_semibold().text_color(color).child(spaceBadge(r.name));
   }
   // The status dot of a space (working / blocked / done); nothing when idle.
   spDot(t, r) {
@@ -7519,15 +7523,16 @@ export default class Inbox extends View {
   // #243: with a remote machine, the rows go under one sub-header per machine (this computer first), each with its own "+".
   spSection(t, f) {
     const groups = this.spGroups(f);
-    const head = h_flex().id("sp-head").flex_none().h(fz(30)).px(8).mt(6).items_center().justify_between()
+    const head = h_flex().id("sp-head").flex_none().h(fz(30)).px(8).mt(2).items_center().justify_between()
       .child(h_flex().id("sp-fold").flex_1().min_w(0).h_full().gap(4).items_center().rounded(6).cursor_pointer().on_mouse_down("left", stop).hover((s) => s.bg(t.hover))
         .on_click((_e, c) => { this.spFold = !this.spFold; c.notify(); }).tooltip("스페이스 목록 접기/펼치기")
         .child(svg(ICON(this.spFold ? "chevron-right" : "chevron-down")).size(fz(12)).text_color(t.dim).flex_none())
-        .child(div().text_size(fz(11)).font_semibold().text_color(t.dim).child("스페이스")))
+        .child(div().text_size(fz(12)).font_semibold().text_color(t.muted).child("스페이스")))
       .child(this.iconBtn(t, "sp-add", ICON("plus"), "새 스페이스 만들기", (c) => { this.spaceNew(); c.notify(); }, { box: 22, size: 13 }));
     const row = (r) => this.spWithMenu(t, r, this.spRow(t, r), false);
-    const items = this.spFold ? [head, ...groups.flatMap((g) => g.rows.filter((r) => r.active)).map(row)] // folded: the active space alone, no machine sub-headers
-      : [head, ...groups.flatMap((g) => [...(g.head ? [this.spMachineHead(t, g)] : []), ...g.rows.map(row)])];
+    const rule = this.navRule(t);
+    const items = this.spFold ? [rule, head, ...groups.flatMap((g) => g.rows.filter((r) => r.active)).map(row)] // folded: the active space alone, no machine sub-headers
+      : [rule, head, ...groups.flatMap((g) => [...(g.head ? [this.spMachineHead(t, g)] : []), ...g.rows.map(row)])];
     // #243: one box around the section (the rail's own gap), whose on_mouse_up ends a press released between the rows (a row's own
     // on_mouse_up runs first and ends it there). A release anywhere else ends it on the next pointer move (pointer).
     return [v_flex().id("spaces-section").flex_none().gap(3).on_mouse_up("left", (_e, c) => { this.spDownId = null; if (this.spPress != null) this.spDragEnd(c); }).children(items)];
@@ -7676,15 +7681,19 @@ export default class Inbox extends View {
   }
   agSection(t) {
     const rows = this.agRows();
-    const head = h_flex().id("ag-head").flex_none().h(fz(30)).px(8).mt(6).items_center()
+    const head = h_flex().id("ag-head").flex_none().h(fz(30)).px(8).mt(2).items_center()
       .child(h_flex().id("ag-fold").flex_1().min_w(0).h_full().gap(4).items_center().rounded(6).cursor_pointer().on_mouse_down("left", stop).hover((s) => s.bg(t.hover))
         .on_click((_e, c) => { this.agFold = !this.agFold; c.notify(); }).tooltip("실행 중인 에이전트 목록 접기/펼치기")
         .child(svg(ICON(this.agFold ? "chevron-right" : "chevron-down")).size(fz(12)).text_color(t.dim).flex_none())
-        .child(div().text_size(fz(11)).font_semibold().text_color(t.dim).child("실행 중인 에이전트"))
+        .child(div().text_size(fz(12)).font_semibold().text_color(t.muted).child("실행 중인 에이전트"))
         .when(rows.length > 0, (el) => el.child(div().flex_none().text_size(fz(10.5)).text_color(t.dim).child(String(rows.length)))));
-    if (this.agFold) return [head];
-    return [head, ...agentGroups(rows).flatMap((g) => [
-      div().id(`ag-sp-${g.space}`).flex_none().h(fz(22)).px(10).pt(4).min_w(0).truncate().text_size(fz(10.5)).text_color(t.dim).child(g.name),
+    const rule = this.navRule(t);
+    if (this.agFold) return [rule, head];
+    return [rule, head, ...agentGroups(rows).flatMap((g) => [
+      // #243: the space's own badge (the same color and letter as in the 스페이스 list) ties the group to its space
+      h_flex().id(`ag-sp-${g.space}`).flex_none().h(fz(24)).px(8).mt(4).gap(6).items_center().min_w(0)
+        .child(this.spBadge(t, { id: g.space, name: g.name }, fz(16)))
+        .child(div().flex_1().min_w(0).truncate().text_size(fz(11)).font_semibold().text_color(t.muted).child(g.name)),
       ...g.rows.map((r) => this.agWithMenu(t, r)),
     ])];
   }
@@ -7692,13 +7701,13 @@ export default class Inbox extends View {
   agRow(t, r) {
     const st = { key: r.status, label: AG_STATUS_LABEL[r.status] ?? r.status };
     const age = agAge(r.age);
-    return h_flex().id(`ag-${r.address}`).flex_none().h(fz(26)).pl(10).pr(8).gap(6).items_center().rounded(6).cursor_pointer().on_mouse_down("left", stop)
+    return h_flex().id(`ag-${r.address}`).flex_none().h(fz(22)).pl(16).pr(8).gap(6).items_center().rounded(6).cursor_pointer().on_mouse_down("left", stop)
       .bg(this.agMenu?.address === r.address ? t.hover : t.chrome).hover((s) => s.bg(t.hover))
       .on_click((_e, c) => this.agOpen(r, c)).on_mouse_down("right", (_e, c) => { c.stop_propagation(); this.openAgMenu(r, c); })
       .tooltip(`${r.label} · ${st.label}${r.acct ? ` · ${r.acct}` : ""}\n눌러서 터미널 보기 · 우클릭: 메뉴`)
       .when(Boolean(r.lead), (el) => el.child(div().flex_none().text_size(fz(11)).text_color(t.dim).child(r.lead)))
       .child(div().flex_none().size(6).rounded(3).bg(t[st.key] ?? t.dim))
-      .child(div().flex_1().min_w(0).truncate().text_size(fz(12)).text_color(r.depth === 0 ? t.foreground : t.muted).child(r.label))
+      .child(div().flex_1().min_w(0).truncate().text_size(fz(11.5)).text_color(r.depth === 0 ? t.foreground : t.muted).child(r.label))
       .when(Boolean(r.acct), (el) => el.child(div().flex_none().max_w(72).truncate().text_size(fz(10)).text_color(t.dim).child(r.acct)))
       .when(Boolean(age), (el) => el.child(div().flex_none().text_size(fz(10)).text_color(t.dim).child(age)));
   }
@@ -9096,6 +9105,7 @@ export default class Inbox extends View {
     try { const o = h.offset(), vp = h.viewport_size(), ct = h.content_size(); atEnd = atBottom(o.y, vp.height, ct.height); } catch {}
     const mine = sendFollow(this.tSentAt, Date.now(), key, this.tSeen);
     if (mine) this.tSentAt = 0;
+    const pre = String(key).split("|")[0], fresh = String(this.tSeen ?? "").split("|")[0] !== pre; // a thread just opened (or switched to)
     const go = card || this.tJump || mine || tlFollow(this.tSeen, key, atEnd);
     this.tJump = false;
     this.tSeen = key;
@@ -9103,7 +9113,21 @@ export default class Inbox extends View {
     const to = card && !mine ? cardAt : this.tLast ?? 0;
     const end = () => { try { h.scroll_to_item(to); } catch {} };
     end();
-    try { cx.timer.after(80, () => { if (!quietNow(this.ui, Date.now())) end(); }); } catch {}
+    if (!fresh || card) { try { cx.timer.after(80, () => { if (!quietNow(this.ui, Date.now())) end(); }); } catch {} return; }
+    // #250: a thread just opened lays out over several frames (pictures, long bubbles), so one try at 80ms could land above its end.
+    // Go to the end again while the list still grows, until the person scrolls up or another thread opens.
+    let last = null, stop = false;
+    const again = () => {
+      if (stop || String(this.tSeen ?? "").split("|")[0] !== pre) { stop = true; return; }
+      if (quietNow(this.ui, Date.now())) return;
+      try {
+        const o = h.offset(), vp = h.viewport_size(), ct = h.content_size();
+        if (last && o.y + vp.height < ct.height - PIN_SLACK && ct.height <= last.ct + 1 && vp.height >= last.vh - 1) { stop = true; return; } // the person scrolled up
+        last = { ct: ct.height, vh: vp.height };
+      } catch {}
+      end();
+    };
+    try { for (const ms of THREAD_OPEN_MS) cx.timer.after(ms, again); } catch {}
   }
 
   moreRow(t, e) {
