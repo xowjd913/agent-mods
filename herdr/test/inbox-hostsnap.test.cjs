@@ -21,7 +21,7 @@ const line = (start) => {
 test("hostSnap: render sets the copies before full() and clears them in finally (a cut or a throw leaves nothing on)", () => {
   const r = method("render");
   assert.match(r, /hostSnap\.on = true; hostSnap\.terms = this\.hTerms \?\? null; hostSnap\.spaces = this\.hSpaces \?\? null;[^\n]*\n\s+try \{ out = this\.full\(cx\); \}/);
-  assert.match(r, /finally \{ hostSnap\.on = false; hostSnap\.terms = null; hostSnap\.spaces = null; \}/);
+  assert.match(r, /finally \{ hostSnap\.on = false; hostSnap\.terms = null; hostSnap\.spaces = null; drawEnd\(\); \}/);
 });
 
 test("hostSnap: termsNow/spacesNow read the copy only during a draw, the host otherwise", () => {
@@ -59,7 +59,8 @@ test("hostPoll: keeps the copies, asks a redraw only when what a draw shows chan
   terms = [{ address: "t1", title: "⠙ 작업", selection: { start: 1 } }];
   v.hostPoll({});
   assert.equal(asks, 0); // spinner glyph and selection only
-  assert.deepEqual(v.hTerms, terms); // but the copy is the new list
+  assert.notEqual(v.hTerms, terms); // #255: and the copy stays the same object (what a draw shows is the same), so the per-object memos hold
+  assert.equal(v.hTerms[0].title, "⠋ 작업");
   terms = [{ address: "t1", title: "⠙ 작업", selection: null, status: "idle" }];
   v.hostPoll({});
   assert.equal(asks, 1);

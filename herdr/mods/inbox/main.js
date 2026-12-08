@@ -461,7 +461,30 @@ const poProject = (t) => {
 };
 // The live PO terminals that have a po id, in terminal order: [{id, address, label, n}]. `label` is the terminal title ("PO · DevNotes"),
 // else the id; `n` the live lead-* terminals under it. Two terminals with the same id: the first one is the PO.
-function poList(terms) {
+// #255: one draw asks the same things of the same terminal list many times (on a busy setup poList ~60 and leaderOwner ~540 times a draw), and Herdr
+// stops a draw that runs past about 50 ms ("This view could not be re-rendered"). So while render runs (DRAW.on) these answers are kept per list
+// object; render starts each draw with empty maps, and nothing outside a draw keeps them (timers and clicks read the host fresh).
+const DRAW = { on: false, po: new WeakMap(), solo: new WeakMap(), idx: new WeakMap(), remote: new WeakMap() };
+const drawStart = () => { DRAW.on = true; DRAW.po = new WeakMap(); DRAW.solo = new WeakMap(); DRAW.idx = new WeakMap(); DRAW.remote = new WeakMap(); };
+const drawEnd = () => { DRAW.on = false; };
+const drawMemo = (map, key, make) => {
+  if (!DRAW.on || !key || typeof key !== "object") return make();
+  if (map.has(key)) return map.get(key);
+  const v = make();
+  map.set(key, v);
+  return v;
+};
+// The terminals of a list by name and by address (the first one wins, as list.find does), kept for the draw.
+const termIdx = (list) => drawMemo(DRAW.idx, list, () => {
+  const byName = new Map(), byAddr = new Map();
+  for (const t of list ?? []) {
+    if (t?.name != null && !byName.has(t.name)) byName.set(t.name, t);
+    if (t?.address != null && !byAddr.has(t.address)) byAddr.set(t.address, t);
+  }
+  return { byName, byAddr };
+});
+function poList(terms) { return drawMemo(DRAW.po, terms, () => poListOf(terms)); }
+function poListOf(terms) {
   const list = terms ?? [];
   const out = [];
   const kids = new Map(); // live lead-* terminals per parent, counted once (not a filter per PO)
@@ -483,10 +506,12 @@ let CHANNEL_ROOMS = new Map(); // channel id -> room id
 const setChannelRooms = (channels) => { CHANNEL_ROOMS = new Map((channels ?? []).filter((c) => c?.id && !c.deleted).map((c) => [c.id, c.po || c.id])); };
 function leaderOwner(terms, leaderName, address, reportPo = "", reportCh = "") {
   const list = terms ?? [];
-  const leader = (leaderName && list.find((t) => t.name === leaderName)) || (address && list.find((t) => t.address === address)) || null;
+  const ix = DRAW.on ? termIdx(list) : null; // #255: called for every leader of every room on each draw
+  const byName = (n) => (ix ? ix.byName.get(n) : list.find((t) => t.name === n)), byAddr = (a) => (ix ? ix.byAddr.get(a) : list.find((t) => t.address === a));
+  const leader = (leaderName && byName(leaderName)) || (address && byAddr(address)) || null;
   const named = CHANNEL_ROOMS.get(leader ? String(leader.labels?.channel ?? "").trim() : String(reportCh ?? "")); // the channel label wins over the parent PO
   if (named) return named;
-  return (leader ? poId(leader.parent ? list.find((t) => t.address === leader.parent) : null) : cleanPoId(reportPo)) || PO_OTHER;
+  return (leader ? poId(leader.parent ? byAddr(leader.parent) : null) : cleanPoId(reportPo)) || PO_OTHER;
 }
 // The PO shown when the window opens: the last one picked while it is still live (PO_OTHER while something still belongs there), else
 // the PO with the most live leaders (the first one on a tie), else PO_OTHER when only that exists, else "".
@@ -662,7 +687,7 @@ function leaderMenu(terms, memo, query = "", limit = 8, pick = "") {
 }
 // #90 solo mode: with NO live PO and NO live lead-* leader, every plain Claude terminal the hook has written lines for is a room of its own (the room id
 // is the terminal's address). One PO or one leader anywhere and the desk is the PO structure again (solo rooms are hidden, nothing else changes).
-const soloMode = (terms) => { const l = terms ?? []; return poList(l).length === 0 && !l.some((t) => isAgentName(t?.name)); };
+const soloMode = (terms) => drawMemo(DRAW.solo, terms, () => { const l = terms ?? []; return poList(l).length === 0 && !l.some((t) => isAgentName(t?.name)); });
 // A terminal the solo hook records: no agent name, no parent, no role label (the same test the hook makes).
 const soloTerm = (t) => Boolean(t?.address) && !isAgentName(t.name) && !t.parent && !t.labels?.role;
 // The solo rooms, in terminal order, as poList's rows ({id, address, label, title, n}): a live plain terminal with at least one recorded line
@@ -1348,7 +1373,11 @@ function roomLeaders(entries, label = (id) => id) {
 const settleLeader = (choices, leader) => (leader && (choices ?? []).length >= 1 && (choices ?? []).some((x) => x.id === leader) ? String(leader) : "");
 // Only the leaders whose terminal is open now stay as choices (a closed leader's session is gone: its history stays under "전체"). A leader is live when a
 // terminal carries its hc name, or sits at the address its summary recorded. `sums` = [{leader, terminal}].
-const aliveLeaders = (choices, terms, sums) => (choices ?? []).filter((c) => (terms ?? []).some((t) => t.name === c.id || (t.address && (sums ?? []).some((s) => s.leader === c.id && s.terminal === t.address))));
+const aliveLeaders = (choices, terms, sums) => { // #255: sets, not a scan of every terminal and summary per choice (a busy draw ran past the host's limit)
+  const names = new Set((terms ?? []).map((t) => t?.name)), addrs = new Set((terms ?? []).map((t) => t?.address).filter(Boolean));
+  const atAddr = new Set((sums ?? []).filter((s) => addrs.has(s?.terminal)).map((s) => s.leader));
+  return (choices ?? []).filter((c) => names.has(c.id) || atAddr.has(c.id));
+};
 // Attributed by a field only, never by guessing from the text: the person's line whose `to` / `tos` names the leader (a chat with @lead-x, an
 // answer button of its card, or a line the PO forwarded to it: `fwd`, #82), and the PO's line whose `to` names it or whose `about` does (its reply to a prompt the desk sent to that leader).
 const leaderEntries = (entries, leader) => (leader ? (entries ?? []).filter((e) => entryLeader(e) === leader
@@ -5257,19 +5286,27 @@ export default class Inbox extends View {
   }
 
   // Everything else, newest first: not start/answered lines, and not the report a lane-1 card already shows. Each carries its owner PO.
+  // #255: kept while the leaders (a new array on each load), the cards shown and every leader's owner stay the same: the scan of every report took a busy draw past the host's limit.
   reports(asks) {
-    const shown = new Set(asks.map((a) => `${a.s.leader}|${a.item?.ts}`));
+    const shownKeys = asks.map((a) => `${a.s.leader}|${a.item?.ts}`);
     const list = this.liveTerms();
     const alias = this.roomAlias(list);
+    const leaders = this.data?.leaders ?? [];
+    const owners = leaders.map((s) => { const owner0 = leaderOwner(list, s.leader, s.terminal, s.po, s.channel), owner = Object.hasOwn(alias, owner0) ? alias[owner0] : owner0; return owner; }); // #192: a merged-away room's reports belong to its target
+    const key = `${shownKeys.join("\u0001")}\u0002${owners.join("\u0001")}`, m = this.repMemo;
+    if (m && m.leaders === leaders && m.key === key) return m.out;
+    const shown = new Set(shownKeys);
     const out = [];
-    for (const s of this.data?.leaders ?? []) {
-      const owner0 = leaderOwner(list, s.leader, s.terminal, s.po, s.channel), owner = Object.hasOwn(alias, owner0) ? alias[owner0] : owner0; // #192: a merged-away room's reports belong to its target
+    for (const [i, s] of leaders.entries()) {
+      const owner = owners[i];
       for (const it of s.items) {
         if (it.kind === "answered" || it.kind === "start" || it.kind === "auto" || shown.has(`${s.leader}|${it.ts}`)) continue;
         out.push({ s, it, owner });
       }
     }
-    return out.sort((a, b) => b.it.ms - a.it.ms);
+    out.sort((a, b) => b.it.ms - a.it.ms);
+    this.repMemo = { leaders, key, out };
+    return out;
   }
 
   // What the window shows: the rooms (the live POs, plus "중재자 모름" while a leader or report belongs to none), the picked one with its
@@ -7417,7 +7454,7 @@ export default class Inbox extends View {
   // The ids of every space the host lists (remote machines' too), for the "스페이스 연결 안 됨" mark; null when the list cannot be read, or when the channel's PO runs
   // on another machine (its space cannot be checked here, so it is never called missing).
   spaceIds(ch, terms) {
-    const remote = ch?.po && (terms ?? []).some((t) => poId(t) === ch.po && String(t.address ?? "").includes("/"));
+    const remote = ch?.po && drawMemo(DRAW.remote, terms, () => new Set((terms ?? []).filter((t) => String(t.address ?? "").includes("/")).map((t) => poId(t)).filter(Boolean))).has(ch.po); // #255: once per draw, not per channel row
     if (remote) return null;
     try { const all = spacesNow(); return all ? all.map((s) => String(s.id)) : null; } catch { return null; }
   }
@@ -7882,10 +7919,11 @@ export default class Inbox extends View {
     let terms = null, sp = null;
     try { terms = terminals() ?? []; } catch {}
     try { sp = spaces() ?? []; } catch {}
-    const sig = `${terms ? termsSig(terms) : ""}\n${sp ? spacesSig(sp) : ""}`;
+    const tSig = terms ? termsSig(terms) : "", sSig = sp ? spacesSig(sp) : "", sig = `${tSig}\n${sSig}`;
     const prev = this.hTerms;
-    if (terms) this.hTerms = terms;
-    if (sp) this.hSpaces = sp;
+    // #255: the copy stays the same object while what a draw shows of it is the same, so the memos kept per list object (chans, pills, the room alias, reports) hold across draws
+    if (terms && (!this.hTerms || tSig !== this.hTSig)) { this.hTerms = terms; this.hTSig = tSig; }
+    if (sp && (!this.hSpaces || sSig !== this.hSSig)) { this.hSpaces = sp; this.hSSig = sSig; }
     if (sig === this.hSig) return;
     const first = this.hSig === undefined;
     this.hSig = sig;
@@ -9650,9 +9688,9 @@ export default class Inbox extends View {
     const t0 = Date.now();
     this.rOpen = t0; this.rWhy = this.drawWhy(t0); this.whyQ = ""; whyCount(this.whys ??= {}, this.rWhy); // #181: breadcrumb: still set when the host cut this draw off (see pinTick); #255: why this draw happens (counted, named on a cut)
     let out;
-    hostSnap.on = true; hostSnap.terms = this.hTerms ?? null; hostSnap.spaces = this.hSpaces ?? null; // #250: this draw reads its view's copies
+    hostSnap.on = true; hostSnap.terms = this.hTerms ?? null; hostSnap.spaces = this.hSpaces ?? null; drawStart(); // #250: this draw reads its view's copies; #255: and keeps its answers (DRAW)
     try { out = this.full(cx); }
-    catch (e) { this.rOpen = 0; this.diag(`render threw: ${cutHead(String(e?.stack ?? e?.message ?? e).replace(/\s+/g, " "), 400)} (text views so far=${this.tvN ?? 0})`); throw e; } finally { hostSnap.on = false; hostSnap.terms = null; hostSnap.spaces = null; } // #183: say WHAT broke the draw (it is not a "cut off")
+    catch (e) { this.rOpen = 0; this.diag(`render threw: ${cutHead(String(e?.stack ?? e?.message ?? e).replace(/\s+/g, " "), 400)} (text views so far=${this.tvN ?? 0})`); throw e; } finally { hostSnap.on = false; hostSnap.terms = null; hostSnap.spaces = null; drawEnd(); } // #183: say WHAT broke the draw (it is not a "cut off")
     this.rOpen = 0;
     const ms = Date.now() - t0;
     if (ms >= SLOW_DRAW_MS) this.diag(`slow draw: ${ms}ms building the view (script side; ${this.tvN ?? 0} text views so far)`); // evidence for the "interrupted" warning: how long the script takes per redraw
