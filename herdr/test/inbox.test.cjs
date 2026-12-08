@@ -2466,11 +2466,12 @@ test("main.js: PO 새로 시작 배선 — 방별 상태, 버튼은 막힌 이�
   const src = mainSrc();
   assert.match(src, /this\.rs = new Map\(\)/);
   assert.match(src, /restartRow\(t, v, cx\) \{/);
-  assert.match(src, /"중재자 새로 시작", "[^"]+", k\.why, \(c\) => this\.restartOpen\(k\.room, c\)/); // #226: a toolbar icon, dim with the reason
-  assert.match(src, /restartConfirm\(waiting\("decision"\), waiting\("verify"\)\)/);
-  assert.match(src, /"새로 시작", \(c\) => this\.restartRun\(room, po, room, c\)/);
+  assert.match(src, /"중재자 새로 시작", rsTip, k\.why, \(c\) => this\.restartOpen\(k\.room, c, k\.hand\)/); // #226: a toolbar icon, dim with the reason
+  assert.match(src, /const hand = !this\.chans\(v\.terms\)\.some\(\(x\) => x\?\.po === room && !x\.direct\)/); // #226: only a legacy /PO hub writes a note
+  assert.match(src, /restartConfirm\(waiting\("decision"\), waiting\("verify"\), r\.hand\)/);
+  assert.match(src, /"새로 시작", \(c\) => this\.restartRun\(room, po, room, c, r\.hand\)/);
   assert.match(src, /"다시", \(c\) => this\.restartRun\(/);
-  assert.match(src, /restartSteps\(r\.n, failed\)/);
+  assert.match(src, /restartSteps\(r\.n, failed, r\.hand\)/);
   assert.match(src, /who: "po", head: true, ms: hn\.ms/);
   // sendLine never records a chat bubble; /PO only after the /clear signal; a timeout/failure clears nothing
   const tl = src.slice(src.indexOf("  async sendLine("), src.indexOf("  // 새로 시작 / 다시"));
@@ -2705,15 +2706,17 @@ const restartWorld = ({ clearWorks = true, cols = 2, glue = "", noRecs = false, 
   grab("  async poProof(", "  // The PO's {live, status, turn}");
   grab("  async poTerm(po) {", "  // One line to the PO through");
   grab("  async sendLine(po, text, still", "  // 새로 시작 / 다시");
-  grab("  restartRun(room, po, id, c) {", "  // Steps 1-4.");
-  grab("  async restartFlow(", "  // The strip above the chat box");
+  grab("  restartRun(room, po, id, c, hand = false) {", "  // Steps 1-4.");
+  grab("  async restartFlow(", "  // The legacy note steps");
+  grab("  async restartNote(", "  // /clear, then /PO.");
+  grab("  async restartClear(", "  // The strip above the chat box");
   grab("  soloAlive(room, g)", "  soloEnd(");
   grab("  soloEnd(room, g, patch, c)", "  async soloMe(");
   grab("  async soloMe(id)", "  soloClear(");
   grab("  soloClear(room, po, c)", "  async soloFlow(");
   grab("  async soloFlow(", "  soloOpen(");
   grab("  soloClose(room, c)", "  // The strip above a solo room's chat box");
-  const click = () => { const c = strictCx(log); try { self.restartRun("r", "t9", "r", c); } finally { c.valid = false; } };
+  const click = (hand = true) => { const c = strictCx(log); try { self.restartRun("r", "t9", "r", c, hand); } finally { c.valid = false; } }; // hand: the legacy run with a note
   const settle = async (ms = 4000) => { const t0 = Date.now(); while (Date.now() - t0 < ms) { await tick(); const r = self.rs.get("r"); if (r && (r.phase === "done" || r.phase === "fail" || r.phase === "timeout")) break; } };
   const soloClick = (room = "t9") => { const c = strictCx(log); try { self.soloClear(room, "t9", c); } finally { c.valid = false; } };
   const soloSettle = async (ms = 8000) => { const t0 = Date.now(); while (Date.now() - t0 < ms) { await tick(); const r = self.ss.get("t9"); if (r && (r.phase === "done" || r.phase === "fail")) break; } };
@@ -2732,6 +2735,33 @@ test("새로 시작 전체 흐름(PO 칸 2열): 노트 요청 → 노트 → /cl
   assert.deepEqual(w.log.sends.slice(1), ["/clear", "/PO"]);
   assert.deepEqual(w.log.other, [], "only hc get / hc send: no read, no keys");
   assert.equal(w.log.spawned, 1);
+});
+test("#226 중재자 새로 시작: 노트 없이 /clear → /PO 만 보내고 두 단계로 끝난다", async () => {
+  const w = restartWorld({ cols: 2 });
+  w.click(false);
+  await w.settle(20000);
+  const r = w.self.rs.get("r");
+  assert.deepEqual(w.log.stale, [], "stale cx used");
+  assert.equal(r.phase, "done", JSON.stringify(r) + w.log.says.join("|") + w.log.diag.join("|"));
+  assert.equal(r.n, 2);
+  assert.equal(r.note, null);
+  assert.deepEqual(w.log.sends, ["/clear", "/PO"]);
+  assert.deepEqual(w.log.other, []);
+});
+test("#226 중재자 새로 시작: /clear가 끝났다는 신호가 없으면 /PO를 보내지 않는다", async () => {
+  const w = restartWorld({ clearWorks: false });
+  w.click(false);
+  await w.settle(20000);
+  const r = w.self.rs.get("r");
+  assert.equal(r.phase, "fail");
+  assert.deepEqual(w.log.sends, ["/clear"]);
+});
+test("#226 restartSteps / restartConfirm: 중재자는 두 단계, 노트 말이 없다", () => {
+  assert.deepEqual(I.restartSteps(0, false, false).map((s) => s.label), I.MEDIATOR_RESTART_STEPS);
+  assert.deepEqual(I.restartSteps(1, false, false).map((s) => s.state), ["done", "active"]);
+  assert.doesNotMatch(I.restartConfirm(0, 0, false), /인수인계|노트/);
+  assert.match(I.restartConfirm(1, 0, false), /\/clear/);
+  assert.match(I.restartConfirm(1, 0), /인수인계 노트/);
 });
 test("혼자 모드 새로 시작: /clear 한 줄만 보내고(노트·/PO 없음) turn이 오르면 끝난다", async () => {
   const w = restartWorld({ cols: 2 });

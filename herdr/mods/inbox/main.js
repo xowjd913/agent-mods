@@ -2047,9 +2047,12 @@ function bubbleCap(colW, minInner = 0) {
   return pic > cap && pic <= room ? pic : cap;
 }
 
-// ---- "중재자 새로 시작": the desk asks the PO for a handoff note, then clears it (/clear) and starts it again (/PO). Everything here is pure.
-// The note is ~/.herdr-inbox/po/<po id>.handoff.md. Steps (RESTART_STEPS): 노트 요청 -> 노트 작성됨 -> 대화 비움 -> PO 다시 시작. `n` = how many are done.
+// ---- "중재자 새로 시작": the desk clears the 중재자 (/clear) and starts it again (/PO). Everything here is pure.
+// #226: a channel's 중재자 needs no note (the channel's threads hold what was said): MEDIATOR_RESTART_STEPS 대화 비움 -> 중재자 다시 시작.
+// Only a legacy /PO hub (a room no channel names as its 중재자) still writes a handoff note first: ~/.herdr-inbox/po/<po id>.handoff.md,
+// RESTART_STEPS 노트 요청 -> 노트 작성됨 -> 대화 비움 -> 중재자 다시 시작. `n` = how many are done.
 const RESTART_STEPS = ["노트 요청", "노트 작성됨", "대화 비움", "중재자 다시 시작"];
+const MEDIATOR_RESTART_STEPS = ["대화 비움", "중재자 다시 시작"];
 const RESTART_WAIT_MS = 5 * 60 * 1000; // a note that has not appeared by then: 다시 / 취소, nothing is cleared
 const RESTART_POLL_MS = 2000; // how often the note file and the PO's state are looked at
 const RESTART_CLEAR_MS = 20 * 1000; // how long the PO gets to finish /clear (its turn counter goes up) before /PO is given up on
@@ -2102,16 +2105,18 @@ function remoteNote(kind, { url = "", why = "" } = {}) {
 function handoffAsk(file) {
   return `${RESTART_MARK} The user will restart you with /clear. Before that, write a handoff note to ${file} (overwrite it; create the folder if needed) so that the next session can continue seamlessly: (1) decisions and final checks the user still has to answer, (2) each running leader with its task, issue/PR and state, (3) what you were doing and the next steps, (4) anything that is only in this conversation. Keep it short and in the user's language. Do nothing else; reply "handoff written" when the file is saved.`;
 }
-// What the confirm line says: what will happen and how many decisions / final checks still wait on the person.
-function restartConfirm(decisions = 0, verifies = 0) {
+// What the confirm line says: what will happen and how many decisions / final checks still wait on the person. `hand` = the legacy run with a handoff note.
+function restartConfirm(decisions = 0, verifies = 0, hand = true) {
   const d = Math.max(0, Number(decisions) || 0), v = Math.max(0, Number(verifies) || 0);
   const wait = d + v ? `결정 대기 ${d}건 · 확인 대기 ${v}건이 있습니다(새로 시작해도 리더 쪽 대기는 그대로입니다).` : "결정·확인 대기는 없습니다.";
-  return `중재자에게 인수인계 노트를 쓰게 한 뒤 대화를 비우고(/clear) /PO로 다시 시작합니다. 중재자 입력칸은 비어 있어야 합니다(남은 글이 있으면 함께 보내집니다). ${wait}`;
+  const what = hand ? "중재자에게 인수인계 노트를 쓰게 한 뒤 대화를 비우고(/clear) /PO로 다시 시작합니다." : "중재자의 대화를 비우고(/clear) /PO로 다시 시작합니다(대화 기록은 채널에 남습니다).";
+  return `${what} 중재자 입력칸은 비어 있어야 합니다(남은 글이 있으면 함께 보내집니다). ${wait}`;
 }
-// The four steps for the room: `n` done, `fail` = the step at index n failed (so it shows as stopped).
-function restartSteps(n = 0, fail = false) {
-  const k = Math.max(0, Math.min(RESTART_STEPS.length, Number(n) || 0));
-  return RESTART_STEPS.map((label, i) => ({ label, state: i < k ? "done" : i === k ? (fail ? "fail" : "active") : "todo" }));
+// The steps for the room (four with the handoff note, `hand`, else two): `n` done, `fail` = the step at index n failed (so it shows as stopped).
+function restartSteps(n = 0, fail = false, hand = true) {
+  const steps = hand ? RESTART_STEPS : MEDIATOR_RESTART_STEPS;
+  const k = Math.max(0, Math.min(steps.length, Number(n) || 0));
+  return steps.map((label, i) => ({ label, state: i < k ? "done" : i === k ? (fail ? "fail" : "active") : "todo" }));
 }
 // The note may be fetched (text, not an empty file) and was written after the request (mtime in ms, 1 s slack for coarse file clocks).
 const restartNoteFresh = (note, since) => Boolean(note && note.exists && Number(note.size) > 0 && Number(note.ms) >= Number(since) - 1000);
@@ -5092,8 +5097,9 @@ export default class Inbox extends View {
         .child(this.button(t, "pp-reread", "다시 읽기", (c) => { this.prompt = null; this.promptBusy = false; c.notify(); }, { tip: soloWords("중재자 화면을 다시 읽습니다") })));
   }
 
-  // ---- "중재자 새로 시작" (per room): ask the PO for a handoff note, wait for it, /clear, /PO. State per room in this.rs[room] =
-  // {phase: confirm | run | timeout | fail | done, n (steps done, see restartSteps), gen, po, id, since (ms the request went in), path, note {text, ms}, quiet, why}.
+  // ---- "중재자 새로 시작" (per room): /clear, then /PO (#226: a channel's 중재자). A legacy /PO hub (`hand`) first gets a handoff note request and the run
+  // waits for the note. State per room in this.rs[room] =
+  // {phase: confirm | run | timeout | fail | done, hand, n (steps done, see restartSteps), gen, po, id, since (ms the request went in), path, note {text, ms}, quiet, why}.
   // Every step is the person's one click on 새로 시작 (nothing starts by itself); each timer step checks the run is still the same (gen) and the PO is not on a prompt.
   restartAlive(room, g) { const r = this.rs.get(room); return Boolean(r) && r.gen === g; }
   restartSet(room, g, patch, c) {
@@ -5104,7 +5110,7 @@ export default class Inbox extends View {
     return true;
   }
   restartFail(room, g, why, c) { this.restartSet(room, g, { phase: "fail", why }, c); this.say(`중재자 새로 시작을 멈췄습니다: ${why}`, true); }
-  restartOpen(room, c) { if (!this.rs.get(room)) this.rs.set(room, { phase: "confirm", n: 0, gen: ++this.rgen }); try { c.notify(); } catch {} }
+  restartOpen(room, c, hand = false) { if (!this.rs.get(room)) this.rs.set(room, { phase: "confirm", hand: Boolean(hand), n: 0, gen: ++this.rgen }); try { c.notify(); } catch {} }
   restartClose(room, c) { this.rs.delete(room); this.rgen++; try { c.notify(); } catch {} } // a run in progress stops asking: the timers see a new gen
   // The helper reads the note file (the desk cannot read files itself).
   async handoffRead(id) {
@@ -5161,20 +5167,28 @@ export default class Inbox extends View {
     return { ok: true, why: "", turn: res.turn ?? term.turn, at };
   }
   // 새로 시작 / 다시: the click only checks and records the run; everything after runs in cx.spawn.
-  restartRun(room, po, id, c) {
+  restartRun(room, po, id, c, hand = false) {
     const st = String(this.liveTerms().find((t) => t.address === po)?.status ?? "");
     const why = restartBlock({ po, status: st, running: this.cr?.get(room)?.phase === "run" });
     if (why) { this.remoteSet(room, { phase: "fail", kind: "fail", why }, c); return; }
     const g = ++this.rgen;
-    this.rs.set(room, { phase: "run", n: 0, gen: g, po, id, since: 0, path: "", note: null, quiet: 0, why: "" });
+    this.rs.set(room, { phase: "run", hand: Boolean(hand), n: 0, gen: g, po, id, since: 0, path: "", note: null, quiet: 0, why: "" });
     try { c.notify(); } catch {}
     c.spawn(async (cx) => {
       try { await this.restartFlow(room, g, po, id, cx); }
       catch (e) { this.restartFail(room, g, cutHead(String(e?.message ?? e), 100), cx); }
     });
   }
-  // Steps 1-4. Every step checks the run is still the same (gen).
+  // Steps 1-4. The first two (the note) only in the legacy run (`hand`); a 중재자's run is /clear and /PO. Every step checks the run is still the same (gen).
   async restartFlow(room, g, po, id, cx) {
+    const alive = () => this.restartAlive(room, g);
+    const base = this.rs.get(room)?.hand ? 2 : 0; // steps done before /clear
+    if (base) await this.restartNote(room, g, po, id, cx);
+    if (!alive() || this.rs.get(room)?.phase !== "run") return;
+    await this.restartClear(room, g, po, id, cx, base);
+  }
+  // The legacy note steps: ask for the note, wait for it (fresh) and for the PO to be idle. Ends with phase still "run" when /clear may go.
+  async restartNote(room, g, po, id, cx) {
     const alive = () => this.restartAlive(room, g);
     // Step 1: ask for the note.
     const note0 = await this.handoffRead(id);
@@ -5208,7 +5222,11 @@ export default class Inbox extends View {
       const idle = !/^(working|blocked)$/i.test(status.trim());
       this.rs.set(room, { ...this.rs.get(room), quiet: idle ? (cur.quiet ?? 0) + 1 : 0 }); // the PO must look idle twice in a row
     }
-    // Step 3: /clear through hc send. Proof that the right history is cleared: the note is fresh (written after our request) and our request's
+  }
+  // /clear, then /PO. `base` = the steps already done (2 after a note).
+  async restartClear(room, g, po, id, cx, base = 0) {
+    const alive = () => this.restartAlive(room, g);
+    // /clear through hc send. Proof that the right history is cleared: the note is fresh (written after our request) and our request's
     // send returned started:true. Proof that /clear ran (no screen): its send returned started:true, and the PO's turn counter went up with the PO idle/done again.
     this.rs.set(room, { ...this.rs.get(room), phase: "clear" });
     const clr = await this.sendLine(po, "/clear", alive, room);
@@ -5228,13 +5246,13 @@ export default class Inbox extends View {
     // /clear fires no UserPromptSubmit: any new "me" record since the send means it went to the model as text (a draft glued to it, or no command at all).
     if (restartClearCheck(await this.poMe(id), clr.at) === "text") { this.diag(`restart: /clear reached the model as text (po ${po})`); this.restartFail(room, g, "/clear가 명령이 아니라 글로 중재자에게 들어간 것 같아 /PO를 보내지 않았습니다. 중재자 입력칸을 비운 뒤 다시 눌러 주세요", cx); return; }
     if (!alive()) return;
-    this.restartSet(room, g, { n: 3 }, cx);
+    this.restartSet(room, g, { n: base + 1 }, cx);
     const fin = await this.sendLine(po, "/PO", alive, room);
     if (!alive()) return;
     if (!fin.ok) { this.restartFail(room, g, `/PO를 보내지 못했습니다(${fin.why})`, cx); return; }
     // Report only (no step depends on it): did the hook see the /PO line?
     try { await this.sleepOn(cx, 1500); this.diag(`restart /PO record: ${restartSubmitCheck(await this.poMe(id), fin.at, "/PO")}`); } catch {}
-    this.restartSet(room, g, { n: 4, phase: "done" }, cx);
+    this.restartSet(room, g, { n: base + 2, phase: "done" }, cx);
     this.say("중재자를 새로 시작했습니다.");
   }
   // The strip above the chat box: the button (idle), the confirm line, or the four steps of the run.
@@ -5273,7 +5291,8 @@ export default class Inbox extends View {
     const draft = restartDraft(mineNow, room, Date.now());
     const why = (gone ? "Claude가 꺼져 있습니다 — 'Claude 새로 시작'으로 먼저 실행하세요" : "") || restartBlock({ po, status: st, running: busy }) || (r || cr ? "" : draft);
     const cwhy = restartClaudeBlock({ po, status: st, running: busy }) || (cr && cr.phase !== "confirm" ? "" : draft); // #188: working is allowed here (Esc stops it first)
-    return { room, po, offRoom, gone, r, st, cr, why, cwhy };
+    const hand = !this.chans(v.terms).some((x) => x?.po === room && !x.direct); // #226: a legacy /PO hub (no channel names it as its 중재자) still writes a handoff note
+    return { room, po, offRoom, gone, r, st, cr, why, cwhy, hand };
   }
   // #226: "Claude 새로 시작" and "중재자 새로 시작" (a solo room: its one "새로 시작") are small icons in the input's toolbar beside the attach icon, not a
   // row above the input; fresh elements per call. Only while the room's restart is idle: its confirm / steps / result boxes still draw above the input
@@ -5290,7 +5309,8 @@ export default class Inbox extends View {
     const k = this.restartCtx(v);
     if (!k || (!k.po && k.offRoom) || k.r || k.cr) return [];
     const out = [icon("cr-open", "restore", "Claude 새로 시작", "이 터미널의 Claude를 종료하고, 같은 터미널에서 새 대화로 다시 실행한 뒤 /PO를 보냅니다(맥락이 꼬였거나 커졌을 때. 역할 라벨·원격 연결 유지)", k.cwhy, (c) => this.claudeOpen(k.room, c), k.gone)];
-    if (!k.gone) out.push(icon("rs-open", "refresh", "중재자 새로 시작", "중재자에게 인수인계 노트를 쓰게 한 뒤 /clear 하고 /PO로 다시 시작합니다", k.why, (c) => this.restartOpen(k.room, c))); // #192: none in a gone room (no Claude to write the note)
+    const rsTip = k.hand ? "중재자에게 인수인계 노트를 쓰게 한 뒤 /clear 하고 /PO로 다시 시작합니다" : "중재자에게 /clear 를 보내 대화를 비우고 /PO로 다시 시작합니다(대화 기록은 채널에 남습니다)";
+    if (!k.gone) out.push(icon("rs-open", "refresh", "중재자 새로 시작", rsTip, k.why, (c) => this.restartOpen(k.room, c, k.hand))); // #192: none in a gone room (no Claude to restart)
     return out;
   }
   restartRow(t, v, cx) {
@@ -5306,9 +5326,9 @@ export default class Inbox extends View {
     if (!r) return null; // #226: idle: the buttons are icons in the input's toolbar (restartIcons), no row above the input
     if (r.phase === "confirm") {
       return box()
-        .child(div().min_w(0).text_size(fz(11.5)).text_color(t.foreground).child(restartConfirm(waiting("decision"), waiting("verify"))))
+        .child(div().min_w(0).text_size(fz(11.5)).text_color(t.foreground).child(restartConfirm(waiting("decision"), waiting("verify"), r.hand)))
         .child(h_flex().min_w(0).gap(6).items_center().flex_wrap()
-          .child(this.button(t, "rs-go", "새로 시작", (c) => this.restartRun(room, po, room, c), { primary: true, disabled: why, tip: "노트를 요청하고, 노트가 생기면 /clear 와 /PO 를 차례로 보냅니다" }))
+          .child(this.button(t, "rs-go", "새로 시작", (c) => this.restartRun(room, po, room, c, r.hand), { primary: true, disabled: why, tip: r.hand ? "노트를 요청하고, 노트가 생기면 /clear 와 /PO 를 차례로 보냅니다" : "/clear 와 /PO 를 차례로 보냅니다" }))
           .child(this.button(t, "rs-cancel", "취소", (c) => this.restartClose(room, c)))
           .when(Boolean(why), (el) => el.child(div().min_w(0).text_size(fz(10.5)).text_color(t.blocked).child(why))));
     }
@@ -5317,13 +5337,13 @@ export default class Inbox extends View {
     const mark = (s) => (s === "done" ? "✓" : s === "fail" ? "✕" : s === "active" ? "…" : "·");
     return box()
       .child(h_flex().min_w(0).gap(10).items_center().flex_wrap()
-        .children(restartSteps(r.n, failed).map((s, i) => div().id(`rs-step-${i}`).flex_none().text_size(fz(11)).text_color(color(s.state)).child(`${mark(s.state)} ${s.label}`))))
+        .children(restartSteps(r.n, failed, r.hand).map((s, i) => div().id(`rs-step-${i}`).flex_none().text_size(fz(11)).text_color(color(s.state)).child(`${mark(s.state)} ${s.label}`))))
       .when(r.phase === "timeout", (el) => el.child(div().min_w(0).text_size(fz(11)).text_color(t.blocked).child("노트가 제때 만들어지지 않았습니다. 아무것도 비우지 않았습니다.")))
       .when(r.phase === "fail", (el) => el.child(div().min_w(0).text_size(fz(11)).text_color(t.blocked).child(r.why)))
-      .when(r.phase === "done", (el) => el.child(div().min_w(0).text_size(fz(11)).text_color(t.working).child("중재자를 새로 시작했습니다. 노트는 위에 남겨 두었습니다.")))
-      .when(r.phase === "run" || r.phase === "clear", (el) => el.child(div().min_w(0).text_size(fz(10.5)).text_color(t.dim).child(r.n < 2 ? "노트가 생길 때까지 기다리는 중입니다(최대 5분)…" : "중재자가 끝나기를 기다린 뒤 대화를 비웁니다…")))
+      .when(r.phase === "done", (el) => el.child(div().min_w(0).text_size(fz(11)).text_color(t.working).child(r.hand ? "중재자를 새로 시작했습니다. 노트는 위에 남겨 두었습니다." : "중재자를 새로 시작했습니다.")))
+      .when(r.phase === "run" || r.phase === "clear", (el) => el.child(div().min_w(0).text_size(fz(10.5)).text_color(t.dim).child(!r.hand ? "대화를 비운 뒤 /PO를 보냅니다…" : r.n < 2 ? "노트가 생길 때까지 기다리는 중입니다(최대 5분)…" : "중재자가 끝나기를 기다린 뒤 대화를 비웁니다…")))
       .child(h_flex().min_w(0).gap(6).items_center().flex_wrap()
-        .when(r.phase === "timeout", (el) => el.child(this.button(t, "rs-retry", "다시", (c) => this.restartRun(room, po, room, c), { primary: true, disabled: why && !running ? why : "", tip: "노트를 다시 요청합니다" })))
+        .when(r.phase === "timeout", (el) => el.child(this.button(t, "rs-retry", "다시", (c) => this.restartRun(room, po, room, c, r.hand), { primary: true, disabled: why && !running ? why : "", tip: "노트를 다시 요청합니다" })))
         .child(this.button(t, "rs-close", r.phase === "run" || r.phase === "clear" || r.phase === "timeout" ? "취소" : "닫기", (c) => this.restartClose(room, c), { tip: r.phase === "run" || r.phase === "clear" ? "기다리기를 멈춥니다(이미 보낸 요청은 그대로입니다)" : "" })));
   }
   // ---- #188 "Claude 새로 시작" (per room, non-solo): end the Claude program in the PO's terminal and start a FRESH Claude conversation in the SAME terminal (to clear a tangled or
