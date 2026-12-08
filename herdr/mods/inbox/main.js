@@ -3415,6 +3415,13 @@ const roleTint = (t, key) => (key === "dev" ? t.ansi4 : key === "review" ? t.ans
 const safeProps = () => { try { return props() ?? {}; } catch { return {}; } };
 // A press the mod handles must not start a drag of the floating window.
 const stop = (_e, cx) => cx.stop_propagation();
+// #233: an Esc right after an IME edit (a Korean/Japanese/Chinese syllable at the end, edited within IME_MS) belongs to the composition: it is let
+// through once, the next one acts. KeyEvent has no composing flag, so this is the same clue imeHold uses for Enter (time-limited here).
+const escIme = (value, changedAt, heldAt, now) => {
+  if (Number(heldAt) > 0 && Number(changedAt) <= Number(heldAt) + 100) return false;
+  return Number(now) - Number(changedAt) < IME_MS && IME_TAIL.test(String(value ?? "").trimEnd());
+};
+const NAV_FOCUS_MS = 150; // #233: after a press in the shell, how long the text boxes get to report their focus before the shell takes the keyboard
 
 const NAMES_KEY = "leader.names"; // {<hc name>: session name}, shared with agent-groups: a closed leader keeps a readable name
 const namesMemo = () => { try { return shared(NAMES_KEY) ?? {}; } catch { return {}; } };
@@ -3582,6 +3589,15 @@ export default class Inbox extends View {
     this.tpEscAt = 0; // when the preview's Esc went out (ms), for its lock (STOP_LOCK_MS)
     this.tpScroll = null;
     try { this.tpScroll = ScrollHandle.new(); } catch {}
+    // #233: the shell's own keyboard spot. Esc reached navKey only while a text box inside the shell had the keyboard; after a press on a bubble, the
+    // list, a button or the preview (none of them take the keyboard) it went to the Herdr pane instead. The shell tracks this handle and takes the
+    // keyboard after a press inside it that left no text box focused (pointerUp -> navFocusSoon).
+    this.navH = null;
+    try { this.navH = cx.focus_handle(); } catch {}
+    this.kbBox = null; // #233: {st, kind, key, at}: the text box that has the keyboard now (its focus / blur events), at = its last edit (ms)
+    this.escHeldAt = 0; // #233: when an Esc was last let through to an IME (escIme)
+    this.pressOut = false; // #233: the press of this release was outside the shell (on_mouse_down_out): the shell does not take the keyboard
+    this.shellOn = false; // #233: the last draw was the shell (mainShell): only it tracks navH
     this.changedAt = 0; // the last edit of the box (ms)
     this.roomDrafts = new Map(); // #66: room id -> the unsent chat draft {text, content, range, pics} of a room that is not shown now (see swapDraft)
     this.draftRoom = null; // the room the chat box belongs to now
@@ -3650,6 +3666,7 @@ export default class Inbox extends View {
     this.focusWant = 0; // #138: until when the box is to take the keyboard once (the saved focus was fresh); 0: not wanted
     try { this.chat.on("focus", () => { this.chatFocus = true; this.draftDirty(); }); } catch {}
     try { this.chat.on("blur", () => { this.chatFocus = false; this.draftDirty(); }); } catch {}
+    this.kbWatch(this.chat, "chat");
     this.chat.on("change", () => this.draftDirty()); // #138: its own listener (the one below returns early in several places)
     this.chat.on("paste_other", (_e, c) => this.pastePic(c)); // Cmd+V found no text: take a picture from the clipboard
     this.chat.on("change", (_e, c) => {
@@ -4205,6 +4222,46 @@ export default class Inbox extends View {
     this.diag(`release (window mouse up)${e?.click_count ? `, click ${e.click_count}` : ""}${m && ago >= 0 ? `, ${ago}ms after the last settle` : ""}`, cx);
     this.ui.press = false;
     if (this.dirty && !this.ui.sel) this.softNotify(cx);
+    const out = this.pressOut; // #233: a press inside the shell that left no text box with the keyboard gives the shell the keyboard (Esc then reaches navKey)
+    this.pressOut = false;
+    if (this.shellOn && !out) this.navFocusSoon(cx);
+  }
+  // #233: after NAV_FOCUS_MS (the text boxes report their focus by then), the shell takes the keyboard unless a drawn text box has it, a selection
+  // is held (a TextView keeps it for copying) or a new press is going on. true = it took it.
+  navFocusSoon(cx) {
+    if (!this.navH) return;
+    try { cx.timer.after(NAV_FOCUS_MS, () => this.navFocus()); } catch {}
+  }
+  navFocus() {
+    const h = this.navH;
+    if (!h || !this.shellOn || this.ui.sel || this.ui.press) return false;
+    const k = this.kbBox;
+    if (k && this.kbDrawn?.has(k.st)) return false;
+    if (this.chatFocus && this.kbDrawn?.has(this.chat)) return false;
+    try { if (h.is_focused()) return false; } catch {}
+    try { h.focus(); return true; } catch { return false; }
+  }
+  // #233: follows which text box has the keyboard (its focus / blur events) and when it was last edited (for escIme). Once per state.
+  kbWatch(st, kind, key = "") {
+    if (!st || (typeof st !== "object" && typeof st !== "function")) return;
+    const seen = this.kbSeen ?? (this.kbSeen = new WeakSet());
+    if (seen.has(st)) return;
+    seen.add(st);
+    try { st.on("focus", () => { this.kbBox = { st, kind, key, at: 0 }; }); } catch {}
+    try { st.on("blur", () => { if (this.kbBox?.st === st) this.kbBox = null; }); } catch {}
+    try { st.on("change", () => { if (this.kbBox?.st === st) this.kbBox.at = Date.now(); }); } catch {}
+  }
+  // #233: the dialog and template fields on screen (their states are made elsewhere): watched, and counted as drawn in this draw.
+  kbScan() {
+    const fields = (o, kind) => {
+      if (!o || typeof o !== "object") return;
+      for (const [key, st] of Object.entries(o)) {
+        if (st && typeof st.on === "function" && typeof st.value === "function") { this.kbWatch(st, kind, key); this.kbDrawn?.add(st); }
+      }
+    };
+    fields(this.chDlg, "dialog");
+    fields(this.tpl?.edit, "field");
+    fields(this.tpl?.run, "field");
   }
 
   // A background redraw: held back while a selection or a press is held (pinTick lets it go afterwards).
@@ -5551,8 +5608,8 @@ export default class Inbox extends View {
       .child(this.button(t, "po-reopen", "새 세션 시작", () => { this.reopenSpace(room); }, { primary: true, disabled: noPicker ? "이 컴퓨터에서는 폴더 선택창을 쓸 수 없어 폴더를 알 수 없습니다" : "", tip: "새 스페이스에서 중재자를 시작합니다(이 방의 마지막 폴더. 모르면 폴더를 고릅니다). 새 중재자는 같은 폴더의 이 방으로 합쳐지고, 기록은 그대로 남습니다" }));
   }
   // #226: the room's own buttons (보관 / 꺼내기), each a fresh element per call, in the channel chat box's head row (only when one applies; never in a thread).
-  // "터미널 보기" is gone: it was only drawn in the UI mode (mained), whose top bar has the terminal mode button; the preview still opens by
-  // itself after a built-in "/" command and after a failed send (tpOpen). The restart buttons are icons in the input's toolbar (restartIcons).
+  // #233: "터미널 보기" is back as an icon in the input's toolbar, beside "Claude 새로 시작" (restartIcons) and in a thread's toolbar (threadTermIcon);
+  // the preview also opens by itself after a built-in "/" command and after a failed send (tpOpen).
   roomActs(t, v) {
     const cur = v.tabs.find((x) => x.id === v.pick);
     const out = [];
@@ -5600,6 +5657,8 @@ export default class Inbox extends View {
     const k = this.restartCtx(v);
     if (!k || (!k.po && k.offRoom) || k.r || k.cr) return [];
     const out = [icon("cr-open", "power", "Claude 새로 시작", "중재자 터미널의 Claude를 끄고 다시 실행한 뒤 /PO", "같은 터미널에서 새 대화로 다시 켭니다(맥락이 꼬였거나 커졌을 때, Claude가 꺼졌을 때. 역할 라벨·원격 연결 유지)", k.cwhy, (c) => this.claudeOpen(k.room, c), k.gone)];
+    // #233: 터미널 보기 beside it, shown whenever it is; with no 중재자 terminal it is dim and does nothing
+    out.push(icon("cr-term", "terminal", "터미널 보기", "중재자 터미널", "이 중재자 터미널의 화면 끝을 여기서 봅니다(보기만 합니다). /cost 같은 명령의 결과나 창이 떠 있는지 확인할 때 씁니다", k.po ? "" : "이 방의 중재자 터미널이 지금 없습니다", (c) => this.tpOpen(k.room, k.po, c)));
     const rsTip = k.hand ? "먼저 중재자에게 인수인계 노트를 쓰게 합니다. Claude는 끄지 않습니다" : "Claude는 끄지 않고 대화만 비웁니다(대화 기록은 채널에 남습니다)";
     if (!k.gone) out.push(icon("rs-open", "eraser", "중재자 새로 시작", "중재자의 대화를 지움: /clear 뒤 /PO", rsTip, k.why, (c) => this.restartOpen(k.room, c, k.hand))); // #192: none in a gone room (no Claude to restart)
     return out;
@@ -6084,6 +6143,7 @@ export default class Inbox extends View {
       s.on("submit", (e, c) => this.cardEnter(leader, e?.shift ? "newline" : "send", c)); // the widget's own submit event: with Shift a line break, else Enter (the key press below says the same; each handler dedupes)
       s.on("paste_other", (_e, c) => this.pastePic(c, leader)); // Cmd+V found no text: take a picture from the clipboard, as the PO box does
       s.on("change", () => this.cardChange(leader, s)); // #74: the draft mirror, #83: the Enter bookkeeping
+      this.kbWatch(s, "card", leader); // #233
       this.inputs.set(leader, s);
     }
     return s;
@@ -6378,21 +6438,22 @@ export default class Inbox extends View {
   // every key) only in the terminal, and a send that never reaches the PO's input has the same cause. Real herdr rendering of both is UNVERIFIED.
   // Returns "area" | "window" | "preview" | "" (nothing opened). The area under the desk is the layout's hidden `inbox-term` (install.cjs), shown with the room's PO terminal through `agent.focus {terminal}` (the agent block
   // follows it; a `{terminal}` block would need `layout.set`, which rewrites the user's layout file) and hidden by the bar's 닫기; a -ui layout made before it falls back to the window.
-  tpOpen(room, po, c) {
+  // #233: `where` = the place the preview belongs to: the room (its 중재자) or a thread of it (tpThreadWhere: that thread's leader); `who` names the terminal.
+  tpOpen(room, po, c, where = room, who = "중재자") {
     if (!room || !po || room === PO_OTHER) return "";
-    const shown = this.tpWindow(room, po);
+    const shown = this.tpWindow(room, po, where === room ? room : who);
     if (shown) { try { c.notify(); } catch {} return shown; }
-    if (!(this.tp?.room === room && this.tp?.po === po)) this.tp = { room, po, text: null, failed: false };
+    if (!(this.tp?.where === where && this.tp?.po === po)) this.tp = { room, po, where, who, text: null, failed: false };
     this.tpTick(++this.tpGen, c);
     try { c.notify(); } catch {}
     return "preview";
   }
   // The area / window path: "area" | "window" = opened, "" = not (a preview that was open is closed). An error of openOverlay (an old herdr) falls back to the preview.
-  tpWindow(room, po) {
+  tpWindow(room, po, label = room) {
     let plan = null;
-    try { plan = termViewPlan(this.liveTerms(), po, room, { area: termAreaPresent(layout()), overlay: typeof openOverlay === "function" }); } catch {}
+    try { plan = termViewPlan(this.liveTerms(), po, label, { area: termAreaPresent(layout()), overlay: typeof openOverlay === "function" }); } catch {}
     if (plan?.mode === "area") {
-      try { run("agent.focus", { terminal: plan.terminal }); run("layout.show", { id: plan.id }); this.tp = null; this.tpGen++; termKeys(plan.terminal); return "area"; } catch (e) { this.diag(`terminal area failed: ${cutHead(String(e?.message ?? e), 160)}`); plan = termViewPlan(this.liveTerms(), po, room, { overlay: typeof openOverlay === "function" }); }
+      try { run("agent.focus", { terminal: plan.terminal }); run("layout.show", { id: plan.id }); this.tp = null; this.tpGen++; termKeys(plan.terminal); return "area"; } catch (e) { this.diag(`terminal area failed: ${cutHead(String(e?.message ?? e), 160)}`); plan = termViewPlan(this.liveTerms(), po, label, { overlay: typeof openOverlay === "function" }); }
     }
     if (plan?.mode !== "window") return "";
     try { openOverlay(plan.spec); } catch (e) { this.diag(`terminal window failed: ${cutHead(String(e?.message ?? e), 160)}`); return ""; }
@@ -6408,13 +6469,41 @@ export default class Inbox extends View {
     return true;
   }
   tpClose(c) { this.tp = null; this.tpGen++; try { c.notify(); } catch {} }
+  // #233: the place key of the open thread's preview ("" with no thread): the room, the thread's kind and key.
+  tpThreadWhere(v) {
+    const th = this.nav?.thread;
+    return th && v?.pick ? `${v.pick}\u0001${this.nav.threadKind === "m" ? "m" : "t"}:${th}` : "";
+  }
+  // #233: the preview is drawn on screen now (in the open thread, or in the room with no thread open).
+  tpVisible(v) {
+    const tp = this.tp;
+    if (!tp || !v?.pick || v.pick === PO_OTHER || tp.room !== v.pick) return false;
+    return (tp.where ?? tp.room) === (this.nav?.thread ? this.tpThreadWhere(v) : v.pick);
+  }
+  // #233: the terminal the open thread's 터미널 보기 shows: a leader's thread = that leader; a message's thread = the chip's agent (threadLead),
+  // or the room's 중재자 when the chip says 중재자. {po: address or "", who, name}.
+  threadTermTarget(v) {
+    const nav = this.nav ?? {};
+    if (!nav.thread || !v?.pick || v.pick === PO_OTHER) return { po: "", who: "", name: "" };
+    const name = nav.threadKind === "m" ? nav.threadLead || "" : nav.thread;
+    if (!name) return { po: chatTarget(v.terms ?? [], [], v.pick).po ?? "", who: "중재자", name: "" };
+    const term = (v.terms ?? []).find((x) => x.name === name);
+    return { po: term?.address ?? "", who: shortName(name), name };
+  }
+  // #233: 터미널 보기 in a thread's composer toolbar (a fresh element per call). No terminal: dim, says why, does nothing.
+  threadTermIcon(t, v) {
+    const k = this.threadTermTarget(v);
+    const why = k.po ? "" : k.name ? `${shortName(k.name)}의 터미널이 지금 없습니다` : "이 방의 중재자 터미널이 지금 없습니다";
+    const tip = `터미널 보기 (${k.who || "리더"} 터미널)${why ? ` — ${why}` : ": 이 스레드 상대의 터미널 화면 끝을 여기서 봅니다(보기만 합니다). /cost 같은 명령의 결과나 창이 떠 있는지 확인할 때 씁니다"}`;
+    return this.iconBtn(t, "thread-term", OWN("terminal"), tip, (c) => { if (!why) this.tpOpen(v.pick, k.po, c, this.tpThreadWhere(v), k.who); }, { box: 26, size: 14, color: why ? t.dim : t.muted });
+  }
   // One read now, then the next after TERM_PREVIEW_MS. The chain ends when the preview closes or is opened again (a new gen). A desk that is not drawn, or another room
   // on top, skips the read but keeps the chain (it picks up when the room is shown again).
   tpTick(gen, c) {
     const tp = this.tp;
     if (!tp || gen !== this.tpGen) return;
     const again = (cx) => { try { cx.timer.after(TERM_PREVIEW_MS, (c2) => this.tpTick(gen, c2)); } catch {} };
-    let shown = false; try { shown = this.drawing() && this.view().pick === tp.room; } catch {}
+    let shown = false; try { const v = this.view(); shown = this.drawing() && v.pick === tp.room && (tp.where === v.pick || tp.where === this.tpThreadWhere(v)); } catch {}
     if (!shown) { again(c); return; }
     try {
       c.spawn(async (cx) => {
@@ -6456,23 +6545,23 @@ export default class Inbox extends View {
         let k = null; try { k = await hc(["keys", tp.po, "esc"]); } catch {}
         const ok = Boolean(k && k.code === 0);
         if (!ok) this.tpEscAt = 0;
-        say(ok ? `중재자(${tp.po})에 Esc를 한 번 보냈습니다.` : `중재자(${tp.po})에 Esc를 보내지 못했습니다.`, !ok);
+        say(ok ? `${tp.who ?? "중재자"}(${tp.po})에 Esc를 한 번 보냈습니다.` : `${tp.who ?? "중재자"}(${tp.po})에 Esc를 보내지 못했습니다.`, !ok);
         try { await this.sleepOn(cx, 600); } catch { return; }
         this.tpApply(tp, await this.remoteRead(tp.po), cx);
       });
     } catch { this.tpEscAt = 0; }
   }
   // The panel above the chat box (null when closed or another room is shown). Monospace, the end of the screen in view.
-  termPreview(t, v) {
+  termPreview(t, v, where = v.pick) {
     const tp = this.tp;
-    if (!tp || tp.room !== v.pick || v.pick === PO_OTHER) return null;
+    if (!tp || tp.room !== v.pick || v.pick === PO_OTHER || (tp.where ?? tp.room) !== where) return null;
     const lines = tp.text ? tp.text.split("\n") : [];
     const note = tp.text === null ? (tp.failed ? "화면을 읽지 못했습니다. 잠시 뒤 다시 읽습니다." : "화면을 읽는 중…") : !lines.length ? "화면이 비어 있습니다." : "";
     const locked = stopLocked(this.tpEscAt, Date.now());
     return v_flex().id("term-preview").flex_none().min_w(0).max_h(PROMPT_MAX_H).p(10).gap(8).rounded(8).bg(t.raised).border(1).border_color(t.border).on_mouse_down("left", stop)
       .child(h_flex().min_w(0).gap(6).items_center()
-        .child(div().flex_1().min_w(0).truncate().text_size(fz(11)).font_semibold().text_color(t.muted).child(`중재자 터미널 화면 — 끝 ${TERM_PREVIEW_LINES}줄(보기만 합니다, ${TERM_PREVIEW_MS / 1000}초마다 새로 읽음)`))
-        .child(this.button(t, "tp-esc", "Esc 보내기", (c) => this.tpEsc(c), { disabled: locked ? "Esc를 방금 보냈습니다. 잠시 뒤 다시 누를 수 있습니다" : "", tip: "중재자 터미널에 Esc를 한 번 보내 떠 있는 창을 닫습니다(중재자가 일하는 중이거나 상태를 읽지 못하면 보내지 않습니다)" }))
+        .child(div().flex_1().min_w(0).truncate().text_size(fz(11)).font_semibold().text_color(t.muted).child(`${tp.who ?? "중재자"} 터미널 화면 — 끝 ${TERM_PREVIEW_LINES}줄(보기만 합니다, ${TERM_PREVIEW_MS / 1000}초마다 새로 읽음)`))
+        .child(this.button(t, "tp-esc", "Esc 보내기", (c) => this.tpEsc(c), { disabled: locked ? "Esc를 방금 보냈습니다. 잠시 뒤 다시 누를 수 있습니다" : "", tip: "이 터미널에 Esc를 한 번 보내 떠 있는 창을 닫습니다(일하는 중이거나 상태를 읽지 못하면 보내지 않습니다)" }))
         .child(this.button(t, "tp-close", "닫기", (c) => this.tpClose(c), { tip: "터미널 화면 보기를 닫습니다" })))
       .when(Boolean(note), (el) => el.child(div().min_w(0).text_size(fz(11)).text_color(t.dim).child(note)))
       .child(v_flex().id("term-preview-lines").min_w(0).min_h(0).max_h(PROMPT_LINES_H).overflow_y_scrollbar().when(Boolean(this.tpScroll), (el) => el.track_scroll(this.tpScroll))
@@ -6779,7 +6868,8 @@ export default class Inbox extends View {
     const chip = (ctx) => div().h(ctx.line_height).px(5).rounded(5).flex().items_center().bg(t.working + "26").text_color(t.working).text_size(fz(12.5)).font_semibold()
       .child(ctx.token.label ?? ctx.token.text.trim());
     const tgt = to ?? div().id("chat-target").min_w(0).truncate().px(8).py(2).rounded(10).bg(t.hover).text_size(fz(10.5)).text_color(t.muted).child(none ? "중재자를 알 수 없는 방이라 여기서는 보낼 곳이 없습니다 — 왼쪽에서 방을 고르세요(쓰던 글은 그대로 있습니다)" : cur?.direct ? NO_MEDIATOR : off ? (chatTarget(v.terms, [], v.pick).po ? ROOM_OFF_HINT : ROOM_CLOSED_HINT) : target ? `${v.solo ? "받는 터미널" : "받는 중재자"}: ${target.label}` : ghost ? "중재자 터미널을 다시 찾는 중입니다 — 쓰던 글은 그대로 있습니다" : v.solo ? "받는 터미널이 없습니다 — 왼쪽에서 방을 고르세요" : "받는 중재자가 없습니다 — 방을 고르세요");
-    const tpanel = this.termPreview(t, v); // #212: the PO terminal's screen end above the input (null while closed)
+    const tpanel = this.termPreview(t, v, to ? this.tpThreadWhere(v) : v.pick); // #212: the PO terminal's screen end above the input (null while closed); #233: a thread's own
+    if (!off) this.kbDrawn?.add(this.chat); // #233
     const tip = "고른 중재자 터미널에 글을 붙여 넣고 Enter까지 눌러 보냅니다(글은 클립보드를 거칩니다). Shift+Enter는 줄바꿈";
     const acts = to ? [] : this.roomActs(t, v);
     const optional = acts.length > 0;
@@ -6800,6 +6890,7 @@ export default class Inbox extends View {
           .child(this.iconBtn(t, "chat-slash", OWN("slash"), off ? ROOM_OFF_WHY : "중재자의 / 명령을 고릅니다", (c) => { if (!off) this.openMenu("/", c); }, { box: 26, size: 14, color: off ? t.dim : t.muted }))
           .child(this.iconBtn(t, "chat-attach", OWN("paperclip"), off ? ROOM_OFF_WHY : "그림이나 다른 파일(PDF·문서·로그 등, 20 MB까지)을 골라 붙입니다. Cmd+V로 붙여넣거나 채팅 화면 어디에든 끌어다 놓아도 됩니다. 보내면 중재자가 파일을 열어 봅니다", (c) => { if (!off) this.pickPics(c); }, { box: 26, size: 14, color: off ? t.dim : t.muted }))
           .children(this.restartIcons(t, v)) // #226: Claude 새로 시작 / 중재자 새로 시작 beside the attach icon (in an off room too: Claude 새로 시작 brings it back)
+          .when(Boolean(to), (el) => el.child(this.threadTermIcon(t, v))) // #233: 터미널 보기 of the thread's leader
           .child(h_flex().flex_1().min_w(0).pl(6).child(tgt))
           .when(Boolean(stopEl), (el) => el.child(stopEl)) // #226: 멈추기 (while the 중재자 works), by the send button: apart from the restart icons
           .child(div().id("chat-send").flex_none().size(fz(28)).rounded(14).flex().items_center().justify_center().bg(off ? t.hover : t.solid).cursor_pointer().on_mouse_down("left", stop)
@@ -7545,6 +7636,8 @@ export default class Inbox extends View {
   // The UI mode's whole screen: the top line, the sidebar (wide or narrow, with the width grip) and the body chosen by this.nav.section.
   mainShell(t, v, cx) {
     const sec = this.nav.section;
+    this.shellOn = true; // #233
+    this.kbScan();
     // #226: each body is a rounded panel (channelBody makes its own panels) on the tinted window background
     const body = sec === "inbox" ? this.shellPanel(t, "inbox-panel", this.inboxView(t, v, cx)) : sec === "agents" ? this.shellPanel(t, "agents-panel", this.agentsPanel(t, v)) : this.channelBody(t, v, cx);
     return v_flex().size_full().min_h(0).relative().bg(t.shell).p(SHELL_PAD).text_size(fz(13))
@@ -7552,6 +7645,8 @@ export default class Inbox extends View {
       .on_window_mouse_up("left", (e, c) => this.pointerUp(c, e))
       .on_size_change((size, c) => this.onSize(size.width - 2 * SHELL_PAD, c)) // the column math sees the width inside the outer padding
       .on_key_down((e, c) => this.navKey(e, c))
+      .when(Boolean(this.navH), (el) => el.track_focus(this.navH)) // #233: the shell itself can hold the keyboard, so Esc reaches navKey after any press inside it
+      .on_mouse_down_out(() => { this.pressOut = true; }) // #233: a press outside the mod (a terminal, the tabs): its release must not take the keyboard
       .when(Boolean(this.error), (el) => el.child(div().px(14).pb(6).text_size(fz(11)).text_color(t.blocked).max_h(48).overflow_hidden().child(this.error)))
       .child(h_flex().flex_1().min_h(0).items_stretch().child(this.narrow ? this.navSlim(t, v) : this.navRail(t, v)).child(this.narrow ? div().flex_none().w(5) : this.roomGrip(t)).child(body))
       .when(Boolean(this.chDlg), (el) => el.child(this.chDlg.mode === "edit" ? this.chEditDialog(t) : this.chDlg.mode === "del" ? this.chDelDialog(t) : this.chDialog(t)))
@@ -7654,15 +7749,30 @@ export default class Inbox extends View {
   }
   // Escape closes the open row menu or dialog (it reaches here while something inside the shell has the focus).
   // #226: with none open, it closes the open thread; the box's @ / "/" menu closes first (menuKey stops the key), and the thread's draft stays in its own slot (syncRoom).
+  // #233: the shell tracks navH (pointerUp gives it the keyboard), so this runs from any focus inside the inbox. Order: an Esc right after an IME edit
+  // is the composition's (once), then a dialog, the row menu, the @ / "/" menu, the terminal preview on screen, and last the thread. Drafts stay.
   navKey(e, c) {
     if (String(e?.key ?? "").toLowerCase() !== "escape") return;
+    if (this.escComposing()) return;
     if (this.chDlg) { if (this.chDlg.busy) return; this.chDlg = null; }
     else if (this.chMenu) this.chMenu = null;
     else if (this.menu) this.menu = null;
+    else if (this.tp && this.tpVisible((() => { try { return this.view(); } catch { return null; } })())) { this.tp = null; this.tpGen++; }
     else if (this.nav?.thread) this.closeThread();
     else return;
     try { c.stop_propagation(); } catch {}
     c.notify();
+  }
+  // #233: true when this Esc belongs to an IME composition in the text box that has the keyboard (escIme), let through once (escHeldAt).
+  escComposing() {
+    const k = this.kbBox;
+    if (!k?.st || !this.kbDrawn?.has(k.st)) return false;
+    let value = ""; try { value = k.st.value(); } catch { return false; }
+    const at = Math.max(Number(k.at) || 0, k.st === this.chat ? Number(this.changedAt) || 0 : k.kind === "card" ? Number(this.cardK.get(k.key)?.changedAt) || 0 : 0);
+    const now = Date.now();
+    if (!escIme(value, at, this.escHeldAt, now)) return false;
+    this.escHeldAt = now;
+    return true;
   }
   // What the file needs to find or make the record of a channel row: its room (name, po, space) and the #192 room alias, so a twin of the same room is edited or deleted with it.
   chSeed(ch) {
@@ -8140,6 +8250,7 @@ export default class Inbox extends View {
     if (!a.po) box.child(div().text_size(fz(11)).text_color(t.dim).child(NO_PO()));
     if (writing) {
       const input = this.box(s.leader, cx);
+      this.kbDrawn?.add(input); // #233
       const row = this.picRow(t, s.leader);
       if (row) box.child(row);
       box.child(h_flex().id(`reply-${s.leader}`).gap(6).items_center()
@@ -8277,6 +8388,7 @@ export default class Inbox extends View {
   closeThread(cx) {
     if (!this.nav?.thread) return;
     this.nav = { ...this.nav, thread: null, threadRoom: null, threadKind: null, threadLead: null };
+    if (this.tp && (this.tp.where ?? this.tp.room) !== this.tp.room) { this.tp = null; this.tpGen++; } // #233: a thread's preview closes with it (the draft stays)
     cx?.notify?.();
   }
 
@@ -8705,6 +8817,8 @@ export default class Inbox extends View {
     this.tvN = 0;
     this.noteRedraw(cx);
     this.guardAll();
+    this.shellOn = false; // #233: set again by mainShell
+    this.kbDrawn = new Set(); // #233: the text states drawn in this draw (a box no longer drawn does not hold the keyboard back)
     Promise.resolve().then(() => { // once per draw (only when the count changed or 10s passed, so a busy desk does not flood the file)
       const now = Date.now();
       if (this.tvLast !== this.tvN || now - (this.tvLogAt ?? 0) > 10000) { this.tvLast = this.tvN; this.tvLogAt = now; this.diag(`draw: ${this.tvN} selectable TextView(s)`, cx); }

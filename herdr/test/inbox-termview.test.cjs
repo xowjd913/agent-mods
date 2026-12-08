@@ -47,7 +47,7 @@ test("tpOpen: 바로 한 번 읽고 끝 줄을 보이며, 2초 뒤 다시 읽고
   w.self.tpOpen("po-a", "t1", w.cx);
   await settle();
   assert.equal(w.log.reads, 1);
-  assert.deepEqual(w.self.tp, { room: "po-a", po: "t1", text: "one\ntwo", failed: false });
+  assert.deepEqual(w.self.tp, { room: "po-a", po: "t1", where: "po-a", who: "중재자", text: "one\ntwo", failed: false }); // #233: where = the room (no thread), who = the label
   const next = w.log.timers.find((t) => t.ms === I.TERM_PREVIEW_MS);
   assert.ok(next, "the next read is 2 s later");
   next.fn(); await settle();
@@ -241,7 +241,7 @@ const opener = ({ terms = TERMS, tree = { id: "root", children: [{ id: "inbox-te
     run: (c, a) => { log.run.push([c, a]); if (failRun) throw new Error("no"); },
     ...(overlay ? { openOverlay: (s) => { log.overlay.push(s); if (failOverlay) throw new Error("old"); } } : {}) };
   const names = Object.keys(g);
-  const m = methodOf(MAIN, "  tpOpen(room, po, c) {", "  tpClose(c) {").replace(/\n\s*\/\/[^\n]*(?=\n)/g, "");
+  const m = methodOf(MAIN, "  tpOpen(room, po, c, where = room, who = \"중재자\") {", "  tpClose(c) {").replace(/\n\s*\/\/[^\n]*(?=\n)/g, "");
   const K = new Function(...names, `return (class { ${m} });`)(...names.map((k) => g[k]));
   const self = Object.assign(Object.create(K.prototype), { tp: { room: "po-a", po: "t7", text: "x", failed: false }, tpGen: 3, liveTerms: () => terms, diag: (t) => log.diag.push(t), say: (t, bad) => log.say.push({ t, bad }),
     tpTick: () => { log.ticked = true; } });
