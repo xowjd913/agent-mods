@@ -165,7 +165,7 @@ test("roomFolder: the transcript's cwd only when it is an existing directory; {}
 
 test("main.js wiring: closed off room gets the 새 세션 시작 row; a gone room gets only Claude 새로 시작", () => {
   assert.match(MAIN, /import \{ newSpaceArgs, reopenSpaceArgs, withAccount, PICK_FOLDER \} from "\.\/newspace\.js"/);
-  assert.match(MAIN, /if \(!po && offRoom\) return this\.reopenRow\(t, room\)/);
+  assert.match(MAIN, /if \(!po && k\.offRoom\) return this\.reopenRow\(t, room\)/);
   const row = MAIN.slice(MAIN.indexOf("  reopenRow(t, room) {"), MAIN.indexOf("  restartRow(t, v, cx) {"));
   assert.match(row, /"po-reopen", "새 세션 시작", \(\) => \{ this\.reopenSpace\(room\); \}, \{ primary: true/);
   assert.match(row, /폴더: \$\{name\}에서 새로 엽니다/);
@@ -179,9 +179,9 @@ test("main.js wiring: closed off room gets the 새 세션 시작 row; a gone roo
   const load = MAIN.slice(MAIN.indexOf("  loadRoomFolders(cx, terms) {"), MAIN.indexOf("  roomAlias(terms) {"));
   assert.match(load, /"room-folders"\]/); // ONE helper call for every room, off the render path (polled, cached)
   assert.match(MAIN, /this\.loadRoomFolders\?\.\(cx, terms\)/);
-  const restart = MAIN.slice(MAIN.indexOf("  restartRow(t, v, cx) {"), MAIN.indexOf("  // ---- #188"));
-  assert.match(restart, /\.when\(!gone, \(el\) => el\.child\(this\.button\(t, "rs-open", "중재자 새로 시작"/);
-  assert.match(restart, /\{ primary: gone, disabled: cwhy/);
+  const restart = MAIN.slice(MAIN.indexOf("  restartIcons(t, v) {"), MAIN.indexOf("  restartRow(t, v, cx) {")); // #226: the toolbar icons
+  assert.match(restart, /if \(!k\.gone\) out\.push\(icon\("rs-open", "refresh", "중재자 새로 시작"/);
+  assert.match(restart, /k\.cwhy, \(c\) => this\.claudeOpen\(k\.room, c\), k\.gone\)/);
 });
 
 // ---- #192 follow-up 2: rooms of one project folder are one room

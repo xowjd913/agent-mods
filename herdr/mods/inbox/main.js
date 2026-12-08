@@ -5033,9 +5033,9 @@ export default class Inbox extends View {
       .child(div().id("po-reopen-folder").min_w(0).truncate().text_size(fz(10.5)).text_color(t.dim).child(name ? `폴더: ${name}에서 새로 엽니다` : "폴더를 골라서 새로 엽니다"))
       .child(this.button(t, "po-reopen", "새 세션 시작", () => { this.reopenSpace(room); }, { primary: true, disabled: noPicker ? "이 컴퓨터에서는 폴더 선택창을 쓸 수 없어 폴더를 알 수 없습니다" : "", tip: "새 스페이스에서 중재자를 시작합니다(이 방의 마지막 폴더. 모르면 폴더를 고릅니다). 새 중재자는 같은 폴더의 이 방으로 합쳐지고, 기록은 그대로 남습니다" }));
   }
-  // #226: the room's own buttons (보관 / 꺼내기 / 멈추기), each a fresh element per call. Drawn on the restart row when it is the plain button row
-  // (restartRow sets actsUp), else in the chat box's head. "터미널 보기" is gone: it was only drawn in the UI mode (mained), whose top bar has the
-  // terminal mode button; the preview still opens by itself after a built-in "/" command and after a failed send (tpOpen).
+  // #226: the room's own buttons (보관 / 꺼내기 / 멈추기), each a fresh element per call, in the chat box's head row (only when one applies).
+  // "터미널 보기" is gone: it was only drawn in the UI mode (mained), whose top bar has the terminal mode button; the preview still opens by
+  // itself after a built-in "/" command and after a failed send (tpOpen). The restart buttons are icons in the input's toolbar (restartIcons).
   roomActs(t, v) {
     const cur = v.tabs.find((x) => x.id === v.pick);
     const out = [];
@@ -5044,36 +5044,52 @@ export default class Inbox extends View {
     if (stopWorking(v.terms, v.pick)) out.push(this.button(t, "chat-stop", "멈추기", (c) => this.stopPo(c), { tip: "중재자의 지금 작업을 멈춥니다(터미널에서 Esc를 누르는 것과 같습니다). 입력칸이 비어 있을 때 Esc 키로도 됩니다" }));
     return out;
   }
-  restartRow(t, v, cx) {
-    this.actsUp = null; // #226: set below when the plain restart row carries the room actions (chatBox then draws no row of its own)
-    if (v.solo) return v.pick ? this.soloRow(t, v) : null; // #90: a solo room has its own, shorter "새로 시작" (just /clear)
+  // The room's restart state, shared by restartRow (its confirm / steps boxes) and restartIcons (the idle buttons). null: no room to restart.
+  restartCtx(v) {
     if (!v.pick || v.pick === PO_OTHER) return null;
     const room = v.pick;
     const po = chatTarget(v.terms, [], room).po ?? "";
     const offRoom = Boolean(v.tabs.find((x) => x.id === room)?.off);
-    if (!po && offRoom) return this.reopenRow(t, room); // #192: the PO terminal is closed: a new session in a new space (nothing to restart here)
     const gone = Boolean(po) && offRoom; // the terminal stayed but its Claude is gone: only "Claude 새로 시작" makes sense
     const r = this.rs.get(room);
     const st = String(v.terms.find((x) => x.address === po)?.status ?? "");
     const cr = this.cr.get(room);
-    const running = Boolean(r && (r.phase === "run" || r.phase === "clear"));
     const busy = this.restartBusy(room);
     let mineNow = []; try { mineNow = shared(CHAT_KEY) ?? []; } catch {}
     const draft = restartDraft(mineNow, room, Date.now());
     const why = (gone ? "Claude가 꺼져 있습니다 — 'Claude 새로 시작'으로 먼저 실행하세요" : "") || restartBlock({ po, status: st, running: busy }) || (r || cr ? "" : draft);
     const cwhy = restartClaudeBlock({ po, status: st, running: busy }) || (cr && cr.phase !== "confirm" ? "" : draft); // #188: working is allowed here (Esc stops it first)
-    const waiting = (k) => v.asks.filter((a) => a.kind === k).length;
+    return { room, po, offRoom, gone, r, st, cr, why, cwhy };
+  }
+  // #226: "Claude 새로 시작" and "중재자 새로 시작" (a solo room: its one "새로 시작") are small icons in the input's toolbar beside the attach icon, not a
+  // row above the input; fresh elements per call. Only while the room's restart is idle: its confirm / steps / result boxes still draw above the input
+  // (restartRow / soloRow). A blocked one is dim, says why in its tooltip and does nothing. None in a thread's input (that goes to the leader) or in a
+  // room whose terminal is closed (its "새 세션 시작" row).
+  restartIcons(t, v) {
+    if (!v.pick || v.pick === PO_OTHER || this.nav?.thread) return [];
+    const icon = (id, path, label, tip, why, go, primary = false) => this.iconBtn(t, id, OWN(path), why ? `${label} — ${why}` : `${label}: ${tip}`, (c) => { if (!why) go(c); }, { box: 26, size: 14, color: why ? t.dim : primary ? t.working : t.muted });
+    if (v.solo) {
+      const k = this.soloCtx(v);
+      if (!k || k.r) return [];
+      return [icon("ss-open", "restore", "새로 시작", "이 터미널에 /clear를 보내 Claude의 대화를 비웁니다(방의 기록은 남습니다)", k.why, (c) => this.soloOpen(k.room, c))];
+    }
+    const k = this.restartCtx(v);
+    if (!k || (!k.po && k.offRoom) || k.r || k.cr) return [];
+    const out = [icon("cr-open", "restore", "Claude 새로 시작", "이 터미널의 Claude를 종료하고, 같은 터미널에서 새 대화로 다시 실행한 뒤 /PO를 보냅니다(맥락이 꼬였거나 커졌을 때. 역할 라벨·원격 연결 유지)", k.cwhy, (c) => this.claudeOpen(k.room, c), k.gone)];
+    if (!k.gone) out.push(icon("rs-open", "refresh", "중재자 새로 시작", "중재자에게 인수인계 노트를 쓰게 한 뒤 /clear 하고 /PO로 다시 시작합니다", k.why, (c) => this.restartOpen(k.room, c))); // #192: none in a gone room (no Claude to write the note)
+    return out;
+  }
+  restartRow(t, v, cx) {
+    if (v.solo) return v.pick ? this.soloRow(t, v) : null; // #90: a solo room has its own, shorter "새로 시작" (just /clear)
+    const k = this.restartCtx(v);
+    if (!k) return null;
+    const { room, po, gone, r, st, cr, why, cwhy } = k;
+    if (!po && k.offRoom) return this.reopenRow(t, room); // #192: the PO terminal is closed: a new session in a new space (nothing to restart here)
+    const running = Boolean(r && (r.phase === "run" || r.phase === "clear"));
+    const waiting = (x) => v.asks.filter((a) => a.kind === x).length;
     const box = () => v_flex().id("po-restart").flex_none().min_w(0).mx(10).mb(6).px(10).py(8).gap(6).rounded(8).bg(t.raised).border(1).border_color(t.border).on_mouse_down("left", stop);
     if (!r && cr) return this.claudeRow(t, room, po, cr, { st, cwhy, gone, decisions: waiting("decision"), verifies: waiting("verify") });
-    if (!r) {
-      this.actsUp = room; // #226: 보관 / 꺼내기 / 멈추기 join this row: the room's buttons are ONE row above the input
-      return h_flex().id("po-restart").flex_none().min_w(0).mx(10).mb(4).gap(8).items_center().justify_end()
-        .when(Boolean(why) && !gone, (el) => el.child(div().min_w(0).truncate().text_size(fz(10.5)).text_color(t.dim).child(why))) // every reason of the 새로 시작 button (working is one: the Claude button stays on)
-        .when(gone, (el) => el.child(div().min_w(0).truncate().text_size(fz(10.5)).text_color(t.dim).child("Claude가 꺼져 있습니다"))) // #192: no "중재자 새로 시작" here (there is no Claude to write the note)
-        .child(this.button(t, "cr-open", "Claude 새로 시작", (c) => this.claudeOpen(room, c), { primary: gone, disabled: cwhy, tip: "이 터미널의 Claude를 종료하고, 같은 터미널에서 새 대화로 다시 실행한 뒤 /PO를 보냅니다(맥락이 꼬였거나 커졌을 때. 역할 라벨·원격 연결 유지)" }))
-        .when(!gone, (el) => el.child(this.button(t, "rs-open", "중재자 새로 시작", (c) => this.restartOpen(room, c), { disabled: why, tip: "중재자에게 인수인계 노트를 쓰게 한 뒤 /clear 하고 /PO로 다시 시작합니다" })))
-        .children(this.roomActs(t, v));
-    }
+    if (!r) return null; // #226: idle: the buttons are icons in the input's toolbar (restartIcons), no row above the input
     if (r.phase === "confirm") {
       return box()
         .child(div().min_w(0).text_size(fz(11.5)).text_color(t.foreground).child(restartConfirm(waiting("decision"), waiting("verify"))))
@@ -5333,22 +5349,23 @@ export default class Inbox extends View {
   soloOpen(room, c) { if (!this.ss.get(room)) this.ss.set(room, { phase: "confirm", gen: ++this.rgen, why: "" }); try { c.notify(); } catch {} }
   soloClose(room, c) { this.ss.delete(room); this.rgen++; try { c.notify(); } catch {} } // a run in progress stops asking: its checks see the room's state gone
   // The strip above a solo room's chat box: the button, its confirm line, or the running / result line.
-  soloRow(t, v) {
+  // A solo room's restart state (soloRow, restartIcons). null: no terminal.
+  soloCtx(v) {
     const room = v.pick;
     const po = chatTarget(v.terms, [], room).po ?? "";
-    if (!po) return null;
+    if (!room || !po) return null;
     const r = this.ss.get(room);
     const st = String(v.terms.find((x) => x.address === po)?.status ?? "");
     let mineNow = []; try { mineNow = shared(CHAT_KEY) ?? []; } catch {}
     const why = soloWords(restartBlock({ po, status: st, running: r?.phase === "run" }) || (this.cr?.get(room)?.phase === "run" ? "Claude를 새로 시작하는 중입니다" : "") || (r?.phase === "confirm" || !r ? restartDraft(mineNow, room, Date.now()) : ""));
+    return { room, po, r, why };
+  }
+  soloRow(t, v) {
+    const k = this.soloCtx(v);
+    if (!k) return null;
+    const { room, po, r, why } = k;
     const box = () => v_flex().id("po-restart").flex_none().min_w(0).mx(10).mb(6).px(10).py(8).gap(6).rounded(8).bg(t.raised).border(1).border_color(t.border).on_mouse_down("left", stop);
-    if (!r) {
-      this.actsUp = room; // #226: the room's buttons join this row (see restartRow)
-      return h_flex().id("po-restart").flex_none().min_w(0).mx(10).mb(4).gap(8).items_center().justify_end()
-        .when(Boolean(why), (el) => el.child(div().min_w(0).truncate().text_size(fz(10.5)).text_color(t.dim).child(why)))
-        .child(this.button(t, "ss-open", "새로 시작", (c) => this.soloOpen(room, c), { disabled: why, tip: "이 터미널에 /clear를 보내 Claude의 대화를 비웁니다(방의 기록은 남습니다)" }))
-        .children(this.roomActs(t, v));
-    }
+    if (!r) return null; // #226: idle: "새로 시작" is an icon in the input's toolbar (restartIcons)
     if (r.phase === "confirm") {
       return box()
         .child(div().min_w(0).text_size(fz(11.5)).text_color(t.foreground).child("이 터미널에 /clear를 보내 Claude가 지금까지의 대화를 잊게 합니다. 이 방의 기록은 그대로 남습니다."))
@@ -6229,8 +6246,7 @@ export default class Inbox extends View {
     const tgt = div().id("chat-target").min_w(0).truncate().px(8).py(2).rounded(10).bg(t.hover).text_size(fz(10.5)).text_color(t.muted).child(none ? "중재자를 알 수 없는 방이라 여기서는 보낼 곳이 없습니다 — 왼쪽에서 방을 고르세요(쓰던 글은 그대로 있습니다)" : cur?.direct ? NO_MEDIATOR : off ? (chatTarget(v.terms, [], v.pick).po ? ROOM_OFF_HINT : ROOM_CLOSED_HINT) : target ? `${v.solo ? "받는 터미널" : "받는 중재자"}: ${target.label}` : ghost ? "중재자 터미널을 다시 찾는 중입니다 — 쓰던 글은 그대로 있습니다" : v.solo ? "받는 터미널이 없습니다 — 왼쪽에서 방을 고르세요" : "받는 중재자가 없습니다 — 방을 고르세요");
     const tpanel = this.termPreview(t, v); // #212: the PO terminal's screen end above the input (null while closed)
     const tip = "고른 중재자 터미널에 글을 붙여 넣고 Enter까지 눌러 보냅니다(글은 클립보드를 거칩니다). Shift+Enter는 줄바꿈";
-    const actsUp = this.actsUp === v.pick; this.actsUp = null; // #226: the restart row above already carries the room's buttons
-    const acts = actsUp ? [] : this.roomActs(t, v);
+    const acts = this.roomActs(t, v);
     const optional = acts.length > 0;
     return v_flex().id("chat-box").flex_none().px(14).pb(12).pt(6).gap(6)
       .on_key_down((e, c) => this.inputKey(e, c))
@@ -6247,6 +6263,7 @@ export default class Inbox extends View {
           .child(this.iconBtn(t, "chat-at", OWN("at"), off ? ROOM_OFF_WHY : "리더를 골라 @로 부릅니다", (c) => { if (!off) this.openMenu("@", c); }, { box: 26, size: 14, color: off ? t.dim : t.muted }))
           .child(this.iconBtn(t, "chat-slash", OWN("slash"), off ? ROOM_OFF_WHY : "중재자의 / 명령을 고릅니다", (c) => { if (!off) this.openMenu("/", c); }, { box: 26, size: 14, color: off ? t.dim : t.muted }))
           .child(this.iconBtn(t, "chat-attach", OWN("paperclip"), off ? ROOM_OFF_WHY : "그림이나 다른 파일(PDF·문서·로그 등, 20 MB까지)을 골라 붙입니다. Cmd+V로 붙여넣거나 채팅 화면 어디에든 끌어다 놓아도 됩니다. 보내면 중재자가 파일을 열어 봅니다", (c) => { if (!off) this.pickPics(c); }, { box: 26, size: 14, color: off ? t.dim : t.muted }))
+          .children(this.restartIcons(t, v)) // #226: Claude 새로 시작 / 중재자 새로 시작 beside the attach icon (in an off room too: Claude 새로 시작 brings it back)
           .child(h_flex().flex_1().min_w(0).pl(6).child(tgt))
           .child(div().id("chat-send").flex_none().size(fz(28)).rounded(14).flex().items_center().justify_center().bg(off ? t.hover : t.working).cursor_pointer().on_mouse_down("left", stop)
             .on_click((_e, c) => { if (!off) this.sendChat(c); }).tooltip(off ? ROOM_OFF_WHY : `${v.solo ? "보내기" : "중재자에 보내기"} — ${tip}`)
@@ -6985,7 +7002,6 @@ export default class Inbox extends View {
   // The UI mode's whole screen: the top line, the sidebar (wide or narrow, with the width grip) and the body chosen by this.nav.section.
   mainShell(t, v, cx) {
     const sec = this.nav.section;
-    if (!this.mainNeedsRoom(v)) this.actsUp = null; // #226: no room column (no restart row) on screen: the chat box keeps the room's buttons
     const body = sec === "inbox" ? this.inboxView(t, v, cx) : sec === "agents" ? this.agentsPanel(t, v) : this.channelBody(t, v, cx);
     return v_flex().size_full().min_h(0).relative().bg(t.chrome).text_size(fz(13))
       .on_window_mouse_move((e, c) => this.pointer(e, c))

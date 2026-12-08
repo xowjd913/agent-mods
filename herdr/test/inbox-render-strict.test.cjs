@@ -204,29 +204,42 @@ test("#226 pills: '@lead-x' of a known leader in a 나 / 중재자 / say row dra
   d.render(cx); // the whole room still draws
 });
 
-test("#226 room buttons: Claude 새로 시작, 중재자 새로 시작 and 멈추기 on ONE row; no 터미널 보기; the chat box keeps them where no restart row is on screen", async () => {
+test("#226 room buttons: Claude 새로 시작 / 중재자 새로 시작 are icons in the input's toolbar after the attach icon; no restart row, no 터미널 보기; 멈추기 in the chat box head", async () => {
   const BUSY = [{ ...TERMS[0], status: "working" }, TERMS[1]];
   const { d, cx, store } = await ready("main", BUSY);
   store.set("inbox.po", "herdr-mods");
-  const ids = [];
+  const ids = [], icons = [];
   const ob = d.button.bind(d);
   d.button = (t, id, ...rest) => { ids.push(id); return ob(t, id, ...rest); };
-  const calls = [];
-  const oa = d.roomActs.bind(d);
-  d.roomActs = (t, v) => { const out = oa(t, v); calls.push(out.length); return out; };
+  const oi = d.iconBtn.bind(d);
+  d.iconBtn = (t, id, ...rest) => { icons.push(id); return oi(t, id, ...rest); };
+  const rows = [];
+  const orow = d.restartRow.bind(d);
+  d.restartRow = (...a) => { const r = orow(...a); rows.push(r); return r; };
   d.nav = { section: "channel", channel: "herdr-mods", thread: null };
   d.render(cx);
-  assert.ok(ids.includes("cr-open") && ids.includes("rs-open"), "the restart buttons are drawn");
-  assert.equal(ids.filter((x) => x === "chat-stop").length, 1, "멈추기 once (on the restart row)");
-  assert.deepEqual(calls, [1], "only the restart row drew the room's buttons; the chat box drew no row of its own");
-  assert.ok(!ids.includes("chat-term"), "터미널 보기 is gone");
-  assert.equal(d.actsUp, null, "the flag is read once and cleared");
-  // the restart row in its confirm phase (a box, not the button row): the chat box draws the buttons
-  ids.length = 0; calls.length = 0;
+  assert.ok(icons.includes("cr-open") && icons.includes("rs-open"), "the restart icons are drawn");
+  const at = icons.indexOf("chat-attach");
+  assert.ok(at >= 0 && icons.indexOf("cr-open") > at && icons.indexOf("rs-open") > icons.indexOf("cr-open"), "after the attach icon, Claude first");
+  assert.ok(!ids.includes("cr-open") && !ids.includes("rs-open"), "no restart button row");
+  assert.ok(rows.length > 0 && rows.every((r) => r === null), "idle: restartRow draws nothing above the input");
+  assert.equal(ids.filter((x) => x === "chat-stop").length, 1, "멈추기 once (in the chat box head)");
+  assert.ok(!ids.includes("chat-term") && !icons.includes("chat-term"), "터미널 보기 is gone");
+  // the restart in its confirm phase: its box draws above the input, the icons step aside, 멈추기 stays in the head
+  ids.length = 0; icons.length = 0; rows.length = 0;
   d.rs.set("herdr-mods", { phase: "confirm", gen: 1 });
   d.nav = { section: "channel", channel: "herdr-mods", thread: null };
   d.render(cx);
+  assert.ok(rows.some((r) => r !== null), "the confirm box is drawn");
+  assert.ok(!icons.includes("cr-open") && !icons.includes("rs-open"), "no icons while a restart is open");
   assert.equal(ids.filter((x) => x === "chat-stop").length, 1, "멈추기 once (in the chat box head)");
+  d.rs.delete("herdr-mods");
+  // a thread's input goes to the leader: no restart icons there
+  icons.length = 0;
+  d.nav = { section: "inbox", channel: "herdr-mods", thread: "lead-agent-templates", threadRoom: "herdr-mods" };
+  d.render(cx);
+  assert.ok(icons.includes("chat-attach"), "the thread's input is drawn");
+  assert.ok(!icons.includes("cr-open") && !icons.includes("rs-open"), "no restart icons in a thread's input");
 });
 
 test("#226 thread follow: an open thread's list goes to its end when opened, after a send (even from higher up) and on a new row while at its end; one who scrolled up keeps the place", async () => {
