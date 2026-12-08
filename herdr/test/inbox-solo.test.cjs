@@ -171,7 +171,6 @@ test("main.js: solo mode hides every leader part (chips, @ menu, cards, permissi
   assert.match(view, /solo \? soloRooms\(/); // rooms come from the solo data only in solo mode
   assert.match(view, /const asks = solo \? \[\] : all/);
   assert.match(src, /q && !soloMode\(this\.liveTerms\(\)\) \? leaderMenu\(/); // no @ menu
-  assert.match(src, /if \(v\.solo \|\| !v\.pick \|\| !v\.raw\.length\) return null;/); // the filter chips
   assert.match(src, /if \(v\.solo\) return v\.pick \? this\.soloRow\(t, v\) : null;/); // the restart row: a solo room gets its own (just /clear)
   assert.match(src, /const po = v\.pick && v\.pick !== PO_OTHER \? chatTarget\(v\.terms, \[\], v\.pick\)\.po : \"\";/); // the permission-question panel works in a solo room too (the room is its terminal)
   assert.match(src, /child\(soloWords\(\"중재자가 질문 중입니다 — 화면 끝\"\)\)/); // and says 터미널

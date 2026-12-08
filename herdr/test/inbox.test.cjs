@@ -1620,36 +1620,22 @@ test("main.js: chat 블록(필터 함수 포함)은 inbox.cjs와 같다", () => 
   assert.equal(cut(mainSrc()), cut(cjs));
   assert.match(cut(mainSrc()), /function filterEntries/);
 });
-test("main.js: 필터 배선 — 방별 상태, 열 때 기준 저장(표시 전환 전), 칩 줄, 빈 화면 '전체 보기', 세 화면 공통", () => {
+test("main.js: 방 위 필터 줄은 없고(#226) view는 전체로 고정, 읽음 기준 저장은 그대로", () => {
   const src = mainSrc();
-  assert.match(src, /this\.filt = new Map\(\)/);
-  // 기준은 읽음 표시를 올리기 전에 잡는다
-  const ms = methodOf(src, "  markSeen() {", "  setFilter(");
+  const ms = methodOf(src, "  markSeen() {", "  markThread(");
   assert.ok(ms.indexOf("snapStep(") > 0 && ms.indexOf("setShared(SNAP_KEY") > 0 && ms.indexOf("setShared(SNAP_KEY") < ms.indexOf("setShared(SEEN_KEY"));
-  assert.ok(!/this\.snap\b/.test(src));
-  // view: 기준으로 거르고, raw(읽음 표시용)는 거르지 않은 전체
   const vw = methodOf(src, "  view() {", "  // Remembers that the person");
+  assert.match(vw, /const filter = "all", who = "";/);
+  assert.match(vw, /leaderEntries\(raw, who\)/);
   assert.match(vw, /filterEntries\(scope, filter, base\)/);
-  assert.match(vw, /snapBase\(snaps, pick, seen, now\)/);
   assert.match(vw, /keepWaiting\(scope, shown\)/);
-  assert.match(vw, /filterCounts\(scope, base\)/);
-  // 칩 줄: 6칩, 개수, 0이어도 누를 수 있다(on_click은 항상), 누름이 창을 끌지 않게 stop
-  const fb = methodOf(src, "  filterBar(t, v) {", "  pickPo(id, c) {");
-  assert.match(fb, /CHAT_FILTERS\.map/);
-  assert.match(fb, /\$\{label\} \$\{n\}/);
-  assert.match(fb, /on_mouse_down\("left", stop\)/);
-  assert.match(fb, /on_click\(\(_e, c\) => this\.setFilter\(v\.pick, k, c\)\)/);
-  assert.ok(!/disabled/.test(fb));
-  // 빈 상태 + 전체 보기 칩
-  assert.match(src, /해당 메시지 없음 —/);
-  assert.match(src, /"flt-reset", "전체 보기"/);
-  // 한 full()이 Dock·창·페인 모두를 그린다: 칩 줄은 방 칸 안에, 타임라인 위
+  assert.match(vw, /raw, shown, filter, who, choices/);
+  assert.ok(!/this\.(filt|who)\b/.test(src));
+  assert.ok(!/filterBar|leaderBar|setFilter|setWho|"flt-reset"|해당 메시지 없음/.test(src));
   const fl = methodOf(src, "  full(cx) {", "    return v_flex().size_full()");
-  assert.ok(fl.indexOf(".child(el.child(bar))") < 0);
-  assert.ok(fl.indexOf("el.child(bar)") > 0 && fl.indexOf("el.child(bar)") < fl.indexOf(".child(listBox)"));
+  assert.ok(!/el\.child\(bar\)|el\.child\(lbar\)/.test(fl));
   assert.equal((src.match(/^  full\(cx\) \{/gm) ?? []).length, 1);
 });
-// 동작: setFilter / markSeen 기준 / view 필터
 // ---- #58: 특정 리더만(1:1) 보기
 const LD = (leader, kind, ms, extra = {}) => ({ key: `l|${leader}|${ms}`, who: `l:${leader}`, ms, leader, it: { kind }, ...extra });
 const ME = (to, ms) => ({ key: `me|${ms}`, who: "me", ms, text: "t", to, status: "sent" });
@@ -1760,50 +1746,6 @@ test("timeline(#58): 데스크에서 리더에게 보낸 글과 같은 prompt id
   assert.deepEqual(I.leaderEntries(t, "lead-a").map((e) => e.text), ["lead-a 확인해 줘", "확인했습니다"]);
   assert.deepEqual(I.leaderEntries(t, "lead-b").map((e) => e.text), ["lead-a 확인해 줘", "다른 리더 앞으로"]);
 });
-test("main.js: 리더 줄 배선 — 방별 상태, 칩 아래 한 줄, 방을 떠난 리더는 전체, '전체 보기'는 둘 다 푼다", () => {
-  const src = mainSrc();
-  assert.match(src, /this\.who = new Map\(\)/);
-  const vw = methodOf(src, "  view() {", "  // Remembers that the person");
-  assert.match(vw, /roomLeaders\(raw, \(n\) => shortName\(n\)\)/);
-  assert.match(vw, /settleLeader\(choices, this\.who\.get\(pick\)\)/);
-  assert.match(vw, /leaderEntries\(raw, who\)/);
-  assert.match(vw, /raw, shown, filter, who, choices/); // raw(읽음 표시용)는 좁히지 않은 전체
-  const bar = src.slice(src.indexOf("  leaderBar(t, v) {"), src.indexOf("  peek(s) {"));
-  assert.match(bar, /\(v\.choices\?\.length \?\? 0\) < 1\) return null/); // #70: 열린 리더가 하나라도 있으면 보인다, 0명이면 숨긴다
-  assert.match(bar, /on_mouse_down\("left", stop\)/);
-  assert.match(bar, /this\.setWho\(v\.pick, id, c\)/);
-  assert.match(src, /\.when\(Boolean\(lbar\), \(el\) => el\.child\(lbar\)\)/);
-  assert.match(src, /tlKey\(`\$\{v\.pick\}~\$\{v\.filter\}~\$\{v\.who\}`, v\.shown\)/); // 리더를 바꾸면 맨 아래로
-  assert.match(src, /\(v\.filter !== "all" \|\| v\.who\) && v\.raw\.length/);
-  assert.match(src, /this\.setWho\(v\.pick, "", c\); this\.setFilter\(v\.pick, "all", c\)/);
-});
-test("setWho: 방마다 따로 기억하고, 빈 값이면 풀어 다시 그린다", () => {
-  let n = 0;
-  const m = runMethod(mainSrc(), "  setWho(room, leader, c) {", "  // #58: the leader row", mkGlobals()).setWho;
-  const self = { who: new Map() };
-  m.call(self, "r1", "lead-a", { notify: () => n++ });
-  m.call(self, "r2", "lead-b", { notify: () => n++ });
-  m.call(self, "", "lead-c", { notify: () => n++ });
-  assert.equal(self.who.get("r1"), "lead-a");
-  assert.equal(self.who.size, 2);
-  m.call(self, "r1", "", { notify: () => n++ });
-  assert.equal(self.who.has("r1"), false);
-  assert.equal(n, 3);
-});
-test("setFilter: 방마다 따로 기억하고 다시 그린다", () => {
-  const src = mainSrc();
-  let n = 0;
-  const m = runMethod(src, "  setFilter(room, key, c) {", "  // The chips above", mkGlobals()).setFilter;
-  const self = { filt: new Map() };
-  m.call(self, "r1", "done", { notify: () => n++ });
-  m.call(self, "r2", "stop", { notify: () => n++ });
-  m.call(self, "", "stop", { notify: () => n++ });
-  assert.equal(self.filt.get("r1"), "done");
-  assert.equal(self.filt.get("r2"), "stop");
-  assert.equal(self.filt.size, 2);
-  assert.equal(n, 2);
-});
-
 // ---- 글자 드래그 선택 (#36, #37)
 test("글자는 모두 TextView(selectable)로 그린다 — 말풍선·내 글·PO 글·질문 화면 줄, 글자 위 부모에는 누름 처리가 없다", () => {
   const src = mainSrc();
@@ -2564,7 +2506,7 @@ test("usageLine: main.js 배선 — 파일만 읽고(exec·네트워크 없음),
   assert.match(line, /"Unknown"/);
   // 방 제목 줄 다음, 걸러내기 줄 앞
   const room = src.slice(src.indexOf("const room = v_flex()"));
-  assert.ok(room.indexOf("child(head)") < room.indexOf("el.child(usage)") && room.indexOf("el.child(usage)") < room.indexOf("el.child(bar)"));
+  assert.ok(room.indexOf("child(head)") < room.indexOf("el.child(usage)") && room.indexOf("el.child(usage)") < room.indexOf(".child(listBox)"));
 });
 
 test("usageFileName/usageTip (#206): 다른 계정 폴더의 사용률 파일을 ~로 줄여 툴팁에 쓰고, 기본은 ~/.claude 파일이다", () => {

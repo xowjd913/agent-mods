@@ -247,7 +247,7 @@ test("full(): drawnAt is set before the early return into mainShell, so a thread
   const at = f.indexOf("this.drawnAt = Date.now()"), early = f.indexOf("return this.mainShell(");
   assert.ok(at > 0 && early > at, "drawnAt before the mainShell return");
   assert.equal((f.match(/this\.drawnAt = Date\.now\(\)/g) ?? []).length, 1);
-  const ms = grabM("  markSeen() {", "  setFilter(room, key, c) {");
+  const ms = grabM("  markSeen() {", "  markThread(v = null, force = false) {");
   assert.match(ms, /this\.markThread\(v\)/); // markSeen reads the thread on screen
 });
 
@@ -334,13 +334,11 @@ test("스레드 UI: 받은함에서 연 스레드의 머리줄은 '스레드 · 
   assert.doesNotMatch(tv, /on_click/); // the chip is not removable
 });
 
-test("스레드 UI: 리더 칩은 대화 화면에서 스레드를 열고 전체는 닫는다; 클래식 모드는 필터 그대로", () => {
-  const bar = grabM("  leaderBar(t, v) {", "  peek(s) {");
-  assert.match(bar, /const ui = this\.mained && !v\.solo/);
-  assert.match(bar, /ui \? this\.chipLeader\(id, v, c\) : this\.setWho\(v\.pick, id, c\)/);
-  const cl = grabM("  chipLeader(id, v, c) {", "  peek(s) {");
-  assert.match(cl, /this\.openThread\(id, c\)/);
-  assert.match(cl, /this\.setWho\(v\.pick, "", c\);\s*this\.closeThread\(c\)/);
+test("#226: 방 위의 종류 칩 줄과 리더 줄은 없다(받은함 필터 줄은 남는다), view는 언제나 전체", () => {
+  for (const gone of ["  filterBar(t, v) {", "  leaderBar(t, v) {", "  chipLeader(id, v, c) {", "  setWho(room, leader, c) {", "  setFilter(room, key, c) {"]) assert.ok(!MAIN.includes(gone), gone);
+  for (const gone of ["this.filt", "this.who", "\"flt-reset\"", "`flt-${k}`", "`who-${id"]) assert.ok(!MAIN.includes(gone), gone);
+  assert.match(MAIN, /const filter = "all", who = "";/);
+  assert.ok(MAIN.includes("\"inbox-filter\""));
 });
 
 // #225: Inbox filter chips, sidebar PO row, channel fold, leader avatars.

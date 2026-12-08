@@ -3342,7 +3342,6 @@ export default class Inbox extends View {
     this.promptBusyAt = 0;
     this.promptGen = 0;
     this.promptChain = 0; // the newest scheduled re-read of the screen; an older one does nothing
-    this.who = new Map(); // room -> the leader the room is narrowed to (#58, "특정 리더만"); like `filt`, not saved
     this.rs = new Map(); // room -> the state of its "중재자 새로 시작" (see restartOpen)
     this.cr = new Map(); // #188: room -> the state of its "Claude 새로 시작" {phase: confirm | run | done | fail, n (steps done, see restartClaudeSteps), gen, remote, why, unsure} (see claudeRow)
     this.goneAt = new Map(); // #192: PO terminal address -> {n (reads in a row that saw Claude gone), at, busy} (see loadGone)
@@ -3357,7 +3356,6 @@ export default class Inbox extends View {
     this.rcChecked = new Set(); // PO terminal addresses whose screen was read for the on-state (see remoteRestore)
     this.rc = new Map(); // room -> the state of its "원격 연결 켜기" {phase: send | on | already | unknown | fail, at, url, why, note {text, ms, bad}} (see remoteOn)
     this.rgen = 0; // numbers a restart run: a timer of an older run does nothing
-    this.filt = new Map(); // room -> the chat filter chip picked there (전체 when missing); not saved: a restart shows every message again
     this.heldAt = 0; // the last Enter held back as a possible IME confirm (ms)
     this.nlAt = 0; // the last Shift+Enter handled (ms)
     this.core = ""; // the box text without trailing line breaks, as of the last change
@@ -4652,9 +4650,9 @@ export default class Inbox extends View {
       const n = asks.filter((a) => a.owner === r.id).length;
       return { ...r, n, unread: r.id === pick ? 0 : roomUnread(r.id, leaders, says(r.id), seen[r.id]), canArchive: Boolean(r.off) || (r.id === PO_OTHER && n === 0) };
     });
-    const filter = pick ? this.filt.get(pick) ?? "all" : "all";
-    const choices = aliveLeaders(roomLeaders(raw, (n) => shortName(n)), terms, this.data?.leaders); // #58: the live leaders of the picked room (follows the room; a closed session is dropped, its history stays under 전체)
-    const who = pick ? settleLeader(choices, this.who.get(pick)) : "";
+    // #226: the kind chips and the leader row above the timeline are gone (the 받은함 list keeps its own filter row): every room shows all of it
+    const filter = "all", who = "";
+    const choices = aliveLeaders(roomLeaders(raw, (n) => shortName(n)), terms, this.data?.leaders); // #58: the live leaders of the picked room (the header's avatars and count)
     const scope = leaderEntries(raw, who); // the 1:1 view of one leader (all of the room when none): the chips work on this
     let snaps = {};
     try { snaps = shared(SNAP_KEY) ?? {}; } catch {}
@@ -4729,24 +4727,6 @@ export default class Inbox extends View {
     } catch {}
   }
 
-  setFilter(room, key, c) {
-    if (!room) return;
-    this.filt.set(room, key);
-    c.notify();
-  }
-  // The chips above a room's timeline: 전체 | 안 읽은 것 | 결정 필요 | 최종 확인 요청 | 결과 | 멈춤, each with its count (0 = dim, still pressable).
-  filterBar(t, v) {
-    if (v.solo || !v.pick || !v.raw.length) return null; // #90: no kind chips in a solo room
-    return h_flex().flex_none().min_w(0).px(10).py(5).gap(5).items_center().flex_wrap().border_b(1).border_color(t.border)
-      .children(CHAT_FILTERS.map(([k, label]) => {
-        const on = v.filter === k, n = v.counts?.[k] ?? 0;
-        return div().id(`flt-${k}`).flex_none().h(fz(22)).px(8).rounded(11).flex().items_center().cursor_pointer().text_size(fz(11)).on_mouse_down("left", stop)
-          .bg(on ? t.selected : t.raised).border(1).border_color(on ? t.foreground + "40" : t.border).text_color(on ? t.foreground : n ? t.muted : t.dim)
-          .when(!on && !n, (el) => el.opacity(0.6)).hover((x) => x.bg(t.hover).text_color(t.foreground))
-          .on_click((_e, c) => this.setFilter(v.pick, k, c)).tooltip(k === "unread" ? "이 방을 열 때 아직 읽지 않았던 글만" : k === "all" ? "모든 글" : `${label}만 보기`).child(`${label} ${n}`);
-      }));
-  }
-
   pickPo(id, c) {
     this.heldAt = 0;
     this.syncRoom(id);
@@ -4770,33 +4750,6 @@ export default class Inbox extends View {
     if (!id) return;
     try { setShared(ARCHIVE_KEY, { ...(shared(ARCHIVE_KEY) ?? {}), [id]: -Date.now() }); } catch {}
     c.notify();
-  }
-
-  setWho(room, leader, c) {
-    if (!room) return;
-    if (leader) this.who.set(room, leader); else this.who.delete(room);
-    c.notify();
-  }
-
-  // #58: the leader row under the chips — 전체 | one chip per leader of the room. It works together with the chips (the chip filters that leader's
-  // entries). Shown while the room has one or more live leaders (#70: with one it still says who is there; none open = no row); a leader that
-  // waits on the person is marked.
-  leaderBar(t, v) {
-    if (!v.pick || (v.choices?.length ?? 0) < 1) return null;
-    const ui = this.mained && !v.solo; // #219: UI mode: a leader chip opens that leader's thread, 전체 closes it
-    const chip = (id, label, on, mark, tip) => div().id(`who-${id || "all"}`).flex_none().h(fz(22)).px(8).rounded(11).flex().items_center().cursor_pointer().text_size(fz(11)).on_mouse_down("left", stop)
-      .bg(on ? t.selected : t.raised).border(1).border_color(on ? t.foreground + "40" : t.border).text_color(on ? t.foreground : t.muted)
-      .hover((x) => x.bg(t.hover).text_color(t.foreground)).on_click((_e, c) => (ui ? this.chipLeader(id, v, c) : this.setWho(v.pick, id, c))).tooltip(tip).child(mark ? `${label} ●` : label);
-    return h_flex().flex_none().min_w(0).px(10).py(5).gap(5).items_center().flex_wrap().border_b(1).border_color(t.border)
-      .child(div().flex_none().text_size(fz(10.5)).text_color(t.dim).child("리더"))
-      .child(chip("", "전체", !v.who, false, "이 방의 모든 리더"))
-      .children(v.choices.map((x) => chip(x.id, x.label, v.who === x.id, x.waiting, ui ? `${x.label}의 스레드 열기(● = 나의 답을 기다림)` : `${x.label}와 주고받은 글만(● = 나의 답을 기다림)`)));
-  }
-  // #219: a click on a leader chip in the UI mode: that leader's thread opens; 전체 clears the filter and closes the open thread.
-  chipLeader(id, v, c) {
-    if (id) { this.openThread(id, c); return; }
-    this.setWho(v.pick, "", c);
-    this.closeThread(c);
   }
 
   peek(s) {
@@ -8413,7 +8366,7 @@ export default class Inbox extends View {
     const blocks = [];
     const at = new Map(); // spot key -> index in blocks (the direct children of the scroll list)
     this.at = at;
-    const chStart = this.mained && v.pick && v.filter === "all" && !v.who && v.entries.length && !v.entries.some((e) => e.who === "more") ? this.chCur(v).sel : null;
+    const chStart = this.mained && v.pick && v.entries.length && !v.entries.some((e) => e.who === "more") ? this.chCur(v).sel : null;
     if (chStart) blocks.push(this.channelStart(t, chStart)); // #225: the first row of a channel whose whole history is drawn
     v.entries.forEach((e) => {
       if (e.who !== "po" && e.who !== "me" && e.it) {
@@ -8423,11 +8376,6 @@ export default class Inbox extends View {
       blocks.push(this.track(this.entryRow(t, e, v, cx), `e:${e.key}`)); // #204: every list row reports its height
     });
     this.ph = { view: tv1 - tv0, tl: this.phTl, entries: Date.now() - tv1 }; // #195: where a slow draw spent its time (render() logs it)
-    if (!blocks.length && v.pick && (v.filter !== "all" || v.who) && v.raw.length) {
-      blocks.push(h_flex().flex_none().p(14).gap(8).items_center()
-        .child(div().text_size(fz(12)).text_color(t.dim).child("해당 메시지 없음 —"))
-        .child(this.button(t, "flt-reset", "전체 보기", (c) => { this.setWho(v.pick, "", c); this.setFilter(v.pick, "all", c); }, { primary: true })));
-    }
     if (!blocks.length) {
       blocks.push(div().flex_none().p(14).text_size(fz(12)).text_color(t.dim)
         .child(!this.data ? "불러오는 중…" : v.pick ? "이 방에는 아직 대화가 없습니다." : v.solo ? "기록된 Claude 터미널 대화가 없습니다." : "중재자가 없습니다."));
@@ -8493,8 +8441,6 @@ export default class Inbox extends View {
         .child(div().text_size(fz(15)).child("↓"))
       : null;
     const listBox = v_flex().id("inbox-listbox").relative().flex_1().min_h(0).child(lines).when(Boolean(jump), (el) => el.child(jump));
-    const bar = this.filterBar(t, v);
-    const lbar = this.leaderBar(t, v);
     const rrow = this.restartRow(t, v, cx); // "중재자 새로 시작": the button, its confirm line or its steps (null in the other-PO room)
     const rpo = v.pick && v.pick !== PO_OTHER ? chatTarget(v.terms, [], v.pick).po ?? "" : ""; // (a solo room's terminal too)
     const rcb = rpo && !curRoom?.off ? this.remoteButton(t, v.pick, rpo, String(v.terms.find((x) => x.address === rpo)?.status ?? "")) : null; // "원격 연결 켜기" (#79): in the room header
@@ -8517,8 +8463,6 @@ export default class Inbox extends View {
       .when(!strip && Boolean(head) && Boolean(chSel?.desc), (el) => el.child(div().flex_none().px(14).py(4).text_size(fz(11.5)).text_color(t.muted).border_b(1).border_color(t.border).child(chSel.desc)))
       .when(strip && Boolean(rcb), (el) => el.child(h_flex().flex_none().min_w(0).px(14).pb(4).justify_end().child(rcb))) // the picker layout has no room header
       .when(Boolean(usage), (el) => el.child(usage))
-      .when(Boolean(bar), (el) => el.child(bar))
-      .when(Boolean(lbar), (el) => el.child(lbar))
       .child(listBox)
       .when(Boolean(panel), (el) => el.child(panel))
       .when(Boolean(rrow), (el) => el.child(rrow))
