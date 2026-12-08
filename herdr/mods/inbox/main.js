@@ -2723,11 +2723,13 @@ function msgThreads(entries, chatLines = [], seen = {}) {
 // open message this is works now: `live.working`, also after it replied), "" (answered: an agent line came after the person's newest message in the
 // thread, `th.mine`: the root or a reply typed there), "eyes" (👀 that newest message was delivered, nothing yet), else "". The status belongs to
 // `th.mine`: a reply typed in the thread brings the chips back until its answer lands. live = {working: Set, err: Map name -> line}.
+// #226 (D): an open card names what it waits on: "decision" (❓ 결정 필요) wins over "verify" (✅ 확인 필요); "ask" is left for the auto-forward's guess.
 function msgStatus(th, live = {}) {
   if (!th) return "";
   const holds = th.holds ?? [];
   if (th.err || holds.some((n) => live?.err?.get?.(n))) return "err";
-  if (th.open?.length || th.auto?.ask) return "ask";
+  if (th.open?.length) return th.open.some((e) => e.waiting === "decision") ? "decision" : th.open.some((e) => e.waiting === "verify") ? "verify" : "ask";
+  if (th.auto?.ask) return "ask";
   if (th.auto) return "work";
   if (holds.some((n) => live?.working?.has?.(n))) return "work";
   const mine = th.mine === undefined ? (th.kind === "m" ? th.root : null) : th.mine;
@@ -2735,14 +2737,15 @@ function msgStatus(th, live = {}) {
   return mine?.status === "sent" ? "eyes" : "";
 }
 // The chip of a status: [emoji, label, colour key]; null for none.
-const MSG_CHIP = { err: ["⚠️", "오류", "blocked"], ask: ["❓", "답 기다림", "blocked"], work: ["⚙️", "작업 중", "working"], eyes: ["👀", "전달됨", "dim"] };
+const MSG_CHIP = { err: ["⚠️", "오류", "blocked"], decision: ["❓", "결정 필요", "blocked"], verify: ["✅", "확인 필요", "blocked"], ask: ["❓", "답 기다림", "blocked"], work: ["⚙️", "작업 중", "working"], eyes: ["👀", "전달됨", "dim"] };
 // What a thread's error line tells the person to do.
 const MSG_ERR_HINT = "다시 보내기 또는 터미널 확인";
 // The error line of a thread to show (its own, else the live one of an agent answering there), "" for none.
 const msgErr = (th, live = {}) => th?.err || (th?.holds ?? []).map((n) => live?.err?.get?.(n)).find(Boolean) || "";
 // #226: the channel's rows in the thread model: each of the person's messages, then a "root-meta" row under it (the reply count, the repliers, the status);
-// a reply that waits on the person (a decision / verify card) stays in the channel as its own entry; a "lead" thread's lines collapse into one thread row
-// (threadRows' shape) after its newest line; anything in no thread is drawn as before. `threads` = msgThreads().
+// a "lead" thread's lines collapse into one thread row (threadRows' shape) after its newest line; anything in no thread is drawn as before.
+// #226 (D): a card that waits on the person (결정 필요 / 최종 확인 요청) is no channel row: it lives in its thread (the root's chip says so and opens it at
+// the card); a card in no thread (none can be: every leader line has one) would still be drawn here. `threads` = msgThreads().
 function rootRows(entries, threads) {
   const at = new Map();
   for (const th of threads ?? []) for (const e of th.items) at.set(e.key, th);
@@ -2754,11 +2757,9 @@ function rootRows(entries, threads) {
     const th = at.get(e?.key);
     if (!th) { out.push(e); return; }
     if (th.kind === "m") {
-      if (th.root && e.key === th.root.key) { out.push(e); out.push({ key: `rm|${th.key}`, who: "root-meta", thread: th, ms: Number(e.ms) || 0 }); return; }
-      if (e.waiting) out.push(e);
+      if (th.root && e.key === th.root.key) { out.push(e); out.push({ key: `rm|${th.key}`, who: "root-meta", thread: th, ms: Number(e.ms) || 0 }); }
       return;
     }
-    if (e.waiting) out.push(e);
     if (lastAt.get(th.key) === i) out.push({ key: `th|${th.lead}`, who: "thread", lead: th.lead, thread: th, ms: Number(e.ms) || 0 });
   });
   return out;
@@ -3446,6 +3447,7 @@ export default class Inbox extends View {
     try { this.tscroll = ScrollHandle.new(); } catch {}
     this.tLast = 0; // index of the last child of the thread's list
     this.tSeen = ""; // #226: the thread list's last key (tlKey), as tlSeen is the room's: a new row follows only while the list is at its end
+    this.tCard = null; // #226 (D): the card key jumpToCard wants the next thread draw to scroll to (threadFollow takes it once)
     this.tSentAt = 0; // #226: when the person last sent from an open thread (sendFollow: the draw that shows the new row goes to the end once)
     this.tJump = false; // #226: a send from an open thread goes to its end on the next draw, even before the new row lands
     this.at = new Map(); // spot key -> index of that child in the window's list, rebuilt on every frame
@@ -7953,7 +7955,7 @@ export default class Inbox extends View {
         .child(svg(ICON("chevron-right")).size(fz(12)).text_color(t.dim)));
     return v_flex().flex_none().px(8).pt(8).child(h_flex().id(`th-${id}`).min_w(0).px(6).py(6).gap(10).items_start().rounded(8).cursor_pointer().on_mouse_down("left", stop)
       .when(Boolean(th.waiting), (el) => el.border(1).border_color(t.blocked + "55"))
-      .hover((x) => x.bg(t.hover)).on_click((_e, c) => (th.kind === "lead" && th.key ? this.openThread(th.key, c, "m") : this.openThread(lead, c))).tooltip("눌러서 이 리더의 스레드 열기")
+      .hover((x) => x.bg(t.hover)).on_click((_e, c) => (th.kind === "lead" && th.key ? this.jumpToCard(th, c) : this.openThread(lead, c))).tooltip("눌러서 이 리더의 스레드 열기")
       .child(this.msgAvatar(t, tint(t, lead), initial(shortName(lead))))
       .child(col));
   }
@@ -7971,6 +7973,13 @@ export default class Inbox extends View {
     this.nav = { ...was, section: "channel", thread: lead, threadRoom: room, threadKind: kind === "m" ? "m" : null, threadLead: kind === "m" ? to ?? "" : null }; // #219: the room the thread belongs to (view() closes it when the room on screen is another one)
     try { this.markThread(null, true); } catch {}
     cx?.notify?.();
+  }
+  // #226 (D): open a message's thread (msgThreads) at the card that waits on the person (its newest open one); with no card, at its end as usual.
+  jumpToCard(th, cx) {
+    if (!th?.key) return;
+    const open = th.open ?? [];
+    this.tCard = open.length ? open[open.length - 1].key : null;
+    this.openThread(th.key, cx, "m");
   }
   closeThread(cx) {
     if (!this.nav?.thread) return;
@@ -8043,16 +8052,18 @@ export default class Inbox extends View {
     const mk = th ? (th.mine === undefined ? th.root : th.mine)?.key ?? null : null;
     this.inPane = true;
     const trows = [];
+    let cardAt = null; // #226 (D): the row of the card jumpToCard asked for
     try {
       let put = false;
       for (const e of items) {
+        if (this.tCard && e.key === this.tCard) cardAt = trows.length;
         trows.push(this.entryRow(t, e, v, cx));
         if (!put && mk && e.key === mk) { const s = this.paneStatus(t, th, v); if (s) trows.push(s); put = true; }
       }
       if (!put && th) { const s = this.paneStatus(t, th, v); if (s) trows.push(s); } // no message of the person shown (a "lead" thread): at the end
     } finally { this.inPane = false; }
     this.tLast = trows.length; // the index of the end sentinel
-    this.threadFollow(tlKey(`${v.pick}~m:${key}`, all), cx);
+    this.threadFollow(tlKey(`${v.pick}~m:${key}`, all), cx, cardAt);
     const chip = to
       ? h_flex().id("thread-to-chip").flex_none().h(fz(20)).pl(8).pr(2).gap(2).rounded(10).bg(tint(t, to) + "26").items_center().text_size(fz(11)).font_semibold().text_color(tint(t, to))
         .tooltip(`여기서 보낸 글은 ${shortName(to)}의 터미널로 바로 들어갑니다. x를 누르면 중재자에게 보냅니다.`)
@@ -8092,7 +8103,7 @@ export default class Inbox extends View {
     const actEl = () => div().id(`rm-act-${id}`).min_w(0).truncate().text_size(fz(11)).text_color(t.dim).child(act);
     if (!chip && !n && !act) return div().id(`rm-${id}`).flex_none();
     const line = h_flex().id(`rm-${id}`).min_w(0).px(6).py(3).gap(6).items_center().rounded(6).cursor_pointer().on_mouse_down("left", stop)
-      .hover((x) => x.bg(t.hover)).on_click((_e, c) => this.openThread(th.key, c, "m")).tooltip("눌러서 이 메시지의 스레드 열기")
+      .hover((x) => x.bg(t.hover)).on_click((_e, c) => this.jumpToCard(th, c)).tooltip(th?.open?.length ? "눌러서 스레드의 카드로 가기" : "눌러서 이 메시지의 스레드 열기")
       .children((n ? th.repliers ?? [] : []).slice(0, 3).map(mini))
       .when(n > 0, (el) => el.child(div().flex_none().text_size(fz(11)).font_semibold().text_color(t.working).child(`답 ${n}개`)))
       .when(Boolean(act) && n > 0, (el) => el.child(actEl())) // next to "답 N개"
@@ -8146,18 +8157,22 @@ export default class Inbox extends View {
   // #226: an open thread's list follows its newest like the room's list (tlFollow / sendFollow, #221): a thread just opened and a new row while the
   // list is at its end go to the end; a send from the thread goes there at once (tJump) and once more when its row lands (tSentAt); one who
   // scrolled up keeps the place. The handle's numbers are those of the last layout; the retry lands after the new layout.
-  threadFollow(key, cx) {
+  // #226 (D): `cardAt` = the row of the card jumpToCard asked for: the list goes there once (not to its end), then follows as before.
+  threadFollow(key, cx, cardAt = null) {
     const h = this.tscroll;
+    const card = cardAt != null;
+    this.tCard = null;
     if (!h) { this.tSeen = key; return; }
     let atEnd = true;
     try { const o = h.offset(), vp = h.viewport_size(), ct = h.content_size(); atEnd = atBottom(o.y, vp.height, ct.height); } catch {}
     const mine = sendFollow(this.tSentAt, Date.now(), key, this.tSeen);
     if (mine) this.tSentAt = 0;
-    const go = this.tJump || mine || tlFollow(this.tSeen, key, atEnd);
+    const go = card || this.tJump || mine || tlFollow(this.tSeen, key, atEnd);
     this.tJump = false;
     this.tSeen = key;
     if (!go) return;
-    const end = () => { try { h.scroll_to_item(this.tLast ?? 0); } catch {} };
+    const to = card && !mine ? cardAt : this.tLast ?? 0;
+    const end = () => { try { h.scroll_to_item(to); } catch {} };
     end();
     try { cx.timer.after(80, () => { if (!quietNow(this.ui, Date.now())) end(); }); } catch {}
   }

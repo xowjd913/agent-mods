@@ -117,15 +117,25 @@ test("strict fake: giving an element to a parent consumes it", () => {
   assert.throws(() => el("div", log).child(a), /already added/);
 });
 
+// #226 (D): a waiting card is no channel row; it draws inside the thread its root's chip opens
+async function cardInThread(d, cx) {
+  const n = countBubbles(d);
+  d.render(cx);
+  assert.equal(n.v, 0, `no report card is drawn in the channel: ${n.v}`);
+  const th = (d.view().roots ?? []).find((x) => x.open?.length);
+  assert.ok(th, "a thread holds the waiting card");
+  d.jumpToCard(th, cx);
+  assert.equal(d.nav.thread, th.key);
+  d.render(cx);
+  assert.ok(n.v >= 1, `the card drawn through bubble inside its thread: ${n.v}`);
+}
 test("herdr-mods channel (UI mode): the room's report cards draw through full -> entryRow -> bubble on the single-use runtime", async () => {
   const { d, cx, store } = await ready("main", WAITING);
   store.set("inbox.po", "herdr-mods");
   d.nav = { ...d.nav, section: "channel", channel: "herdr-mods", thread: null };
   const v = d.view();
   assert.equal(v.pick, "herdr-mods");
-  const n = countBubbles(d);
-  d.render(cx);
-  assert.ok(n.v >= 1, `report cards drawn through bubble: ${n.v}`);
+  await cardInThread(d, cx);
 });
 
 test("herdr-mods channel, whole history (전체, every report a card): every entry row draws", async () => {
@@ -165,9 +175,7 @@ test("terminal mode -> 대화 (UI mode): the first render of a fresh chat view d
   d.load(cx);
   await Promise.all(cx.jobs);
   assert.ok(d.data?.leaders?.length, "the collector read the fixture");
-  const n = countBubbles(d);
-  d.render(cx);
-  assert.ok(n.v >= 1, `report cards drawn through bubble: ${n.v}`);
+  await cardInThread(d, cx);
 });
 
 test("the dock / window copy (no UI mode): the room draws", async () => {
@@ -303,7 +311,7 @@ test("#226 thread follow: an open thread's list goes to its end when opened, aft
 // #226 (the thread model): the fixture's PO log starts with the person's own message (09:10); every later line of the leader answers it
 const rootOf = (v) => (v.roots ?? []).find((x) => x.kind === "m");
 
-test("#226 thread model, channel: only the person's message and its meta row (plus the card still waiting) are drawn; the replies sit in the thread", async () => {
+test("#226 thread model, channel: only the person's message and its meta row are drawn (D: no waiting card either); the replies sit in the thread", async () => {
   const { d, cx, store } = await ready("main", WAITING);
   store.set("inbox.po", "herdr-mods");
   d.nav = { section: "channel", channel: "herdr-mods", thread: null };
@@ -316,7 +324,8 @@ test("#226 thread model, channel: only the person's message and its meta row (pl
   assert.ok(who.includes("me") && who.includes("root-meta"), `channel rows: ${who}`);
   assert.ok(who.indexOf("root-meta") > who.indexOf("me"), "the meta row sits under the message");
   const others = v.entries.filter((e) => e.who.startsWith("l:"));
-  assert.ok(others.every((e) => e.waiting), "a leader's line stays in the channel only while it waits on the person");
+  assert.deepEqual(others, [], "#226 (D): no leader line stays in the channel, not even a card that waits on the person");
+  assert.ok(th.open.length >= 1, "the card waits inside the thread");
   assert.ok(!v.entries.some((e) => e.hc || e.it?.kind === "auto"), "자동 전달 is never a channel row");
   const metas = [];
   const om = d.rootMeta.bind(d);
@@ -555,4 +564,52 @@ test("#226 E/G: a reply typed in the thread brings ⚙️ back (channel meta row
   const c = drawThread(i.d, i.cx, swap(vi, thA), thA);
   assert.ok(!c.seq.includes("STATUS"), `the answer clears the thread's status row: ${c.seq}`);
   assert.deepEqual(c.meta, [], "and the channel's chip");
+});
+
+test("#226 D: the root's chip reads ❓ 결정 필요 / ✅ 확인 필요; a click opens the thread scrolled to the card, whose answer buttons work there", async () => {
+  const { d, cx, store } = await ready("main", WAITING);
+  store.set("inbox.po", "herdr-mods");
+  d.nav = { section: "channel", channel: "herdr-mods", thread: null };
+  const v = d.view();
+  const th = (v.roots ?? []).find((x) => x.open?.length);
+  assert.ok(th, "a thread holds the card");
+  const kind = th.open[th.open.length - 1].waiting;
+  const want = kind === "verify" ? "✅ 확인 필요" : "❓ 결정 필요";
+  const tags = [];
+  const ot = d.tag.bind(d);
+  d.tag = (...a) => { tags.push(a[1]); return ot(...a); };
+  d.render(cx);
+  assert.ok(tags.includes(want), `the root's meta chip: ${tags}`);
+  // the meta row's click (jumpToCard) opens the thread at the card, not at its end
+  const jumps = [];
+  d.tscroll = { offset: () => ({ x: 0, y: 0 }), viewport_size: () => ({ width: 400, height: 300 }), content_size: () => ({ width: 400, height: 1000 }), scroll_to_item: (i) => jumps.push(i) };
+  const later = [];
+  cx.timer = { every() {}, after: (_ms, fn) => later.push(fn) };
+  const keys = [];
+  const oe = d.entryRow.bind(d);
+  d.entryRow = (...a) => { keys.push(a[1].key); return oe(...a); };
+  d.jumpToCard(th, cx);
+  assert.equal(d.nav.thread, th.key);
+  assert.equal(d.nav.threadKind, "m");
+  tags.length = 0;
+  const n = countBubbles(d);
+  d.render(cx);
+  assert.ok(n.v >= 1, "the card is drawn in the thread");
+  const card = th.open[th.open.length - 1].key;
+  assert.ok(keys.includes(card), "the card's row is in the thread");
+  assert.equal(jumps.length, 1);
+  assert.ok(jumps[0] < d.tLast, `scrolled to the card's row (${jumps[0]}), not the end sentinel (${d.tLast})`);
+  for (const f of later.splice(0)) f();
+  assert.equal(jumps[1], jumps[0], "the retry after the layout goes to the card too");
+  assert.equal(d.tCard, null, "used once");
+  jumps.length = 0;
+  d.render(cx);
+  assert.deepEqual(jumps, [], "the next draw keeps the place");
+  // the card's answer buttons are drawn in the pane and send from there
+  const ids = [];
+  const ob = d.button.bind(d);
+  d.button = (...a) => { ids.push(a[1]); return ob(...a); };
+  d.render(cx);
+  const lead = th.open[th.open.length - 1].leader;
+  assert.ok(ids.some((x) => x.startsWith(`opt-${lead}`) || x === `ok-${lead}` || x.includes(lead)), `the card's buttons in the thread: ${ids}`);
 });

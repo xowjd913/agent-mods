@@ -120,7 +120,8 @@ test("스레드 UI: entryRow 머리줄은 그대로이고 thread 줄은 threadRo
   assert.match(row, /답글 \$\{th\.replies\}개/);
   assert.match(row, /th\.replies > 0/);
   assert.match(row, /this\.openThread\(lead, c\)/);
-  assert.match(row, /this\.openThread\(th\.key, c, "m"\)/); // #226: a lead-only thread (no message of the person before it) opens as a message thread
+  assert.match(row, /this\.jumpToCard\(th, c\)/); // #226: a lead-only thread (no message of the person before it) opens as a message thread, at its card (D)
+  assert.match(grabM("  jumpToCard(th, cx) {", "  closeThread("), /this\.openThread\(th\.key, cx, "m"\)/);
   assert.doesNotMatch(row, /#[0-9a-fA-F]{3,8}["'`]/); // no hard-coded colors
 });
 
@@ -461,11 +462,19 @@ test("msgThreads/msgStatus (#226 E): 스레드 안에서 내가 단 답글이 �
   assert.equal(I.msgStatus(fresh), "work");
 });
 
-test("rootRows: 채널에는 내 글과 그 아래 root-meta 줄, 기다리는 카드만 남는다", () => {
+test("rootRows (#226 D): 채널에는 내 글과 그 아래 root-meta 줄만 남고, 기다리는 카드는 그 글의 스레드에서 열려 있다", () => {
   const card = { key: "w|lead-a", who: "l:lead-a", ms: 40, leader: "lead-a", waiting: "decision", wait: true };
   const entries = [me("lead-a", 10, "해줘"), rep("lead-a", 20, "say"), auto("lead-a", 30, "- 핵심: x"), card];
-  const rows = I.rootRows(entries, I.msgThreads(entries));
-  assert.deepEqual(rows.map((e) => e.who), ["me", "root-meta", "l:lead-a"]);
-  assert.equal(rows[2], card);
+  const ths = I.msgThreads(entries);
+  const rows = I.rootRows(entries, ths);
+  assert.deepEqual(rows.map((e) => e.who), ["me", "root-meta"]);
+  assert.ok(ths[0].items.includes(card), "the card is a reply in its thread");
+  assert.ok(ths[0].open.includes(card), "and still open there");
+  assert.equal(I.msgStatus(ths[0]), "decision");
+  assert.deepEqual(I.MSG_CHIP.decision.slice(0, 2), ["❓", "결정 필요"]);
+  const v = I.msgThreads([...entries.slice(0, 3), { ...card, waiting: "verify" }])[0];
+  assert.equal(I.msgStatus(v), "verify");
+  assert.deepEqual(I.MSG_CHIP.verify.slice(0, 2), ["✅", "확인 필요"]);
+  assert.equal(I.msgStatus({ open: [{ waiting: "verify" }, { waiting: "decision" }] }), "decision", "결정 필요 wins");
   assert.ok(!rows.some((e) => I.isAuto(e)));
 });

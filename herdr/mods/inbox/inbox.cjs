@@ -4055,11 +4055,13 @@ function msgThreads(entries, chatLines = [], seen = {}) {
 // open message this is works now: `live.working`, also after it replied), "" (answered: an agent line came after the person's newest message in the
 // thread, `th.mine`: the root or a reply typed there), "eyes" (👀 that newest message was delivered, nothing yet), else "". The status belongs to
 // `th.mine`: a reply typed in the thread brings the chips back until its answer lands. live = {working: Set, err: Map name -> line}.
+// #226 (D): an open card names what it waits on: "decision" (❓ 결정 필요) wins over "verify" (✅ 확인 필요); "ask" is left for the auto-forward's guess.
 function msgStatus(th, live = {}) {
   if (!th) return "";
   const holds = th.holds ?? [];
   if (th.err || holds.some((n) => live?.err?.get?.(n))) return "err";
-  if (th.open?.length || th.auto?.ask) return "ask";
+  if (th.open?.length) return th.open.some((e) => e.waiting === "decision") ? "decision" : th.open.some((e) => e.waiting === "verify") ? "verify" : "ask";
+  if (th.auto?.ask) return "ask";
   if (th.auto) return "work";
   if (holds.some((n) => live?.working?.has?.(n))) return "work";
   const mine = th.mine === undefined ? (th.kind === "m" ? th.root : null) : th.mine;
@@ -4067,14 +4069,15 @@ function msgStatus(th, live = {}) {
   return mine?.status === "sent" ? "eyes" : "";
 }
 // The chip of a status: [emoji, label, colour key]; null for none.
-const MSG_CHIP = { err: ["⚠️", "오류", "blocked"], ask: ["❓", "답 기다림", "blocked"], work: ["⚙️", "작업 중", "working"], eyes: ["👀", "전달됨", "dim"] };
+const MSG_CHIP = { err: ["⚠️", "오류", "blocked"], decision: ["❓", "결정 필요", "blocked"], verify: ["✅", "확인 필요", "blocked"], ask: ["❓", "답 기다림", "blocked"], work: ["⚙️", "작업 중", "working"], eyes: ["👀", "전달됨", "dim"] };
 // What a thread's error line tells the person to do.
 const MSG_ERR_HINT = "다시 보내기 또는 터미널 확인";
 // The error line of a thread to show (its own, else the live one of an agent answering there), "" for none.
 const msgErr = (th, live = {}) => th?.err || (th?.holds ?? []).map((n) => live?.err?.get?.(n)).find(Boolean) || "";
 // #226: the channel's rows in the thread model: each of the person's messages, then a "root-meta" row under it (the reply count, the repliers, the status);
-// a reply that waits on the person (a decision / verify card) stays in the channel as its own entry; a "lead" thread's lines collapse into one thread row
-// (threadRows' shape) after its newest line; anything in no thread is drawn as before. `threads` = msgThreads().
+// a "lead" thread's lines collapse into one thread row (threadRows' shape) after its newest line; anything in no thread is drawn as before.
+// #226 (D): a card that waits on the person (결정 필요 / 최종 확인 요청) is no channel row: it lives in its thread (the root's chip says so and opens it at
+// the card); a card in no thread (none can be: every leader line has one) would still be drawn here. `threads` = msgThreads().
 function rootRows(entries, threads) {
   const at = new Map();
   for (const th of threads ?? []) for (const e of th.items) at.set(e.key, th);
@@ -4086,11 +4089,9 @@ function rootRows(entries, threads) {
     const th = at.get(e?.key);
     if (!th) { out.push(e); return; }
     if (th.kind === "m") {
-      if (th.root && e.key === th.root.key) { out.push(e); out.push({ key: `rm|${th.key}`, who: "root-meta", thread: th, ms: Number(e.ms) || 0 }); return; }
-      if (e.waiting) out.push(e);
+      if (th.root && e.key === th.root.key) { out.push(e); out.push({ key: `rm|${th.key}`, who: "root-meta", thread: th, ms: Number(e.ms) || 0 }); }
       return;
     }
-    if (e.waiting) out.push(e);
     if (lastAt.get(th.key) === i) out.push({ key: `th|${th.lead}`, who: "thread", lead: th.lead, thread: th, ms: Number(e.ms) || 0 });
   });
   return out;
