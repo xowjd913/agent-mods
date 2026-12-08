@@ -2632,6 +2632,14 @@ function shellSendResult(r) {
   return { ok: false, why, detail };
 }
 // chat:end
+// #251: who works on a message, by the name the "@" menu shows: the leader's Korean name (leaderName), soloWords("중재자") for the PO.
+const workWho = (actor, term, memo) => (actor === "po" ? soloWords("중재자") : String(actor ?? "").startsWith("l:") ? leaderName(String(actor).slice(2), term, memo) : "");
+// #251: the chip: "⚙️ <name> 작업 중", two names at most ("외 n명" for the rest), plain "⚙️ 작업 중" when no name is known. Pure.
+function workChipText(whos) {
+  const n = [...new Set((whos ?? []).map((x) => String(x ?? "").trim()).filter(Boolean))];
+  const names = n.length > 2 ? `${n.slice(0, 2).join(", ")} 외 ${n.length - 2}명` : n.join(", ");
+  return names ? `⚙️ ${names} 작업 중` : "⚙️ 작업 중";
+}
 // #226: the collector prints a short form (inbox.cjs wire): this puts back, in place, what it left out. Only a missing field is filled, so data in
 // the full form (collect(), the tests) passes unchanged.
 function fillItem(it) {
@@ -3294,11 +3302,20 @@ function threadPreview(e) {
 const CLAUDE_STOP_MS = 15 * 1000, CLAUDE_EXIT_MS = 20 * 1000, CLAUDE_BACK_MS = 30 * 1000, CLAUDE_READY_MS = 30 * 1000, CLAUDE_POLL_MS = 500, CLAUDE_REMOTE_POLLS = 15; // #188: waits (Esc -> stopped, /exit -> shell, line -> claude back, back -> ready for /PO; the screen is read 1 s apart)
 const GONE_TTL_MS = 4000, GONE_TIMEOUT_MS = 3000, GONE_READS = 2; // #192: a PO terminal is read again after 4 s; a read of 3 s gives nothing; "Claude gone" must be seen twice in a row
 const STEP_TTL_MS = 4000, STEP_TIMEOUT_MS = 3000, SUB_EVERY = 3; // #171: the step line is read again after 4 s; a `hc get` that takes 3 s gives no line; subagents are read every 3rd status poll
+// #250: terminals() and spaces() are Live (herdr.d.ts): a read during render makes every change of them (a terminal title's spinner, about every
+// 0.8 s; a status) redraw the whole inbox at once, outside the SOFT_GAP_MS gap, and a draw still being built when the next change lands is cut off by
+// the host ("This view could not be re-rendered / interrupted"). So render reads the copies its view's hostPoll (a timer) keeps; timers and click
+// handlers read the host directly (a terminal just launched is there at once). Without a copy yet (the first draw, tests) render reads the host.
+const hostSnap = { on: false, terms: null, spaces: null };
+const termsNow = () => (hostSnap.on && hostSnap.terms ? hostSnap.terms : terminals());
+const spacesNow = () => (hostSnap.on && hostSnap.spaces ? hostSnap.spaces : spaces());
+// What a draw shows of the terminals: the title without its leading spinner glyph (sessionName), no selection. A redraw is asked only when it changes.
+const termsSig = (list) => JSON.stringify((list ?? []).map((t) => { const { selection, ...r } = t ?? {}; return { ...r, title: sessionName(r.title) }; }));
 const NEW_SPACE_OK = () => window()?.platform === "macos"; // the folder picker is osascript, so the "새 스페이스" button exists only on macOS
 // A notice says "터미널(<address>)" for a solo room (there is no PO there); every other notice keeps "PO(<address>)". The same for the few fixed phrases
 // the shared blocks use ("PO 터미널", "이 PO를", "PO가").
 const soloWords = (text) => {
-  let solo = false; try { solo = soloMode(terminals()); } catch {}
+  let solo = false; try { solo = soloMode(termsNow()); } catch {}
   return solo ? String(text).replace(/중재자\(([^)]*)\)/g, "터미널($1)").replace(/중재자 터미널/g, "터미널").replace(/이 중재자를/g, "이 터미널을").replace(/중재자가/g, "터미널이").replace(/중재자 입력칸/g, "터미널 입력칸").replace(/이 중재자의/g, "이 터미널의").replace(/중재자 화면/g, "터미널 화면") : text;
 };
 // What claude-account.cjs needs of a terminal (`hc get <t> --json`): the single CLAUDE_CONFIG_DIR= token of its argv env part (nothing else of
@@ -3594,13 +3611,13 @@ const namesMemo = () => { try { return shared(NAMES_KEY) ?? {}; } catch { return
 // The shown name of a leader (by hc name): live terminal, else remembered, else the hc name.
 function shortName(leader) {
   let list = [];
-  try { list = terminals() ?? []; } catch {}
+  try { list = termsNow() ?? []; } catch {}
   return leaderName(leader, list.find((t) => t.name === leader), namesMemo());
 }
 // Remember the live names (only changes are written).
 function rememberLeaders() {
   try {
-    const next = rememberNames(namesMemo(), terminals() ?? []);
+    const next = rememberNames(namesMemo(), termsNow() ?? []);
     if (next) setShared(NAMES_KEY, next);
   } catch {}
 }
@@ -3925,7 +3942,8 @@ export default class Inbox extends View {
     // row, the dots, a picture that finished loading) is seen here and the view goes back to the bottom. A held-back redraw is let go
     // once the selection / press is over.
     cx.timer.every(PIN_TICK_MS, (cx) => this.pinTick(cx));
-    cx.timer.every(AG_POLL_MS, (cx) => this.agPoll(cx)); // #250: the agent rows are read here, not in render (see agRows)
+    this.hostPoll(null); // #250: render reads these copies, never the Live lists (see hostSnap)
+    cx.timer.every(AG_POLL_MS, (cx) => { this.hostPoll(cx); this.agPoll(cx); }); // #250: the agent rows are read here, not in render (see agRows)
     cx.timer.every(MSG_TICK_MS, (cx) => { if (this.msg && Date.now() - this.msg.at >= MSG_MS) { this.msg = null; this.softNotify(cx); } });
     cx.timer.every(DIAG_FLUSH_MS, () => this.flushDiag());
     try { // #219: Up/Down for the open "@" / "/" menu through host key bindings (see MENU_BINDINGS); once per process, never from render
@@ -3947,7 +3965,7 @@ export default class Inbox extends View {
   // usage line of an account other than the default one; `dir` is that account's folder path (null = default), never anything read from it.
   loadAccounts(cx) {
     let list = [];
-    try { list = terminals() ?? []; } catch {}
+    try { list = termsNow() ?? []; } catch {}
     this.accts ??= new Map();
     const now = Date.now();
     const hubs = new Set();
@@ -3982,7 +4000,7 @@ export default class Inbox extends View {
   poAcct(pick) {
     if (!pick || pick === PO_OTHER || !this.accts) return null;
     let list = [];
-    try { list = terminals() ?? []; } catch {}
+    try { list = termsNow() ?? []; } catch {}
     const p = poList(list).find((x) => x.id === pick);
     const e = p ? this.accts.get(acctHubKey(p.address)) : null;
     return e?.label ? e : null;
@@ -4887,7 +4905,7 @@ export default class Inbox extends View {
     try {
       const f = focused();
       const here = (panes() ?? []).filter((p) => p.tab === f?.tab); // panes() lists every tab: only the one being shown
-      const d = dockTarget(here, f, terminals() ?? []);
+      const d = dockTarget(here, f, terminals() ?? []); // a click handler: the host now, not the draw's copy
       if (d.action === "focus") run("pane.focus", { pane: d.pane });
       else run("pane.split", { direction: "right", mod: "inbox", props: { mode: "pane" }, ...(d.pane ? { pane: d.pane } : {}) });
       if (this.windowed) { try { closeOverlay(safeProps().overlay); } catch {} }
@@ -5084,7 +5102,7 @@ export default class Inbox extends View {
 
   // The live terminal of a leader: by name first, else by the address its reports carry.
   terminalOf(s) {
-    const list = terminals() ?? [];
+    const list = termsNow() ?? [];
     return list.find((t) => t.name === s.leader) ?? list.find((t) => t.address === s.terminal) ?? null;
   }
 
@@ -5093,7 +5111,7 @@ export default class Inbox extends View {
   // card (kind and wait-link only), as the contract says.
   asks() {
     const out = [];
-    const list = terminals() ?? [];
+    const list = termsNow() ?? [];
     for (const term of list) {
       const kind = leaderWait(term);
       if (!kind) continue;
@@ -6429,7 +6447,7 @@ export default class Inbox extends View {
   }
 
   // ---- PO chat: the text goes to the PO's prompt through deliver(), the same path as a panel answer.
-  liveTerms() { try { return terminals() ?? []; } catch { return []; } }
+  liveTerms() { try { return termsNow() ?? []; } catch { return []; } }
 
   // Opens, updates or closes the box menu from the text before the cursor: the "/" command list (#212) when the first word is being typed, else the "@" leader list.
   syncMenu(c) {
@@ -7261,14 +7279,14 @@ export default class Inbox extends View {
   // ---- #219: the UI mode's navigation. A sidebar (Inbox, Agents, Channels) beside one body: a channel's room, the Agents panel or the Inbox view (this.nav).
   // The live (non-remote) spaces [{id, name}]; null when the host list cannot be read (then no channel is called disconnected).
   liveSpaces() {
-    try { return (spaces() ?? []).filter((s) => !s.machine).map((s) => ({ id: String(s.id), name: String(s.name ?? s.id) })); } catch { return null; }
+    try { return (spacesNow() ?? []).filter((s) => !s.machine).map((s) => ({ id: String(s.id), name: String(s.name ?? s.id) })); } catch { return null; }
   }
   // The ids of every space the host lists (remote machines' too), for the "스페이스 연결 안 됨" mark; null when the list cannot be read, or when the channel's PO runs
   // on another machine (its space cannot be checked here, so it is never called missing).
   spaceIds(ch, terms) {
     const remote = ch?.po && (terms ?? []).some((t) => poId(t) === ch.po && String(t.address ?? "").includes("/"));
     if (remote) return null;
-    try { const all = spaces(); return all ? all.map((s) => String(s.id)) : null; } catch { return null; }
+    try { const all = spacesNow(); return all ? all.map((s) => String(s.id)) : null; } catch { return null; }
   }
   // #219: is the open thread's room the room on screen, through the #192 alias (the same compare view() makes)?
   threadInRoom(terms, pick) {
@@ -7502,7 +7520,7 @@ export default class Inbox extends View {
   }
   // ---- #241: the 스페이스 section of the chat sidebar (the Herdr sidebar's spaces list, ported). Rows come from spaces() through spacelist.js.
   // The host's space list, or null when it cannot be read.
-  spList() { try { return spaces() ?? null; } catch { return null; } }
+  spList() { try { return spacesNow() ?? null; } catch { return null; } }
   // The rows on screen, every machine's (#243), each with the channel (from the sidebar's own channel rows) a click opens. Flat: the narrow list.
   spRows(f) { return spaceRows(this.spList(), f?.rows ?? null, anySpace); }
   // #243: the host's machines (name null = this computer), or [] when they cannot be read.
@@ -7721,6 +7739,20 @@ export default class Inbox extends View {
   // #250: built by agPoll (a timer), never in render: reading terminals()/agents()/panes() in render made every terminal change (a title spinner,
   // a status) redraw the whole inbox outside the SOFT_GAP_MS gap, and the host dropped the superseded draw ("This view could not be re-rendered").
   agRows() { return this.agCache ?? []; }
+  // #250: the copies of terminals() / spaces() render reads (hostSnap); a redraw is asked only when what a draw shows of them changed.
+  hostPoll(cx) {
+    if (cx && window()?.visible === false) return; // a hidden window draws nothing; the next poll after it shows again catches up
+    let terms = null, sp = null;
+    try { terms = terminals() ?? []; } catch {}
+    try { sp = spaces() ?? []; } catch {}
+    const sig = `${terms ? termsSig(terms) : ""}\n${sp ? JSON.stringify(sp) : ""}`;
+    if (terms) this.hTerms = terms;
+    if (sp) this.hSpaces = sp;
+    if (sig === this.hSig) return;
+    const first = this.hSig === undefined;
+    this.hSig = sig;
+    if (cx && !first) this.softNotify(cx);
+  }
   // The rows as drawn (the age as its label): a redraw is asked only when this changes.
   agSigOf(rows) { return rows.map((r) => [r.address, r.label, r.depth, r.lead, r.status, r.acct, agAge(r.age), r.space, r.spaceName, r.paneless].join("\u0001")).join("\n"); }
   agPoll(cx) {
@@ -7971,7 +8003,7 @@ export default class Inbox extends View {
     const po = room ? chatTarget(terms, [], room).po : null;
     let cwd = "";
     try {
-      const sp = ch?.space ? (spaces() ?? []).find((s) => !s.machine && String(s.id) === String(ch.space)) : null; // #226: the channel's space folder first
+      const sp = ch?.space ? (spacesNow() ?? []).find((s) => !s.machine && String(s.id) === String(ch.space)) : null; // #226: the channel's space folder first
       cwd = tplCwd({ spaceFolder: sp?.folder, poCwd: po ? (terms ?? []).find((t) => t.address === po)?.cwd : "", paneCwd: po ? (panes() ?? []).find((p) => p.terminal === po)?.cwd : "", roomFolder: room ? this.roomFolders.get(room) : "" });
     } catch {}
     const p = tplLaunchInput({ template: x, task, channel: ch, cwd, space: ch?.space || (room ? poSpaceId(terms, room) : "") });
@@ -8597,7 +8629,8 @@ export default class Inbox extends View {
     for (const list of Object.values(d.poReacts ?? {})) for (const x of Array.isArray(list) ? list : []) pr.push(x);
     const ctx = { lr: d.reacts ?? [], pr, mine: reactMine(stored), turnOf };
     const work = new Map();
-    for (const [k, actors] of reactWork(raw, ctx)) work.set(k, actors.map((actor) => { const id = idOf(actor); return { actor, addr: termOf(actor, id)?.address ?? id }; }));
+    const memo = namesMemo();
+    for (const [k, actors] of reactWork(raw, ctx)) work.set(k, actors.map((actor) => { const id = idOf(actor), term = termOf(actor, id); return { actor, addr: term?.address ?? id, who: workWho(actor, term, memo) }; }));
     return { rx: reactModel(raw, ctx), work };
   }
 
@@ -8632,7 +8665,8 @@ export default class Inbox extends View {
   rxWorkPiece(t, e, v) {
     if (!v?.rxWork?.get(e.key)?.length) return null;
     const [text, full] = this.rxWorkText(v, e.key);
-    return h_flex().id(`rxw-${tlId(e.key)}`).flex_none().min_w(0).gap(5).items_center().tooltip(full || "작업 중").child(this.tag(t, "⚙️ 작업 중", "working"))
+    const label = workChipText(v.rxWork.get(e.key).map((w) => w.who));
+    return h_flex().id(`rxw-${tlId(e.key)}`).flex_none().min_w(0).gap(5).items_center().tooltip(full || label.slice(3)).child(this.tag(t, label, "working"))
       .when(Boolean(text), (el) => el.child(div().min_w(0).max_w(fz(320)).truncate().text_size(fz(11)).text_color(t.dim).child(text)));
   }
   // The picker under the message whose menu is open (right-click or the ☺ tool): the fixed set, one click each; Esc closes it.
@@ -9446,8 +9480,9 @@ export default class Inbox extends View {
     const t0 = Date.now();
     this.rOpen = t0; // #181: breadcrumb: still set when the host cut this draw off (see pinTick)
     let out;
+    hostSnap.on = true; hostSnap.terms = this.hTerms ?? null; hostSnap.spaces = this.hSpaces ?? null; // #250: this draw reads its view's copies
     try { out = this.full(cx); }
-    catch (e) { this.rOpen = 0; this.diag(`render threw: ${cutHead(String(e?.stack ?? e?.message ?? e).replace(/\s+/g, " "), 400)} (text views so far=${this.tvN ?? 0})`); throw e; } // #183: say WHAT broke the draw (it is not a "cut off")
+    catch (e) { this.rOpen = 0; this.diag(`render threw: ${cutHead(String(e?.stack ?? e?.message ?? e).replace(/\s+/g, " "), 400)} (text views so far=${this.tvN ?? 0})`); throw e; } finally { hostSnap.on = false; hostSnap.terms = null; hostSnap.spaces = null; } // #183: say WHAT broke the draw (it is not a "cut off")
     this.rOpen = 0;
     const ms = Date.now() - t0;
     if (ms >= SLOW_DRAW_MS) this.diag(`slow draw: ${ms}ms building the view (script side; ${this.tvN ?? 0} text views so far)`); // evidence for the "interrupted" warning: how long the script takes per redraw

@@ -182,7 +182,7 @@ test("main.js: solo mode hides every leader part (chips, @ menu, cards, permissi
 test("soloWords: PO(x) becomes 터미널(x) in notices only while solo", () => {
   const src = fs.readFileSync(path.join(__dirname, "../mods/inbox/main.js"), "utf8");
   const fn = src.slice(src.indexOf("const soloWords = "), src.indexOf("// The pending-question card"));
-  const make = (solo) => new Function("soloMode", "terminals", `${fn}; return soloWords;`)(() => solo, () => []);
+  const make = (solo) => new Function("soloMode", "terminals", "termsNow", `${fn}; return soloWords;`)(() => solo, () => [], () => []);
   assert.equal(make(true)("중재자(abc)에 붙여넣었어요"), "터미널(abc)에 붙여넣었어요");
   assert.equal(make(false)("중재자(abc)에 붙여넣었어요"), "중재자(abc)에 붙여넣었어요");
 });
@@ -190,7 +190,7 @@ test("soloWords: PO(x) becomes 터미널(x) in notices only while solo", () => {
 test("soloWords: the fixed phrases of the shared blocks read 터미널 in a solo room", () => {
   const src = fs.readFileSync(path.join(__dirname, "../mods/inbox/main.js"), "utf8");
   const fn = src.slice(src.indexOf("const soloWords = "), src.indexOf("// The pending-question card"));
-  const make = (solo) => new Function("soloMode", "terminals", `${fn}; return soloWords;`)(() => solo, () => []);
+  const make = (solo) => new Function("soloMode", "terminals", "termsNow", `${fn}; return soloWords;`)(() => solo, () => [], () => []);
   const sw = make(true), po = make(false);
   for (const [a, b] of [["중재자 터미널을 찾지 못했습니다", "터미널을 찾지 못했습니다"], ["이 중재자를 새로 시작하는 중입니다", "이 터미널을 새로 시작하는 중입니다"], ["중재자가 작업 중입니다 — 끝난 뒤에 누르세요", "터미널이 작업 중입니다 — 끝난 뒤에 누르세요"], ["이 중재자의 화면을 엽니다", "이 터미널의 화면을 엽니다"], ["중재자 화면을 다시 읽습니다", "터미널 화면을 다시 읽습니다"]]) {
     assert.equal(sw(a), b); assert.equal(po(a), a);
