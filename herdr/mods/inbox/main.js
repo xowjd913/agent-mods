@@ -3422,7 +3422,8 @@ const THREAD_OPEN_MS = [80, 250, 600, 1200]; // #250: when a just-opened thread 
 // follows on the next draw. A long thread (40 replies, pictures) drew every row at once, and a redraw landing on that long draw cut it off.
 const THREAD_FIRST_N = 4;
 // The rows of that first draw: the newest `n`, a waiting card, and the root `rootKey` when the full draw has it. Pure.
-const firstRows = (rows, n = THREAD_FIRST_N, rootKey = null) => (rows ?? []).filter((e, i, a) => i >= a.length - n || e.waiting || (rootKey != null && e.key === rootKey));
+// cardKey: the card jumpToCard opens the thread at, kept too, so the first draw already lands on it (not at the end, then on the card).
+const firstRows = (rows, n = THREAD_FIRST_N, rootKey = null, cardKey = null) => (rows ?? []).filter((e, i, a) => i >= a.length - n || e.waiting || (rootKey != null && e.key === rootKey) || (cardKey != null && e.key === cardKey));
 const MSG_MS = 5000; // how long a floating notice stays before it hides itself (a click hides it sooner)
 const MSG_TICK_MS = 500; // how often the notice is checked for expiry
 // #138: the chat draft file (see chatDraftWrite in inbox.cjs). A change is written after DRAFT_SAVE_MS of quiet (at most DRAFT_WAIT_MS of typing later);
@@ -9228,7 +9229,7 @@ export default class Inbox extends View {
     const cap = this.lastCap = MAX_ENTRIES + (this.moreN.get(room) ?? 0);
     const rows = all.filter((e, i) => i >= all.length - cap || e.waiting);
     const first = this.threadFirst(`m:${key}`); // #255
-    const items = groupTimeline(first ? firstRows(rows, THREAD_FIRST_N, th?.root?.key ?? null) : rows);
+    const items = groupTimeline(first ? firstRows(rows, THREAD_FIRST_N, th?.root?.key ?? null, this.tCard ?? null) : rows);
     if (all.length > rows.length) items.unshift({ who: "more", key: `more|${room}`, n: all.length - rows.length, room });
     const inb = this.nav?.section === "inbox";
     const chName = this.chCur(v).sel?.name ?? "";
