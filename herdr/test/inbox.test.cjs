@@ -2944,13 +2944,15 @@ test('대화 화면(#59): inbox mode "main"은 페인처럼 전체 메신저 화
   assert.match(tabs, /layout\.switch/);
 });
 
-test('대화 화면 전환 버튼: 터미널 모드에서는 "전체 화면", 전체 화면에서는 "터미널 모드"이고, 패널을 여는 탭만 "대화 화면"다(#77)', () => {
+test('대화 들어가는 길은 하나(#225): 전체 화면 레이아웃이 있으면 "대화" 버튼(알림 수 포함)이 전체 화면으로 바꾸고 그 화면에서는 "터미널 모드", 없으면 "대화"가 Dock을 연다', () => {
   const tabs = fs.readFileSync(path.join(__dirname, "..", "mods", "tabs-mine", "main.js"), "utf8");
-  assert.match(tabs, /\.child\(modeTarget\(\)\?\.ui \? "터미널 모드" : "전체 화면"\)/);
-  assert.match(tabs, /panelButton\("inbox-board", "대화"/);
-  assert.equal((tabs.match(/"대화"/g) || []).length, 1); // 같은 이름의 버튼이 둘이 되지 않게
+  assert.match(tabs, /\.child\(modeTarget\(\)\?\.ui \? "터미널 모드" : "대화"\)/);
+  assert.match(tabs, /enabled\.includes\("inbox-board"\) && !modeTarget\(\), el => el\.child\(panelButton\("inbox-board", "대화"/); // Dock only without a full view
+  assert.match(tabs, /!modeTarget\(\)\?\.ui && this\.inboxWaiting\(\) > 0/); // the badge rides on the switch
+  assert.doesNotMatch(tabs, /"전체 화면"\)/); // no second chat button
   assert.match(tabs, /대화 화면을 전체 화면으로 씁니다/);
   assert.match(tabs, /"mode-switch"/); // id는 그대로
+  assert.ok(tabs.indexOf('"mode-switch"') < tabs.indexOf('"settings-open"')); // sits where "대화" was, before 설정
 });
 
 // ---- 대화 화면(main): 터미널 칸이 없으므로 PO 터미널 주소로 보낸다 (review-59 R1 P2)
