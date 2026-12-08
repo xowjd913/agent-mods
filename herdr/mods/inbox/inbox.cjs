@@ -2295,6 +2295,7 @@ function timeline(room, leaders, says, mine, waits = [], now = 0) {
   // #87: the PO hook also records a leader's report that arrived as `<hc from=...>`; the report is already on the desk (card or notice), so that copy is not a bubble of the person. One report covers one such line (hcCopyOf).
   // #226 (F): a hub line that only restates a report is not drawn either (restatedSays).
   let hcCopies = new Set(), restated = new Set(); // indexes into `says`
+  const turns = []; // #259: the hook's me / say lines in file order ({pid, ms, hc (leader traffic), rec (desk record), ent (the entry drawn)}), paired below
   if (room && room !== PO_OTHER) {
     const reps = out.filter((e) => e.it).map((e) => ({ leader: e.leader, ms: e.ms, it: e.it })); // every shown report, 시작 included
     const copy = hcCopyOf(reps, says);
@@ -2303,29 +2304,54 @@ function timeline(room, leaders, says, mine, waits = [], now = 0) {
   }
   if (room && room !== PO_OTHER) for (const [n, x] of (says ?? []).entries()) {
     if (x.me) {
-      if (hcCopies.has(n)) continue;
+      if (hcCopies.has(n)) { turns.push({ me: true, pid: x.pid, ms: Number(x.ms) || 0, hc: true }); continue; }
       const k = hookKey(x.text);
       const i = sentBy.findIndex((m, j) => !taken.has(j) && tlWindow(x.ms, Number(m.ms) || 0) && tlMatches(k, m));
-      if (i >= 0) { taken.add(i); proven.add(sentBy[i]); if (x.pid) pidOf.set(sentBy[i], x.pid); if (x.pid && sentBy[i].to) about.set(x.pid, sentBy[i].to); if (x.fwd?.length) fwdOf.set(sentBy[i], x.fwd); continue; }
+      if (i >= 0) { taken.add(i); proven.add(sentBy[i]); turns.push({ me: true, pid: x.pid, ms: Number(x.ms) || 0, rec: sentBy[i] }); if (x.pid) pidOf.set(sentBy[i], x.pid); if (x.pid && sentBy[i].to) about.set(x.pid, sentBy[i].to); if (x.fwd?.length) fwdOf.set(sentBy[i], x.fwd); continue; }
       const from = x.from || hcSender(x.text);
       if (from) { // #226: a leader's line the hub received as <hc from=...> that matched no report: the leader's own (an auto-forward is a status, see msgThreads), never "나"
         const s = (leaders ?? []).find((l) => l.owner === room && l.s?.leader === from)?.s ?? { leader: from, items: [] };
         out.push({ key: `hc|${x.ms}|${from}|${x.text}`, who: `l:${from}`, ms: Number(x.ms) || 0, ts: x.ts, s, leader: from, hc: true, it: hcLineItem(x) });
+        turns.push({ me: true, pid: x.pid, ms: Number(x.ms) || 0, hc: true });
         continue;
       }
-      out.push({ key: `me|${x.ms}|${x.text}`, who: "me", id: "", at: Number(x.ms) || 0, ms: Number(x.ms) || 0, ts: x.ts, text: unwrapTags(x.text), to: "", kind: "chat", status: "sent", typed: true, ...(x.pid ? { pid: x.pid } : {}), ...(x.imgs?.length ? { imgs: x.imgs } : {}), ...(x.files?.length ? { files: x.files } : {}), ...(x.fwd?.length ? { fwd: x.fwd } : {}) });
+      const ent = { key: `me|${x.ms}|${x.text}`, who: "me", id: "", at: Number(x.ms) || 0, ms: Number(x.ms) || 0, ts: x.ts, text: unwrapTags(x.text), to: "", kind: "chat", status: "sent", typed: true, ...(x.pid ? { pid: x.pid } : {}), ...(x.imgs?.length ? { imgs: x.imgs } : {}), ...(x.files?.length ? { files: x.files } : {}), ...(x.fwd?.length ? { fwd: x.fwd } : {}) };
+      out.push(ent);
+      turns.push({ me: true, pid: x.pid, ms: ent.ms, ent });
       continue;
     }
-    if (restated.has(n)) continue; // #226 (F): only restates a report that is already the leader's reply
-    out.push({ key: `po|${x.ms}|${x.text}`, who: "po", ms: Number(x.ms) || 0, ts: x.ts, text: unwrapTags(x.text), to: x.to || "", ...(!x.to && x.pid && about.get(x.pid) ? { about: about.get(x.pid) } : {}) });
+    if (restated.has(n)) { turns.push({ pid: x.pid, ms: Number(x.ms) || 0 }); continue; } // #226 (F): only restates a report that is already the leader's reply (#259: it still answered a prompt)
+    const po = { key: `po|${x.ms}|${x.text}`, who: "po", ms: Number(x.ms) || 0, ts: x.ts, text: unwrapTags(x.text), to: x.to || "", ...(!x.to && x.pid && about.get(x.pid) ? { about: about.get(x.pid) } : {}) };
+    out.push(po);
+    turns.push({ pid: x.pid, ms: po.ms, ent: po });
   }
-  for (const x of mine ?? []) if (x.po === room) out.push({ key: `me|${x.ms}|${x.text}`, who: "me", id: x.id || "", at: Number(x.at ?? x.ms) || 0, ms: Number(x.ms) || 0, ts: x.ts, text: x.text, to: x.to || "", ...(x.tos?.length ? { tos: x.tos } : {}), kind: x.kind || "chat", ...(x.re ? { re: String(x.re) } : {}), status: proven.has(x) ? "sent" : liveStatus(x.status || "sent", x.at ?? x.ms, now), ...(x.imgs?.length ? { imgs: x.imgs } : {}), ...(x.files?.length ? { files: x.files } : {}), ...(fwdOf.get(x)?.length ? { fwd: fwdOf.get(x) } : {}), ...(pidOf.get(x) ? { pid: pidOf.get(x) } : {}) });
+  const recEnt = new Map(); // desk record -> the entry drawn for it
+  for (const x of mine ?? []) if (x.po === room) { const ent = { key: `me|${x.ms}|${x.text}`, who: "me", id: x.id || "", at: Number(x.at ?? x.ms) || 0, ms: Number(x.ms) || 0, ts: x.ts, text: x.text, to: x.to || "", ...(x.tos?.length ? { tos: x.tos } : {}), kind: x.kind || "chat", ...(x.re ? { re: String(x.re) } : {}), status: proven.has(x) ? "sent" : liveStatus(x.status || "sent", x.at ?? x.ms, now), ...(x.imgs?.length ? { imgs: x.imgs } : {}), ...(x.files?.length ? { files: x.files } : {}), ...(fwdOf.get(x)?.length ? { fwd: fwdOf.get(x) } : {}), ...(pidOf.get(x) ? { pid: pidOf.get(x) } : {}) }; out.push(ent); recEnt.set(x, ent); }
   // Two entries with the same key (the same text at the same ms) would share one element id: the later ones get a #n suffix.
   const used = new Map();
   for (const e of out) {
     const n = used.get(e.key) ?? 0;
     used.set(e.key, n + 1);
     if (n) e.key = `${e.key}#${n}`;
+  }
+  // #259: a hook `say` answers one of the person's `me` lines; the 중재자's reply goes to the thread of the one it answers (`ans` = that entry's final key). The hook gives a
+  // prompt typed while a turn runs the pid of that running turn, and the reply to the queued line comes later under a new pid with no `me` line of its own. So a say with
+  // pid P answers (a) the oldest unanswered me line of pid P, else (b) the oldest unanswered me line of a pid that already had its say (a leftover queued line), else
+  // nothing (the old placement stays). A leader's traffic (<hc>) is a line in the queue but never an answer target. A pid that never said (an interrupted turn) leaves no
+  // leftover, and a leftover older than a line that was just answered is dropped (its answer, if any, was folded into an earlier reply).
+  const waiting = [], said = new Set();
+  for (const t of turns) {
+    if (t.me) { waiting.push(t); continue; }
+    if (!t.pid) continue;
+    let i = waiting.findIndex((m) => m.pid === t.pid);
+    const direct = i >= 0;
+    if (!direct) i = waiting.findIndex((m) => m.pid && said.has(m.pid) && m.ms <= t.ms);
+    said.add(t.pid);
+    if (i < 0) continue;
+    const [m] = waiting.splice(i, 1);
+    if (direct) for (let j = waiting.length - 1; j >= 0; j--) if (waiting[j].pid !== t.pid && waiting[j].ms < m.ms) waiting.splice(j, 1);
+    const target = m.hc ? null : m.ent ?? recEnt.get(m.rec);
+    if (t.ent && target) t.ent.ans = target.key;
   }
   return out.map((e, i) => ({ e, i })).sort((a, b) => a.e.ms - b.e.ms || a.i - b.i).map((x) => x.e);
 }
@@ -4406,7 +4432,8 @@ function agentError(text) {
 // - an answer / verify / choice to a leader goes to the thread that leader last spoke in;
 // - a leader's report goes to the newest message addressed to it (to, tos, the hub's forwards) before the report; a leader no message named yet that first
 //   speaks after the newest @-less message (one for the 중재자) was routed there by the 중재자, so it goes to that message too, and stays there;
-// - a 중재자 line goes to the message it answers (`about`), else the newest @-less message; the leaders it names or addresses answer there from now on;
+// - a 중재자 line goes to the message it answers (`ans`, #259: the person's entry the hook's reply was paired with, see timeline()), else the message it is about
+//   (`about`), else the newest @-less message; the leaders it names or addresses answer there from now on;
 // - a leader line with no message before it goes to a thread of its own ("lead:<name>", kind "lead"); a 중재자 line with none stays in the channel.
 // Known limit: two messages to one leader before it answers: the answer goes to the second one.
 // -> [{key, kind: "m" | "lead", root (the person's entry, null for "lead"), lead, items (the root first), replies, repliers, last, unread, open, waiting,
@@ -4425,6 +4452,7 @@ function msgThreads(entries, chatLines = [], seen = {}) {
   const byKey = new Map(), order = [];
   const openBy = new Map(); // agent ("po" = the 중재자) -> the thread it answers in now
   const lastRoot = new Map(); // leader -> the thread it last spoke in
+  const homeOf = new Map(); // #259: entry key of the person's line -> the thread it was placed in (a 중재자 reply with `ans` follows it)
   const spoke = new Map(); // leader -> ms of its newest line
   const make = (key, kind, root, lead, ms) => { const th = { key, kind, root, lead, ms: Number(ms) || 0, items: [], targets: [] }; byKey.set(key, th); order.push(th); return th; };
   const point = (who, th) => { const cur = byKey.get(openBy.get(who)); if (!cur || cur.ms <= th.ms) openBy.set(who, th.key); };
@@ -4466,14 +4494,16 @@ function msgThreads(entries, chatLines = [], seen = {}) {
       const re = e.re ? byKey.get(String(e.re)) : null;
       if (re) {
         re.items.push(e);
+        homeOf.set(e.key, re.key);
         for (const x of tg) openBy.set(x, re.key);
         if (re.kind === "lead") openBy.set(re.lead, re.key);
         else if (toHub(e)) openBy.set("po", re.key);
         continue;
       }
-      if (["answer", "verify", "choice"].includes(e.kind) && e.to && byKey.get(lastRoot.get(e.to))) { byKey.get(lastRoot.get(e.to)).items.push(e); continue; }
+      if (["answer", "verify", "choice"].includes(e.kind) && e.to && byKey.get(lastRoot.get(e.to))) { byKey.get(lastRoot.get(e.to)).items.push(e); homeOf.set(e.key, lastRoot.get(e.to)); continue; }
       const th = make(rootKeyOf(e), "m", e, "", e.ms);
       th.items.push(e);
+      homeOf.set(e.key, th.key);
       th.targets = tg;
       for (const x of tg) openBy.set(x, th.key);
       if (toHub(e) && e.kind !== "shell") openBy.set("po", th.key);
@@ -4481,8 +4511,10 @@ function msgThreads(entries, chatLines = [], seen = {}) {
     }
     if (who === "po") {
       // #250: a 중재자 line about a leader whose newest report went elsewhere (reportHome) follows that report, not the leader's open thread.
+      // #259: the reply the hook paired with a line of the person (ans) goes to the thread that line is in, whatever line came after it (openBy "po" stays where it is).
+      const own = e.ans ? byKey.get(homeOf.get(String(e.ans))) : null;
       const ob = e.about ? byKey.get(openBy.get(e.about)) : null, lr = e.about ? byKey.get(lastRoot.get(e.about)) : null;
-      const th = (lr && ob && lr !== ob && (spoke.get(e.about) ?? -1) >= ob.ms ? lr : ob) ?? byKey.get(openBy.get("po"));
+      const th = own ?? (lr && ob && lr !== ob && (spoke.get(e.about) ?? -1) >= ob.ms ? lr : ob) ?? byKey.get(openBy.get("po"));
       if (!th) continue;
       th.items.push(e);
       if (e.to && leads.has(e.to)) openBy.set(e.to, th.key);
