@@ -49,6 +49,49 @@ function parseLines(text) {
   return out;
 }
 
+// #237: reaction lines. One emoji: a pictograph (with its variation selector, skin tone or joiner parts), a flag or a keycap. "" when `text` holds anything else.
+// Used for a react line's `emoji` and for the PO hook (a final reply that is only one emoji becomes a reaction).
+const EMOJI_ONE = /^\s*(\p{Extended_Pictographic}(?:\uFE0F|[\u{1F3FB}-\u{1F3FF}])?(?:\u200D\p{Extended_Pictographic}(?:\uFE0F|[\u{1F3FB}-\u{1F3FF}])?)*|\p{Regional_Indicator}{2}|[#*0-9]\uFE0F?\u20E3)\s*$/u;
+function loneEmoji(text) {
+  const m = EMOJI_ONE.exec(String(text ?? ""));
+  return m ? m[1] : "";
+}
+const REACT_KEEP = 200; // newest react lines kept per file
+// A leader file's {kind:"react", emoji, op: "add" | "clear"} lines (herdr-team.sh react, docs/inbox-contract.md §4): [{ts, ms, leader, emoji, op}] oldest first. They are
+// never reports (parseLines does not know the kind): no card, no notice, never unread. An "add" without a valid single emoji, or any other op, is skipped; a "clear" has no emoji.
+function parseReacts(text) {
+  const out = [];
+  for (const line of String(text ?? "").split("\n")) {
+    const s = line.trim();
+    if (!s || !s.includes('"react"')) continue;
+    let o;
+    try { o = JSON.parse(s); } catch { continue; }
+    if (!o || o.kind !== "react" || (o.op !== "add" && o.op !== "clear")) continue;
+    const ms = Date.parse(o.ts);
+    const emoji = o.op === "add" ? loneEmoji(o.emoji) : "";
+    if (!Number.isFinite(ms) || (o.op === "add" && !emoji)) continue;
+    out.push({ ts: o.ts, ms, leader: typeof o.leader === "string" ? o.leader : "", emoji, op: o.op });
+  }
+  return out.slice(-REACT_KEEP);
+}
+// A PO file's {kind:"react", emoji, op:"add", pid} lines (written by po-hook.cjs): [{ts, ms, emoji, op, pid}]; the target is the prompt with that pid. A line without a pid or a valid emoji is skipped.
+function parsePoReacts(text) {
+  const out = [];
+  for (const line of String(text ?? "").split("\n")) {
+    const s = line.trim();
+    if (!s || !s.includes('"react"')) continue;
+    let o;
+    try { o = JSON.parse(s); } catch { continue; }
+    if (!o || o.kind !== "react" || typeof o.pid !== "string" || !o.pid) continue;
+    const ms = Date.parse(o.ts);
+    const op = o.op === "clear" ? "clear" : "add";
+    const emoji = op === "add" ? loneEmoji(o.emoji) : "";
+    if (!Number.isFinite(ms) || (op === "add" && !emoji)) continue;
+    out.push({ ts: o.ts, ms, emoji, op, pid: o.pid.slice(0, 80) });
+  }
+  return out.slice(-REACT_KEEP);
+}
+
 // Marks each decision/verify line `answered: true` when a later `answered` line of the same leader closed it. An answered line names
 // the kind it answers in its body ("decision" | "verify"): it closes the latest still-open ask of that kind; with no such kind (an old
 // writer, an empty body) it closes the latest open ask of any kind, so a single answer never leaves the ask open (contract v1).
@@ -706,7 +749,7 @@ function hookLine(payload, now = Date.now()) {
 const poFile = (dir, id) => (cleanPoId(id) ? path.join(dir, NAMES.hubDir, `${cleanPoId(id)}.jsonl`) : null);
 
 // Every PO's lines: {<po id>: [lines]}. A missing folder, an unreadable or empty file, or a file not named <valid id>.jsonl is no replies.
-function readPo(dir = inboxDir()) {
+function readPo(dir = inboxDir(), reacts = null) { // #237: `reacts`, when given, is filled with {<po id>: [react lines]} from the same read
   const out = {};
   let names = [];
   try { names = fs.readdirSync(path.join(dir, NAMES.hubDir)); } catch { return out; }
@@ -714,7 +757,12 @@ function readPo(dir = inboxDir()) {
     const id = n.endsWith(".jsonl") ? n.slice(0, -6) : "";
     const file = poFile(dir, id);
     if (!file) continue;
-    try { const lines = parsePoLines(readTail(file)); if (lines.length) out[id] = lines; } catch {}
+    try {
+      const text = readTail(file);
+      const lines = parsePoLines(text);
+      if (lines.length) out[id] = lines;
+      if (reacts) { const r = parsePoReacts(text); if (r.length) reacts[id] = r; }
+    } catch {}
   }
   return out;
 }
@@ -1169,11 +1217,14 @@ function poCosts(dir = inboxDir(), cacheDir = dir) {
 function collect(dir = inboxDir()) {
   let names = [];
   try { names = fs.readdirSync(dir).filter((n) => n.endsWith(".jsonl") && n !== OLD_PO_FILE); } catch { return { at: new Date().toISOString(), dir, leaders: [], po: {}, solo: {}, soloOn: soloEnabled(dir), imgd: {}, cost: {}, models: {}, poModels: {}, root: appRoot(), names: plainNames(), profileError: PROFILE_ERROR }; }
-  const leaders = [];
+  const leaders = [], reacts = [];
   for (const n of names) {
     try {
-      const s = summarize(n.replace(/\.jsonl$/, ""), readTail(path.join(dir, n)));
+      const text = readTail(path.join(dir, n));
+      const name = n.replace(/\.jsonl$/, "");
+      const s = summarize(name, text);
       if (s.items.length) leaders.push(s);
+      for (const r of parseReacts(text)) reacts.push({ ...r, leader: r.leader || s.leader || name }); // #237: a leader's reactions (never items)
     } catch {}
   }
   leaders.sort((a, b) => (b.last?.ms ?? 0) - (a.last?.ms ?? 0));
@@ -1181,7 +1232,11 @@ function collect(dir = inboxDir()) {
   try { cost = poCosts(dir, path.join(appRoot(), "data", "inbox")); } catch {} // a failed cost read never takes the desk's data down
   let md = { models: {}, poModels: {} };
   try { md = collectModels(dir); } catch {} // a failed model read never takes the desk's data down
-  return { at: new Date().toISOString(), dir, root: appRoot(), leaders, po: readPo(dir), channels: readChannels(dir), solo: readSolo(dir), soloOn: soloEnabled(dir), imgd: imageDims(), cost, models: md.models, poModels: md.poModels, names: plainNames(), profileError: PROFILE_ERROR };
+  const poReacts = {};
+  const po = readPo(dir, poReacts);
+  let turns = {};
+  try { turns = require("./session.cjs").readTurns(dir); } catch {} // #237: when each terminal's session last began / ended a turn (the automatic 👀 / ✅)
+  return { at: new Date().toISOString(), dir, root: appRoot(), leaders, reacts, poReacts, turns, po, channels: readChannels(dir), solo: readSolo(dir), soloOn: soloEnabled(dir), imgd: imageDims(), cost, models: md.models, poModels: md.poModels, names: plainNames(), profileError: PROFILE_ERROR };
 }
 
 // #226: what `node inbox.cjs` prints. Herdr's exec keeps 8 MiB of stdout (herdr.d.ts) and a longer answer was cut, so the desk's JSON.parse failed
@@ -2209,6 +2264,7 @@ function timeline(room, leaders, says, mine, waits = [], now = 0) {
   const own = (mine ?? []).filter((m) => m.po === room);
   const sentBy = own.filter((m) => !DESK_BAD.includes(m.status)).concat(own.filter((m) => DESK_BAD.includes(m.status)));
   const proven = new Set();
+  const pidOf = new Map(); // desk record -> the prompt id of the hook line it matched (#237: a PO reaction names the prompt)
   const taken = new Set();
   const full = tlFull, core = tlCore, cut = tlCut;
   // The PO's reply to a line the desk sent to a leader (#58): the hook gives a prompt and its reply the same pid, and the prompt matched a desk
@@ -2230,20 +2286,20 @@ function timeline(room, leaders, says, mine, waits = [], now = 0) {
       if (hcCopies.has(n)) continue;
       const k = hookKey(x.text);
       const i = sentBy.findIndex((m, j) => !taken.has(j) && tlWindow(x.ms, Number(m.ms) || 0) && tlMatches(k, m));
-      if (i >= 0) { taken.add(i); proven.add(sentBy[i]); if (x.pid && sentBy[i].to) about.set(x.pid, sentBy[i].to); if (x.fwd?.length) fwdOf.set(sentBy[i], x.fwd); continue; }
+      if (i >= 0) { taken.add(i); proven.add(sentBy[i]); if (x.pid) pidOf.set(sentBy[i], x.pid); if (x.pid && sentBy[i].to) about.set(x.pid, sentBy[i].to); if (x.fwd?.length) fwdOf.set(sentBy[i], x.fwd); continue; }
       const from = x.from || hcSender(x.text);
       if (from) { // #226: a leader's line the hub received as <hc from=...> that matched no report: the leader's own (an auto-forward is a status, see msgThreads), never "나"
         const s = (leaders ?? []).find((l) => l.owner === room && l.s?.leader === from)?.s ?? { leader: from, items: [] };
         out.push({ key: `hc|${x.ms}|${from}|${x.text}`, who: `l:${from}`, ms: Number(x.ms) || 0, ts: x.ts, s, leader: from, hc: true, it: hcLineItem(x) });
         continue;
       }
-      out.push({ key: `me|${x.ms}|${x.text}`, who: "me", id: "", at: Number(x.ms) || 0, ms: Number(x.ms) || 0, ts: x.ts, text: unwrapTags(x.text), to: "", kind: "chat", status: "sent", typed: true, ...(x.imgs?.length ? { imgs: x.imgs } : {}), ...(x.files?.length ? { files: x.files } : {}), ...(x.fwd?.length ? { fwd: x.fwd } : {}) });
+      out.push({ key: `me|${x.ms}|${x.text}`, who: "me", id: "", at: Number(x.ms) || 0, ms: Number(x.ms) || 0, ts: x.ts, text: unwrapTags(x.text), to: "", kind: "chat", status: "sent", typed: true, ...(x.pid ? { pid: x.pid } : {}), ...(x.imgs?.length ? { imgs: x.imgs } : {}), ...(x.files?.length ? { files: x.files } : {}), ...(x.fwd?.length ? { fwd: x.fwd } : {}) });
       continue;
     }
     if (restated.has(n)) continue; // #226 (F): only restates a report that is already the leader's reply
     out.push({ key: `po|${x.ms}|${x.text}`, who: "po", ms: Number(x.ms) || 0, ts: x.ts, text: unwrapTags(x.text), to: x.to || "", ...(!x.to && x.pid && about.get(x.pid) ? { about: about.get(x.pid) } : {}) });
   }
-  for (const x of mine ?? []) if (x.po === room) out.push({ key: `me|${x.ms}|${x.text}`, who: "me", id: x.id || "", at: Number(x.at ?? x.ms) || 0, ms: Number(x.ms) || 0, ts: x.ts, text: x.text, to: x.to || "", ...(x.tos?.length ? { tos: x.tos } : {}), kind: x.kind || "chat", ...(x.re ? { re: String(x.re) } : {}), status: proven.has(x) ? "sent" : liveStatus(x.status || "sent", x.at ?? x.ms, now), ...(x.imgs?.length ? { imgs: x.imgs } : {}), ...(x.files?.length ? { files: x.files } : {}), ...(fwdOf.get(x)?.length ? { fwd: fwdOf.get(x) } : {}) });
+  for (const x of mine ?? []) if (x.po === room) out.push({ key: `me|${x.ms}|${x.text}`, who: "me", id: x.id || "", at: Number(x.at ?? x.ms) || 0, ms: Number(x.ms) || 0, ts: x.ts, text: x.text, to: x.to || "", ...(x.tos?.length ? { tos: x.tos } : {}), kind: x.kind || "chat", ...(x.re ? { re: String(x.re) } : {}), status: proven.has(x) ? "sent" : liveStatus(x.status || "sent", x.at ?? x.ms, now), ...(x.imgs?.length ? { imgs: x.imgs } : {}), ...(x.files?.length ? { files: x.files } : {}), ...(fwdOf.get(x)?.length ? { fwd: fwdOf.get(x) } : {}), ...(pidOf.get(x) ? { pid: pidOf.get(x) } : {}) });
   // Two entries with the same key (the same text at the same ms) would share one element id: the later ones get a #n suffix.
   const used = new Map();
   for (const e of out) {
@@ -2252,6 +2308,107 @@ function timeline(room, leaders, says, mine, waits = [], now = 0) {
     if (n) e.key = `${e.key}#${n}`;
   }
   return out.map((e, i) => ({ e, i })).sort((a, b) => a.e.ms - b.e.ms || a.i - b.i).map((x) => x.e);
+}
+// #237 reactions: the chips under a message. Three sources, one pure model (reactModel), drawn by the desk at render time (never inside the memoized timeline,
+// the automatic ones change with the clock and the live terminal):
+//  - react lines: a leader's {kind:"react"} line in its own file (herdr-team.sh react: the target is the newest message sent TO that leader at or before the line's ts),
+//    the PO hook's {kind:"react", pid} line (the target is the person's line with that prompt id); op "clear" drops every reaction that actor has on the target,
+//    the automatic 👀 / ✅ included;
+//  - automatic ones, nothing written: for the NEWEST message to a session, 👀 while the turn that began at / after it is running, ✅ when that turn ended and the
+//    session has said nothing since (a 자동 전달 is no reply); a reply (a report or a line of that session after the message) means no automatic reaction;
+//  - the person's own: a small fixed set (REACT_SET), kept in the desk's own records (REACT_KEY, main.js), never sent to any session.
+const REACT_SET = ["👍", "✅", "👀", "❤️", "🎉", "🙏"];
+const REACT_MAX = 400; // how many messages keep the person's own reactions (the oldest go first)
+const REACT_SLACK_MS = 1000; // a react line's ts has whole seconds, and the hook stamps a prompt a little after the desk pasted it
+const rxHash = (s) => { let h = 5381; for (let i = 0; i < s.length; i++) h = ((h * 33) ^ s.charCodeAt(i)) >>> 0; return h.toString(36); };
+const RX_KEYS = new WeakMap();
+// The id the person's reactions on a message are stored under: a desk record's id, else a hash of the entry key (who, time and words), stable across restarts.
+function rxKey(e) {
+  if (!e) return "";
+  if (e.id) return `m:${e.id}`;
+  let k = RX_KEYS.get(e);
+  if (k === undefined) RX_KEYS.set(e, (k = rxHash(String(e.key ?? "").replace(/#\d+$/, ""))));
+  return k;
+}
+// The stored list [{k, e: [emoji], at}] after the person toggled `emoji` on message `k` (a chip of their own clicked again removes it). An emoji outside REACT_SET changes nothing.
+// Newest-touched first and at most REACT_MAX messages are kept; a message left with none is dropped.
+function reactToggle(list, k, emoji, now = 0) {
+  const src = (Array.isArray(list) ? list : []).filter((x) => x && typeof x.k === "string" && Array.isArray(x.e));
+  if (!k || !REACT_SET.includes(emoji)) return src;
+  const old = src.find((x) => x.k === k);
+  const has = old ? old.e.includes(emoji) : false;
+  const e = has ? old.e.filter((x) => x !== emoji) : [...(old?.e ?? []), emoji];
+  const rest = src.filter((x) => x.k !== k);
+  return (e.length ? [{ k, e, at: Number(now) || 0 }, ...rest] : rest).slice(0, REACT_MAX);
+}
+// {<message id>: [emoji]} of a stored list (only emoji of REACT_SET).
+function reactMine(list) {
+  const out = {};
+  for (const x of Array.isArray(list) ? list : []) if (x && typeof x.k === "string" && Array.isArray(x.e)) { const e = x.e.filter((m) => REACT_SET.includes(m)); if (e.length) out[x.k] = e; }
+  return out;
+}
+// entries: the room's timeline. ctx: {lr: [{leader, ms, emoji, op}] (leader files), pr: [{ms, emoji, op, pid}] (PO files), mine: reactMine(...),
+//   turnOf(actor): the session of actor "po" | "l:<leader>" as {prompt, stop (ms), live ("working" | "blocked" | "idle" | "" when unknown)} or null}.
+// -> Map(entry key -> [{emoji, count, mine?, auto?}]): the automatic ones first, then in the order they were added; a message with none is absent.
+function reactModel(entries, ctx = {}) {
+  const out = new Map();
+  const list = (Array.isArray(entries) ? entries : []).filter((e) => e && e.key && !e.wait && e.who !== "sep" && e.who !== "more" && e.who !== "thread" && e.who !== "root-meta");
+  const lastReply = new Map(); // "po" | "l:<leader>" -> the newest line of that actor (an auto-forward is none)
+  const msgs = [];
+  for (const e of list) {
+    if (e.who === "me") { msgs.push(e); continue; }
+    const who = e.who === "po" || (typeof e.who === "string" && e.who.startsWith("l:")) ? e.who : "";
+    const ms = Number(e.ms) || 0;
+    if (who && e.it?.kind !== "auto" && ms > (lastReply.get(who) ?? 0)) lastReply.set(who, ms);
+  }
+  const cells = new Map(); // entry key -> {by: Map(actor -> Map(emoji -> auto)), off: Set(actor)}
+  const cell = (e) => { let c = cells.get(e.key); if (!c) cells.set(e.key, (c = { by: new Map(), off: new Set() })); return c; };
+  const namesOf = (m) => [...new Set((m.tos?.length ? m.tos : [m.to]).filter(Boolean))];
+  // the session a message went to: the leaders it names (a chat line), else the PO (the person's own line in the PO terminal, an answer, a choice)
+  const actorsOf = (m) => (m.typed || (m.kind ?? "chat") !== "chat" || !namesOf(m).length ? ["po"] : namesOf(m).map((n) => `l:${n}`));
+  // 1. the react lines, oldest first, so a "clear" followed by an "add" keeps the add
+  const events = [];
+  for (const r of ctx.lr ?? []) if (r?.leader) events.push({ ms: Number(r.ms) || 0, actor: `l:${r.leader}`, emoji: r.emoji, op: r.op, leader: r.leader });
+  for (const r of ctx.pr ?? []) if (r?.pid) events.push({ ms: Number(r.ms) || 0, actor: "po", emoji: r.emoji, op: r.op, pid: r.pid });
+  events.sort((a, b) => a.ms - b.ms);
+  for (const ev of events) {
+    let target = null;
+    if (ev.pid) target = msgs.find((m) => m.pid === ev.pid) ?? null;
+    else for (const m of msgs) if (!m.typed && namesOf(m).includes(ev.leader) && (Number(m.ms) || 0) <= ev.ms + REACT_SLACK_MS && (!target || (Number(m.ms) || 0) >= (Number(target.ms) || 0))) target = m;
+    if (!target) continue;
+    const c = cell(target);
+    if (ev.op === "clear") { c.by.delete(ev.actor); c.off.add(ev.actor); } else if (ev.emoji) { if (!c.by.has(ev.actor)) c.by.set(ev.actor, new Map()); c.by.get(ev.actor).set(ev.emoji, false); }
+  }
+  // 2. the automatic ones: only the newest message to each session (an older one was answered or passed over), and only a message that reached it
+  const newest = new Map();
+  for (const m of msgs) if (m.status === "sent") for (const a of actorsOf(m)) if (!newest.has(a) || (Number(m.ms) || 0) >= (Number(newest.get(a).ms) || 0)) newest.set(a, m);
+  for (const [actor, m] of newest) {
+    const ms = Number(m.ms) || 0;
+    const c = cell(m);
+    const t = typeof ctx.turnOf === "function" ? ctx.turnOf(actor) : null;
+    if (c.off.has(actor) || (lastReply.get(actor) ?? 0) > ms || !t || !((Number(t.prompt) || 0) >= ms - REACT_SLACK_MS)) continue; // none yet: no turn began after the message
+    // Running: the live terminal status when it is known (a turn the person interrupted fires no Stop hook, the hook times alone would show 👀 forever), else the hook times.
+    const open = t.live ? t.live === "working" || t.live === "blocked" : (Number(t.prompt) || 0) > (Number(t.stop) || 0);
+    const emoji = open ? "👀" : "✅";
+    if (!c.by.has(actor)) c.by.set(actor, new Map());
+    if (!c.by.get(actor).has(emoji)) c.by.get(actor).set(emoji, true);
+  }
+  // 3. the person's own
+  const mine = ctx.mine ?? {};
+  if (Object.keys(mine).length) for (const e of list) { const em = mine[rxKey(e)]; if (em?.length) { const c = cell(e); c.by.set("me", new Map(em.map((x) => [x, false]))); } }
+  for (const [key, c] of cells) {
+    const chips = new Map();
+    for (const [actor, set] of c.by) for (const [emoji, auto] of set) {
+      const x = chips.get(emoji) ?? { emoji, count: 0, auto: true, mine: false };
+      x.count++;
+      if (!auto) x.auto = false;
+      if (actor === "me") x.mine = true;
+      chips.set(emoji, x);
+    }
+    const arr = [...chips.values()].map((x) => ({ emoji: x.emoji, count: x.count, ...(x.mine ? { mine: true } : {}), ...(x.auto ? { auto: true } : {}) }));
+    if (arr.length) out.set(key, [...arr.filter((x) => x.auto), ...arr.filter((x) => !x.auto)]);
+  }
+  return out;
 }
 // What the person sent from the desk, one record per send (answer buttons, option chips and the chat box all go through deliver()):
 // {id, ts, ms, text (what the person wrote: "확인 완료", "1안 선택", the answer, the chat line - never the long "Panel answer" wrapper), line (what was
@@ -4807,7 +4964,7 @@ function openPath(raw, platform = process.platform) {
   if (!ok && action === "open") return { action: "reveal", ok: run("reveal", real) };
   return { action, ok };
 }
-module.exports = { PATH_CODE_LINK, pathSpans, pathUrl, pathFromUrl, linkPathsMd, openPathResolve, openPathPlan, openPathCommand, openPath, ROLES, roleOf, leaderAbove, STEP_MAX, stepLine, stepFromGet, stepTargets, subRunning, elapsedText, subBubble, subSummary, SUB_TASK_MAX, crewRows, taskId, isDoneCard, doneResult, foldRuns, foldLabel, fwdHash, fwdMarks, ROOM_W_MIN, ROOM_W_MAX, ROOM_W_KEY, roomWidth, THREAD_W_MIN, THREAD_MAIN_MIN, THREAD_W_KEY, threadWidth, soloMode, soloTerm, soloRooms, STOP_LOCK_MS, stopBlock, stopLocked, stopKey, stopWorking, hookProved, initial, cutPoint, cutHead, cutTail, wellFormed, CLIP_TEXT_MAX, clipText, bangCommand, shellIntent, SHELL_TIMEOUT_MS, SHELL_OUT_MAX, SHELL_TIMEOUT_NOTE, shellClip, shellBubble, ghAccountLabel, runShell, promptInput, promptParse, DEFAULT_NAMES, setNames, plainNames, loadNames, isAgentName, isHubTerm, isAgentTerm, labelOf, mentionRe, COST_PRICES, COST_BIG_PROMPT, COST_READ_MAX, COST_IDS, COST_CACHE, PO_SESSION_DIR, modelKey, costTokens, costUsd, costFold, costFresh, costRead, subagentFiles, poSessionFile, sessionRecord, writePoSession, readPoSession, modelName, modelBadge, modelOf, readModel, collectModels, seedSessions, SEED_MAX, MODEL_CACHE, transcriptCwd, roomFolder, roomFolders, mergeRooms, mergePoData, poCosts, costLabel, costTip, handoffFile, readHandoff, HANDOFF_MAX, RESTART_STEPS, MEDIATOR_RESTART_STEPS, RESTART_WAIT_MS, RESTART_POLL_MS, RESTART_CLEAR_MS, RESTART_MARK, restartBlock, handoffAsk, restartConfirm, restartSteps, restartNoteFresh, restartPoll, restartSendResult, restartTerm, restartSendBlock, restartClearState, restartDraft, RESTART_DRAFT_MS, restartSubmitCheck, restartClearCheck, restartClaudeTerm, restartClaudeBlock, restartClaudeConfirm, restartClaudeLine, claudeAcctDir, CLAUDE_ACCT_ID, restartClaudeSteps, shellSendResult, claudeCwdOk, RESTART_REC_MS, SEND_PROOF_BACK_MS, USAGE_FILE, USAGE_REFRESH_MS, USAGE_STALE_MS, USAGE_WARN, USAGE_TRACK_W, USAGE_TRACK_H, usageFill, usageLeft, parseUsage, usageTip, usageFileName, USAGE_STORE, USAGE_LOGIN_CACHE, USAGE_ACCTS_MAX, USAGE_STATE_TEXT, usageAccounts, usageLogins, usageSegment, usageSegText, usageAccountsTip, unwrapTags, clipLong, moreLabel, LONG_LINES, LONG_CHARS, mdText, mdBlocks, MD_ITEM, IMG_TOTAL_MAX, pruneImages, diagAppend, DIAG_MAX, appRoot, imgRel, fitImg, bubbleWidth, imgSize, imageDims, imgDir, sniffExt, saveImage, importImage, clipImage, transcriptImages, pendingImagePids, MAX_IMG_BYTES, imgOk, imgLine, splitImgs, bubbleParts, MAX_IMGS, MAX_FILES, fileLine, FILE_LINE, fileOk, fileName, splitFiles, attachParts, sizeText, fileExt, sanitizeFileName, fileDir, saveFile, importFile, pruneFiles, clipFiles, parseUriList, MAX_FILE_BYTES, FILE_TOTAL_MAX, pinStep, CUT_MS, renderCut, PIN_SLACK, JUMP_MIN, jumpShown, INPUT_MAX_LINES, quietNow, ROW_DROP_LOG, ROW_MOVE, ROW_LOG_MS, sizeFollow, TEXT_FLOOR_MAX, textFloor, decisionFoldPlan, dropHeadLine, PO_OTHER, cleanPoId, poId, poProject, poList, poFile, leaderOwner, setChannelRooms, directChannels, directRooms, INBOX_FILTERS, inboxFilter, inboxCounts, nextUnread, choosePick, composeChat, parseMention, PILL_BOT, mentionPills, PILL_KINDS, pillRepo, pillRepos, chatPills, enterIntent, needsNewline, strayBreak, imeHold, holdShown, strayHeld, editCore, strayAt, withoutAt, replacedAt, enterPending, atTextEnd, HELD_BREAK_MS, TL_GAP_MS, timeline, groupTimeline, unreadCount, roomUnread, tlMemoKey, tlRetime, seenNext, CHAT_FILTERS, filterEntries, filterCounts, decisionClosed, tlKey, tlFollow, atBottom, chatHtml, chatRecord, setChatStatus, mineNote, mineActs, ENTER_TTL_MS, liveStatus, badgeTurn, cleanText, promptTail, promptSame, PROMPT_TIMER, typingNow, workStates, typingLabel, LABEL_BLOCKED, LABEL_WORKING, LABEL_TEAM, LABEL_GRACE, selRangeOf, bubbleCap, chatColW, BUBBLE_SHARE, BUBBLE_SIDE, typingSync, leaderSaid, graceKey, busyAddrs, TYPING_GRACE_MS, statusSig, promptOptions, promptSig, inputHas, keepWaiting, snapBase, snapStep, SNAP_TTL_MS, tlId, CHAT_KINDS, CHAT_STATUS, dockTarget, decisionOptions, poRecommend, decisionLayout, decisionView, mdPlain, decisionHints, mentionQuery, slashQuery, slashMenu, SLASH_NATIVE, slashNative, TERM_PREVIEW_LINES, TERM_PREVIEW_MS, TERM_STUCK_HINT, termTail, termEscBlock, TERM_WIN_KEY, TERM_WIN_W, TERM_WIN_H, TERM_BAR_PX, TERM_WINDOW_HINT, termWindowSpec, termViewPlan, TERM_AREA_ID, termAreaPresent, slashFront, slashCommands, SLASH_BUILTIN, leaderMenu, chatTarget, parsePoLines, hookLine, readPo, markAnswered, waitingKind, leaderName, rememberNames, liveName, parseBody, toParts, escapeHtml, inlineSegs, linkLabel, linkRef, enrich, parseLines, openAsk, summarize, collect, wire, wireItem, wireLeader, WIRE_LIMIT, WIRE_IDLE_MS, WIRE_IDLE_KEEP, WIRE_OLD_MS, WIRE_OLD_KEEP, findPo, answerLine, inboxDir, KINDS, pinCall, COST_KRW_RATE, COST_KRW_NOTE, sendFollow, SEND_FOLLOW_MS, settlePick, staleDrafts, PICK_GRACE_MS, DRAFT_GRACE_MS, DRAFT_KEY_MS, draftWiped, chipErase, chipOnly, swapDraft, ROOM_DRAFTS_MAX, ROOM_ARCHIVE_DAYS, sessionBreaks, offRooms, claudeGone, entryLeader, roomLeaders, settleLeader, aliveLeaders, leaderEntries, roomWorking, REMOTE_CMD, REMOTE_POLLS, REMOTE_POLL_MS, remoteBlock, remoteScreen, remoteNote, SOLO_DIR, soloEnabled, readSolo, setSolo, SOLO_FLAG, soloFile, decisionGroups, groupAnswer, dropChat, REMOTE_DIR, remoteRecFile, termPid, procStart, bridgeState, readRemoteRec, clearRemote, markRemote, checkRemote, remoteRooms, FONT_BASE, FONT_KEY, FONT_MIN, FONT_MAX, fontOverride, fontScale, NOTICE_KINDS, isNotice, noticeText, hcSender, HC_REPORT_MS, hcMatch, hcSame, CHAT_DRAFT_FILE, DRAFT_FOCUS_MS, DRAFT_KEEP_MS, chatDraftPath, chatDraftSnap, chatDraftWrite, chatDraftRead, chatDraftPart, DRAFT_PART_STALE_MS, shellRunningText,
+module.exports = { REACT_SET, REACT_MAX, rxKey, reactToggle, reactMine, reactModel, loneEmoji, parseReacts, parsePoReacts, PATH_CODE_LINK, pathSpans, pathUrl, pathFromUrl, linkPathsMd, openPathResolve, openPathPlan, openPathCommand, openPath, ROLES, roleOf, leaderAbove, STEP_MAX, stepLine, stepFromGet, stepTargets, subRunning, elapsedText, subBubble, subSummary, SUB_TASK_MAX, crewRows, taskId, isDoneCard, doneResult, foldRuns, foldLabel, fwdHash, fwdMarks, ROOM_W_MIN, ROOM_W_MAX, ROOM_W_KEY, roomWidth, THREAD_W_MIN, THREAD_MAIN_MIN, THREAD_W_KEY, threadWidth, soloMode, soloTerm, soloRooms, STOP_LOCK_MS, stopBlock, stopLocked, stopKey, stopWorking, hookProved, initial, cutPoint, cutHead, cutTail, wellFormed, CLIP_TEXT_MAX, clipText, bangCommand, shellIntent, SHELL_TIMEOUT_MS, SHELL_OUT_MAX, SHELL_TIMEOUT_NOTE, shellClip, shellBubble, ghAccountLabel, runShell, promptInput, promptParse, DEFAULT_NAMES, setNames, plainNames, loadNames, isAgentName, isHubTerm, isAgentTerm, labelOf, mentionRe, COST_PRICES, COST_BIG_PROMPT, COST_READ_MAX, COST_IDS, COST_CACHE, PO_SESSION_DIR, modelKey, costTokens, costUsd, costFold, costFresh, costRead, subagentFiles, poSessionFile, sessionRecord, writePoSession, readPoSession, modelName, modelBadge, modelOf, readModel, collectModels, seedSessions, SEED_MAX, MODEL_CACHE, transcriptCwd, roomFolder, roomFolders, mergeRooms, mergePoData, poCosts, costLabel, costTip, handoffFile, readHandoff, HANDOFF_MAX, RESTART_STEPS, MEDIATOR_RESTART_STEPS, RESTART_WAIT_MS, RESTART_POLL_MS, RESTART_CLEAR_MS, RESTART_MARK, restartBlock, handoffAsk, restartConfirm, restartSteps, restartNoteFresh, restartPoll, restartSendResult, restartTerm, restartSendBlock, restartClearState, restartDraft, RESTART_DRAFT_MS, restartSubmitCheck, restartClearCheck, restartClaudeTerm, restartClaudeBlock, restartClaudeConfirm, restartClaudeLine, claudeAcctDir, CLAUDE_ACCT_ID, restartClaudeSteps, shellSendResult, claudeCwdOk, RESTART_REC_MS, SEND_PROOF_BACK_MS, USAGE_FILE, USAGE_REFRESH_MS, USAGE_STALE_MS, USAGE_WARN, USAGE_TRACK_W, USAGE_TRACK_H, usageFill, usageLeft, parseUsage, usageTip, usageFileName, USAGE_STORE, USAGE_LOGIN_CACHE, USAGE_ACCTS_MAX, USAGE_STATE_TEXT, usageAccounts, usageLogins, usageSegment, usageSegText, usageAccountsTip, unwrapTags, clipLong, moreLabel, LONG_LINES, LONG_CHARS, mdText, mdBlocks, MD_ITEM, IMG_TOTAL_MAX, pruneImages, diagAppend, DIAG_MAX, appRoot, imgRel, fitImg, bubbleWidth, imgSize, imageDims, imgDir, sniffExt, saveImage, importImage, clipImage, transcriptImages, pendingImagePids, MAX_IMG_BYTES, imgOk, imgLine, splitImgs, bubbleParts, MAX_IMGS, MAX_FILES, fileLine, FILE_LINE, fileOk, fileName, splitFiles, attachParts, sizeText, fileExt, sanitizeFileName, fileDir, saveFile, importFile, pruneFiles, clipFiles, parseUriList, MAX_FILE_BYTES, FILE_TOTAL_MAX, pinStep, CUT_MS, renderCut, PIN_SLACK, JUMP_MIN, jumpShown, INPUT_MAX_LINES, quietNow, ROW_DROP_LOG, ROW_MOVE, ROW_LOG_MS, sizeFollow, TEXT_FLOOR_MAX, textFloor, decisionFoldPlan, dropHeadLine, PO_OTHER, cleanPoId, poId, poProject, poList, poFile, leaderOwner, setChannelRooms, directChannels, directRooms, INBOX_FILTERS, inboxFilter, inboxCounts, nextUnread, choosePick, composeChat, parseMention, PILL_BOT, mentionPills, PILL_KINDS, pillRepo, pillRepos, chatPills, enterIntent, needsNewline, strayBreak, imeHold, holdShown, strayHeld, editCore, strayAt, withoutAt, replacedAt, enterPending, atTextEnd, HELD_BREAK_MS, TL_GAP_MS, timeline, groupTimeline, unreadCount, roomUnread, tlMemoKey, tlRetime, seenNext, CHAT_FILTERS, filterEntries, filterCounts, decisionClosed, tlKey, tlFollow, atBottom, chatHtml, chatRecord, setChatStatus, mineNote, mineActs, ENTER_TTL_MS, liveStatus, badgeTurn, cleanText, promptTail, promptSame, PROMPT_TIMER, typingNow, workStates, typingLabel, LABEL_BLOCKED, LABEL_WORKING, LABEL_TEAM, LABEL_GRACE, selRangeOf, bubbleCap, chatColW, BUBBLE_SHARE, BUBBLE_SIDE, typingSync, leaderSaid, graceKey, busyAddrs, TYPING_GRACE_MS, statusSig, promptOptions, promptSig, inputHas, keepWaiting, snapBase, snapStep, SNAP_TTL_MS, tlId, CHAT_KINDS, CHAT_STATUS, dockTarget, decisionOptions, poRecommend, decisionLayout, decisionView, mdPlain, decisionHints, mentionQuery, slashQuery, slashMenu, SLASH_NATIVE, slashNative, TERM_PREVIEW_LINES, TERM_PREVIEW_MS, TERM_STUCK_HINT, termTail, termEscBlock, TERM_WIN_KEY, TERM_WIN_W, TERM_WIN_H, TERM_BAR_PX, TERM_WINDOW_HINT, termWindowSpec, termViewPlan, TERM_AREA_ID, termAreaPresent, slashFront, slashCommands, SLASH_BUILTIN, leaderMenu, chatTarget, parsePoLines, hookLine, readPo, markAnswered, waitingKind, leaderName, rememberNames, liveName, parseBody, toParts, escapeHtml, inlineSegs, linkLabel, linkRef, enrich, parseLines, openAsk, summarize, collect, wire, wireItem, wireLeader, WIRE_LIMIT, WIRE_IDLE_MS, WIRE_IDLE_KEEP, WIRE_OLD_MS, WIRE_OLD_KEEP, findPo, answerLine, inboxDir, KINDS, pinCall, COST_KRW_RATE, COST_KRW_NOTE, sendFollow, SEND_FOLLOW_MS, settlePick, staleDrafts, PICK_GRACE_MS, DRAFT_GRACE_MS, DRAFT_KEY_MS, draftWiped, chipErase, chipOnly, swapDraft, ROOM_DRAFTS_MAX, ROOM_ARCHIVE_DAYS, sessionBreaks, offRooms, claudeGone, entryLeader, roomLeaders, settleLeader, aliveLeaders, leaderEntries, roomWorking, REMOTE_CMD, REMOTE_POLLS, REMOTE_POLL_MS, remoteBlock, remoteScreen, remoteNote, SOLO_DIR, soloEnabled, readSolo, setSolo, SOLO_FLAG, soloFile, decisionGroups, groupAnswer, dropChat, REMOTE_DIR, remoteRecFile, termPid, procStart, bridgeState, readRemoteRec, clearRemote, markRemote, checkRemote, remoteRooms, FONT_BASE, FONT_KEY, FONT_MIN, FONT_MAX, fontOverride, fontScale, NOTICE_KINDS, isNotice, noticeText, hcSender, HC_REPORT_MS, hcMatch, hcSame, CHAT_DRAFT_FILE, DRAFT_FOCUS_MS, DRAFT_KEEP_MS, chatDraftPath, chatDraftSnap, chatDraftWrite, chatDraftRead, chatDraftPart, DRAFT_PART_STALE_MS, shellRunningText,
   // #219 channels (the #219-nav block + channels.json)
   CHANNEL_NAME_MAX, channelName, cleanChannels, migrateChannels, createChannel, channelOfLeader, channelLeaders, inboxAll, spaceMissing, poSpaceId, channelRows, selectedChannel, channelStat, dedupeChannels, CHANNELS_FILE, channelsFile, readChannels, readChannelsState, writeChannels, withChannelsLock, migrateChannelsFile, addChannelFile,
   // #219: edit, delete and archive of a channel

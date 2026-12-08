@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 // PO hook: runs as a Claude Code hook (Stop, UserPromptSubmit, SubagentStart and SubagentStop) and mirrors what happens in a PO terminal onto the PO desk,
 // so the person never has to read the terminal:
-//   Stop              -> {kind:"say", text: the PO's final reply}      (a left PO bubble)
+//   Stop              -> {kind:"say", text: the PO's final reply}      (a left PO bubble); a final reply that is only one emoji -> {kind:"react", emoji, op:"add", pid} (#237: a reaction to that prompt)
 //   UserPromptSubmit  -> {kind:"me",  text: what was typed/pasted}    (a right bubble; the desk drops the ones it sent itself)
 //   a prompt with "[Image #N]" (a picture pasted in the terminal) also gets {kind:"img", pid, imgs:[<0600 files in <app root>/data/inbox/img/>]}: the prompt
 //   carries only the placeholder, so the pictures are read from the transcript (transcript_path) by a short detached worker that waits for the
@@ -101,10 +101,17 @@ function run(env = process.env, payload = readPayload(), I = null, get = termina
   if (payload?.hook_event_name === "SubagentStart" || payload?.hook_event_name === "SubagentStop") { require("./subagents.cjs").record(env, payload, now); return null; }
   // #194: which transcript this terminal's session writes (Stop / UserPromptSubmit of ANY terminal), so the desk can show the model a leader runs on. Same place as above: before the PO gate.
   try { require("./session.cjs").record(env, payload, now); } catch {}
+  // #237: when this terminal's turn began / ended (the desk's automatic 👀 and ✅ under a message), also for ANY terminal. Same file family, no `hc` call.
+  try { require("./session.cjs").recordTurn(env, payload, now); } catch {}
   I ??= require("./inbox.cjs");
   // The cheap checks come before the `hc` call: most hook runs are other events or lines with nothing to write.
-  const line = I.hookLine(payload, now);
+  let line = I.hookLine(payload, now);
   if (!line) return null;
+  // #237: a final reply that is only one emoji is a reaction to the prompt it answers (same prompt id), not a message: {kind:"react"} instead of {kind:"say"}.
+  if (line.kind === "say") {
+    const emoji = I.loneEmoji(line.text);
+    if (emoji && line.pid) line = { ts: line.ts, kind: "react", emoji, op: "add", pid: line.pid, src: "hook" };
+  }
   if (I.loadNames(env)) { I.setNames(null); return null; } // the profile (docs/inbox-contract.md §9) names the agent, the hub role and its folder; a broken one writes nothing
   const t = get(id);
   if (!t || I.isAgentName(t.name) || t.parent) return null; // a hub terminal has no name of an agent and no parent terminal
