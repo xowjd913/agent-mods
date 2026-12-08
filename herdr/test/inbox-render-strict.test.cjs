@@ -364,3 +364,33 @@ test("#226 fix 9: a Claude Code error in an auto-forward is a short ⚠️ messa
   d.entryRow(t, { key: `rm|${th.key}`, who: "root-meta", thread: th, ms: th.ms }, v, cx);
   assert.match(MAIN, /MSG_ERR_HINT = "다시 보내기 또는 터미널 확인"/);
 });
+
+test("#226 fix 10: every message header reads 'name · time' right after the name; the right side keeps the time only on a follow-up row (copy stays on hover)", async () => {
+  const { d, cx, store } = await ready("main", WAITING);
+  store.set("inbox.po", "herdr-mods");
+  d.nav = { section: "channel", channel: "herdr-mods", thread: null };
+  const v = d.view();
+  const t = {};
+  const heads = [];
+  const sides = [];
+  const oh = d.headTime.bind(d);
+  d.headTime = (tt, ms) => { heads.push(ms); return oh(tt, ms); };
+  const os = d.sideTools.bind(d);
+  d.sideTools = (tt, id, text, ms, lead) => { sides.push(ms); return os(tt, id, text, ms, lead); };
+  const L = "lead-agent-templates";
+  const rows = [
+    { key: "h-me", who: "me", head: true, ms: 11, ts: "", text: "hi", status: "sent" },
+    { key: "h-po", who: "po", head: true, ms: 12, ts: "", text: "ok", to: "" },
+    { key: "h-say", who: `l:${L}`, leader: L, head: true, it: { kind: "say", body: "yo", ms: 13, ts: "" } },
+    { key: "h-rep", who: `l:${L}`, leader: L, s: { leader: L }, head: true, it: { kind: "progress", title: "t", body: "b", ms: 14, ts: "a" } },
+  ];
+  for (const e of rows) d.entryRow(t, e, v, cx);
+  assert.deepEqual(heads, [11, 12, 13, 14], "each header row draws its time after the name");
+  assert.deepEqual(sides, [0, 0, 0, 0], "a header row has no time at the right");
+  heads.length = 0; sides.length = 0;
+  for (const e of rows) d.entryRow(t, { ...e, key: `${e.key}-f`, head: false }, v, cx);
+  assert.deepEqual(heads, [], "a follow-up row has no name line");
+  assert.deepEqual(sides, [11, 12, 13, 14], "a follow-up row keeps its time at the right");
+  assert.match(MAIN, /headTime\(t, ms\) \{\n    return ms \? div\(\)\.flex_none\(\)\.text_size\(fz\(10\.5\)\)\.text_color\(t\.dim\)\.child\(`· \$\{clock\(ms\)\}`\) : null;/);
+  d.render(cx); // the whole room still draws
+});
