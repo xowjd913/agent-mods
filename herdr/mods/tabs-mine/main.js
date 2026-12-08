@@ -1,7 +1,7 @@
 // Clone of Herdr's shipped `tabs` mod. The PRs button shows a count of PRs needing my action (collect.cjs `attention`: my open PRs with failing CI or changes requested, plus open PRs asking me to review). The layout blocks are "work-board" (mod work) and "pr-board" (mod prs); the id "work" is already a layout column. Changed: the right-panel buttons are Files, Changes, then Work and PRs (added after the stock ones). A 설정 button opens the settings window (mods/settings); the 계정 panel button moved into it.
 import { View, div, svg, image } from "gpui-kit";
 import { h_flex, ScrollHandle } from "gpui-base";
-import { spaces, panes, terminals, focused, run, notify, openOverlay, theme, window, shared, setShared, layout, settings, exec, appHome, checking, layouts, nextCommand } from "herdr";
+import { spaces, panes, terminals, focused, run, notify, openOverlay, theme, window, shared, setShared, layout, settings, exec, appHome, checking, layouts, nextCommand, updates } from "herdr";
 
 function find(node, id) {
   if (node?.id === id) return node;
@@ -427,6 +427,12 @@ export default class Tabs extends View {
         .child(modeTarget()?.ui ? "터미널 모드" : "대화")
         .when(!modeTarget()?.ui && this.inboxWaiting() > 0, (el) => el.child(div().flex_none().min_w(16).h(16).px(4).rounded(8).bg(t.blocked).flex().items_center().justify_center().text_size(10.5).font_semibold().text_color("#ffffff")
           .child(String(this.inboxWaiting()))))))
+      // #240: with Herdr's sidebar hidden (the chat layout) or absent, its brand row and footer entries live here: search, Herdr settings (update dot), add machine.
+      .when(!sidebar || Boolean(sidebar.hidden), el => el
+        .child(button("sidebar-search", svg("mods/workspace-chrome/search.svg").size(15), () => run("mod.open", { name: "picker" })).tooltip("검색"))
+        .child(button("herdr-settings", svg("mods/workspace-chrome/settings.svg").size(15), () => run("app.settings")).relative().tooltip("Herdr 설정")
+          .when(Boolean(updates()?.app?.ready), b => b.child(div().absolute().top(4).right(4).size(6).rounded_full().bg(t.accent))))
+        .child(button("machine-add", svg("mods/workspace-chrome/server.svg").size(15), () => run("mod.open", { name: "machine-add" })).tooltip("기계 추가")))
       .child(h_flex().id("settings-open").h(26).px(8).gap(5).flex_none().items_center().rounded(6).text_size(12).bg(t.chrome).text_color(t.muted)
         .hover(s => s.bg(t.hover)).on_mouse_down("left", stop).tooltip("설정 창: GitHub 계정, 설치된 모드")
         .on_click(() => { try { openOverlay(settingsWindow(shared(SETTINGS_SHARED))); } catch {} }).child(svg("mods/workspace-chrome/settings.svg").size(14)).child("설정"))

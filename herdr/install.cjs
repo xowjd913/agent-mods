@@ -486,6 +486,9 @@ function deriveUiLayout(base) {
     if (main.size) { wrap.size = main.size; delete main.size; }
     parent.children[at] = wrap;
   }
+  // #240: the chat view has its own spaces and agents, so Herdr's left sidebar stays hidden here. The terminal-mode layout keeps it.
+  // The tab bar (tabs-mine) then pads for the macOS window buttons and carries the sidebar's search, Herdr settings and add-machine entries.
+  walk(ui, (n) => { if (n.id === "sidebar") n.hidden = true; });
   delete ui.cloned_from;
   return ui;
 }

@@ -794,6 +794,17 @@ test("대화: inbox를 설치하면 main 칸만 대화(mode main)로 바뀐 -ui 
   assert.ok(mods(ui).includes("tabs-mine") && mods(ui).includes("workspace-status") && mods(ui).includes("agents"));
   assert.ok(findNode(readJson(base), "main").content.pane);
   assert.equal(ui.cloned_from, undefined);
+  // #240: 대화 레이아웃에서는 왼쪽 Herdr 사이드바를 숨기고, 터미널 모드 레이아웃의 사이드바는 그대로 둔다.
+  assert.equal(findNode(ui, "sidebar").hidden, true);
+  assert.ok(!findNode(readJson(base), "sidebar").hidden);
+});
+
+test("대화(#240): 사이드바가 숨으면 탭 줄이 검색·Herdr 설정(업데이트 점)·기계 추가 입구를 맡는다", () => {
+  const src = fs.readFileSync(path.join(__dirname, "..", "mods", "tabs-mine", "main.js"), "utf8");
+  assert.match(src, /\.when\(!sidebar \|\| Boolean\(sidebar\.hidden\)/);
+  for (const x of ['run("mod.open", { name: "picker" })', 'run("app.settings")', 'run("mod.open", { name: "machine-add" })', "updates()?.app?.ready"]) assert.ok(src.includes(x), x);
+  // 창 버튼 자리: 숨은 사이드바의 폭은 빼지 않는다.
+  assert.match(src, /sidebar\?\.hidden \? 0 :/);
 });
 
 test("대화: -ui 레이아웃에서는 오른쪽 패널의 예전 대화 블록(inbox-board)을 빼고, 그 블록이 열려 있었으면 첫 블록을 연다", () => {
