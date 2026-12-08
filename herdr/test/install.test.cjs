@@ -796,6 +796,30 @@ test("대화: inbox를 설치하면 main 칸만 대화(mode main)로 바뀐 -ui 
   assert.equal(ui.cloned_from, undefined);
 });
 
+test("대화: -ui 레이아웃에서는 오른쪽 패널의 예전 대화 블록(inbox-board)을 빼고, 그 블록이 열려 있었으면 첫 블록을 연다", () => {
+  const home = tempHome();
+  quiet(() => inst.installMods(home, false));
+  quiet(() => inst.installMods(home, { add: ["inbox"] }));
+  const base = cloneInto(home, inst.LAYOUT_NAME);
+  quiet(() => inst.applyLayout(home, true));
+  const layout = readJson(base);
+  findNode(layout, "panel-body").active = "inbox-board";
+  fs.writeFileSync(base, JSON.stringify(layout));
+  quiet(() => inst.applyLayout(home, false));
+  const body = findNode(readJson(uiFile(home)), "panel-body");
+  assert.ok(!body.children.some((k) => k.id === "inbox-board" || (k.content?.mod === "inbox" && !k.content.props?.mode)), JSON.stringify(body));
+  assert.equal(body.active, body.children[0].id);
+  assert.ok(body.children.some((k) => k.content?.mod === "work"), "다른 패널 블록은 그대로");
+  // 기본 레이아웃(터미널 모드)은 그대로 둔다.
+  const kept = findNode(readJson(base), "panel-body");
+  assert.equal(kept.active, "inbox-board");
+  assert.ok(kept.children.some((k) => k.id === "inbox-board"));
+  // 순수 함수: 넘긴 기본 레이아웃 객체도 바꾸지 않는다.
+  const before = JSON.stringify(layout);
+  inst.deriveUiLayout(layout);
+  assert.equal(JSON.stringify(layout), before);
+});
+
 test("대화: main 칸이 content.tab active인 실제 모양도 바꾼다", () => {
   const home = tempHome();
   quiet(() => inst.installMods(home, { add: ["inbox"] }));

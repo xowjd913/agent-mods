@@ -465,6 +465,12 @@ function deriveUiLayout(base) {
   if (!main) walk(ui, (n) => { if (!main && n.type === "block" && n.id === "main") main = n; });
   if (!main) return null;
   main.content = { mod: "inbox", props: { mode: "main" } };
+  // 대화 모드에서는 가운데 칸이 대화이므로, 오른쪽 패널의 예전 대화 블록(inbox-board: mode 없는 inbox)은 빼서 대화가 두 번 보이지 않게 한다.
+  const body = panelBody(ui);
+  if (body) {
+    body.children = body.children.filter((k) => !(k?.content?.mod === "inbox" && !k.content.props?.mode));
+    fixActive(body);
+  }
   // #212: under the desk, a hidden terminal area ("터미널 보기" shows it with the room's PO terminal): a small bar (닫기) over an agent block. The wrapper takes over the desk's size.
   let parent = null;
   walk(ui, (n) => { if (!parent && Array.isArray(n.children) && n.children.includes(main)) parent = n; });
