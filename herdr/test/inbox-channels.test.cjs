@@ -158,8 +158,9 @@ test("channelRows / selectedChannel / channelStat: every live room has a row, th
   assert.equal(I.selectedChannel(rows, "po1", "po2").id, "po2"); // the room picked elsewhere wins
   assert.equal(I.selectedChannel(rows, "gone", "zzz").id, "po1"); // nothing matches: the first row
   assert.equal(I.selectedChannel([], "a", "b"), null);
-  assert.deepEqual(I.channelStat(rows[0], rooms), { unread: 3, n: 1, blocked: true, off: false, live: true });
-  assert.deepEqual(I.channelStat(rows[1], rooms), { unread: 0, n: 0, blocked: false, off: false, live: false });
+  assert.deepEqual(I.channelStat(rows[0], rooms), { unread: 3, n: 1, blocked: true, off: false, live: true, remote: false });
+  assert.deepEqual(I.channelStat(rows[1], rooms), { unread: 0, n: 0, blocked: false, off: false, live: false, remote: false });
+  assert.equal(I.channelStat(rows[0], [{ ...rooms[0], remote: true }]).remote, true); // #257: the row carries its PO's remote state
 });
 
 // ---- main.js wiring (text checks: the script view cannot run outside the host)
@@ -194,6 +195,8 @@ test("#219 main.js: the sidebar rows, the missing-space badge and the create dia
   assert.match(rail, /"받은함"/);
   assert.match(rail, /"에이전트"/);
   assert.match(rail, /스페이스 연결 안 됨/);
+  assert.match(rail, /this\.navRemote\(t, st\)/); assert.match(rail, /st\.remote \? " · 원격 연결 켜짐"/); // #257
+  assert.match(body("navSlim"), /this\.navRemote\(t, st\)/);
   assert.match(rail, /openChDlg/);
   assert.match(body("openChannel"), /this\.pickPo\(ch\.po, c\)/);
   assert.match(body("openInboxItem"), /section: "inbox", channel: r\.channel, thread: r\.lead/); // #219: the Inbox row opens that leader's thread in the Inbox section

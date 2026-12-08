@@ -199,7 +199,7 @@ test("soloWords: the fixed phrases of the shared blocks read 터미널 in a solo
 
 test("remoteRestore: in a solo room it reads the screens of the solo terminals (the rooms), not the PO list", async () => {
   const src = fs.readFileSync(path.join(__dirname, "../mods/inbox/main.js"), "utf8");
-  const a = src.indexOf("  remoteRestore(cx, force = false) {"), b = src.indexOf("  // The claude process of a PO terminal", a);
+  const a = src.indexOf("  remoteRestore(cx, force = false) {"), b = src.indexOf("  // #257: the launch flag", a);
   const body = src.slice(a, b);
   const reads = [];
   const make = new Function("soloMode", "soloRooms", "poList", `return { ${body.replace(/^\s+remoteRestore\(/, "remoteRestore(")} };`);

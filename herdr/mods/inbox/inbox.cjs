@@ -1098,14 +1098,17 @@ const REMOTE_BRIDGE_MAX = 8 << 20; // the transcript's last 8 MiB are searched f
 const remoteRecFile = (dir, id) => (cleanPoId(id) ? path.join(dir, REMOTE_DIR, `${cleanPoId(id)}.json`) : null);
 // When process `pid` started, as ps prints it in the C locale (the same string for the same process, whatever the user's language), or null: not running, ps
 // failed, or Windows (no ps; there the restore is simply off and the screen stays the only source).
-function procStart(pid, platform = process.platform, psRun = null) {
+function procField(pid, field, platform, psRun) {
   const n = Number(pid);
   if (!Number.isInteger(n) || n <= 1 || platform === "win32") return null;
   try {
-    const ps = psRun ?? ((x) => require("child_process").execFileSync("ps", ["-o", "lstart=", "-p", String(x)], { timeout: 3000, stdio: ["ignore", "pipe", "ignore"], env: { ...process.env, LC_ALL: "C", LANG: "C" } }).toString("utf8"));
-    return String(ps(n)).trim() || null;
+    const ps = psRun ?? ((x, f) => require("child_process").execFileSync("ps", ["-o", `${f}=`, "-p", String(x)], { timeout: 3000, stdio: ["ignore", "pipe", "ignore"], env: { ...process.env, LC_ALL: "C", LANG: "C" } }).toString("utf8"));
+    return String(ps(n, field)).trim() || null;
   } catch { return null; }
 }
+const procStart = (pid, platform = process.platform, psRun = null) => procField(pid, "lstart", platform, psRun);
+// #257: claude was launched with --remote-control (the mediator launch flag): its bridge is on from the start, with no "on" screen line for the desk to have seen.
+const procRemoteFlag = (pid, platform = process.platform, psRun = null) => /(^|\s)--remote-control(\s|=|$)/.test(procField(pid, "args", platform, psRun) ?? "");
 // The newest bridge-session line of a transcript: "on" (it names a bridge session), "off" (empty id: a clean disconnect), "none" (no such line in the last 8 MiB).
 function bridgeState(file, max = REMOTE_BRIDGE_MAX) {
   let fd = -1;
@@ -1152,22 +1155,39 @@ function markRemote(dir, id, pid, { url = "", now = Date.now(), psRun = null, pl
   fs.renameSync(tmp, file);
   return true;
 }
-// Is remote still on for PO `id` whose claude process is `pid`? {on, why, url}. All of these must hold: a record, the same pid, the same process start time (a
-// dead pid has none), the same session, and the transcript's newest bridge-session line is not the empty one. A record that fails is deleted (it can never be true again).
+// Is remote still on for PO `id` whose claude process is `pid`? {on, why, url}. A record backs it when: the same pid, the same process start time (a dead pid has none),
+// the same session, and the transcript's newest bridge-session line is not the empty one. A record that fails is deleted (it can never be true again).
+// #257: a /clear in the same process (same pid + start) keeps its bridge, so a new session whose transcript's newest bridge line is on refreshes the record instead of
+// deleting it; and with no (or a failed) record, a process launched with --remote-control whose current transcript was written by it and shows the bridge on is on (and saved).
 function checkRemote(dir, id, pid, { psRun = null, platform = process.platform, bridge = bridgeState } = {}) {
+  const ses = readPoSession(dir, id);
+  const flagged = () => {
+    const start = procStart(pid, platform, psRun);
+    const began = Date.parse(start ?? "");
+    if (!start || !ses || !Number.isFinite(began) || !procRemoteFlag(pid, platform, psRun)) return null;
+    let mtime = 0;
+    try { mtime = fs.statSync(ses.path).mtimeMs; } catch { return null; }
+    if (mtime < began || bridge(ses.path) !== "on") return null; // an older process's transcript proves nothing about this one
+    try { markRemote(dir, id, pid, { psRun, platform }); } catch {}
+    return { on: true, why: "", url: "" };
+  };
   const rec = readRemoteRec(dir, id);
-  if (!rec) return { on: false, why: "norecord", url: "" };
-  const off = (why) => { clearRemote(dir, id); return { on: false, why, url: "" }; };
+  if (!rec) return flagged() ?? { on: false, why: "norecord", url: "" };
+  const off = (why) => { clearRemote(dir, id); return flagged() ?? { on: false, why, url: "" }; };
   if (rec.pid !== Number(pid)) return off("pid");
   const start = procStart(pid, platform, psRun);
   if (!start) return off("dead");
   if (start !== rec.start) return off("start");
-  const ses = readPoSession(dir, id);
   if (rec.sid && !ses) return off("session"); // the session record the desk saw is gone: the transcript cannot be checked
-  if (rec.sid && ses?.sid && ses.sid !== rec.sid) return off("session");
+  const url = typeof rec.url === "string" ? rec.url : "";
+  if (rec.sid && ses?.sid && ses.sid !== rec.sid) {
+    if (bridge(ses.path) !== "on") return off("session");
+    try { markRemote(dir, id, pid, { url, psRun, platform }); } catch {} // the same process after a /clear: keep the record under the new sid
+    return { on: true, why: "", url };
+  }
   // Only a non-empty newest bridge line backs the record. "none" (no line at all, or none inside the 8 MiB tail read: a disconnect may be buried further back) is not enough.
   if (ses && bridge(ses.path) !== "on") return off("bridge");
-  return { on: true, why: "", url: typeof rec.url === "string" ? rec.url : "" };
+  return { on: true, why: "", url };
 }
 // {<po id>: {usd, unknown:[model ids not in the table], sub:<sub-agent transcripts counted>, partial}} for every PO that has a session record
 // whose transcript can be read. A PO without a record (it started before the hook recorded sessions) is simply absent: nothing is shown.
@@ -4087,7 +4107,7 @@ function selectedChannel(rows, navChannel, pick) {
 // What a channel row shows: the unread count, the waiting leaders, a blocked PO and an off one, read from the room (`tabs`) of its PO.
 function channelStat(channel, tabs) {
   const tab = channel?.po ? (tabs ?? []).find((x) => x.id === channel.po) : null;
-  return { unread: tab?.unread ?? 0, n: tab?.n ?? 0, blocked: Boolean(tab?.blocked), off: Boolean(tab?.off), live: Boolean(tab) && !tab.off };
+  return { unread: tab?.unread ?? 0, n: tab?.n ?? 0, blocked: Boolean(tab?.blocked), off: Boolean(tab?.off), live: Boolean(tab) && !tab.off, remote: Boolean(tab?.remote) };
 }
 // Each channel's `po` resolved through the room alias (#192: a merged-away room follows the room it was merged into). Two channels can then share one po: keep one per
 // resolved po, preferring the channel whose own stored po is not aliased (the newest room's own record), else the first. Channels without a po are all kept, in order.

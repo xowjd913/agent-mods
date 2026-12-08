@@ -3306,7 +3306,7 @@ test("remoteScreen: 켜짐 안내 줄(실제 화면 문구)은 seen, 그 뒤에 
   assert.equal(I.remoteScreen("I will run /remote-control later\n> \n").seen, false);
 });
 // The methods of the remoteRestore flow (each its own runMethod: a method is wrapped alone).
-const restoreMethods = (src, g) => Object.assign({}, runMethod(src, "  async remoteRead(po) {", "  // Esc closes the menu", g), runMethod(src, "  remoteRestore(cx, force = false) {", "  async remotePid(po) {", g),
+const restoreMethods = (src, g) => Object.assign({}, runMethod(src, "  async remoteRead(po) {", "  // Esc closes the menu", g), runMethod(src, "  remoteRestore(cx, force = false) {", "  // #257: the launch flag", g), runMethod(src, "  remoteRecheck(cx) {", "  async remotePid(po) {", g),
   runMethod(src, "  async remotePid(po) {", "  async remoteHelper(cmd", g), runMethod(src, "  async remoteHelper(cmd", "  async remoteMark(room", g), runMethod(src, "  async remoteMark(room", "  // A panel answer: the answer line", g));
 test("remoteRestore: 시작·새로고침 때 PO마다 화면을 한 번만 읽어(보내거나 누르지 않음) 켜짐이면 안내 줄 없이 켜짐 상태로 맞춘다", async () => {
   const src = mainSrc();
@@ -3397,10 +3397,12 @@ test("checkRemote #109: pid가 이미 없으면(ps가 못 찾음) 꺼짐이고 �
   const g = rcFix(); g.mark();
   assert.deepEqual(g.check(5555), { on: false, why: "pid", url: "" }); // another pid in the terminal now
 });
-test("checkRemote #109: 세션이 바뀌었거나(/clear) 기록이 없으면 꺼짐, Windows·시작 시각을 못 읽을 때는 기록하지 않아 지금 동작(화면만)으로 남는다", () => {
+test("checkRemote #109/#257: 세션이 바뀌었는데 새 트랜스크립트의 bridge가 꺼짐·없음이면 꺼짐이고, 기록이 없으면 꺼짐, Windows·시작 시각을 못 읽을 때는 기록하지 않아 지금 동작(화면만)으로 남는다", () => {
   const f = rcFix(); f.mark();
-  I.writePoSession(f.dir, "a", { transcript_path: f.tp, session_id: "s2" }, 2);
+  const tp2 = path.join(f.dir, "s2.jsonl"); fs.writeFileSync(tp2, JSON.stringify({ type: "user" }) + "\n"); // a new session with no bridge line
+  I.writePoSession(f.dir, "a", { transcript_path: tp2, session_id: "s2" }, 2);
   assert.deepEqual(f.check(), { on: false, why: "session", url: "" });
+  assert.equal(I.readRemoteRec(f.dir, "a"), null);
   const g = rcFix();
   assert.equal(g.check().why, "norecord");
   assert.equal(I.markRemote(g.dir, "a", 4242, { psRun: g.psRun, platform: "win32" }), false);
@@ -3411,6 +3413,51 @@ test("checkRemote #109: 세션이 바뀌었거나(/clear) 기록이 없으면 �
   assert.equal(I.markRemote(g.dir, "../x", 4242, { psRun: g.psRun, platform: "darwin" }), false); // not a PO id
   assert.equal(I.procStart(1, "darwin", g.psRun), null);
   assert.equal(I.clearRemote(g.dir, "a"), false);
+});
+// #257: ps answers per field: the fake returns the start time for "lstart" and the command line for "args".
+const rcFlag = (transcriptLines = [RB_ON], args = "claude --remote-control PO") => {
+  const f = rcFix(transcriptLines);
+  const psRun = (_pid, field) => (field === "args" ? args : f.ps.out);
+  const began = Date.parse(f.ps.out);
+  const fresh = () => fs.utimesSync(f.tp, new Date(began + 60000), new Date(began + 60000)); // the process wrote the transcript after it started
+  fresh();
+  return { ...f, psRun, fresh, began, check: (pid = 4242, extra = {}) => I.checkRemote(f.dir, "a", pid, { psRun, platform: "darwin", ...extra }) };
+};
+test("checkRemote #257: --remote-control로 띄운 claude(pid 살아 있음)의 현재 트랜스크립트 bridge가 켜짐이면 기록이 없어도 켜짐이고 기록을 남긴다", () => {
+  const f = rcFlag();
+  assert.equal(I.readRemoteRec(f.dir, "a"), null);
+  assert.deepEqual(f.check(), { on: true, why: "", url: "" });
+  const rec = I.readRemoteRec(f.dir, "a");
+  assert.deepEqual({ pid: rec.pid, start: rec.start, sid: rec.sid }, { pid: 4242, start: "Tue Nov 24 12:31:42 2026", sid: "s1" });
+  assert.deepEqual(f.check(), { on: true, why: "", url: "" }); // the next check goes through the record
+  const eq = rcFlag(undefined, "claude --remote-control=PO --model x");
+  assert.equal(eq.check().on, true);
+});
+test("checkRemote #257: 플래그가 없거나(기록도 없음) bridge가 꺼짐·없음이거나 트랜스크립트가 프로세스보다 오래됐거나 ps를 못 읽으면 켜짐으로 보지 않는다", () => {
+  const plain = rcFlag(undefined, "claude --model opus");
+  assert.deepEqual(plain.check(), { on: false, why: "norecord", url: "" });
+  assert.equal(I.readRemoteRec(plain.dir, "a"), null);
+  const lookalike = rcFlag(undefined, "claude --remote-control-x PO");
+  assert.equal(lookalike.check().on, false);
+  assert.equal(rcFlag([RB_ON, RB_OFF]).check().on, false); // flag, but the newest bridge line is the empty one
+  assert.equal(rcFlag([JSON.stringify({ type: "user" })]).check().on, false); // flag, but no bridge line
+  const old = rcFlag(); fs.utimesSync(old.tp, new Date(old.began - 60000), new Date(old.began - 60000)); // a transcript an older process wrote
+  assert.equal(old.check().on, false);
+  const win = rcFlag(); assert.equal(win.check(4242, { platform: "win32" }).on, false);
+  const dead = rcFlag(); dead.ps.out = null; assert.equal(dead.check().on, false);
+  const noSes = rcFlag(); fs.unlinkSync(path.join(noSes.dir, "po-session", "a.json")); assert.equal(noSes.check().on, false);
+  assert.equal(rcFlag().check(0).on, false); // not a pid
+});
+test("checkRemote #257: 같은 프로세스에서 /clear로 세션이 바뀌어도 새 트랜스크립트의 bridge가 켜짐이면 켜짐을 이어 가고 기록의 sid를 새 세션으로 고친다", () => {
+  const f = rcFix(); f.mark();
+  const tp2 = path.join(f.dir, "s2.jsonl"); fs.writeFileSync(tp2, JSON.stringify({ type: "bridge-session", sessionId: "s2", bridgeSessionId: "cse_new" }) + "\n");
+  I.writePoSession(f.dir, "a", { transcript_path: tp2, session_id: "s2" }, 2);
+  assert.deepEqual(f.check(), { on: true, why: "", url: RC_URL });
+  const rec = I.readRemoteRec(f.dir, "a");
+  assert.equal(rec.sid, "s2"); assert.equal(rec.pid, 4242); assert.equal(rec.url, RC_URL);
+  assert.equal(f.check().on, true);
+  f.ps.out = "Wed Nov 25 09:00:00 2026"; // another process now: the record fails
+  assert.deepEqual(f.check(), { on: false, why: "start", url: "" });
 });
 test("termPid #109: hc get의 foreground가 claude일 때만 그 pid를 쓴다(셸·다른 프로세스는 null)", () => {
   const get = (fg) => ({ code: 0, stdout: JSON.stringify({ pid: 10, foreground: fg }) });
@@ -3463,6 +3510,30 @@ test("remoteRestore #109: 화면에서 줄이 밀려나도 저장된 기록이 �
   self.remoteRestore(cx, true); await Promise.all(spawned); await tick(); await tick();
   assert.equal(self.rc.has("a"), false);
   assert.equal(I.readRemoteRec(f.dir, "a"), null);
+});
+test("remoteRecheck #257: 켜짐이 아닌 방만 60초에 한 번 다시 확인하고, 켜진 방이 생겼을 때만 다시 그린다", async () => {
+  const src = mainSrc();
+  const calls = [];
+  const state = { t1: false, t2: false };
+  const g = { hc: async (a) => ({ code: 0, stdout: JSON.stringify({ foreground: { pid: a[1] === "t1" ? 11 : 22, name: "claude" } }) }),
+    exec: async (_n, a) => { calls.push(a[2]); return { code: 0, stdout: JSON.stringify({ on: state[a[2] === "a" ? "t1" : "t2"], why: "", url: "" }) }; },
+    HELPER: () => "inbox.cjs", termPid: I.termPid, soloMode: () => false, soloRooms: () => [], remoteRooms: I.remoteRooms, REMOTE_RECHECK_MS: 60000, poList: (terms) => terms.map((t) => ({ id: t.id, address: t.address })) };
+  const self = { rc: new Map([["b", { phase: "on", at: 1, url: "" }]]), rcChecked: new Set(["t1", "t2", "t3"]), rcRecheckAt: Date.now(), data: {}, liveTerms: () => [{ id: "a", address: "t1" }, { id: "b", address: "t2" }, { id: "c", address: "t4" }] };
+  Object.assign(self, restoreMethods(src, g));
+  const spawned = []; let notified = 0;
+  const cx = { spawn: (fn) => spawned.push(fn(cx)), notify: () => { notified++; } };
+  self.remoteRecheck(cx); await Promise.all(spawned);
+  assert.deepEqual(calls, []); // less than a minute since the last check
+  self.rcRecheckAt = Date.now() - 61000;
+  self.remoteRecheck(cx); await Promise.all(spawned);
+  assert.deepEqual(calls, ["a"]); // b is on already, c was never read by remoteRestore
+  assert.equal(notified, 0); assert.equal(self.rc.has("a"), false); // still off: no redraw
+  self.remoteRecheck(cx); await Promise.all(spawned);
+  assert.deepEqual(calls, ["a"]); // the interval restarted
+  state.t1 = true; self.rcRecheckAt = Date.now() - 61000; self.rc.set("a", { phase: "fail", at: 1, why: "x" });
+  self.remoteRecheck(cx); await Promise.all(spawned);
+  assert.equal(self.rc.get("a").phase, "on"); assert.equal(notified, 1);
+  assert.match(mainSrc(), /this\.remoteRestore\(cx\);\n\s*this\.remoteRecheck\(cx\);/); // the load calls it
 });
 test("원격 연결 켜기 #109: 켜짐·이미 켜짐이 확인되면 그 터미널의 claude pid를 기록하고, 화면이 끊김이면 기록을 지운 뒤 보낸다", () => {
   const src = mainSrc();

@@ -2792,7 +2792,7 @@ function selectedChannel(rows, navChannel, pick) {
 // What a channel row shows: the unread count, the waiting leaders, a blocked PO and an off one, read from the room (`tabs`) of its PO.
 function channelStat(channel, tabs) {
   const tab = channel?.po ? (tabs ?? []).find((x) => x.id === channel.po) : null;
-  return { unread: tab?.unread ?? 0, n: tab?.n ?? 0, blocked: Boolean(tab?.blocked), off: Boolean(tab?.off), live: Boolean(tab) && !tab.off };
+  return { unread: tab?.unread ?? 0, n: tab?.n ?? 0, blocked: Boolean(tab?.blocked), off: Boolean(tab?.off), live: Boolean(tab) && !tab.off, remote: Boolean(tab?.remote) };
 }
 // Each channel's `po` resolved through the room alias (#192: a merged-away room follows the room it was merged into). Two channels can then share one po: keep one per
 // resolved po, preferring the channel whose own stored po is not aliased (the newest room's own record), else the first. Channels without a po are all kept, in order.
@@ -3299,6 +3299,7 @@ function threadPreview(e) {
   return one(e?.it?.title) || one(e?.it?.head) || one(e?.it?.lead) || one(e?.it?.text) || one(e?.it?.body);
 }
 // #219-threads:end
+const REMOTE_RECHECK_MS = 60 * 1000; // #257: a room not known to be on is checked again this often (see remoteRecheck)
 const CLAUDE_STOP_MS = 15 * 1000, CLAUDE_EXIT_MS = 20 * 1000, CLAUDE_BACK_MS = 30 * 1000, CLAUDE_READY_MS = 30 * 1000, CLAUDE_POLL_MS = 500, CLAUDE_REMOTE_POLLS = 15; // #188: waits (Esc -> stopped, /exit -> shell, line -> claude back, back -> ready for /PO; the screen is read 1 s apart)
 const GONE_TTL_MS = 4000, GONE_TIMEOUT_MS = 3000, GONE_READS = 2; // #192: a PO terminal is read again after 4 s; a read of 3 s gives nothing; "Claude gone" must be seen twice in a row
 const STEP_TTL_MS = 4000, STEP_TIMEOUT_MS = 3000, SUB_EVERY = 3; // #171: the step line is read again after 4 s; a `hc get` that takes 3 s gives no line; subagents are read every 3rd status poll
@@ -3826,6 +3827,7 @@ export default class Inbox extends View {
     this.ss = new Map(); // #90: solo room (terminal address) -> the state of its "새로 시작" {phase: confirm | run | done | fail, gen, why} (see soloRow)
     this.soloAsk = false; // #90: the "혼자 모드 켜기" confirm line is open
     this.rcChecked = new Set(); // PO terminal addresses whose screen was read for the on-state (see remoteRestore)
+    this.rcRecheckAt = Date.now(); // #257: when remoteRecheck last ran (the first full check is the load itself)
     this.rc = new Map(); // room -> the state of its "원격 연결 켜기" {phase: send | on | already | unknown | fail, at, url, why, note {text, ms, bad}} (see remoteOn)
     this.rgen = 0; // numbers a restart run: a timer of an older run does nothing
     this.heldAt = 0; // the last Enter held back as a possible IME confirm (ms)
@@ -4967,6 +4969,7 @@ export default class Inbox extends View {
         this.markSeen();
         this.chMigrate(cx);
         this.remoteRestore(cx);
+        this.remoteRecheck(cx);
         if (this.drawing()) this.startWatch(cx);
       } catch (e) { if (gen === this.gen) { this.error = `불러오기 실패: ${cutHead(String(e?.message ?? e), 180)}`; this.changed = true; } }
       finally {
@@ -6302,6 +6305,25 @@ export default class Inbox extends View {
       });
     }
   }
+  // #257: the launch flag (--remote-control) and a /clear leave no "on" line on the screen, so the helper's check runs again for the rooms not known to be on, at most once a
+  // minute (the load timer calls this). Only a room that turned on redraws; a room's "off" is still only ever set by the screen (remoteRestore).
+  remoteRecheck(cx) {
+    const now = Date.now();
+    if (now - this.rcRecheckAt < REMOTE_RECHECK_MS) return;
+    this.rcRecheckAt = now;
+    const terms = this.liveTerms(), on = remoteRooms(this.rc);
+    const pos = (soloMode(terms) ? soloRooms(terms, this.data?.solo) : poList(terms)).filter((p) => this.rcChecked.has(p.address) && !on.has(p.id));
+    for (const p of pos) {
+      cx.spawn(async (c) => {
+        const pid = await this.remotePid(p.address);
+        const j = pid ? await this.remoteHelper("remote-check", p.id, String(pid)) : null;
+        const r = this.rc.get(p.id);
+        if (!j || j.on !== true || r?.phase === "send") return; // a try in progress is newer
+        this.rc.set(p.id, { ...(r ?? {}), phase: "on", at: Date.now(), url: String(j.url ?? "") || r?.url || "", why: "" });
+        try { c.notify(); } catch {}
+      });
+    }
+  }
   // The claude process of a PO terminal (`hc get`), null when it is not the foreground process or could not be read.
   async remotePid(po) {
     try { return termPid(await hc(["get", po, "--json"])); } catch { return null; }
@@ -7425,6 +7447,8 @@ export default class Inbox extends View {
     return { rows, sel, chans, total, inbox, agents, kept, keptCh, nKept, archOpen: nKept > 0 && (this.archOpen || kept.some((x) => x.id === v.pick) || keptCh.some((c) => c.id === sel?.id)) };
   }
   navBadges(t, st) { return this.roomBadges(t, st); }
+  // #257: the channel row's remote mark: the same accent text as a room's "원격" (roomRemote), in front of the badges; none unless its PO has remote on.
+  navRemote(t, st) { return st.remote ? [div().flex_none().text_size(fz(10)).text_color(t.working).tooltip("원격 연결 켜짐").child("원격")] : []; }
   // The sidebar's title row (the main screen has no top bar: its title, the waiting count, refresh and "터미널 모드" live here). `slim` = icons only.
   navTitle(t, v, slim) {
     const waiting = v.tabs.reduce((n, x) => n + x.n, 0);
@@ -7444,9 +7468,9 @@ export default class Inbox extends View {
     const chanRow = (c, st, gone, extra = {}) => {
       const on = sec === "channel" && f.sel?.id === c.id;
       return this.navRow(t, {
-        id: `ch-${c.id}`, on, faded: st.off, icon: OWN("hash"), title: c.name, click: (cx) => this.openChannel(c, cx), badges: this.navBadges(t, st), ...extra,
+        id: `ch-${c.id}`, on, faded: st.off, icon: OWN("hash"), title: c.name, click: (cx) => this.openChannel(c, cx), badges: [...this.navRemote(t, st), ...this.navBadges(t, st)], ...extra,
         sub: gone ? this.tag(t, "스페이스 연결 안 됨", "dim") : null, menu: (cx) => this.openChMenu(c, cx),
-        tip: `# ${c.name}${c.desc ? `\n${c.desc}` : ""}${c.po ? ` · po=${c.po}` : " · 중재자 없음"}${gone ? " · 스페이스가 열려 있지 않습니다(기록은 그대로 있습니다)" : ""}`,
+        tip: `# ${c.name}${c.desc ? `\n${c.desc}` : ""}${c.po ? ` · po=${c.po}` : " · 중재자 없음"}${st.remote ? " · 원격 연결 켜짐" : ""}${gone ? " · 스페이스가 열려 있지 않습니다(기록은 그대로 있습니다)" : ""}`,
       });
     };
     const withMenu = (c, st, gone, extra) => { // the row and, right under it, its right-click menu when open
@@ -7509,8 +7533,8 @@ export default class Inbox extends View {
       .child(h_flex().flex_none().justify_center().child(this.iconBtn(t, "ch-add", ICON("plus"), "새 채널 만들기 (이름과 스페이스만 정합니다)", (c) => this.openChDlg(c), { box: 26, size: 14 })))
       .children(f.chans.map(({ c, st, gone }) => this.navCell(t, {
         id: `ch-${c.id}`, on: sec === "channel" && f.sel?.id === c.id, faded: st.off, title: c.name, letter: initial(c.name), color: st.off ? t.dim : tint(t, c.id),
-        tip: `# ${c.name}${c.desc ? `\n${c.desc}` : ""}${c.po ? ` · po=${c.po}` : " · 중재자 없음"}${gone ? " · 스페이스 연결 안 됨" : ""}\n우클릭: 편집`, click: (cx) => this.openChannel(c, cx), menu: (cx) => this.openChEdit(c, cx),
-        badges: [...(gone ? [div().flex_none().text_size(fz(10)).text_color(t.dim).child("!")] : []), ...this.navBadges(t, st)] })))
+        tip: `# ${c.name}${c.desc ? `\n${c.desc}` : ""}${c.po ? ` · po=${c.po}` : " · 중재자 없음"}${st.remote ? " · 원격 연결 켜짐" : ""}${gone ? " · 스페이스 연결 안 됨" : ""}\n우클릭: 편집`, click: (cx) => this.openChannel(c, cx), menu: (cx) => this.openChEdit(c, cx),
+        badges: [...(gone ? [div().flex_none().text_size(fz(10)).text_color(t.dim).child("!")] : []), ...this.navRemote(t, st), ...this.navBadges(t, st)] })))
       .when(f.nKept > 0, (el) => el.child(this.archiveBar(t, { n: f.nKept, open: f.archOpen }, "slim")))
       .when(f.archOpen, (el) => el.children(f.keptCh.map((c) => this.navCell(t, { id: `archch-${c.id}`, on: sec === "channel" && f.sel?.id === c.id, faded: true, title: c.name, letter: initial(c.name), color: t.dim,
         tip: `보관한 채널 · ${c.name}${c.desc ? `\n${c.desc}` : ""}\n우클릭: 편집`, click: (cx) => this.openChannel(c, cx), menu: (cx) => this.openChEdit(c, cx) }))))
