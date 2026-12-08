@@ -203,3 +203,28 @@ test("#226 pills: '@lead-x' of a known leader in a 나 / 중재자 / say row dra
   d.nav = { section: "channel", channel: "herdr-mods", thread: null };
   d.render(cx); // the whole room still draws
 });
+
+test("#226 room buttons: Claude 새로 시작, 중재자 새로 시작 and 멈추기 on ONE row; no 터미널 보기; the chat box keeps them where no restart row is on screen", async () => {
+  const BUSY = [{ ...TERMS[0], status: "working" }, TERMS[1]];
+  const { d, cx, store } = await ready("main", BUSY);
+  store.set("inbox.po", "herdr-mods");
+  const ids = [];
+  const ob = d.button.bind(d);
+  d.button = (t, id, ...rest) => { ids.push(id); return ob(t, id, ...rest); };
+  const calls = [];
+  const oa = d.roomActs.bind(d);
+  d.roomActs = (t, v) => { const out = oa(t, v); calls.push(out.length); return out; };
+  d.nav = { section: "channel", channel: "herdr-mods", thread: null };
+  d.render(cx);
+  assert.ok(ids.includes("cr-open") && ids.includes("rs-open"), "the restart buttons are drawn");
+  assert.equal(ids.filter((x) => x === "chat-stop").length, 1, "멈추기 once (on the restart row)");
+  assert.deepEqual(calls, [1], "only the restart row drew the room's buttons; the chat box drew no row of its own");
+  assert.ok(!ids.includes("chat-term"), "터미널 보기 is gone");
+  assert.equal(d.actsUp, null, "the flag is read once and cleared");
+  // the restart row in its confirm phase (a box, not the button row): the chat box draws the buttons
+  ids.length = 0; calls.length = 0;
+  d.rs.set("herdr-mods", { phase: "confirm", gen: 1 });
+  d.nav = { section: "channel", channel: "herdr-mods", thread: null };
+  d.render(cx);
+  assert.equal(ids.filter((x) => x === "chat-stop").length, 1, "멈추기 once (in the chat box head)");
+});
