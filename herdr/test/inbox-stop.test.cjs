@@ -96,5 +96,6 @@ test("배선: 입력칸 Esc와 멈추기 버튼은 같은 stopPo로 가고, 글�
   assert.match(MAIN, /stopKey\(e\?\.key, \{ menu: false, text, working: stopWorking\(v\.terms, v\.pick\)/);
   assert.match(MAIN, /"chat-stop", OWN\("stop"\), "멈추기: [^"]+", \(c\) => this\.stopPo\(c\)/);
   assert.match(MAIN, /if \(!stopWorking\(v\.terms, v\.pick\)\) return null;\n    return this\.iconBtn\(t, "chat-stop"/); // #226: stopIcon (an icon in the input's toolbar)
+  assert.match(MAIN, /\.child\(h_flex\(\)\.flex_1\(\)\.min_w\(0\)\.pl\(6\)\.child\(tgt\)\)\n\s*\.when\(Boolean\(stopEl\), \(el\) => el\.child\(stopEl\)\)/); // by the send button, apart from the restart icons
   assert.equal((MAIN.match(/hc\(\["keys", po, "esc"\]\)/g) ?? []).length >= 2, true);
 });

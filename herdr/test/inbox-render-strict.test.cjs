@@ -214,7 +214,8 @@ test("#226 room buttons: Claude 새로 시작 / 중재자 새로 시작 are icon
   const ob = d.button.bind(d);
   d.button = (t, id, ...rest) => { ids.push(id); return ob(t, id, ...rest); };
   const oi = d.iconBtn.bind(d);
-  d.iconBtn = (t, id, ...rest) => { icons.push(id); return oi(t, id, ...rest); };
+  const meta = {};
+  d.iconBtn = (t, id, ...rest) => { icons.push(id); meta[id] = { path: rest[0], tip: rest[1] }; return oi(t, id, ...rest); };
   const rows = [];
   const orow = d.restartRow.bind(d);
   d.restartRow = (...a) => { const r = orow(...a); rows.push(r); return r; };
@@ -227,6 +228,13 @@ test("#226 room buttons: Claude 새로 시작 / 중재자 새로 시작 are icon
   assert.ok(rows.length > 0 && rows.every((r) => r === null), "idle: restartRow draws nothing above the input");
   assert.equal(icons.filter((x) => x === "chat-stop").length, 1, "멈추기 once (an icon in the toolbar)"); assert.ok(!ids.includes("chat-stop"), "no 멈추기 button row");
   assert.ok(!ids.includes("chat-term") && !icons.includes("chat-term"), "터미널 보기 is gone");
+  // #226 batch 2: three clearly different shapes, and each tooltip names exactly what is reset
+  assert.match(meta["cr-open"].path, /icons\/power\.svg$/);
+  assert.match(meta["rs-open"].path, /icons\/eraser\.svg$/);
+  assert.match(meta["chat-stop"].path, /icons\/stop\.svg$/);
+  assert.equal(new Set([meta["cr-open"].path, meta["rs-open"].path, meta["chat-stop"].path]).size, 3, "no two of them share an icon");
+  assert.match(meta["cr-open"].tip, /^Claude 새로 시작 \(중재자 터미널의 Claude를 끄고 다시 실행한 뒤 \/PO\)/);
+  assert.match(meta["rs-open"].tip, /^중재자 새로 시작 \(중재자의 대화를 지움: \/clear 뒤 \/PO\)/);
   // the restart in its confirm phase: its box draws above the input, the icons step aside, 멈추기 stays in the head
   ids.length = 0; icons.length = 0; rows.length = 0;
   d.rs.set("herdr-mods", { phase: "confirm", gen: 1 });

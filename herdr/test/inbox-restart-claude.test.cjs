@@ -164,8 +164,9 @@ test("shellSendResult: 종료 코드 0 + error 없음이면 성공(started:false
 
 test("main.js: 두 번째 버튼은 PO 새로 시작 옆(혼자 방 제외), 확인 상자·단계·결과를 그리고 cr 상태로 돈다", () => {
   const row = cut("  restartIcons(", "  // ---- #188"); // #226: the idle buttons are icons in the input's toolbar
-  assert.match(row, /"cr-open", "restore", "Claude 새로 시작"/);
-  assert.match(row, /"rs-open", "refresh", "중재자 새로 시작"/);
+  assert.match(row, /"cr-open", "power", "Claude 새로 시작", "중재자 터미널의 Claude를 끄고 다시 실행한 뒤 \/PO"/); // #226 batch 2: the tooltip names what is reset
+  assert.match(row, /"rs-open", "eraser", "중재자 새로 시작", "중재자의 대화를 지움: \/clear 뒤 \/PO"/);
+  assert.match(row, /`\$\{label\} \(\$\{what\}\)/); // the tooltip opens with "(what)"
   assert.match(row, /claudeRow\(/);
   assert.match(MAIN, /this\.cr = new Map\(\)/);
   const crow = cut("  claudeRow(", "  soloClear");

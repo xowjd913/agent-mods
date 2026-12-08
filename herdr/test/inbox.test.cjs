@@ -2466,7 +2466,7 @@ test("main.js: PO 새로 시작 배선 — 방별 상태, 버튼은 막힌 이�
   const src = mainSrc();
   assert.match(src, /this\.rs = new Map\(\)/);
   assert.match(src, /restartRow\(t, v, cx\) \{/);
-  assert.match(src, /"중재자 새로 시작", rsTip, k\.why, \(c\) => this\.restartOpen\(k\.room, c, k\.hand\)/); // #226: a toolbar icon, dim with the reason
+  assert.match(src, /"중재자 새로 시작", "[^"]+", rsTip, k\.why, \(c\) => this\.restartOpen\(k\.room, c, k\.hand\)/); // #226: a toolbar icon, dim with the reason
   assert.match(src, /const hand = !this\.chans\(v\.terms\)\.some\(\(x\) => x\?\.po === room && !x\.direct\)/); // #226: only a legacy /PO hub writes a note
   assert.match(src, /restartConfirm\(waiting\("decision"\), waiting\("verify"\), r\.hand\)/);
   assert.match(src, /"새로 시작", \(c\) => this\.restartRun\(room, po, room, c, r\.hand\)/);

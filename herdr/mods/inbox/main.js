@@ -5354,19 +5354,21 @@ export default class Inbox extends View {
   // row above the input; fresh elements per call. Only while the room's restart is idle: its confirm / steps / result boxes still draw above the input
   // (restartRow / soloRow). A blocked one is dim, says why in its tooltip and does nothing. None in a thread's input (that goes to the leader) or in a
   // room whose terminal is closed (its "새 세션 시작" row).
+  // #226 batch 2: two clearly different shapes by what they do — "power" (quit the Claude process and run it again) and "eraser" (/clear: wipe the
+  // conversation, the process stays); the tooltip starts with exactly what is reset, in parentheses. 멈추기 (a stop square) sits apart, by the send button.
   restartIcons(t, v) {
     if (!v.pick || v.pick === PO_OTHER || this.nav?.thread) return [];
-    const icon = (id, path, label, tip, why, go, primary = false) => this.iconBtn(t, id, OWN(path), why ? `${label} — ${why}` : `${label}: ${tip}`, (c) => { if (!why) go(c); }, { box: 26, size: 14, color: why ? t.dim : primary ? t.working : t.muted });
+    const icon = (id, path, label, what, tip, why, go, primary = false) => this.iconBtn(t, id, OWN(path), `${label} (${what})${why ? ` — ${why}` : `: ${tip}`}`, (c) => { if (!why) go(c); }, { box: 26, size: 14, color: why ? t.dim : primary ? t.working : t.muted });
     if (v.solo) {
       const k = this.soloCtx(v);
       if (!k || k.r) return [];
-      return [icon("ss-open", "restore", "새로 시작", "이 터미널에 /clear를 보내 Claude의 대화를 비웁니다(방의 기록은 남습니다)", k.why, (c) => this.soloOpen(k.room, c))];
+      return [icon("ss-open", "eraser", "새로 시작", "이 터미널의 대화만 지움: /clear", "Claude는 그대로 두고 대화를 비웁니다(방의 기록은 남습니다)", k.why, (c) => this.soloOpen(k.room, c))];
     }
     const k = this.restartCtx(v);
     if (!k || (!k.po && k.offRoom) || k.r || k.cr) return [];
-    const out = [icon("cr-open", "restore", "Claude 새로 시작", "이 터미널의 Claude를 종료하고, 같은 터미널에서 새 대화로 다시 실행한 뒤 /PO를 보냅니다(맥락이 꼬였거나 커졌을 때. 역할 라벨·원격 연결 유지)", k.cwhy, (c) => this.claudeOpen(k.room, c), k.gone)];
-    const rsTip = k.hand ? "중재자에게 인수인계 노트를 쓰게 한 뒤 /clear 하고 /PO로 다시 시작합니다" : "중재자에게 /clear 를 보내 대화를 비우고 /PO로 다시 시작합니다(대화 기록은 채널에 남습니다)";
-    if (!k.gone) out.push(icon("rs-open", "refresh", "중재자 새로 시작", rsTip, k.why, (c) => this.restartOpen(k.room, c, k.hand))); // #192: none in a gone room (no Claude to restart)
+    const out = [icon("cr-open", "power", "Claude 새로 시작", "중재자 터미널의 Claude를 끄고 다시 실행한 뒤 /PO", "같은 터미널에서 새 대화로 다시 켭니다(맥락이 꼬였거나 커졌을 때, Claude가 꺼졌을 때. 역할 라벨·원격 연결 유지)", k.cwhy, (c) => this.claudeOpen(k.room, c), k.gone)];
+    const rsTip = k.hand ? "먼저 중재자에게 인수인계 노트를 쓰게 합니다. Claude는 끄지 않습니다" : "Claude는 끄지 않고 대화만 비웁니다(대화 기록은 채널에 남습니다)";
+    if (!k.gone) out.push(icon("rs-open", "eraser", "중재자 새로 시작", "중재자의 대화를 지움: /clear 뒤 /PO", rsTip, k.why, (c) => this.restartOpen(k.room, c, k.hand))); // #192: none in a gone room (no Claude to restart)
     return out;
   }
   restartRow(t, v, cx) {
@@ -6564,8 +6566,8 @@ export default class Inbox extends View {
           .child(this.iconBtn(t, "chat-slash", OWN("slash"), off ? ROOM_OFF_WHY : "중재자의 / 명령을 고릅니다", (c) => { if (!off) this.openMenu("/", c); }, { box: 26, size: 14, color: off ? t.dim : t.muted }))
           .child(this.iconBtn(t, "chat-attach", OWN("paperclip"), off ? ROOM_OFF_WHY : "그림이나 다른 파일(PDF·문서·로그 등, 20 MB까지)을 골라 붙입니다. Cmd+V로 붙여넣거나 채팅 화면 어디에든 끌어다 놓아도 됩니다. 보내면 중재자가 파일을 열어 봅니다", (c) => { if (!off) this.pickPics(c); }, { box: 26, size: 14, color: off ? t.dim : t.muted }))
           .children(this.restartIcons(t, v)) // #226: Claude 새로 시작 / 중재자 새로 시작 beside the attach icon (in an off room too: Claude 새로 시작 brings it back)
-          .when(Boolean(stopEl), (el) => el.child(stopEl)) // #226: 멈추기 (while the 중재자 works)
           .child(h_flex().flex_1().min_w(0).pl(6).child(tgt))
+          .when(Boolean(stopEl), (el) => el.child(stopEl)) // #226: 멈추기 (while the 중재자 works), by the send button: apart from the restart icons
           .child(div().id("chat-send").flex_none().size(fz(28)).rounded(14).flex().items_center().justify_center().bg(off ? t.hover : t.solid).cursor_pointer().on_mouse_down("left", stop)
             .on_click((_e, c) => { if (!off) this.sendChat(c); }).tooltip(off ? ROOM_OFF_WHY : `${v.solo ? "보내기" : "중재자에 보내기"} — ${tip}`)
             .child(svg(OWN("send")).size(fz(14)).text_color(off ? t.dim : t.solid_foreground).flex_none()))));

@@ -180,7 +180,7 @@ test("main.js wiring: closed off room gets the 새 세션 시작 row; a gone roo
   assert.match(load, /"room-folders"\]/); // ONE helper call for every room, off the render path (polled, cached)
   assert.match(MAIN, /this\.loadRoomFolders\?\.\(cx, terms\)/);
   const restart = MAIN.slice(MAIN.indexOf("  restartIcons(t, v) {"), MAIN.indexOf("  restartRow(t, v, cx) {")); // #226: the toolbar icons
-  assert.match(restart, /if \(!k\.gone\) out\.push\(icon\("rs-open", "refresh", "중재자 새로 시작"/);
+  assert.match(restart, /if \(!k\.gone\) out\.push\(icon\("rs-open", "eraser", "중재자 새로 시작"/);
   assert.match(restart, /k\.cwhy, \(c\) => this\.claudeOpen\(k\.room, c\), k\.gone\)/);
 });
 

@@ -264,7 +264,7 @@ test("main.js: the solo 새로 시작 sends only /clear, the enable button confi
   assert.match(flow, /restartClearCheck\(await this\.soloMe\(room\), clr\.at\) === "text"/);
   const row = src.slice(src.indexOf("  soloCtx(v) {"), src.indexOf("  // ---- \"원격 연결 켜기\""));
   assert.match(row, /restartBlock\(\{ po, status: st, running: r\?\.phase === "run" \}\)/); // greyed with a reason while working / blocked
-  assert.match(src, /"ss-open", "restore", "새로 시작", "[^"]+", k\.why, \(c\) => this\.soloOpen\(k\.room, c\)/); // #226: a toolbar icon, dim with the reason
+  assert.match(src, /"ss-open", "eraser", "새로 시작", "[^"]+", "[^"]+", k\.why, \(c\) => this\.soloOpen\(k\.room, c\)/); // #226: a toolbar icon, dim with the reason
   assert.match(row, /"ss-go", "비우기"/);
   const hint = src.slice(src.indexOf("  poHint(t, v = null) {"), src.indexOf("  // #69: the \"working\" dot"));
   assert.match(hint, /모든 Claude 터미널의 프롬프트가 이 컴퓨터에 저장됩니다/);
