@@ -3573,3 +3573,10 @@ test("#206 모든 계정: main.js는 계정이 있을 때만 계정별 줄을 �
   assert.match(src, /usageAllLine\(t, segs, acct\) \{/);
   assert.match(src, /\.tooltip\(usageAccountsTip\(/);
 });
+
+test("#226: 첫 줄(머리줄)의 시각은 이름 바로 옆 '· 시각'이고, 이어진 줄만 오른쪽 끝에 시각을 둔다", () => {
+  const MAIN = fs.readFileSync(path.join(__dirname, "../mods/inbox/main.js"), "utf8");
+  assert.match(MAIN, /headTime\(t, ms\) \{\n\s*return ms \? div\(\)[^\n]*text_color\(t\.dim\)\.child\(`· \$\{clock\(ms\)\}`\) : null;/);
+  assert.ok((MAIN.match(/this\.headTime\(t, /g) ?? []).length >= 4, "나·PO·리더 줄과 카드 머리줄");
+  assert.equal((MAIN.match(/this\.sideTools\(t, id, [^)]*e\.(it\.)?ms[,)]/g) ?? []).filter((m) => !/e\.head \? 0 :/.test(m)).length, 0, "머리줄은 오른쪽 시각을 비운다");
+});

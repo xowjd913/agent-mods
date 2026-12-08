@@ -3929,7 +3929,7 @@ function threadsRetime(threads, now) {
   return (threads ?? []).map((th) => (th.items.some((e) => made(e) && e.ms !== t)
     ? { ...th, items: th.items.filter((e) => !made(e)).concat(th.items.filter(made).map((e) => ({ ...e, ms: t }))) } : th));
 }
-// #226 (the Buzz model): the channel shows only the person's own messages; what the agents do about one attaches to it as flat replies (its thread).
+// #226 (the thread model): the channel shows only the person's own messages; what the agents do about one attaches to it as flat replies (its thread).
 // A message's thread key: its desk record id, else a short hash of its timeline key (a line typed into the hub terminal has no id).
 function rootKeyOf(e) {
   if (e?.id) return String(e.id);
@@ -4064,7 +4064,7 @@ const MSG_CHIP = { err: ["⚠️", "오류", "blocked"], ask: ["❓", "답 기�
 const MSG_ERR_HINT = "다시 보내기 또는 터미널 확인";
 // The error line of a thread to show (its own, else the live one of an agent answering there), "" for none.
 const msgErr = (th, live = {}) => th?.err || (th?.holds ?? []).map((n) => live?.err?.get?.(n)).find(Boolean) || "";
-// #226: the channel's rows in the Buzz model: each of the person's messages, then a "root-meta" row under it (the reply count, the repliers, the status);
+// #226: the channel's rows in the thread model: each of the person's messages, then a "root-meta" row under it (the reply count, the repliers, the status);
 // a reply that waits on the person (a decision / verify card) stays in the channel as its own entry; a "lead" thread's lines collapse into one thread row
 // (threadRows' shape) after its newest line; anything in no thread is drawn as before. `threads` = msgThreads().
 function rootRows(entries, threads) {

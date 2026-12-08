@@ -108,7 +108,7 @@ test("스레드 UI: view 는 대화 화면의 전체 채널에서만 묶고 thre
   assert.match(vw, /this\.mained && !solo && pick/);
   assert.match(vw, /this\.roomThreads\(pick, this\.tlMemo\?\.key, raw, mineIn, sn\)/); // #219: through the per-room cache (shared with the Inbox)
   assert.match(grabM("  roomThreads(id, tlKey, entries, mineIn, sn) {", "  // The live terminal of a leader"), /out: threadsOf\(typeof entries === "function" \? entries\(\) : entries, mineIn\.filter\(\(m\) => m\?\.po === id\), sn\)/);
-  assert.match(vw, /if \(filter === "all" && !who\) keep = rootRows\(keep, roots\)/); // #226 (the Buzz model): the channel shows the person's messages, the replies sit in their threads
+  assert.match(vw, /if \(filter === "all" && !who\) keep = rootRows\(keep, roots\)/); // #226 (the thread model): the channel shows the person's messages, the replies sit in their threads
   assert.match(vw, /this\.roomRoots\(pick, this\.tlMemo\?\.key, raw, mineIn, snM\)/);
   assert.match(vw, /entries, threads, roots, asks:/);
 });
@@ -125,7 +125,7 @@ test("스레드 UI: entryRow 머리줄은 그대로이고 thread 줄은 threadRo
 });
 
 test("스레드 UI: threadView 는 ← 채널, 상태, 들여다보기, entryRow 로 그린 글, 자기 입력창을 가진다", () => {
-  const tv = grabM("  threadView(t, v, cx) {", "  // #226 (the Buzz model): a message's thread");
+  const tv = grabM("  threadView(t, v, cx) {", "  // #226 (the thread model): a message's thread");
   assert.match(tv, /← 채널/);
   assert.match(tv, /this\.closeThread\(c\)/);
   assert.match(tv, /this\.peek\(s\)/);
@@ -221,7 +221,7 @@ test("스레드 UI: 스레드는 열린 방(threadRoom)을 기억하고 다른 �
 });
 
 test("스레드 UI: 스레드 목록은 방 타임라인처럼 개수를 자르고 이전 보기를 둔다", () => {
-  const tv = grabM("  threadView(t, v, cx) {", "  // #226 (the Buzz model): a message's thread");
+  const tv = grabM("  threadView(t, v, cx) {", "  // #226 (the thread model): a message's thread");
   assert.match(tv, /MAX_ENTRIES \+ \(this\.moreN\.get\(room\) \?\? 0\)/);
   assert.match(tv, /who: "more", key: `more\|\$\{room\}`, n: all\.length - rows\.length, room/);
   assert.match(tv, /e\.waiting\)/);
@@ -320,7 +320,7 @@ test("스레드 UI: 받은함은 왼쪽 목록 + 오른쪽 스레드(받은함 �
 });
 
 test("스레드 UI: 받은함에서 연 스레드의 머리줄은 '스레드 · #채널' 이고 좁을 때만 ← 받은함 이 있다; 입력 위에 고정 @리더 칩", () => {
-  const tv = grabM("  threadView(t, v, cx) {", "  // #226 (the Buzz model): a message's thread");
+  const tv = grabM("  threadView(t, v, cx) {", "  // #226 (the thread model): a message's thread");
   assert.match(tv, /this\.nav\?\.section === "inbox"/);
   assert.match(tv, /스레드\$\{chName \? ` · #\$\{chName\}` : ""\}/);
   assert.match(tv, /inb && !this\.inboxWide\(\)/);
@@ -357,7 +357,7 @@ test("#225 새 id와 상태 필드가 소스에 있다", () => {
   assert.match(MAIN, /\.slice\(0, 3\)\.map\(\(x\) => div\(\)/); // leader avatars in the channel header
 });
 
-// #226 (the Buzz model): msgThreads attaches the agents' lines to the person's message they answer.
+// #226 (the thread model): msgThreads attaches the agents' lines to the person's message they answer.
 const po = (ms, text = "ok", extra = {}) => ({ key: `po|${ms}`, who: "po", ms, text, to: "", ...extra });
 const auto = (lead, ms, body, extra = {}) => ({ key: `hc|${lead}|${ms}`, who: `l:${lead}`, ms, hc: true, leader: lead, it: { kind: "auto", ms, title: `[${lead}] 자동 전달`, body }, ...extra });
 const mOf = (ths) => ths.filter((t) => t.kind === "m");

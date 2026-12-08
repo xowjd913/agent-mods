@@ -290,10 +290,10 @@ test("#226 thread follow: an open thread's list goes to its end when opened, aft
   assert.match(MAIN, /if \(th \|\| mt\) \{ this\.tSentAt = this\.sentAt2; this\.tJump = true; \}/, "a send from an open thread sets the thread's follow");
 });
 
-// #226 (the Buzz model): the fixture's PO log starts with the person's own message (09:10); every later line of the leader answers it
+// #226 (the thread model): the fixture's PO log starts with the person's own message (09:10); every later line of the leader answers it
 const rootOf = (v) => (v.roots ?? []).find((x) => x.kind === "m");
 
-test("#226 Buzz channel: only the person's message and its meta row (plus the card still waiting) are drawn; the replies sit in the thread", async () => {
+test("#226 thread model, channel: only the person's message and its meta row (plus the card still waiting) are drawn; the replies sit in the thread", async () => {
   const { d, cx, store } = await ready("main", WAITING);
   store.set("inbox.po", "herdr-mods");
   d.nav = { section: "channel", channel: "herdr-mods", thread: null };
@@ -315,7 +315,7 @@ test("#226 Buzz channel: only the person's message and its meta row (plus the ca
   assert.ok(metas.length >= 1, "the meta row is drawn");
 });
 
-test("#226 Buzz thread: a message's thread draws the message, the replies as messages, 자동 전달 as one muted line (never a bubble / 나)", async () => {
+test("#226 thread model, thread: a message's thread draws the message, the replies as messages, 자동 전달 as one muted line (never a bubble / 나)", async () => {
   const { d, cx, store } = await ready("main", WAITING);
   store.set("inbox.po", "herdr-mods");
   d.nav = { section: "channel", channel: "herdr-mods", thread: null };
