@@ -33,7 +33,7 @@ test("the helper block is identical in main.js and inbox.cjs", () => {
 
 test("wiring: a grip before the pane, the pane and the bubble cap use the dragged width, drag in the window mouse move, saved on release, read in init", () => {
   assert.match(MAIN, /this\.threadW = \(\(\) => \{ try \{ return shared\(THREAD_W_KEY\) \?\? null; \}/);
-  assert.match(MAIN, /\.child\(this\.threadGrip\(t\)\)[^\n]*\n\s*\.child\(v_flex\(\)\.id\("thread-pane"\)\.flex_none\(\)\.w\(this\.threadWidthNow\(\)\)/);
+  assert.match(MAIN, /\.child\(this\.threadGrip\(t\)\)[^\n]*\n\s*\.child\(this\.shellPanel\(t, "thread-pane", this\.threadView\(t, v, cx\), this\.threadWidthNow\(\)\)\)/);
   assert.match(MAIN, /id\("thread-grip"\)[^\n]*cursor_col_resize\(\)/);
   assert.match(MAIN, /pointer\(e, cx\) \{\n    if \(this\.rdrag\) \{ this\.roomDrag\(e, cx\); return; \}\n    if \(this\.tdrag\) \{ this\.threadDrag\(e, cx\); return; \}/);
   assert.match(MAIN, /pointerUp\(cx, e\) \{\n    if \(this\.rdrag\) \{ this\.roomDragEnd\(cx\); return; \}\n    if \(this\.tdrag\) \{ this\.threadDragEnd\(cx\); return; \}/);
