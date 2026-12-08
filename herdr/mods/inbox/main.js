@@ -250,13 +250,20 @@ function pillRepo(links) {
   for (const [k, c] of n) if (c > hi) { best = k; hi = c; }
   return best;
 }
-function chatPills(md, { names = [], repo = "" } = {}) {
+// Every repo ("owner/name") the given GitHub links point at, in first-seen order. Pure.
+function pillRepos(links) {
+  const out = [];
+  for (const l of links ?? []) { const m = /^https?:\/\/(?:www\.)?github\.com\/([\w.-]+\/[\w.-]+)\//i.exec(String(l ?? "")); if (m && !out.includes(m[1])) out.push(m[1]); }
+  return out;
+}
+function chatPills(md, { names = [], repo = "", repos = [] } = {}) {
   const src = String(md ?? "");
   const known = [...new Set((names ?? []).map((x) => String(x ?? "")).filter((x) => /^[\w.-]{2,}$/.test(x)))].sort((a, b) => b.length - a.length);
   const rp = /^[\w.-]+\/[\w.-]+$/.test(String(repo ?? "")) ? String(repo) : "";
+  const byName = new Map([...(repos ?? []), rp].map((x) => String(x ?? "")).filter((x) => /^[\w.-]+\/[\w.-]+$/.test(x)).map((x) => [x.split("/")[1].toLowerCase(), x])); // "name#N" -> its repo (the main one wins)
   const kindOf = (w) => (PILL_SHA.test(w) ? "sha" : PILL_BRANCH.test(w) ? "branch" : PILL_VERSION.test(w) ? "version" : PILL_TERM.test(w) ? "term" : "");
   const esc = (x) => x.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-  const word = new RegExp(`(?<![\\w#&/@.~-])(?:#(?<issue>\\d{1,6})(?!\\w)|(?<path>(?:[\\w.-]+\\/)+[\\w-][\\w.-]*\\.[A-Za-z]{1,6}(?::\\d{1,7}){0,2})(?![\\w/-])|(?<branch>(?:feature|feat|fix|hotfix|bugfix|release|chore|docs|refactor)\\/[A-Za-z0-9._/-]*[A-Za-z0-9_])(?![\\w/-])|(?<version>v\\d+\\.\\d+(?:\\.\\d+)?(?:-[0-9A-Za-z]+(?:\\.[0-9A-Za-z]+)*)?)(?![\\w.-]*\\w)|(?<sha>[0-9a-f]{7,40})(?![\\w-])|(?<term>t\\d[a-z]{2})(?![\\w-])${known.length ? `|(?<mention>${known.map(esc).join("|")})(?![\\w-])` : ""})`, "g");
+  const word = new RegExp(`(?<![\\w#&/@.~-])(?:(?<ref>(?:[\\w.-]+\\/)?[\\w.-]*[A-Za-z][\\w.-]*)#(?<refn>\\d{1,6})(?!\\w)|#(?<issue>\\d{1,6})(?!\\w)|(?<path>(?:[\\w.-]+\\/)+[\\w-][\\w.-]*\\.[A-Za-z]{1,6}(?::\\d{1,7}){0,2})(?![\\w/-])|(?<branch>(?:feature|feat|fix|hotfix|bugfix|release|chore|docs|refactor)\\/[A-Za-z0-9._/-]*[A-Za-z0-9_])(?![\\w/-])|(?<version>v\\d+\\.\\d+(?:\\.\\d+)?(?:-[0-9A-Za-z]+(?:\\.[0-9A-Za-z]+)*)?)(?![\\w.-]*\\w)|(?<sha>[0-9a-f]{7,40})(?![\\w-])|(?<term>t\\d[a-z]{2})(?![\\w-])${known.length ? `|(?<mention>${known.map(esc).join("|")})(?![\\w-])` : ""})`, "g");
   const spans = [];
   let out = "", fence = false;
   const put = (text, kind, from = 0, len = text.length) => { if (kind) spans.push({ start: out.length + from, end: out.length + from + len, kind }); out += text; };
@@ -290,7 +297,8 @@ function chatPills(md, { names = [], repo = "" } = {}) {
         out += seg.slice(at, m.index);
         at = m.index + m[0].length;
         const g = m.groups;
-        if (g.issue) put(m[0], "issue");
+        if (g.ref) { const full = g.ref.includes("/") ? g.ref : byName.get(g.ref.toLowerCase()); if (full) put(`[${m[0]}](https://github.com/${full}/issues/${g.refn})`, "issue", 1, m[0].length); else out += m[0]; }
+        else if (g.issue) { if (rp) put(`[${m[0]}](https://github.com/${rp}/issues/${g.issue})`, "issue", 1, m[0].length); else put(m[0], "issue"); }
         else if (g.sha) { if (PILL_SHA.test(g.sha)) put(rp ? `[\`${g.sha}\`](https://github.com/${rp}/commit/${g.sha})` : `\`${g.sha}\``, "sha", rp ? 2 : 1, g.sha.length); else out += m[0]; }
         else if (g.mention) put(`\`${PILL_BOT} ${m[0]}\``, "mention", 1 + PILL_BOT.length + 1, m[0].length);
         else put(`\`${m[0]}\``, g.path ? "path" : g.branch ? "branch" : g.version ? "version" : "term", 1, m[0].length);
@@ -7860,7 +7868,7 @@ export default class Inbox extends View {
     // #226: the 중재자 row and a leader's say line set pillV right before their one md() call: that text gets its @leader pills (once, then cleared).
     const pv = this.pillV;
     if (this.pillV) { src = this.pills(src, this.pillV); this.pillV = null; }
-    const pillOpt = { names: this.pillNames(pv), repo: this.pillRepoNow() };
+    const pillOpt = { names: this.pillNames(pv), repo: this.pillRepoNow(), repos: this.repoMemo?.repos ?? [] };
     const view = (vid0, s0, bold) => {
       this.tvN = (this.tvN ?? 0) + 1;
       const p = this.pillsOf(wellFormed(s0), pillOpt); // #226: leader names, shas, branches, paths, terminal ids and versions become code spans
@@ -7899,11 +7907,11 @@ export default class Inbox extends View {
   // #226: the repo the leaders' links point at (pillRepo), kept while the data stays the same object; chatPills results are kept per text.
   pillRepoNow() {
     const lead = this.data?.leaders;
-    if (!this.repoMemo || this.repoMemo.lead !== lead) this.repoMemo = { lead, repo: pillRepo((lead ?? []).flatMap((l) => (l?.items ?? []).map((x) => x?.link))) };
+    if (!this.repoMemo || this.repoMemo.lead !== lead) { const links = (lead ?? []).flatMap((l) => (l?.items ?? []).map((x) => x?.link)); this.repoMemo = { lead, repo: pillRepo(links), repos: pillRepos(links) }; }
     return this.repoMemo.repo;
   }
   pillsOf(s, o) {
-    const key = `${o.repo}\u0001${o.names.join(",")}\u0001${s}`;
+    const key = `${o.repo}\u0001${(o.repos ?? []).join(",")}\u0001${o.names.join(",")}\u0001${s}`;
     this.pillCache ??= new Map();
     let r = this.pillCache.get(key);
     if (!r) { if (this.pillCache.size > 600) this.pillCache.clear(); r = chatPills(s, o); this.pillCache.set(key, r); }

@@ -1,5 +1,6 @@
 // #226: neutral inline pills in a chat message (chatPills): leader names, commit shas, branches, file paths, terminal ids and versions are set as
-// inline code spans (the view's gray box); #issue numbers stay plain text; URLs stay as written. Nothing is tinted (no highlight_range, R18).
+// inline code spans (the view's gray box); with the thread's repo known, #N / repo#N / owner/repo#N become links to the GitHub issue or PR
+// (GitHub sends /issues/N on to the PR) and shas link to the commit; with no repo they stay plain; URLs stay as written. Nothing is tinted (no highlight_range, R18).
 // The look in the app is NOT verified here (no app run).
 const test = require("node:test");
 const assert = require("node:assert/strict");
@@ -19,9 +20,9 @@ test("#226 chatPills: each kind is found, set in code, and spans point at the vi
     ["path", "herdr/mods/inbox/main.js:7381"], ["version", "v1.2.3-rc.1"]]);
 });
 
-test("#226 chatPills: with the repo known, a sha links to its commit; #N stays plain text", () => {
+test("#226 chatPills: with the repo known, #N links to its issue/PR and a sha links to its commit", () => {
   const r = I.chatPills("#12 and 392a500ae", { repo: "o/r" });
-  assert.equal(r.s, "#12 and [`392a500ae`](https://github.com/o/r/commit/392a500ae)");
+  assert.equal(r.s, "[#12](https://github.com/o/r/issues/12) and [`392a500ae`](https://github.com/o/r/commit/392a500ae)");
   assert.deepEqual(r.spans.map((x) => [x.kind, r.s.slice(x.start, x.end)]), [["issue", "#12"], ["sha", "392a500ae"]]);
   const c = I.chatPills("`392a500ae`", { repo: "o/r" });
   assert.equal(c.s, "[`392a500ae`](https://github.com/o/r/commit/392a500ae)");
@@ -70,4 +71,20 @@ test("#226 a line with a stray backtick gets no new code span (it could pair wit
   const r = I.chatPills("see feature/a-b and t1ab `oops", { names: ["lead-x"] });
   assert.equal(r.s, "see feature/a-b and t1ab `oops");
   assert.deepEqual(r.spans, []);
+});
+
+test("#235 chatPills: repo#N and owner/repo#N link; an unknown repo name and no repo leave text plain", () => {
+  const o = { repo: "o/agent-mods", repos: ["o/agent-mods", "x/other"] };
+  const r = I.chatPills("PR #236 병합, agent-mods#12, other#3, a/b#4, unknown#5, C#7", o);
+  assert.equal(r.s, "PR [#236](https://github.com/o/agent-mods/issues/236) 병합, [agent-mods#12](https://github.com/o/agent-mods/issues/12), [other#3](https://github.com/x/other/issues/3), [a/b#4](https://github.com/a/b/issues/4), unknown#5, C#7");
+  assert.deepEqual(r.spans.map((x) => [x.kind, r.s.slice(x.start, x.end)]), [["issue", "#236"], ["issue", "agent-mods#12"], ["issue", "other#3"], ["issue", "a/b#4"]]);
+  const n = I.chatPills("PR #236 와 agent-mods#12 와 392a500ae");
+  assert.equal(n.s, "PR #236 와 agent-mods#12 와 `392a500ae`");
+  assert.deepEqual(n.spans.map((x) => [x.kind, n.s.slice(x.start, x.end)]), [["issue", "#236"], ["sha", "392a500ae"]]);
+  assert.deepEqual(I.chatPills("https://github.com/o/agent-mods/issues/9#issuecomment-1 and [#4](https://x.y/4)", o).spans, []);
+});
+
+test("#235 pillRepos: every linked repo once, first seen first", () => {
+  assert.deepEqual(I.pillRepos(["https://github.com/o/r/pull/1", "https://github.com/a/b/issues/2", "https://github.com/o/r/issues/3", null, "x"]), ["o/r", "a/b"]);
+  assert.deepEqual(I.pillRepos(undefined), []);
 });
