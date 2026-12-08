@@ -45,6 +45,7 @@ const SEEN_KEY = "inbox.seen"; // {<room id>: ms of the newest message the perso
 const THREAD_SEEN_KEY = "inbox.threadseen"; // #219: {"<room id>|<leader>": ms}: what a leader's thread unread pill counts from. Seeded once from the room's marker (old history is not all unread), then set when the thread is open on screen; the room marker is never used after that, so reports collapsed in the channel stay unread
 const WIDE_MIN = 520; // two columns (rooms | room) from this width; narrower: the window shows the rooms as a strip on top, the dock and a pane as the slim column
 const THREAD_W = 380; // #225: the width of the thread side pane beside the channel timeline
+const PANEL_R = 10, SHELL_PAD = 6; // #226: the corner radius of the main screen's panels and the tinted window margin around them
 const INBOX_LAZY_ROOMS = 1; // #219: with the Inbox not shown, the channels whose timeline a frame may build for the 받은함 pill (the rest follow on the next frames)
 const INBOX_LIST_W = 280, INBOX_SPLIT_W = 680; // #219: the Inbox list column / the least width (beside the sidebar) that shows the list and an open thread side by side
 const ROOM_W = 168, SLIM_W = 58; // the window's room list / the dock's slim room column (initial circle + badges, the project as the tooltip)
@@ -3128,9 +3129,9 @@ function clock(ms) {
 // colors (working, blocked, done, idle) and the ANSI colors stay the host theme's. Light or dark follows the host theme.
 const CHAT_PALETTE = {
   light: { background: "#ffffff", surface: "#ffffff", canvas: "#ffffff", chrome: "#ffffff", popover: "#ffffff", raised: "#f7f7f8", hover: "#f2f2f3", selected: "#ebebec",
-    border: "#e4e4e6", input: "#dcdcdf", foreground: "#24292e", muted: "#5c6066", dim: "#7a7a7a", accent: "#24292e", accent_foreground: "#ffffff", solid: "#24292e", solid_foreground: "#ffffff" },
+    border: "#e4e4e6", input: "#dcdcdf", foreground: "#24292e", muted: "#5c6066", dim: "#7a7a7a", accent: "#24292e", accent_foreground: "#ffffff", solid: "#24292e", solid_foreground: "#ffffff", shell: "#f3f2ef" },
   dark: { background: "#1a1a1a", surface: "#1a1a1a", canvas: "#1a1a1a", chrome: "#1a1a1a", popover: "#202122", raised: "#202122", hover: "#2a2b2d", selected: "#2e2f32",
-    border: "#2e3033", input: "#383839", foreground: "#e0e4e8", muted: "#b9bdc2", dim: "#9d9d9d", accent: "#e0e4e8", accent_foreground: "#1a1a1a", solid: "#e0e4e8", solid_foreground: "#1a1a1a" },
+    border: "#2e3033", input: "#383839", foreground: "#e0e4e8", muted: "#b9bdc2", dim: "#9d9d9d", accent: "#e0e4e8", accent_foreground: "#1a1a1a", solid: "#e0e4e8", solid_foreground: "#1a1a1a", shell: "#121212" },
 };
 // True for a light host theme: the background's luminance (a 6-digit hex; anything else counts as dark).
 function lightTheme(t) {
@@ -6526,9 +6527,9 @@ export default class Inbox extends View {
           .child(this.iconBtn(t, "chat-attach", OWN("paperclip"), off ? ROOM_OFF_WHY : "그림이나 다른 파일(PDF·문서·로그 등, 20 MB까지)을 골라 붙입니다. Cmd+V로 붙여넣거나 채팅 화면 어디에든 끌어다 놓아도 됩니다. 보내면 중재자가 파일을 열어 봅니다", (c) => { if (!off) this.pickPics(c); }, { box: 26, size: 14, color: off ? t.dim : t.muted }))
           .children(this.restartIcons(t, v)) // #226: Claude 새로 시작 / 중재자 새로 시작 beside the attach icon (in an off room too: Claude 새로 시작 brings it back)
           .child(h_flex().flex_1().min_w(0).pl(6).child(tgt))
-          .child(div().id("chat-send").flex_none().size(fz(28)).rounded(14).flex().items_center().justify_center().bg(off ? t.hover : t.working).cursor_pointer().on_mouse_down("left", stop)
+          .child(div().id("chat-send").flex_none().size(fz(28)).rounded(14).flex().items_center().justify_center().bg(off ? t.hover : t.solid).cursor_pointer().on_mouse_down("left", stop)
             .on_click((_e, c) => { if (!off) this.sendChat(c); }).tooltip(off ? ROOM_OFF_WHY : `${v.solo ? "보내기" : "중재자에 보내기"} — ${tip}`)
-            .child(svg(OWN("send")).size(fz(14)).text_color(off ? t.dim : t.chrome).flex_none()))));
+            .child(svg(OWN("send")).size(fz(14)).text_color(off ? t.dim : t.solid_foreground).flex_none()))));
   }
 
   // #192: the input of an off room: a dim box in the place of the textarea (not typeable; the draft is kept in this.chat).
@@ -6746,15 +6747,21 @@ export default class Inbox extends View {
       const sel0 = this.chCur(v).sel;
       if (this.threadBeside() && sel0?.po && this.roomCol) {
         return h_flex().id("nav-body").flex_1().min_w(0).min_h(0).h_full()
-          .child(v_flex().flex_1().min_w(0).min_h(0).h_full().child(this.roomCol))
-          .child(this.threadGrip(t)) // #226: drag the pane's left edge to resize it
-          .child(v_flex().id("thread-pane").flex_none().w(this.threadWidthNow()).min_h(0).h_full().border_l(1).border_color(t.border).child(this.threadView(t, v, cx)));
+          .child(this.shellPanel(t, "room-panel", this.roomCol))
+          .child(this.threadGrip(t)) // #226: drag the pane's left edge to resize it (the grip is also the gap between the two panels)
+          .child(this.shellPanel(t, "thread-pane", this.threadView(t, v, cx), this.threadWidthNow()));
       }
-      return this.threadView(t, v, cx);
+      return this.shellPanel(t, "channel-panel", this.threadView(t, v, cx));
     }
     const sel = this.chCur(v).sel;
-    if (sel && !sel.po) return this.channelEmpty(t, sel);
-    return this.roomCol ?? this.channelEmpty(t, sel);
+    if (sel && !sel.po) return this.shellPanel(t, "channel-panel", this.channelEmpty(t, sel));
+    return this.shellPanel(t, "channel-panel", this.roomCol ?? this.channelEmpty(t, sel));
+  }
+  // #226: a rounded panel of the UI mode (sidebar, channel, thread pane) over the tinted window (t.shell). `inner` is handed over last, so the
+  // panel is complete before it takes its child (gpui elements are single-use). `w`: a fixed width (the thread pane), else it fills the row.
+  shellPanel(t, id, inner, w = null) {
+    const p = v_flex().id(id).min_w(0).min_h(0).h_full().rounded(PANEL_R).bg(t.chrome).overflow_hidden();
+    return (w == null ? p.flex_1() : p.flex_none().w(w)).child(inner);
   }
   // #225: the head of a channel's timeline: a "#" tile, "# name 채널의 시작입니다" and the description.
   channelStart(t, ch) {
@@ -6862,7 +6869,7 @@ export default class Inbox extends View {
       const row = chanRow(c, st, gone, extra);
       return this.chMenu?.id === c.id ? v_flex().id(`chw-${c.id}`).flex_none().gap(2).child(row).child(this.chMenuView(t, v, c, st)) : row;
     };
-    return v_flex().id("nav-rail").flex_none().w(this.roomWidthNow()).h_full().min_h(0).p(6).gap(3).border_r(1).border_color(t.border).overflow_y_scrollbar()
+    return v_flex().id("nav-rail").flex_none().w(this.roomWidthNow()).h_full().min_h(0).p(6).gap(3).rounded(PANEL_R).bg(t.chrome).overflow_y_scrollbar()
       .child(this.navTitle(t, v, false))
       .child(this.navRow(t, { id: "nav-inbox", on: sec === "inbox", icon: OWN("inbox"), title: "받은함", tip: "나를 기다리거나 지금 일하는 리더의 스레드를 봅니다", click: (c) => this.navSection("inbox", c),
         badges: [f.inbox.unread > 0 ? this.navPill(t, String(f.inbox.unread), t.working) : null, f.total.n > 0 ? this.navPill(t, String(f.total.n), t.blocked) : null].filter(Boolean) }))
@@ -6906,7 +6913,7 @@ export default class Inbox extends View {
   navSlim(t, v) {
     const f = this.navFacts(v), sec = this.nav.section;
     const waitN = f.agents.filter((a) => a.waiting).length;
-    return v_flex().id("nav-slim").flex_none().w(SLIM_W).h_full().min_h(0).py(6).px(4).gap(3).border_r(1).border_color(t.border).overflow_y_scrollbar()
+    return v_flex().id("nav-slim").flex_none().w(SLIM_W).h_full().min_h(0).py(6).px(4).gap(3).rounded(PANEL_R).bg(t.chrome).overflow_y_scrollbar()
       .child(this.navTitle(t, v, true))
       .child(this.navCell(t, { id: "nav-inbox", on: sec === "inbox", icon: OWN("inbox"), title: "받은함", letter: "받", color: t.dim, tip: "받은함: 나를 기다리거나 지금 일하는 리더의 스레드", click: (c) => this.navSection("inbox", c),
         badges: [f.inbox.unread > 0 ? this.navPill(t, String(f.inbox.unread), t.working) : null, f.total.n > 0 ? this.navPill(t, String(f.total.n), t.blocked) : null].filter(Boolean) }))
@@ -7263,14 +7270,15 @@ export default class Inbox extends View {
   // The UI mode's whole screen: the top line, the sidebar (wide or narrow, with the width grip) and the body chosen by this.nav.section.
   mainShell(t, v, cx) {
     const sec = this.nav.section;
-    const body = sec === "inbox" ? this.inboxView(t, v, cx) : sec === "agents" ? this.agentsPanel(t, v) : this.channelBody(t, v, cx);
-    return v_flex().size_full().min_h(0).relative().bg(t.chrome).text_size(fz(13))
+    // #226: each body is a rounded panel (channelBody makes its own panels) on the tinted window background
+    const body = sec === "inbox" ? this.shellPanel(t, "inbox-panel", this.inboxView(t, v, cx)) : sec === "agents" ? this.shellPanel(t, "agents-panel", this.agentsPanel(t, v)) : this.channelBody(t, v, cx);
+    return v_flex().size_full().min_h(0).relative().bg(t.shell).p(SHELL_PAD).text_size(fz(13))
       .on_window_mouse_move((e, c) => this.pointer(e, c))
       .on_window_mouse_up("left", (e, c) => this.pointerUp(c, e))
-      .on_size_change((size, c) => this.onSize(size.width, c))
+      .on_size_change((size, c) => this.onSize(size.width - 2 * SHELL_PAD, c)) // the column math sees the width inside the outer padding
       .on_key_down((e, c) => this.navKey(e, c))
       .when(Boolean(this.error), (el) => el.child(div().px(14).pb(6).text_size(fz(11)).text_color(t.blocked).max_h(48).overflow_hidden().child(this.error)))
-      .child(h_flex().flex_1().min_h(0).items_stretch().child(this.narrow ? this.navSlim(t, v) : this.navRail(t, v)).when(!this.narrow, (el) => el.child(this.roomGrip(t))).child(body))
+      .child(h_flex().flex_1().min_h(0).items_stretch().child(this.narrow ? this.navSlim(t, v) : this.navRail(t, v)).child(this.narrow ? div().flex_none().w(5) : this.roomGrip(t)).child(body))
       .when(Boolean(this.chDlg), (el) => el.child(this.chDlg.mode === "edit" ? this.chEditDialog(t) : this.chDlg.mode === "del" ? this.chDelDialog(t) : this.chDialog(t)))
       .when(Boolean(this.msg), (el) => el.child(h_flex().id("inbox-msg-layer").absolute().top(NOTICE_TOP).left(0).right(0).px(14).justify_center()
         .child(div().id("inbox-msg").max_w(NOTICE_MAX_W).px(12).py(5).rounded(6).bg(t.chrome).shadow_md().text_size(fz(11.5)).cursor_pointer().text_color(this.msg.bad ? t.blocked : t.working)

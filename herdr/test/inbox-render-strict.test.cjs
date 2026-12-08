@@ -394,3 +394,31 @@ test("#226 fix 10: every message header reads 'name · time' right after the nam
   assert.match(MAIN, /headTime\(t, ms\) \{\n    return ms \? div\(\)\.flex_none\(\)\.text_size\(fz\(10\.5\)\)\.text_color\(t\.dim\)\.child\(`· \$\{clock\(ms\)\}`\) : null;/);
   d.render(cx); // the whole room still draws
 });
+
+test("#226 look: the main screen is rounded panels on the tinted window background (channel, channel + thread, 받은함, 에이전트, narrow); the send button is solid", async () => {
+  const { d, cx, store } = await ready("main", WAITING);
+  store.set("inbox.po", "herdr-mods");
+  const ids = [];
+  const op = d.shellPanel.bind(d);
+  d.shellPanel = (t, id, ...rest) => { ids.push(id); return op(t, id, ...rest); };
+  const draw = (nav) => { ids.length = 0; d.nav = nav; d.render(cx); return [...ids]; };
+  assert.deepEqual(draw({ section: "channel", channel: "herdr-mods", thread: null }), ["channel-panel"]);
+  d.onSize(1400, cx);
+  const th = rootOf(d.view());
+  d.openThread(th.key, cx, "m");
+  ids.length = 0;
+  d.render(cx);
+  assert.deepEqual(ids, ["room-panel", "thread-pane"], "the channel and the thread pane are two panels side by side");
+  assert.deepEqual(draw({ section: "inbox", channel: "herdr-mods", thread: null }), ["inbox-panel"]);
+  assert.deepEqual(draw({ section: "agents", channel: "herdr-mods", thread: null }), ["agents-panel"]);
+  d.narrow = true;
+  assert.deepEqual(draw({ section: "channel", channel: "herdr-mods", thread: null }), ["channel-panel"]);
+  d.narrow = false;
+  const shell = MAIN.slice(MAIN.indexOf("  mainShell(t, v, cx) {"), MAIN.indexOf("\n  openChDlg(c) {"));
+  assert.match(shell, /\.bg\(t\.shell\)\.p\(SHELL_PAD\)/);
+  assert.match(shell, /this\.onSize\(size\.width - 2 \* SHELL_PAD, c\)/, "the column math gets the width inside the outer padding");
+  assert.match(MAIN, /id\("nav-rail"\)[^\n]*\.rounded\(PANEL_R\)\.bg\(t\.chrome\)/);
+  assert.match(MAIN, /id\("nav-slim"\)[^\n]*\.rounded\(PANEL_R\)\.bg\(t\.chrome\)/);
+  assert.match(MAIN, /id\("chat-send"\)[^\n]*\.rounded\(14\)[^\n]*\.bg\(off \? t\.hover : t\.solid\)/);
+  assert.match(MAIN, /svg\(OWN\("send"\)\)[^\n]*\.text_color\(off \? t\.dim : t\.solid_foreground\)/);
+});

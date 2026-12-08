@@ -821,7 +821,7 @@ test("R21 layout: my bubble is pinned right and capped; the PO and leader bubble
   assert.match(MAIN, /capOf\(minInner = 0\) \{[\s\S]*?bubbleCap\(col != null && this\.threadBeside\(\) \? Math\.max\(0, col - this\.threadWidthNow\(\)\) : col, minInner\)/); // #226: the pane's dragged width
   assert.match(MAIN, /const col = chatColW\(this\.winW, strip, this\.narrow, this\.roomWidthNow\(\), SLIM_W\);/);
   const sz = MAIN.slice(MAIN.indexOf("on_size_change"), MAIN.indexOf("on_size_change") + 200);
-  assert.match(sz, /this\.onSize\(size\.width, c\)/, "the size event goes to onSize");
+  assert.match(sz, /this\.onSize\(size\.width( - 2 \* SHELL_PAD)?, c\)/, "the size event goes to onSize (the UI mode less its outer padding)");
 });
 
 test("R22 layout: the cap sits on the box only; the Markdown given to a TextView is the same string on a resize", () => {
