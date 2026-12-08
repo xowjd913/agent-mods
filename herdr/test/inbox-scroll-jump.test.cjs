@@ -150,7 +150,7 @@ test("main.js: every timeline row reports its height through sizeFollow and re-a
   assert.match(MAIN, /this\.track\(rn, `n:rc-\$\{v\.pick\}`\)/); // remote note
   const r = method(MAIN, "  rowSize(key, h, cx) {", "\n  }\n");
   assert.match(r, /sizeFollow\(\{ pinned: Boolean\(this\.pin\?\.pinned\), reading: Boolean\(this\.reading\), quiet: quietNow\(/);
-  assert.match(r, /if \(f\.go && this\.scroll\) \{ this\.scroll\.scroll_to_item\(this\.lastIdx\); try \{ cx\.notify\(\); \} catch \{\} \}/);
+  assert.match(r, /if \(f\.go && this\.scroll\) \{ this\.scroll\.scroll_to_item\(this\.lastIdx\); this\.noteReq\?\.\("row-size"\); try \{ cx\.notify\(\); \} catch \{\} \}/);
   assert.match(r, /ROW_LOG_MS/); // the diag line is rate limited per row
   assert.match(r, /this\.diag\(`row height fell:/);
   assert.match(r, /rows\.size > 800/); // the per-row memory is bounded

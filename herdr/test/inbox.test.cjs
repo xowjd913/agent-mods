@@ -209,7 +209,7 @@ test("main.js: 보고 기록이 없어도 라벨만으로 카드를 만들고 �
   const src = fs.readFileSync(path.join(__dirname, "../mods/inbox/main.js"), "utf8").replace(/\r\n/g, "\n");
   assert.match(src, /for \(const term of list\) \{\s*const kind = leaderWait\(term\);/); // 터미널을 돈다(보고 파일 목록이 아니라)
   assert.match(src, /items: \[\], last: null/); // 보고 없는 리더의 빈 기록
-  assert.match(src, /setShared\(SENT_KEY/);
+  assert.match(src, /putShared\(SENT_KEY/);
   assert.match(src, /shared\(SENT_KEY\)/);
   assert.ok(!/this\.sent\b/.test(src)); // 창 안에만 있던 표시는 없다
   assert.match(src, /중재자에 보냄 — 리더가 받으면 사라집니다/); // 보낸 표시(Enter까지 누른 경우)
@@ -325,7 +325,7 @@ test("summarize: 카드마다 blocks·head·lead·long을 붙인다(진짜 확�
 test("main.js: 카드는 접힌 채 시작하고, 펼침은 공유 상태에 두며, 복사 버튼은 클립보드에만 쓴다", () => {
   const src = fs.readFileSync(path.join(__dirname, "../mods/inbox/main.js"), "utf8").replace(/\r\n/g, "\n");
   assert.match(src, /shared\(OPEN_KEY\)/);
-  assert.match(src, /setShared\(OPEN_KEY/);
+  assert.match(src, /putShared\(OPEN_KEY/);
   assert.match(src, /"접기" : "자세히"/);
   assert.match(src, /const open = it\.long && !view && this\.isOpen/); // 기본은 접힘
   // 복사: 클립보드에만 쓰고 붙여 넣기·PO 이동·hc send 경로는 없다
@@ -438,8 +438,8 @@ test("main.js: 페인 모드: 같은 메신저 화면, 자기 제목줄을 쓰�
   assert.match(src, /drawing\(\) \{ return !this\.drawnAt \|\| Date\.now\(\) - this\.drawnAt <= this\.refreshMs\(\) \* 2 \+ 2000; \}/);
   // 보낸 글·고른 방·안 읽은 시각은 모두 공유 상태라 Dock·페인·창이 같다
   assert.match(src, /shared\(PICK_KEY\)/);
-  assert.match(src, /setShared\(SEEN_KEY/);
-  assert.match(src, /setShared\(CHAT_KEY/);
+  assert.match(src, /putShared\(SEEN_KEY/);
+  assert.match(src, /putShared\(CHAT_KEY/);
   // focusable은 두지 않는다: 켜면 pane.go가 복사본에 "focus"를 보내는데 nextCommand 처리가 없다
   const mod = JSON.parse(fs.readFileSync(path.join(__dirname, "../mods/inbox/mod.json"), "utf8"));
   assert.ok(!("focusable" in mod));
@@ -826,7 +826,7 @@ test("#57 재현: 답변 상자 초안은 리더가 한 번 빠졌다고 지워�
 test("#57: view()는 settlePick으로 고른 방을 붙들고, 자동으로 고른 방도 저장해 리더 수에 따라 떠다니지 않게 한다", () => {
   const MAIN = fs.readFileSync(path.join(__dirname, "../mods/inbox/main.js"), "utf8");
   assert.match(MAIN, /settlePick\(pickPos, last, hasOther && \(!life\?\.archived\.has\(PO_OTHER\) \|\| last === PO_OTHER\), this\.pickLive\.id === last \? this\.pickLive\.at : 0, now\)/);
-  assert.match(MAIN, /if \(pick && pick !== last\) \{ try \{ setShared\(solo \? SOLO_PICK_KEY : PICK_KEY, pick\); \} catch \{\} \}/);
+  assert.match(MAIN, /if \(pick && pick !== last\) this\.lateWant\(solo \? SOLO_PICK_KEY : PICK_KEY, pick\);/);
   assert.match(MAIN, /settled\.ghost && !rooms\.some/); // 붙든 방은 방 목록에도 남는다
   assert.match(MAIN, /staleDrafts\(this\.inputs\.keys\(\), live, this\.inputSeen, now\)/);
   const chat = (src) => src.slice(src.indexOf("// chat:begin"), src.indexOf("// chat:end"));
@@ -1072,7 +1072,7 @@ test("main.js: 창은 고른 PO 하나만 보이고(카드·보고·@ 목록·�
   assert.match(src, /for \(const x of mine \?\? \[\]\) if \(x\.po === room\)/); // 내 글은 그 방의 것만
   assert.match(src, /poData\[id\]/); // PO 답글도 그 방의 것만
   assert.match(src, /po: v\.pick, kind: "chat", \.\.\.\(mt \? \{ re: th0 \} : \{\}\) \}/); // 보낸 글에 PO를 적어 둔다
-  assert.match(src, /setShared\(PICK_KEY, id\)/);
+  assert.match(src, /putShared\(PICK_KEY, id\)/);
   assert.match(src, /child\("대화"\)/);
   assert.ok(!/받은편지함/.test(src));
   // 배지·탭 개수는 PO와 상관없이 기다리는 리더 전부
@@ -1259,7 +1259,7 @@ test("timeline: 내 글은 그 방(po)에만, 종류·상태·받는 리더를 �
 test("main.js: 모든 데스크 보내기는 deliver 한 곳에서 한 번만 기록하고, 말풍선은 오른쪽(내 것)·왼쪽(리더·PO)에 시간을 바깥 아래에 둔다", () => {
   const src = mainSrc();
   const del = deliverOf(src);
-  assert.equal((src.match(/setShared\(CHAT_KEY/g) ?? []).length, 4); // 쓰는 곳은 record()·mark()·discard()·dropRun()(실행 중 말풍선을 결과로 바꿀 때 지움) 넷뿐
+  assert.equal((src.match(/putShared\(CHAT_KEY/g) ?? []).length, 4); // 쓰는 곳은 record()·mark()·discard()·dropRun()(실행 중 말풍선을 결과로 바꿀 때 지움) 넷뿐
   assert.equal((del.match(/this\.record\(/g) ?? []).length, 1); // 새 기록은 deliver 한 곳에서 한 번(다시 보내기는 같은 id로 상태만 바꾼다)
   assert.match(del, /if \(!id\) id = this\.record\(\{ \.\.\.rec, line: text \}, "sending"\)/);
   for (const st of ["failed", "held", "nopane"]) assert.match(del, new RegExp(`this\\.mark\\(id, "${st}"\\)`));
@@ -1367,7 +1367,7 @@ test("main.js: 다시 보내기·Enter 누르기·질문 패널은 PO가 지금 
   assert.ok(!/"keys"/.test(rp));
   const badge = methodOf(src, "  badge(", "\n  }\n");
   assert.match(badge, /badgeTurn\(/);
-  assert.match(badge, /setShared\(BADGE_KEY/);
+  assert.match(badge, /putShared\(BADGE_KEY/);
 });
 
 test("main.js: 말풍선의 다시 보내기/Enter 누르기 버튼은 mineActs로만 정하고, 막힌 PO가 질문 중일 때 질문 패널이 채팅 상자 위에 붙는다", () => {
@@ -1636,7 +1636,7 @@ test("main.js: chat 블록(필터 함수 포함)은 inbox.cjs와 같다", () => 
 test("main.js: 방 위 필터 줄은 없고(#226) view는 전체로 고정, 읽음 기준 저장은 그대로", () => {
   const src = mainSrc();
   const ms = methodOf(src, "  markSeen() {", "  markThread(");
-  assert.ok(ms.indexOf("snapStep(") > 0 && ms.indexOf("setShared(SNAP_KEY") > 0 && ms.indexOf("setShared(SNAP_KEY") < ms.indexOf("setShared(SEEN_KEY"));
+  assert.ok(ms.indexOf("snapStep(") > 0 && ms.indexOf("putShared(SNAP_KEY") > 0 && ms.indexOf("putShared(SNAP_KEY") < ms.indexOf("putShared(SEEN_KEY"));
   const vw = methodOf(src, "  view() {", "  // Remembers that the person");
   assert.match(vw, /const filter = "all", who = "";/);
   assert.match(vw, /leaderEntries\(raw, who\)/);
@@ -2056,7 +2056,7 @@ test("main.js: 질문 패널 — 왼쪽 눌림 stop, 같은 화면이면 상태�
   assert.ok(!/초 전 화면/.test(pp));
   const rp = methodOf(src, "  readPrompt(po, cx) {", "  // A key press from the question panel");
   assert.match(rp, /promptSame\(cur\.text, text\)/);
-  assert.match(rp, /if \(!same\) this\.softNotify\(c2\)/); // 드래그 중에는 softNotify가 다시 그리기를 미룬다
+  assert.match(rp, /if \(!same\) this\.softNotify\(c2, "prompt"\)/); // 드래그 중에는 softNotify가 다시 그리기를 미룬다
   assert.match(rp, /chain === this\.promptChain && this\.isBlocked\(po\)\) this\.readPrompt\(po, c3\)/);
   assert.match(src, /id = tlId\(e\.key\)/);
 });
@@ -2430,7 +2430,7 @@ test("main.js: PO 새로 시작 배선 — 방별 상태, 버튼은 막힌 이�
   assert.match(src, /who: "po", head: true, ms: hn\.ms/);
   // sendLine never records a chat bubble; /PO only after the /clear signal; a timeout/failure clears nothing
   const tl = src.slice(src.indexOf("  async sendLine("), src.indexOf("  // 새로 시작 / 다시"));
-  assert.doesNotMatch(tl, /setShared|record\(/);
+  assert.doesNotMatch(tl, /setShared|putShared|record\(/);
   const fl = src.slice(src.indexOf("  async restartFlow("), src.indexOf("  // The strip above the chat box"));
   assert.ok(fl.indexOf("restartClearState(") < fl.indexOf('"/PO"'));
   assert.match(fl, /\/PO를 보내지 않았습니다/);
@@ -3119,8 +3119,8 @@ test("discard: 보내지 못한 말풍선만 지우고(다른 말풍선은 그�
   const src = mainSrc();
   const mk = (status) => ({ id: "2-b", status, at: Date.now() - 1000, ms: 1, text: "b", line: "b", to: "lead-a", po: "p1" });
   const store = { list: [] };
-  const setShared = (_k, v) => { store.list = v; };
-  const g = mkGlobals({ dropChat: I.dropChat, CHAT_KEY: "inbox.chat", shared: () => store.list, setShared });
+  const putShared = (_k, v) => { store.list = v; };
+  const g = mkGlobals({ dropChat: I.dropChat, CHAT_KEY: "inbox.chat", shared: () => store.list, putShared });
   const self = { backs: new Map([["2-b", "pane"]]), recordPo: () => "t5", isBlocked: () => false };
   self.recordOf = (id) => store.list.find((x) => x.id === id) ?? null;
   self.recordActs = runMethod(src, "  recordActs(r, po", "  // The bubble's \"다시 보내기\"", mkGlobals()).recordActs.bind(self);
@@ -3291,7 +3291,7 @@ test("떠 있는 공지: 레이아웃 칸을 차지하지 않고(absolute), 몇 
   assert.doesNotMatch(render, /\.when\(Boolean\(this\.msg\), \(el\) => el\.child\(div\(\)\.id\("inbox-msg"\)\.px\(14\)\.pb\(6\)/); // the old layout row is gone
   assert.match(render, /id\("inbox-msg"\)[^\n]*\n[^\n]*on_click\(\(_e, c\) => \{ this\.msg = null; c\.notify\(\); \}\)/); // a click hides it
   assert.match(m, /say\(text, bad = false\) \{ this\.msg = \{ text, bad, at: Date\.now\(\) \};/);
-  assert.match(m, /cx\.timer\.every\(MSG_TICK_MS, \(cx\) => \{ if \(this\.msg && Date\.now\(\) - this\.msg\.at >= MSG_MS\) \{ this\.msg = null; this\.softNotify\(cx\); \} \}\);/);
+  assert.match(m, /cx\.timer\.every\(MSG_TICK_MS, \(cx\) => \{ if \(this\.msg && Date\.now\(\) - this\.msg\.at >= MSG_MS\) \{ this\.msg = null; this\.softNotify\(cx, "msg"\); \} \}\);/);
   const ms = Number(m.match(/^const MSG_MS = (\d+);/m)[1]); assert.ok(ms >= 3000 && ms <= 8000);
 });
 

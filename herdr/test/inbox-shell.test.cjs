@@ -112,7 +112,7 @@ test("#163 runShell: 계정 줄은 gh-account resolve --json 의 답으로 만�
 test("#163 sendShell: 방이 없거나 안내/멘션/그림이면 실행하지 않는다, 정상이면 비동기로 말풍선을 기록한다", async () => {
   const src = slice("  sendShell(c, po, p, pics, sh, room) {", "  // The checks that need no screen read");
   const execCalls = [];
-  const K = new Function("PO_OTHER", "composeChat", "cutHead", "panes", "exec", "HELPER", "shellRunningText", "dropChat", "shared", "CHAT_KEY", "setShared", `return (class { ${src} });`)("other", (x) => x, I.cutHead, () => [], async (...a) => { execCalls.push(a); return { stdout: JSON.stringify({ text: "$ ls\nOUT" }) }; }, () => "/h/inbox.cjs", I.shellRunningText, I.dropChat, () => [], "k", () => {});
+  const K = new Function("PO_OTHER", "composeChat", "cutHead", "panes", "exec", "HELPER", "shellRunningText", "dropChat", "shared", "CHAT_KEY", "putShared", `return (class { ${src} });`)("other", (x) => x, I.cutHead, () => [], async (...a) => { execCalls.push(a); return { stdout: JSON.stringify({ text: "$ ls\nOUT" }) }; }, () => "/h/inbox.cjs", I.shellRunningText, I.dropChat, () => [], "k", () => {});
   const mk = () => {
     const rec = [], says = [];
     const self = Object.create(K.prototype);

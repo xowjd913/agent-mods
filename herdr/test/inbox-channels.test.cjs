@@ -539,7 +539,7 @@ test("#219 main.js: a delete sends the alias, clears the nav and the remembered 
   const g = body("chGone");
   assert.match(g, /this\.nav\.channel === ch\.id \|\| room/);
   assert.match(g, /pick === ch\.po/);
-  assert.match(g, /setShared\(PICK_KEY, ""\)/);
+  assert.match(g, /putShared\(PICK_KEY, ""\)/);
   assert.match(body("chRun"), /this\.chTick\+\+/);
   const load = body("load");
   assert.match(load, /const tick = this\.chTick/);

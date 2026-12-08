@@ -7,7 +7,7 @@ const src = fs.readFileSync(path.join(__dirname, "../mods/inbox/main.js"), "utf8
 
 test("main.js: a background redraw waits for the last draw to age (SOFT_GAP_MS), in softNotify and pinTick", () => {
   assert.match(src, /const SOFT_GAP_MS = 700;/);
-  assert.match(src, /softNotify\(cx\) \{\s+if \(quietNow\(this\.ui, Date\.now\(\)\) \|\| !gapOk\(this\)\) \{ this\.dirty = true; return; \}/);
+  assert.match(src, /softNotify\(cx, why = "\?"\) \{\s+if \(quietNow\(this\.ui, Date\.now\(\)\) \|\| !gapOk\(this\)\) \{ this\.dirty = true; this\.dirtyWhy \|\|= why; return; \}/);
   assert.match(src, /this\.dirty && !quietNow\(this\.ui, Date\.now\(\)\) && gapOk\(this\)/);
 });
 
