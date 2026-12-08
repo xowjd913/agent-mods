@@ -229,6 +229,85 @@ function mentionPills(src, names = []) {
     return parts.map((p, i) => (i % 2 ? p : p.replace(mentionRe(), (m, pre, name) => (known.has(name) ? `${pre}\`${PILL_BOT} ${name}\`` : m)))).join("");
   }).join("\n");
 }
+// #226: tinted inline pills in a chat message's Markdown (one block of mdBlocks): what the reader may want to spot or click gets a soft
+// background of its own kind (PILL_TINT, painted by the TextView's highlight_range over the token's source range; bold still gets none, #66).
+// Kinds: "mention" (the `🤖 name` code span of mentionPills, or a known leader's bare name), "issue" (#123, a GitHub issue / PR URL shown as
+// "#123"; linked when the repo is known), "sha" (7-40 hex with a digit and a letter, set in code; linked to its commit when the repo is known),
+// "branch" (feature/..., fix/..., ...), "path" (a path link of linkPathsMd, or a relative file path like herdr/x.js:12, not linked), "term" (a terminal id like t1kt) and "version" (v1.2, v1.2.3-rc.1).
+// Nothing inside a fence; inside a code span only a whole sha / branch / version / terminal id; an ordinary link, URL or word stays as it is.
+// -> {s: the new Markdown, spans: [{start, end, kind}]} with UTF-16 offsets into s. Pure.
+const PILL_KINDS = ["mention", "issue", "sha", "branch", "path", "term", "version"];
+// The theme color each kind is tinted with (the color at PILL_ALPHA behind the token), so one kind reads the same in light and dark.
+const PILL_TINT = { mention: "ansi4", issue: "ansi2", sha: "ansi3", branch: "ansi5", path: "ansi6", term: "ansi12", version: "ansi13" };
+const PILL_ALPHA = "2e";
+// The tint of a kind in theme t ("#rrggbbaa"), "" when the theme has no 6-digit hex color for it (nothing is painted then). Pure.
+function pillTint(t, kind) { const c = String(t?.[PILL_TINT[kind]] ?? ""); return /^#[0-9a-f]{6}$/i.test(c) ? c + PILL_ALPHA : ""; }
+const PILL_KEEP = /(`+[^`\n]*?`+|\[[^\]\n]*\]\([^)\n]*\)|<https?:\/\/[^>\s]*>|https?:\/\/[^\s<>()]*[^\s<>().,;:!?'"])/;
+const PILL_SHA = /^(?=[0-9a-f]*[a-f])(?=[0-9a-f]*\d)[0-9a-f]{7,40}$/;
+const PILL_BRANCH = /^(?:feature|feat|fix|hotfix|bugfix|release|chore|docs|refactor)\/[A-Za-z0-9._/-]*[A-Za-z0-9_]$/;
+const PILL_VERSION = /^v\d+\.\d+(?:\.\d+)?(?:-[0-9A-Za-z]+(?:\.[0-9A-Za-z]+)*)?$/;
+const PILL_TERM = /^t\d[a-z]{2}$/;
+const PILL_GH = /^https?:\/\/(?:www\.)?github\.com\/([\w.-]+\/[\w.-]+)\/(issues|pull|commit)\/([0-9a-f]{7,40}|\d+)(?=$|[/?#])/i;
+// The repo ("owner/name") most of the given GitHub links point at, "" when none does. Pure.
+function pillRepo(links) {
+  const n = new Map();
+  for (const l of links ?? []) { const m = /^https?:\/\/(?:www\.)?github\.com\/([\w.-]+\/[\w.-]+)\//i.exec(String(l ?? "")); if (m) n.set(m[1], (n.get(m[1]) ?? 0) + 1); }
+  let best = "", hi = 0;
+  for (const [k, c] of n) if (c > hi) { best = k; hi = c; }
+  return best;
+}
+function chatPills(md, { names = [], repo = "" } = {}) {
+  const src = String(md ?? "");
+  const known = [...new Set((names ?? []).map((x) => String(x ?? "")).filter((x) => /^[\w.-]{2,}$/.test(x)))].sort((a, b) => b.length - a.length);
+  const rp = /^[\w.-]+\/[\w.-]+$/.test(String(repo ?? "")) ? String(repo) : "";
+  const kindOf = (w) => (PILL_SHA.test(w) ? "sha" : PILL_BRANCH.test(w) ? "branch" : PILL_VERSION.test(w) ? "version" : PILL_TERM.test(w) ? "term" : "");
+  const esc = (x) => x.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  const word = new RegExp(`(?<![\\w#&/@.~-])(?:#(?<issue>\\d{1,6})(?!\\w)|(?<path>(?:[\\w.-]+\\/)+[\\w-][\\w.-]*\\.[A-Za-z]{1,6}(?::\\d{1,7}){0,2})(?![\\w/-])|(?<branch>(?:feature|feat|fix|hotfix|bugfix|release|chore|docs|refactor)\\/[A-Za-z0-9._/-]*[A-Za-z0-9_])(?![\\w/-])|(?<version>v\\d+\\.\\d+(?:\\.\\d+)?(?:-[0-9A-Za-z]+(?:\\.[0-9A-Za-z]+)*)?)(?![\\w.-]*\\w)|(?<sha>[0-9a-f]{7,40})(?![\\w-])|(?<term>t\\d[a-z]{2})(?![\\w-])${known.length ? `|(?<mention>${known.map(esc).join("|")})(?![\\w-])` : ""})`, "g");
+  const spans = [];
+  let out = "", fence = false;
+  const put = (text, kind, from = 0, len = text.length) => { if (kind) spans.push({ start: out.length + from, end: out.length + from + len, kind }); out += text; };
+  const lines = src.split("\n");
+  lines.forEach((line, li) => {
+    if (li) out += "\n";
+    if (/^\s*(?:```|~~~)/.test(line)) { fence = !fence; out += line; return; }
+    if (fence) { out += line; return; }
+    line.split(PILL_KEEP).forEach((seg, i) => {
+      if (!seg) return;
+      if (i % 2) {
+        const code = /^(`+)([^`]*)\1$/.exec(seg);
+        if (code) {
+          const c = code[2], tk = code[1].length;
+          if (c.startsWith(`${PILL_BOT} `)) return put(seg, "mention", tk, c.length);
+          const k = kindOf(c.trim());
+          if (k === "sha" && rp) return put(`[${seg}](https://github.com/${rp}/commit/${c.trim()})`, "sha", 1 + tk, c.length);
+          return put(seg, k, tk, c.length);
+        }
+        const link = /^\[([^\]]*)\]\(([^)]*)\)$/.exec(seg);
+        if (link) {
+          const gh = PILL_GH.exec(link[2]);
+          const k = /^file:\/\/\//i.test(link[2]) ? "path" : gh ? (gh[2].toLowerCase() === "commit" ? "sha" : "issue") : "";
+          return put(seg, k, 1, link[1].length);
+        }
+        const url = seg.replace(/^<|>$/g, "");
+        const gh = PILL_GH.exec(url);
+        if (!gh) return put(seg, "");
+        if (gh[2].toLowerCase() === "commit") return put(`[\`${gh[3].slice(0, 7)}\`](${url})`, "sha", 2, 7);
+        return put(`[#${gh[3]}](${url})`, "issue", 1, 1 + gh[3].length);
+      }
+      let at = 0;
+      for (const m of seg.matchAll(word)) {
+        out += seg.slice(at, m.index);
+        at = m.index + m[0].length;
+        const g = m.groups;
+        if (g.issue) { if (rp) put(`[#${g.issue}](https://github.com/${rp}/issues/${g.issue})`, "issue", 1, m[0].length); else put(m[0], "issue"); }
+        else if (g.sha) { if (PILL_SHA.test(g.sha)) put(rp ? `[\`${g.sha}\`](https://github.com/${rp}/commit/${g.sha})` : `\`${g.sha}\``, "sha", rp ? 2 : 1, g.sha.length); else out += m[0]; }
+        else put(m[0], g.path ? "path" : g.branch ? "branch" : g.version ? "version" : g.term ? "term" : "mention");
+      }
+      out += seg.slice(at);
+    });
+  });
+  return { s: out, spans };
+}
 // What an Enter does in the box: Shift+Enter is a line break, a plain Enter (or Cmd/Ctrl+Enter) sends, any other key nothing.
 const enterIntent = (key, shift) => (/^(enter|return)$/i.test(String(key ?? "")) ? (shift ? "newline" : "send") : "");
 // The widget may or may not add the line break itself for Shift+Enter, so one is added only when no edit landed around the key press
@@ -7695,15 +7774,20 @@ export default class Inbox extends View {
   // Selectable like text(); a link opens only when it is http(s) (openUrl ignores everything else).
   // The person's own bubble and the PO's bubbles both draw through here, so a list, `code` and a bold header read the same in both (#66).
   // The TextView draws **bold** at the normal weight (it ignores bold and the weight around it), so a line that is only **bold** text is its own
-  // TextView with font_weight(700) (mdBlocks, #66); a bold run inside a sentence stays at the normal weight. Nothing is painted behind bold.
+  // TextView with font_weight(700) (mdBlocks, #66); a bold run inside a sentence stays at the normal weight. Nothing is painted behind bold;
+  // only the inline pills of chatPills get a soft tint of their kind (#226).
   md(id, src) {
     // #226: the 중재자 row and a leader's say line set pillV right before their one md() call: that text gets its @leader pills (once, then cleared).
+    const pv = this.pillV;
     if (this.pillV) { src = this.pills(src, this.pillV); this.pillV = null; }
+    const pillOpt = { names: this.pillNames(pv), repo: this.pillRepoNow() }, th = this.tNow;
     const view = (vid0, s0, bold) => {
       this.tvN = (this.tvN ?? 0) + 1;
-      const vid = wellFormed(vid0), s = wellFormed(s0); // a lone half of an emoji makes TextView.markdown throw and the whole view with it (#113)
+      const p = this.pillsOf(wellFormed(s0), pillOpt); // #226: leader names, #N, shas, branches, paths, terminal ids and versions get a tint of their kind
+      const vid = wellFormed(vid0), s = wellFormed(p.s); // a lone half of an emoji makes TextView.markdown throw and the whole view with it (#113)
       try {
-        const tv = TextView.markdown(vid, s).raw_html(false).selectable(true).on_link_click((url, c) => onLink(url, c)).on_selection_change((sel, c) => this.onSel(vid, sel, c));
+        let tv = TextView.markdown(vid, s).raw_html(false).selectable(true).on_link_click((url, c) => onLink(url, c)).on_selection_change((sel, c) => this.onSel(vid, sel, c));
+        for (const sp of p.spans) { const c = pillTint(th, sp.kind); if (c && sp.end > sp.start && sp.end <= s.length) tv = tv.highlight_range(sp.start, sp.end, c); } // bold still gets no background (#66)
         return bold ? tv.font_weight(700) : tv;
       } catch (e) {
         // One entry the Markdown view refuses is drawn as plain text; the rest of the list stays.
@@ -7733,6 +7817,19 @@ export default class Inbox extends View {
     return names;
   }
   pills(src, v) { return mentionPills(src, this.pillNames(v)); }
+  // #226: the repo the leaders' links point at (pillRepo), kept while the data stays the same object; chatPills results are kept per text.
+  pillRepoNow() {
+    const lead = this.data?.leaders;
+    if (!this.repoMemo || this.repoMemo.lead !== lead) this.repoMemo = { lead, repo: pillRepo((lead ?? []).flatMap((l) => (l?.items ?? []).map((x) => x?.link))) };
+    return this.repoMemo.repo;
+  }
+  pillsOf(s, o) {
+    const key = `${o.repo}\u0001${o.names.join(",")}\u0001${s}`;
+    this.pillCache ??= new Map();
+    let r = this.pillCache.get(key);
+    if (!r) { if (this.pillCache.size > 600) this.pillCache.clear(); r = chatPills(s, o); this.pillCache.set(key, r); }
+    return r;
+  }
 
   text(id, html) {
     this.tvN = (this.tvN ?? 0) + 1;
@@ -8517,6 +8614,7 @@ export default class Inbox extends View {
       if (this.tvLast !== this.tvN || now - (this.tvLogAt ?? 0) > 10000) { this.tvLast = this.tvN; this.tvLogAt = now; this.diag(`draw: ${this.tvN} selectable TextView(s)`, cx); }
     });
     const t = chatTheme(theme()); // #225: the chat's own palette
+    this.tNow = t; // #226: md() tints the inline pills from it
     const tv0 = Date.now();
     this.phTl = 0;
     const v = this.view();
