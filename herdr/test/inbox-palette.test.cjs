@@ -44,6 +44,19 @@ test("창 바탕(shell)은 패널과 조금 다르다: 밝으면 따뜻한 회�
   assert.ok(lum(dark.shell) < lum(dark.chrome), dark.shell);
 });
 
+test("UI 모드 화면은 창 바탕 위 둥근 패널이고, 보내기 단추는 solid 동그라미다", () => {
+  const shell = src.slice(src.indexOf("  mainShell(t, v, cx) {"), src.indexOf("\n  openChDlg(c) {"));
+  assert.match(shell, /\.bg\(t\.shell\)\.p\(SHELL_PAD\)/);
+  assert.match(shell, /this\.onSize\(size\.width - 2 \* SHELL_PAD, c\)/);
+  assert.match(shell, /this\.shellPanel\(t, "inbox-panel", /);
+  assert.match(shell, /this\.shellPanel\(t, "agents-panel", /);
+  assert.match(src, /shellPanel\(t, id, inner, w = null\) \{\n    const p = v_flex\(\)\.id\(id\)[^\n]*\.rounded\(PANEL_R\)\.bg\(t\.chrome\)\.overflow_hidden\(\);\n    return \(w == null \? p\.flex_1\(\) : p\.flex_none\(\)\.w\(w\)\)\.child\(inner\);/);
+  assert.match(src, /id\("nav-rail"\)[^\n]*\.rounded\(PANEL_R\)\.bg\(t\.chrome\)/);
+  assert.match(src, /id\("nav-slim"\)[^\n]*\.rounded\(PANEL_R\)\.bg\(t\.chrome\)/);
+  assert.match(src, /id\("chat-send"\)[^\n]*\.rounded\(14\)[^\n]*\.bg\(off \? t\.hover : t\.solid\)/);
+  assert.match(src, /svg\(OWN\("send"\)\)[^\n]*\.text_color\(off \? t\.dim : t\.solid_foreground\)/);
+});
+
 test("대화 화면과 PO 터미널 머리줄은 chatTheme으로 그린다", () => {
   assert.equal((src.match(/= theme\(\)/g) || []).length, 0);
   assert.equal((src.match(/chatTheme\(theme\(\)\)/g) || []).length, 2);
