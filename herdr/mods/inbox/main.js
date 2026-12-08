@@ -806,10 +806,16 @@ function hcCopyOf(reps, says) {
   return copy;
 }
 // #226: a leader's line the hub received as <hc from=...> that is no report's copy: the leader's own words (kind say) or an auto-forward (kind auto).
+// #226: a report a leader sent the hub only as <hc from=...> (no formal item in this room) whose first line is "[name] 시작 / 재개 / 멈춤": still that report
+// (its kind), so the thread shows it as the leader's reply (isReply) and it never folds away with the raw lines (isRaw). Its words follow that line.
+const HC_REPORT = { "시작": "start", "재개": "resume", "멈춤": "stop" };
+const hcReport = (e) => Boolean(e?.hc) && Object.values(HC_REPORT).includes(e?.it?.kind);
 function hcLineItem(x) {
   const body = unwrapTags(x.text).trim();
   const first = body.split("\n")[0].trim();
   const auto = /^\[[^\]]*\]\s*자동 전달/.test(first);
+  const rep = /^\[[^\]]*\]\s*(시작|재개|멈춤)\s*$/.exec(first);
+  if (rep) return { kind: HC_REPORT[rep[1]], ts: x.ts, ms: Number(x.ms) || 0, title: first, body: body.split("\n").slice(1).join("\n").trim() };
   return { kind: auto ? "auto" : "say", ts: x.ts, ms: Number(x.ms) || 0, title: first, body: auto ? body.split("\n").slice(1).join("\n").trim() : body.replace(/^\[[^\]]*\]\s*/, "") };
 }
 // #226 (F): one report = one entry. A 중재자 (hub) line that only restates a leader's report is not drawn and not counted: the report is already the
@@ -1722,7 +1728,7 @@ function taskId(e) {
 }
 const isDoneCard = (e) => isNotice(e) && e.it.kind === "done";
 // #226 (F): in a thread, a report that needs no answer and is no 완료 card (시작, 멈춤, 재개, Opus 필요, other notes) is the leader's plain reply.
-const isReply = (e) => String(e?.who ?? "").startsWith("l:") && Boolean(e.it) && !e.waiting && !e.wait && !e.hc && ["start", "stop", "resume", "other"].includes(e.it.kind);
+const isReply = (e) => String(e?.who ?? "").startsWith("l:") && Boolean(e.it) && !e.waiting && !e.wait && (!e.hc || hcReport(e)) && ["start", "stop", "resume", "other"].includes(e.it.kind);
 // The one-line result of a 완료 card (the notice text without the leader's name and the kind word).
 const doneResult = (it) => noticeText("", "완료", it).replace(/^완료(?: · )?/, "");
 // Folds old announcements: a run of 2+ neighbouring notice rows (any leaders) (resume / stop notices and finished 완료 cards) becomes one
@@ -2479,6 +2485,51 @@ function shellSendResult(r) {
   return { ok: false, why, detail };
 }
 // chat:end
+// #226: the collector prints a short form (inbox.cjs wire): this puts back, in place, what it left out. Only a missing field is filled, so data in
+// the full form (collect(), the tests) passes unchanged.
+function fillItem(it) {
+  if (!it || typeof it !== "object") return it;
+  const body = String(it.body ?? "");
+  if (!Array.isArray(it.parts)) it.parts = body ? [{ t: "prose", md: body }] : [];
+  for (const p of it.parts) if (p?.t === "code" && p.html == null) p.html = escHtml(p.text ?? "");
+  it.linkHtml ??= it.link ? `<a href="${escHtml(it.link)}">${escHtml(it.linkLabel ?? "")}</a>` : "";
+  it.headHtml ??= escHtml(it.head || it.lead || it.title || "");
+  it.leadHtml ??= escHtml(it.lead ?? "");
+  return it;
+}
+function fillWire(d) {
+  for (const s of Array.isArray(d?.leaders) ? d.leaders : []) {
+    if (!s || typeof s !== "object") continue;
+    const items = Array.isArray(s.items) ? s.items : (s.items = []);
+    items.forEach(fillItem);
+    for (const k of ["open", "ask"]) {
+      const at = s[`${k}At`];
+      if (s[k] == null && Number.isInteger(at) && items[at]) s[k] = items[at];
+      else fillItem(s[k]);
+      s[k] ??= null;
+    }
+    if (s.last === undefined) s.last = items[0] ?? null;
+  }
+  return d;
+}
+// #226: a load whose answer is not whole JSON (a cut stdout) keeps the data it had: true when there is data to keep.
+const LOAD_SOFT = "새 내용을 읽지 못해 마지막 내용을 보여 줍니다.";
+// #226: does the person's newest message in a thread (th.mine) still wait for a visible reply? Only folded raw lines (isRaw) or nothing came after it.
+// -> {quiet, raw (how many raw lines), names (whom it went to: its @targets, the hub's forwards, the agents holding it, the raw lines' leaders; not the
+// 중재자), fwd (the hub forwarded it)}. A "lead" thread (no message of the person) is never quiet.
+function paneQuiet(th) {
+  const none = { quiet: false, raw: 0, names: [], fwd: false };
+  const items = th?.items ?? [];
+  const mine = th?.mine === undefined ? (th?.kind === "m" ? th.root : null) : th.mine;
+  const mi = mine ? items.indexOf(mine) : -1;
+  if (mi < 0) return none;
+  const after = items.slice(mi + 1).filter((e) => e && e.who !== "me" && !(e.wait && String(e.key).startsWith("w|")));
+  if (after.some((e) => !isRaw(e))) return none;
+  const fwd = Array.isArray(mine.fwd) ? mine.fwd.map((x) => x?.to).filter(Boolean) : [];
+  const names = [mine.to, ...(Array.isArray(mine.tos) ? mine.tos : []), ...fwd, ...(th.holds ?? []), ...after.map(entryLeader)].filter((x) => x && x !== "po").map(String);
+  return { quiet: true, raw: after.length, names: [...new Set(names)], fwd: fwd.length > 0 };
+}
+const keepOnBadLoad = (data) => Boolean(data && Array.isArray(data.leaders));
 // #219-nav:begin
 // Channels (#219): a channel is a named place with an optional Herdr space and an optional PO (its room; the leaders of that PO are its agents). The list lives in
 // <inbox dir>/channels.json (docs/inbox-contract.md §14). Pure rules only: no file and no terminal is read here. This block is copied verbatim between the markers into
@@ -2766,7 +2817,7 @@ const isAuto = (e) => e?.it?.kind === "auto";
 // #226 (F): raw AI-to-AI traffic: a leader's line the hub received as <hc from=...> (its plain words, kind say) or an auto-forward (자동 전달). It is no
 // formal report (herdr-team.sh report: start / decision / verify / done / stop / resume / other): hidden in the channel and the thread, folded into one
 // muted "에이전트 간 메시지 N개" line (rawFold); never unread; it still drives the status chips (msgStatus: answered, th.auto, the working line).
-const isRaw = (e) => isAuto(e) || (Boolean(e?.hc) && String(e?.who ?? "").startsWith("l:"));
+const isRaw = (e) => isAuto(e) || (Boolean(e?.hc) && String(e?.who ?? "").startsWith("l:") && !hcReport(e)); // #226: a 시작 / 재개 / 멈춤 report that came only as <hc> is no raw line
 // A thread's items with the raw lines folded: they leave the list and one {who: "fold", raw: true, n} entry takes the first one's place; `open` keeps
 // them (in place, after that line, which then folds them again). Nothing changes when there is none.
 function rawFold(items, key, open) {
@@ -4586,7 +4637,12 @@ export default class Inbox extends View {
       try {
         const r = await exec("node", [HELPER()], { timeout: LOAD_TIMEOUT });
         if (r.code !== 0) throw new Error(`수집기 종료 코드 ${r.code} ${(r.stderr || "").trim()}`);
-        const d = JSON.parse(r.stdout);
+        let d;
+        try { d = JSON.parse(r.stdout); } catch (e) {
+          // #226: a cut or broken answer: the last good data stays with a short note; the red banner only when there is nothing to show
+          if (gen === this.gen && keepOnBadLoad(this.data)) { this.say(LOAD_SOFT); this.changed = true; return; }
+          throw e;
+        }
         if (gen !== this.gen) return;
         if (tick !== this.chTick && Array.isArray(this.data?.channels)) d.channels = this.data.channels; // a channel edit was saved while this load ran: its list is newer than the one read here
         adoptNames(d?.names); // the profile of the inbox folder (names, labels, answer line); the defaults when the collector sends none
@@ -4594,6 +4650,7 @@ export default class Inbox extends View {
         const shown = {};
         for (const [po, c] of Object.entries(d?.cost ?? {})) shown[po] = [costLabel(c), costTip(c)];
         const sig = this.dataSig(d, shown);
+        fillWire(d); // #226: after the signature (it compares what the collector sent), in place so the versions keyed on each leader object hold
         const err = d?.profileError ? `프로필을 읽지 못해 기본 이름으로 보여 줍니다: ${cutHead(String(d.profileError), 160)}` : null; // kept shown, but only a change of it redraws
         if (sig !== this.sigData) this.dataGen++; // #195: the timeline memo is valid for one generation of the data
         this.changed = sig !== this.sigData || err !== this.error || !this.data || Date.now() - this.drawnAt > LOAD_REDRAW_MS;
@@ -8323,15 +8380,23 @@ export default class Inbox extends View {
 
   // #226 (G): inside an open thread, the status of the person's newest message there (th.mine: msgStatus belongs to it), drawn right under that message
   // the way the channel's meta row draws it: the chip, "작업 중… <activity>" while an agent holding the message works, and ⚠️'s line. null: no status.
+  // #226: a thread never looks empty after a 전달: while no visible reply follows that message (only folded AI-to-AI lines, or nothing), the line also
+  // says whom it went to ("lead-x 에 전달됨") and reads ⚙️ 작업 중 once a hidden line shows the agent took it (msgStatus counts that line as an answer).
   paneStatus(t, th, v) {
     const live = this.liveOf(v);
-    const st = msgStatus(th, live), chip = st ? MSG_CHIP[st] : null;
+    const q = paneQuiet(th);
+    let st = msgStatus(th, live);
+    if (!st && q.quiet && q.raw) st = "work";
+    let chip = st ? MSG_CHIP[st] : null;
     const err = st === "err" ? msgErr(th, live) : "";
     const typers = this.holdTypers(v, th);
     const act = typers.length ? `작업 중… ${typers.map((x) => this.activityOf(x)).find(Boolean) ?? ""}`.trim() : "";
-    if (!chip && !act) return null;
+    let sent = q.quiet && q.names.length && (st || act || q.fwd) ? `${q.names.map(shortName).join(", ")} 에 전달됨` : "";
+    if (sent && st === "eyes") { sent = `👀 ${sent}`; chip = null; } // the names say 전달됨 already
+    if (!chip && !act && !sent) return null;
     return v_flex().id("thread-status").flex_none().pl((this.compact ? 8 : 14) + this.gutW() + (this.compact ? 8 : 10) - 6).pr(14).pt(2).gap(2)
       .child(h_flex().min_w(0).px(6).py(3).gap(6).items_center()
+        .when(Boolean(sent), (el) => el.child(div().id("thread-sent").flex_none().text_size(fz(11)).text_color(t.dim).child(chip || act ? `${sent} ·` : sent)))
         .when(Boolean(chip), (el) => el.child(this.tag(t, `${chip[0]} ${chip[1]}`, chip[2])))
         .when(Boolean(act), (el) => el.child(div().id("thread-act").min_w(0).truncate().text_size(fz(11)).text_color(t.dim).child(act))))
       .when(Boolean(err), (el) => el.child(div().min_w(0).px(6).text_size(fz(11)).text_color(t.blocked).child(`⚠️ ${err} — ${MSG_ERR_HINT}`)));

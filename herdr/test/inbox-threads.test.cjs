@@ -590,3 +590,27 @@ test("F: 제목이 '자동 전달'로 끝나는 줄은 종류(verify·decision·
   assert.equal(r.autoWait, false);
   assert.equal(r.open?.kind, "decision");
 });
+
+// #226: a leader's short 시작 / 재개 / 멈춤 report that reached the hub only as <hc from=...> (no formal item in this room) is that report, a visible
+// reply in the thread; a plain <hc> line of the same leader stays a raw line that folds.
+test("F: <hc>로만 온 '[리더] 재개' 보고는 접히지 않는 스레드 답이고, 보통 <hc> 말은 그대로 접힌다", () => {
+  const T = Date.parse("2026-12-01T00:00:00Z");
+  const says = I.parsePoLines(jl(
+    { ts: new Date(T + 60000).toISOString(), kind: "me", text: '<hc from="lead-a">[lead-a] 재개\n원인: 설정 파일이 빠져 다시 시작합니다</hc>', src: "hook", pid: "p-r1" },
+    { ts: new Date(T + 120000).toISOString(), kind: "me", text: '<hc from="lead-a">중간 메모입니다</hc>', src: "hook", pid: "p-r2" },
+  ));
+  const tl = I.timeline("demo", [], says, [], [], T + 600000).filter((e) => e.hc);
+  assert.equal(tl.length, 2);
+  const [res, say] = tl;
+  assert.equal(res.it.kind, "resume");
+  assert.match(res.it.body, /^원인: 설정 파일이 빠져/);
+  assert.equal(say.it.kind, "say");
+  assert.ok(!I.isRaw(res), "the hc-only report is no raw line");
+  assert.ok(I.isRaw(say), "a plain hc line stays raw");
+  const root = me("lead-a", T, "해줘");
+  const th = mOf(I.msgThreads([root, res, say]))[0];
+  assert.equal(th.replies, 1, "the report counts as the thread's reply");
+  const shut = I.rawFold(th.items, "m:k", false);
+  assert.ok(shut.includes(res), "the report is drawn while the raw line folds");
+  assert.equal(shut.find((e) => e.who === "fold")?.n, 1);
+});

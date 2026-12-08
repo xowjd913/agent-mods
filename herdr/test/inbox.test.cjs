@@ -3049,7 +3049,7 @@ test("프로필 끝까지: 쓰기 도구 → collect CLI → PO 훅이 lead-/rol
   assert.equal(d.profileError, "");
   assert.equal(d.names.hubDir, "rooms");
   assert.equal(d.names.agentName, "^bot-[a-z0-9]+$");
-  assert.deepEqual(d.leaders.map((x) => [x.leader, x.po, x.open?.kind]), [["bot-x", "team1", "decision"]]);
+  assert.deepEqual(d.leaders.map((x) => [x.leader, x.po, (x.open ?? x.items[x.openAt])?.kind]), [["bot-x", "team1", "decision"]]); // #226: the printed form points open at its item (openAt)
   assert.deepEqual(Object.keys(d.po), ["team1"]);
   assert.equal(d.po.team1[0].text, "안녕하세요");
   // 3) the PO hook: a hub terminal with the profile's labels writes into the profile's folder; the default labels write nothing
@@ -3522,4 +3522,44 @@ test("#226: 첫 줄(머리줄)의 시각은 이름 바로 옆 '· 시각'이고,
   assert.match(MAIN, /headTime\(t, ms\) \{\n\s*return ms \? div\(\)[^\n]*text_color\(t\.dim\)\.child\(`· \$\{clock\(ms\)\}`\) : null;/);
   assert.ok((MAIN.match(/this\.headTime\(t, /g) ?? []).length >= 4, "나·PO·리더 줄과 카드 머리줄");
   assert.equal((MAIN.match(/this\.sideTools\(t, id, [^)]*e\.(it\.)?ms[,)]/g) ?? []).filter((m) => !/e\.head \? 0 :/.test(m)).length, 0, "머리줄은 오른쪽 시각을 비운다");
+});
+
+// #226: Herdr의 exec는 stdout을 8 MiB까지만 넘겨, 그보다 긴 수집 결과는 잘려 "Unexpected end of JSON input"이 났다. 출력(wire)은 WIRE_LIMIT 아래의 온전한 JSON이다.
+test("#226 wire: 큰 받은함도 WIRE_LIMIT 아래의 온전한 JSON이고, 쉬는 리더는 최근 몇 줄만, 넘치면 리더마다 줄을 반씩 줄인다", () => {
+  const NOW = Date.parse("2026-12-08T00:00:00Z");
+  const big = "긴 보고 본문 ".repeat(1500); // ~20 KB per item
+  const lead = (n, quiet) => {
+    const items = Array.from({ length: 40 }, (_, i) => {
+      const ms = NOW - quiet - i * 60000;
+      const body = `${n} ${i} ${big}`;
+      return { kind: i === 2 ? "decision" : "done", ts: new Date(ms).toISOString(), ms, title: `[${n}] t${i}`, body, parts: [{ t: "prose", md: body, html: `<p>${body}</p>` }], blocks: [{ t: "p", text: body }], linkHtml: "", headHtml: `[${n}] t${i}`, leadHtml: "" };
+    });
+    return { leader: n, items, last: items[0], open: items[2], ask: null };
+  };
+  const leaders = [...Array.from({ length: 12 }, (_, i) => lead(`lead-on${i}`, 60000)), lead("lead-idle", 4 * 86400e3), lead("lead-old", 8 * 86400e3)];
+  const d = { at: new Date(NOW).toISOString(), leaders, po: { lines: [] } };
+  assert.ok(Buffer.byteLength(JSON.stringify(d)) > 8 * 1024 * 1024, "the full form is past exec's 8 MiB");
+  const text = I.wire(d, NOW);
+  assert.ok(Buffer.byteLength(text) <= I.WIRE_LIMIT, `${Buffer.byteLength(text)} bytes`);
+  const w = JSON.parse(text); // whole JSON, never a cut document
+  assert.equal(w.wireCut, true, "the active leaders kept fewer lines to fit");
+  const on = w.leaders.find((s) => s.leader === "lead-on0");
+  assert.ok(on.items.length >= 1 && on.items.length < 40);
+  assert.equal(on.items[0].title, "[lead-on0] t0", "the newest lines are the ones kept");
+  assert.ok(!("blocks" in on.items[0]) && !("headHtml" in on.items[0]) && !("parts" in on.items[0]) && !("last" in on), "what the desk rebuilds is left out");
+  assert.equal(on.openAt, 2);
+  assert.equal(on.open, null);
+  assert.equal(w.leaders.find((s) => s.leader === "lead-idle").items.length, Math.min(I.WIRE_IDLE_KEEP, on.items.length));
+  assert.equal(w.leaders.find((s) => s.leader === "lead-old").items.length, Math.min(I.WIRE_OLD_KEEP, on.items.length));
+  // a small inbox: nothing cut, the idle tiers only
+  const small = { leaders: [lead("lead-a", 0), lead("lead-b", 4 * 86400e3), lead("lead-c", 8 * 86400e3)].map((s) => ({ ...s, items: s.items.map((it) => ({ ...it, body: "짧음", parts: [{ t: "prose", md: "짧음" }] })) })) };
+  small.leaders.forEach((s) => { s.last = s.items[0]; s.open = s.items[2]; });
+  const ws = JSON.parse(I.wire(small, NOW));
+  assert.equal(ws.wireCut, false);
+  assert.deepEqual(ws.leaders.map((s) => s.items.length), [40, I.WIRE_IDLE_KEEP, I.WIRE_OLD_KEEP]);
+  assert.equal(ws.leaders[2].openAt, 2, "the open item among the kept lines is sent as its index");
+  // the last resort: no room even for one line each -> no leader lines, still whole JSON
+  const none = JSON.parse(I.wire(d, NOW, 1024 * 64));
+  assert.deepEqual(none.leaders, []);
+  assert.equal(none.wireCut, true);
 });

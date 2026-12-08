@@ -57,6 +57,7 @@ const WAITING = [
   TERMS[0],
   { ...TERMS[1], labels: { role: "leader", wait: "verify" } },
 ];
+const execCut = { n: null }; // #226: when set, the collector's stdout reaches load() cut to this many characters (as an exec past its output cap)
 function loadInbox(log, mode, terms = TERMS) {
   const store = new Map();
   const mk = (tag) => () => el(tag, log);
@@ -65,7 +66,7 @@ function loadInbox(log, mode, terms = TERMS) {
   const exec = (cmd, args) => {
     if (cmd === "node" && args?.[0] === path.join(ROOT, "mods/inbox/inbox.cjs")) {
       const stdout = execFileSync("node", args, { env: { ...process.env, HERDR_INBOX_DIR: FIX }, encoding: "utf8", maxBuffer: 64 << 20 });
-      return Promise.resolve({ code: 0, stdout, stderr: "" });
+      return Promise.resolve({ code: 0, stdout: execCut.n == null ? stdout : stdout.slice(0, execCut.n), stderr: "" }); // execCut: a stdout cut short (#226)
     }
     return Promise.resolve({ code: 1, stdout: "", stderr: "not in the test" });
   };
@@ -692,3 +693,85 @@ for (const kind of ["verify", "decision"]) {
     assert.deepEqual(log.filter(cardPart), [], "back in the channel: still no card");
   });
 }
+
+// #226: the collector's answer cut short (an exec past its output cap: "Unexpected end of JSON input") keeps the last good data with a soft note;
+// the red banner only when there is no data at all. The data a load keeps is the compact wire form filled back (fillWire): the recent entries draw.
+test("#226 load: a cut stdout keeps the last data and says so softly; with no data yet it is the red 불러오기 실패", async () => {
+  const { d, cx } = await ready("main");
+  const before = d.data;
+  const lead = before.leaders.find((s) => s.items?.length);
+  assert.ok(lead, "a leader with recent entries");
+  assert.ok(lead.items.every((it) => Array.isArray(it.parts) && typeof it.headHtml === "string"), "fillWire rebuilt what the wire form dropped");
+  assert.ok("last" in lead && "open" in lead && "ask" in lead, "last / open / ask are back on the leader");
+  try {
+    execCut.n = 200;
+    d.load(cx);
+    await Promise.all(cx.jobs);
+    assert.equal(d.data, before, "the last good data stays");
+    assert.ok(!/불러오기 실패/.test(String(d.error ?? "")), `no red banner: ${d.error}`);
+    assert.match(String(d.msg?.text ?? ""), /마지막 내용을 보여 줍니다/);
+    const log = [];
+    const { Inbox } = loadInbox(log, "main");
+    const f = new Inbox();
+    const fx = makeCx();
+    f.init({}, fx);
+    f.load(fx);
+    await Promise.all(fx.jobs);
+    assert.ok(!f.data?.leaders?.length, "nothing to keep");
+    assert.match(String(f.error ?? ""), /^불러오기 실패: /);
+  } finally { execCut.n = null; }
+  d.load(cx);
+  await Promise.all(cx.jobs);
+  assert.notEqual(d.data, before, "a whole answer replaces the data again");
+  assert.ok(d.data.leaders.length >= 1);
+});
+
+// #226: a thread must never look empty after a 전달. With only folded AI-to-AI lines after the person's message, the status row under it names whom it
+// went to with ⚙️; a leader's 재개 report that came only as <hc> is a visible reply (reportReply), never folded.
+test("#226 thread after a 전달: only folded raw lines -> 'x 에 전달됨 · ⚙️ 작업 중' under the message; an hc-only 재개 report draws as a reply", async () => {
+  const { d, cx, log, store } = await ready("main");
+  store.set("inbox.po", "herdr-mods");
+  d.nav = { section: "channel", channel: "herdr-mods", thread: null };
+  const v = d.view();
+  const t0 = rootOf(v);
+  assert.ok(t0, "a message of the person");
+  const last = Math.max(...t0.items.map((e) => Number(e.ms) || 0));
+  const root = { ...t0.root, fwd: [{ to: "lead-quiet" }] };
+  const raw = { key: `hc|${last + 1000}|lead-quiet|x`, who: "l:lead-quiet", ms: last + 1000, ts: "", hc: true, leader: "lead-quiet", s: { leader: "lead-quiet", items: [] }, it: { kind: "say", ms: last + 1000, title: "internal note", body: "internal note" } };
+  const swap = (th) => ({ ...v, roots: v.roots.map((x) => (x.key === th.key ? th : x)) });
+  const draw = (th) => {
+    const seq = [], tags = [], replies = [];
+    const oe = d.entryRow.bind(d), ops = d.paneStatus.bind(d), ot = d.tag.bind(d), orr = d.reportReply.bind(d);
+    d.entryRow = (tt, e, ...rest) => { seq.push(e.key); return oe(tt, e, ...rest); };
+    d.paneStatus = (...a) => { const out = ops(...a); if (out) seq.push("STATUS"); return out; };
+    d.tag = (tt, text, ...rest) => { tags.push(text); return ot(tt, text, ...rest); };
+    d.reportReply = (tt, e, ...rest) => { replies.push(e); return orr(tt, e, ...rest); };
+    try {
+      d.nav = { section: "channel", channel: "herdr-mods", thread: th.key, threadKind: "m", threadLead: "" };
+      log.length = 0;
+      d.msgThreadView({}, swap(th), cx);
+      return { seq, tags, replies };
+    } finally { d.entryRow = oe; d.paneStatus = ops; d.tag = ot; d.reportReply = orr; }
+  };
+  const texts = (id) => log.filter((s) => s.id?.startsWith(id)).flatMap((s) => s.texts ?? []);
+  // (1) answered only by a raw line: not "answered" for the eye
+  const thQ = { ...t0, root, items: [root, raw], mine: root, answered: true, replies: 0, holds: [], auto: null, err: null };
+  const a = draw(thQ);
+  assert.equal(a.seq.filter((x) => x === "STATUS").length, 1, `one status row: ${a.seq}`);
+  assert.equal(a.seq[a.seq.indexOf("STATUS") - 1], root.key, `under the message: ${a.seq}`);
+  assert.ok(!a.seq.includes(raw.key), "the raw line is not drawn as a row");
+  const sent = texts("thread-sent");
+  assert.equal(sent.length, 1, `${sent}`);
+  assert.match(sent[0], /quiet.* 에 전달됨 ·$/);
+  assert.ok(a.tags.includes("⚙️ 작업 중"), `${a.tags}`);
+  assert.ok(log.some((s) => (s.texts ?? []).includes("에이전트 간 메시지 1개")), "the raw line stays folded");
+  // (2) the leader's 재개 report that came only as <hc>: a reply in the thread, its words drawn, no fold for it
+  const res = { key: `hc|${last + 2000}|lead-agent-templates|r`, who: "l:lead-agent-templates", ms: last + 2000, ts: "", hc: true, leader: "lead-agent-templates", s: { leader: "lead-agent-templates", items: [] }, it: { kind: "resume", ms: last + 2000, ts: "", title: "[lead-agent-templates] 재개", body: "원인: 설정 파일이 빠져 다시 시작합니다" } };
+  const thR = { ...thQ, items: [root, raw, res], replies: 1 };
+  const b = draw(thR);
+  assert.deepEqual(b.replies.map((e) => e.key), [res.key], "the report draws through reportReply");
+  assert.ok(b.seq.includes(res.key));
+  assert.ok(!b.seq.includes("STATUS"), `a visible reply clears the 전달됨 row: ${b.seq}`);
+  assert.deepEqual(texts("thread-sent"), []);
+  assert.ok(b.tags.includes("재개"), `the reply's kind tag: ${b.tags}`);
+});
