@@ -14,6 +14,13 @@ const { execFileSync } = require("node:child_process");
 const MAIN = fs.readFileSync(path.join(__dirname, "../mods/inbox/main.js"), "utf8");
 const ROOT = path.join(__dirname, ".."); // appHome(): HELPER() = <ROOT>/mods/inbox/inbox.cjs
 const FIX = path.join(__dirname, "fixtures/render-herdr-mods");
+// The collector runs sealed off from this PC: an empty HOME (no ~/.herdr-inbox, no ~/.claude) and the fixture's own profile (preset "po", the
+// PO team the fixture was copied from). Without them the profile followed the PC: no ~/.claude/skills/leader/herdr-team.sh (a CI runner) picked
+// the "none" preset, so no lead-* agent and no PO room was read and every test below failed on CI only.
+const os = require("node:os");
+const HOME = fs.mkdtempSync(path.join(os.tmpdir(), "herdr-render-home-"));
+test.after(() => fs.rmSync(HOME, { recursive: true, force: true }));
+const HELPER_JS = path.resolve(ROOT, "mods/inbox/inbox.cjs"); // main.js builds `${appHome()}/mods/inbox/inbox.cjs`: compared resolved, so `\` on Windows matches
 
 // ---- the strict element fake
 const STATE = new WeakMap(); // element proxy -> {tag, added}
@@ -65,8 +72,9 @@ function loadInbox(log, mode, terms = TERMS) {
   const factory = (tag) => new Proxy(function () {}, { get: (_t, k) => (k === "then" ? undefined : () => el(tag, log)), apply: () => el(tag, log) });
   class View {}
   const exec = (cmd, args) => {
-    if (cmd === "node" && args?.[0] === path.join(ROOT, "mods/inbox/inbox.cjs")) {
-      const stdout = execFileSync("node", args, { env: { ...process.env, HERDR_INBOX_DIR: execDir.dir ?? FIX }, encoding: "utf8", maxBuffer: 64 << 20 });
+    if (cmd === "node" && typeof args?.[0] === "string" && path.resolve(args[0]) === HELPER_JS) {
+      const env = { ...process.env, HOME, USERPROFILE: HOME, HERDR_INBOX_DIR: execDir.dir ?? FIX, HERDR_INBOX_PROFILE: path.join(FIX, "profile.json") };
+      const stdout = execFileSync("node", args, { env, encoding: "utf8", maxBuffer: 64 << 20 });
       return Promise.resolve({ code: 0, stdout: execCut.n == null ? stdout : stdout.slice(0, execCut.n), stderr: "" }); // execCut: a stdout cut short (#226)
     }
     return Promise.resolve({ code: 1, stdout: "", stderr: "not in the test" });
@@ -110,6 +118,17 @@ function countBubbles(d) {
   d.bubble = (...a) => { n.v++; return orig(...a); };
   return n;
 }
+
+test("the collector on a fresh HOME (no ~/.herdr-inbox, no profile, no PO script) exits 0 with empty data", () => {
+  const env = { ...process.env, HOME, USERPROFILE: HOME };
+  delete env.HERDR_INBOX_DIR;
+  delete env.HERDR_INBOX_PROFILE;
+  const out = JSON.parse(execFileSync("node", [HELPER_JS], { env, encoding: "utf8" })); // throws on a non-zero exit
+  assert.deepEqual(out.leaders, []);
+  assert.deepEqual(out.po, {});
+  assert.equal(out.profileError, "");
+  assert.equal(out.names.agentName, "(?!)", "no profile and no PO script: the none preset");
+});
 
 test("strict fake: giving an element to a parent consumes it", () => {
   const log = [];
@@ -805,7 +824,6 @@ function perfInbox(dir) {
   return rooms;
 }
 test("#226 perf: a real-size history renders within the host's time for one render, later frames reuse the work (unread counts included)", async (t) => {
-  const os = require("node:os");
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "herdr-perf-"));
   try {
     const rooms = perfInbox(dir);
