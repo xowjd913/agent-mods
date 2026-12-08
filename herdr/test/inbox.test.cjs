@@ -2346,7 +2346,7 @@ test("startWatch·stopWatch·pollStatus: 가짜 런타임으로 감시 한 번, 
 
 test("typingRow·full: ··· 말풍선은 모든 필터에서 그리고, 안 읽은 수·따라가기·위치 지도에는 넣지 않는다", () => {
   const src = mainSrc();
-  assert.match(src, /\n    for \(const x of this\.typing\(v\)\) blocks\.push\(this\.typingRow\(t, x\)\);/);
+  assert.match(src, /\n    const typers = this\.typing\(v\);\n    if \(!v\.msgModel\) for \(const x of typers\) blocks\.push\(this\.typingRow\(t, x\)\);/); // #226: the thread-model channel draws them in the thread
   const row = methodOf(src, "  typingRow(t, x) {", "  render(cx)");
   assert.match(row, /"···"/);
   assert.ok(!/on_mouse_down|text_view|TextView|selectable/.test(row)); // 드래그를 가로채지 않는다

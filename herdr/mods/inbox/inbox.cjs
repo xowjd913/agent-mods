@@ -4046,16 +4046,17 @@ function msgThreads(entries, chatLines = [], seen = {}) {
   });
 }
 // #226: a message's status chip: "err" (⚠️ an agent answering it hit an error: the thread's auto-forward said so, or `live.err` has a line for an agent
-// answering here), "ask" (❓ a card waits on the person, or the auto-forward says the leader waits), "" (answered: replies clear the chips), "work" (⚙️ an
-// auto-forward came, or an agent answering here works: `live.working`), "eyes" (👀 delivered, nothing yet), else "". live = {working: Set, err: Map name -> line}.
+// answering here), "ask" (❓ a card waits on the person, or the auto-forward says the leader waits), "work" (⚙️ an auto-forward came, or an agent whose
+// open message this is works now: `live.working`, also after it replied), "" (answered: replies clear the other chips), "eyes" (👀 delivered, nothing yet),
+// else "". live = {working: Set, err: Map name -> line}.
 function msgStatus(th, live = {}) {
   if (!th) return "";
   const holds = th.holds ?? [];
   if (th.err || holds.some((n) => live?.err?.get?.(n))) return "err";
   if (th.open?.length || th.auto?.ask) return "ask";
   if (th.auto) return "work";
-  if (th.agentReplies > 0) return "";
   if (holds.some((n) => live?.working?.has?.(n))) return "work";
+  if (th.agentReplies > 0) return "";
   return th.kind === "m" && th.root?.status === "sent" ? "eyes" : "";
 }
 // The chip of a status: [emoji, label, colour key]; null for none.

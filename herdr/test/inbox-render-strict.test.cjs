@@ -35,6 +35,8 @@ function el(tag, log) {
       return (...args) => {
         if (st.added) throw single(tag);
         if (k === "when") return args[0] ? args[1](p) : p; // the callback gets this element and returns it (or a chain from it)
+        if (k === "child" && typeof args[0] === "string") (st.texts ??= []).push(args[0]); // the plain text children, for tests that read what was drawn
+        if (k === "id") st.id = String(args[0]);
         args.forEach(adopt);
         return p;
       };
@@ -421,4 +423,64 @@ test("#226 look: the main screen is rounded panels on the tinted window backgrou
   assert.match(MAIN, /id\("nav-slim"\)[^\n]*\.rounded\(PANEL_R\)\.bg\(t\.chrome\)/);
   assert.match(MAIN, /id\("chat-send"\)[^\n]*\.rounded\(14\)[^\n]*\.bg\(off \? t\.hover : t\.solid\)/);
   assert.match(MAIN, /svg\(OWN\("send"\)\)[^\n]*\.text_color\(off \? t\.dim : t\.solid_foreground\)/);
+});
+
+// the same channel with its 중재자 and leader working now (hc status only)
+const WORKING = [{ ...TERMS[0], status: "working" }, { ...TERMS[1], status: "working" }];
+
+test("#226 fix: working agents are no '···' row at the end of the channel; their open message reads ⚙️ and the bubble sits in that message's thread", async () => {
+  const { d, cx, store, log } = await ready("main", WORKING);
+  store.set("inbox.po", "herdr-mods");
+  for (const x of WORKING) d.steps.set(x.address, { msg: `Reading ~/work/${x.name}.png`, at: Date.now() + 60000, busy: false }); // the current step (hc status.msg)
+  const drawn = (id) => log.filter((s) => s.id?.startsWith(id)).flatMap((s) => s.texts ?? []);
+  d.nav = { section: "channel", channel: "herdr-mods", thread: null };
+  const v = d.view();
+  assert.equal(v.msgModel, true, "the whole channel uses the thread model");
+  const th = rootOf(v);
+  assert.ok(th, "the person's message is a thread root");
+  assert.ok(th.holds.length >= 1, `an agent's open message is this one: ${th.holds}`);
+  const live = d.liveOf(v);
+  assert.ok(th.holds.some((n) => live.working.has(n)), `an agent holding the message works: ${[...live.working]}`);
+  const typed = [], tags = [];
+  const oy = d.typingRow.bind(d);
+  d.typingRow = (t, x) => { typed.push(x); return oy(t, x); };
+  const ot = d.tag.bind(d);
+  d.tag = (t, text, ...rest) => { tags.push(text); return ot(t, text, ...rest); };
+  log.length = 0;
+  d.render(cx);
+  assert.deepEqual(typed, [], "no typing bubble in the channel");
+  assert.ok(tags.includes("⚙️ 작업 중"), `the root's chip is ⚙️: ${tags}`);
+  // the thread is closed: the meta row under the message says what its agent does now
+  const act = drawn("rm-act-");
+  assert.equal(act.length, 1, `one live activity line under the message: ${act}`);
+  assert.match(act[0], /^작업 중… Reading ~\/work\/.+\.png$/);
+  assert.ok(log.filter((s) => s.id?.startsWith("typing-")).length === 0, "no '···' row element anywhere in the channel");
+  // the thread beside the channel: the bubbles of the agents holding it are at its bottom, and still none in the channel
+  d.onSize(1400, cx);
+  d.openThread(th.key, cx, "m");
+  typed.length = 0;
+  const ends = [];
+  const om = d.msgThreadView.bind(d);
+  d.msgThreadView = (...a) => { const out = om(...a); ends.push(d.tLast); return out; };
+  log.length = 0;
+  d.render(cx);
+  assert.ok(ends.length >= 1, "the thread is drawn");
+  assert.deepEqual(drawn("rm-act-"), [], "the thread is open: the meta row no longer repeats the activity");
+  const ids = log.map((s) => s.id).filter(Boolean);
+  const rowIds = ids.slice(0, ids.lastIndexOf("thread-view")).filter((x) => !x.startsWith("thread-")); // the thread's rows, made before its frame
+  assert.match(rowIds.at(-1) ?? "", /^typing-/, `the open thread's last row is the working bubble: ${rowIds.slice(-6)}`);
+  assert.ok(log.some((s) => (s.texts ?? []).some((x) => /^Reading ~\/work\//.test(x))), "the bubble carries the activity line");
+  assert.ok(typed.length >= 1, `the thread draws the working agents' bubbles: ${typed.map((x) => x.who)}`);
+  const v2 = d.view();
+  assert.ok(typed.every((x) => th.holds.includes(d.typerOf(v2, x))), `only agents holding this message: ${typed.map((x) => x.who)} / ${th.holds}`);
+  assert.equal(typed.length, d.typing(v2).filter((x) => th.holds.includes(d.typerOf(v2, x))).length, "drawn once, in the thread only");
+  assert.ok(ends.at(-1) > typed.length, "the thread's end sentinel comes after the message rows and the bubbles");
+  // the dock / window copy (no thread model) keeps its bubbles at the end of the room
+  const w = await ready("window", WORKING);
+  w.store.set("inbox.po", "herdr-mods");
+  const wt = [];
+  const wy = w.d.typingRow.bind(w.d);
+  w.d.typingRow = (t, x) => { wt.push(x.who); return wy(t, x); };
+  w.d.render(w.cx);
+  assert.ok(wt.length >= 1, `the dock / window draws the bubbles: ${wt}`);
 });

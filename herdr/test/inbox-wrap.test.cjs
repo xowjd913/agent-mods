@@ -178,8 +178,9 @@ test("E: statusSig changes when a leader starts and stops working, so the 1.5 s 
 
 test("E: the typing rows are drawn in every filter (no 'all' gate) and after the last message", () => {
   assert.ok(!/v\.filter === "all"\)\s*for \(const x of this\.typing/.test(MAIN), "no filter gate on the typing rows");
-  assert.match(MAIN, /for \(const x of this\.typing\(v\)\) blocks\.push\(this\.typingRow\(t, x\)\)/);
-  const i = MAIN.indexOf("this.typing(v)");
+  // #226: only the thread-model channel (v.msgModel) leaves them out: they go to the open thread there
+  assert.match(MAIN, /const typers = this\.typing\(v\);\n    if \(!v\.msgModel\) for \(const x of typers\) blocks\.push\(this\.typingRow\(t, x\)\)/);
+  const i = MAIN.indexOf("if (!v.msgModel) for (const x of typers)"); // (liveOf and the thread view read this.typing(v) too)
   assert.ok(i > MAIN.indexOf("v.entries.forEach((e) => {"), "typing rows come after the entries");
 });
 

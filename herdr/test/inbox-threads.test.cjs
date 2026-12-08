@@ -110,7 +110,7 @@ test("스레드 UI: view 는 대화 화면의 전체 채널에서만 묶고 thre
   assert.match(grabM("  roomThreads(id, tlKey, entries, mineIn, sn) {", "  // The live terminal of a leader"), /out: threadsOf\(typeof entries === "function" \? entries\(\) : entries, mineIn\.filter\(\(m\) => m\?\.po === id\), sn\)/);
   assert.match(vw, /if \(filter === "all" && !who\) keep = rootRows\(keep, roots\)/); // #226 (the thread model): the channel shows the person's messages, the replies sit in their threads
   assert.match(vw, /this\.roomRoots\(pick, this\.tlMemo\?\.key, raw, mineIn, snM\)/);
-  assert.match(vw, /entries, threads, roots, asks:/);
+  assert.match(vw, /entries, threads, roots, msgModel, asks:/);
 });
 
 test("스레드 UI: entryRow 머리줄은 그대로이고 thread 줄은 threadRow 로 간다", () => {
@@ -428,6 +428,15 @@ test("msgThreads: 자동 전달은 답으로 세지 않고 칩(⚙️ / ❓ / �
   assert.equal(done.auto, null); // a reply after the auto-forward clears its chip
   assert.equal(I.msgStatus(done), "");
   assert.equal(I.msgStatus(I.msgThreads(base)[0]), "eyes");
+});
+
+test("msgStatus: 이 글을 열어 둔 에이전트가 지금 일하면 답이 있어도 ⚙️, 다른 글의 에이전트나 쉬는 에이전트는 칩을 안 바꾼다", () => {
+  const th = I.msgThreads([me("lead-a", 10, "해줘"), rep("lead-a", 20, "say")])[0];
+  assert.deepEqual(th.holds, ["lead-a"]);
+  assert.equal(I.msgStatus(th, { working: new Set(["lead-a"]) }), "work");
+  assert.equal(I.msgStatus(th, { working: new Set(["lead-b"]) }), "");
+  assert.equal(I.msgStatus(th), "");
+  assert.equal(I.msgStatus(th, { working: new Set(["lead-a"]), err: new Map([["lead-a", "API Error"]]) }), "err"); // ⚠️ still wins
 });
 
 test("rootRows: 채널에는 내 글과 그 아래 root-meta 줄, 기다리는 카드만 남는다", () => {

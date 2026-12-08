@@ -2714,16 +2714,17 @@ function msgThreads(entries, chatLines = [], seen = {}) {
   });
 }
 // #226: a message's status chip: "err" (⚠️ an agent answering it hit an error: the thread's auto-forward said so, or `live.err` has a line for an agent
-// answering here), "ask" (❓ a card waits on the person, or the auto-forward says the leader waits), "" (answered: replies clear the chips), "work" (⚙️ an
-// auto-forward came, or an agent answering here works: `live.working`), "eyes" (👀 delivered, nothing yet), else "". live = {working: Set, err: Map name -> line}.
+// answering here), "ask" (❓ a card waits on the person, or the auto-forward says the leader waits), "work" (⚙️ an auto-forward came, or an agent whose
+// open message this is works now: `live.working`, also after it replied), "" (answered: replies clear the other chips), "eyes" (👀 delivered, nothing yet),
+// else "". live = {working: Set, err: Map name -> line}.
 function msgStatus(th, live = {}) {
   if (!th) return "";
   const holds = th.holds ?? [];
   if (th.err || holds.some((n) => live?.err?.get?.(n))) return "err";
   if (th.open?.length || th.auto?.ask) return "ask";
   if (th.auto) return "work";
-  if (th.agentReplies > 0) return "";
   if (holds.some((n) => live?.working?.has?.(n))) return "work";
+  if (th.agentReplies > 0) return "";
   return th.kind === "m" && th.root?.status === "sent" ? "eyes" : "";
 }
 // The chip of a status: [emoji, label, colour key]; null for none.
@@ -4520,8 +4521,38 @@ export default class Inbox extends View {
       if (line) err.set(name, line);
     }
     if (po && this.claudeIsGone(po)) err.set("po", "중재자 Claude가 꺼졌습니다");
-    this.liveMemo = { v, out: { working, err } };
+    let rows = [];
+    if (v?.roots?.length) { // the "···" rows the channel no longer draws: their agent works on its open message, so that message reads ⚙️ (a leader also while a team member works, and in its grace)
+      try { rows = this.typing(v); } catch {}
+      for (const x of rows) { const n = this.typerOf(v, x); if (n) working.add(n); }
+    }
+    this.liveMemo = { v, out: { working, err }, rows };
     return { working, err };
+  }
+  // #226: the "···" rows of the agents working on this message now (its holds: their open message is this one), for its thread's end and its meta row
+  holdTypers(v, th) {
+    const hold = new Set(th?.holds ?? []);
+    if (!hold.size) return [];
+    this.liveOf(v);
+    const rows = this.liveMemo?.v === v ? this.liveMemo.rows ?? [] : [];
+    return rows.filter((x) => hold.has(this.typerOf(v, x)));
+  }
+  // #226: what a "···" row's agent does right now, in one line: its current step (hc status.msg), a subagent's head, or its running subagents; "" when unknown
+  activityOf(x) {
+    const now = Date.now(), w = String(x?.who ?? "");
+    if (w.startsWith("s:")) return subBubble(x, now)?.head ?? "";
+    const step = x?.addr ? String(this.steps?.get?.(x.addr)?.msg ?? "") : "";
+    if (step) return step.split("\n")[0];
+    return x?.addr && !w.startsWith("m:") ? subSummary(subRunning(this.subs, x.addr, now)) : "";
+  }
+  // #226: the agent a "···" row stands for, as the message threads name it (th.holds): "po" = the room's 중재자, else a leader's hc name
+  // (a team member's row is its leader's); "" when none.
+  typerOf(v, x) {
+    const w = String(x?.who ?? "");
+    if (w === "po") return "po";
+    if (w.startsWith("l:")) return w.slice(2);
+    const term = x?.addr ? (v?.terms ?? []).find((t) => t?.address === x.addr) : null;
+    return term ? leaderAbove(v.terms, term)?.name ?? "" : "";
   }
 
   // The live terminal of a leader: by name first, else by the address its reports carry.
@@ -4631,7 +4662,7 @@ export default class Inbox extends View {
     const shown = filterEntries(scope, filter, base);
     let keep = keepWaiting(scope, shown); // a leader still waiting on the person stays visible under any chip
     // #219: UI mode, whole channel: each leader's reports become ONE thread row (a card still waiting stays as it is); `threads` also feeds the thread view
-    let threads = [], roots = [];
+    let threads = [], roots = [], msgModel = false; // msgModel: the channel draws the person's messages only (rootRows): no "···" rows there either
     if (this.mained && !solo && pick) {
       let tseen = {};
       try { tseen = shared(THREAD_SEEN_KEY) ?? {}; } catch {}
@@ -4653,6 +4684,7 @@ export default class Inbox extends View {
       for (const r of roots) if (r.kind === "m" && !Object.hasOwn(snM, r.key)) rseeds[`${mk}${r.key}`] = Number(base) || 0;
       if (Object.keys(rseeds).length) { try { setShared(THREAD_SEEN_KEY, { ...(shared(THREAD_SEEN_KEY) ?? {}), ...rseeds }); } catch {} }
       if (filter === "all" && !who) keep = rootRows(keep, roots);
+      msgModel = filter === "all" && !who;
     }
     const nt = this.nav?.thread; // #219: an open thread that no longer belongs here (the room was changed from the Dock or the pane, archived, the leader left it) closes
     const ntGone = this.nav?.threadKind === "m" ? !roots.some((x) => x.key === nt) : !threads.some((x) => x.lead === nt);
@@ -4662,7 +4694,7 @@ export default class Inbox extends View {
     const rows = keep.filter((e, i) => i >= keep.length - cap || e.waiting);
     const entries = groupTimeline(foldRuns(rows, (k) => this.foldOpen.has(k), (e) => this.isOpen(e.s, e.it))); // #171: old announcements of a leader fold into one line
     if (keep.length > rows.length) entries.unshift({ who: "more", key: `more|${pick}`, n: keep.length - rows.length, room: pick }); // the older entries not drawn
-    return { terms, solo, tabs, pick, raw, shown, filter, who, choices, counts: filterCounts(scope, base), entries, threads, roots, asks: asks.filter((a) => a.owner === pick), reports: reps.filter((r) => r.owner === pick),
+    return { terms, solo, tabs, pick, raw, shown, filter, who, choices, counts: filterCounts(scope, base), entries, threads, roots, msgModel, asks: asks.filter((a) => a.owner === pick), reports: reps.filter((r) => r.owner === pick),
       inb: solo ? null : { leaders, all: asks, alias, mineIn, poData } }; // #219: what the Inbox reads too (made once per frame here)
   }
 
@@ -8039,13 +8071,18 @@ export default class Inbox extends View {
     if (all.length > rows.length) items.unshift({ who: "more", key: `more|${room}`, n: all.length - rows.length, room });
     const inb = this.nav?.section === "inbox";
     const chName = this.chCur(v).sel?.name ?? "";
-    this.tLast = items.length;
     const side = !inb && this.threadBeside();
     const title = th?.root ? String(th.root.text ?? "").split("\n").find((x) => x.trim()) ?? "" : th?.lead ? shortName(th.lead) : "";
     const sub = st ? `${MSG_CHIP[st][0]} ${MSG_CHIP[st][1]}` : th?.replies ? `답 ${th.replies}개` : "아직 답이 없습니다";
+    // the "···" bubbles of the agents working on this message now (its holds: their open message is this one); the channel draws none (full)
+    const typers = this.holdTypers(v, th);
     this.inPane = true;
-    let trows;
-    try { trows = items.map((e) => this.entryRow(t, e, v, cx)); } finally { this.inPane = false; }
+    let trows, yrows;
+    try {
+      trows = items.map((e) => this.entryRow(t, e, v, cx));
+      yrows = typers.map((x) => this.typingRow(t, x));
+    } finally { this.inPane = false; }
+    this.tLast = trows.length + yrows.length; // the index of the end sentinel
     this.threadFollow(tlKey(`${v.pick}~m:${key}`, all), cx);
     const chip = to
       ? h_flex().id("thread-to-chip").flex_none().h(fz(20)).pl(8).pr(2).gap(2).rounded(10).bg(tint(t, to) + "26").items_center().text_size(fz(11)).font_semibold().text_color(tint(t, to))
@@ -8066,7 +8103,7 @@ export default class Inbox extends View {
         .when(Boolean(s), (el) => el.child(this.button(t, "thread-peek", "들여다보기", () => this.peek(s), { tip: "그 리더 터미널 들여다보기", disabled: term ? "" : "그 리더 터미널이 지금 없습니다." })))
         .when(side, (el) => el.child(this.iconBtn(t, "thread-back", OWN("close"), "스레드 닫기", (c) => this.closeThread(c), { box: 26, size: 14 }))))
       .child(v_flex().id("thread-items").flex_1().min_h(0).overflow_y_scrollbar().pb(10).when(Boolean(this.tscroll), (el) => el.track_scroll(this.tscroll))
-        .children(items.length ? [...trows, div().id("thread-end").flex_none().h(1)] : [div().id("thread-empty").px(14).pt(14).text_size(fz(12)).text_color(t.dim).child("이 스레드의 글이 아직 없습니다.")]))
+        .children(items.length || yrows.length ? [...trows, ...yrows, div().id("thread-end").flex_none().h(1)] : [div().id("thread-empty").px(14).pt(14).text_size(fz(12)).text_color(t.dim).child("이 스레드의 글이 아직 없습니다.")]))
       .child(h_flex().id("thread-to").flex_none().px(12).pt(4).gap(6).items_center()
         .child(chip)
         .child(div().min_w(0).truncate().text_size(fz(10.5)).text_color(t.dim).child(to ? "리더에게 바로 보냅니다" : "중재자에게 보냅니다")))
@@ -8082,15 +8119,22 @@ export default class Inbox extends View {
     const st = msgStatus(th, live), err = st === "err" ? msgErr(th, live) : "";
     const chip = st ? MSG_CHIP[st] : null;
     const n = th?.replies ?? 0;
-    if (!chip && !n) return div().id(`rm-${id}`).flex_none();
     const mini = (w) => { const po = w === "po"; const col = po ? t.working : tint(t, w); return div().flex_none().size(fz(16)).rounded(4).bg(col + "33").flex().items_center().justify_center().text_size(fz(9.5)).font_semibold().text_color(col).child(po ? "중" : initial(shortName(w))); };
     const when = th?.last && n ? clock(th.last) : "";
+    // the live work of the agents holding this message, while its thread is closed (an open thread shows their "···" rows at its end instead)
+    const open = this.nav?.threadKind === "m" && this.nav?.thread === th?.key;
+    const typers = open ? [] : this.holdTypers(v, th);
+    const act = typers.length ? `작업 중… ${typers.map((x) => this.activityOf(x)).find(Boolean) ?? ""}`.trim() : "";
+    const actEl = () => div().id(`rm-act-${id}`).min_w(0).truncate().text_size(fz(11)).text_color(t.dim).child(act);
+    if (!chip && !n && !act) return div().id(`rm-${id}`).flex_none();
     const line = h_flex().id(`rm-${id}`).min_w(0).px(6).py(3).gap(6).items_center().rounded(6).cursor_pointer().on_mouse_down("left", stop)
       .hover((x) => x.bg(t.hover)).on_click((_e, c) => this.openThread(th.key, c, "m")).tooltip("눌러서 이 메시지의 스레드 열기")
       .children((n ? th.repliers ?? [] : []).slice(0, 3).map(mini))
       .when(n > 0, (el) => el.child(div().flex_none().text_size(fz(11)).font_semibold().text_color(t.working).child(`답 ${n}개`)))
+      .when(Boolean(act) && n > 0, (el) => el.child(actEl())) // next to "답 N개"
       .when(Boolean(when), (el) => el.child(div().flex_none().text_size(fz(11)).text_color(t.dim).child(`마지막 답 ${when}`)))
       .when(Boolean(chip), (el) => el.child(this.tag(t, `${chip[0]} ${chip[1]}`, chip[2])))
+      .when(Boolean(act) && !n, (el) => el.child(actEl())) // no reply yet: next to the chip
       .when((th?.unread ?? 0) > 0, (el) => el.child(div().flex_none().px(5).h(fz(15)).rounded(8).bg(t.working).flex().items_center().text_size(fz(10)).font_semibold().text_color(t.chrome).child(String(th.unread))));
     return v_flex().flex_none().pl((this.compact ? 8 : 14) + this.gutW() + (this.compact ? 8 : 10) - 6).pr(14).pt(2).gap(2)
       .child(line)
@@ -8391,7 +8435,10 @@ export default class Inbox extends View {
     if (hn?.text) blocks.push(this.track(this.entryRow(t, { key: `rs-note-${hn.ms}`, who: "po", head: true, ms: hn.ms, ts: "", text: `**인수인계 노트**\n\n${hn.text}`, to: "" }, v, cx), `n:rs-${hn.ms}`));
     const rn = v.pick ? this.remoteNoteRow(t, v.pick) : null; // the last "원격 연결 켜기" result, a system note
     if (rn) blocks.push(this.track(rn, `n:rc-${v.pick}`));
-    for (const x of this.typing(v)) blocks.push(this.typingRow(t, x));
+    // #226: the channel of the thread model (v.msgModel) draws none: its working agents show as ⚙️ on their message (liveOf) and the
+    // bubble sits at the bottom of that message's thread (msgThreadView). The rows are still read so the grace memory keeps moving.
+    const typers = this.typing(v);
+    if (!v.msgModel) for (const x of typers) blocks.push(this.typingRow(t, x));
     // The END SENTINEL: an 8px row (the list's bottom padding) as the LAST direct child. Every "go to the newest" is scroll_to_item(this sentinel):
     // the smallest scroll that reveals a thin row at the very end is the exact bottom, whatever the height of the last bubble. scroll_to_item on
     // the last bubble itself landed on its top when it was taller than the viewport (#54).
@@ -8525,7 +8572,7 @@ export default class Inbox extends View {
       .on_size_change((size) => { try { const n = textFloor(floors.get(key), size?.height); if (n > 0) floors.set(key, n); } catch {} });
   }
   // #204: the row's element (it carries its own stable id) reports its height after every layout that changed it: its size-change event -> rowSize.
-  track(el, key) { return el.on_size_change((size, c) => this.rowSize(key, size?.height, c)); }
+  track(el, key) { return this.inPane ? el : el.on_size_change((size, c) => this.rowSize(key, size?.height, c)); } // a thread's rows (#226 "···") never move the channel list
   // #204: a row's height changed. While the view is pinned (and not held by a 더 보기/자세히 click or a drag/selection) go back to the end sentinel NOW: a tall row that
   // laid out shorter for a frame made gpui clamp the offset, and without this the view hung above the end until the 60/220/250ms catch-ups scrolled it down again
   // (the up-and-down jumping). An unpinned view (the person scrolled up) never moves. A big fall is written to diag.log (row hash, old -> new height, pinned).

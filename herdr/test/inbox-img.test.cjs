@@ -517,7 +517,7 @@ test("#54 re-fix: a view reading higher up is never dragged by growth; the end s
   assert.equal(I.tlFollow(k1, k2, false), false); // a bubble of someone else, reading higher up: no follow
   assert.equal(I.tlFollow(k1, k2, true), true); // at the end: follows
   // (d) wiring: the sentinel is pushed after the typing rows, lastIdx points at it, every go targets it, own send arms sendFollow once
-  const iTyping = MAIN.indexOf("for (const x of this.typing(v)) blocks.push(this.typingRow(t, x));");
+  const iTyping = MAIN.indexOf("if (!v.msgModel) for (const x of typers) blocks.push(this.typingRow(t, x));");
   const iEnd = MAIN.indexOf('blocks.push(div().id("inbox-end").flex_none().h(8));');
   const iLast = MAIN.indexOf("this.lastIdx = Math.max(0, blocks.length - 1);");
   assert.ok(iTyping > 0 && iEnd > iTyping && iLast > iEnd, "sentinel after the typing rows, before lastIdx");
