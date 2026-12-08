@@ -4276,12 +4276,12 @@ module.exports = { PATH_CODE_LINK, pathSpans, pathUrl, pathFromUrl, linkPathsMd,
   CHANNEL_NAME_MAX, channelName, cleanChannels, migrateChannels, createChannel, channelOfLeader, channelLeaders, inboxAll, spaceMissing, poSpaceId, channelRows, selectedChannel, channelStat, dedupeChannels, CHANNELS_FILE, channelsFile, readChannels, readChannelsState, writeChannels, withChannelsLock, migrateChannelsFile, addChannelFile,
   // #219: edit, delete and archive of a channel
   CHANNEL_DESC_MAX, channelDesc, liveChannels, deletedRooms, updateChannel, channelMenuItems, updateChannelFile,
-  // #219: a renamed channel's name on every room title
-  channelTitle,
   // #219: leader threads in a channel
   threadsOf, threadRows, threadSendText, threadCommand, threadsRetime, inboxThreads, inboxRowsOf, inboxOrder, inboxSplit, INBOX_PAST_MAX, inboxLive, threadSource, threadSourceLine, threadPreview,
   // #219: the opened 완료 card without the repeated 핵심 line
-  doneKey, doneParts };
+  doneKey, doneParts,
+  // #219: a renamed channel's name on every room title
+  channelTitle };
 
 if (require.main === module) {
   // `node inbox.cjs`            -> the panel's data (JSON)
