@@ -12,6 +12,12 @@ const path = require("node:path");
 const { execFileSync } = require("node:child_process");
 
 const MAIN = fs.readFileSync(path.join(__dirname, "../mods/inbox/main.js"), "utf8");
+// #241: the real spacelist.js (an ES module with no imports) for the main.js loaders below: its exports turned into one object
+const SPACELIST = (() => {
+  const s = fs.readFileSync(path.join(__dirname, "../mods/inbox/spacelist.js"), "utf8");
+  const names = [...s.matchAll(/^export (?:const|function) (\w+)/gm)].map((m) => m[1]);
+  return new Function(`"use strict";\n${s.replace(/^export /gm, "")}\nreturn { ${names.join(", ")} };`)();
+})();
 const ROOT = path.join(__dirname, ".."); // appHome(): HELPER() = <ROOT>/mods/inbox/inbox.cjs
 const FIX = path.join(__dirname, "fixtures/render-herdr-mods");
 // The collector runs sealed off from this PC: an empty HOME (no ~/.herdr-inbox, no ~/.claude) and the fixture's own profile (preset "po", the
@@ -70,7 +76,7 @@ const execCut = { n: null }; // #226: when set, the collector's stdout reaches l
 const execDir = { dir: null }; // #226: when set, the collector reads this inbox folder instead of the fixture (the real-size perf test)
 // #233: when set, layout() returns this tree (the terminal area of the UI-mode layout), and the text box states (TextareaState.new) are live
 // boxes whose listeners fire (liveBox) instead of the loose stand-in
-const host = { layout: null, live: false, runs: null }; // runs: when an array, every run(...) call is pushed to it
+const host = { layout: null, live: false, runs: null, spaces: null, git: null }; // runs: when an array, every run(...) call is pushed to it
 const liveCx = new Proxy({}, { get: () => () => {} });
 function liveBox(value = "") {
   const on = {};
@@ -88,22 +94,24 @@ function loadInbox(log, mode, terms = TERMS) {
   const mk = (tag) => () => el(tag, log);
   const factory = (tag) => new Proxy(function () {}, { get: (_t, k) => (k === "then" ? undefined : () => el(tag, log)), apply: () => el(tag, log) });
   class View {}
-  const exec = (cmd, args) => {
+  const exec = (cmd, args, opts) => {
     if (cmd === "node" && typeof args?.[0] === "string" && path.resolve(args[0]) === HELPER_JS) {
       const env = { ...process.env, HOME, USERPROFILE: HOME, HERDR_INBOX_DIR: execDir.dir ?? FIX, HERDR_INBOX_PROFILE: path.join(FIX, "profile.json") };
       const stdout = execFileSync("node", args, { env, encoding: "utf8", maxBuffer: 64 << 20 });
       return Promise.resolve({ code: 0, stdout: execCut.n == null ? stdout : stdout.slice(0, execCut.n), stderr: "" }); // execCut: a stdout cut short (#226)
     }
+    if (cmd === "git" && host.git) return host.git(args, opts); // #241: the 스페이스 rows' ahead/behind read
     return Promise.resolve({ code: 1, stdout: "", stderr: "not in the test" });
   };
   const mods = {
     "gpui-kit": { View, div: mk("div"), svg: mk("svg"), image: mk("image") },
+    "./spacelist.js": SPACELIST,
     "./newspace.js": { newSpaceArgs: () => null, reopenSpaceArgs: () => null, withAccount: (a) => a, PICK_FOLDER: [] },
     "gpui-base": { v_flex: mk("v_flex"), h_flex: mk("h_flex"), TextView: factory("TextView"), Input: factory("Input"), Textarea: factory("Textarea"), InputState: loose, TextareaState: host.live ? { new: (o) => liveBox(o?.value) } : loose, ScrollHandle: loose },
     herdr: {
       settings: () => ({}), theme: () => ({}), exec, appHome: () => ROOT, checking: () => false, window: () => ({ platform: "macos" }), run: (...a) => { host.runs?.push(a); return loose(...a); }, hc: () => Promise.resolve({}), layout: () => host.layout, layouts: () => [],
       terminals: () => terms, panes: () => [], focused: () => null, setBadge: () => {}, shared: (k) => store.get(k), setShared: (k, v) => store.set(k, v), props: () => ({ mode }),
-      openOverlay: () => {}, closeOverlay: () => {}, watchFolder: () => {}, pickFiles: () => Promise.resolve([]), home: () => "/nonexistent-home", readTextFile: () => Promise.resolve(""), spaces: () => [],
+      openOverlay: () => {}, closeOverlay: () => {}, watchFolder: () => {}, pickFiles: () => Promise.resolve([]), home: () => "/nonexistent-home", readTextFile: () => Promise.resolve(""), spaces: () => host.spaces ?? [],
     },
   };
   let src = MAIN.replace(/^import \{([^}]*)\} from "([^"]+)";/gm, (_m, names, mod) => `const {${names}} = __mods[${JSON.stringify(mod)}];`);
@@ -1234,4 +1242,57 @@ test("#233 Esc keeps the drafts: the thread's input text and a card's answer sta
   assert.equal(JSON.stringify([...(d.roomDrafts?.entries?.() ?? [])]), roomDrafts);
   d.chat = chat;
   d.render(cx);
+});
+
+test("#241 스페이스 section: the rows draw in the wide and the narrow sidebar on the single-use runtime; a click selects the space and opens its channel; the counts come in the background", async () => {
+  const SP = "sp0000000000000000000000000000test"; // the fixture channel's space
+  host.spaces = [
+    { id: "sp-other", index: 2, name: "🚀 other", folder: "/repo/other", machine: null, branch: "main", active: false, status: "working", tabs: [] },
+    { id: SP, index: 1, name: "herdr-mods", folder: "/repo/herdr-mods", machine: null, branch: "feature/x", active: true, status: null, tabs: [] },
+    { id: "sp-remote", index: 3, name: "remote", folder: "/r", machine: "mac-2", branch: "main", active: false, status: null, tabs: [] },
+  ];
+  const reads = [];
+  host.git = (args, opts) => { reads.push(opts?.cwd); return Promise.resolve(opts?.cwd === "/repo/herdr-mods" ? { code: 0, stdout: "2\t5\n", stderr: "" } : { code: 128, stdout: "", stderr: "fatal: no upstream" }); };
+  host.runs = [];
+  try {
+    const { d, cx, log, store } = await ready("main", WAITING);
+    store.set("inbox.po", "herdr-mods");
+    d.nav = { section: "inbox", channel: null, thread: null };
+    d.onSize(1400, cx);
+    d.narrow = false;
+    const drawn = () => log.filter((x) => /^sp-/.test(x.id ?? "")).map((x) => x.id);
+    log.length = 0;
+    d.render(cx);
+    assert.deepEqual(drawn(), ["sp-head", "sp-fold", "sp-add", `sp-${SP}`, "sp-sp-other"], "local spaces only, in index order, under the header");
+    await Promise.all(cx.jobs);
+    assert.deepEqual(reads.sort(), ["/repo/herdr-mods", "/repo/other"], "one git read per local folder");
+    log.length = 0;
+    d.render(cx);
+    assert.ok(log.some((x) => (x.texts ?? []).includes("feature/x ↑2 ↓5")), "the counts show under the row once read");
+    assert.ok(log.some((x) => (x.texts ?? []).includes("main")), "a failed read leaves the plain branch");
+    const n = reads.length;
+    d.render(cx);
+    await Promise.all(cx.jobs);
+    assert.equal(reads.length, n, "no new read within SP_GIT_MS");
+    const r = d.spRows(d.navFacts(d.view())).find((x) => x.id === SP);
+    assert.equal(r.channel?.id, "herdr-mods");
+    d.spaceOpen(r, cx);
+    assert.deepEqual(host.runs.find((a) => a[0] === "space.select"), ["space.select", { id: SP }]);
+    assert.equal(d.nav.section, "channel");
+    assert.equal(d.nav.channel, "herdr-mods");
+    d.spaceNew();
+    assert.deepEqual(host.runs.find((a) => a[0] === "space.new"), ["space.new", { machine: "" }]);
+    d.spFold = true;
+    log.length = 0;
+    d.render(cx);
+    assert.deepEqual(drawn().filter((x) => x.startsWith("sp-sp")), [`sp-${SP}`], "folded: only the active space");
+    d.spFold = false;
+    d.narrow = true;
+    log.length = 0;
+    d.render(cx);
+    assert.deepEqual(drawn(), ["sp-add", `sp-${SP}`, "sp-sp-other"], "narrow: the + and one cell per space");
+    d.narrow = false;
+  } finally {
+    host.spaces = null; host.git = null; host.runs = null;
+  }
 });

@@ -20,6 +20,7 @@
 import { View, div, svg, image } from "gpui-kit";
 import { v_flex, h_flex, InputState, Input, TextareaState, Textarea, TextView, ScrollHandle } from "gpui-base";
 import { newSpaceArgs, reopenSpaceArgs, withAccount, PICK_FOLDER } from "./newspace.js";
+import { spaceRows, spaceBadge, gitTail, parseAheadBehind, spaceColor, spaceStatus, SP_GIT_MS, AHEAD_BEHIND } from "./spacelist.js";
 import { settings, theme, exec, appHome, checking, window, run, hc, layout, terminals, panes, focused, setBadge, shared, layouts, setShared, props, openOverlay, closeOverlay, watchFolder, pickFiles, home, readTextFile, spaces } from "herdr";
 
 const HELPER = () => `${appHome()}/mods/inbox/inbox.cjs`;
@@ -3674,6 +3675,8 @@ export default class Inbox extends View {
     this.inRows = new Map(); // #219: channel id -> its last Inbox rows (a channel not rebuilt yet in a frame that skips it shows these)
     this.inPast = false; // #219: the Inbox's "지난 스레드" fold is open
     this.chFold = false; // #225: the sidebar's 채널 section is folded (the selected channel stays), not saved
+    this.spFold = false; // #241: the sidebar's 스페이스 section is folded (the active space stays), not saved
+    this.spGitM = new Map(); // #241: folder -> {at, busy, ab, branch}: the ahead/behind counts read in the background (spGit)
     this.inPastAuto = ""; // #219: the opened thread ("channel|leader") the fold was opened for by itself (once: closing it again sticks)
     this.error = null;
     this.busy = false;
@@ -7383,6 +7386,7 @@ export default class Inbox extends View {
       .when(f.archOpen, (el) => el.children(f.keptCh.map((c) => withMenu(c, channelStat(c, v.tabs), false, { id: `archch-${c.id}`, faded: true }))))
       .when(f.archOpen, (el) => el.children(f.kept.map((x) => this.navRow(t, { id: `arch-${x.id}`, on: sec === "channel" && f.sel?.id === x.id, faded: true, icon: OWN("hash"), title: x.label,
         click: (cx) => this.openChannel({ id: x.id, po: x.id }, cx), badges: this.navBadges(t, channelStat({ po: x.id }, v.tabs)), tip: `보관한 방 · po=${x.id}` }))))
+      .children(this.spSection(t, f)) // #241: the 스페이스 section (the Herdr sidebar's spaces list)
       .child(div().flex_1().min_h(0))
       .children([this.navPo(t, v)].filter(Boolean)); // #225: built once; nothing when no channel is selected
   }
@@ -7425,7 +7429,111 @@ export default class Inbox extends View {
       .when(f.archOpen, (el) => el.children(f.keptCh.map((c) => this.navCell(t, { id: `archch-${c.id}`, on: sec === "channel" && f.sel?.id === c.id, faded: true, title: c.name, letter: initial(c.name), color: t.dim,
         tip: `보관한 채널 · ${c.name}${c.desc ? `\n${c.desc}` : ""}\n우클릭: 편집`, click: (cx) => this.openChannel(c, cx), menu: (cx) => this.openChEdit(c, cx) }))))
       .when(f.archOpen, (el) => el.children(f.kept.map((x) => this.navCell(t, { id: `arch-${x.id}`, on: sec === "channel" && f.sel?.id === x.id, faded: true, title: x.label, letter: initial(x.label), color: t.dim,
-        tip: `보관한 방 · po=${x.id}`, click: (cx) => this.openChannel({ id: x.id, po: x.id }, cx), badges: this.navBadges(t, channelStat({ po: x.id }, v.tabs)) }))));
+        tip: `보관한 방 · po=${x.id}`, click: (cx) => this.openChannel({ id: x.id, po: x.id }, cx), badges: this.navBadges(t, channelStat({ po: x.id }, v.tabs)) }))))
+      .children(this.spSlim(t, f)); // #241: a divider, the new-space "+" and one cell per space
+  }
+  // ---- #241: the 스페이스 section of the chat sidebar (the Herdr sidebar's spaces list, ported). Rows come from spaces() through spacelist.js.
+  // The host's space list, or null when it cannot be read.
+  spList() { try { return spaces() ?? null; } catch { return null; } }
+  // The rows on screen, each with the channel (from the sidebar's own channel rows) a click opens.
+  spRows(f) { return spaceRows(this.spList(), f?.rows ?? null); }
+  // A space's color: the one the spaces mod stores for it, else the stable tint of its id.
+  spColor(t, id) {
+    let m = null;
+    try { m = shared("space.colors"); } catch {}
+    return spaceColor(m?.[id], t) ?? tint(t, id);
+  }
+  // The row's branch with its cached ahead/behind counts ("main ↑2 ↓5"); the counts only while the cache is for the same branch.
+  spTail(r) {
+    const e = r.folder ? this.spGitM?.get(r.folder) : null;
+    return gitTail({ branch: r.branch, ...(e && e.branch === r.branch ? e.ab ?? {} : {}) });
+  }
+  spTip(r, tail) { return [r.name, r.folder, tail || r.branch].filter(Boolean).join("\n") + (r.active ? "\n지금 스페이스" : ""); }
+  // Read each local space's ahead/behind counts in the background: at most once per SP_GIT_MS per folder (sooner when its branch changes),
+  // at most 4 reads at a time. A git failure (no upstream, not a repo) leaves no counts. A changed count redraws through softNotify.
+  spGit(cx) {
+    const rows = spaceRows(this.spList(), null).filter((r) => r.folder && r.branch);
+    const m = (this.spGitM ??= new Map()), now = Date.now();
+    for (const k of [...m.keys()]) if (!rows.some((r) => r.folder === k)) m.delete(k);
+    const stuck = (e) => e.busy && now - e.at > 20000; // a read that never came back does not block the folder forever
+    let busy = [...m.values()].filter((e) => e.busy && !stuck(e)).length;
+    for (const r of rows) {
+      if (busy >= 4) break;
+      const e = m.get(r.folder);
+      if (e && !stuck(e) && (e.busy || (e.branch === r.branch && now - e.at < SP_GIT_MS))) continue;
+      const ent = { at: now, busy: true, ab: e?.branch === r.branch ? e.ab : null, branch: r.branch };
+      m.set(r.folder, ent); busy++;
+      const read = async () => {
+        try { const o = await exec("git", AHEAD_BEHIND, { cwd: r.folder, timeout: 8000 }); return o && o.code === 0 ? parseAheadBehind(o.stdout) : null; } catch { return null; }
+      };
+      const fin = (ab, c) => {
+        if (m.get(r.folder) !== ent) return; // pruned or replaced meanwhile
+        const same = ent.ab?.ahead === ab?.ahead && ent.ab?.behind === ab?.behind;
+        ent.busy = false; ent.at = Date.now(); ent.ab = ab;
+        if (!same) this.softNotify(c);
+      };
+      try { cx.spawn(async (c2) => { fin(await read(), c2); }); } catch { read().then((ab) => fin(ab, cx)); }
+    }
+  }
+  // A click on a space: make it Herdr's active space, then open its channel when that channel has a PO (the channel rows' own click).
+  spaceOpen(r, c) {
+    try { run("space.select", { id: r.id }); } catch (e) { this.say(`스페이스를 고르지 못했습니다: ${cutHead(String(e?.message ?? e), 120)}`, true); }
+    const ch = r.channel ? this.chCur(this.view()).rows.find((x) => x.id === r.channel.id) : null;
+    if (ch?.po) this.openChannel(ch, c); else c.notify();
+  }
+  spaceNew() { try { run("space.new", { machine: "" }); } catch (e) { this.say(`새 스페이스를 만들지 못했습니다: ${cutHead(String(e?.message ?? e), 120)}`, true); } }
+  // The round badge of a space: its emoji or first letter on a tint of its color.
+  spBadge(t, r, size) {
+    const color = this.spColor(t, r.id);
+    return div().flex_none().size(size).rounded(size / 2).bg(color + "33").flex().items_center().justify_center()
+      .text_size(fz(size >= 26 ? 12 : 10.5)).font_semibold().text_color(color).child(spaceBadge(r.name));
+  }
+  // The status dot of a space (working / blocked / done); nothing when idle.
+  spDot(t, r) {
+    const st = spaceStatus(r.status);
+    return st ? div().flex_none().size(6).rounded(3).bg(t[st.key] ?? t.dim).tooltip(st.label) : null;
+  }
+  // The wide section: the header (fold, "스페이스", "+") and one row per space. Folded, only the active space stays.
+  spSection(t, f) {
+    const rows = this.spRows(f);
+    const head = h_flex().id("sp-head").flex_none().h(fz(30)).px(8).mt(6).items_center().justify_between()
+      .child(h_flex().id("sp-fold").flex_1().min_w(0).h_full().gap(4).items_center().rounded(6).cursor_pointer().on_mouse_down("left", stop).hover((s) => s.bg(t.hover))
+        .on_click((_e, c) => { this.spFold = !this.spFold; c.notify(); }).tooltip("스페이스 목록 접기/펼치기")
+        .child(svg(ICON(this.spFold ? "chevron-right" : "chevron-down")).size(fz(12)).text_color(t.dim).flex_none())
+        .child(div().text_size(fz(11)).font_semibold().text_color(t.dim).child("스페이스")))
+      .child(this.iconBtn(t, "sp-add", ICON("plus"), "새 스페이스 만들기", (c) => { this.spaceNew(); c.notify(); }, { box: 22, size: 13 }));
+    return [head, ...rows.filter((r) => !this.spFold || r.active).map((r) => this.spRow(t, r))];
+  }
+  // One wide row: badge, name, the git tail under it, the status dot. The active space is bold with an accent bar at its left edge
+  // (not the selected background, which stays the channel's).
+  spRow(t, r) {
+    const tail = this.spTail(r), dot = this.spDot(t, r);
+    return h_flex().id(`sp-${r.id}`).flex_none().relative().h(fz(tail ? 42 : 32)).px(8).gap(8).items_center().rounded(6).cursor_pointer().on_mouse_down("left", stop)
+      .bg(t.chrome).hover((s) => s.bg(t.hover)).on_click((_e, c) => this.spaceOpen(r, c)).tooltip(this.spTip(r, tail))
+      .when(r.active, (s) => s.child(div().absolute().left(0).top(fz(tail ? 13 : 8)).w(3).h(fz(16)).rounded(2).bg(t.accent)))
+      .child(this.spBadge(t, r, fz(20)))
+      .child(v_flex().flex_1().min_w(0).gap(2)
+        .child(div().min_w(0).truncate().text_size(fz(12.5)).when(r.active, (d) => d.font_semibold()).text_color(r.active ? t.foreground : t.muted).child(r.name))
+        .when(Boolean(tail), (s) => s.child(div().min_w(0).truncate().text_size(fz(10.5)).text_color(t.dim).child(tail))))
+      .children(dot ? [dot] : []);
+  }
+  // The narrow section: a thin divider, the new-space "+", then one cell per space (badge and name; the tail in the tooltip).
+  spSlim(t, f) {
+    const rows = this.spRows(f);
+    return [
+      div().flex_none().h(1).mx(6).my(4).bg(t.border),
+      h_flex().flex_none().justify_center().child(this.iconBtn(t, "sp-add", ICON("plus"), "새 스페이스 만들기", (c) => { this.spaceNew(); c.notify(); }, { box: 26, size: 14 })),
+      ...rows.map((r) => this.spCell(t, r)),
+    ];
+  }
+  spCell(t, r) {
+    const tail = this.spTail(r), dot = this.spDot(t, r);
+    return v_flex().id(`sp-${r.id}`).flex_none().relative().items_center().py(5).gap(3).rounded(8).cursor_pointer().on_mouse_down("left", stop)
+      .bg(t.chrome).hover((s) => s.bg(t.hover)).on_click((_e, c) => this.spaceOpen(r, c)).tooltip(this.spTip(r, tail))
+      .when(r.active, (s) => s.child(div().absolute().left(0).top(fz(11)).w(3).h(fz(16)).rounded(2).bg(t.accent)))
+      .child(this.spBadge(t, r, 28))
+      .child(div().w(SLIM_W - 10).min_w(0).truncate().text_center().text_size(fz(9.5)).when(r.active, (d) => d.font_semibold()).text_color(r.active ? t.foreground : t.dim).child(r.name))
+      .children(dot ? [dot] : []);
   }
   // The head line of the Agents panel and the Inbox view.
   navHead(t, title, sub) {
@@ -7769,6 +7877,7 @@ export default class Inbox extends View {
     const sec = this.nav.section;
     this.shellOn = true; // #233
     this.kbScan();
+    this.spGit(cx); // #241: the 스페이스 rows' ahead/behind counts, read in the background (never awaited here)
     // #226: each body is a rounded panel (channelBody makes its own panels) on the tinted window background
     const body = sec === "inbox" ? this.shellPanel(t, "inbox-panel", this.inboxView(t, v, cx)) : sec === "agents" ? this.shellPanel(t, "agents-panel", this.agentsPanel(t, v)) : this.channelBody(t, v, cx);
     return v_flex().size_full().min_h(0).relative().bg(t.shell).p(SHELL_PAD).text_size(fz(13))
