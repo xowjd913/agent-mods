@@ -271,7 +271,7 @@ Get-ChildItem (Join-Path $H 'mods') -Directory |
    - `.installed-by-herdr-installer` 표시 파일을 남깁니다.
    - 표시가 없는 같은 이름 폴더는 직접 만든 모드로 보고 덮어쓰지 않습니다.
    - `settings`를 복사할 때 설치 출처를 `<설정 폴더>/mods/settings/.source.json`에 적습니다. 저장소에서 돌렸으면 `{"kind":"local","dir":"<저장소의 herdr 폴더>"}`, 원격 한 줄로 돌렸으면 `{"kind":"remote","ref":"<AGENT_MODS_REF>"}`입니다. 설정 창의 모드 칸이 이 출처의 설치기를 돌립니다(`main`으로 못 박지 않음). 원격 실행에서만 스크립트가 `--ref`를 `install.cjs`에 넘깁니다.
-   - `inbox`는 Claude Code 설정(`~/.claude/settings.json`)에 PO 답 훅 한 줄도 더합니다(다른 훅은 그대로 두고, 쓰기 전에 백업하며, `--remove inbox`가 우리 줄만 뺍니다). 이미 켜진 PO 세션은 다시 시작해야 합니다. 규칙은 [inbox](../docs/mods/inbox.md#po-답-훅)에 있습니다.
+   - `inbox`는 Claude Code 설정(`~/.claude/settings.json`)에 리더 보고 훅 한 줄도 더합니다(다른 훅은 그대로 두고, 쓰기 전에 백업하며, `--remove inbox`가 우리 줄만 뺍니다). 이미 켜진 중재자 세션은 다시 시작해야 합니다. 규칙은 [inbox](../docs/mods/inbox.md#리더-보고-훅)에 있습니다.
 2. **레이아웃 만들기**: `dashboard` 레이아웃이 없으면 실행 중인 앱에 `herdr-app do layout.clone`을 보냅니다.
    - `main`을 복제하고, 그 레이아웃으로 바꿉니다.
 3. **블록 넣기**: `dashboard`에 설치된 모드의 블록을 넣습니다.
@@ -294,7 +294,7 @@ Get-ChildItem (Join-Path $H 'mods') -Directory |
   - GitHub 이슈·PR·리뷰·CI는 `gh`로 GraphQL 한 번에 읽습니다. 쓰기는 하지 않습니다.
   - 캐시는 로컬 30초, GitHub 3분입니다. 처음 읽을 때는 5~15초쯤 걸립니다.
 - **대화/터미널 모드(#59)**: `inbox`를 설치하면 `layout` 단계가 쓰던 레이아웃 옆에 `<이름>-ui.json`을 하나 더 만듭니다. 가운데 터미널 칸만 대화 채팅(`mode: "main"`)으로 바뀐 레이아웃이고, 탭 줄 `전체 화면`/`터미널 모드` 버튼이나 `keys.json`의 `"cmd-shift-u": "tabs-mine.mode"`(직접 추가)로 `layout.switch`합니다. 직접 고친 `-ui` 파일은 덮어쓰지 않고, `--remove inbox`는 우리가 만든 파일만 지웁니다. 대화 전체 화면에서 보내는 글은 칸 없이 `hc send`로 PO 터미널 주소에 갑니다. 마지막 모드가 재시작 뒤에도 유지되는지와 숨겨진 터미널에 실제로 들어가는지는 실제 앱에서 확인하지 못했습니다. 자세한 규칙과 확인하지 못한 것은 [inbox](../docs/mods/inbox.md#대화-화면과-터미널-모드)에 있습니다.
-- 대화(`inbox`)는 리더가 `~/.herdr-inbox/<리더>.jsonl`에 남긴 보고를 `mods/inbox/inbox.cjs`가 **읽기만 해서** 메신저 화면으로 보여 줍니다(Dock 30초, 창·페인 5초, 앱 아이콘 숫자는 Dock이 맡음). 답과 채팅은 PO 터미널로 보내지고 PO의 말은 PO 답 훅이 `~/.herdr-inbox/po/<po id>.jsonl`에 남깁니다. 쓰는 법·채팅 필터·1:1 보기·답이 가는 곳·질문 패널·확인하지 못한 것은 모두 [inbox](../docs/mods/inbox.md)에, 파일 규칙은 [인박스 계약](../docs/inbox-contract.md)에 있습니다. 탭 줄 `대화` 숫자·Dock `대기 n`·앱 아이콘 숫자는 **이름이 `lead-`로 시작하고 `wait=decision|verify` 라벨이 있는 터미널**을 같은 규칙으로 셉니다([이름 규칙과 프로필](../docs/mods/inbox.md#이름-규칙과-프로필)).
+- 대화(`inbox`)는 리더가 `~/.herdr-inbox/<리더>.jsonl`에 남긴 보고를 `mods/inbox/inbox.cjs`가 **읽기만 해서** 메신저 화면으로 보여 줍니다(Dock 30초, 창·페인 5초, 앱 아이콘 숫자는 Dock이 맡음). 답과 채팅은 PO 터미널로 보내지고 PO의 말은 리더 보고 훅이 `~/.herdr-inbox/po/<po id>.jsonl`에 남깁니다. 쓰는 법·채팅 필터·1:1 보기·답이 가는 곳·질문 패널·확인하지 못한 것은 모두 [inbox](../docs/mods/inbox.md)에, 파일 규칙은 [인박스 계약](../docs/inbox-contract.md)에 있습니다. 탭 줄 `대화` 숫자·Dock `대기 n`·앱 아이콘 숫자는 **이름이 `lead-`로 시작하고 `wait=decision|verify` 라벨이 있는 터미널**을 같은 규칙으로 셉니다([이름 규칙과 프로필](../docs/mods/inbox.md#이름-규칙과-프로필)).
 - 예약 패널은 `mods/schedules/schedules.cjs`를 30초마다 불러 때가 된 예약을 실행합니다.
   - 실행은 `hc run --bg`로 세션을 띄운 뒤 `hc send`로 프롬프트를 보내는 방식입니다.
 
@@ -317,6 +317,6 @@ Get-ChildItem (Join-Path $H 'mods') -Directory |
 | `~/.herdr-inbox/claude-accounts.json` | Claude 계정 이름·폴더·선택과 폴더·저장소별 계정 규칙(`rules`). `mods` 설치 때마다 등록된 계정 폴더의 공통 설정 링크도 다시 맞춥니다 | 지우면 계정 목록과 규칙이 사라집니다(계정 폴더 `~/.claude-accounts/`는 남습니다) |
 | `~/.claude/settings.json`의 `statusLine` (또는 `$CLAUDE_CONFIG_DIR/settings.json`) | `--statusline`을 줬을 때만 `statusline` 명령이 usage-writer 한 줄을 넣습니다. `--statusline-wrap`이면 있던 상태 줄은 같은 폴더의 `usage-writer-chain.json`에 보관합니다 | 설치기가 쓰기 전에 `settings.json.bak-herdr-<시각>`으로 백업합니다. `--statusline-remove`나 `--remove usage-status`가 우리 줄만 빼고 보관해 둔 상태 줄을 되돌립니다 |
 | `~/.herdr-inbox/<리더>.jsonl` | inbox가 읽는 리더 보고 기록(`report`가 씀, 규칙은 [인박스 계약](../docs/inbox-contract.md)) | 이 저장소의 `tools/inbox-write.cjs`로 쓸 수 있습니다(설치기는 만들지 않음). 지우면 그 리더의 보고가 사라집니다 |
-| `~/.herdr-inbox/po/<po id>.jsonl` | 대화 화면이 읽는 그 PO의 말 기록(PO 답 훅이나 쓰기 도구의 `say`가 씀. 프롬프트 글이 들어가므로 `0600`). 대화 화면이 붙인 그림은 앱 폴더 `data/inbox/img/`에 저장됩니다 | 이 저장소가 만들지 않습니다. 없으면 PO의 말이 없는 것으로 봅니다. 규칙은 [인박스 계약](../docs/inbox-contract.md), 훅은 [inbox](../docs/mods/inbox.md#po-답-훅) |
+| `~/.herdr-inbox/po/<po id>.jsonl` | 대화 화면이 읽는 그 PO의 말 기록(리더 보고 훅이나 쓰기 도구의 `say`가 씀. 프롬프트 글이 들어가므로 `0600`). 대화 화면이 붙인 그림은 앱 폴더 `data/inbox/img/`에 저장됩니다 | 이 저장소가 만들지 않습니다. 없으면 PO의 말이 없는 것으로 봅니다. 규칙은 [인박스 계약](../docs/inbox-contract.md), 훅은 [inbox](../docs/mods/inbox.md#리더-보고-훅) |
 
 패널 선택이나 토글 같은 화면 설정은 Herdr가 모드마다 따로 보관합니다.
