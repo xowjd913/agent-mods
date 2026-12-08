@@ -818,7 +818,7 @@ test("R21 layout: my bubble is pinned right and capped; the PO and leader bubble
   assert.match(row, /\.w\(width\)\.max_w\(cap \?\? "75%"\)\.min_w\(0\)/);
   assert.match(row, /this\.flatRow\(t, `po-\$\{id\}`/, "PO row: flat, full column width");
   assert.match(row, /div\(\)\.min_w\(0\)\.child\(this\.bubble\(/, "leader card");
-  assert.match(MAIN, /capOf\(minInner = 0\) \{[\s\S]*?bubbleCap\(col != null && this\.threadBeside\(\) \? Math\.max\(0, col - THREAD_W\) : col, minInner\)/);
+  assert.match(MAIN, /capOf\(minInner = 0\) \{[\s\S]*?bubbleCap\(col != null && this\.threadBeside\(\) \? Math\.max\(0, col - this\.threadWidthNow\(\)\) : col, minInner\)/); // #226: the pane's dragged width
   assert.match(MAIN, /const col = chatColW\(this\.winW, strip, this\.narrow, this\.roomWidthNow\(\), SLIM_W\);/);
   const sz = MAIN.slice(MAIN.indexOf("on_size_change"), MAIN.indexOf("on_size_change") + 200);
   assert.match(sz, /this\.onSize\(size\.width, c\)/, "the size event goes to onSize");

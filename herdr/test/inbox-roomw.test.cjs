@@ -39,7 +39,7 @@ test("wiring: grip beside the wide list, drag in the window mouse move, saved on
 // Run the drag methods against a stub view.
 function drive() {
   const grab = (head, next) => { const a = MAIN.indexOf(head); return MAIN.slice(a, MAIN.indexOf(next, a)); };
-  const src = `({ ${grab("  roomDrag(e, cx) {", "  roomDragEnd(cx) {")}, ${grab("  roomDragEnd(cx) {", "\n  // The most px a message bubble")} })`;
+  const src = `({ ${grab("  roomDrag(e, cx) {", "  roomDragEnd(cx) {")}, ${grab("  roomDragEnd(cx) {", "\n\n  // #226: the thread side pane")} })`;
   const saved = [];
   const g = { roomWidth: I.roomWidth, setShared: (k, v) => saved.push([k, v]), ROOM_W_KEY: I.ROOM_W_KEY };
   const m = new Function(...Object.keys(g), `return ${src};`)(...Object.values(g));
