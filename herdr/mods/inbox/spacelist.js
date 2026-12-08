@@ -5,8 +5,10 @@
 export const SP_GIT_MS = 30000;
 export const AHEAD_BEHIND = ["rev-list", "--left-right", "--count", "HEAD...@{upstream}"];
 
-// The filter seam: which spaces the section lists. Local spaces only for now (machine null); remote machines widen this later.
+// The filter seam: which spaces a list keeps. localSpace: this computer's only (machine null; the git counts read only those folders);
+// anySpace: every machine's (#243: the section lists remote machines' spaces too).
 export const localSpace = (s) => Boolean(s) && !s.machine;
+export const anySpace = (s) => Boolean(s);
 
 // The rows of the section: the spaces `keep` accepts, in the host's index order, each with the channel that opens on a click (the first
 // channel of that space, one with a PO first), else null. `spaces` / `channels` may be null (the list could not be read): no rows.
@@ -27,9 +29,45 @@ export function spaceRows(spaces, channels, keep = localSpace) {
         active: Boolean(s.active),
         status: s.status ?? null,
         folder: typeof s.folder === "string" && s.folder ? s.folder : null,
+        machine: typeof s.machine === "string" && s.machine ? s.machine : null,
         channel: mine.find((c) => c.po) ?? mine[0] ?? null,
       };
     });
+}
+// #243: the section's rows grouped by machine: this computer first, then the remote machines by name. A remote machine is listed when it has
+// spaces or when machines() reports its layout ready (connected, so its "+" can make one). With no remote machine there is one group with
+// head false (the section looks as before: no machine sub-header). connected: this computer always; a remote machine when its layout is
+// "ready", or, when machines() does not list it, when its spaces are in the list (they came from its layout).
+export const LOCAL_LABEL = "이 컴퓨터";
+export function spaceGroups(spaces, machines, channels) {
+  const rows = spaceRows(spaces, channels, anySpace);
+  const ms = Array.isArray(machines) ? machines.filter((m) => m && typeof m.name === "string" && m.name) : [];
+  const layout = (name) => ms.find((m) => m.name === name)?.layout ?? null;
+  const remote = [...new Set([...rows.map((r) => r.machine).filter(Boolean), ...ms.filter((m) => m.layout === "ready").map((m) => m.name)])].sort();
+  if (!remote.length) return [{ machine: null, label: LOCAL_LABEL, connected: true, head: false, rows }];
+  return [null, ...remote].map((m) => {
+    const mine = rows.filter((r) => r.machine === m);
+    const l = m == null ? "ready" : layout(m);
+    return { machine: m, label: m ?? LOCAL_LABEL, connected: l === "ready" || (l == null && mine.length > 0), head: true, rows: mine };
+  });
+}
+
+// #243: a drag of space `from` dropped on space `to` (ids as the rows carry them, strings): the space.move arguments, the host's own id and
+// the 1-based index of the target in the host's full spaces() list (what the spaces mod sends), or null: the same space, an id not in the
+// list, or two machines (a space moves only among its own machine's).
+export function spaceMove(spaces, from, to) {
+  if (!Array.isArray(spaces) || from == null || to == null || String(from) === String(to)) return null;
+  const a = spaces.findIndex((s) => s && String(s.id) === String(from));
+  const b = spaces.findIndex((s) => s && String(s.id) === String(to));
+  if (a < 0 || b < 0 || (spaces[a].machine || null) !== (spaces[b].machine || null)) return null;
+  return { id: spaces[a].id, index: b + 1 };
+}
+// Where the drop line of target `to` goes while `from` is dragged over it: "bottom" when moving down the list, "top" when moving up, else null.
+export function spaceDropSide(spaces, from, to) {
+  if (!spaceMove(spaces, from, to)) return null;
+  const a = spaces.findIndex((s) => s && String(s.id) === String(from));
+  const b = spaces.findIndex((s) => s && String(s.id) === String(to));
+  return a < b ? "bottom" : "top";
 }
 const order = (index, i) => (Number.isFinite(Number(index)) && index != null ? Number(index) : 1e9 + i);
 

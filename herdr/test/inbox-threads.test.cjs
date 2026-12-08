@@ -614,3 +614,37 @@ test("F: <hc>로만 온 '[리더] 재개' 보고는 접히지 않는 스레드 �
   assert.ok(shut.includes(res), "the report is drawn while the raw line folds");
   assert.equal(shut.find((e) => e.who === "fold")?.n, 1);
 });
+
+test("#250: 다음 일을 새 글로 받은 뒤 올린 이전 이슈·PR의 정식 보고는 그 이슈를 다룬 예전 스레드로 가고, 새 글은 계속 그 리더의 답 자리다", () => {
+  const old = me("", 10, "사이드바 다듬어줘", { fwd: [{ to: "lead-a" }] });
+  const r1 = rep("lead-a", 20, "say", { it: { kind: "say", ms: 20, title: "[lead-a] 답", body: "#250 에 넣겠습니다" } });
+  const next = me("", 30, "다음 작업: 작업 중 칩", { fwd: [{ to: "lead-a" }] });
+  const verify = rep("lead-a", 40, "verify", { it: { kind: "verify", ms: 40, title: "[lead-a] 최종 확인 요청", body: "정리", link: "https://github.com/o/r/pull/250" } });
+  const relay = { key: "po|45", who: "po", ms: 45, text: "(따로 할 일 없음)", to: "", about: "lead-a" };
+  const start = rep("lead-a", 50, "start", { it: { kind: "start", ms: 50, title: "[lead-a] 시작", body: "#250과 따로 #251 로 진행: https://github.com/o/r/issues/251" } });
+  const say = rep("lead-a", 60, "say", { it: { kind: "say", ms: 60, title: "[lead-a] 답", body: "칩 위치는 반응 옆" } });
+  const ths = I.msgThreads([old, r1, next, verify, relay, start, say]);
+  const a = ths.find((t) => t.root === old), b = ths.find((t) => t.root === next);
+  assert.deepEqual(a.items.map((e) => e.ms), [10, 20, 40, 45]); // the #250 report and the 중재자's line about it
+  assert.deepEqual(b.items.map((e) => e.ms), [30, 50, 60]); // the #251 start (no thread named #251 before) and later says stay with the new message
+  assert.equal(ths.length, 2);
+  // the older message was only handed to the leader (no line of its own there yet) and named #250 itself: still the report's home
+  const old2 = me("", 10, "#250 다듬어줘", { fwd: [{ to: "lead-a" }] });
+  const t2 = I.msgThreads([old2, next, verify]);
+  assert.deepEqual(t2.find((t) => t.root === old2).items.map((e) => e.ms), [10, 40]);
+});
+
+test("#250: 지금 스레드가 이미 그 번호를 다뤘거나, 링크에 번호가 없거나(본문만), say·자동 전달이면 보고는 옮겨 가지 않는다", () => {
+  const old = me("lead-a", 10, "#250 해줘");
+  const r1 = rep("lead-a", 20, "start", { it: { kind: "start", ms: 20, title: "[lead-a] 시작", body: "#250" } });
+  const next = me("lead-a", 30, "#250 에 이것도");
+  const v = rep("lead-a", 40, "verify", { it: { kind: "verify", ms: 40, title: "[lead-a] 최종 확인 요청", body: "정리", link: "https://github.com/o/r/pull/250" } });
+  assert.deepEqual(I.msgThreads([old, r1, next, v]).find((t) => t.root === next).items.map((e) => e.ms), [30, 40]);
+  const next2 = me("lead-a", 30, "다른 것");
+  const plain = rep("lead-a", 40, "done", { it: { kind: "done", ms: 40, title: "[lead-a] 완료", body: "#250 끝" } }); // a number in the body only
+  assert.deepEqual(I.msgThreads([old, r1, next2, plain]).find((t) => t.root === next2).items.map((e) => e.ms), [30, 40]);
+  const s = rep("lead-a", 40, "say", { it: { kind: "say", ms: 40, title: "[lead-a] 답", body: "#250 얘기", link: "https://github.com/o/r/pull/250" } });
+  assert.deepEqual(I.msgThreads([old, r1, next2, s]).find((t) => t.root === next2).items.map((e) => e.ms), [30, 40]);
+  const au = rep("lead-a", 40, "auto", { it: { kind: "auto", ms: 40, title: "[lead-a] 자동 전달", body: "#250 구현 중", link: "https://github.com/o/r/pull/250" } });
+  assert.deepEqual(I.msgThreads([old, r1, next2, au]).find((t) => t.root === next2).items.map((e) => e.ms), [30, 40]);
+});

@@ -20,9 +20,9 @@
 import { View, div, svg, image } from "gpui-kit";
 import { v_flex, h_flex, InputState, Input, TextareaState, Textarea, TextView, ScrollHandle } from "gpui-base";
 import { newSpaceArgs, reopenSpaceArgs, withAccount, PICK_FOLDER } from "./newspace.js";
-import { spaceRows, spaceBadge, gitTail, parseAheadBehind, spaceColor, spaceStatus, SP_GIT_MS, AHEAD_BEHIND } from "./spacelist.js";
+import { spaceRows, spaceGroups, spaceMove, spaceDropSide, anySpace, spaceBadge, gitTail, parseAheadBehind, spaceColor, spaceStatus, SP_GIT_MS, AHEAD_BEHIND } from "./spacelist.js";
 import { agentRows, agentGroups, agStamps, agAge, AG_STATUS_LABEL } from "./agenttree.js";
-import { settings, theme, exec, appHome, checking, window, run, hc, layout, terminals, panes, focused, setBadge, shared, layouts, setShared, props, openOverlay, closeOverlay, watchFolder, pickFiles, home, readTextFile, spaces, agents } from "herdr";
+import { settings, theme, exec, appHome, checking, window, run, hc, layout, terminals, panes, focused, setBadge, shared, layouts, setShared, props, openOverlay, closeOverlay, watchFolder, pickFiles, home, readTextFile, spaces, agents, machines } from "herdr";
 
 const HELPER = () => `${appHome()}/mods/inbox/inbox.cjs`;
 const ACCT = () => `${appHome()}/mods/inbox/claude-account.cjs`; // which Claude account a session runs on (#121); bundled by the installer
@@ -969,7 +969,7 @@ function timeline(room, leaders, says, mine, waits = [], now = 0) {
 //  - automatic ones, nothing written: for the NEWEST message to a session, 👀 while the turn that began at / after it is running, ✅ when that turn ended and the
 //    session has said nothing since (a 자동 전달 is no reply); a reply (a report or a line of that session after the message) means no automatic reaction;
 //  - the person's own: a small fixed set (REACT_SET), kept in the desk's own records (REACT_KEY, main.js), never sent to any session.
-const REACT_SET = ["👍", "✅", "👀", "❤️", "🎉", "🙏"];
+const REACT_SET = ["👍", "✅", "❌", "👀", "❤️", "🎉", "🙏"]; // #250: ❌ marks a message as "won't do"
 const REACT_MAX = 400; // how many messages keep the person's own reactions (the oldest go first)
 const REACT_SLACK_MS = 1000; // a react line's ts has whole seconds, and the hook stamps a prompt a little after the desk pasted it
 const rxHash = (s) => { let h = 5381; for (let i = 0; i < s.length; i++) h = ((h * 33) ^ s.charCodeAt(i)) >>> 0; return h.toString(36); };
@@ -2994,6 +2994,34 @@ function msgThreads(entries, chatLines = [], seen = {}) {
   const point = (who, th) => { const cur = byKey.get(openBy.get(who)); if (!cur || cur.ms <= th.ms) openBy.set(who, th.key); };
   const targetsOf = (e) => [...new Set([e.to, ...(Array.isArray(e.tos) ? e.tos : []), ...(Array.isArray(e.fwd) ? e.fwd.map((x) => x?.to) : [])].filter(Boolean).map(String))];
   const toHub = (e) => !e.to && !(Array.isArray(e.tos) && e.tos.length); // no @leader typed: the 중재자 took it (its forwards, fwd, are its own routing)
+  // #250: the issue / PR numbers a line names (#N, .../issues/N, .../pull/N).
+  const refsIn = (s) => [...String(s ?? "").matchAll(/(?:#|\/(?:issues|pull)\/)(\d{1,6})(?!\d)/g)].map((m) => m[1]);
+  const textOf = (e) => (e.it ? `${e.it.title ?? ""}\n${e.it.body ?? ""}\n${e.it.link ?? ""}` : String(e.text ?? ""));
+  const refsCache = new Map(); // thread key -> [items counted, Set of refs]
+  const threadRefs = (th) => {
+    let c = refsCache.get(th.key);
+    if (!c) { c = [0, new Set()]; refsCache.set(th.key, c); }
+    for (; c[0] < th.items.length; c[0]++) for (const r of refsIn(textOf(th.items[c[0]]))) c[1].add(r);
+    return c[1];
+  };
+  // #250: a leader's formal report (not a say, an auto-forward or a raw <hc> line) whose link is an issue / PR that the thread it answers in now never
+  // named, while an older thread of this leader (it spoke there, or the message was handed to it) did: the report belongs to that older thread (the
+  // person asked about the next task in a new message, and the report on the previous one is no answer to it). Only the link counts: a body often names
+  // the previous number too ("#250과 따로 #251"). `th` keeps answering the new message (openBy is not moved).
+  const reportHome = (e, lead, th) => {
+    if (!th || !e.it || e.hc || isAuto(e) || e.it.kind === "say") return null;
+    const want = refsIn(e.it.link);
+    if (!want.length) return null;
+    const here = threadRefs(th);
+    if (want.some((r) => here.has(r))) return null;
+    for (let i = order.length - 1; i >= 0; i--) {
+      const o = order[i];
+      if (o === th || !(o.targets.includes(lead) || o.items.some((x) => entryLeader(x) === lead))) continue;
+      const refs = threadRefs(o);
+      if (want.some((r) => refs.has(r))) return o;
+    }
+    return null;
+  };
   for (const e of sorted) {
     const who = e?.who;
     if (!e || who === "sep" || who === "more" || who === "fold") continue;
@@ -3016,7 +3044,9 @@ function msgThreads(entries, chatLines = [], seen = {}) {
       continue;
     }
     if (who === "po") {
-      const th = byKey.get(e.about ? openBy.get(e.about) : "") ?? byKey.get(openBy.get("po"));
+      // #250: a 중재자 line about a leader whose newest report went elsewhere (reportHome) follows that report, not the leader's open thread.
+      const ob = e.about ? byKey.get(openBy.get(e.about)) : null, lr = e.about ? byKey.get(lastRoot.get(e.about)) : null;
+      const th = (lr && ob && lr !== ob && (spoke.get(e.about) ?? -1) >= ob.ms ? lr : ob) ?? byKey.get(openBy.get("po"));
       if (!th) continue;
       th.items.push(e);
       if (e.to && leads.has(e.to)) openBy.set(e.to, th.key);
@@ -3034,6 +3064,7 @@ function msgThreads(entries, chatLines = [], seen = {}) {
     // reports follow, else (4) its own "lead:<name>" thread.
     if (!th && hub && hub.ms <= (Number(e.ms) || 0) && (Number(e.ms) || 0) - hub.ms <= HUB_ROUTE_MS && !((spoke.get(lead) ?? -1) >= hub.ms)) { th = hub; openBy.set(lead, hub.key); } // routed by the 중재자
     if (!th) th = byKey.get(`lead:${lead}`) ?? make(`lead:${lead}`, "lead", null, lead, e.ms);
+    th = reportHome(e, lead, th) ?? th;
     th.items.push(e);
     if (!e.wait) spoke.set(lead, Number(e.ms) || 0);
     lastRoot.set(lead, th.key);
@@ -3294,6 +3325,7 @@ const PROMPT_LINES_H = 240, PROMPT_MAX_H = 340;
 const DIAG_FLUSH_MS = 2000; // the diag queue is written out this often (one timer started in init)
 const NOTICE_TOP = 44; // just under the 38px header
 const NOTICE_MAX_W = 560;
+const THREAD_OPEN_MS = [80, 250, 600, 1200]; // #250: when a just-opened thread goes to its end again (its rows and pictures land over several frames)
 const MSG_MS = 5000; // how long a floating notice stays before it hides itself (a click hides it sooner)
 const MSG_TICK_MS = 500; // how often the notice is checked for expiry
 // #138: the chat draft file (see chatDraftWrite in inbox.cjs). A change is written after DRAFT_SAVE_MS of quiet (at most DRAFT_WAIT_MS of typing later);
@@ -3302,6 +3334,7 @@ const MSG_TICK_MS = 500; // how often the notice is checked for expiry
 const DRAFT_TICK_MS = 250, DRAFT_SAVE_MS = 600, DRAFT_WAIT_MS = 3000, DRAFT_BEAT_MS = 10000, DRAFT_FOCUS_WAIT_MS = 5000, DRAFT_NOW = 1;
 const DRAFT_TEXT_MAX = 6000, DRAFT_TOTAL_MAX = 20000, DRAFT_PARTS_MAX = 64; // the helper's caps (inbox.cjs): per room and in all, the first rooms listed win
 const DRAFT_ARG_MAX = 3000; // #147: a snapshot longer than this goes to the helper in pieces of this size (Windows: ~32K per command line, each quote can cost 4 characters)
+const AG_POLL_MS = 1000; // #250: how often the chat sidebar's agent rows are read (outside render)
 const PIN_TICK_MS = 250; // how often the timeline checks that it still sits at the newest
 const LOAD_REDRAW_MS = 25000; // an unchanged load still redraws this often (the "5분 전" clocks)
 
@@ -3678,6 +3711,10 @@ export default class Inbox extends View {
     this.chFold = false; // #225: the sidebar's 채널 section is folded (the selected channel stays), not saved
     this.spFold = false; // #241: the sidebar's 스페이스 section is folded (the active space stays), not saved
     this.spGitM = new Map(); // #241: folder -> {at, busy, ab, branch}: the ahead/behind counts read in the background (spGit)
+    this.spPress = null; // #243: the space row id a left press started on (a drag to reorder, or a click on release); null when no press
+    this.spOver = null; // #243: the row of the same machine the pointer is over during that press (the drop target), else null
+    this.spDownId = null; // #243: the space row the last left press went down on (cleared by any release in the section)
+    this.spMenu = null; // #243: the space whose in-sidebar fallback menu is open (only when the Herdr menu overlay cannot open): {id}
     this.agFold = false; // #242: the sidebar's 실행 중인 에이전트 section is folded (the header stays), not saved
     this.agMenu = null; // #242: the agent row whose right-click menu is open: {address}
     this.agStampM = new Map(); // #242: address -> {key, at}: when a terminal without an agents() `since` last changed status (agStamps)
@@ -3865,6 +3902,7 @@ export default class Inbox extends View {
     // row, the dots, a picture that finished loading) is seen here and the view goes back to the bottom. A held-back redraw is let go
     // once the selection / press is over.
     cx.timer.every(PIN_TICK_MS, (cx) => this.pinTick(cx));
+    cx.timer.every(AG_POLL_MS, (cx) => this.agPoll(cx)); // #250: the agent rows are read here, not in render (see agRows)
     cx.timer.every(MSG_TICK_MS, (cx) => { if (this.msg && Date.now() - this.msg.at >= MSG_MS) { this.msg = null; this.softNotify(cx); } });
     cx.timer.every(DIAG_FLUSH_MS, () => this.flushDiag());
     try { // #219: Up/Down for the open "@" / "/" menu through host key bindings (see MENU_BINDINGS); once per process, never from render
@@ -4089,6 +4127,7 @@ export default class Inbox extends View {
   pointer(e, cx) {
     if (this.rdrag) { this.roomDrag(e, cx); return; }
     if (this.tdrag) { this.threadDrag(e, cx); return; }
+    if (this.spPress != null && e?.pressed_button !== "left") this.spDragEnd(cx); // #243: a space press released somewhere no row saw
     if (e?.pressed_button === "left") { if (!this.ui.press) this.diag("press (left held, window move)", cx); this.ui.press = true; this.ui.pressAt = Date.now(); return; }
     if (this.ui.press) { this.diag("release (move without button)", cx); this.ui.press = false; if (this.dirty) this.softNotify(cx); }
   }
@@ -5232,7 +5271,7 @@ export default class Inbox extends View {
     else this.say("그 리더 터미널이 지금 없습니다.", true);
   }
 
-  say(text, bad = false) { this.msg = { text, bad, at: Date.now() }; } // drawn as a floating notice over the top of the room (see render), gone after MSG_MS
+  say(text, bad = false) { this.msg = { text, bad, at: Date.now() }; if (bad) this.diag(`notice: ${cutHead(String(text ?? ""), 200)}`); } // drawn as a floating notice over the top of the room (see render), gone after MSG_MS; #250: diag.log keeps what a red one said
 
   // The ONE way the panel puts text into a PO terminal (answer buttons, the answer box, option chips and the chat box):
   // clipboard -> focus the PO pane -> terminal.paste -> Enter after PASTE_SETTLE_MS (submitPo) -> the keyboard goes back to where it was.
@@ -7379,11 +7418,12 @@ export default class Inbox extends View {
         badges: [f.inbox.unread > 0 ? this.navPill(t, String(f.inbox.unread), t.working) : null, f.total.n > 0 ? this.navPill(t, String(f.total.n), t.blocked) : null].filter(Boolean) }))
       .child(this.navRow(t, { id: "nav-agents", on: sec === "agents", icon: OWN("bot"), title: "에이전트", tip: "고른 채널에서 일하는 리더들", click: (c) => this.navSection("agents", c),
         badges: [waitN > 0 ? this.navPill(t, String(waitN), t.blocked) : null, f.agents.length > 0 ? this.navPill(t, String(f.agents.length), t.dim) : null].filter(Boolean) }))
-      .child(h_flex().id("ch-head").flex_none().h(fz(30)).px(8).mt(6).items_center().justify_between()
+      .child(this.navRule(t))
+      .child(h_flex().id("ch-head").flex_none().h(fz(30)).px(8).mt(2).items_center().justify_between()
         .child(h_flex().id("ch-fold").flex_1().min_w(0).h_full().gap(4).items_center().rounded(6).cursor_pointer().on_mouse_down("left", stop).hover((s) => s.bg(t.hover))
           .on_click((_e, c) => { this.chFold = !this.chFold; c.notify(); }).tooltip("채널 목록 접기/펼치기") // #225: the fold toggle is the left part only, so "+" never toggles it
           .child(svg(ICON(this.chFold ? "chevron-right" : "chevron-down")).size(fz(12)).text_color(t.dim).flex_none())
-          .child(div().text_size(fz(11)).font_semibold().text_color(t.dim).child("채널")))
+          .child(div().text_size(fz(12.5)).font_bold().text_color(t.foreground).child("채널")))
         .child(this.iconBtn(t, "ch-add", ICON("plus"), "새 채널 만들기 (이름과 스페이스만 정합니다)", (c) => this.openChDlg(c), { box: 22, size: 13 })))
       .children(f.chans.filter((x) => !this.chFold || x.c.id === f.sel?.id).map((x) => withMenu(x.c, x.st, x.gone)))
       .when(f.nKept > 0, (el) => el.child(this.archiveBar(t, { n: f.nKept, open: f.archOpen }, "row")))
@@ -7440,8 +7480,14 @@ export default class Inbox extends View {
   // ---- #241: the 스페이스 section of the chat sidebar (the Herdr sidebar's spaces list, ported). Rows come from spaces() through spacelist.js.
   // The host's space list, or null when it cannot be read.
   spList() { try { return spaces() ?? null; } catch { return null; } }
-  // The rows on screen, each with the channel (from the sidebar's own channel rows) a click opens.
-  spRows(f) { return spaceRows(this.spList(), f?.rows ?? null); }
+  // The rows on screen, every machine's (#243), each with the channel (from the sidebar's own channel rows) a click opens. Flat: the narrow list.
+  spRows(f) { return spaceRows(this.spList(), f?.rows ?? null, anySpace); }
+  // #243: the host's machines (name null = this computer), or [] when they cannot be read.
+  spMachines() { try { return typeof machines === "function" ? machines() ?? [] : []; } catch { return []; } }
+  // #243: the wide section's rows per machine (spaceGroups): one group with no sub-header while no remote machine is there.
+  spGroups(f) { return spaceGroups(this.spList(), this.spMachines(), f?.rows ?? null); }
+  // #243: the host's own id of a row (the rows carry it as a string), for the run commands that take a space id.
+  spHostId(r) { return this.spList()?.find((s) => s && String(s.id) === r.id)?.id ?? r.id; }
   // A space's color: the one the spaces mod stores for it, else the stable tint of its id.
   spColor(t, id) {
     let m = null;
@@ -7450,10 +7496,13 @@ export default class Inbox extends View {
   }
   // The row's branch with its cached ahead/behind counts ("main ↑2 ↓5"); the counts only while the cache is for the same branch.
   spTail(r) {
-    const e = r.folder ? this.spGitM?.get(r.folder) : null;
+    const e = r.folder && !r.machine ? this.spGitM?.get(r.folder) : null;
     return gitTail({ branch: r.branch, ...(e && e.branch === r.branch ? e.ab ?? {} : {}) });
   }
-  spTip(r, tail) { return [r.name, r.folder, tail || r.branch].filter(Boolean).join("\n") + (r.active ? "\n지금 스페이스" : ""); }
+  spTip(r, tail, wide) {
+    return [r.name, r.machine ? `${r.machine}의 스페이스` : null, r.folder, tail || r.branch].filter(Boolean).join("\n") + (r.active ? "\n지금 스페이스" : "")
+      + (wide ? "\n끌어서 순서 바꾸기 · 우클릭: 메뉴" : "\n우클릭: 메뉴");
+  }
   // Read each local space's ahead/behind counts in the background: at most once per SP_GIT_MS per folder (sooner when its branch changes),
   // at most 4 reads at a time. A git failure (no upstream, not a repo) leaves no counts. A changed count redraws through softNotify.
   spGit(cx) {
@@ -7481,17 +7530,22 @@ export default class Inbox extends View {
     }
   }
   // A click on a space: make it Herdr's active space, then open its channel when that channel has a PO (the channel rows' own click).
+  // #243: a remote machine's space is only selected.
   spaceOpen(r, c) {
     try { run("space.select", { id: r.id }); } catch (e) { this.say(`스페이스를 고르지 못했습니다: ${cutHead(String(e?.message ?? e), 120)}`, true); }
+    if (r.machine) { c.notify(); return; }
     const ch = r.channel ? this.chCur(this.view()).rows.find((x) => x.id === r.channel.id) : null;
     if (ch?.po) this.openChannel(ch, c); else c.notify();
   }
-  spaceNew() { try { run("space.new", { machine: "" }); } catch (e) { this.say(`새 스페이스를 만들지 못했습니다: ${cutHead(String(e?.message ?? e), 120)}`, true); } }
+  // A new space on a machine ("" = this computer; #243: a machine sub-header's "+" gives its name).
+  spaceNew(machine = "") { try { run("space.new", { machine: machine ?? "" }); } catch (e) { this.say(`새 스페이스를 만들지 못했습니다: ${cutHead(String(e?.message ?? e), 120)}`, true); } }
+  // #243: the rule above a rail section: a thin line with room on both sides.
+  navRule(t) { return div().flex_none().h(1).mx(8).mt(8).mb(2).bg(t.border); }
   // The round badge of a space: its emoji or first letter on a tint of its color.
   spBadge(t, r, size) {
     const color = this.spColor(t, r.id);
     return div().flex_none().size(size).rounded(size / 2).bg(color + "33").flex().items_center().justify_center()
-      .text_size(fz(size >= 26 ? 12 : 10.5)).font_semibold().text_color(color).child(spaceBadge(r.name));
+      .text_size(fz(size >= 26 ? 12 : size >= 18 ? 10.5 : 9)).font_semibold().text_color(color).child(spaceBadge(r.name));
   }
   // The status dot of a space (working / blocked / done); nothing when idle.
   spDot(t, r) {
@@ -7499,22 +7553,119 @@ export default class Inbox extends View {
     return st ? div().flex_none().size(6).rounded(3).bg(t[st.key] ?? t.dim).tooltip(st.label) : null;
   }
   // The wide section: the header (fold, "스페이스", "+") and one row per space. Folded, only the active space stays.
+  // #243: with a remote machine, the rows go under one sub-header per machine (this computer first), each with its own "+".
   spSection(t, f) {
-    const rows = this.spRows(f);
-    const head = h_flex().id("sp-head").flex_none().h(fz(30)).px(8).mt(6).items_center().justify_between()
+    const groups = this.spGroups(f);
+    const head = h_flex().id("sp-head").flex_none().h(fz(30)).px(8).mt(2).items_center().justify_between()
       .child(h_flex().id("sp-fold").flex_1().min_w(0).h_full().gap(4).items_center().rounded(6).cursor_pointer().on_mouse_down("left", stop).hover((s) => s.bg(t.hover))
         .on_click((_e, c) => { this.spFold = !this.spFold; c.notify(); }).tooltip("스페이스 목록 접기/펼치기")
         .child(svg(ICON(this.spFold ? "chevron-right" : "chevron-down")).size(fz(12)).text_color(t.dim).flex_none())
-        .child(div().text_size(fz(11)).font_semibold().text_color(t.dim).child("스페이스")))
+        .child(div().text_size(fz(12.5)).font_bold().text_color(t.foreground).child("스페이스")))
       .child(this.iconBtn(t, "sp-add", ICON("plus"), "새 스페이스 만들기", (c) => { this.spaceNew(); c.notify(); }, { box: 22, size: 13 }));
-    return [head, ...rows.filter((r) => !this.spFold || r.active).map((r) => this.spRow(t, r))];
+    const row = (r) => this.spWithMenu(t, r, this.spRow(t, r), false);
+    const rule = this.navRule(t);
+    const items = this.spFold ? [rule, head, ...groups.flatMap((g) => g.rows.filter((r) => r.active)).map(row)] // folded: the active space alone, no machine sub-headers
+      : [rule, head, ...groups.flatMap((g) => [...(g.head ? [this.spMachineHead(t, g)] : []), ...g.rows.map(row)])];
+    // #243: one box around the section (the rail's own gap), whose on_mouse_up ends a press released between the rows (a row's own
+    // on_mouse_up runs first and ends it there). A release anywhere else ends it on the next pointer move (pointer).
+    return [v_flex().id("spaces-section").flex_none().gap(3).on_mouse_up("left", (_e, c) => { this.spDownId = null; if (this.spPress != null) this.spDragEnd(c); }).children(items)];
+  }
+  // #243: a machine's sub-header: its icon and name ("이 컴퓨터" for this one), the connection dot, and "+" (a new space there) while connected.
+  spMachineHead(t, g) {
+    const key = g.machine == null ? "local" : `r-${g.machine}`; // "r-": a machine named "local" keeps its own ids
+    return h_flex().id(`sp-m-${key}`).flex_none().h(fz(24)).pl(10).pr(8).mt(2).gap(6).items_center()
+      .tooltip(g.machine ? `${g.machine} · ${g.connected ? "연결됨" : "연결 안 됨"}` : g.label)
+      .child(svg(ICON(g.machine ? "server" : "monitor")).size(fz(12)).text_color(t.dim).flex_none())
+      .child(div().flex_1().min_w(0).truncate().text_size(fz(10.5)).text_color(t.dim).child(g.label))
+      .child(div().flex_none().size(6).rounded(3).bg(g.connected ? t.working : t.dim))
+      .when(g.connected, (el) => el.child(this.iconBtn(t, `sp-add-${key}`, ICON("plus"), `${g.label}에 새 스페이스 만들기`, (c) => { this.spaceNew(g.machine ?? ""); c.notify(); }, { box: 20, size: 12 })));
+  }
+  // #243: drag to reorder, the spaces mod's mechanics. A left press marks the row; moving over a row of the same machine makes it the drop
+  // target; the release on another row moves the pressed space there (space.move with the target's place in the host's full list), on the
+  // pressed row itself it is the click (spaceOpen; the row has no on_click, so nothing fires twice). A release anywhere else ends the press:
+  // the section's on_mouse_up, or the next pointer move with no button held (pointer, spMove).
+  spDown(r, c) {
+    c.stop_propagation();
+    this.spPress = r.id;
+    this.spOver = r.id;
+    this.spDownId = r.id; // the click's own mark: a release on this row still opens it even if a stray pointer move ended the drag state
+  }
+  spMove(r, e, c) {
+    if (this.spPress == null) return;
+    if (e?.pressed_button !== "left") { this.spDragEnd(c); return; }
+    const over = r.id === this.spPress || spaceMove(this.spList(), this.spPress, r.id) ? r.id : null;
+    if (this.spOver !== over) { this.spOver = over; c.notify(); }
+  }
+  spUp(r, c) {
+    const from = this.spPress, over = this.spOver, down = this.spDownId;
+    this.spPress = null;
+    this.spOver = null;
+    this.spDownId = null;
+    if (from == null) { if (down === r.id) this.spaceOpen(r, c); return; }
+    if (from === r.id) { this.spaceOpen(r, c); return; }
+    const mv = over === r.id ? spaceMove(this.spList(), from, r.id) : null;
+    if (mv) this.spRun("space.move", mv, "스페이스 순서를 바꾸지 못했습니다", c);
+    else c.notify();
+  }
+  spDragEnd(c) {
+    this.spPress = null;
+    this.spOver = null;
+    try { c.notify(); } catch {}
+  }
+  // One run command from a space row or its menu; a failure is said in the status line and logged.
+  spRun(cmd, args, fail, c) {
+    try { run(cmd, args); }
+    catch (e) { const msg = cutHead(String(e?.message ?? e), 120); this.diag(`spaces: ${cmd} failed: ${msg}`); this.say(`${fail}: ${msg}`, true); }
+    c.notify();
+  }
+  // #243: a right-click on a space: Herdr's own space menu (the menu mod's popup, opened as the spaces mod opens it: rename, close and the
+  // rest, the same as the terminal sidebar). When that overlay cannot open, a small menu under the row instead (spMenuView).
+  spOpenMenu(r, c) {
+    this.spPress = null;
+    this.spOver = null;
+    try {
+      if (typeof openOverlay !== "function") throw new Error("openOverlay is not available");
+      openOverlay({ mod: "menu", kind: "popup", width: 200, height: 260, props: { tab: "space", target: { id: this.spHostId(r) } } });
+      this.spMenu = null;
+    } catch (e) {
+      this.diag(`spaces: menu overlay failed: ${cutHead(String(e?.message ?? e), 120)}`);
+      this.spMenu = { id: r.id };
+    }
+    c.notify();
+  }
+  closeSpMenu(c, id) {
+    if (!this.spMenu || (id && this.spMenu.id !== id)) return;
+    this.spMenu = null;
+    c.notify();
+  }
+  // The fallback menu under a row: 이름 바꾸기 (space.rename with no name: Herdr asks for it) and 닫기. A press outside it closes it; so does Esc.
+  spMenuView(t, r, slim) {
+    const id = this.spHostId(r);
+    const items = [
+      { id: "rename", label: "이름 바꾸기", act: (c) => this.spRun("space.rename", { id }, "이름을 바꾸지 못했습니다", c) },
+      { id: "close", label: "닫기", act: (c) => this.spRun("space.close", { id }, "스페이스를 닫지 못했습니다", c) },
+    ];
+    return v_flex().id(`sp-menu-${r.id}`).flex_none().mx(slim ? 0 : 6).p(4).gap(1).rounded(8).bg(t.popover ?? t.raised).border(1).border_color(t.border).shadow_md()
+      .on_mouse_down("left", stop).on_mouse_down_out((_e, c) => this.closeSpMenu(c, r.id))
+      .children(items.map((it) => div().id(`sp-menu-${it.id}`).h(fz(28)).px(slim ? 4 : 8).rounded(6).flex().items_center().cursor_pointer().min_w(0).truncate()
+        .text_size(fz(slim ? 10.5 : 12)).text_color(it.id === "close" ? t.blocked : t.foreground)
+        .on_mouse_down("left", stop).hover((s) => s.bg(t.hover)).on_click((_e, c) => { this.spMenu = null; it.act(c); }).child(it.label)));
+  }
+  spWithMenu(t, r, row, slim) {
+    return this.spMenu?.id === r.id ? v_flex().id(`spw-${r.id}`).flex_none().gap(2).child(row).child(this.spMenuView(t, r, slim)) : row;
   }
   // One wide row: badge, name, the git tail under it, the status dot. The active space is bold with an accent bar at its left edge
   // (not the selected background, which stays the channel's).
   spRow(t, r) {
     const tail = this.spTail(r), dot = this.spDot(t, r);
-    return h_flex().id(`sp-${r.id}`).flex_none().relative().h(fz(tail ? 42 : 32)).px(8).gap(8).items_center().rounded(6).cursor_pointer().on_mouse_down("left", stop)
-      .bg(t.chrome).hover((s) => s.bg(t.hover)).on_click((_e, c) => this.spaceOpen(r, c)).tooltip(this.spTip(r, tail))
+    const dragged = this.spPress === r.id && this.spOver !== r.id; // #243: the dragged row fades while it is over another row
+    const side = this.spPress != null && this.spOver === r.id ? spaceDropSide(this.spList(), this.spPress, r.id) : null; // the drop line's edge
+    return h_flex().id(`sp-${r.id}`).flex_none().relative().h(fz(tail ? 42 : 32)).px(8).gap(8).items_center().rounded(6).cursor_pointer()
+      .bg(this.spMenu?.id === r.id ? t.hover : t.chrome).hover((s) => s.bg(t.hover)).tooltip(this.spTip(r, tail, true))
+      .on_mouse_down("left", (_e, c) => this.spDown(r, c)).on_mouse_move((e, c) => this.spMove(r, e, c)).on_mouse_up("left", (_e, c) => this.spUp(r, c))
+      .on_mouse_down("right", (_e, c) => { c.stop_propagation(); this.spOpenMenu(r, c); })
+      .when(dragged, (s) => s.opacity(0.5))
+      .when(Boolean(side), (s) => s.child(div().absolute().left(0).right(0).h(2).bg(t.accent).when(side === "top", (l) => l.top(0)).when(side === "bottom", (l) => l.bottom(0))))
       .when(r.active, (s) => s.child(div().absolute().left(0).top(fz(tail ? 13 : 8)).w(3).h(fz(16)).rounded(2).bg(t.accent)))
       .child(this.spBadge(t, r, fz(20)))
       .child(v_flex().flex_1().min_w(0).gap(2)
@@ -7528,13 +7679,14 @@ export default class Inbox extends View {
     return [
       div().flex_none().h(1).mx(6).my(4).bg(t.border),
       h_flex().flex_none().justify_center().child(this.iconBtn(t, "sp-add", ICON("plus"), "새 스페이스 만들기", (c) => { this.spaceNew(); c.notify(); }, { box: 26, size: 14 })),
-      ...rows.map((r) => this.spCell(t, r)),
+      ...rows.map((r) => this.spWithMenu(t, r, this.spCell(t, r), true)),
     ];
   }
   spCell(t, r) {
     const tail = this.spTail(r), dot = this.spDot(t, r);
     return v_flex().id(`sp-${r.id}`).flex_none().relative().items_center().py(5).gap(3).rounded(8).cursor_pointer().on_mouse_down("left", stop)
-      .bg(t.chrome).hover((s) => s.bg(t.hover)).on_click((_e, c) => this.spaceOpen(r, c)).tooltip(this.spTip(r, tail))
+      .bg(this.spMenu?.id === r.id ? t.hover : t.chrome).hover((s) => s.bg(t.hover)).on_click((_e, c) => this.spaceOpen(r, c)).tooltip(this.spTip(r, tail, false))
+      .on_mouse_down("right", (_e, c) => { c.stop_propagation(); this.spOpenMenu(r, c); }) // #243: the same space menu as the wide row
       .when(r.active, (s) => s.child(div().absolute().left(0).top(fz(11)).w(3).h(fz(16)).rounded(2).bg(t.accent)))
       .child(this.spBadge(t, r, 28))
       .child(div().w(SLIM_W - 10).min_w(0).truncate().text_center().text_size(fz(9.5)).when(r.active, (d) => d.font_semibold()).text_color(r.active ? t.foreground : t.dim).child(r.name))
@@ -7543,7 +7695,22 @@ export default class Inbox extends View {
   // ---- #242: the 실행 중인 에이전트 section of the chat sidebar (the Herdr sidebar's agents list, ported from agent-groups). Rows come from
   // terminals() through agenttree.js, grouped by space; the narrow sidebar draws none of it.
   // The rows on screen, built once per render: every live agent-like terminal (PO, leaders, reporting programs) and its live children.
-  agRows() {
+  // #250: built by agPoll (a timer), never in render: reading terminals()/agents()/panes() in render made every terminal change (a title spinner,
+  // a status) redraw the whole inbox outside the SOFT_GAP_MS gap, and the host dropped the superseded draw ("This view could not be re-rendered").
+  agRows() { return this.agCache ?? []; }
+  // The rows as drawn (the age as its label): a redraw is asked only when this changes.
+  agSigOf(rows) { return rows.map((r) => [r.address, r.label, r.depth, r.lead, r.status, r.acct, agAge(r.age), r.space, r.spaceName, r.paneless].join("\u0001")).join("\n"); }
+  agPoll(cx) {
+    if (this.narrow || window()?.visible === false) return; // the narrow sidebar draws no agent rows; a hidden window needs none
+    let rows = [];
+    try { rows = this.agBuild(); } catch (e) { this.diag(`agent tree: build failed: ${cutHead(String(e?.message ?? e), 120)}`); return; }
+    const sig = this.agSigOf(rows);
+    this.agCache = rows;
+    if (sig === this.agSig) return;
+    this.agSig = sig;
+    this.softNotify(cx);
+  }
+  agBuild() {
     let terms = [], sp = [], ag = null, pn = null;
     try { terms = terminals() ?? []; } catch {}
     try { sp = spaces() ?? []; } catch {}
@@ -7562,15 +7729,19 @@ export default class Inbox extends View {
   }
   agSection(t) {
     const rows = this.agRows();
-    const head = h_flex().id("ag-head").flex_none().h(fz(30)).px(8).mt(6).items_center()
+    const head = h_flex().id("ag-head").flex_none().h(fz(30)).px(8).mt(2).items_center()
       .child(h_flex().id("ag-fold").flex_1().min_w(0).h_full().gap(4).items_center().rounded(6).cursor_pointer().on_mouse_down("left", stop).hover((s) => s.bg(t.hover))
         .on_click((_e, c) => { this.agFold = !this.agFold; c.notify(); }).tooltip("실행 중인 에이전트 목록 접기/펼치기")
         .child(svg(ICON(this.agFold ? "chevron-right" : "chevron-down")).size(fz(12)).text_color(t.dim).flex_none())
-        .child(div().text_size(fz(11)).font_semibold().text_color(t.dim).child("실행 중인 에이전트"))
+        .child(div().text_size(fz(12.5)).font_bold().text_color(t.foreground).child("실행 중인 에이전트"))
         .when(rows.length > 0, (el) => el.child(div().flex_none().text_size(fz(10.5)).text_color(t.dim).child(String(rows.length)))));
-    if (this.agFold) return [head];
-    return [head, ...agentGroups(rows).flatMap((g) => [
-      div().id(`ag-sp-${g.space}`).flex_none().h(fz(22)).px(10).pt(4).min_w(0).truncate().text_size(fz(10.5)).text_color(t.dim).child(g.name),
+    const rule = this.navRule(t);
+    if (this.agFold) return [rule, head];
+    return [rule, head, ...agentGroups(rows).flatMap((g) => [
+      // #243: the space's own badge (the same color and letter as in the 스페이스 list) ties the group to its space
+      h_flex().id(`ag-sp-${g.space}`).flex_none().h(fz(24)).px(8).mt(4).gap(6).items_center().min_w(0)
+        .child(this.spBadge(t, { id: g.space, name: g.name }, fz(16)))
+        .child(div().flex_1().min_w(0).truncate().text_size(fz(11)).font_semibold().text_color(t.foreground).child(g.name)),
       ...g.rows.map((r) => this.agWithMenu(t, r)),
     ])];
   }
@@ -7578,13 +7749,13 @@ export default class Inbox extends View {
   agRow(t, r) {
     const st = { key: r.status, label: AG_STATUS_LABEL[r.status] ?? r.status };
     const age = agAge(r.age);
-    return h_flex().id(`ag-${r.address}`).flex_none().h(fz(26)).pl(10).pr(8).gap(6).items_center().rounded(6).cursor_pointer().on_mouse_down("left", stop)
+    return h_flex().id(`ag-${r.address}`).flex_none().h(fz(22)).pl(16).pr(8).gap(6).items_center().rounded(6).cursor_pointer().on_mouse_down("left", stop)
       .bg(this.agMenu?.address === r.address ? t.hover : t.chrome).hover((s) => s.bg(t.hover))
       .on_click((_e, c) => this.agOpen(r, c)).on_mouse_down("right", (_e, c) => { c.stop_propagation(); this.openAgMenu(r, c); })
       .tooltip(`${r.label} · ${st.label}${r.acct ? ` · ${r.acct}` : ""}\n눌러서 터미널 보기 · 우클릭: 메뉴`)
       .when(Boolean(r.lead), (el) => el.child(div().flex_none().text_size(fz(11)).text_color(t.dim).child(r.lead)))
       .child(div().flex_none().size(6).rounded(3).bg(t[st.key] ?? t.dim))
-      .child(div().flex_1().min_w(0).truncate().text_size(fz(12)).text_color(r.depth === 0 ? t.foreground : t.muted).child(r.label))
+      .child(div().flex_1().min_w(0).truncate().text_size(fz(11.5)).text_color(r.depth === 0 ? t.foreground : t.muted).child(r.label))
       .when(Boolean(r.acct), (el) => el.child(div().flex_none().max_w(72).truncate().text_size(fz(10)).text_color(t.dim).child(r.acct)))
       .when(Boolean(age), (el) => el.child(div().flex_none().text_size(fz(10)).text_color(t.dim).child(age)));
   }
@@ -8099,6 +8270,7 @@ export default class Inbox extends View {
     if (this.chDlg) { if (this.chDlg.busy) return; this.chDlg = null; }
     else if (this.chMenu) this.chMenu = null;
     else if (this.agMenu) this.agMenu = null;
+    else if (this.spMenu) this.spMenu = null;
     else if (this.rxMenu) this.rxMenu = null;
     else if (this.menu) this.menu = null;
     else if (this.tp && this.tpVisible((() => { try { return this.view(); } catch { return null; } })())) { this.tp = null; this.tpGen++; }
@@ -8981,6 +9153,7 @@ export default class Inbox extends View {
     try { const o = h.offset(), vp = h.viewport_size(), ct = h.content_size(); atEnd = atBottom(o.y, vp.height, ct.height); } catch {}
     const mine = sendFollow(this.tSentAt, Date.now(), key, this.tSeen);
     if (mine) this.tSentAt = 0;
+    const pre = String(key).split("|")[0], fresh = String(this.tSeen ?? "").split("|")[0] !== pre; // a thread just opened (or switched to)
     const go = card || this.tJump || mine || tlFollow(this.tSeen, key, atEnd);
     this.tJump = false;
     this.tSeen = key;
@@ -8988,7 +9161,21 @@ export default class Inbox extends View {
     const to = card && !mine ? cardAt : this.tLast ?? 0;
     const end = () => { try { h.scroll_to_item(to); } catch {} };
     end();
-    try { cx.timer.after(80, () => { if (!quietNow(this.ui, Date.now())) end(); }); } catch {}
+    if (!fresh || card) { try { cx.timer.after(80, () => { if (!quietNow(this.ui, Date.now())) end(); }); } catch {} return; }
+    // #250: a thread just opened lays out over several frames (pictures, long bubbles), so one try at 80ms could land above its end.
+    // Go to the end again while the list still grows, until the person scrolls up or another thread opens.
+    let last = null, stop = false;
+    const again = () => {
+      if (stop || String(this.tSeen ?? "").split("|")[0] !== pre) { stop = true; return; }
+      if (quietNow(this.ui, Date.now())) return;
+      try {
+        const o = h.offset(), vp = h.viewport_size(), ct = h.content_size();
+        if (last && o.y + vp.height < ct.height - PIN_SLACK && ct.height <= last.ct + 1 && vp.height >= last.vh - 1) { stop = true; return; } // the person scrolled up
+        last = { ct: ct.height, vh: vp.height };
+      } catch {}
+      end();
+    };
+    try { for (const ms of THREAD_OPEN_MS) cx.timer.after(ms, again); } catch {}
   }
 
   moreRow(t, e) {

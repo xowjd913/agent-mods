@@ -2317,7 +2317,7 @@ function timeline(room, leaders, says, mine, waits = [], now = 0) {
 //  - automatic ones, nothing written: for the NEWEST message to a session, 👀 while the turn that began at / after it is running, ✅ when that turn ended and the
 //    session has said nothing since (a 자동 전달 is no reply); a reply (a report or a line of that session after the message) means no automatic reaction;
 //  - the person's own: a small fixed set (REACT_SET), kept in the desk's own records (REACT_KEY, main.js), never sent to any session.
-const REACT_SET = ["👍", "✅", "👀", "❤️", "🎉", "🙏"];
+const REACT_SET = ["👍", "✅", "❌", "👀", "❤️", "🎉", "🙏"]; // #250: ❌ marks a message as "won't do"
 const REACT_MAX = 400; // how many messages keep the person's own reactions (the oldest go first)
 const REACT_SLACK_MS = 1000; // a react line's ts has whole seconds, and the hook stamps a prompt a little after the desk pasted it
 const rxHash = (s) => { let h = 5381; for (let i = 0; i < s.length; i++) h = ((h * 33) ^ s.charCodeAt(i)) >>> 0; return h.toString(36); };
@@ -4387,6 +4387,34 @@ function msgThreads(entries, chatLines = [], seen = {}) {
   const point = (who, th) => { const cur = byKey.get(openBy.get(who)); if (!cur || cur.ms <= th.ms) openBy.set(who, th.key); };
   const targetsOf = (e) => [...new Set([e.to, ...(Array.isArray(e.tos) ? e.tos : []), ...(Array.isArray(e.fwd) ? e.fwd.map((x) => x?.to) : [])].filter(Boolean).map(String))];
   const toHub = (e) => !e.to && !(Array.isArray(e.tos) && e.tos.length); // no @leader typed: the 중재자 took it (its forwards, fwd, are its own routing)
+  // #250: the issue / PR numbers a line names (#N, .../issues/N, .../pull/N).
+  const refsIn = (s) => [...String(s ?? "").matchAll(/(?:#|\/(?:issues|pull)\/)(\d{1,6})(?!\d)/g)].map((m) => m[1]);
+  const textOf = (e) => (e.it ? `${e.it.title ?? ""}\n${e.it.body ?? ""}\n${e.it.link ?? ""}` : String(e.text ?? ""));
+  const refsCache = new Map(); // thread key -> [items counted, Set of refs]
+  const threadRefs = (th) => {
+    let c = refsCache.get(th.key);
+    if (!c) { c = [0, new Set()]; refsCache.set(th.key, c); }
+    for (; c[0] < th.items.length; c[0]++) for (const r of refsIn(textOf(th.items[c[0]]))) c[1].add(r);
+    return c[1];
+  };
+  // #250: a leader's formal report (not a say, an auto-forward or a raw <hc> line) whose link is an issue / PR that the thread it answers in now never
+  // named, while an older thread of this leader (it spoke there, or the message was handed to it) did: the report belongs to that older thread (the
+  // person asked about the next task in a new message, and the report on the previous one is no answer to it). Only the link counts: a body often names
+  // the previous number too ("#250과 따로 #251"). `th` keeps answering the new message (openBy is not moved).
+  const reportHome = (e, lead, th) => {
+    if (!th || !e.it || e.hc || isAuto(e) || e.it.kind === "say") return null;
+    const want = refsIn(e.it.link);
+    if (!want.length) return null;
+    const here = threadRefs(th);
+    if (want.some((r) => here.has(r))) return null;
+    for (let i = order.length - 1; i >= 0; i--) {
+      const o = order[i];
+      if (o === th || !(o.targets.includes(lead) || o.items.some((x) => entryLeader(x) === lead))) continue;
+      const refs = threadRefs(o);
+      if (want.some((r) => refs.has(r))) return o;
+    }
+    return null;
+  };
   for (const e of sorted) {
     const who = e?.who;
     if (!e || who === "sep" || who === "more" || who === "fold") continue;
@@ -4409,7 +4437,9 @@ function msgThreads(entries, chatLines = [], seen = {}) {
       continue;
     }
     if (who === "po") {
-      const th = byKey.get(e.about ? openBy.get(e.about) : "") ?? byKey.get(openBy.get("po"));
+      // #250: a 중재자 line about a leader whose newest report went elsewhere (reportHome) follows that report, not the leader's open thread.
+      const ob = e.about ? byKey.get(openBy.get(e.about)) : null, lr = e.about ? byKey.get(lastRoot.get(e.about)) : null;
+      const th = (lr && ob && lr !== ob && (spoke.get(e.about) ?? -1) >= ob.ms ? lr : ob) ?? byKey.get(openBy.get("po"));
       if (!th) continue;
       th.items.push(e);
       if (e.to && leads.has(e.to)) openBy.set(e.to, th.key);
@@ -4427,6 +4457,7 @@ function msgThreads(entries, chatLines = [], seen = {}) {
     // reports follow, else (4) its own "lead:<name>" thread.
     if (!th && hub && hub.ms <= (Number(e.ms) || 0) && (Number(e.ms) || 0) - hub.ms <= HUB_ROUTE_MS && !((spoke.get(lead) ?? -1) >= hub.ms)) { th = hub; openBy.set(lead, hub.key); } // routed by the 중재자
     if (!th) th = byKey.get(`lead:${lead}`) ?? make(`lead:${lead}`, "lead", null, lead, e.ms);
+    th = reportHome(e, lead, th) ?? th;
     th.items.push(e);
     if (!e.wait) spoke.set(lead, Number(e.ms) || 0);
     lastRoot.set(lead, th.key);

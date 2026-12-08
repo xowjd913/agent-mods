@@ -167,7 +167,7 @@ const MAINJS = require("node:fs").readFileSync(require("node:path").join(__dirna
 const body = (name) => {
   const i = MAINJS.search(new RegExp(`^  ${name}\\(`, "m"));
   assert.ok(i >= 0, `${name} exists`);
-  return MAINJS.slice(i, i + 3000);
+  return MAINJS.slice(i, i + 4000);
 };
 
 test("#219 main.js: nav state, channelBody delegates to threadView, full() hands the UI mode to mainShell", () => {
