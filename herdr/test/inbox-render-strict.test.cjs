@@ -184,3 +184,22 @@ test("every UI-mode section (channel, 에이전트, 받은함) draws on the sing
     d.render(cx);
   }
 });
+
+test("#226 pills: '@lead-x' of a known leader in a 나 / 중재자 / say row draws as a pill (inline code) on the single-use runtime", async () => {
+  const { d, cx, store } = await ready("main", WAITING);
+  store.set("inbox.po", "herdr-mods");
+  const v = d.view();
+  const srcs = [];
+  const orig = d.pills.bind(d);
+  d.pills = (src, vv) => { const out = orig(src, vv); srcs.push(out); return out; }; // what md() is handed after the pills
+  const text = "@lead-agent-templates 확인 부탁, @lead-nobody 는 모르는 이름";
+  const want = "`🤖 lead-agent-templates` 확인 부탁, @lead-nobody 는 모르는 이름";
+  const t = {};
+  d.entryRow(t, { key: "pill-po", who: "po", head: true, ms: 1, ts: "", text, to: "" }, v, cx);
+  d.entryRow(t, { key: "pill-me", who: "me", head: true, ms: 1, ts: "", text, status: "sent" }, v, cx);
+  d.entryRow(t, { key: "pill-say", who: "l:lead-agent-templates", leader: "lead-agent-templates", head: true, it: { kind: "say", body: text, ms: 1, ts: "" } }, v, cx);
+  assert.deepEqual(srcs, [want, want, want]);
+  assert.equal(d.pillV, null, "the one-shot flag never leaks into a later md() (a report body)");
+  d.nav = { section: "channel", channel: "herdr-mods", thread: null };
+  d.render(cx); // the whole room still draws
+});

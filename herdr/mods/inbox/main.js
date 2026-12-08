@@ -205,6 +205,24 @@ function parseMention(raw, known = []) {
   const text = flat.replace(/(^|\n)@here[.,!?:;)]+ ?/g, "$1").replace(HERE_PUNCT, "").replace(HERE, "$1").replace(/[ \t]+/g, " ").replace(/ ?\n ?/g, "\n").replace(/\n{3,}/g, "\n\n").replace(/^[\s,.:;!?)]+/, (m) => (flat.startsWith("!") ? m : "")).trim(); // a "!" the person started with is theirs (a "!cmd" line, #93); only punctuation left by a removed mention goes
   return { text, to, here, empty };
 }
+// #226: the known leaders a message names, drawn as pills. A TextView takes no inline element and no CSS, so a pill is a Markdown inline code
+// span (drawn on the view's own gray, rounded code background) holding a bot glyph and the name: "@lead-x" -> "`🤖 lead-x`". Only `names` (the
+// leaders known to the mod) change; "@here", an unknown name and text inside a code span or a fenced block stay as written, and a line with a
+// stray backtick is left alone (a pill there could pair with it). Pure.
+const PILL_BOT = "🤖";
+function mentionPills(src, names = []) {
+  const s = String(src ?? "");
+  const known = new Set([...(names ?? [])].map((n) => String(n ?? "")).filter(Boolean));
+  if (!known.size || !s.includes("@")) return s;
+  let fence = false;
+  return s.split("\n").map((line) => {
+    if (/^\s*(?:```|~~~)/.test(line)) { fence = !fence; return line; }
+    if (fence || !line.includes("@")) return line;
+    const parts = line.split(/(`+[^`]*`+)/);
+    if (parts.some((p, i) => i % 2 === 0 && p.includes("`"))) return line;
+    return parts.map((p, i) => (i % 2 ? p : p.replace(mentionRe(), (m, pre, name) => (known.has(name) ? `${pre}\`${PILL_BOT} ${name}\`` : m)))).join("");
+  }).join("\n");
+}
 // What an Enter does in the box: Shift+Enter is a line break, a plain Enter (or Cmd/Ctrl+Enter) sends, any other key nothing.
 const enterIntent = (key, shift) => (/^(enter|return)$/i.test(String(key ?? "")) ? (shift ? "newline" : "send") : "");
 // The widget may or may not add the line break itself for Shift+Enter, so one is added only when no edit landed around the key press
@@ -7249,6 +7267,8 @@ export default class Inbox extends View {
   // The TextView draws **bold** at the normal weight (it ignores bold and the weight around it), so a line that is only **bold** text is its own
   // TextView with font_weight(700) (mdBlocks, #66); a bold run inside a sentence stays at the normal weight. Nothing is painted behind bold.
   md(id, src) {
+    // #226: the 중재자 row and a leader's say line set pillV right before their one md() call: that text gets its @leader pills (once, then cleared).
+    if (this.pillV) { src = this.pills(src, this.pillV); this.pillV = null; }
     const view = (vid0, s0, bold) => {
       this.tvN = (this.tvN ?? 0) + 1;
       const vid = wellFormed(vid0), s = wellFormed(s0); // a lone half of an emoji makes TextView.markdown throw and the whole view with it (#113)
@@ -7272,6 +7292,17 @@ export default class Inbox extends View {
   mdFolded(id, src, t) {
     return this.md(id, src);
   }
+  // #226: "@lead-x" in a chat message (나, 중재자, a leader's say line) drawn as a pill (mentionPills) when lead-x is a known leader: one with a
+  // report log or a live terminal. The list is kept while the data and the terminal list stay the same objects (one frame asks once per row).
+  pillNames(v) {
+    const lead = this.data?.leaders, terms = v?.terms;
+    const m = this.pillMemo;
+    if (m && m.lead === lead && m.terms === terms) return m.names;
+    const names = [...new Set([...(lead ?? []).map((s) => s?.leader), ...(terms ?? []).map((x) => x?.name)].filter((n) => isAgentName(n)))];
+    this.pillMemo = { lead, terms, names };
+    return names;
+  }
+  pills(src, v) { return mentionPills(src, this.pillNames(v)); }
 
   text(id, html) {
     this.tvN = (this.tvN ?? 0) + 1;
@@ -7680,7 +7711,7 @@ export default class Inbox extends View {
       const cap = this.capOf(pics);
       // Only a column too narrow for the picture and the chip (the cap stayed below the picture) scales the pictures down to the cap.
       if (cap != null && pics > cap) { sizes = dims.map((d) => fitImg(d?.[0], d?.[1], Math.max(24, cap - 26), 180)); pics = Math.max(0, ...sizes.map((f) => f.w + 26)); }
-      const words = bp.text; // drawn in full (#178): no 더 보기 / 접기
+      const words = this.pills(bp.text, v); // drawn in full (#178): no 더 보기 / 접기; a known @leader is a pill (#226)
       const width = Math.min(Math.max(bubbleWidth(words), pics, bp.files.length ? 200 : 0, 64), cap ?? Infinity); // a file chip needs room for its badge and name
       const col = v_flex().flex_1().min_w(0).gap(2)
         .when(e.head, (el) => el.child(div().text_size(fz(12)).font_semibold().text_color(t.foreground).child("나")))
@@ -7703,6 +7734,7 @@ export default class Inbox extends View {
       return this.flatRow(t, id, top, e.head, this.msgAvatar(t, t.working, "나"), col, this.sideTools(t, id, e.text, e.ms));
     }
     if (e.who === "po") {
+      this.pillV = v; // #226: the mdFolded below draws @leader pills (md)
       const col = v_flex().flex_1().min_w(0).gap(2)
         .when(e.head, (el) => el.child(h_flex().gap(6).items_center()
           .child(div().text_size(fz(12)).font_semibold().text_color(t.working).child("중재자"))
@@ -7711,6 +7743,7 @@ export default class Inbox extends View {
       return this.flatRow(t, `po-${id}`, top, e.head, this.msgAvatar(t, t.working, "중"), col, this.sideTools(t, id, e.text, e.ms));
     }
     if (e.it?.kind === "say" && String(e.who ?? "").startsWith("l:")) { // #226: a leader's own chat line is a plain bubble from the leader (not a report card)
+      this.pillV = v; // #226: the mdFolded below draws @leader pills (md)
       return h_flex().id(`say-${id}`).flex_none().px(10).pt(top).gap(8).items_start()
         .child(e.head ? this.avatar(t, e.leader) : div().flex_none().w(28))
         .child(v_flex().flex_1().min_w(0).gap(3)
