@@ -62,6 +62,48 @@ function readAll(dir = inboxDir(), now = Date.now()) {
   return out;
 }
 
+// #237: when each terminal's session last began a turn (UserPromptSubmit) and last ended one (Stop), in ms: <inbox dir>/turn/<terminal id>.json = {prompt, stop}.
+// The desk reads it to draw the automatic 👀 (a turn that began after the message is running) and ✅ (it ended with no reply) under a message.
+// Why this and not the terminal status alone: `hc get` only says "working" NOW, so a turn that ended while the desk was closed, or the time a turn began, is lost;
+// the hooks fire for ANY terminal, cost one tiny file write each and need no `hc` call. A turn the person interrupts (Esc) fires no Stop, so the desk also asks
+// the live terminal status (idle = ended) and trusts the hook times only when no live status is known. Separate from the session record above: that one is rewritten
+// only when it changed or went stale, this one on every event. Same rules: never throws, prints nothing, 0600 file in a 0700 folder, whole-file tmp + rename.
+const TURN_DIR = "turn";
+const TURN_EVENTS = { UserPromptSubmit: "prompt", Stop: "stop" };
+const turnFile = (dir, id) => (SAFE.test(String(id ?? "")) ? path.join(dir, TURN_DIR, `${id}.json`) : null);
+function recordTurn(env, payload, now = Date.now(), dir = inboxDir(env)) {
+  try {
+    const field = TURN_EVENTS[payload?.hook_event_name];
+    const file = field ? turnFile(dir, String(env?.HC_TERMINAL_ID ?? "").trim()) : null;
+    if (!file) return false;
+    let old = {};
+    try { old = JSON.parse(fs.readFileSync(file, "utf8")) ?? {}; } catch {}
+    const next = { prompt: Number(old.prompt) || 0, stop: Number(old.stop) || 0 };
+    next[field] = Number(now) || Date.now();
+    fs.mkdirSync(path.dirname(file), { recursive: true, mode: 0o700 });
+    const tmp = `${file}.tmp-${process.pid}`;
+    fs.writeFileSync(tmp, JSON.stringify(next), { mode: 0o600 });
+    fs.renameSync(tmp, file);
+    return true;
+  } catch { return false; }
+}
+// {<terminal id>: {prompt, stop}} of every record whose newest time is within 7 days of `now`. A missing folder or a broken file is nothing.
+function readTurns(dir = inboxDir(), now = Date.now()) {
+  const out = {};
+  let names = [];
+  try { names = fs.readdirSync(path.join(dir, TURN_DIR)); } catch { return out; }
+  for (const n of names.slice(0, MAX_RECORDS)) {
+    const id = n.endsWith(".json") ? n.slice(0, -5) : "";
+    if (!SAFE.test(id)) continue;
+    try {
+      const o = JSON.parse(fs.readFileSync(path.join(dir, TURN_DIR, n), "utf8"));
+      const prompt = Number(o?.prompt) || 0, stop = Number(o?.stop) || 0;
+      if (Math.max(prompt, stop) > 0 && now - Math.max(prompt, stop) <= MAX_AGE_MS) out[id] = { prompt, stop };
+    } catch {}
+  }
+  return out;
+}
+
 // #200: a session opened BEFORE the hook ran has no record until its first prompt or reply. Resolve it from the claude process instead:
 // ~/.claude/sessions/<pid>.json = {pid, sessionId, ...} -> the transcript ~/.claude/projects/<some folder>/<sessionId>.jsonl (the folder name is not guessed: the folders are scanned, bounded).
 // Writes the same record the hook writes, only when this terminal has no fresh one (a hook-written record is never replaced). Returns true when written; never throws.
@@ -91,4 +133,4 @@ function seedSession(address, pid, { home = os.homedir(), dir = inboxDir(), now 
   } catch { return false; }
 }
 
-module.exports = { transcriptOf, seedSession, DIR, EVENTS, MAX_AGE_MS, REFRESH_MS, inboxDir, sessionFile, recordOf, record, readAll };
+module.exports = { recordTurn, readTurns, TURN_DIR, transcriptOf, seedSession, DIR, EVENTS, MAX_AGE_MS, REFRESH_MS, inboxDir, sessionFile, recordOf, record, readAll };

@@ -33,6 +33,7 @@ const WINDOW = { mod: "inbox", kind: "window", key: "inbox", keep: true, width: 
 const SENT_KEY = "inbox.sent";
 const SOLO_PICK_KEY = "inbox.solo"; // #90: the room picked in solo mode (kept apart, so a PO appearing for a moment does not lose the PO pick)
 const PICK_KEY = "inbox.po"; // the PO id the person picked last (shared, so it also holds across window reopens)
+const REACT_KEY = "inbox.react"; // #237: the person's own reactions [{k: message id (rxKey), e: [emoji], at}] (the desk's own record; never sent to a session)
 const CHAT_KEY = "inbox.chat"; // the lines the person sent through the chat box [{ts, ms, text, to, po}] (po: the PO id they went to)
 const MAX_CHAT = 100, MAX_ENTRIES = 12, MORE_STEP = 12; // MAX_ENTRIES: the newest timeline entries drawn per redraw (a waiting one is always drawn); "이전 보기" adds MORE_STEP. Every drawn bubble is rebuilt on each redraw (a keystroke, a click), and 80+ of them made the host cut the render off ("interrupted")
 const SOFT_GAP_MS = 700; // a background redraw waits until the last draw is this old, so it never lands on top of a draw still being laid out (the host drops a superseded draw: "interrupted")
@@ -913,6 +914,7 @@ function timeline(room, leaders, says, mine, waits = [], now = 0) {
   const own = (mine ?? []).filter((m) => m.po === room);
   const sentBy = own.filter((m) => !DESK_BAD.includes(m.status)).concat(own.filter((m) => DESK_BAD.includes(m.status)));
   const proven = new Set();
+  const pidOf = new Map(); // desk record -> the prompt id of the hook line it matched (#237: a PO reaction names the prompt)
   const taken = new Set();
   const full = tlFull, core = tlCore, cut = tlCut;
   // The PO's reply to a line the desk sent to a leader (#58): the hook gives a prompt and its reply the same pid, and the prompt matched a desk
@@ -934,20 +936,20 @@ function timeline(room, leaders, says, mine, waits = [], now = 0) {
       if (hcCopies.has(n)) continue;
       const k = hookKey(x.text);
       const i = sentBy.findIndex((m, j) => !taken.has(j) && tlWindow(x.ms, Number(m.ms) || 0) && tlMatches(k, m));
-      if (i >= 0) { taken.add(i); proven.add(sentBy[i]); if (x.pid && sentBy[i].to) about.set(x.pid, sentBy[i].to); if (x.fwd?.length) fwdOf.set(sentBy[i], x.fwd); continue; }
+      if (i >= 0) { taken.add(i); proven.add(sentBy[i]); if (x.pid) pidOf.set(sentBy[i], x.pid); if (x.pid && sentBy[i].to) about.set(x.pid, sentBy[i].to); if (x.fwd?.length) fwdOf.set(sentBy[i], x.fwd); continue; }
       const from = x.from || hcSender(x.text);
       if (from) { // #226: a leader's line the hub received as <hc from=...> that matched no report: the leader's own (an auto-forward is a status, see msgThreads), never "나"
         const s = (leaders ?? []).find((l) => l.owner === room && l.s?.leader === from)?.s ?? { leader: from, items: [] };
         out.push({ key: `hc|${x.ms}|${from}|${x.text}`, who: `l:${from}`, ms: Number(x.ms) || 0, ts: x.ts, s, leader: from, hc: true, it: hcLineItem(x) });
         continue;
       }
-      out.push({ key: `me|${x.ms}|${x.text}`, who: "me", id: "", at: Number(x.ms) || 0, ms: Number(x.ms) || 0, ts: x.ts, text: unwrapTags(x.text), to: "", kind: "chat", status: "sent", typed: true, ...(x.imgs?.length ? { imgs: x.imgs } : {}), ...(x.files?.length ? { files: x.files } : {}), ...(x.fwd?.length ? { fwd: x.fwd } : {}) });
+      out.push({ key: `me|${x.ms}|${x.text}`, who: "me", id: "", at: Number(x.ms) || 0, ms: Number(x.ms) || 0, ts: x.ts, text: unwrapTags(x.text), to: "", kind: "chat", status: "sent", typed: true, ...(x.pid ? { pid: x.pid } : {}), ...(x.imgs?.length ? { imgs: x.imgs } : {}), ...(x.files?.length ? { files: x.files } : {}), ...(x.fwd?.length ? { fwd: x.fwd } : {}) });
       continue;
     }
     if (restated.has(n)) continue; // #226 (F): only restates a report that is already the leader's reply
     out.push({ key: `po|${x.ms}|${x.text}`, who: "po", ms: Number(x.ms) || 0, ts: x.ts, text: unwrapTags(x.text), to: x.to || "", ...(!x.to && x.pid && about.get(x.pid) ? { about: about.get(x.pid) } : {}) });
   }
-  for (const x of mine ?? []) if (x.po === room) out.push({ key: `me|${x.ms}|${x.text}`, who: "me", id: x.id || "", at: Number(x.at ?? x.ms) || 0, ms: Number(x.ms) || 0, ts: x.ts, text: x.text, to: x.to || "", ...(x.tos?.length ? { tos: x.tos } : {}), kind: x.kind || "chat", ...(x.re ? { re: String(x.re) } : {}), status: proven.has(x) ? "sent" : liveStatus(x.status || "sent", x.at ?? x.ms, now), ...(x.imgs?.length ? { imgs: x.imgs } : {}), ...(x.files?.length ? { files: x.files } : {}), ...(fwdOf.get(x)?.length ? { fwd: fwdOf.get(x) } : {}) });
+  for (const x of mine ?? []) if (x.po === room) out.push({ key: `me|${x.ms}|${x.text}`, who: "me", id: x.id || "", at: Number(x.at ?? x.ms) || 0, ms: Number(x.ms) || 0, ts: x.ts, text: x.text, to: x.to || "", ...(x.tos?.length ? { tos: x.tos } : {}), kind: x.kind || "chat", ...(x.re ? { re: String(x.re) } : {}), status: proven.has(x) ? "sent" : liveStatus(x.status || "sent", x.at ?? x.ms, now), ...(x.imgs?.length ? { imgs: x.imgs } : {}), ...(x.files?.length ? { files: x.files } : {}), ...(fwdOf.get(x)?.length ? { fwd: fwdOf.get(x) } : {}), ...(pidOf.get(x) ? { pid: pidOf.get(x) } : {}) });
   // Two entries with the same key (the same text at the same ms) would share one element id: the later ones get a #n suffix.
   const used = new Map();
   for (const e of out) {
@@ -956,6 +958,107 @@ function timeline(room, leaders, says, mine, waits = [], now = 0) {
     if (n) e.key = `${e.key}#${n}`;
   }
   return out.map((e, i) => ({ e, i })).sort((a, b) => a.e.ms - b.e.ms || a.i - b.i).map((x) => x.e);
+}
+// #237 reactions: the chips under a message. Three sources, one pure model (reactModel), drawn by the desk at render time (never inside the memoized timeline,
+// the automatic ones change with the clock and the live terminal):
+//  - react lines: a leader's {kind:"react"} line in its own file (herdr-team.sh react: the target is the newest message sent TO that leader at or before the line's ts),
+//    the PO hook's {kind:"react", pid} line (the target is the person's line with that prompt id); op "clear" drops every reaction that actor has on the target,
+//    the automatic 👀 / ✅ included;
+//  - automatic ones, nothing written: for the NEWEST message to a session, 👀 while the turn that began at / after it is running, ✅ when that turn ended and the
+//    session has said nothing since (a 자동 전달 is no reply); a reply (a report or a line of that session after the message) means no automatic reaction;
+//  - the person's own: a small fixed set (REACT_SET), kept in the desk's own records (REACT_KEY, main.js), never sent to any session.
+const REACT_SET = ["👍", "✅", "👀", "❤️", "🎉", "🙏"];
+const REACT_MAX = 400; // how many messages keep the person's own reactions (the oldest go first)
+const REACT_SLACK_MS = 1000; // a react line's ts has whole seconds, and the hook stamps a prompt a little after the desk pasted it
+const rxHash = (s) => { let h = 5381; for (let i = 0; i < s.length; i++) h = ((h * 33) ^ s.charCodeAt(i)) >>> 0; return h.toString(36); };
+const RX_KEYS = new WeakMap();
+// The id the person's reactions on a message are stored under: a desk record's id, else a hash of the entry key (who, time and words), stable across restarts.
+function rxKey(e) {
+  if (!e) return "";
+  if (e.id) return `m:${e.id}`;
+  let k = RX_KEYS.get(e);
+  if (k === undefined) RX_KEYS.set(e, (k = rxHash(String(e.key ?? "").replace(/#\d+$/, ""))));
+  return k;
+}
+// The stored list [{k, e: [emoji], at}] after the person toggled `emoji` on message `k` (a chip of their own clicked again removes it). An emoji outside REACT_SET changes nothing.
+// Newest-touched first and at most REACT_MAX messages are kept; a message left with none is dropped.
+function reactToggle(list, k, emoji, now = 0) {
+  const src = (Array.isArray(list) ? list : []).filter((x) => x && typeof x.k === "string" && Array.isArray(x.e));
+  if (!k || !REACT_SET.includes(emoji)) return src;
+  const old = src.find((x) => x.k === k);
+  const has = old ? old.e.includes(emoji) : false;
+  const e = has ? old.e.filter((x) => x !== emoji) : [...(old?.e ?? []), emoji];
+  const rest = src.filter((x) => x.k !== k);
+  return (e.length ? [{ k, e, at: Number(now) || 0 }, ...rest] : rest).slice(0, REACT_MAX);
+}
+// {<message id>: [emoji]} of a stored list (only emoji of REACT_SET).
+function reactMine(list) {
+  const out = {};
+  for (const x of Array.isArray(list) ? list : []) if (x && typeof x.k === "string" && Array.isArray(x.e)) { const e = x.e.filter((m) => REACT_SET.includes(m)); if (e.length) out[x.k] = e; }
+  return out;
+}
+// entries: the room's timeline. ctx: {lr: [{leader, ms, emoji, op}] (leader files), pr: [{ms, emoji, op, pid}] (PO files), mine: reactMine(...),
+//   turnOf(actor): the session of actor "po" | "l:<leader>" as {prompt, stop (ms), live ("working" | "blocked" | "idle" | "" when unknown)} or null}.
+// -> Map(entry key -> [{emoji, count, mine?, auto?}]): the automatic ones first, then in the order they were added; a message with none is absent.
+function reactModel(entries, ctx = {}) {
+  const out = new Map();
+  const list = (Array.isArray(entries) ? entries : []).filter((e) => e && e.key && !e.wait && e.who !== "sep" && e.who !== "more" && e.who !== "thread" && e.who !== "root-meta");
+  const lastReply = new Map(); // "po" | "l:<leader>" -> the newest line of that actor (an auto-forward is none)
+  const msgs = [];
+  for (const e of list) {
+    if (e.who === "me") { msgs.push(e); continue; }
+    const who = e.who === "po" || (typeof e.who === "string" && e.who.startsWith("l:")) ? e.who : "";
+    const ms = Number(e.ms) || 0;
+    if (who && e.it?.kind !== "auto" && ms > (lastReply.get(who) ?? 0)) lastReply.set(who, ms);
+  }
+  const cells = new Map(); // entry key -> {by: Map(actor -> Map(emoji -> auto)), off: Set(actor)}
+  const cell = (e) => { let c = cells.get(e.key); if (!c) cells.set(e.key, (c = { by: new Map(), off: new Set() })); return c; };
+  const namesOf = (m) => [...new Set((m.tos?.length ? m.tos : [m.to]).filter(Boolean))];
+  // the session a message went to: the leaders it names (a chat line), else the PO (the person's own line in the PO terminal, an answer, a choice)
+  const actorsOf = (m) => (m.typed || (m.kind ?? "chat") !== "chat" || !namesOf(m).length ? ["po"] : namesOf(m).map((n) => `l:${n}`));
+  // 1. the react lines, oldest first, so a "clear" followed by an "add" keeps the add
+  const events = [];
+  for (const r of ctx.lr ?? []) if (r?.leader) events.push({ ms: Number(r.ms) || 0, actor: `l:${r.leader}`, emoji: r.emoji, op: r.op, leader: r.leader });
+  for (const r of ctx.pr ?? []) if (r?.pid) events.push({ ms: Number(r.ms) || 0, actor: "po", emoji: r.emoji, op: r.op, pid: r.pid });
+  events.sort((a, b) => a.ms - b.ms);
+  for (const ev of events) {
+    let target = null;
+    if (ev.pid) target = msgs.find((m) => m.pid === ev.pid) ?? null;
+    else for (const m of msgs) if (!m.typed && namesOf(m).includes(ev.leader) && (Number(m.ms) || 0) <= ev.ms + REACT_SLACK_MS && (!target || (Number(m.ms) || 0) >= (Number(target.ms) || 0))) target = m;
+    if (!target) continue;
+    const c = cell(target);
+    if (ev.op === "clear") { c.by.delete(ev.actor); c.off.add(ev.actor); } else if (ev.emoji) { if (!c.by.has(ev.actor)) c.by.set(ev.actor, new Map()); c.by.get(ev.actor).set(ev.emoji, false); }
+  }
+  // 2. the automatic ones: only the newest message to each session (an older one was answered or passed over), and only a message that reached it
+  const newest = new Map();
+  for (const m of msgs) if (m.status === "sent") for (const a of actorsOf(m)) if (!newest.has(a) || (Number(m.ms) || 0) >= (Number(newest.get(a).ms) || 0)) newest.set(a, m);
+  for (const [actor, m] of newest) {
+    const ms = Number(m.ms) || 0;
+    const c = cell(m);
+    const t = typeof ctx.turnOf === "function" ? ctx.turnOf(actor) : null;
+    if (c.off.has(actor) || (lastReply.get(actor) ?? 0) > ms || !t || !((Number(t.prompt) || 0) >= ms - REACT_SLACK_MS)) continue; // none yet: no turn began after the message
+    // Running: the live terminal status when it is known (a turn the person interrupted fires no Stop hook, the hook times alone would show 👀 forever), else the hook times.
+    const open = t.live ? t.live === "working" || t.live === "blocked" : (Number(t.prompt) || 0) > (Number(t.stop) || 0);
+    const emoji = open ? "👀" : "✅";
+    if (!c.by.has(actor)) c.by.set(actor, new Map());
+    if (!c.by.get(actor).has(emoji)) c.by.get(actor).set(emoji, true);
+  }
+  // 3. the person's own
+  const mine = ctx.mine ?? {};
+  if (Object.keys(mine).length) for (const e of list) { const em = mine[rxKey(e)]; if (em?.length) { const c = cell(e); c.by.set("me", new Map(em.map((x) => [x, false]))); } }
+  for (const [key, c] of cells) {
+    const chips = new Map();
+    for (const [actor, set] of c.by) for (const [emoji, auto] of set) {
+      const x = chips.get(emoji) ?? { emoji, count: 0, auto: true, mine: false };
+      x.count++;
+      if (!auto) x.auto = false;
+      if (actor === "me") x.mine = true;
+      chips.set(emoji, x);
+    }
+    const arr = [...chips.values()].map((x) => ({ emoji: x.emoji, count: x.count, ...(x.mine ? { mine: true } : {}), ...(x.auto ? { auto: true } : {}) }));
+    if (arr.length) out.set(key, [...arr.filter((x) => x.auto), ...arr.filter((x) => !x.auto)]);
+  }
+  return out;
 }
 // What the person sent from the desk, one record per send (answer buttons, option chips and the chat box all go through deliver()):
 // {id, ts, ms, text (what the person wrote: "확인 완료", "1안 선택", the answer, the chat line - never the long "Panel answer" wrapper), line (what was
@@ -3548,6 +3651,7 @@ export default class Inbox extends View {
     this.paned = mode === "pane" || this.mained; // a pane of its own; neither is the Dock (no props), which owns the app-icon badge and the slow refresh
     this.nav = { section: "channel", channel: null, thread: null }; // #219: what the UI mode shows (the sidebar's choice): a channel's room, the Agents panel or the Inbox view; `thread` = the leader whose thread is open in the channel
     this.chDlg = null; // #219: the open new-channel dialog {name, space, error, busy}; the edit dialog {mode: "edit", ch, name, desc, error, busy}; the delete confirm {mode: "del", ch, error, busy}
+    this.rxMenu = null; // #237: the key of the message whose reaction picker is open
     this.chMenu = null; // #219: the channel row whose right-click menu is open: {id}
     this.tpl = { at: 0, list: [], busy: false, error: "", edit: null, run: null }; // #224: the cached templates (agents.json), the open editor and the open "띄우기" box
     this.chTick = 0; // #219: counts the channel-file writes of chRun; a load that began before one keeps the newer channel list
@@ -4983,6 +5087,8 @@ export default class Inbox extends View {
     let mine = [], seen = {};
     try { mine = shared(CHAT_KEY) ?? []; } catch {}
     try { seen = shared(SEEN_KEY) ?? {}; } catch {}
+    let rstore = [];
+    try { rstore = shared(REACT_KEY) ?? []; } catch {}
     const waits = (id) => asks.filter((a) => a.owner === id).map((a) => ({ leader: a.s.leader, ts: a.item?.ts ?? "", kind: a.kind }));
     const poData = solo ? soloData : this.mergedPo(alias);
     const mineIn = alias === NO_ALIAS ? mine : mine.map((m) => (Object.hasOwn(alias, m?.po) ? { ...m, po: alias[m.po] } : m));
@@ -5052,8 +5158,9 @@ export default class Inbox extends View {
     const rows = keep.filter((e, i) => i >= keep.length - cap || e.waiting);
     const entries = groupTimeline(foldRuns(rows, (k) => this.foldOpen.has(k), (e) => this.isOpen(e.s, e.it))); // #171: old announcements of a leader fold into one line
     if (keep.length > rows.length) entries.unshift({ who: "more", key: `more|${pick}`, n: keep.length - rows.length, room: pick }); // the older entries not drawn
+    const rx = this.reactView(pick, raw, rstore, terms);
     return { terms, solo, tabs, pick, raw, shown, filter, who, choices, counts: filterCounts(scope, base), entries, threads, roots, msgModel, asks: asks.filter((a) => a.owner === pick), reports: reps.filter((r) => r.owner === pick),
-      inb: solo ? null : { leaders, all: asks, alias, mineIn, poData } }; // #219: what the Inbox reads too (made once per frame here)
+      rx, inb: solo ? null : { leaders, all: asks, alias, mineIn, poData } }; // #219: what the Inbox reads too (made once per frame here)
   }
 
   // Remembers that the person has the picked room's newest message on screen. Both the window and the dock show a room, so both
@@ -7780,6 +7887,7 @@ export default class Inbox extends View {
     if (this.escComposing()) return;
     if (this.chDlg) { if (this.chDlg.busy) return; this.chDlg = null; }
     else if (this.chMenu) this.chMenu = null;
+    else if (this.rxMenu) this.rxMenu = null;
     else if (this.menu) this.menu = null;
     else if (this.tp && this.tpVisible((() => { try { return this.view(); } catch { return null; } })())) { this.tp = null; this.tpGen++; }
     else if (this.nav?.thread) this.closeThread();
@@ -8062,13 +8170,72 @@ export default class Inbox extends View {
     return ms ? div().flex_none().text_size(fz(10.5)).text_color(t.dim).child(`· ${clock(ms)}`) : null;
   }
 
+  // #237: the reactions of the picked room's messages (reactModel) -> Map(entry key -> chips). The automatic 👀 / ✅ read each session's turn times (session.cjs, the hooks
+  // of ANY terminal) and the live terminal status. The status alone cannot tell "answered" from "finished without a word", and the hook times alone show 👀 for ever after a
+  // turn the person interrupted (no Stop hook fires), so the live status wins for "running" and the hook times say the rest. A terminal that is gone leaves the hook times.
+  reactView(pick, raw, stored, terms) {
+    if (!pick || !raw?.length) return new Map();
+    const d = this.data ?? {}, turns = d.turns ?? {}, leaders = d.leaders ?? [];
+    const turnOf = (actor) => {
+      const id = actor === "po" ? pick : leaders.find((x) => `l:${x.leader}` === actor)?.terminal ?? "";
+      const tr = id ? turns[id] : null;
+      if (!tr) return null;
+      const term = terms.find((x) => x.address === id) ?? (actor === "po" ? null : terms.find((x) => `l:${x.name}` === actor));
+      return { prompt: tr.prompt, stop: tr.stop, live: term ? (isBusy(term) ? "working" : "idle") : "" };
+    };
+    const pr = [];
+    for (const list of Object.values(d.poReacts ?? {})) for (const x of Array.isArray(list) ? list : []) pr.push(x);
+    return reactModel(raw, { lr: d.reacts ?? [], pr, mine: reactMine(stored), turnOf });
+  }
+
+  // #237: the person adds / removes their own reaction on a message (kept in REACT_KEY; never sent to any session).
+  rxToggle(e, emoji, c) {
+    try { setShared(REACT_KEY, reactToggle(shared(REACT_KEY) ?? [], rxKey(e), emoji, Date.now())); } catch {}
+    this.rxMenu = null;
+    c.notify();
+  }
+  // The chips under a message: small gray pills (the emoji, plus a count above 1); the person's own has a thin accent border and a click on it takes it back,
+  // a click on another's adds the person's own. null when the message has none.
+  rxChips(t, e, v) {
+    const chips = v?.rx?.get(e.key);
+    if (!chips?.length) return null;
+    const id = tlId(e.key);
+    return h_flex().min_w(0).gap(4).flex_wrap().children(chips.map((x, i) => {
+      const can = REACT_SET.includes(x.emoji);
+      return div().id(`rx-${id}-${i}`).flex_none().px(6).h(fz(18)).rounded(9).flex().items_center().gap(3).bg(t.raised).border(1).border_color(x.mine ? t.working + "99" : t.border)
+        .text_size(fz(11)).text_color(t.muted).when(can || x.mine, (el) => el.cursor_pointer().hover((z) => z.bg(t.hover))).on_mouse_down("left", stop)
+        .on_click((_e, c) => { if (can) this.rxToggle(e, x.emoji, c); })
+        .tooltip(x.mine ? "내 반응 빼기" : x.auto ? "자동으로 보인 상태(세션 활동에서 읽음)" : can ? "같은 반응 달기" : "리더가 단 반응")
+        .child(x.emoji).when(x.count > 1, (el) => el.child(`${x.count}`));
+    }));
+  }
+  // The picker under the message whose menu is open (right-click or the ☺ tool): the fixed set, one click each; Esc closes it.
+  rxPicker(t, e) {
+    const id = tlId(e.key);
+    const mineNow = reactMine(shared(REACT_KEY) ?? [])[rxKey(e)] ?? [];
+    return h_flex().min_w(0).gap(2).p(3).rounded(8).bg(t.raised).border(1).border_color(t.border).on_mouse_down("left", stop)
+      .children(REACT_SET.map((m, i) => div().id(`rxp-${id}-${i}`).flex_none().size(fz(26)).rounded(6).flex().items_center().justify_center().cursor_pointer().text_size(fz(14))
+        .when(mineNow.includes(m), (el) => el.bg(t.hover)).hover((z) => z.bg(t.hover)).on_mouse_down("left", stop).on_click((_e, c) => this.rxToggle(e, m, c))
+        .tooltip(mineNow.includes(m) ? "내 반응 빼기" : "반응 달기").child(m)));
+  }
+  // The row's part for reactions: the chips and, when this message's menu is open, the picker. Appended to the column of a message.
+  rxBlock(t, e, v) {
+    const chips = this.rxChips(t, e, v), pick = this.rxMenu === e.key ? this.rxPicker(t, e) : null;
+    if (!chips && !pick) return null;
+    return v_flex().min_w(0).gap(4).when(Boolean(chips), (el) => el.child(chips)).when(Boolean(pick), (el) => el.child(pick));
+  }
+  // The ☺ hover tool and the right-click of a message open / close its picker.
+  rxOpen(e, c) { this.rxMenu = this.rxMenu === e.key ? null : e.key; c.notify(); }
+
   // #225: the hover tools of a flat message row, at its right: the time (follow-up rows only; a header row shows it after the name, #226), "스레드 열기" (a leader's row, `lead`) and 복사 (a row with `text`). The row's own hover fill is the
   // hover cue; no per-row hover state (a redraw per hover would rebuild every row).
-  sideTools(t, id, text, ms, lead = "") {
+  sideTools(t, id, text, ms, lead = "", rxe = null) {
     const key = `bc-${id}`;
     const done = this.copied === key;
     return h_flex().flex_none().gap(2).items_center().h(fz(24))
       .child(div().flex_none().text_size(fz(10.5)).text_color(t.dim).child(ms ? clock(ms) : ""))
+      .when(Boolean(rxe) && !this.compact, (el) => el.child(div().id(`rxo-${id}`).flex_none().size(fz(22)).rounded(6).flex().items_center().justify_center().cursor_pointer().text_size(fz(13)).text_color(t.dim)
+        .on_mouse_down("left", stop).hover((s) => s.bg(t.hover).text_color(t.foreground)).on_click((_e, c) => this.rxOpen(rxe, c)).tooltip("반응 달기(이 데스크에만 보입니다. 세션에는 보내지 않습니다)").child("☺")))
       .when(Boolean(lead) && !this.compact, (el) => el.child(this.iconBtn(t, `bt-${id}`, OWN("message"), "이 리더의 스레드 열기", (c) => this.openThread(lead, c), { box: 22, size: 13, color: t.dim })))
       .when(Boolean(text) && !this.compact, (el) => el.child(this.iconBtn(t, key, done ? OWN("check") : OWN("copy"), done ? "복사됨" : "이 메시지의 글 전체를 클립보드에 복사합니다", (cx) => this.copy(key, unwrapTags(text), cx), { box: 22, size: 13, color: done ? t.working : t.dim })));
   }
@@ -8079,8 +8246,9 @@ export default class Inbox extends View {
     return div().flex_none().size(this.gutW()).rounded(6).bg(color + "33").flex().items_center().justify_center().text_size(fz(this.compact ? 11 : 13)).font_semibold().text_color(color).child(letter);
   }
   // #225: one flat message row: gutter (the avatar, empty for a follow-up), the column `col`, the hover `tools` at the right. The row's hover fill is `t.hover`.
-  flatRow(t, rid, top, head, avatar, col, tools) {
+  flatRow(t, rid, top, head, avatar, col, tools, rxe = null) {
     return h_flex().id(rid).flex_none().px(this.compact ? 8 : 14).pt(top).pb(2).gap(this.compact ? 8 : 10).items_start().hover((x) => x.bg(t.hover))
+      .when(Boolean(rxe), (el) => el.on_mouse_down("right", (_e, c) => { c.stop_propagation(); this.rxOpen(rxe, c); })) // #237: right-click = the reaction picker
       .child(head ? avatar : div().flex_none().w(this.gutW()))
       .child(col)
       .child(tools ?? div());
@@ -8661,6 +8829,7 @@ export default class Inbox extends View {
       if (cap != null && pics > cap) { sizes = dims.map((d) => fitImg(d?.[0], d?.[1], Math.max(24, cap - 26), 180)); pics = Math.max(0, ...sizes.map((f) => f.w + 26)); }
       const words = this.pills(bp.text, v); // drawn in full (#178): no 더 보기 / 접기; a known @leader is a pill (#226)
       const width = Math.min(Math.max(bubbleWidth(words), pics, bp.files.length ? 200 : 0, 64), cap ?? Infinity); // a file chip needs room for its badge and name
+      const rxb = this.rxBlock(t, e, v); // #237: filled once, then handed to the column (a gpui element is single-use)
       const col = v_flex().flex_1().min_w(0).gap(2)
         .when(e.head, (el) => el.child(h_flex().gap(6).items_center().child(div().text_size(fz(12)).font_semibold().text_color(t.foreground).child("나")).when(Boolean(e.ms), (x) => x.child(this.headTime(t, e.ms)))))
         .when(Boolean(e.to), (el) => el.child(div().min_w(0).truncate().text_size(fz(10)).text_color(t.dim).child(`→ ${shortName(e.to)}`)))
@@ -8678,32 +8847,37 @@ export default class Inbox extends View {
             .when(Boolean(bp.text), (el) => el.child(this.steadyText(`${id}-t`, cap == null ? "" : `${id}|${width}|${cap}|${fz(12.5)}`, this.md(`${id}-t`, words)))))) // #208: never a one-frame collapse
         .when(Boolean(note), (el) => el.child(h_flex().max_w("100%").min_w(0).gap(6).items_center().flex_wrap()
           .child(div().min_w(0).text_size(fz(10.5)).text_color(bad ? t.blocked : t.dim).child(note))
-          .children(Boolean(e.id) ? acts.map((k, i) => this.button(t, `ma-${k}-${e.id}`, ACT[k][0], ACT[k][2], { primary: i === 0, tip: ACT[k][1] })) : [])));
-      return this.flatRow(t, id, top, e.head, this.msgAvatar(t, t.working, "나"), col, this.sideTools(t, id, e.text, e.head ? 0 : e.ms));
+          .children(Boolean(e.id) ? acts.map((k, i) => this.button(t, `ma-${k}-${e.id}`, ACT[k][0], ACT[k][2], { primary: i === 0, tip: ACT[k][1] })) : [])))
+        .when(Boolean(rxb), (el) => el.child(rxb));
+      return this.flatRow(t, id, top, e.head, this.msgAvatar(t, t.working, "나"), col, this.sideTools(t, id, e.text, e.head ? 0 : e.ms, "", e), e);
     }
     if (e.who === "po") {
       this.pillV = v; // #226: the mdFolded below draws @leader pills (md)
+      const rxb = this.rxBlock(t, e, v); // #237
       const col = v_flex().flex_1().min_w(0).gap(2)
         .when(e.head, (el) => el.child(h_flex().gap(6).items_center()
           .child(div().text_size(fz(12)).font_semibold().text_color(t.working).child("중재자"))
           .when(Boolean(e.ms), (x) => x.child(this.headTime(t, e.ms)))
           .when(Boolean(e.to), (x) => x.child(div().min_w(0).truncate().text_size(fz(10.5)).text_color(t.dim).child(`→ ${shortName(e.to)}`)))))
-        .child(div().min_w(0).text_size(fz(12.5)).text_color(t.foreground).child(this.mdFolded(id, e.text, t)));
-      return this.flatRow(t, `po-${id}`, top, e.head, this.msgAvatar(t, t.working, "중"), col, this.sideTools(t, id, e.text, e.head ? 0 : e.ms));
+        .child(div().min_w(0).text_size(fz(12.5)).text_color(t.foreground).child(this.mdFolded(id, e.text, t)))
+        .when(Boolean(rxb), (el) => el.child(rxb));
+      return this.flatRow(t, `po-${id}`, top, e.head, this.msgAvatar(t, t.working, "중"), col, this.sideTools(t, id, e.text, e.head ? 0 : e.ms, "", e), e);
     }
     if (e.it?.kind === "say" && String(e.who ?? "").startsWith("l:")) { // #226: a leader's own chat line is a plain bubble from the leader (not a report card)
       this.pillV = v; // #226: the mdFolded below draws @leader pills (md)
-      return h_flex().id(`say-${id}`).flex_none().px(10).pt(top).gap(8).items_start()
+      const rxb = this.rxBlock(t, e, v); // #237
+      return h_flex().id(`say-${id}`).on_mouse_down("right", (_e, c) => { c.stop_propagation(); this.rxOpen(e, c); }).flex_none().px(10).pt(top).gap(8).items_start()
         .child(e.head ? this.avatar(t, e.leader) : div().flex_none().w(28))
         .child(v_flex().flex_1().min_w(0).gap(3)
           .when(e.head, (el) => el.child(h_flex().min_w(0).gap(6).items_center().child(div().min_w(0).truncate().text_size(fz(12)).font_semibold().text_color(tint(t, e.leader)).child(shortName(e.leader))).when(Boolean(e.it.ms), (x) => x.child(this.headTime(t, e.it.ms)))))
           .child(h_flex().min_w(0).gap(6).items_end()
             .child(div().flex_1().min_w(0).max_w(this.capOf() ?? "75%").px(12).py(9).rounded(12).bg(t.raised).border(1).border_color(t.border).text_size(fz(12.5)).text_color(t.foreground)
               .child(this.mdFolded(id, e.it.body, t)))
-            .child(this.sideTools(t, id, e.it.body, e.head ? 0 : e.it.ms))));
+            .child(this.sideTools(t, id, e.it.body, e.head ? 0 : e.it.ms, "", e)))
+          .when(Boolean(rxb), (el) => el.child(rxb)));
     }
     if (e.who === "fold") return this.foldRow(t, e, top);
-    if (this.inPane && isReply(e)) return this.reportReply(t, e, top, id); // #226 (F)
+    if (this.inPane && isReply(e)) return this.reportReply(t, e, top, id, v); // #226 (F)
     if (isDoneCard(e)) return this.doneCard(t, e, top, id);
     if (isNotice(e)) {
       // #87: an announcement (완료·재개·중단·시작) is one centered red line, not a bubble. A click opens the whole report under it. The slide-in
@@ -8728,28 +8902,32 @@ export default class Inbox extends View {
     const hdr = e.it
       ? this.nameRow(t, e.s, e.it, null, Boolean(e.waiting), !e.head)
       : this.nameRow(t, e.s, e.waiting ? { kind: e.waiting, ms: 0 } : null, null, true, !e.head);
+    const rxb = this.rxBlock(t, e, v); // #237
     const col = v_flex().flex_1().min_w(0).gap(3)
       .child(hdr)
       .child(e.it ? div().min_w(0).child(this.bubble(t, e.s, wait, e.waiting ? t.blocked : null, a, poRec))
         : div().text_size(fz(12)).text_color(t.dim).child("보고 기록 없이 대기 표시만 있습니다. 링크를 열거나 터미널을 들여다보세요."))
-      .when(Boolean(a), (el) => el.child(this.askActions(t, a, cx)));
-    return this.flatRow(t, this.spot(e.s, e.it), top, e.head, this.msgAvatar(t, tint(t, e.leader), initial(shortName(e.leader))), col, e.it ? this.sideTools(t, id, "", e.head ? 0 : e.it.ms, this.threadLead(e.leader)) : null);
+      .when(Boolean(a), (el) => el.child(this.askActions(t, a, cx)))
+      .when(Boolean(rxb), (el) => el.child(rxb));
+    return this.flatRow(t, this.spot(e.s, e.it), top, e.head, this.msgAvatar(t, tint(t, e.leader), initial(shortName(e.leader))), col, e.it ? this.sideTools(t, id, "", e.head ? 0 : e.it.ms, this.threadLead(e.leader), e) : null, e.it ? e : null);
   }
 
   // #226 (F): a leader's report drawn in a thread as the leader's plain reply: avatar, name, time, a small kind tag, then the report's words (its body,
   // else its headline). 완료 keeps its card (doneCard); 결정 필요 / 최종 확인 요청 stay cards with buttons.
-  reportReply(t, e, top, id) {
+  reportReply(t, e, top, id, v) {
     const it = e.it;
     const word = reportWord(it);
     const head = noticeLine(it.head || it.lead || it.title);
     const text = String(it.body ?? "").trim() || (head && head !== word ? head : "");
+    const rxb = this.rxBlock(t, e, v); // #237
     const col = v_flex().flex_1().min_w(0).gap(3)
       .child(h_flex().min_w(0).gap(6).items_center()
         .when(e.head, (el) => el.child(div().min_w(0).truncate().text_size(fz(12)).font_semibold().text_color(tint(t, e.leader)).child(shortName(e.leader))))
         .when(e.head && Boolean(it.ms), (el) => el.child(this.headTime(t, it.ms)))
         .child(this.tag(t, word, (KIND[it.kind] ?? KIND.other)[1])))
-      .when(Boolean(text), (el) => el.child(div().min_w(0).text_size(fz(12.5)).text_color(t.foreground).child(this.mdFolded(`rr-${id}`, text, t))));
-    return this.flatRow(t, this.spot(e.s, it), top, e.head, this.msgAvatar(t, tint(t, e.leader), initial(shortName(e.leader))), col, this.sideTools(t, id, text, e.head ? 0 : it.ms));
+      .when(Boolean(text), (el) => el.child(div().min_w(0).text_size(fz(12.5)).text_color(t.foreground).child(this.mdFolded(`rr-${id}`, text, t))))
+      .when(Boolean(rxb), (el) => el.child(rxb));
+    return this.flatRow(t, this.spot(e.s, it), top, e.head, this.msgAvatar(t, tint(t, e.leader), initial(shortName(e.leader))), col, this.sideTools(t, id, text, e.head ? 0 : it.ms, "", e), e);
   }
 
   // #171: the grey caret line that folds a run of old announcements ("작업 N개 · 중간 메시지 M개"); a click opens / closes it (per window, not saved).
