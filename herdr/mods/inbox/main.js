@@ -42,6 +42,12 @@ const SOFT_GAP_MS = 700; // a background redraw waits until the last draw is thi
 const SETTLE_MS = 3000, SETTLE_GAP_MS = 2000; // after the person's own action (a room switch, a send) background redraws wait SETTLE_GAP_MS since the last draw for SETTLE_MS: the room switch is the heaviest draw, and a background one landing on it made the host drop it ("interrupted", #171)
 // True when a background redraw may go: the last draw is old enough (longer right after the person's own action).
 const gapOk = (v) => { const now = Date.now(); return !(now - v.drawnAt < (v.settleAt && now - v.settleAt < SETTLE_MS ? SETTLE_GAP_MS : SOFT_GAP_MS)); };
+// #255: a terminal status change comes in a burst (the worker's status, then its leader's and the PO's as the report lands, each seen by a
+// different poll a second apart), and a draw built while the next change of the burst lands is cut off by the host. So a redraw for a host
+// change (host:…, agents, status) waits until no such change came for BURST_QUIET_MS, and at most BURST_MAX_MS since the first one: one draw per burst.
+const BURST_QUIET_MS = 1200, BURST_MAX_MS = 2500;
+const burstWhy = (why) => /^(host|agents$|status$)/.test(String(why ?? ""));
+const burstOk = (v, now = Date.now()) => !v.burst0 || now - (v.burstAt ?? 0) >= BURST_QUIET_MS || now - v.burst0 >= BURST_MAX_MS;
 const SLOW_DRAW_MS = 25; // a redraw whose script side takes at least this long is written to diag.log
 const SNAP_KEY = "inbox.snap"; // {<room id>: {seen, ts}}: the "안 읽은 것" base of a room as it was when opened, shared by every copy for a while
 const SEEN_KEY = "inbox.seen"; // {<room id>: ms of the newest message the person had on screen when last opening that room}
@@ -4173,7 +4179,7 @@ export default class Inbox extends View {
   // ---- redraw gating (a drag-select must not be rebuilt under the pointer) and the pin to the newest
   pinTick(cx) {
     this.guardAll();
-    if (this.dirty && !quietNow(this.ui, Date.now()) && gapOk(this)) { this.dirty = false; this.noteReq(this.dirtyWhy || "held"); this.dirtyWhy = ""; try { cx.notify(); } catch {} }
+    if (this.dirty && !quietNow(this.ui, Date.now()) && gapOk(this) && burstOk(this)) { this.dirty = false; this.burst0 = 0; this.noteReq(this.dirtyWhy || "held"); this.dirtyWhy = ""; try { cx.notify(); } catch {} }
     // #181: a render the host cut off never reaches the end of render(), so its breadcrumb is still set: log it once and draw again (the list keeps its full length: a shorter list left an empty gap under the bubbles, and the cuts went on at 4 entries anyway).
     const nowCut = Date.now();
     if (renderCut(this.rOpen, nowCut)) {
@@ -4273,6 +4279,15 @@ export default class Inbox extends View {
   }
   // Only queues a line; flushDiag (a timer started in init, on the view's own cx) writes it. A caller never needs a timer of its own: render,
   // selection and pointer callbacks may carry a cx without .timer, which once made every line vanish.
+  // #255: an on_hover handler that writes how long the pointer rested and how many draws happened meanwhile (a tooltip needs a half-second rest): no redraw.
+  hoverDiag(tag) {
+    return (on) => {
+      const now = Date.now();
+      if (on) { this.hov = { tag, at: now, n: this.drawN ?? 0 }; return; }
+      const h = this.hov; this.hov = null;
+      if (h && h.tag === tag && now - h.at >= 300) this.diag(`hover ${tag}: ${now - h.at}ms, draws meanwhile=${(this.drawN ?? 0) - h.n}`);
+    };
+  }
   diag(msg, _cx) {
     try {
       const q = (this.diagQ ??= []);
@@ -4571,8 +4586,10 @@ export default class Inbox extends View {
   // A background redraw: held back while a selection or a press is held (pinTick lets it go afterwards).
   // #255: `why` is a short tag counted by render() (see whySummary); a held-back redraw keeps the first tag until pinTick sends it.
   softNotify(cx, why = "?") {
-    if (quietNow(this.ui, Date.now()) || !gapOk(this)) { this.dirty = true; this.dirtyWhy ||= why; return; } // pinTick sends it once the gap has passed
-    this.dirty = false;
+    const now = Date.now();
+    if (burstWhy(why)) { if (!this.dirty) this.burst0 = 0; this.burstAt = now; this.burst0 ||= now; } // #255: one draw per burst of host changes (burstOk)
+    if (quietNow(this.ui, now) || !gapOk(this) || !burstOk(this, now)) { this.dirty = true; this.dirtyWhy ||= why; return; } // pinTick sends it once the gap has passed
+    this.dirty = false; this.burst0 = 0;
     this.noteReq(this.dirtyWhy || why);
     this.dirtyWhy = "";
     try { cx.notify(); } catch {}
@@ -8788,7 +8805,7 @@ export default class Inbox extends View {
     if (!v?.rxWork?.get(e.key)?.length) return null;
     const [text, full] = this.rxWorkText(v, e.key);
     const label = workChipText(v.rxWork.get(e.key).map((w) => w.who));
-    return h_flex().id(`rxw-${tlId(e.key)}`).flex_none().min_w(0).gap(5).items_center().tooltip(full || label.slice(3)).child(this.tag(t, label, "working"))
+    return h_flex().id(`rxw-${tlId(e.key)}`).flex_none().min_w(0).gap(5).items_center().tooltip(full || label.slice(3)).on_hover(this.hoverDiag("work")).child(this.tag(t, label, "working"))
       .when(Boolean(full), (el) => el.cursor_pointer().on_mouse_down("left", stop).on_click((_e, c) => this.workToggle(e, c))) // #255: a click shows / hides the whole step line (rxWorkFull)
       .when(Boolean(text), (el) => el.child(div().min_w(0).max_w(fz(320)).truncate().text_size(fz(11)).text_color(t.dim).child(text)));
   }
@@ -9310,7 +9327,7 @@ export default class Inbox extends View {
     const typers = open || shown ? [] : this.holdTypers(v, th);
     const act = typers.length ? `작업 중… ${typers.map((x) => this.activityOf(x)).find(Boolean) ?? ""}`.trim() : "";
     if (shown && st === "work") chip = null;
-    const actEl = () => div().id(`rm-act-${id}`).min_w(0).truncate().text_size(fz(11)).text_color(t.dim).child(act);
+    const actEl = () => div().id(`rm-act-${id}`).min_w(0).truncate().text_size(fz(11)).text_color(t.dim).tooltip(act).on_hover(this.hoverDiag("act")).child(act); // #255: the whole line on hover (it is cut to the width)
     if (!chip && !n && !act) return div().id(`rm-${id}`).flex_none();
     const line = h_flex().id(`rm-${id}`).min_w(0).px(6).py(3).gap(6).items_center().rounded(6).cursor_pointer().on_mouse_down("left", stop)
       .hover((x) => x.bg(t.hover)).on_click((_e, c) => this.jumpToCard(th, c)).tooltip(th?.open?.length ? "눌러서 스레드의 카드로 가기" : "눌러서 이 메시지의 스레드 열기")
@@ -9662,6 +9679,7 @@ export default class Inbox extends View {
     this.phTl = 0;
     const v = this.view();
     this.syncRoom(v.pick); // the room can move by itself (a closed PO, the first pick): the box follows it
+    this.drawN = (this.drawN ?? 0) + 1; // #255: counted for hoverDiag
     this.drawnAt = Date.now(); // a draw happened (also the shell below): drawing() stays true, so markSeen / markThread keep running
     if (this.mained && !v.solo && !this.mainNeedsRoom(v)) return this.mainShell(t, v, cx); // #219: the Agents panel, the Inbox view, a thread or a channel with no PO: no room column to build
     const tv1 = Date.now();

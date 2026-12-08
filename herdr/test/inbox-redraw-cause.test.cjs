@@ -266,3 +266,19 @@ test("spGit: two spaces on one folder with different branches keep their own cou
   view.spGit(cx); await Promise.all(pend.splice(0));
   assert.equal(notes, 4, "a changed count redraws");
 });
+
+// #255: the gray step text beside the 작업 중 chip has its own tooltip (it is cut to the width), and hovering it writes how long the pointer rested.
+test("작업 중 옆 회색 글씨에 전체 문구 툴팁과 호버 진단이 있다", () => {
+  const src = require("node:fs").readFileSync(require("node:path").join(__dirname, "../mods/inbox/main.js"), "utf8");
+  assert.match(src, /div\(\)\.id\(`rm-act-\$\{id\}`\)[^\n]*\.tooltip\(act\)\.on_hover\(this\.hoverDiag\("act"\)\)/);
+  assert.match(src, /\.id\(`rxw-\$\{tlId\(e\.key\)\}`\)[^\n]*\.on_hover\(this\.hoverDiag\("work"\)\)/);
+  const m = src.match(/  hoverDiag\(tag\) \{[\s\S]*?\n  \}\n/);
+  assert.ok(m);
+  let now = 0; const lines = [];
+  const v = new Function("Date", `return { drawN: 0, diag(x) { this.out.push(x); }, out: null, ${m[0]} };`)({ now: () => now });
+  v.out = lines;
+  const h = v.hoverDiag("act");
+  h(true); now = 100; h(false); assert.deepEqual(lines, [], "a pass-over is not logged");
+  now = 1000; h(true); v.drawN = 3; now = 1800; h(false);
+  assert.deepEqual(lines, ["hover act: 800ms, draws meanwhile=3"]);
+});
