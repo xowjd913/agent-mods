@@ -48,8 +48,8 @@ const MODS = {
   "leader-tabs": { desc: "칸 머리줄에 리더 탭을 보여 준다", deps: [] },
   "path-menu": { desc: "터미널 경로를 Cmd·Ctrl+클릭하면 폴더 열기·파일 열기·경로 복사 메뉴를 띄운다", deps: [] },
   "gh-accounts": { desc: "계정 패널: 스페이스·저장소마다 쓸 GitHub 계정과 Claude 계정 고르기 (설정 창 계정 칸)", deps: [] },
-  inbox: { desc: "대화 패널: 리더 결과 보고를 채팅처럼 보고, 결정을 PO에게 답한다", deps: ["tabs-mine"] },
-  memo: { desc: "메모 패널: 폴더 안의 .md 파일로 메모를 쓰고, 눌러서 PO에게 보낸다", deps: ["tabs-mine"] },
+  inbox: { desc: "대화 패널: 리더 보고를 스레드로 보고 리더에게 바로 답한다", deps: ["tabs-mine"] },
+  memo: { desc: "메모 패널: 폴더 안의 .md 파일로 메모를 쓰고, 눌러서 중재자에게 보낸다", deps: ["tabs-mine"] },
 };
 const MARK = ".installed-by-herdr-installer";
 // 예전 설치 스크립트가 남긴 표시. 이 표시가 있는 폴더도 우리 것으로 보고 덮어쓴다.

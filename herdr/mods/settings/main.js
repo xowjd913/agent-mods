@@ -3,7 +3,7 @@
 // `계정` 칸은 계정 패널(gh-accounts)을 고치지 않고 그대로 블록으로 넣는다. 그래서 계정 패널의 기능은 그대로다.
 // `대화 글자 크기` 칸(#103·#126)은 대화(inbox)의 글자 크기를 Herdr 글자 크기에 맞출지(기본) 10~24px로 따로 정할지 고른다.
 // 고른 값은 herdr 공유 값(settings.uiFontSize, Herdr가 저장한다)에 올려 inbox가 다시 시작하지 않아도 따른다. Claude 계정(#123)은 `계정` 칸(gh-accounts)에 들어 있다.
-// `규칙` 칸(#126)은 PO 규칙 / 규칙 없음 중 하나를 고르고 이름 규칙 몇 가지를 고친다. 쓰기는 모두 같은 폴더의 rules.cjs(node)가 하고
+// `규칙` 칸(#126)은 리더·중재자 규칙 / 규칙 없음 중 하나를 고르고 이름 규칙 몇 가지를 고친다. 쓰기는 모두 같은 폴더의 rules.cjs(node)가 하고
 // (프로필 파일을 inbox의 loadProfile로 검사한 뒤 백업하고 한 번에 바꾼다), 이 창은 herdr `exec`로 부르기만 한다.
 // `리소스 모니터` 칸(#214)은 상태 줄 resource-monitor의 갱신 간격(5·10·30·60초, 기본 10초)을 공유 값(settings.resourceRefreshSec)에 올린다.
 // 설치·제거는 `모드` 칸에서 한다.
@@ -40,7 +40,7 @@ const INSET_R = 24;
 const SECTIONS = [
   { id: "accounts", label: "계정", hint: "GitHub 계정(저장소별)과 Claude 계정" },
   { id: "mods", label: "모드", hint: "설치된 모드를 설치·제거" },
-  { id: "rules", label: "규칙", hint: "리더·PO 이름 규칙 고르기" },
+  { id: "rules", label: "규칙", hint: "리더·중재자 이름 규칙 고르기" },
   { id: "fontsize", label: "대화 글자 크기", hint: "대화 글자를 Herdr 크기에 맞추거나 따로 정하기" },
   { id: "resources", label: "리소스 모니터", hint: "아래 상태 줄 CPU·메모리 표시의 갱신 간격" },
 ];
@@ -59,8 +59,8 @@ const MODS = [
   { name: "agent-groups", desc: "왼쪽 사이드바 에이전트 목록을 작업별로 묶는다" },
   { name: "leader-tabs", desc: "칸 머리줄에 리더 탭을 보여 준다" },
   { name: "path-menu", desc: "터미널 경로를 Cmd·Ctrl+클릭하면 폴더 열기·파일 열기·경로 복사 메뉴를 띄운다" },
-  { name: "inbox", desc: "대화 패널: 리더 결과 보고를 채팅처럼 보고, 결정을 PO에게 답한다" },
-  { name: "memo", desc: "메모 패널: 폴더 안의 .md 파일로 메모를 쓰고, 눌러서 PO에게 보낸다" },
+  { name: "inbox", desc: "대화 패널: 리더 보고를 스레드로 보고 리더에게 바로 답한다" },
+  { name: "memo", desc: "메모 패널: 폴더 안의 .md 파일로 메모를 쓰고, 눌러서 중재자에게 보낸다" },
 ];
 // install.cjs의 MODS[이름].deps 중 비어 있지 않은 것(테스트가 install.cjs와 같은지 본다). 설치기는 남는 모드가 지우려는 모드를 쓰면 아무것도 지우지 않으므로, 누르기 전에 미리 알린다.
 const DEPS = {
@@ -149,19 +149,19 @@ const RULE_FIELDS = [
   { id: "agent.role", label: "리더 role 값", hint: "터미널 role 라벨이 이 값이면 리더로 봅니다" },
   { id: "agent.titlePrefix", label: "제목 접두어", hint: "탭·카드 제목 앞에서 잘라내는 글자(예: 리더 · )" },
   { id: "agent.strip", label: "이름 접두어 패턴", hint: "정규식. 리더 이름에서 잘라내 보여 줍니다(예: ^lead-)" },
-  { id: "hub.role", label: "PO role 값", hint: "답을 받는 터미널(PO)의 role 값. 규칙 없음에서는 비웁니다" },
-  { id: "hub.id", label: "PO id 패턴", hint: "정규식. PO 하나를 가리키는 이름의 모양입니다" },
-  { id: "arrangeScript", label: "배치 스크립트", hint: "PO 칸을 다시 앉히는 스크립트 경로. 비우면 이 기능이 꺼집니다" },
+  { id: "hub.role", label: "중재자 role 값", hint: "채널의 중재자 터미널을 찾는 role 값(기본 po). 규칙 없음에서는 비웁니다" },
+  { id: "hub.id", label: "중재자 id 패턴", hint: "정규식. 채널 하나의 중재자를 가리키는 id 모양입니다" },
+  { id: "arrangeScript", label: "배치 스크립트", hint: "옛 PO 방식(/PO legacy)에서 리더 칸을 다시 앉히는 스크립트 경로. 비우면 꺼집니다" },
 ];
 const RULE_PRESETS = [
   { id: "none", label: "규칙 없음", hint: "이름 규칙을 쓰지 않습니다. 부모 링크와 wait 라벨만으로 보여 줍니다" },
-  { id: "po", label: "PO 규칙", hint: "lead-* 리더와 role=po 허브라는 이름 규칙을 씁니다" },
+  { id: "po", label: "리더·중재자 규칙", hint: "lead-* 리더와 role=po 중재자라는 이름 규칙" },
 ];
 const RULE_WHY = {
   file: "프로필 파일의 preset 값입니다",
-  "file-default": "프로필 파일에 preset이 없어 PO 규칙으로 봅니다",
-  script: "프로필 파일이 없고 PO 배치 스크립트가 있어 PO 규칙으로 봅니다",
-  "no-script": "프로필 파일이 없고 PO 배치 스크립트도 없어 규칙 없음으로 봅니다",
+  "file-default": "프로필 파일에 preset이 없어 리더·중재자 규칙으로 봅니다",
+  script: "프로필 파일이 없고 팀 스크립트(herdr-team.sh)가 있어 리더·중재자 규칙으로 봅니다",
+  "no-script": "프로필 파일이 없고 팀 스크립트(herdr-team.sh)도 없어 규칙 없음으로 봅니다",
 };
 // 대화 글자 크기 칸. inbox의 FONT_BASE·FONT_KEY·fontOverride·fontScale과 같은 규칙이다(테스트가 둘이 같은지 본다).
 const FONT_BASE = 13;
@@ -443,7 +443,7 @@ export default class Settings extends View {
     this.runRules(["set", encodeURIComponent(JSON.stringify({ preset: this.preset, fields }))]).then((s) => {
       this.applyRules(s, cx, s.saved === true);
       this.rulesNote = s.saved
-        ? { ok: true, text: `저장했습니다(이전 파일은 ${s.file}.bak). 이미 도는 Work·PRs·리더 탭·에이전트 묶음 같은 패널은 다음 새로고침에 새 규칙을 따릅니다. 바뀌지 않는 패널이 있으면 Herdr를 다시 시작하세요. PO 보고를 쓰는 터미널의 훅은 다음 실행부터 새 규칙을 읽습니다.` }
+        ? { ok: true, text: `저장했습니다(이전 파일은 ${s.file}.bak). 이미 도는 Work·PRs·리더 탭·에이전트 묶음 같은 패널은 다음 새로고침에 새 규칙을 따릅니다. 바뀌지 않는 패널이 있으면 Herdr를 다시 시작하세요. 리더 보고 훅은 다음 실행부터 새 규칙을 읽습니다.` }
         : { ok: false, text: `저장하지 못했습니다(파일은 그대로입니다): ${String(s.error ?? "").slice(0, 200)}` };
     }).finally(() => { this.rulesRunning = false; setBusy(null); cx.notify(); });
   }
@@ -483,13 +483,13 @@ export default class Settings extends View {
       .child(div().id("rules-refresh").p(3).rounded(5).text_color(t.dim).hover((s) => s.bg(t.hover).text_color(t.foreground)).on_mouse_down("left", stop)
         .on_click((_e, cx) => { this.rules = null; this.loadRules(cx); cx.notify(); }).tooltip("새로고침").child(div().text_size(14).child("↻")));
     const intro = div().pl(14).pr(INSET_R).pb(8).text_size(12).text_color(t.dim)
-      .child("리더·PO 보고를 알아보는 이름 규칙입니다. PO 규칙이 없는 사람은 \"규칙 없음\"으로 두고, 자기 규칙이 있으면 아래에서 맞추세요. 프로필 파일(profile.json)에 저장합니다.");
+      .child("리더 보고와 중재자를 알아보는 이름 규칙입니다. 이 규칙을 쓰지 않는 사람은 \"규칙 없음\"으로 두고, 자기 규칙이 있으면 아래에서 맞추세요. 프로필 파일(profile.json)에 저장합니다.");
     if (!r) {
       return v_flex().size_full().min_h(0).bg(t.chrome).text_size(13).child(head).child(intro)
         .child(div().pl(14).pr(INSET_R).text_size(12).text_color(this.rulesNote ? t.blocked : t.muted).child(this.rulesNote?.text ?? "프로필을 읽는 중…"));
     }
     const status = v_flex().id("rules-status").ml(14).mr(INSET_R).mb(8).px(10).py(8).gap(3).rounded(6).bg(t.chrome).border_1().border_color(t.border)
-      .child(div().text_size(12).text_color(t.foreground).child(r.broken ? "프로필 파일을 읽을 수 없습니다" : `지금 쓰는 규칙: ${r.preset === "none" ? "규칙 없음" : "PO 규칙"}`))
+      .child(div().text_size(12).text_color(t.foreground).child(r.broken ? "프로필 파일을 읽을 수 없습니다" : `지금 쓰는 규칙: ${r.preset === "none" ? "규칙 없음" : "리더·중재자 규칙"}`))
       .child(div().text_size(11).text_color(t.muted).child(`프로필 파일: ${r.file}${r.source === "env" ? " (HERDR_INBOX_PROFILE)" : ""} · ${r.exists ? "있음" : "없음"}${r.backup ? " · 백업(.bak) 있음" : ""}`))
       .when(Boolean(r.why) && !r.broken, (el) => el.child(div().text_size(11).text_color(t.muted).child(`이유: ${RULE_WHY[r.why] ?? r.why}`)))
       .when(Boolean(r.error), (el) => el.child(div().text_size(11).text_color(t.blocked).child(r.error)));

@@ -94,7 +94,8 @@ const SCHEDULE = "schedule";
 const SCHEDULED = "예약";
 // The label `herdr-team.sh spawn` puts on a team member is its Korean session name ("개발 · #351 ..."); its label name comes from the profile (labelSession).
 // A PO terminal's tab name starts with the hub name in capitals as a word ("PO · repo"), so "POLICY" doesn't count. Both come from the profile.
-const poTab = (name) => { const w = String(NAMES.hubRole ?? "").toUpperCase().replace(/[.*+?^${}()|[\]\\]/g, "\\$&"); return Boolean(w) && new RegExp(`^${w}(?:\\s|·|$)`).test(name ?? ""); };
+// A channel mediator's tab ("중재자 · repo", #226) counts too while a hub role is set.
+const poTab = (name) => { const w = String(NAMES.hubRole ?? "").toUpperCase().replace(/[.*+?^${}()|[\]\\]/g, "\\$&"); return Boolean(w) && new RegExp(`^(?:${w}|중재자)(?:\\s|·|$)`).test(name ?? ""); };
 // A leader's tab starts with the first word of the profile's title prefix ("리더").
 const leaderTab = (name) => { const w = String(NAMES.titlePrefixText ?? "").trim().split(/\s+/)[0]; return Boolean(w) && String(name ?? "").startsWith(w); };
 // Role label (its name and values come from the profile, default `role` = po / leader): the PO start flow sets the hub value on its own terminal and

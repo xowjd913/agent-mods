@@ -1,4 +1,4 @@
-// 메모: 메모 하나가 폴더 안의 .md 파일 하나다. 목록·새로 쓰기·고치기·지우기, 폴더 고르기, 그리고 PO에게 보내기(눌러서 확인한 뒤에만).
+// 메모: 메모 하나가 폴더 안의 .md 파일 하나다. 목록·새로 쓰기·고치기·지우기, 폴더 고르기, 그리고 중재자에게 보내기(눌러서 확인한 뒤에만).
 // 오른쪽 패널(memo-board)이다. 폴더 설정·목록·파일 이름 만들기·삭제는 memo.cjs(도우미)가 하고, 메모 글을 읽고 쓰는 것은 이 모드가 readTextFile/writeTextFile로 직접 한다
 // (바깥에서 바뀐 파일을 덮어쓰지 않으려는 검사가 거기 들어 있다).
 // Google Drive 등은 그 데스크톱 앱의 동기화 폴더를 메모 폴더로 고르는 방식이다(로그인·업로드 코드 없음).
@@ -78,17 +78,17 @@ function poTargets() {
 // 보낼 수 있는 PO 하나. {term} 아니면 {why}.
 function pickPo() {
   const found = poTargets();
-  if (found.length === 0) return { why: "PO 터미널을 찾지 못했습니다" };
-  if (found.length > 1) return { why: `PO 터미널이 ${found.length}개라 보낼 곳을 정할 수 없습니다` };
+  if (found.length === 0) return { why: "중재자 터미널을 찾지 못했습니다" };
+  if (found.length > 1) return { why: `중재자 터미널이 ${found.length}개라 보낼 곳을 정할 수 없습니다` };
   const t = found[0];
   const status = String(t.status ?? "").toLowerCase();
-  if (status === "working") return { why: "PO가 일하는 중입니다. 끝난 뒤에 다시 보내세요" };
-  if (status === "blocked") return { why: "PO가 질문 중입니다. 답한 뒤에 다시 보내세요" };
+  if (status === "working") return { why: "중재자가 일하는 중입니다. 끝난 뒤에 다시 보내세요" };
+  if (status === "blocked") return { why: "중재자가 질문 중입니다. 답한 뒤에 다시 보내세요" };
   const addr = String(t.address ?? t.name ?? "").trim();
-  if (!addr) return { why: "PO 터미널의 주소를 알 수 없습니다" };
+  if (!addr) return { why: "중재자 터미널의 주소를 알 수 없습니다" };
   let paned = false;
   try { paned = (panes() ?? []).some((x) => x.terminal === addr); } catch {}
-  if (!paned) return { why: "PO 터미널이 칸으로 열려 있지 않아 입력을 붙여 넣을 수 없습니다. PO 칸을 연 뒤 다시 보내세요" };
+  if (!paned) return { why: "중재자 터미널이 칸으로 열려 있지 않아 입력을 붙여 넣을 수 없습니다. 중재자 칸을 연 뒤 다시 보내세요" };
   return { term: t, addr, label: String(t.name ?? "") && t.name !== addr ? `${t.name} (${addr})` : addr };
 }
 const PASTE_SETTLE_MS = 350; // PO 터미널이 붙여 넣은 글을 받은 뒤에 Enter를 누른다
@@ -312,7 +312,7 @@ export default class Memo extends View {
   // 먼저 도우미가 보낼 글을 만들고(폴더가 바뀌었으면 거절) 확인 줄이 뜬다. 보내기를 눌러야 붙여 넣는다.
   askPo(cx) {
     const e = this.e;
-    if (!e || e.isNew || this.dirty()) { this.say(cx, "먼저 저장하세요. 저장된 파일 내용이 PO에게 갑니다.", true); return; }
+    if (!e || e.isNew || this.dirty()) { this.say(cx, "먼저 저장하세요. 저장된 파일 내용이 중재자에게 갑니다.", true); return; }
     if (this.working) return;
     const p = pickPo();
     if (!p.term) { this.say(cx, `보내지 못합니다: ${p.why}`, true); return; }
@@ -332,7 +332,7 @@ export default class Memo extends View {
     const p = pickPo(); // 확인 뒤에 상태가 바뀌었을 수 있어 다시 본다
     this.ask = null;
     if (!p.term) { this.say(cx, `보내지 못합니다: ${p.why}`, true); return; }
-    if (p.addr !== a.addr) { this.say(cx, "받을 PO가 바뀌었습니다. 다시 눌러 확인하세요.", true); return; }
+    if (p.addr !== a.addr) { this.say(cx, "받을 중재자가 바뀌었습니다. 다시 눌러 확인하세요.", true); return; }
     let back = "";
     try { back = focused()?.pane ?? ""; } catch {}
     const restore = () => { if (back) { try { run("pane.focus", { pane: back }); } catch {} } };
@@ -340,17 +340,17 @@ export default class Memo extends View {
       cx.write_to_clipboard(a.text);
       run("pane.focus", { terminal: p.addr }); // terminal.paste has no terminal argument: it pastes into the focused terminal
       run("terminal.paste", {});
-    } catch (err) { restore(); this.say(cx, `PO(${p.label})에 붙여 넣지 못해 보내지 않았습니다: ${short(err)}`, true); return; }
-    this.say(cx, `PO(${p.label})에 붙여 넣었습니다. Enter를 누르는 중…`);
+    } catch (err) { restore(); this.say(cx, `중재자(${p.label})에 붙여 넣지 못해 보내지 않았습니다: ${short(err)}`, true); return; }
+    this.say(cx, `중재자(${p.label})에 붙여 넣었습니다. Enter를 누르는 중…`);
     const press = (c2) => {
       const again = pickPo();
-      if (!again.term && /질문 중/.test(again.why ?? "")) { restore(); this.say(c2, `PO(${p.label})가 그 사이 질문 중이 되어 Enter를 누르지 않았습니다. 글은 입력칸에 붙어 있습니다.`, true); return; }
+      if (!again.term && /질문 중/.test(again.why ?? "")) { restore(); this.say(c2, `중재자(${p.label})가 그 사이 질문 중이 되어 Enter를 누르지 않았습니다. 글은 입력칸에 붙어 있습니다.`, true); return; }
       let r;
-      try { r = hc(["keys", p.addr, "enter"]); } catch (err) { restore(); this.say(c2, `PO에 글은 넣었지만 Enter를 누르지 못했습니다: ${short(err)}`, true); return; }
+      try { r = hc(["keys", p.addr, "enter"]); } catch (err) { restore(); this.say(c2, `중재자에 글은 넣었지만 Enter를 누르지 못했습니다: ${short(err)}`, true); return; }
       Promise.resolve(r).then((o) => {
-        if (o && o.code !== 0) this.say(c2, `PO에 글은 넣었지만 Enter를 누르지 못했습니다(${cut(String(o.stderr ?? "").trim(), 80)}). PO 칸에서 Enter를 누르세요.`, true);
-        else this.say(c2, `PO(${p.label})에게 보냈습니다.`);
-      }).catch((err) => this.say(c2, `PO에 글은 넣었지만 Enter를 누르지 못했습니다: ${short(err)}`, true)).then(restore);
+        if (o && o.code !== 0) this.say(c2, `중재자에 글은 넣었지만 Enter를 누르지 못했습니다(${cut(String(o.stderr ?? "").trim(), 80)}). 중재자 칸에서 Enter를 누르세요.`, true);
+        else this.say(c2, `중재자(${p.label})에게 보냈습니다.`);
+      }).catch((err) => this.say(c2, `중재자에 글은 넣었지만 Enter를 누르지 못했습니다: ${short(err)}`, true)).then(restore);
     };
     const after = PASTE_SETTLE_MS + Math.min(600, Math.floor(a.text.length / 2));
     try { cx.timer.after(after, press); } catch { press(cx); }
@@ -605,7 +605,7 @@ export default class Memo extends View {
       : a.kind === "gh" && a.isPublic && !a.publicOk ? `⚠ ${a.repo}는 공개 저장소입니다. 올린 메모는 누구나 볼 수 있고, 올린 뒤에는 기록에서 완전히 지우기 어렵습니다. 계속할까요?`
       : a.kind === "notion" ? `노션 ${a.db ? "데이터베이스에 이 메모의 행을" : "부모 페이지 아래에 이 메모의 페이지를"} ${a.update ? "찾아 내용을 이 메모로 바꿉니다(예전 내용은 노션 페이지 기록에서만 볼 수 있습니다)" : "새로 만듭니다"}.${a.db ? ` 채울 속성: ${a.filled.length ? a.filled.join(" · ") : "제목만"}.` : ""} 메모 전체가 노션으로 전송됩니다.`
       : a.kind === "gh" ? `${a.repo}${a.branch ? ` (${a.branch} 브랜치)` : ""}의 ${a.remote} 로 이 메모를 올립니다. 같은 이름의 파일이 있으면 이 내용으로 수정됩니다. 파일 전체가 GitHub로 전송됩니다.`
-      : `PO(${a.label})에게 이 메모를 내가 친 입력처럼 붙여 넣고 Enter까지 누릅니다. 메모 제목·본문·파일 경로가 그 터미널에 전송됩니다.`;
+      : `중재자(${a.label})에게 이 메모를 내가 친 입력처럼 붙여 넣고 Enter까지 누릅니다. 메모 제목·본문·파일 경로가 그 터미널에 전송됩니다.`;
     const ok = a.kind === "delete" ? this.button(t, "mm-ask-ok", inNotion ? "메모만 지우기" : "지우기", (cx) => this.remove(cx), { danger: true, disabled: this.working })
       : a.kind === "discard" ? this.button(t, "mm-ask-ok", "버리고 나가기", (cx) => { this.e = null; this.screen = "list"; this.ask = null; this.reload(cx); }, { danger: true })
       : a.kind === "gh" && a.isPublic && !a.publicOk ? this.button(t, "mm-ask-ok", "공개 저장소임을 알고 계속", (cx) => { this.ask = { ...a, publicOk: true }; cx.notify(); }, { danger: true })
@@ -648,7 +648,7 @@ export default class Memo extends View {
       .when(Boolean(this.askBar(t)), (el) => el.child(this.askBar(t)))
       .child(h_flex().flex_none().px(12).pb(6).gap(6).items_center()
         .when(Boolean(e) && !e.isNew, (el) => el
-          .child(this.button(t, "mm-po", "PO에게 보내기", (cx) => this.askPo(cx), { disabled: this.working }))
+          .child(this.button(t, "mm-po", "중재자에게 보내기", (cx) => this.askPo(cx), { disabled: this.working }))
           .child(this.button(t, "mm-gh", "GitHub에 올리기", (cx) => this.askGh(cx), { disabled: this.working }))
           .child(this.button(t, "mm-notion", "노션에 올리기", (cx) => this.askNotion(cx), { disabled: this.working }))
           .child(this.button(t, "mm-del", "삭제", (cx) => { this.ask = { kind: "delete" }; cx.notify(); }, { danger: true, disabled: this.working })))
