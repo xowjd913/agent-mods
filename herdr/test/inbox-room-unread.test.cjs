@@ -141,7 +141,8 @@ test("the helpers in main.js are the same text as in inbox.cjs", () => {
 test("source wiring: picked room memo, cheap tab unread, draw phases log, utf8 streams", () => {
   assert.match(MAIN, /this\.dataGen\+\+/);
   assert.match(MAIN, /tlRetime\(memo\.out, now\)/);
-  assert.match(MAIN, /unread: r\.id === pick \? 0 : roomUnread\(/);
+  assert.match(MAIN, /unread: r\.id === pick \? 0 : this\.roomUnreadOf\(/); // #226: kept per room (unCache) while its inputs stay the same
+  assert.match(MAIN, /const n = roomUnread\(id, leaders, says, seen\);/);
   assert.ok(!/unreadCount\(room\(/.test(MAIN));
   assert.match(MAIN, /draw phases: view=\$\{ph\.view\}ms/);
   assert.ok(!/draw phases:[^`]*(text|\.line)/.test(MAIN), "numbers only");

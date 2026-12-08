@@ -753,19 +753,33 @@ const HC_REPORT_MS = 5 * 60 * 1000; // an hc line and the report it carries are 
 // report's title / head / lead (one contains the other, at least 3 characters): the same leader within 5 minutes is not enough, since an unrelated
 // message of that leader (a question, say) must stay on the desk.
 // #210: how sure the match is: 2 = the card's whole words or its kind line ("결정 필요") open the line, 1 = only some words overlap, 0 = not that report.
+// #226: the squeezed words of an <hc> line and of a report are made once, not per pair: hcCopyOf pairs each line with each report of its leader, and
+// redoing this for every pair on every draw pushed a real history past the host's time for one render. A line is kept by its text (tlMemoGet), a
+// report's forms on its item object (made again when its title / body / head / lead are not the same values).
+const hcSq = (v) => String(v ?? "").replace(/\s+/g, " ").trim().toLowerCase().replace(/^\[[^\]]*\]\s*/, "");
+const hcBody = (text) => tlMemoGet("h", text, (s) => hcSq(unwrapTags(s)));
+const HC_FORMS = new WeakMap();
+function hcForms(it) {
+  const t = it?.title, b = it?.body, h = it?.head, l = it?.lead, keep = it !== null && typeof it === "object";
+  const f = keep ? HC_FORMS.get(it) : undefined;
+  if (f && f.t === t && f.b === b && f.h === h && f.l === l) return f;
+  const out = { t, b, h, l, whole: hcSq(`${t ?? ""} ${b ?? ""}`), kind: hcSq(t), words: [t, h, l].map(hcSq).map((r) => r.replace(/…$/, "").trim()).filter((r) => r.length >= 3) };
+  if (keep) HC_FORMS.set(it, out);
+  return out;
+}
 const hcMatch = (text, it) => {
-  const sq = (v) => String(v ?? "").replace(/\s+/g, " ").trim().toLowerCase().replace(/^\[[^\]]*\]\s*/, "");
-  const body = sq(unwrapTags(text));
+  const body = hcBody(text);
   if (body.length < 3) return 0;
+  const f = hcForms(it);
   // the card's own words, whole: the hc line is "[leader] title" + body, so a short title ("재개") alone is too short to match and the lead is cut with "…"
-  const whole = sq(`${it?.title ?? ""} ${it?.body ?? ""}`);
+  const whole = f.whole;
   const cut = body.endsWith("…") ? body.slice(0, -1).trim() : ""; // the hook keeps 2000 characters and ends such a line with "…"
   if (whole.length >= 3 && (body === whole || whole.includes(body) || (cut.length >= 3 && whole.startsWith(cut)))) return 2;
   // a report line is "[leader] <kind>" + its text: when the card's own kind line ("결정 필요", "재개") opens the hc line, it is that report, whatever else
   // was cut, reflowed or reworded on the way (the same leader and the 5 minutes are checked by the caller, one card covers one line)
-  const kind = sq(it?.title);
+  const kind = f.kind;
   if (kind.length >= 2 && kind.length <= 24 && (body === kind || body.startsWith(`${kind} `))) return 2;
-  return [it?.title, it?.head, it?.lead].map(sq).map((r) => r.replace(/…$/, "").trim()).some((r) => r.length >= 3 && (body.includes(r) || r.includes(body))) ? 1 : 0;
+  return f.words.some((r) => body.includes(r) || r.includes(body)) ? 1 : 0;
 };
 const hcSame = (text, it) => hcMatch(text, it) > 0;
 // The PO hook's copy of a submitted line (kind "me") against a desk record: compared without wrapper tags, whitespace squeezed, and (second chance) by words +
@@ -834,11 +848,13 @@ const RESTATE_FILL = new Set(["보고", "보고가", "보고를", "보고입니�
 // the names a line may call a leader by: its hc name, that without "lead-", and (in the app) its shown session name
 const leadNames = (l) => [...new Set([String(l ?? ""), (String(l ?? "").startsWith("lead-") ? String(l).slice(5) : ""), typeof shortName === "function" ? String(shortName(l) ?? "") : ""].filter((n) => n.length >= 2))];
 const reportWord = (it) => REPORT_WORD[it?.kind] ?? (noticeLine(it?.title) || "알림");
-function restates(text, r) {
-  const sq = (v) => String(v ?? "").replace(/\s+/g, " ").trim().toLowerCase();
-  const it = r?.it ?? {};
-  const card = sq(`${leadNames(r?.leader).join(" ")} ${it.title ?? ""} ${it.head ?? ""} ${it.lead ?? ""} ${it.body ?? ""} ${it.link ?? ""} ${reportWord(it)}`);
-  const words = sq(unwrapTags(text)).split(/[\s.,:;!?()[\]{}"'`*_~>#|/\\<=·…—]+/).filter((w) => w.length >= 2);
+const restateSq = (v) => String(v ?? "").replace(/\s+/g, " ").trim().toLowerCase();
+// the words a restating line may use: the report's leader names, title, head, lead, body, link and kind word (restatedSays makes it once per report)
+const restateCard = (r) => { const it = r?.it ?? {}; return restateSq(`${leadNames(r?.leader).join(" ")} ${it.title ?? ""} ${it.head ?? ""} ${it.lead ?? ""} ${it.body ?? ""} ${it.link ?? ""} ${reportWord(it)}`); };
+// a hub line's words, kept by its text (read only)
+const restateWords = (text) => tlMemoGet("w", text, (s) => restateSq(unwrapTags(s)).split(/[\s.,:;!?()[\]{}"'`*_~>#|/\\<=·…—]+/).filter((w) => w.length >= 2));
+function restates(text, r, card = restateCard(r)) {
+  const words = restateWords(text);
   if (!words.length) return false;
   const stem = (w) => w.replace(/(으로|에서|에게|께서|은|는|이|가|을|를|의|에|도|로|과|와|요)$/, "");
   const extra = words.filter((w) => !RESTATE_FILL.has(w) && !card.includes(w) && !(stem(w).length >= 2 && card.includes(stem(w))));
@@ -847,7 +863,10 @@ function restates(text, r) {
 // -> the indexes of `says` (hub lines, not me) that restate a report of `reps` (see above). `copy` = hcCopyOf(reps, says).
 function restatedSays(reps, says, copy) {
   const formal = (r) => r?.it && r.it.kind !== "auto"; // raw traffic (자동 전달) is no key: the 중재자's summary of it stays
-  const pidRep = new Map(), cands = (reps ?? []).filter(formal), drop = new Set();
+  const pidRep = new Map(), drop = new Set();
+  // a report's names, kind word and card are made once per call, not once per hub line (one call sees one names profile)
+  const cands = (reps ?? []).filter(formal).map((c) => ({ c, ms: Number(c.ms) || 0, names: null, word: null })), cards = new Map();
+  const cardOf = (r) => { let k = cards.get(r); if (k === undefined) cards.set(r, (k = restateCard(r))); return k; };
   for (const [i, r] of copy) { const x = says[i]; if (x?.pid && formal(r)) pidRep.set(x.pid, r); }
   for (const [i, x] of (says ?? []).entries()) {
     if (!x || x.me) continue;
@@ -855,13 +874,13 @@ function restatedSays(reps, says, copy) {
     let r = x.pid ? pidRep.get(x.pid) : null;
     if (!r) {
       const text = String(x.text ?? "");
-      for (const c of cands) {
-        const d = ms - (Number(c.ms) || 0);
-        if (d < 0 || d > RESTATE_MS || !leadNames(c.leader).some((n) => text.includes(n)) || !text.includes(reportWord(c.it))) continue;
-        if (!r || c.ms > r.ms) r = c;
+      for (const k of cands) {
+        const d = ms - k.ms;
+        if (d < 0 || d > RESTATE_MS || !(k.names ??= leadNames(k.c.leader)).some((n) => text.includes(n)) || !text.includes(k.word ??= reportWord(k.c.it))) continue;
+        if (!r || k.c.ms > r.ms) r = k.c;
       }
     }
-    if (r && restates(x.text, r)) drop.add(i);
+    if (r && restates(x.text, r, cardOf(r))) drop.add(i);
   }
   return drop;
 }
@@ -3527,6 +3546,7 @@ export default class Inbox extends View {
     this.tlCache = new Map(); // #219: room -> its last timelines [{key, out}] (at most 2): the room view and the Inbox share them
     this.thCache = new Map(); // #219: room -> its last threadsOf() results [{key, out}] (at most 2)
     this.rtCache = new Map(); // #226: room -> its last msgThreads() results [{key, out}] (at most 2)
+    this.unCache = new Map(); // #226: room -> its tab's last unread count {key, n} (roomUnreadOf)
     this.inMemo = null; // #219: the Inbox {parts, lk, out}: the per-channel row lists and the live leader keys it was built from
     this.inFrame = null; // #219: {v, out}: the Inbox of this frame's view (the sidebar pill and the Inbox view read it once)
     this.inRows = new Map(); // #219: channel id -> its last Inbox rows (a channel not rebuilt yet in a frame that skips it shows these)
@@ -4474,6 +4494,17 @@ export default class Inbox extends View {
     this.poMemo = { po, alias, out };
     return out;
   }
+  // #226: a room tab's unread count, kept per room while its inputs (roomVer, the rooms folded into it) and its read marker stay the same. roomUnread pairs
+  // every hub line with the room's reports (hcCopyOf, restatedSays): redone for every tab on every draw, a real history took the render past its time.
+  roomUnreadOf(id, leaders, says, seen, alias, solo) {
+    const merged = solo ? "" : Object.keys(alias).filter((k) => alias[k] === id).join(",");
+    const key = `${this.roomVer(id, leaders, alias, solo)}|${solo ? 1 : 0}|${merged}|${Object.hasOwn(alias, id) ? alias[id] : ""}|${Number(seen) || 0}`;
+    const hit = this.unCache.get(id);
+    if (hit && hit.key === key) return hit.n;
+    const n = roomUnread(id, leaders, says, seen);
+    this.unCache.set(id, { key, n });
+    return n;
+  }
   claudeIsGone(address) { return (this.goneAt.get(address)?.n ?? 0) >= GONE_READS; }
   // #192: which rooms are off (no live PO: history only, gray) and which are archived (the 보관함). `gone` = the PO terminal is there but its Claude is not (not while a restart of it runs).
   roomLife(pos, leaders, reps, asks, hasOther, now, alias = NO_ALIAS) {
@@ -4897,7 +4928,7 @@ export default class Inbox extends View {
     const tabs = rooms.map((r) => {
       if (r.id === pick) raw = room(r.id);
       const n = asks.filter((a) => a.owner === r.id).length;
-      return { ...r, n, unread: r.id === pick ? 0 : roomUnread(r.id, leaders, says(r.id), seen[r.id]), canArchive: Boolean(r.off) || (r.id === PO_OTHER && n === 0) };
+      return { ...r, n, unread: r.id === pick ? 0 : this.roomUnreadOf(r.id, leaders, says(r.id), seen[r.id], alias, solo), canArchive: Boolean(r.off) || (r.id === PO_OTHER && n === 0) };
     });
     // #226: the kind chips and the leader row above the timeline are gone (the 받은함 list keeps its own filter row): every room shows all of it
     const filter = "all", who = "";

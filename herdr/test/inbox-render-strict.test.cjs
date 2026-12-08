@@ -58,6 +58,7 @@ const WAITING = [
   { ...TERMS[1], labels: { role: "leader", wait: "verify" } },
 ];
 const execCut = { n: null }; // #226: when set, the collector's stdout reaches load() cut to this many characters (as an exec past its output cap)
+const execDir = { dir: null }; // #226: when set, the collector reads this inbox folder instead of the fixture (the real-size perf test)
 function loadInbox(log, mode, terms = TERMS) {
   const store = new Map();
   const mk = (tag) => () => el(tag, log);
@@ -65,7 +66,7 @@ function loadInbox(log, mode, terms = TERMS) {
   class View {}
   const exec = (cmd, args) => {
     if (cmd === "node" && args?.[0] === path.join(ROOT, "mods/inbox/inbox.cjs")) {
-      const stdout = execFileSync("node", args, { env: { ...process.env, HERDR_INBOX_DIR: FIX }, encoding: "utf8", maxBuffer: 64 << 20 });
+      const stdout = execFileSync("node", args, { env: { ...process.env, HERDR_INBOX_DIR: execDir.dir ?? FIX }, encoding: "utf8", maxBuffer: 64 << 20 });
       return Promise.resolve({ code: 0, stdout: execCut.n == null ? stdout : stdout.slice(0, execCut.n), stderr: "" }); // execCut: a stdout cut short (#226)
     }
     return Promise.resolve({ code: 1, stdout: "", stderr: "not in the test" });
@@ -774,4 +775,73 @@ test("#226 thread after a 전달: only folded raw lines -> 'x 에 전달됨 · �
   assert.ok(!b.seq.includes("STATUS"), `a visible reply clears the 전달됨 row: ${b.seq}`);
   assert.deepEqual(texts("thread-sent"), []);
   assert.ok(b.tags.includes("재개"), `the reply's kind tag: ${b.tags}`);
+});
+
+// #226 perf: a real-size inbox folder (the user's had ~200 leaders, ~900 reports and 100 hub lines per channel, many of them <hc from=...> copies).
+// 30 channels x 100 hub lines = 3000 lines; every report has its <hc> copy and a hub line that restates it. Written to a temp folder, read by the
+// real collector. -> the channel ids.
+function perfInbox(dir) {
+  const ROOMS = 30, LEADERS = 200, MIN = 60e3;
+  const t0 = Date.now() - 2 * 24 * 60 * MIN;
+  const iso = (ms) => new Date(ms).toISOString();
+  const rooms = Array.from({ length: ROOMS }, (_, r) => `perf-room-${String(r).padStart(2, "0")}`);
+  fs.mkdirSync(path.join(dir, "po"), { recursive: true });
+  fs.writeFileSync(path.join(dir, "channels.json"), JSON.stringify({ v: 1, channels: rooms.map((id, r) => ({ id, name: id, space: `sp${String(r).padStart(32, "0")}`, po: id, created: iso(t0) })) }));
+  const KINDS = [["start", "시작"], ["auto", "자동 전달"], ["decision", "결정 필요"], ["resume", "재개"], ["auto", "자동 전달"], ["verify", "최종 확인 요청"], ["done", "완료"], ["stop", "멈춤"]];
+  const hub = new Map(rooms.map((id) => [id, []]));
+  for (let i = 0; i < LEADERS; i++) {
+    const leader = `lead-perf-${String(i).padStart(3, "0")}`, room = rooms[i % ROOMS], h = hub.get(room);
+    const items = [...KINDS, ...KINDS].map(([kind, word], k) => { // the leaders of one channel report close together (bursts, as in the real one)
+      const ms = t0 + Math.floor(i / ROOMS) * 3 * MIN + (i % ROOMS) * 7 * MIN + k * 2 * MIN, title = `[${leader}] ${word}`;
+      const body = `- 핵심: ${leader} 작업 ${k}단계 진행 (이슈 #${1000 + i}, 브랜치 feature/${i}-perf)\n- 다음: 테스트 ${k}개 확인 뒤 보고`;
+      h.push({ ms: ms + 20e3, o: { ts: iso(ms + 20e3), kind: "me", text: `<hc from="${leader}">${title}\n${body}</hc>`, src: "hook", pid: `p-${i}-${k}` } });
+      h.push({ ms: ms + MIN, o: { ts: iso(ms + MIN), kind: "say", text: `${leader} ${word} 보고 왔습니다. ${leader} 작업 ${k}단계 진행`, src: "hook", pid: `p-${i}-${k}` } });
+      if (k % 3 === 0) h.push({ ms: ms + 2 * MIN, o: { ts: iso(ms + 2 * MIN), kind: "me", text: `${leader} 진행 상황 알려 줘 ${k}`, src: "hook", pid: `q-${i}-${k}` } });
+      return JSON.stringify({ v: 1, ts: iso(ms), leader, terminal: `t${i}`, kind, title, body, link: "", po: room });
+    });
+    fs.writeFileSync(path.join(dir, `${leader}.jsonl`), `${items.join("\n")}\n`);
+  }
+  for (const [id, h] of hub) fs.writeFileSync(path.join(dir, "po", `${id}.jsonl`), `${h.sort((a, b) => a.ms - b.ms).map((x) => JSON.stringify(x.o)).join("\n")}\n`);
+  return rooms;
+}
+test("#226 perf: a real-size history renders within the host's time for one render, later frames reuse the work (unread counts included)", async (t) => {
+  const os = require("node:os");
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "herdr-perf-"));
+  try {
+    const rooms = perfInbox(dir);
+    const terms = rooms.map((id, r) => ({ name: `po-${id}`, address: `${r}:po`, title: `PO · ${id}`, labels: { role: "po", po: id }, status: "idle" }));
+    for (let i = 0; i < 20; i++) terms.push({ name: `lead-perf-${String(i).padStart(3, "0")}`, address: `t${i}`, parent: `${i % rooms.length}:po`, title: `lead-perf-${i}`, labels: { role: "leader" }, status: "idle" });
+    execDir.dir = dir;
+    const { d, cx, store } = await ready("main", terms);
+    const po = d.data.po ?? {}, all = Object.values(po).flat();
+    assert.ok(d.data.leaders.length >= 190, `leaders read: ${d.data.leaders.length}`);
+    assert.ok(all.length >= 2500, `hub lines read: ${all.length}`);
+    assert.ok(all.filter((x) => x.me && x.from).length >= 1000, "most of them <hc> copies");
+    store.set("inbox.po", rooms[0]);
+    const ms = (f) => { const a = performance.now(); f(); return performance.now() - a; };
+    const runs = {};
+    for (const section of ["channel", "inbox", "agents"]) {
+      d.nav = { section, channel: section === "channel" ? rooms[0] : null, thread: null };
+      runs[section] = Array.from({ length: 5 }, () => ms(() => d.render(cx)));
+    }
+    // every room's unread count from scratch (what each frame did for every tab before #226), then the tabs' kept counts
+    const H = require(path.join(ROOT, "mods/inbox/inbox.cjs"));
+    const leaders = d.data.leaders.map((s) => ({ s, owner: s.po }));
+    const pure = ms(() => { for (const id of rooms) H.roomUnread(id, leaders, po[id] ?? [], 0); });
+    d.unCache?.clear();
+    const cold = ms(() => d.view());
+    const warm = Array.from({ length: 5 }, () => ms(() => d.view()));
+    const f = (a) => a.map((x) => x.toFixed(1)).join(" ");
+    t.diagnostic(`render ms: channel ${f(runs.channel)} | inbox ${f(runs.inbox)} | agents ${f(runs.agents)}`);
+    t.diagnostic(`roomUnread x${rooms.length} rooms ${pure.toFixed(1)} ms; view() with no kept counts ${cold.toFixed(1)} ms, then ${f(warm)}`);
+    assert.ok(runs.channel[0] < 300, `first render ${runs.channel[0]} ms`);
+    for (const [s, r] of Object.entries(runs)) {
+      const later = Math.max(...r.slice(1));
+      assert.ok(later < Math.max(25, runs.channel[0] / 3), `${s}: later frames reuse the work: ${f(r)}`);
+    }
+    assert.ok(Math.max(...warm) < Math.max(10, cold / 3), `view() reuses the tabs' unread counts: cold ${cold}, warm ${f(warm)}`);
+  } finally {
+    execDir.dir = null;
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
 });
