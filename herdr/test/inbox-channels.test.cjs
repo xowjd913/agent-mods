@@ -548,3 +548,24 @@ test("#219 main.js: a delete sends the alias, clears the nav and the remembered 
   assert.ok(!dlg.includes("다시 켜지면"), "no false promise");
   assert.match(dlg, /이름과 설명 없이/);
 });
+
+test("#219 channelTitle: a room shows its channel's (renamed) name, else the PO label; deleted and aliased channels follow liveChannels/dedupeChannels", () => {
+  const chs = [{ id: "c1", name: "devnotes-2", po: "p1" }, { id: "c2", name: "plain", po: null }];
+  assert.equal(I.channelTitle(chs, "p1", "PO · devnotes"), "devnotes-2");
+  assert.equal(I.channelTitle(chs, "p9", "PO · other"), "PO · other"); // no channel: the label as before
+  assert.equal(I.channelTitle(chs, "", "fb"), "fb");
+  assert.equal(I.channelTitle(chs, null), "");
+  assert.equal(I.channelTitle(undefined, "p1", "fb"), "fb");
+  const raw = [{ id: "d", name: "gone", po: "p2", deleted: true }, { id: "o", name: "old room", po: "pOld" }];
+  assert.equal(I.channelTitle(I.liveChannels(raw), "p2", "PO · p2"), "PO · p2"); // a deleted channel names nothing
+  assert.equal(I.channelTitle(I.dedupeChannels(I.liveChannels(raw), { pOld: "pNew" }), "pNew", "PO · new"), "old room"); // #192: the merged room keeps the channel name
+});
+
+test("#219 main.js: view() names every room by its channel (not in solo, not the ~ room) each frame, and the room header reads that label", () => {
+  const i = MAINJS.search(/^  view\(\) \{/m), j = MAINJS.indexOf("if (life) rooms.sort(", i);
+  assert.ok(i >= 0 && j > i);
+  const v = MAINJS.slice(i, j);
+  assert.match(v, /if \(!solo\) \{[^\n]*\n\s*const chs = dedupeChannels\(liveChannels\(cleanChannels\(this\.data\?\.channels\)\), alias\);\n\s*for \(const r of rooms\) if \(r\.id !== PO_OTHER\) r\.label = channelTitle\(chs, r\.id, r\.label\);/);
+  assert.ok(v.indexOf("r.label = channelTitle(") > v.indexOf("ghost: true"), "after the ghost room is added");
+  assert.match(MAINJS, /const head = v\.pick === PO_OTHER \? OTHER_LABEL : curRoom\?\.label \?\? "";/);
+});
