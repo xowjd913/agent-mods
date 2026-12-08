@@ -60,7 +60,7 @@ test("doneParts: a report that was only the 핵심 line keeps no empty part", ()
 });
 
 test("main.js: the 완료 card and the announcement line open in place (holdPlace, no reveal), and the card body uses doneParts", () => {
-  const card = method(MAIN, "  doneCard(t, e, top, id, when) {", "\n  }\n");
+  const card = method(MAIN, "  doneCard(t, e, top, id) {", "\n  }\n");
   assert.match(card, /const flip = \(_e, c\) => \{ this\.holdPlace\(\); this\.toggleOpen\(e\.s, e\.it\); c\.notify\(\); \};/);
   assert.doesNotMatch(card, /this\.reveal\(/);
   assert.match(card, /this\.body\(t, \{ \.\.\.e\.it, parts: doneParts\(e\.it\.parts, result\) \}, id\)/);

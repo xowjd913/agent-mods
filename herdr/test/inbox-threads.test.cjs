@@ -103,7 +103,7 @@ test("#219-threads 블록은 main.js 와 inbox.cjs 가 같다", () => {
 // ---- UI wiring (main.js read as text, syncRoom run in a fake desk)
 const grabM = (a, b) => { const i = MAIN.indexOf(a), j = MAIN.indexOf(b, i + a.length); assert.ok(i >= 0 && j > i, a); return MAIN.slice(i, j); };
 
-test("스레드 UI: view 는 UI 모드의 전체 채널에서만 묶고 threads 를 돌려준다", () => {
+test("스레드 UI: view 는 대화 화면의 전체 채널에서만 묶고 threads 를 돌려준다", () => {
   const vw = grabM("  view() {", "  markSeen() {");
   assert.match(vw, /this\.mained && !solo && pick/);
   assert.match(vw, /this\.roomThreads\(pick, this\.tlMemo\?\.key, raw, mineIn, sn\)/); // #219: through the per-room cache (shared with the Inbox)
@@ -116,7 +116,7 @@ test("스레드 UI: entryRow 머리줄은 그대로이고 thread 줄은 threadRo
   assert.ok(MAIN.includes("  entryRow(t, e, v, cx) {\n"));
   assert.match(grabM("  entryRow(t, e, v, cx) {", "const id = tlId(e.key);"), /if \(e\.who === "thread"\) return this\.threadRow\(t, e, v, cx\);/);
   const row = grabM("  threadRow(t, e, v, cx) {", "  openThread(lead, cx) {");
-  assert.match(row, /답 \$\{th\.replies\}개/);
+  assert.match(row, /답글 \$\{th\.replies\}개/);
   assert.match(row, /th\.replies > 0/);
   assert.match(row, /this\.openThread\(lead, c\)/);
   assert.doesNotMatch(row, /#[0-9a-fA-F]{3,8}["'`]/); // no hard-coded colors
@@ -329,11 +329,29 @@ test("스레드 UI: 받은함에서 연 스레드의 머리줄은 '스레드 · 
   assert.doesNotMatch(tv, /on_click/); // the chip is not removable
 });
 
-test("스레드 UI: 리더 칩은 UI 모드에서 스레드를 열고 전체는 닫는다; 클래식 모드는 필터 그대로", () => {
+test("스레드 UI: 리더 칩은 대화 화면에서 스레드를 열고 전체는 닫는다; 클래식 모드는 필터 그대로", () => {
   const bar = grabM("  leaderBar(t, v) {", "  peek(s) {");
   assert.match(bar, /const ui = this\.mained && !v\.solo/);
   assert.match(bar, /ui \? this\.chipLeader\(id, v, c\) : this\.setWho\(v\.pick, id, c\)/);
   const cl = grabM("  chipLeader(id, v, c) {", "  peek(s) {");
   assert.match(cl, /this\.openThread\(id, c\)/);
   assert.match(cl, /this\.setWho\(v\.pick, "", c\);\s*this\.closeThread\(c\)/);
+});
+
+// #225: Inbox filter chips, sidebar PO row, channel fold, leader avatars.
+test("inboxFilterRows: 전체/기다림/안 읽음 필터와 두 파일의 같은 구현", () => {
+  const rows = [{ key: "a", waiting: "decision", unread: 0 }, { key: "b", waiting: "", unread: 2 }, { key: "c", waiting: "", unread: 0 }];
+  assert.deepEqual(I.inboxFilterRows(rows, "all").map((r) => r.key), ["a", "b", "c"]);
+  assert.deepEqual(I.inboxFilterRows(rows, "wait").map((r) => r.key), ["a"]);
+  assert.deepEqual(I.inboxFilterRows(rows, "unread").map((r) => r.key), ["b"]);
+  assert.deepEqual(I.inboxFilterRows(null, "wait"), []);
+  assert.equal(block(MAIN), block(CJS));
+});
+
+test("#225 새 id와 상태 필드가 소스에 있다", () => {
+  for (const id of ["inbox-f-all", "inbox-f-wait", "inbox-f-unread", "nav-po", "ch-fold", "ch-add"]) assert.ok(MAIN.includes(`"${id}"`), id);
+  assert.match(MAIN, /this\.inboxFilter = "all"/);
+  assert.match(MAIN, /this\.chFold = false/);
+  assert.match(MAIN, /inboxFilterRows\(rows, flt\)/);
+  assert.match(MAIN, /\.slice\(0, 3\)\.map\(\(x\) => div\(\)/); // leader avatars in the channel header
 });

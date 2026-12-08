@@ -149,7 +149,7 @@ test("#163 sendShell: 방이 없거나 안내/멘션/그림이면 실행하지 �
   assert.deepEqual(m.rec[1], [{ text: "$ ls\nOUT", po: "room1", kind: "shell", to: "", tos: [] }, "sent"]);
 });
 
-test("#163 sendChat: UI 모드(mained)만 셸로, \\! 는 백슬래시를 떼고 PO 에게 보낸다", () => {
+test("#163 sendChat: 대화 화면(mained)만 셸로, \\! 는 백슬래시를 떼고 PO 에게 보낸다", () => {
   const body = slice("    const sh = shellIntent(p.text);", "    try {\n      // The PO reads a picture");
   assert.match(body, /sh\?\.mode === "escape"\) p = \{ \.\.\.p, text: sh\.text \}/);
   assert.match(body, /else if \(this\.mained && sh\)/);

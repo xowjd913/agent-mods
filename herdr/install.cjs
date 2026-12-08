@@ -15,7 +15,7 @@
 //   node install.cjs hook --home <home> [--settings <settings.json>] [--remove]
 //     PO 훅(inbox의 po-hook.cjs) 한 줄을 Claude Code 설정(기본 ~/.claude/settings.json, CLAUDE_CONFIG_DIR이 있으면 그 폴더)의
 //     Stop·UserPromptSubmit·SubagentStart·SubagentStop에 넣는다. 다른 훅은 그대로 두고, 이미 있으면 바꾸지 않으며, 쓰기 전에 백업하고, JSON을 읽지 못하면 쓰지 않는다.
-//     --solo를 붙이면 혼자 모드 기록(UI 모드가 PO 없는 Claude 터미널의 말을 ~/.herdr-inbox/solo/에 저장)도 켠다(--remove --solo는 PO 훅은 그대로 두고 기록 표시만 끈다). 기본은 꺼짐이다.
+//     --solo를 붙이면 혼자 모드 기록(대화 화면이 PO 없는 Claude 터미널의 말을 ~/.herdr-inbox/solo/에 저장)도 켠다(--remove --solo는 PO 훅은 그대로 두고 기록 표시만 끈다). 기본은 꺼짐이다.
 //     --remove는 우리 줄만 뺀다. 이 명령만 설정 파일을 건드린다(mods·remove는 건드리지 않는다).
 //   node install.cjs statusline --home <home> [--settings <settings.json>] [--wrap | --remove]
 //     usage-status의 기록기(mods/usage-status/usage-writer.cjs)를 Claude Code 설정의 statusLine에 등록한다(켜겠다고 한 때만 실행한다).
@@ -48,7 +48,7 @@ const MODS = {
   "leader-tabs": { desc: "칸 머리줄에 리더 탭을 보여 준다", deps: [] },
   "path-menu": { desc: "터미널 경로를 Cmd·Ctrl+클릭하면 폴더 열기·파일 열기·경로 복사 메뉴를 띄운다", deps: [] },
   "gh-accounts": { desc: "계정 패널: 스페이스·저장소마다 쓸 GitHub 계정과 Claude 계정 고르기 (설정 창 계정 칸)", deps: [] },
-  inbox: { desc: "UI 모드 패널: 리더 결과 보고를 채팅처럼 보고, 결정을 PO에게 답한다", deps: ["tabs-mine"] },
+  inbox: { desc: "대화 패널: 리더 결과 보고를 채팅처럼 보고, 결정을 PO에게 답한다", deps: ["tabs-mine"] },
   memo: { desc: "메모 패널: 폴더 안의 .md 파일로 메모를 쓰고, 눌러서 PO에게 보낸다", deps: ["tabs-mine"] },
 };
 const MARK = ".installed-by-herdr-installer";
@@ -398,7 +398,7 @@ const STEPS = [
     undo: (l) => dropPanel(l, "gh-accounts"),
   },
   {
-    name: "오른쪽 패널 UI 모드(inbox)",
+    name: "오른쪽 패널 대화(inbox)",
     needs: ["inbox"],
     mark: ["inbox", ".board-added"],
     done: () => false,
@@ -442,7 +442,7 @@ function migrateMarks(home) {
   fs.rmSync(old, { force: true });
 }
 
-// UI 모드 레이아웃(<기본 레이아웃>-ui): 기본 레이아웃에서 터미널이 있는 main 칸(content.tab "active", 없으면 id "main")만 UI 모드로 바꾼 복사본.
+// 대화 레이아웃(<기본 레이아웃>-ui): 기본 레이아웃에서 터미널이 있는 main 칸(content.tab "active", 없으면 id "main")만 대화로 바꾼 복사본.
 // 터미널 모드(기본 레이아웃)와 `layout.switch`로 오간다. 만든 파일의 해시를 inbox 모드 폴더에 남겨, 사용자가 고친 파일은 다시 쓰지 않는다.
 const UI_SUFFIX = "-ui";
 const TERM_AREA_ID = "inbox-term"; // the hidden terminal area of the UI-mode layout (main.js and inbox.cjs use the same id)
@@ -452,7 +452,7 @@ const uiMarkFile = (home) => path.join(modDir(home, UI_MARK[0]), UI_MARK[1]);
 const readMark = (home) => { try { return fs.readFileSync(uiMarkFile(home), "utf8").trim(); } catch { return ""; } };
 const uiText = (layout) => JSON.stringify(layout, null, 2) + "\n";
 
-// 기본 레이아웃 객체에서 UI 모드 레이아웃 객체를 만든다. main 칸이 없으면 null.
+// 기본 레이아웃 객체에서 대화 레이아웃 객체를 만든다. main 칸이 없으면 null.
 function deriveUiLayout(base) {
   const ui = JSON.parse(JSON.stringify(base));
   let main = null;
@@ -483,7 +483,7 @@ function applyUiLayout(home, baseFile, baseLayout) {
   if (!available(home, "inbox")) return "skipped";
   const file = path.join(path.dirname(baseFile), path.basename(baseFile, ".json") + UI_SUFFIX + ".json");
   const ui = deriveUiLayout(baseLayout);
-  if (!ui) { log("UI 모드 레이아웃: main(터미널) 칸을 찾지 못해 만들지 않았습니다."); return "skipped"; }
+  if (!ui) { log("대화 레이아웃: main(터미널) 칸을 찾지 못해 만들지 않았습니다."); return "skipped"; }
   const text = uiText(ui);
   let current = null;
   try { current = fs.readFileSync(file, "utf8"); } catch {}
@@ -495,19 +495,19 @@ function applyUiLayout(home, baseFile, baseLayout) {
   fs.mkdirSync(path.dirname(file), { recursive: true });
   writeLayout(file, ui);
   fs.writeFileSync(uiMarkFile(home), hashOf(text) + "\n");
-  log(`UI 모드 레이아웃을 ${current === null ? "만들었습니다" : "다시 만들었습니다"}: ${file} (탭 줄의 "전체 화면" 버튼으로 전환)`);
+  log(`대화 레이아웃을 ${current === null ? "만들었습니다" : "다시 만들었습니다"}: ${file} (탭 줄의 "전체 화면" 버튼으로 전환)`);
   return current === null ? "created" : "updated";
 }
 
-// inbox를 지울 때: 우리가 만든 그대로인 UI 모드 레이아웃만 지운다.
+// inbox를 지울 때: 우리가 만든 그대로인 대화 레이아웃만 지운다.
 function removeUiLayout(home, baseFile) {
   const file = path.join(path.dirname(baseFile), path.basename(baseFile, ".json") + UI_SUFFIX + ".json");
   let current;
   try { current = fs.readFileSync(file, "utf8"); } catch { return false; }
   if (hashOf(current) !== readMark(home)) return false;
   fs.rmSync(file, { force: true });
-  log(`UI 모드 레이아웃을 지웠습니다: ${file}`);
-  log("UI 모드 화면을 보고 있었다면 Herdr에서 '터미널 모드'로 먼저 돌아오세요(보던 -ui 레이아웃이 없어집니다).");
+  log(`대화 레이아웃을 지웠습니다: ${file}`);
+  log("대화 화면을 보고 있었다면 Herdr에서 '터미널 모드'로 먼저 돌아오세요(보던 -ui 레이아웃이 없어집니다).");
   return true;
 }
 
