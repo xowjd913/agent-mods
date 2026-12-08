@@ -153,7 +153,7 @@ test("main.js (#181): render() leaves a breadcrumb, pinTick detects a cut-off an
   const blk = src.slice(i, i + 1800);
   assert.match(blk, /renderCut\(this\.rOpen, nowCut\)/);
   assert.match(blk, /render cut off: started \$\{nowCut - this\.rOpen\}ms ago, cap=\$\{this\.lastCap \?\? MAX_ENTRIES\}, text views so far=\$\{this\.tvN \?\? 0\}/);
-  assert.match(blk, /this\.rOpen = 0;\s*try \{ cx\.notify\(\); \}/);
+  assert.match(blk, /this\.rOpen = 0;\s*this\.noteReq\?\.\("cut"\);\s*try \{ cx\.notify\(\); \}/);
   assert.doesNotMatch(src, /liteCap|cutN/); // #183: shrinking the list after a cut-off left an empty gap and did not stop the cuts
   assert.match(src, /catch \(e\) \{ this\.rOpen = 0; this\.diag\(`render threw: /);
   const pick = (s) => [/const CUT_MS = 600;\n/, /const renderCut = [^\n]*\n/].map((r) => s.match(r)?.[0]);

@@ -726,6 +726,11 @@ test("#226 D: the root's chip reads ❓ 결정 필요 / ✅ 확인 필요; a cli
   assert.equal(jumps[1], jumps[0], "the retry after the layout goes to the card too");
   assert.equal(d.tCard, null, "used once");
   jumps.length = 0;
+  d.render(cx); // #255: the first draw was the short one (threadFirst): this one builds the rest and goes to the card again
+  assert.equal(jumps.length, 1, "the rest of the thread lands: to the card once more");
+  assert.ok(jumps[0] < d.tLast, `the card's row (${jumps[0]}), not the end sentinel (${d.tLast})`);
+  later.splice(0);
+  jumps.length = 0;
   d.render(cx);
   assert.deepEqual(jumps, [], "the next draw keeps the place");
   // the card's answer buttons are drawn in the pane and send from there
@@ -1558,5 +1563,68 @@ test("#242 실행 중인 에이전트 section: grouped rows draw on the single-u
     d.narrow = false;
   } finally {
     host.spaces = null; host.panes = null; host.agents = null; host.layout = null; host.runs = null;
+  }
+});
+
+// #255: opening a long thread (40 replies, 2 pictures in its message) cut its first draw off ("render cut off: ... text views so far=42"). The open
+// now writes no shared key (markThread is queued for lateTick), and its first draw builds only the newest THREAD_FIRST_N rows and the root, with no
+// picture; the next draw builds the rest and decodes the pictures.
+test("#255: a 40-reply thread's first draw is short (root + newest rows, no picture, no shared write, under the cut budget); the next draw has the rest", async () => {
+  const app = fs.mkdtempSync(path.join(os.tmpdir(), "herdr-render-app-"));
+  const old = process.env.HERDR_APP_HOME;
+  process.env.HERDR_APP_HOME = app; // the collector's app root: a temp folder, never ~/.config/herdr-app
+  try {
+    const { d, cx, store, log } = await ready("main");
+    store.set("inbox.po", "herdr-mods");
+    d.nav = { section: "channel", channel: "herdr-mods", thread: null };
+    const v = d.view();
+    const th0 = rootOf(v);
+    assert.ok(th0?.root, "the person's message is a thread root");
+    const L = "lead-agent-templates", root = d.data?.root ?? app;
+    const img = (n) => `${String(root).replace(/\/+$/, "")}/data/inbox/img/${n}.png`;
+    const top = { ...th0.root, imgs: [img("a1b2c3d4"), img("e5f6a7b8")] };
+    const t0 = (Number(top.ms) || Date.now()) + 1000;
+    const replies = Array.from({ length: 39 }, (_, i) => ({ key: `say|r${i}`, who: `l:${L}`, leader: L, head: true, ms: t0 + i * 1000, it: { kind: "say", body: `답 ${i}\n둘째 줄`, ms: t0 + i * 1000, ts: "" } }));
+    const th = { ...th0, root: top, items: [top, ...replies], replies: 39, mine: undefined };
+    const big = { ...v, roots: v.roots.map((x) => (x.key === th0.key ? th : x)) };
+    const writes = [];
+    const set = store.set.bind(store);
+    store.set = (k, x) => { writes.push(k); return set(k, x); };
+    d.drawnAt = Date.now();
+    d.openThread(th.key, cx, "m");
+    const keys = [];
+    const oe = d.entryRow.bind(d);
+    d.entryRow = (tt, e, ...rest) => { keys.push(e.key); return oe(tt, e, ...rest); };
+    d.moreN = new Map([[`${big.pick}\u0001m:${th.key}`, 36]]); // "이전 보기" opened: the full draw has the root too
+    log.length = 0;
+    const at = Date.now();
+    d.rOpen = at;
+    d.msgThreadView({}, big, cx);
+    d.rOpen = 0;
+    const ms = Date.now() - at;
+    assert.ok(ms < 600, `the first build is far under CUT_MS: ${ms}ms`);
+    assert.deepEqual(writes, [], "no setShared during the open and its first draw");
+    const rowKeys = keys.filter((k) => !String(k).startsWith("more|"));
+    assert.ok(rowKeys.length <= 1 + 4, `the root and the newest THREAD_FIRST_N rows only: ${rowKeys}`);
+    assert.equal(rowKeys[0], top.key, "the root is drawn first");
+    assert.ok(rowKeys.includes("say|r38"), "the newest reply is drawn");
+    assert.equal(log.filter((s) => s.tag === "image").length, 0, "no picture is decoded on the first draw");
+    assert.equal(d.dirty, true, "the rest is asked for (the redraw gap applies)");
+    assert.equal(d.dirtyWhy, "thread-rest");
+    // the next draw: every row and both pictures, and it goes to the end once more
+    keys.length = 0;
+    log.length = 0;
+    d.msgThreadView({}, big, cx);
+    const all = keys.filter((k) => !String(k).startsWith("more|"));
+    assert.equal(all.length, 40, `the root and every reply: ${all.length}`);
+    assert.equal(log.filter((s) => s.tag === "image").length, 2, "the root's pictures are drawn now");
+    assert.deepEqual(writes, [], "still no setShared while drawing");
+    // the queued read marker is written by lateTick once no draw is open and the gap allows
+    d.drawnAt = 0;
+    d.lateTick(Date.now());
+    assert.ok(writes.includes("inbox.threadseen"), `the thread's read marker is written afterwards: ${writes}`);
+  } finally {
+    if (old === undefined) delete process.env.HERDR_APP_HOME; else process.env.HERDR_APP_HOME = old;
+    fs.rmSync(app, { recursive: true, force: true });
   }
 });
