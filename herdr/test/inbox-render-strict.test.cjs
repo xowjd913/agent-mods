@@ -352,9 +352,22 @@ test("#226 thread model, thread: a message's thread draws the message, the repli
   const auto = [];
   const ob = d.bubble;
   d.bubble = (t, s, it, ...rest) => { if (it?.kind === "auto") auto.push(it); return ob(t, s, it, ...rest); };
+  const folds = [], rr = [];
+  const of = d.foldRow.bind(d);
+  d.foldRow = (...a) => { folds.push(a[1]); return of(...a); };
+  const orr = d.reportReply.bind(d);
+  d.reportReply = (...a) => { rr.push(a[1].it.kind); return orr(...a); };
   d.render(cx);
   assert.ok(mv.length >= 1, "the message thread view is drawn");
-  assert.ok(autos.length >= 1, `자동 전달 rows go through autoRow: ${autos.length}`);
+  assert.ok(rr.length >= 1, `#226 (F): a leader's report (시작 ...) is drawn as its plain reply in the thread: ${rr}`);
+  assert.ok(!rr.includes("auto"), "a 자동 전달 is never a reply");
+  // #226 (F): raw AI-to-AI lines (자동 전달, a leader's plain <hc> words) fold into one muted line; open, they go through autoRow
+  const raw = folds.find((e) => e.raw);
+  assert.ok(raw && raw.n >= 1, `one "에이전트 간 메시지 N개" line: ${JSON.stringify(folds)}`);
+  assert.equal(autos.length, 0, "folded: no 자동 전달 row");
+  d.foldOpen.add(raw.key);
+  d.render(cx);
+  assert.ok(autos.length >= 1, `opened, 자동 전달 rows go through autoRow: ${autos.length}`);
   assert.equal(auto.length, 0, "no 자동 전달 bubble");
   assert.ok(n.v >= 1, "the leader's reports are drawn as its messages");
   // the chip's x sends to the 중재자 instead; the thread still draws
@@ -555,7 +568,7 @@ test("#226 E/G: a reply typed in the thread brings ⚙️ back (channel meta row
   i.d.nav = { section: "channel", channel: "herdr-mods", thread: null };
   const vi = i.d.view();
   const ti = rootOf(vi);
-  const thI = { ...ti, items: [...ti.items, reply], mine: reply, answered: false, holds: [] };
+  const thI = { ...ti, items: [...ti.items, reply], mine: reply, answered: false, holds: [], auto: null, err: null }; // no auto-forward (its ⚙️) in this case
   const b = drawThread(i.d, i.cx, swap(vi, thI), thI);
   assert.equal(b.seq[b.seq.indexOf("STATUS") - 1], reply.key, `👀 under the reply: ${b.seq}`);
   assert.ok(b.tags.includes("👀 전달됨") && b.meta.includes("👀 전달됨"), `${b.tags} / ${b.meta}`);

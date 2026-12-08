@@ -412,14 +412,14 @@ test("msgThreads: 알려진 한계 - 답하기 전에 같은 리더에게 두 �
   assert.deepEqual(ths.map((t) => t.items.length), [1, 2]);
 });
 
-test("msgThreads: 자동 전달은 답으로 세지 않고 칩(⚙️ / ❓ / ⚠️)만 정한다", () => {
+test("msgThreads: 자동 전달은 답으로 세지 않고 칩(⚙️ / ⚠️)만 정한다 (#226 F: 추정 결정·확인이어도 ❓는 없다)", () => {
   const base = [me("lead-a", 10, "해줘")];
   const w = I.msgThreads([...base, auto("lead-a", 20, "- 핵심: 구현 중")])[0];
   assert.equal(w.replies, 0);
   assert.equal(w.agentReplies, 0);
   assert.equal(I.msgStatus(w), "work");
   const q = I.msgThreads([...base, auto("lead-a", 20, "- 핵심: 골라 주세요 (추정: 결정 필요)")])[0];
-  assert.equal(I.msgStatus(q), "ask");
+  assert.equal(I.msgStatus(q), "work");
   const x = I.msgThreads([...base, auto("lead-a", 20, "- 핵심: API Error: 529 overloaded")])[0];
   assert.equal(I.msgStatus(x), "err");
   assert.match(x.err, /API Error/);
@@ -477,4 +477,92 @@ test("rootRows (#226 D): 채널에는 내 글과 그 아래 root-meta 줄만 남
   assert.deepEqual(I.MSG_CHIP.verify.slice(0, 2), ["✅", "확인 필요"]);
   assert.equal(I.msgStatus({ open: [{ waiting: "verify" }, { waiting: "decision" }] }), "decision", "결정 필요 wins");
   assert.ok(!rows.some((e) => I.isAuto(e)));
+});
+
+// #226 (F) tests: leader reports are thread replies, raw AI-to-AI traffic folds, a 중재자 restatement is no second copy, an auto-forward never waits.
+const jl = (...xs) => xs.map((x) => JSON.stringify(x)).join("\n");
+const AT = (m) => new Date(Date.UTC(2026, 0, 1, 0, m)).toISOString();
+
+test("F: 리더 보고는 그 글의 스레드 답이고, @ 없는 글 뒤 30분(HUB_ROUTE_MS)이 지난 첫 말은 그 글로 가지 않는다", () => {
+  const M = I.HUB_ROUTE_MS;
+  assert.equal(M, 30 * 60 * 1000);
+  const ths = I.msgThreads([me("lead-a", 10, "해줘"), rep("lead-a", 20, "done")]);
+  assert.equal(ths.length, 1); // no "lead:" thread: the report is the message's reply, not a channel row of its own
+  assert.equal(ths[0].replies, 1);
+  const near = mOf(I.msgThreads([me("", 10, "누가 해줘"), rep("lead-b", 10 + M, "start")]));
+  assert.equal(near[0].replies, 1);
+  const far = I.msgThreads([me("", 10, "누가 해줘"), rep("lead-b", 11 + M, "start")]);
+  assert.equal(mOf(far)[0].replies, 0);
+  assert.ok(far.some((t) => t.key === "lead:lead-b"));
+});
+
+test("F: 에이전트 간 원문(<hc> 리더 말, 자동 전달)은 한 줄로 접히고, 정식 보고는 보이며, 자동 전달은 칩만 ⚙️로 바꾼다", () => {
+  const say = { key: "hc|20|lead-a", who: "l:lead-a", ms: 20, hc: true, leader: "lead-a", it: { kind: "say", ms: 20, title: "중간 메모" } };
+  const items = [me("lead-a", 10, "해줘"), say, auto("lead-a", 25, "- 핵심: 구현 중"), rep("lead-a", 30, "done")];
+  assert.ok(I.isRaw(say) && I.isRaw(items[2]) && !I.isRaw(items[3]));
+  const shut = I.rawFold(items, "m:k", false);
+  assert.deepEqual(shut.map((e) => e.who), ["me", "fold", "l:lead-a"]);
+  assert.equal(shut[1].n, 2);
+  assert.equal(shut[1].key, "raw|m:k");
+  assert.equal(I.rawFold(items, "m:k", true).length, 5);
+  assert.equal(I.rawFold([items[0], items[3]], "m:k", false).length, 2); // nothing raw: no fold line
+  const th = I.msgThreads(items.slice(0, 3))[0];
+  assert.equal(th.replies, 0); // raw lines are no shown replies
+  assert.equal(I.msgStatus(th), "work");
+});
+
+test("F: 중재자가 같은 보고를 되풀이한 줄은 그리지도 세지도 않고, 덧붙인 말이 있으면 남긴다(키: pid, 없으면 10분 안 리더 이름+보고 종류)", () => {
+  const r = { leader: "lead-a", ms: 1000, it: { kind: "done", title: "[lead-a] 완료", body: "로그인 버그 수정 PR 올림" } };
+  const same = { ms: 2000, text: "lead-a 완료 보고: 로그인 버그 수정 PR 올림" };
+  const more = { ms: 2000, text: "lead-a 완료 보고: 로그인 버그 수정 PR 올림. 제 추천은 오늘 병합하고 다음 단계로 배포 일정을 잡는 것입니다" };
+  const late = { ms: 1000 + 11 * 60 * 1000, text: same.text };
+  assert.deepEqual([...I.restatedSays([r], [same, more, late], new Map())], [0]);
+  // by the prompt id: the hub's reply to the prompt that was the report's <hc> copy, even with no leader name in it
+  const copyLine = { me: true, ms: 1100, pid: "p1", text: "[lead-a] 완료" };
+  const reply = { ms: 1200, pid: "p1", text: "로그인 버그 수정 PR 올림" };
+  assert.deepEqual([...I.restatedSays([r], [copyLine, reply], new Map([[0, r]]))], [1]);
+  // an auto-forward is no key: the 중재자's words about it stay
+  const ar = { leader: "lead-a", ms: 1000, it: { kind: "auto", title: "[lead-a] 자동 전달", body: "구현 중" } };
+  assert.equal(I.restatedSays([ar], [{ ms: 2000, text: "lead-a 자동 전달: 구현 중" }], new Map()).size, 0);
+  // counted once: roomUnread counts the report, not its restatement
+  const s1 = { leader: "lead-a", items: [{ ...r.it, ts: AT(0), ms: 1000 }] };
+  assert.equal(I.roomUnread("p1", [{ s: s1, owner: "p1" }], [same], 0), 1);
+  assert.equal(I.roomUnread("p1", [{ s: s1, owner: "p1" }], [more], 0), 2);
+});
+
+test("F: 제목이 '자동 전달'로 끝나는 줄은 종류(verify·decision·done)와 상관없이 자동 전달: 카드·대기 칩·안 읽음이 없다", () => {
+  const body = "- 핵심: 끝났습니다 (추정: 최종 확인 요청)";
+  for (const kind of ["verify", "decision"]) {
+    const s = I.summarize("lead-x", jl({ ts: AT(0), kind: "start", leader: "lead-x", title: "[lead-x] 시작", body: "b" }, { ts: AT(1), kind, leader: "lead-x", title: "[lead-x] 자동 전달", body }));
+    const it = s.items[0];
+    assert.equal(it.kind, "auto");
+    assert.equal(it.guess, kind);
+    assert.equal(s.open, null); // no 결정 필요 / 확인 card
+    assert.equal(s.ask, null);
+    assert.equal(s.autoWait, true); // the wait label it set is no wait
+    // the wait= label the forward set is ignored (leaderWait), so no waiting entry; the thread gets ⚙️, never ❓ / ✅; never unread
+    I.setAutoWaits([s]);
+    assert.equal(I.leaderWait({ name: "lead-x", labels: { wait: kind } }), "");
+    assert.equal(I.leaderWait({ name: "lead-y", labels: { wait: kind } }), kind);
+    I.setAutoWaits([]);
+    assert.equal(I.leaderWait({ name: "lead-x", labels: { wait: kind } }), kind);
+    const tl = I.timeline("p1", [{ s, owner: "p1" }], [], [{ po: "p1", ms: Date.parse(AT(0)) - 1, ts: AT(0), text: "해줘", to: "lead-x", status: "sent" }]);
+    assert.equal(tl.filter((e) => e.waiting).length, 0);
+    const th = I.msgThreads(tl).find((t) => t.kind === "m");
+    assert.ok(!["decision", "verify", "ask"].includes(I.msgStatus(th)));
+    assert.equal(I.msgStatus(th), "work");
+    assert.equal(I.roomUnread("p1", [{ s, owner: "p1" }], [], Date.parse(AT(0)) + 1), 0);
+    assert.equal(I.unreadCount(tl, Date.parse(AT(0)) + 1), 0);
+  }
+  // the Stop hook's forward through report (PO mode): any kind, title ending in 자동 전달
+  const d = I.parseLines(jl({ ts: AT(1), kind: "done", leader: "lead-x", title: "[lead-x] 자동 전달", body: "b" }))[0];
+  assert.equal(d.kind, "auto");
+  assert.equal(d.guess, undefined);
+  // answered closes the guessed forward: the label it set is gone, no autoWait
+  const a = I.summarize("lead-x", jl({ ts: AT(1), kind: "verify", leader: "lead-x", title: "[lead-x] 자동 전달", body: "b" }, { ts: AT(2), kind: "answered", leader: "lead-x", title: "[lead-x] 답 받음", body: "verify" }));
+  assert.equal(a.autoWait, false);
+  // a real ask then a plain forward (which sets no label): the label is the real ask's, so it still waits
+  const r = I.summarize("lead-x", jl({ ts: AT(1), kind: "decision", leader: "lead-x", title: "[lead-x] 결정 필요", body: "- 1안: a\n- 2안: b\n추천: 1안" }, { ts: AT(2), kind: "auto", leader: "lead-x", title: "[lead-x] 자동 전달", body: "- 핵심: 기다림" }));
+  assert.equal(r.autoWait, false);
+  assert.equal(r.open?.kind, "decision");
 });

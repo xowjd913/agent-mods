@@ -29,7 +29,7 @@ test("roomUnread == unreadCount(timeline()): leader reports of the owner and of 
   for (const seen of [0, undefined, 99, 100, 150, 199, 200, 250, 500, 599, 600, 9999]) {
     for (const room of ["A", "B", "C", "", I.PO_OTHER]) eq(room, leaders, [], [], [], 700, seen);
   }
-  assert.equal(I.roomUnread("A", leaders, [], 0), 5); // done100, decision200, verify200, stop500, done600
+  assert.equal(I.roomUnread("A", leaders, [], 0), 6); // done100, decision200, verify200, start400 (#226 F: a 시작 report is shown), stop500, done600
 });
 
 test("roomUnread == unreadCount(timeline()): PO says count, the person's lines do not, PO_OTHER has no says", () => {

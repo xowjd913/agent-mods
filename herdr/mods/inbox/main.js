@@ -126,6 +126,11 @@ function answerLine(kind, leader, text, link) {
 // Which terminal is a waiting leader. Copied verbatim from inbox.cjs (a test keeps them identical); tabs-mine uses the same line.
 const waitingKind = (t) => (isAgentName(t?.name) ? (["decision", "verify"].find((k) => k === labelOf(t, "labelWait").toLowerCase()) ?? "") : "");
 
+// #226 (F): the leaders whose wait label was set only by an auto-forward's guess (summarize's autoWait): that label is no wait. Filled on each load.
+let AUTO_WAITS = new Set();
+const setAutoWaits = (leaders) => { AUTO_WAITS = new Set((leaders ?? []).filter((s) => s?.autoWait).map((s) => s.leader)); };
+const leaderWait = (t) => (AUTO_WAITS.has(t?.name) ? "" : waitingKind(t));
+
 // leaderName:begin
 // The name a person knows a leader by: its Herdr session name. ONE rule for the inbox (cards, rows), agent-groups (leader headers), leader-tabs (tab text) and work (session rows).
 // The mods cannot require a .cjs file, so this block is copied verbatim between the markers into inbox/main.js, agent-groups, leader-tabs and work
@@ -605,9 +610,10 @@ function chatTarget(terms, to = [], pick = "") {
 // of this room that wait on a decision/verify (ts = the report time of the waited-on ask, "" when no report is known). Entries come
 // oldest first: {key, who ("l:<leader>" | "po" | "me"), ms, ts, s?, leader?, it?, text?, to?, waiting?, wait?}. `waiting` marks the report a
 // waiting leader is blocked on (it carries the answer buttons); `wait` is a made-up entry for a waiting leader with no report in the
-// list (its label alone), placed at `now` (the newest). Reports of kind answered/start are not messages.
+// list (its label alone), placed at `now` (the newest). Reports of kind answered are not messages. #226 (F): a 시작 report is one: the leader's first
+// reply in the thread of the message that started it.
 const TL_GAP_MS = 5 * 60 * 1000; // the same sender within this gap shares one header
-const tlShown = (it) => Boolean(it) && it.kind !== "answered" && it.kind !== "start";
+const tlShown = (it) => Boolean(it) && it.kind !== "answered";
 // Memo for the text work a redraw repeats (#47): every render compares each of the person's messages with each sent record and strips the
 // wrapper tags (regex) of every bubble again; one very long paste made that slow enough that the host cut the render off ("interrupted").
 // Keyed by kind + the text itself, bounded (cleared when full). Only for pure functions of the text.
@@ -639,7 +645,7 @@ const fontScale = (st, override) => {
   return Number.isFinite(n) && n > 0 ? Math.min(2.5, Math.max(0.6, n / FONT_BASE)) : 1;
 };
 // #87: a report that is an announcement (finished / started / resumed / stopped) is drawn as one centered line, not a bubble; the ones that
-// need an answer (decision, verify) stay cards. `start` is not a shown report today (tlShown), so it only matters if that ever changes.
+// need an answer (decision, verify) stay cards. #226 (F): inside a thread they are drawn as the leader's plain replies with a kind tag (reportReply).
 const NOTICE_KINDS = new Set(["start", "done", "resume", "stop"]);
 const isNotice = (e) => String(e?.who ?? "").startsWith("l:") && Boolean(e.it) && NOTICE_KINDS.has(e.it.kind) && !e.waiting && !e.wait;
 // "<name> · <kind> · <first line>" ("kind" = the shown kind word); the first line is the report's headline, whitespace squeezed.
@@ -703,6 +709,77 @@ const tlWindow = (xms, mms, back = 60000) => (xms - mms) >= -back && (xms - mms)
 function hookProved(recs, m, since = Number(m?.ms ?? m?.at) || 0, back = 60000) {
   return (recs ?? []).some((x) => x && typeof x.text === "string" && tlWindow(Number(x.ms) || 0, since, back) && tlMatches(hookKey(x.text), m ?? {}));
 }
+// #87/#210: which hub lines (`says` indexes, kind me with a sender) are a report's <hc> copy -> Map(index -> that report of `reps` [{leader, ms, it}]).
+// One report covers one such line. Lines whose kind line or whole words match a report are paired first, word overlap only after: a 시작 line that merely
+// mentions "결정 필요" must not take the decision card's place and leave the real copy drawn.
+function hcCopyOf(reps, says) {
+  const copy = new Map();
+  const lines = (says ?? []).map((x, i) => ({ x, i, from: x?.me ? x.from || hcSender(x.text) : "" })).filter((l) => l.from); // the live data carries the sender (parsePoLines): its text has no <hc> wrapper left
+  const used = new Set();
+  const byLead = new Map(); // leader -> the indexes of its reports in `reps`, ascending (the scan order below, so a tie in time goes to the same report as a scan of all)
+  reps.forEach((p, k) => { const b = byLead.get(p.leader); if (b) b.push(k); else byLead.set(p.leader, [k]); });
+  for (const need of [2, 1]) for (const { x, i, from } of lines) {
+    if (copy.has(i)) continue;
+    let r = -1; // the nearest in time among the reports of that leader this line can be a copy of (two reports of one kind in a row: each line takes its own)
+    for (const k of byLead.get(from) ?? []) { const p = reps[k]; if (!used.has(k) && Math.abs(x.ms - p.ms) <= HC_REPORT_MS && hcMatch(x.text, p.it) >= need && (r < 0 || Math.abs(x.ms - p.ms) < Math.abs(x.ms - reps[r].ms))) r = k; }
+    if (r >= 0) { used.add(r); copy.set(i, reps[r]); }
+  }
+  return copy;
+}
+// #226: a leader's line the hub received as <hc from=...> that is no report's copy: the leader's own words (kind say) or an auto-forward (kind auto).
+function hcLineItem(x) {
+  const body = unwrapTags(x.text).trim();
+  const first = body.split("\n")[0].trim();
+  const auto = /^\[[^\]]*\]\s*자동 전달/.test(first);
+  return { kind: auto ? "auto" : "say", ts: x.ts, ms: Number(x.ms) || 0, title: first, body: auto ? body.split("\n").slice(1).join("\n").trim() : body.replace(/^\[[^\]]*\]\s*/, "") };
+}
+// #226 (F): one report = one entry. A 중재자 (hub) line that only restates a leader's report is not drawn and not counted: the report is already the
+// leader's own reply in its thread. Dedupe key, in order:
+//  (1) the hook's prompt id: the hub's reply (`pid`) to the prompt that was a formal report's <hc> copy restates it;
+//  (2) without one: the newest formal report at most RESTATE_MS before the line whose leader name and kind word ("결정 필요", "완료", "Opus 필요" ...)
+//      the line both names.
+// Only formal reports (herdr-team.sh report: the leader's summary items) are keys: a leader's raw line to the hub (<hc> say, 자동 전달) is hidden in the
+// thread (rawFold), so the 중재자's words about it are the one copy the person reads.
+// Either way the line is dropped only when it adds nothing beyond the card: at most RESTATE_EXTRA of its words, and at most a quarter of them, are not
+// found in the card's leader / title / body / link / kind word (words of 2+ characters, a trailing particle cut off, relay filler like "보고" ignored).
+// A line that adds a recommendation, a question or an answer stays.
+const RESTATE_MS = 10 * 60 * 1000, RESTATE_EXTRA = 2;
+const REPORT_WORD = { start: "시작", decision: "결정 필요", verify: "최종 확인 요청", done: "완료", stop: "멈춤", resume: "재개", auto: "자동 전달" };
+const RESTATE_FILL = new Set(["보고", "보고가", "보고를", "보고입니다", "리더", "리더가", "리더의", "왔습니다", "보냈습니다", "받았습니다", "올렸습니다", "했습니다", "입니다", "요청", "전달", "알림", "내용", "from"]);
+// the names a line may call a leader by: its hc name, that without "lead-", and (in the app) its shown session name
+const leadNames = (l) => [...new Set([String(l ?? ""), (String(l ?? "").startsWith("lead-") ? String(l).slice(5) : ""), typeof shortName === "function" ? String(shortName(l) ?? "") : ""].filter((n) => n.length >= 2))];
+const reportWord = (it) => REPORT_WORD[it?.kind] ?? (noticeLine(it?.title) || "알림");
+function restates(text, r) {
+  const sq = (v) => String(v ?? "").replace(/\s+/g, " ").trim().toLowerCase();
+  const it = r?.it ?? {};
+  const card = sq(`${leadNames(r?.leader).join(" ")} ${it.title ?? ""} ${it.head ?? ""} ${it.lead ?? ""} ${it.body ?? ""} ${it.link ?? ""} ${reportWord(it)}`);
+  const words = sq(unwrapTags(text)).split(/[\s.,:;!?()[\]{}"'`*_~>#|/\\<=·…—]+/).filter((w) => w.length >= 2);
+  if (!words.length) return false;
+  const stem = (w) => w.replace(/(으로|에서|에게|께서|은|는|이|가|을|를|의|에|도|로|과|와|요)$/, "");
+  const extra = words.filter((w) => !RESTATE_FILL.has(w) && !card.includes(w) && !(stem(w).length >= 2 && card.includes(stem(w))));
+  return extra.length <= RESTATE_EXTRA && extra.length * 4 <= words.length;
+}
+// -> the indexes of `says` (hub lines, not me) that restate a report of `reps` (see above). `copy` = hcCopyOf(reps, says).
+function restatedSays(reps, says, copy) {
+  const formal = (r) => r?.it && r.it.kind !== "auto"; // raw traffic (자동 전달) is no key: the 중재자's summary of it stays
+  const pidRep = new Map(), cands = (reps ?? []).filter(formal), drop = new Set();
+  for (const [i, r] of copy) { const x = says[i]; if (x?.pid && formal(r)) pidRep.set(x.pid, r); }
+  for (const [i, x] of (says ?? []).entries()) {
+    if (!x || x.me) continue;
+    const ms = Number(x.ms) || 0;
+    let r = x.pid ? pidRep.get(x.pid) : null;
+    if (!r) {
+      const text = String(x.text ?? "");
+      for (const c of cands) {
+        const d = ms - (Number(c.ms) || 0);
+        if (d < 0 || d > RESTATE_MS || !leadNames(c.leader).some((n) => text.includes(n)) || !text.includes(reportWord(c.it))) continue;
+        if (!r || c.ms > r.ms) r = c;
+      }
+    }
+    if (r && restates(x.text, r)) drop.add(i);
+  }
+  return drop;
+}
 function timeline(room, leaders, says, mine, waits = [], now = 0) {
   const out = [];
   const seen = new Set();
@@ -739,23 +816,14 @@ function timeline(room, leaders, says, mine, waits = [], now = 0) {
   const about = new Map();
   const fwdOf = new Map(); // desk record -> the forwards of the hook line it matched (the hook line is not drawn then, so the mark moves onto the desk bubble)
   if (room && room !== PO_OTHER) for (const b of sessionBreaks(says)) out.push({ key: `sep|${b.ms}`, who: "sep", ms: b.ms, ts: b.ts, text: "새 세션 시작", wait: true }); // #192: a divider where a new Claude session began (wait: it never counts as unread)
-  // #87: the PO hook also records a leader's report that arrived as `<hc from=...>`; the report is already on the desk (card or notice), so that copy is not a bubble of the person. One report covers one such line.
-  // #210: a "시작" report has no card but its hc copy is still the leader's words, so it covers its own line too. Lines whose kind line or whole words match a
-  // report are paired first, word overlap only after: a 시작 line that merely mentions "결정 필요" must not take the decision card's place and leave the real copy drawn.
-  const hcCopies = new Set(); // indexes into `says` of the lines that are a report's copy
+  // #87: the PO hook also records a leader's report that arrived as `<hc from=...>`; the report is already on the desk (card or notice), so that copy is not a bubble of the person. One report covers one such line (hcCopyOf).
+  // #226 (F): a hub line that only restates a report is not drawn either (restatedSays).
+  let hcCopies = new Set(), restated = new Set(); // indexes into `says`
   if (room && room !== PO_OTHER) {
-    const reps = out.filter((e) => e.it).map((e) => ({ leader: e.leader, ms: e.ms, it: e.it }));
-    for (const { s, owner } of leaders ?? []) if (owner === room) for (const it of s?.items ?? []) if (it?.kind === "start") reps.push({ leader: s.leader, ms: Number(it.ms) || 0, it });
-    const lines = (says ?? []).map((x, i) => ({ x, i, from: x.me ? x.from || hcSender(x.text) : "" })).filter((l) => l.from); // the live data carries the sender (parsePoLines): its text has no <hc> wrapper left
-    const used = new Set();
-    const byLead = new Map(); // leader -> the indexes of its reports in `reps`, ascending (the scan order below, so a tie in time goes to the same report as a scan of all)
-    reps.forEach((p, k) => { const b = byLead.get(p.leader); if (b) b.push(k); else byLead.set(p.leader, [k]); });
-    for (const need of [2, 1]) for (const { x, i, from } of lines) {
-      if (hcCopies.has(i)) continue;
-      let r = -1; // the nearest in time among the reports of that leader this line can be a copy of (two reports of one kind in a row: each line takes its own)
-      for (const k of byLead.get(from) ?? []) { const p = reps[k]; if (!used.has(k) && Math.abs(x.ms - p.ms) <= HC_REPORT_MS && hcMatch(x.text, p.it) >= need && (r < 0 || Math.abs(x.ms - p.ms) < Math.abs(x.ms - reps[r].ms))) r = k; }
-      if (r >= 0) { used.add(r); hcCopies.add(i); }
-    }
+    const reps = out.filter((e) => e.it).map((e) => ({ leader: e.leader, ms: e.ms, it: e.it })); // every shown report, 시작 included
+    const copy = hcCopyOf(reps, says);
+    hcCopies = new Set(copy.keys());
+    restated = restatedSays(reps, says, copy);
   }
   if (room && room !== PO_OTHER) for (const [n, x] of (says ?? []).entries()) {
     if (x.me) {
@@ -765,16 +833,14 @@ function timeline(room, leaders, says, mine, waits = [], now = 0) {
       if (i >= 0) { taken.add(i); proven.add(sentBy[i]); if (x.pid && sentBy[i].to) about.set(x.pid, sentBy[i].to); if (x.fwd?.length) fwdOf.set(sentBy[i], x.fwd); continue; }
       const from = x.from || hcSender(x.text);
       if (from) { // #226: a leader's line the hub received as <hc from=...> that matched no report: the leader's own (an auto-forward is a status, see msgThreads), never "나"
-        const body = unwrapTags(x.text).trim();
-        const first = body.split("\n")[0].trim();
-        const auto = /^\[[^\]]*\]\s*자동 전달/.test(first);
         const s = (leaders ?? []).find((l) => l.owner === room && l.s?.leader === from)?.s ?? { leader: from, items: [] };
-        out.push({ key: `hc|${x.ms}|${from}|${x.text}`, who: `l:${from}`, ms: Number(x.ms) || 0, ts: x.ts, s, leader: from, hc: true, it: { kind: auto ? "auto" : "say", ts: x.ts, ms: Number(x.ms) || 0, title: first, body: auto ? body.split("\n").slice(1).join("\n").trim() : body.replace(/^\[[^\]]*\]\s*/, "") } });
+        out.push({ key: `hc|${x.ms}|${from}|${x.text}`, who: `l:${from}`, ms: Number(x.ms) || 0, ts: x.ts, s, leader: from, hc: true, it: hcLineItem(x) });
         continue;
       }
       out.push({ key: `me|${x.ms}|${x.text}`, who: "me", id: "", at: Number(x.ms) || 0, ms: Number(x.ms) || 0, ts: x.ts, text: unwrapTags(x.text), to: "", kind: "chat", status: "sent", typed: true, ...(x.imgs?.length ? { imgs: x.imgs } : {}), ...(x.files?.length ? { files: x.files } : {}), ...(x.fwd?.length ? { fwd: x.fwd } : {}) });
       continue;
     }
+    if (restated.has(n)) continue; // #226 (F): only restates a report that is already the leader's reply
     out.push({ key: `po|${x.ms}|${x.text}`, who: "po", ms: Number(x.ms) || 0, ts: x.ts, text: unwrapTags(x.text), to: x.to || "", ...(!x.to && x.pid && about.get(x.pid) ? { about: about.get(x.pid) } : {}) });
   }
   for (const x of mine ?? []) if (x.po === room) out.push({ key: `me|${x.ms}|${x.text}`, who: "me", id: x.id || "", at: Number(x.at ?? x.ms) || 0, ms: Number(x.ms) || 0, ts: x.ts, text: x.text, to: x.to || "", ...(x.tos?.length ? { tos: x.tos } : {}), kind: x.kind || "chat", ...(x.re ? { re: String(x.re) } : {}), status: proven.has(x) ? "sent" : liveStatus(x.status || "sent", x.at ?? x.ms, now), ...(x.imgs?.length ? { imgs: x.imgs } : {}), ...(x.files?.length ? { files: x.files } : {}), ...(fwdOf.get(x)?.length ? { fwd: fwdOf.get(x) } : {}) });
@@ -949,7 +1015,7 @@ function promptInput(screen) {
 const groupTimeline = (entries, gap = TL_GAP_MS) => (entries ?? []).map((e, i, a) => ({ ...e, head: i === 0 || a[i - 1].who !== e.who || e.ms - a[i - 1].ms > gap }));
 // Messages of a room that came after the person last opened it (`seen`, ms; 0/missing = never opened). The person's own lines and
 // the made-up "waiting" entry do not count (a waiting leader has its own count).
-const unreadCount = (entries, seen) => (entries ?? []).filter((e) => e.who !== "me" && !e.wait && !e.hc && e.ms > (Number(seen) || 0)).length; // #226: a leader's <hc> copy (e.hc) is a hub "me" line: roomUnread never counts it either
+const unreadCount = (entries, seen) => (entries ?? []).filter((e) => e.who !== "me" && !e.wait && !e.hc && e.it?.kind !== "auto" && e.ms > (Number(seen) || 0)).length; // #226: a leader's <hc> copy (e.hc) is a hub "me" line: roomUnread never counts it either
 // #195: unreadCount(timeline(room, leaders, says, mine, waits, now), seen) without building the entries (the tabs of the other rooms are drawn on every
 // view()). Only the room's leader reports and the PO's own lines (not the person's: `me`) can be unread: the person's lines, the made-up "waiting" entry and
 // the session divider never count, so `mine`, `waits` and `now` do not matter. Same owner match, same de-duplication key as timeline().
@@ -963,10 +1029,15 @@ function roomUnread(room, leaders, says, seen) {
       const key = `l|${s.leader}|${it.ts}|${it.kind}`;
       if (!tlShown(it) || keys.has(key)) continue;
       keys.add(key);
-      if ((Number(it.ms) || 0) > since) n++;
+      if ((Number(it.ms) || 0) > since && it.kind !== "auto") n++; // #226 (F): an auto-forward is never unread
     }
   }
-  if (room && room !== PO_OTHER) for (const x of says ?? []) if (!x.me && (Number(x.ms) || 0) > since) n++;
+  if (room && room !== PO_OTHER) {
+    const reps = [];
+    for (const { s, owner } of leaders ?? []) if (owner === room) for (const it of s?.items ?? []) if (tlShown(it)) reps.push({ leader: s.leader, ms: Number(it.ms) || 0, it });
+    const drop = restatedSays(reps, says, hcCopyOf(reps, says)); // #226 (F): a restated report counts once (as the report)
+    for (const [i, x] of (says ?? []).entries()) if (!x.me && !drop.has(i) && (Number(x.ms) || 0) > since) n++;
+  }
   return n;
 }
 // #195: what the picked room's timeline() result depends on, as one string (the caller adds `gen`: the data generation, and `extra`: the owners/alias
@@ -1398,7 +1469,7 @@ function leaderSaid(leaders) {
   const m = new Map();
   for (const s of leaders ?? []) {
     let x = 0;
-    for (const it of s?.items ?? []) if (tlShown(it)) x = Math.max(x, Number(it.ms) || 0);
+    for (const it of s?.items ?? []) if (tlShown(it) && it.kind !== "start") x = Math.max(x, Number(it.ms) || 0); // #226: a 시작 report opens the work, so the dots go on
     if (x && s?.leader) m.set(s.leader, x);
   }
   return m;
@@ -1571,6 +1642,8 @@ function taskId(e) {
   return m ? m[0] : String(e?.leader ?? "").replace(/^[a-z]+-(?=.)/, "");
 }
 const isDoneCard = (e) => isNotice(e) && e.it.kind === "done";
+// #226 (F): in a thread, a report that needs no answer and is no 완료 card (시작, 멈춤, 재개, Opus 필요, other notes) is the leader's plain reply.
+const isReply = (e) => String(e?.who ?? "").startsWith("l:") && Boolean(e.it) && !e.waiting && !e.wait && !e.hc && ["start", "stop", "resume", "other"].includes(e.it.kind);
 // The one-line result of a 완료 card (the notice text without the leader's name and the kind word).
 const doneResult = (it) => noticeText("", "완료", it).replace(/^완료(?: · )?/, "");
 // Folds old announcements: a run of 2+ neighbouring notice rows (any leaders) (resume / stop notices and finished 완료 cards) becomes one
@@ -1646,7 +1719,7 @@ function statusSig(terms, remote) {
   for (const t of terms ?? []) {
     const lead = isAgentName(t?.name);
     if (!lead && !poId(t)) continue;
-    rows.push(`${t.address}|${String(t.status ?? "")}|${lead ? waitingKind(t) : ""}|${lead ? liveName(t) : ""}|${lead && hot.has(t.address) ? 1 : 0}|${lead && hot.has(t.address) ? typingLabel(states, t.address) : ""}`);
+    rows.push(`${t.address}|${String(t.status ?? "")}|${lead ? leaderWait(t) : ""}|${lead ? liveName(t) : ""}|${lead && hot.has(t.address) ? 1 : 0}|${lead && hot.has(t.address) ? typingLabel(states, t.address) : ""}`);
   }
   const w = [...roomWorking(terms)].sort().join(",");
   const r = [...(remote ?? [])].sort().join(","); // #119: a room's remote mark comes and goes with the desk's own state, not with a terminal
@@ -2392,7 +2465,7 @@ function channelLeaders(channel, terms, sums, memo, alias = null) {
     const own = leaderOwner(terms, t.name, t.address, s?.po, s?.channel);
     if ((alias && Object.hasOwn(alias, own) ? alias[own] : own) !== channel.po) continue; // #192: a merged-away room's leaders belong to its target
     const rep = (s?.items ?? []).find((it) => it.kind !== "answered" && it.kind !== "say");
-    out.push({ id: t.name, label: leaderName(t.name, t, memo), address: t.address, waiting: waitingKind(t), working: isWorking(t), title: rep?.title ?? "", ms: Number(rep?.ms) || 0 });
+    out.push({ id: t.name, label: leaderName(t.name, t, memo), address: t.address, waiting: leaderWait(t), working: isWorking(t), title: rep?.title ?? "", ms: Number(rep?.ms) || 0 });
   }
   return out.sort((a, b) => (b.waiting ? 1 : 0) - (a.waiting ? 1 : 0) || a.label.localeCompare(b.label));
 }
@@ -2608,6 +2681,25 @@ function rootKeyOf(e) {
 }
 // An auto-forward (자동 전달): the hub's note that a leader stopped without a report. A status of the thread, never a message of its own.
 const isAuto = (e) => e?.it?.kind === "auto";
+// #226 (F): raw AI-to-AI traffic: a leader's line the hub received as <hc from=...> (its plain words, kind say) or an auto-forward (자동 전달). It is no
+// formal report (herdr-team.sh report: start / decision / verify / done / stop / resume / other): hidden in the channel and the thread, folded into one
+// muted "에이전트 간 메시지 N개" line (rawFold); never unread; it still drives the status chips (msgStatus: answered, th.auto, the working line).
+const isRaw = (e) => isAuto(e) || (Boolean(e?.hc) && String(e?.who ?? "").startsWith("l:"));
+// A thread's items with the raw lines folded: they leave the list and one {who: "fold", raw: true, n} entry takes the first one's place; `open` keeps
+// them (in place, after that line, which then folds them again). Nothing changes when there is none.
+function rawFold(items, key, open) {
+  const list = items ?? [];
+  const n = list.filter(isRaw).length;
+  if (!n) return list;
+  const out = [];
+  let put = false;
+  for (const e of list) {
+    if (!isRaw(e)) { out.push(e); continue; }
+    if (!put) { out.push({ who: "fold", raw: true, key: `raw|${key}`, n, open: Boolean(open), ms: Number(e.ms) || 0 }); put = true; }
+    if (open) out.push(e);
+  }
+  return out;
+}
 // #226: the short line of a Claude Code error in an agent's last words (an auto-forward's "핵심" line, a terminal's step line), "" when none. Only the
 // phrases Claude Code itself prints; a bare word "error" is not one (a leader may well write about errors).
 const AGENT_ERR_RE = /(API Error\b[^\n]*|^\s*Error:[^\n]*|\brate[ _-]?limit(?:ed| reached| exceeded)?\b[^\n]*|\busage limit\b[^\n]*|\blimit reached\b[^\n]*|\boverloaded(?:_error)?\b[^\n]*|authentication_error[^\n]*|Authentication required[^\n]*|Invalid API key[^\n]*|OAuth token (?:has expired|expired|revoked)[^\n]*|Please run \/login[^\n]*|Credit balance is too low[^\n]*|Request timed out[^\n]*|Retrying in \d+[^\n]*|\bECONNRESET\b[^\n]*|\bconnection error\b[^\n]*)/im;
@@ -2615,8 +2707,6 @@ function agentError(text) {
   const m = AGENT_ERR_RE.exec(String(text ?? ""));
   return m ? cutHead(m[0].replace(/^[\s\-*•>]+/, "").trim(), 160) : "";
 }
-// What an auto-forward says the leader stopped at: it waits on the person (a decision / the final check) or not.
-const autoAsks = (it) => /\(추정:\s*(?:결정 필요|최종 확인 요청)\)/.test(`${it?.title ?? ""}\n${it?.body ?? ""}`);
 // #226: the room's threads by message. `entries` = the room timeline (timeline()), `chatLines` = the room's desk records (may not be in `entries` yet),
 // `seen` = {<thread key>: ms read}. Each of the person's messages is a root ("m"); the agents' lines attach to the message they answer:
 // - a line sent from inside a thread (`re` = the thread key) is a reply in that thread, and the agents it names answer there from now on;
@@ -2629,6 +2719,7 @@ const autoAsks = (it) => /\(추정:\s*(?:결정 필요|최종 확인 요청)\)/.
 // -> [{key, kind: "m" | "lead", root (the person's entry, null for "lead"), lead, items (the root first), replies, repliers, last, unread, open, waiting,
 //      head, reports, auto ({it, ms, ask, err} of an auto-forward after the last reply), err (that error line), targets, holds (agents, "po" too, answering here now)}],
 // in the order of their roots. Items are the entries themselves (the same objects).
+const HUB_ROUTE_MS = 30 * 60 * 1000; // #226 (F): how long after an @-less message a leader's first line still counts as routed there by the 중재자
 function msgThreads(entries, chatLines = [], seen = {}) {
   const list = [...(entries ?? [])];
   const ids = new Set(list.filter((e) => e?.who === "me" && e.id).map((e) => e.id));
@@ -2680,7 +2771,11 @@ function msgThreads(entries, chatLines = [], seen = {}) {
     if (!lead) continue;
     let th = byKey.get(openBy.get(lead));
     const hub = byKey.get(openBy.get("po"));
-    if (!th && hub && hub.ms <= (Number(e.ms) || 0) && !((spoke.get(lead) ?? -1) >= hub.ms)) { th = hub; openBy.set(lead, hub.key); } // routed by the 중재자
+    // #226 (F): a leader's line goes to (1) the thread it answers in now (openBy: a reply there, or the 중재자 handing it on), else (2) my newest message
+    // to it (a message to a leader always points openBy there, so (1) covers it), else (3) the thread of my newest @-less message (to the 중재자) when
+    // this is the leader's first line since that message and it came within HUB_ROUTE_MS of it: the thread is bound to the leader so its later
+    // reports follow, else (4) its own "lead:<name>" thread.
+    if (!th && hub && hub.ms <= (Number(e.ms) || 0) && (Number(e.ms) || 0) - hub.ms <= HUB_ROUTE_MS && !((spoke.get(lead) ?? -1) >= hub.ms)) { th = hub; openBy.set(lead, hub.key); } // routed by the 중재자
     if (!th) th = byKey.get(`lead:${lead}`) ?? make(`lead:${lead}`, "lead", null, lead, e.ms);
     th.items.push(e);
     if (!e.wait) spoke.set(lead, Number(e.ms) || 0);
@@ -2693,6 +2788,7 @@ function msgThreads(entries, chatLines = [], seen = {}) {
     const since = Number(seen?.[th.key] ?? seen?.["*"]) || 0;
     const rest = th.items.filter((e) => e !== th.root);
     const real = rest.filter((e) => !made(e) && !isAuto(e));
+    const shown = real.filter((e) => !isRaw(e)); // #226 (F): what the thread shows ("답 N개"); a raw AI-to-AI line still answers (status), see rawFold
     const agent = real.filter((e) => e.who !== "me");
     const lastReply = agent.length ? Math.max(...agent.map((e) => Number(e.ms) || 0)) : -1;
     // #226 (E): the person's newest message in the thread (the root or a reply typed there) carries the thread's status: an agent line after it answers it.
@@ -2707,13 +2803,13 @@ function msgThreads(entries, chatLines = [], seen = {}) {
     for (const e of [...agent].reverse()) { const w = e.who === "po" ? "po" : entryLeader(e); if (w && !repliers.includes(w)) repliers.push(w); }
     const reports = th.items.filter((e) => entryLeader(e));
     let last = 0;
-    for (const e of th.items) if (!made(e) && !isAuto(e)) last = Math.max(last, Number(e.ms) || 0);
+    for (const e of th.items) if (!made(e) && !isRaw(e)) last = Math.max(last, Number(e.ms) || 0);
     return {
-      ...th, replies: th.kind === "lead" ? Math.max(0, real.length - 1) : real.length, agentReplies: agent.length, repliers, last, mine, answered,
+      ...th, replies: th.kind === "lead" ? Math.max(0, shown.length - 1) : shown.length, agentReplies: agent.length, repliers, last, mine, answered,
       unread: agent.filter((e) => !e.hc && (Number(e.ms) || 0) > since).length,
       open: th.items.filter((e) => e.waiting), waiting: th.items.find((e) => e.waiting)?.waiting ?? "",
       head: [...reports].reverse().find((e) => e.it && e.it.kind !== "say" && e.it.kind !== "auto") ?? null, reports: reports.length,
-      auto: au ? { it: au.it, ms: Number(au.ms) || 0, ask: autoAsks(au.it), err } : null, err,
+      auto: au ? { it: au.it, ms: Number(au.ms) || 0, err } : null, err,
       holds: holds.get(th.key) ?? [],
     };
   });
@@ -2723,13 +2819,13 @@ function msgThreads(entries, chatLines = [], seen = {}) {
 // open message this is works now: `live.working`, also after it replied), "" (answered: an agent line came after the person's newest message in the
 // thread, `th.mine`: the root or a reply typed there), "eyes" (👀 that newest message was delivered, nothing yet), else "". The status belongs to
 // `th.mine`: a reply typed in the thread brings the chips back until its answer lands. live = {working: Set, err: Map name -> line}.
-// #226 (D): an open card names what it waits on: "decision" (❓ 결정 필요) wins over "verify" (✅ 확인 필요); "ask" is left for the auto-forward's guess.
+// #226 (D): an open card names what it waits on: "decision" (❓ 결정 필요) wins over "verify" (✅ 확인 필요).
+// #226 (F): an auto-forward (자동 전달) is raw traffic: it only sets ⚙️ / ⚠️, never ❓ / ✅, even when it guesses "(추정: 최종 확인 요청)". Only a formal report waits.
 function msgStatus(th, live = {}) {
   if (!th) return "";
   const holds = th.holds ?? [];
   if (th.err || holds.some((n) => live?.err?.get?.(n))) return "err";
   if (th.open?.length) return th.open.some((e) => e.waiting === "decision") ? "decision" : th.open.some((e) => e.waiting === "verify") ? "verify" : "ask";
-  if (th.auto?.ask) return "ask";
   if (th.auto) return "work";
   if (holds.some((n) => live?.working?.has?.(n))) return "work";
   const mine = th.mine === undefined ? (th.kind === "m" ? th.root : null) : th.mine;
@@ -2751,7 +2847,7 @@ function rootRows(entries, threads) {
   for (const th of threads ?? []) for (const e of th.items) at.set(e.key, th);
   const list = entries ?? [];
   const lastAt = new Map();
-  list.forEach((e, i) => { const th = at.get(e?.key); if (th?.kind === "lead") lastAt.set(th.key, i); });
+  list.forEach((e, i) => { const th = at.get(e?.key); if (th?.kind === "lead" && !isRaw(e)) lastAt.set(th.key, i); }); // #226 (F): raw lines make no row
   const out = [];
   list.forEach((e, i) => {
     const th = at.get(e?.key);
@@ -4423,6 +4519,7 @@ export default class Inbox extends View {
         this.data = d;
         setChannelRooms(dedupeChannels(liveChannels(cleanChannels(d?.channels)), {})); // #226: leaderOwner reads the channel map: fill it as soon as the data is new (chans() refines it with the room alias)
         this.error = err;
+        setAutoWaits(d?.leaders); // #226 (F): a wait label an auto-forward's guess set is no wait
         rememberLeaders();
         this.loadAccounts(cx);
         this.tplList(cx); // #224: reads agents.json again once the cached list is stale
@@ -4575,7 +4672,7 @@ export default class Inbox extends View {
     const out = [];
     const list = terminals() ?? [];
     for (const term of list) {
-      const kind = waitingKind(term);
+      const kind = leaderWait(term);
       if (!kind) continue;
       const s = (this.data?.leaders ?? []).find((l) => l.leader === term.name) ?? (this.data?.leaders ?? []).find((l) => l.terminal === term.address)
         ?? { leader: term.name, terminal: term.address, open: null, ask: null, items: [], last: null };
@@ -4594,7 +4691,7 @@ export default class Inbox extends View {
     for (const s of this.data?.leaders ?? []) {
       const owner0 = leaderOwner(list, s.leader, s.terminal, s.po, s.channel), owner = Object.hasOwn(alias, owner0) ? alias[owner0] : owner0; // #192: a merged-away room's reports belong to its target
       for (const it of s.items) {
-        if (it.kind === "answered" || it.kind === "start" || shown.has(`${s.leader}|${it.ts}`)) continue;
+        if (it.kind === "answered" || it.kind === "start" || it.kind === "auto" || shown.has(`${s.leader}|${it.ts}`)) continue;
         out.push({ s, it, owner });
       }
     }
@@ -7996,7 +8093,7 @@ export default class Inbox extends View {
     const s = (this.data?.leaders ?? []).find((l) => l.leader === lead) ?? { leader: lead };
     const term = (v.terms ?? []).find((x) => x.name === lead) ?? null;
     const state = !term ? "연결 끊김" : isWorking(term) ? "작업 중" : th?.waiting ? `${(KIND[th.waiting] ?? KIND.other)[0]} 기다림` : "대기";
-    const all = th?.items ?? [];
+    const all = rawFold(th?.items ?? [], `t:${lead}`, this.foldOpen.has(`raw|t:${lead}`)); // #226 (F)
     const room = `${v.pick}\u0001t:${lead}`; // the "이전 보기" counter of this thread (like a room's)
     const cap = this.lastCap = MAX_ENTRIES + (this.moreN.get(room) ?? 0);
     const rows = all.filter((e, i) => i >= all.length - cap || e.waiting); // only the newest are drawn (each redraw rebuilds every bubble); a waiting card always is
@@ -8037,7 +8134,7 @@ export default class Inbox extends View {
     const to = this.nav?.threadLead || "";
     const s = to ? (this.data?.leaders ?? []).find((l) => l.leader === to) ?? { leader: to } : null;
     const term = to ? (v.terms ?? []).find((x) => x.name === to) ?? null : null;
-    const all = th?.items ?? [];
+    const all = rawFold(th?.items ?? [], `m:${key}`, this.foldOpen.has(`raw|m:${key}`)); // #226 (F): raw AI-to-AI lines folded into one line
     const room = `${v.pick}\u0001m:${key}`; // the "이전 보기" counter of this thread
     const cap = this.lastCap = MAX_ENTRIES + (this.moreN.get(room) ?? 0);
     const rows = all.filter((e, i) => i >= all.length - cap || e.waiting);
@@ -8146,11 +8243,10 @@ export default class Inbox extends View {
         .child(div().min_w(0).text_size(fz(11)).text_color(t.dim).child(MSG_ERR_HINT));
       return this.flatRow(t, `au-${id}`, top, true, this.msgAvatar(t, tint(t, e.leader), initial(who)), col, null);
     }
-    const ask = autoAsks(it);
     const gist = String(it.body ?? "").split("\n").map((x) => x.trim()).find((x) => /^[-*•]?\s*핵심\s*:/.test(x))?.replace(/^[-*•]?\s*핵심\s*:\s*/, "") ?? "";
     return h_flex().id(`au-${id}`).flex_none().min_w(0).pl((this.compact ? 8 : 14) + this.gutW() + (this.compact ? 8 : 10)).pr(14).pt(4).gap(6).items_center().text_size(fz(11)).text_color(t.dim)
-      .child(div().flex_none().child(ask ? "❓" : "⚙️"))
-      .child(div().min_w(0).truncate().child(`${who} ${ask ? "답 기다림" : "작업 멈춤"}${gist ? ` · ${gist}` : ""}`))
+      .child(div().flex_none().child("⚙️"))
+      .child(div().min_w(0).truncate().child(`${who} 작업 멈춤${gist ? ` · ${gist}` : ""}`))
       .when(Boolean(e.ms), (el) => el.child(div().flex_none().child(clock(e.ms))));
   }
 
@@ -8269,6 +8365,7 @@ export default class Inbox extends View {
             .child(this.sideTools(t, id, e.it.body, e.head ? 0 : e.it.ms))));
     }
     if (e.who === "fold") return this.foldRow(t, e, top);
+    if (this.inPane && isReply(e)) return this.reportReply(t, e, top, id); // #226 (F)
     if (isDoneCard(e)) return this.doneCard(t, e, top, id);
     if (isNotice(e)) {
       // #87: an announcement (완료·재개·중단·시작) is one centered red line, not a bubble. A click opens the whole report under it. The slide-in
@@ -8301,14 +8398,30 @@ export default class Inbox extends View {
     return this.flatRow(t, this.spot(e.s, e.it), top, e.head, this.msgAvatar(t, tint(t, e.leader), initial(shortName(e.leader))), col, e.it ? this.sideTools(t, id, "", e.head ? 0 : e.it.ms, this.threadLead(e.leader)) : null);
   }
 
+  // #226 (F): a leader's report drawn in a thread as the leader's plain reply: avatar, name, time, a small kind tag, then the report's words (its body,
+  // else its headline). 완료 keeps its card (doneCard); 결정 필요 / 최종 확인 요청 stay cards with buttons.
+  reportReply(t, e, top, id) {
+    const it = e.it;
+    const word = reportWord(it);
+    const head = noticeLine(it.head || it.lead || it.title);
+    const text = String(it.body ?? "").trim() || (head && head !== word ? head : "");
+    const col = v_flex().flex_1().min_w(0).gap(3)
+      .child(h_flex().min_w(0).gap(6).items_center()
+        .when(e.head, (el) => el.child(div().min_w(0).truncate().text_size(fz(12)).font_semibold().text_color(tint(t, e.leader)).child(shortName(e.leader))))
+        .when(e.head && Boolean(it.ms), (el) => el.child(this.headTime(t, it.ms)))
+        .child(this.tag(t, word, (KIND[it.kind] ?? KIND.other)[1])))
+      .when(Boolean(text), (el) => el.child(div().min_w(0).text_size(fz(12.5)).text_color(t.foreground).child(this.mdFolded(`rr-${id}`, text, t))));
+    return this.flatRow(t, this.spot(e.s, it), top, e.head, this.msgAvatar(t, tint(t, e.leader), initial(shortName(e.leader))), col, this.sideTools(t, id, text, e.head ? 0 : it.ms));
+  }
+
   // #171: the grey caret line that folds a run of old announcements ("작업 N개 · 중간 메시지 M개"); a click opens / closes it (per window, not saved).
   foldRow(t, e, top) {
     const flip = (_e, c) => { if (this.foldOpen.has(e.key)) this.foldOpen.delete(e.key); else this.foldOpen.add(e.key); c.notify(); };
     return h_flex().id(`fold-${tlId(e.key)}`).flex_none().px(14).pt(top).items_center()
       .child(h_flex().id(`fold-btn-${tlId(e.key)}`).gap(6).items_center().px(6).py(2).rounded(6).cursor_pointer().text_size(fz(11)).text_color(t.dim).hover((x) => x.text_color(t.foreground))
-        .on_mouse_down("left", stop).on_click(flip).tooltip(e.open ? "눌러서 접기" : "눌러서 이전 알림 펼치기")
+        .on_mouse_down("left", stop).on_click(flip).tooltip(e.open ? "눌러서 접기" : e.raw ? "눌러서 리더와 중재자가 주고받은 원문 보기" : "눌러서 이전 알림 펼치기")
         .child(div().flex_none().text_size(fz(9)).child(e.open ? "▾" : "▸"))
-        .child(div().min_w(0).truncate().child(foldLabel(e.n, e.m))));
+        .child(div().min_w(0).truncate().child(e.raw ? `에이전트 간 메시지 ${e.n}개` : foldLabel(e.n, e.m))));
   }
 
   // #171: a finished-work report as a bubble under the leader's avatar and name: blue "완료" tag, short task id, the one-line result. A click opens the whole report.

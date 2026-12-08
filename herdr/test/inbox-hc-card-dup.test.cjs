@@ -26,12 +26,12 @@ test("hcMatch: 종류 줄·전체 글이 맞으면 2, 낱말만 겹치면 1, 아
   assert.equal(I.hcSame(hc(T0, "시작", startBody).text, decision()), true); // hcSame은 그대로 겹침이면 참
 });
 
-test("timeline: 시작 줄이 결정 카드 자리를 빼앗지 않아 결정 필요 원문이 내 말풍선으로 나오지 않는다", () => {
+test("timeline: 시작 줄이 결정 카드 자리를 빼앗지 않아 결정 필요 원문이 내 말풍선으로 나오지 않는다 (#226 F: 시작 보고도 리더 답으로 나온다)", () => {
   const says = [hc(T0 + 2000, "시작", startBody), hc(T0 + 13000, "결정 필요", decBody)];
   const tl = I.timeline("devnotes", room(start(), decision()), says, [], [], T0 + 60000);
   assert.equal(meOf(tl).length, 0);
-  assert.deepEqual(tl.map((e) => e.who), [`l:${L}`]);
-  assert.equal(tl[0].it.kind, "decision");
+  assert.deepEqual(tl.map((e) => e.who), [`l:${L}`, `l:${L}`]);
+  assert.deepEqual(tl.map((e) => e.it.kind), ["start", "decision"]);
 });
 
 test("timeline: 시작 보고가 없어도 결정 필요 원문은 종류 줄로 결정 카드를 먼저 차지하고, 시작 줄만 남는다", () => {
