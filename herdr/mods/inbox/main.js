@@ -479,6 +479,30 @@ const DRAFT_GRACE_MS = 60000;
 function staleDrafts(keys, live, seen, now) {
   return [...keys].filter((k) => !live.has(k) && !(now - (seen.get(k) ?? 0) < DRAFT_GRACE_MS));
 }
+// #226: a Backspace (or Delete) that touched a mention chip takes the whole chip. `prev` / `next` are the box content ({text, tokens}) before and
+// after one change, `range` the cursor before it. When the change only removed text and the removed span overlaps a chip of `prev`, the result is
+// `prev` without the chip's whole range and its token entry (the other chips shifted), the cursor at the chip's start: {text, tokens, at, gone}.
+// null when nothing is to fix (no chip touched, or `next` already is that result). Pure; the host's own handling of a chip is not known here.
+function chipErase(prev, next, range = null) {
+  const a = String(prev?.text ?? ""), b = String(next?.text ?? "");
+  const toks = Array.isArray(prev?.tokens) ? prev.tokens.filter((x) => x?.range && x.range.end > x.range.start) : [];
+  const d = a.length - b.length;
+  if (!toks.length || !(d > 0)) return null;
+  let p = 0; while (p < b.length && a[p] === b[p]) p++;
+  let s = 0; while (s < b.length && a[a.length - 1 - s] === b[b.length - 1 - s]) s++;
+  const lo = Math.max(0, b.length - s), hi = p; // the removed span starts somewhere in [lo, hi] (repeated characters leave it open)
+  if (lo > hi) return null; // not one removed span: a replace, not a delete
+  const c = range && range.start === range.end ? Number(range.start) : NaN;
+  const st = c - d >= lo && c - d <= hi ? c - d : c >= lo && c <= hi ? c : hi; // a Backspace at the cursor, else a Delete, else the last place
+  const hit = toks.filter((x) => x.range.start < st + d && x.range.end > st);
+  if (!hit.length) return null;
+  const from = Math.min(st, ...hit.map((x) => x.range.start)), to = Math.max(st + d, ...hit.map((x) => x.range.end));
+  const text = a.slice(0, from) + a.slice(to);
+  const tokens = toks.filter((x) => !hit.includes(x)).map((x) => (x.range.start >= to ? { range: { start: x.range.start - (to - from), end: x.range.end - (to - from) }, token: x.token } : x));
+  const left = Array.isArray(next?.tokens) ? next.tokens.length : 0;
+  if (b === text && left === tokens.length) return null; // the box already took the whole chip
+  return { text, tokens, at: from, gone: to - from };
+}
 // #74: a draft mirror. Every change of a text box is copied (`mirror`: {text, content, range}); when the box comes back empty without the
 // person's own key press (`keyAt`, within DRAFT_KEY_MS) and without a clear of ours (which empties the mirror first), the text is put back.
 const DRAFT_KEY_MS = 1000;
@@ -491,7 +515,13 @@ const allSelected = (mirror) => {
   const r = mirror?.range, n = String(mirror?.text ?? "").length;
   return Boolean(r) && n > 0 && Math.min(r.start, r.end) <= 0 && Math.max(r.start, r.end) >= n;
 };
-const draftWiped = (mirror, value, keyAt, now) => Boolean(mirror) && [...String(mirror.text ?? "")].length > 1 && String(value ?? "") === "" && !(Number(now) - Number(keyAt) < DRAFT_KEY_MS) && !allSelected(mirror);
+// #226: a box whose text was one mention chip (plus spaces) that goes empty is the person's Backspace on the chip, not a wipe (the host may take a chip whole).
+const chipOnly = (mirror, value) => {
+  if (String(value ?? "") !== "") return false;
+  const a = String(mirror?.content?.text ?? ""), toks = Array.isArray(mirror?.content?.tokens) ? mirror.content.tokens : [];
+  return toks.some((x) => x?.range && x.range.end > x.range.start && a.slice(0, x.range.start).trim() === "" && a.slice(x.range.end).trim() === "");
+};
+const draftWiped = (mirror, value, keyAt, now) => Boolean(mirror) && [...String(mirror.text ?? "")].length > 1 && String(value ?? "") === "" && !(Number(now) - Number(keyAt) < DRAFT_KEY_MS) && !allSelected(mirror) && !chipOnly(mirror, value);
 // #66 (draft per room): the unsent chat text each room holds while another room is shown. `cur` = what the box holds now {text, content, range, pics};
 // leaving `from` stores it there (nothing to keep = the room's entry goes), arriving at `to` takes that room's entry out (it is the box again) and
 // returns it as `load` (null = an empty box). A room that was left empty keeps no entry; the map is capped (oldest dropped). Pure (no mutation of `map`).
@@ -3141,6 +3171,7 @@ export default class Inbox extends View {
       let value = "";
       try { value = this.chat.value(); } catch {}
       if (this.guard("chat", this.chat, value)) return; // the box was emptied behind the person's back: the text is back, nothing else to do
+      value = this.chipCut(value, c); // #226: a Backspace that touched a chip took the whole chip (before keep() replaces the mirror it compares with)
       this.keep("chat", this.chat, value);
       const prev = this.lastValue;
       const brk = strayAt(prev, value); // #83: the widget put a line break at the cursor
@@ -3507,6 +3538,25 @@ export default class Inbox extends View {
     this.keep("chat", this.chat);
     this.settleAt = Date.now();
     this.diag(`draft: room switched, ${r.load ? `restored ${String(r.load.text).length} chars` : "empty box"}`);
+  }
+  // #226: Backspace right after a mention chip. The box keeps a chip as a token over its text; a Backspace that took only part of that text (or left
+  // the token entry behind) is finished here: the chip's whole range and its token go in one step and the cursor sits where the chip began
+  // (chipErase, against the mirror of the last change). A box that a Backspace emptied of its one chip is not put back either (chipOnly in draftWiped).
+  // Returns the box text after the fix. The key itself never reaches inputKey (the widget's Backspace binding stops it), so this works from the change.
+  chipCut(value, c) {
+    const m = this.mirror?.get("chat");
+    if (!m?.content?.tokens?.length) return value;
+    let now = null;
+    try { now = this.chat.content(); } catch { return value; }
+    const cut = chipErase(m.content, now, m.range);
+    if (!cut) return value;
+    this.diag(`chip: Backspace took the whole mention chip (${cut.gone} chars)`, c);
+    this.mirror.delete("chat"); // the write below is the mod's own, not a loss
+    try {
+      this.chat.set_value(cut.tokens.length ? { text: cut.text, tokens: cut.tokens } : cut.text);
+      this.chat.set_selected_range({ start: cut.at, end: cut.at });
+    } catch {}
+    try { return this.chat.value(); } catch { return cut.text; }
   }
   wipe(key, st) {
     this.mirror.delete(key);
