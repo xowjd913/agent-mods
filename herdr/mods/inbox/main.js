@@ -6971,11 +6971,9 @@ export default class Inbox extends View {
       .border(1).border_color(t.border).text_color(t.muted).hover((x) => x.bg(t.hover).text_color(t.foreground)).on_mouse_down("left", stop)
       .on_click((_e, c) => { this.holdReading(); this.toggleOpen(s, it); this.reveal(this.spot(s, it)); c.notify(); }).child(on ? "접기" : "자세히");
     const toggle = it.long && !view ? mkToggle(open) : dplan?.foldable ? mkToggle(dopen) : null;
-    // #225: a flat bordered card; a card that waits on the person gets a 3px red bar at its left (the row inside keeps the card's width)
-    const box = v_flex().min_w(0).px(12).py(8).gap(6).text_size(fz(12.5)).text_color(t.foreground);
-    const card = h_flex().min_w(0).rounded(8).bg(t.raised).border(1).border_color(accent ? accent + "55" : t.border).overflow_hidden()
-      .when(Boolean(accent), (el) => el.child(div().flex_none().w(3).bg(accent)))
-      .child(box.flex_1());
+    // #225: a flat bordered card; a card that waits on the person gets a 3px red bar at its left (the row inside keeps the card's width).
+    // An element is single-use: once a parent takes it, it cannot change. So the box is filled first and the card takes it last.
+    const box = v_flex().min_w(0).px(12).py(8).gap(6).text_size(fz(12.5)).text_color(t.foreground).flex_1();
     const headline = it.head || it.lead || it.title;
     box.child(div().min_w(0).child(this.heading_text(t, `${id}-h`, it.headHtml, 16)));
     if (view) box.child(this.decisionBody(t, s, it, view, id, a, poRec));
@@ -6988,7 +6986,9 @@ export default class Inbox extends View {
         .child(div().flex_1())
         .when(Boolean(toggle), (el) => el.child(toggle)));
     }
-    return card;
+    return h_flex().min_w(0).rounded(8).bg(t.raised).border(1).border_color(accent ? accent + "55" : t.border).overflow_hidden()
+      .when(Boolean(accent), (el) => el.child(div().flex_none().w(3).bg(accent)))
+      .child(box);
   }
 
   // #157: the option the PO recommended in its chat after this open decision report (one question only; several questions pick per group).
