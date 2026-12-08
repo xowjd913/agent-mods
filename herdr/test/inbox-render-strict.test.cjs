@@ -1,0 +1,186 @@
+// #226: main.js drawn for real on a strict fake of the UI runtime. The runtime treats elements as single-use values: once an element is
+// given to a parent (child / children / any method that takes an element) it is consumed, and any later call on it throws
+// "element `v_flex` was already added to a parent; elements are single-use values". The other render tests use one loose Proxy for
+// every element, so a parent built with `card.child(box)` and then filled with `box.child(...)` passed there and broke every report card
+// in the installed app (a channel room and a thread opened from 받은함 drew nothing).
+// The fixture is a copy of a real herdr-mods channel: one leader log (lead-agent-templates: start, decision with options, auto, answered,
+// verify) and the channel's PO log (neutral lines written for the test), read by the real collector (inbox.cjs) through load().
+const test = require("node:test");
+const assert = require("node:assert/strict");
+const fs = require("node:fs");
+const path = require("node:path");
+const { execFileSync } = require("node:child_process");
+
+const MAIN = fs.readFileSync(path.join(__dirname, "../mods/inbox/main.js"), "utf8");
+const ROOT = path.join(__dirname, ".."); // appHome(): HELPER() = <ROOT>/mods/inbox/inbox.cjs
+const FIX = path.join(__dirname, "fixtures/render-herdr-mods");
+
+// ---- the strict element fake
+const STATE = new WeakMap(); // element proxy -> {tag, added}
+const single = (tag) => new Error(`element \`${tag}\` was already added to a parent; elements are single-use values`);
+function adopt(a) {
+  if (Array.isArray(a)) { a.forEach(adopt); return; }
+  const st = a && (typeof a === "object" || typeof a === "function") ? STATE.get(a) : null;
+  if (!st) return;
+  if (st.added) throw single(st.tag);
+  st.added = true;
+}
+function el(tag, log) {
+  const st = { tag, added: false };
+  log.push(st);
+  const p = new Proxy(function () {}, {
+    get(_t, k) {
+      if (k === Symbol.toPrimitive) return () => `[${tag}]`;
+      if (k === "then") return undefined;
+      return (...args) => {
+        if (st.added) throw single(tag);
+        if (k === "when") return args[0] ? args[1](p) : p; // the callback gets this element and returns it (or a chain from it)
+        args.forEach(adopt);
+        return p;
+      };
+    },
+  });
+  STATE.set(p, st);
+  return p;
+}
+const loose = new Proxy(function () {}, { get: (_t, k) => (k === Symbol.toPrimitive ? () => "" : k === "then" ? undefined : loose), apply: () => loose, construct: () => loose });
+
+// the live terminals: the channel's PO and its leader (the hub labels the collector and poList read)
+const TERMS = [
+  { name: "po-herdr-mods", address: "1:po", title: "PO · herdr-mods", labels: { role: "po", po: "herdr-mods" }, status: "idle", where: "herdr-mods / PO · herdr-mods" },
+  { name: "lead-agent-templates", address: "t1kn", parent: "1:po", title: "lead-agent-templates", labels: { role: "leader" }, status: "idle" },
+];
+// the same, with the leader waiting on the person (its last report, a 검증 요청, stays a card in the room and in the thread)
+const WAITING = [
+  TERMS[0],
+  { ...TERMS[1], labels: { role: "leader", wait: "verify" } },
+];
+function loadInbox(log, mode, terms = TERMS) {
+  const store = new Map();
+  const mk = (tag) => () => el(tag, log);
+  const factory = (tag) => new Proxy(function () {}, { get: (_t, k) => (k === "then" ? undefined : () => el(tag, log)), apply: () => el(tag, log) });
+  class View {}
+  const exec = (cmd, args) => {
+    if (cmd === "node" && args?.[0] === path.join(ROOT, "mods/inbox/inbox.cjs")) {
+      const stdout = execFileSync("node", args, { env: { ...process.env, HERDR_INBOX_DIR: FIX }, encoding: "utf8", maxBuffer: 64 << 20 });
+      return Promise.resolve({ code: 0, stdout, stderr: "" });
+    }
+    return Promise.resolve({ code: 1, stdout: "", stderr: "not in the test" });
+  };
+  const mods = {
+    "gpui-kit": { View, div: mk("div"), svg: mk("svg"), image: mk("image") },
+    "./newspace.js": { newSpaceArgs: () => null, reopenSpaceArgs: () => null, withAccount: (a) => a, PICK_FOLDER: [] },
+    "gpui-base": { v_flex: mk("v_flex"), h_flex: mk("h_flex"), TextView: factory("TextView"), Input: factory("Input"), Textarea: factory("Textarea"), InputState: loose, TextareaState: loose, ScrollHandle: loose },
+    herdr: {
+      settings: () => ({}), theme: () => ({}), exec, appHome: () => ROOT, checking: () => false, window: () => ({ platform: "macos" }), run: loose, hc: () => Promise.resolve({}), layout: () => null, layouts: () => [],
+      terminals: () => terms, panes: () => [], focused: () => null, setBadge: () => {}, shared: (k) => store.get(k), setShared: (k, v) => store.set(k, v), props: () => ({ mode }),
+      openOverlay: () => {}, closeOverlay: () => {}, watchFolder: () => {}, pickFiles: () => Promise.resolve([]), home: () => "/nonexistent-home", readTextFile: () => Promise.resolve(""), spaces: () => [],
+    },
+  };
+  let src = MAIN.replace(/^import \{([^}]*)\} from "([^"]+)";/gm, (_m, names, mod) => `const {${names}} = __mods[${JSON.stringify(mod)}];`);
+  src = src.replace("export default class Inbox", "class Inbox") + "\nreturn Inbox;";
+  return { Inbox: new Function("__mods", `"use strict";\n${src}`)(mods), store };
+}
+function makeCx() {
+  const jobs = [];
+  const base = { jobs, notify() {}, stop_propagation() {}, write_to_clipboard() {}, bind_keys: (l) => l.length, timer: { every() {}, after() {} }, spawn(fn) { const p = Promise.resolve().then(() => fn(cx)); jobs.push(p); return p; } };
+  const any = new Proxy(function () {}, { get: () => any, apply: () => any });
+  const cx = new Proxy(base, { get: (t, k) => (k in t ? t[k] : any) });
+  return cx;
+}
+async function ready(mode, terms) {
+  const log = [];
+  const { Inbox, store } = loadInbox(log, mode, terms);
+  const d = new Inbox();
+  const cx = makeCx();
+  d.init({}, cx);
+  d.load(cx);
+  await Promise.all(cx.jobs);
+  assert.ok(d.data?.leaders?.length, `the collector read the fixture (${d.error ?? ""})`);
+  return { d, cx, log, store };
+}
+// counts the report cards drawn: every one goes through bubble()
+function countBubbles(d) {
+  const n = { v: 0 };
+  const orig = d.bubble.bind(d);
+  d.bubble = (...a) => { n.v++; return orig(...a); };
+  return n;
+}
+
+test("strict fake: giving an element to a parent consumes it", () => {
+  const log = [];
+  const a = el("v_flex", log), b = el("h_flex", log);
+  b.child(a);
+  assert.throws(() => a.child(el("div", log)), /element `v_flex` was already added to a parent; elements are single-use values/);
+  assert.throws(() => el("div", log).child(a), /already added/);
+});
+
+test("herdr-mods channel (UI mode): the room's report cards draw through full -> entryRow -> bubble on the single-use runtime", async () => {
+  const { d, cx, store } = await ready("main", WAITING);
+  store.set("inbox.po", "herdr-mods");
+  d.nav = { ...d.nav, section: "channel", channel: "herdr-mods", thread: null };
+  const v = d.view();
+  assert.equal(v.pick, "herdr-mods");
+  const n = countBubbles(d);
+  d.render(cx);
+  assert.ok(n.v >= 1, `report cards drawn through bubble: ${n.v}`);
+});
+
+test("herdr-mods channel, whole history (전체, every report a card): every entry row draws", async () => {
+  const { d, cx, store } = await ready("main");
+  store.set("inbox.po", "herdr-mods");
+  const v = d.view();
+  const t = {};
+  const n = countBubbles(d);
+  for (const e of v.raw) d.entryRow(t, e, v, cx);
+  assert.ok(n.v >= 3, `report cards drawn through bubble: ${n.v}`);
+});
+
+test("a thread opened from 받은함 (UI mode): clicking the leader's row draws its thread", async () => {
+  const { d, cx, store } = await ready("main");
+  store.set("inbox.po", "herdr-mods");
+  d.nav = { section: "inbox", channel: null, thread: null };
+  d.render(cx); // the Inbox view itself
+  const rows = d.inboxThreads(d.view());
+  const r = [...rows.rows, ...rows.past].find((x) => x.lead === "lead-agent-templates");
+  assert.ok(r, "the leader has a row in 받은함");
+  d.openInboxItem(r, cx); // the row's own click handler
+  assert.equal(d.nav.thread, "lead-agent-templates");
+  const n = countBubbles(d);
+  d.render(cx);
+  assert.ok(n.v >= 1, `the thread's report cards drawn through bubble: ${n.v}`);
+});
+
+test("terminal mode -> 대화 (UI mode): the first render of a fresh chat view draws", async () => {
+  // layout.switch to `<name>-ui` makes a new main-area view: it draws once before the first load, then with the data
+  const log = [];
+  const { Inbox, store } = loadInbox(log, "main", WAITING);
+  store.set("inbox.po", "herdr-mods");
+  const d = new Inbox();
+  const cx = makeCx();
+  d.init({}, cx);
+  d.render(cx);
+  d.load(cx);
+  await Promise.all(cx.jobs);
+  assert.ok(d.data?.leaders?.length, "the collector read the fixture");
+  const n = countBubbles(d);
+  d.render(cx);
+  assert.ok(n.v >= 1, `report cards drawn through bubble: ${n.v}`);
+});
+
+test("the dock / window copy (no UI mode): the room draws", async () => {
+  const { d, cx, store } = await ready("window");
+  store.set("inbox.po", "herdr-mods");
+  const n = countBubbles(d);
+  d.render(cx);
+  assert.ok(n.v >= 1, `report cards drawn through bubble: ${n.v}`);
+});
+
+test("every UI-mode section (channel, 에이전트, 받은함) draws on the single-use runtime", async () => {
+  const { d, cx, store } = await ready("main", WAITING);
+  store.set("inbox.po", "herdr-mods");
+  for (const section of ["channel", "agents", "inbox"]) {
+    d.nav = { section, channel: section === "channel" ? "herdr-mods" : null, thread: null };
+    d.render(cx);
+  }
+});
