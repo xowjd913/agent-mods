@@ -124,8 +124,8 @@ test("#93 거절: 입력창에 글이 있으면, 입력창을 못 찾으면, 화
   await refused({ screen: "● working…\n" }, /입력창을 화면에서 찾지 못해/);
   await refused({ read: { code: 1, stdout: "", stderr: "x" } }, /화면을 읽지 못해/);
 });
-test("#93 거절: UI 모드·@멘션·그림·빈 명령·여러 줄·열린 칸 없음", async () => {
-  await refused({ mained: true }, /UI 모드/);
+test("#93 거절: 대화 화면·@멘션·그림·빈 명령·여러 줄·열린 칸 없음", async () => {
+  await refused({ mained: true }, /대화 화면/);
   await refused({}, /@멘션/, [{ text: "!ls", to: ["lead"] }]);
   await refused({}, /그림/, [{ text: "!ls", to: [] }, [{ path: "/x.png" }]]);
   await refused({ text: "!" }, /명령이 없어/, [{ text: "!", to: [] }]);
@@ -179,11 +179,11 @@ const resendRefused = async (opts, why, { read = true } = {}) => {
   return log;
 };
 
-test("#93 다시 보내기 거절: PO가 일하는 중·질문 중, 칸이 닫힘, UI 모드면 화면을 읽기 전에 막고 기록은 그대로", async () => {
+test("#93 다시 보내기 거절: PO가 일하는 중·질문 중, 칸이 닫힘, 대화 화면면 화면을 읽기 전에 막고 기록은 그대로", async () => {
   await resendRefused({ status: "working" }, /일하는 중이거나 질문 중/, { read: false });
   await resendRefused({ status: "blocked" }, /일하는 중이거나 질문 중/, { read: false });
   await resendRefused({ panes: [] }, /화면에 열려 있지 않아/, { read: false });
-  await resendRefused({ mained: true }, /UI 모드/, { read: false });
+  await resendRefused({ mained: true }, /대화 화면/, { read: false });
 });
 test("#93 다시 보내기 거절: 입력창에 글이 있거나 입력창이 없거나 화면을 못 읽으면 붙여 넣지 않고 상태를 되돌린다", async () => {
   const a = await resendRefused({ screen: TYPED }, /입력창이 비어 있지 않아/);
@@ -352,7 +352,7 @@ const realSend = (raw, { known = [], mained = false, cache = [] } = {}) => {
   return { log, known };
 };
 
-test("#212 sendChat: /cost 같은 내장 명령도 막지 않고 deliver로 가며, UI 모드에서는 터미널 보기를 연다", () => {
+test("#212 sendChat: /cost 같은 내장 명령도 막지 않고 deliver로 가며, 대화 화면에서는 터미널 보기를 연다", () => {
   const ui = realSend("/cost", { mained: true });
   assert.equal(ui.log.deliver.length, 1);
   assert.equal(ui.log.deliver[0].line, "/cost");

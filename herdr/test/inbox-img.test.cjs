@@ -432,9 +432,9 @@ test("main.js: the pending-question card scrolls inside a max height; the pointe
   assert.match(MAIN, /console\.log\(`\[inbox\] selection/);
 });
 
-test("main.js: spacing between chat rows (same sender 8, new sender 18) and bubble padding 12x9", () => {
+test("main.js: spacing between chat rows (same sender 8, new sender 18) and card padding 12x8", () => {
   assert.match(MAIN, /const top = e\.head \? 18 : 8/);
-  assert.ok((MAIN.match(/px\(12\)\.py\(9\)\.gap\(6\)\.rounded\(12\)/g) || []).length >= 2);
+  assert.match(MAIN, /const box = v_flex\(\)\.min_w\(0\)\.px\(12\)\.py\(8\)\.gap\(6\)/); // #225: flat cards, padding 12x8
 });
 
 // diag.log: a small capped 0600 file of selection/pointer events for the leader (ids and lengths only).

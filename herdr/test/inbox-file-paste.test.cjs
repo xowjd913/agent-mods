@@ -440,7 +440,7 @@ test("#179 the drop target is the whole chat area, and the answer box stops the 
   const near = MAIN.slice(area, area + 400);
   assert.match(near, /\.on_drop\(\(ev, c\) => this\.dropPics\(ev\?\.paths, c\)\)/);
   assert.equal((MAIN.match(/\.on_drop\(\(ev, c\) => this\.dropPics\(ev\?\.paths, c\)\)/g) ?? []).length, 1, "one room-level drop handler");
-  const built = MAIN.slice(area, MAIN.indexOf(".child(this.chatBox(t, v));", area));
+  const built = MAIN.slice(area, MAIN.indexOf(".child(this.chatBox(t, v)));", area));
   assert.match(built, /\.child\(listBox\)/, "the message list sits inside the area");
   assert.doesNotMatch(built, /roomList|rooms\(/, "the room list is outside it");
   assert.match(MAIN, /\.on_drop\(\(ev, c\) => \{ try \{ c\.stop_propagation\(\); \} catch \{\} return this\.dropPics\(ev\?\.paths, c, s\.leader\); \}\)/);

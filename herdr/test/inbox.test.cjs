@@ -144,7 +144,7 @@ test("main.js: deliver — 막힌 PO(blocked)는 붙여넣기만, 칸 없는 PO�
   assert.match(send, /\(r2\) => \{ this\.clearBox\(a, r2, sent\); \}/);
 });
 
-test("main.js: 보내도 UI 모드는 닫히지 않고(Dock·창·페인), 페인이면 Enter 뒤에 키보드를 돌려준다", () => {
+test("main.js: 보내도 대화 화면는 닫히지 않고(Dock·창·페인), 페인이면 Enter 뒤에 키보드를 돌려준다", () => {
   const src = mainSrc();
   const send = methodOf(src, "  send(a, text, cx, kind = \"answer\") {", "  clearBox(a");
   const chat = methodOf(src, "  sendChat(c) {", "  // The chat footer");
@@ -404,11 +404,11 @@ test("dockTarget: 포커스가 리더면 그 옆, 아니면 탭의 가장 새 �
   assert.deepEqual(I.dockTarget(here.filter((p) => p.pane === "p3"), { pane: "p3" }, terms), { action: "split", pane: "p3" }); // 리더 없음
   assert.deepEqual(I.dockTarget([{ pane: "p9", mod: "x", focused: true }], { pane: "p9" }, []), { action: "split", pane: "p9" }); // 터미널 아닌 페인도 마지막 후보
   assert.deepEqual(I.dockTarget([], null, terms), { action: "split" }); // 기준이 없으면 인자 없이
-  // 이 탭에 이미 UI 모드 페인이 있으면 새로 만들지 않고 그쪽으로
+  // 이 탭에 이미 대화 화면 페인이 있으면 새로 만들지 않고 그쪽으로
   const had = [...here, { pane: "p7", mod: "inbox", terminal: null, focused: false }];
   assert.deepEqual(I.dockTarget(had, { pane: "p3" }, terms), { action: "focus", pane: "p7" });
   assert.deepEqual(I.dockTarget(had.concat({ pane: "p8", mod: "prs" }), { pane: "p1" }, terms), { action: "focus", pane: "p7" });
-  // 다른 mod 페인(prs)은 UI 모드로 세지 않는다
+  // 다른 mod 페인(prs)은 대화 화면로 세지 않는다
   assert.deepEqual(I.dockTarget([...here, { pane: "p8", mod: "prs" }], { pane: "p3" }, terms), { action: "split", pane: "p2" });
   // 잘못된 입력도 던지지 않는다
   assert.deepEqual(I.dockTarget(null, undefined, null), { action: "split" });
@@ -428,7 +428,7 @@ test("main.js: 페인 모드: 같은 메신저 화면, 자기 제목줄을 쓰�
   assert.match(open, /if \(this\.windowed\) \{ try \{ closeOverlay/); // 창에서 열면 창을 닫는다
   assert.ok(!/hc send|hc\(/.test(open));
   // 머리줄: 페인은 제목·옆에 열기가 없고(페인 머리줄·이미 페인), 닫기 버튼도 만들지 않는다
-  assert.match(src, /\.when\(!this\.paned \|\| this\.mained, \(el\) => el\.child\(div\(\)\.text_size\(fz\(15\)\)[^\n]*UI 모드/); // 페인은 자기 제목줄이 있고, UI 모드 main 칸은 없어서 제목을 그린다
+  assert.match(src, /\.when\(!this\.paned \|\| this\.mained, \(el\) => el\.child\(div\(\)\.text_size\(fz\(15\)\)[^\n]*대화/); // 페인은 자기 제목줄이 있고, 대화 화면 main 칸은 없어서 제목을 그린다
   assert.match(src, /\.when\(!this\.paned, \(el\) => el\.child\(this\.button\(t, "inbox-beside", "옆에 열기"/);
   assert.match(src, /\.when\(this\.windowed, \(el\) => el\.child\(div\(\)\.id\("inbox-close"\)/);
   // 갱신·뱃지: 창과 페인은 5초(페인은 그려지는 동안만), Dock만 30초, 뱃지는 창만 건너뛴다
@@ -456,7 +456,7 @@ test("main.js: 방 목록과 방 칸이 행의 전체 높이를 채운다(타임
   assert.match(src, /id\("po-rooms"\)\.flex_none\(\)\.w\(SLIM_W\)\.h_full\(\)/);
   // the timeline itself keeps taking the rest of the column above the pinned chat box
   assert.match(src, /id\("inbox-list"\)[^\n]*\.flex_1\(\)\.min_h\(0\)/);
-  assert.match(src, /\.child\(listBox\)\s*\n\s*\.when\(Boolean\(panel\), \(el\) => el\.child\(panel\)\)\s*\n\s*\.when\(Boolean\(rrow\), \(el\) => el\.child\(rrow\)\)\s*\n\s*\.child\(this\.chatBox\(t, v\)\)/);
+  assert.match(src, /\.child\(listBox\)\s*\n\s*\.when\(Boolean\(panel\), \(el\) => el\.child\(panel\)\)\s*\n\s*\.when\(Boolean\(rrow\), \(el\) => el\.child\(rrow\)\)\s*\n\s*\.when\(!\(this\.mained && this\.threadBeside\(\)\), \(el\) => el\.child\(this\.chatBox\(t, v\)\)\)/);
 });
 
 test("답함 표시: 실제 lead-sched-acct 순서(결정·답, 확인·답, 결정·답)는 모두 답함이고 열린 것이 없다", () => {
@@ -522,7 +522,7 @@ test("메신저 창: 방 목록·타임라인·인라인 버튼·답함 표시 �
   assert.match(src, /\.child\(strip \? room : h_flex\(\)\.flex_1\(\)\.min_h\(0\)\.items_stretch\(\)/);
   assert.match(src, /\.when\(strip, \(el\) => el\.child\(this\.picker\(t, v\)\)\)/); // 좁은 창은 위쪽 띠
   assert.match(src, /const WIDE_MIN = 520/);
-  assert.match(src, /e\.who === "me"[\s\S]*items_end\(\)/); // 내 글은 오른쪽
+  assert.match(src, /e\.who === "me"[\s\S]*this\.msgAvatar\(t, t\.working, "나"\)/); // 내 글도 같은 납작한 줄(#225)
   assert.match(src, /this\.circle\(t, color, letter\)|circle\(t, color, letter\) \{/);
   assert.match(src, /채팅 없음/); // PO 모름 방에는 채팅 상자가 없다
   assert.match(src, /const none = v\.pick === PO_OTHER/); // 같은 자리에 그리고 안내 줄만 바뀐다(#74)
@@ -1050,7 +1050,7 @@ test("main.js: 채팅 입력은 Textarea, Enter는 붙여넣고 hc keys enter까
   assert.match(src, /import \{[^}]*\bhc\b[^}]*\} from "herdr"/);
 });
 
-test("main.js: 창은 고른 PO 하나만 보이고(카드·보고·@ 목록·채팅 대상·PO 답글), 이름은 'UI 모드'다", () => {
+test("main.js: 창은 고른 PO 하나만 보이고(카드·보고·@ 목록·채팅 대상·PO 답글), 이름은 '대화 화면'다", () => {
   const src = fs.readFileSync(path.join(__dirname, "../mods/inbox/main.js"), "utf8").replace(/\r\n/g, "\n");
   assert.match(src, /const PICK_KEY = "inbox\.po"/);
   assert.match(src, /choosePick\(pos, last, hasOther\)/);
@@ -1060,7 +1060,7 @@ test("main.js: 창은 고른 PO 하나만 보이고(카드·보고·@ 목록·�
   assert.match(src, /poData\[id\]/); // PO 답글도 그 방의 것만
   assert.match(src, /po: v\.pick, kind: "chat" \}/); // 보낸 글에 PO를 적어 둔다
   assert.match(src, /setShared\(PICK_KEY, id\)/);
-  assert.match(src, /child\("UI 모드"\)/);
+  assert.match(src, /child\("대화"\)/);
   assert.ok(!/받은편지함/.test(src));
   // 배지·탭 개수는 PO와 상관없이 기다리는 리더 전부
   const badge = src.slice(src.indexOf("  badge() {"), src.indexOf("  // The \"pasted into the PO\""));
@@ -1141,7 +1141,7 @@ test("decisionOptions: 번호와 콜론 사이의 (추천) 표시도 선택지�
   assert.deepEqual(I.decisionOptions("1안(보류): 가\n2안: 나"), { options: [1, 2], recommended: 0 }); // 추천 표시가 아니면 선택지만
   assert.deepEqual(I.decisionOptions("1안: 가\n2안: 나\n추천: 2안"), { options: [1, 2], recommended: 2 }); // 기존 추천 줄은 그대로
   // 화면에 찍힌 그대로(PR #78 결정 카드)
-  assert.deepEqual(I.decisionOptions('어느 쪽 이름을 바꿀까요?\n1안(추천): 전체로 바꾸는 버튼을 "전체 화면"으로 (탭은 "UI 모드" 그대로)\n2안: 탭을 "UI 칸"으로\n3안: 둘 다 그대로'), { options: [1, 2, 3], recommended: 1 });
+  assert.deepEqual(I.decisionOptions('어느 쪽 이름을 바꿀까요?\n1안(추천): 전체로 바꾸는 버튼을 "전체 화면"으로 (탭은 "대화 화면" 그대로)\n2안: 탭을 "UI 칸"으로\n3안: 둘 다 그대로'), { options: [1, 2, 3], recommended: 1 });
 });
 
 test("decisionOptions: 다른 형식은 추측하지 않는다(A:, 1), ①, 번호 목록, 4안, 문장 중간)", () => {
@@ -1256,10 +1256,9 @@ test("main.js: 모든 데스크 보내기는 deliver 한 곳에서 한 번만 �
   assert.ok(!/answerLine\([^)]*\)[^;]*kind: "chat"/.test(src));
   // 모양: 내 것은 오른쪽(items_end/justify_end)·강조색 채움, 시간은 말풍선 왼쪽; 남의 것은 말풍선 오른쪽 아래에 시간
   const row = methodOf(src, "  entryRow(t, e, v, cx) {", "  render(cx)");
-  assert.match(row, /justify_end\(\)/);
-  assert.match(row, /bg\(t\.working \+ "33"\)/);
-  assert.match(row, /\.child\(this\.sideTools\(t, id, e\.text, e\.ms\)\)\s*\n\s*\.child\(v_flex\(\)\.flex_none\(\)\.w\(width\)\.max_w\(cap \?\? "75%"\)/); // 내 말풍선: 시간이 말풍선 앞(왼쪽), 폭은 글에서 정한다
-  assert.match(row, /items_end\(\)\s*\n\s*\.child\(div\(\)\.flex_1\(\)\.min_w\(0\)\.max_w\(this\.capOf\(\) \?\? "75%"\)\.px\(12\)/); // PO: 말풍선 뒤(오른쪽)에 시간
+  assert.match(row, /this\.flatRow\(t, id, top, e\.head, this\.msgAvatar\(t, t\.working, "나"\), col, this\.sideTools\(t, id, e\.text, e\.head \? 0 : e\.ms\)\)/); // 내 글: 아바타 · 글 · 시간(#225 납작한 줄; 첫 줄은 이름 옆, 이어진 줄은 오른쪽 끝, #226), 폭은 글에서 정한다
+  assert.match(row, /v_flex\(\)\.flex_none\(\)\.w\(width\)\.max_w\(cap \?\? "75%"\)/);
+  assert.match(row, /this\.flatRow\(t, `po-\$\{id\}`, top, e\.head, this\.msgAvatar\(t, t\.working, "P"\), col, this\.sideTools\(t, id, e\.text, e\.head \? 0 : e\.ms\)\)/); // PO: 같은 줄, 시간은 첫 줄이면 이름 옆(headTime), 이어진 줄이면 오른쪽 끝
   assert.match(row, /mineNote\(e\.status, blockedNow, age\)/);
   assert.ok(!/clock\(it\.ms\)/.test(methodOf(src, "  nameRow(t,", "  // What a waiting leader"))); // 머리줄에서 시간이 빠졌다
 });
@@ -2933,7 +2932,7 @@ test("restartDraft: 이 방에 데스크가 붙여 넣기만 한 글(held/noente
   assert.match(I.restartConfirm(0, 0), /입력칸은 비어 있어야/);
 });
 
-test('UI 모드(#59): inbox mode "main"은 페인처럼 전체 메신저 화면이고, 터미널 모드로 돌아가는 버튼은 <기본>-ui에서만 기본 레이아웃으로 바꾼다', () => {
+test('대화 화면(#59): inbox mode "main"은 페인처럼 전체 메신저 화면이고, 터미널 모드로 돌아가는 버튼은 <기본>-ui에서만 기본 레이아웃으로 바꾼다', () => {
   const src = fs.readFileSync(path.join(__dirname, "..", "mods", "inbox", "main.js"), "utf8");
   assert.match(src, /this\.mained = mode === "main";/);
   assert.match(src, /this\.paned = mode === "pane" \|\| this\.mained;/);
@@ -2945,17 +2944,19 @@ test('UI 모드(#59): inbox mode "main"은 페인처럼 전체 메신저 화면�
   assert.match(tabs, /layout\.switch/);
 });
 
-test('UI 모드 전환 버튼: 터미널 모드에서는 "전체 화면", 전체 화면에서는 "터미널 모드"이고, 패널을 여는 탭만 "UI 모드"다(#77)', () => {
+test('대화 들어가는 길은 하나(#225): 전체 화면 레이아웃이 있으면 "대화" 버튼(알림 수 포함)이 전체 화면으로 바꾸고 그 화면에서는 "터미널 모드", 없으면 "대화"가 Dock을 연다', () => {
   const tabs = fs.readFileSync(path.join(__dirname, "..", "mods", "tabs-mine", "main.js"), "utf8");
-  assert.match(tabs, /\.child\(modeTarget\(\)\?\.ui \? "터미널 모드" : "전체 화면"\)/);
-  assert.match(tabs, /panelButton\("inbox-board", "UI 모드"/);
-  assert.equal((tabs.match(/"UI 모드"/g) || []).length, 1); // 같은 이름의 버튼이 둘이 되지 않게
-  assert.match(tabs, /UI 모드를 전체 화면으로 씁니다/);
+  assert.match(tabs, /\.child\(modeTarget\(\)\?\.ui \? "터미널 모드" : "대화"\)/);
+  assert.match(tabs, /enabled\.includes\("inbox-board"\) && !modeTarget\(\), el => el\.child\(panelButton\("inbox-board", "대화"/); // Dock only without a full view
+  assert.match(tabs, /!modeTarget\(\)\?\.ui && this\.inboxWaiting\(\) > 0/); // the badge rides on the switch
+  assert.doesNotMatch(tabs, /"전체 화면"\)/); // no second chat button
+  assert.match(tabs, /대화 화면을 전체 화면으로 씁니다/);
   assert.match(tabs, /"mode-switch"/); // id는 그대로
+  assert.ok(tabs.indexOf('"mode-switch"') < tabs.indexOf('"settings-open"')); // sits where "대화" was, before 설정
 });
 
-// ---- UI 모드(main): 터미널 칸이 없으므로 PO 터미널 주소로 보낸다 (review-59 R1 P2)
-test("main.js: UI 모드(mained)의 deliver는 칸·포커스·클립보드 없이 hc send(터미널 주소)로 보내고, 터미널 모드 경로는 그대로다", () => {
+// ---- 대화 화면(main): 터미널 칸이 없으므로 PO 터미널 주소로 보낸다 (review-59 R1 P2)
+test("main.js: 대화 화면(mained)의 deliver는 칸·포커스·클립보드 없이 hc send(터미널 주소)로 보내고, 터미널 모드 경로는 그대로다", () => {
   const src = mainSrc();
   const del = deliverOf(src);
   const by = methodOf(src, "  deliverByAddress(po, text, c, rec, ok, id) {", "  // Gives the keyboard back after a send");
@@ -3541,4 +3542,11 @@ test("#206 모든 계정: main.js는 계정이 있을 때만 계정별 줄을 �
   assert.match(src, /if \(this\.usageSegs\?\.length\) return withCost\(this\.usageAllLine\(t, this\.usageSegs, acct\)\);\n\s*if \(rows === undefined\)/);
   assert.match(src, /usageAllLine\(t, segs, acct\) \{/);
   assert.match(src, /\.tooltip\(usageAccountsTip\(/);
+});
+
+test("#226: 첫 줄(머리줄)의 시각은 이름 바로 옆 '· 시각'이고, 이어진 줄만 오른쪽 끝에 시각을 둔다", () => {
+  const MAIN = fs.readFileSync(path.join(__dirname, "../mods/inbox/main.js"), "utf8");
+  assert.match(MAIN, /headTime\(t, ms\) \{\n\s*return ms \? div\(\)[^\n]*text_color\(t\.dim\)\.child\(`· \$\{clock\(ms\)\}`\) : null;/);
+  assert.ok((MAIN.match(/this\.headTime\(t, /g) ?? []).length >= 4, "나·PO·리더 줄과 카드 머리줄");
+  assert.equal((MAIN.match(/this\.sideTools\(t, id, [^)]*e\.(it\.)?ms[,)]/g) ?? []).filter((m) => !/e\.head \? 0 :/.test(m)).length, 0, "머리줄은 오른쪽 시각을 비운다");
 });

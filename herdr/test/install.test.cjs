@@ -778,11 +778,11 @@ test("tabs-mine을 설치하면 settings와 gh-accounts가 함께 들어가고, 
   assert.deepEqual(installed(home), []);
 });
 
-// UI 모드(#59): 기본 레이아웃(터미널 모드)에서 main 칸만 UI 모드로 바꾼 `<이름>-ui` 레이아웃.
+// 대화(#59): 기본 레이아웃(터미널 모드)에서 main 칸만 대화로 바꾼 `<이름>-ui` 레이아웃.
 const uiFile = (home) => path.join(home, "layouts", inst.LAYOUT_NAME + "-ui.json");
 const findNode = (n, id) => (n.id === id ? n : (n.children || []).map((c) => findNode(c, id)).find(Boolean));
 
-test("UI 모드: inbox를 설치하면 main 칸만 UI 모드(mode main)로 바뀐 -ui 레이아웃을 만든다", () => {
+test("대화: inbox를 설치하면 main 칸만 대화(mode main)로 바뀐 -ui 레이아웃을 만든다", () => {
   const home = tempHome();
   quiet(() => inst.installMods(home, { add: ["inbox"] }));
   const base = cloneInto(home, inst.LAYOUT_NAME);
@@ -796,7 +796,7 @@ test("UI 모드: inbox를 설치하면 main 칸만 UI 모드(mode main)로 바�
   assert.equal(ui.cloned_from, undefined);
 });
 
-test("UI 모드: main 칸이 content.tab active인 실제 모양도 바꾼다", () => {
+test("대화: main 칸이 content.tab active인 실제 모양도 바꾼다", () => {
   const home = tempHome();
   quiet(() => inst.installMods(home, { add: ["inbox"] }));
   const layout = clonedMain();
@@ -806,7 +806,7 @@ test("UI 모드: main 칸이 content.tab active인 실제 모양도 바꾼다", 
   assert.deepEqual(findNode(readJson(uiFile(home)), "main").content, { mod: "inbox", props: { mode: "main" } });
 });
 
-test("UI 모드: inbox가 없으면 만들지 않고, 두 번 실행해도 같다", () => {
+test("대화: inbox가 없으면 만들지 않고, 두 번 실행해도 같다", () => {
   const home = tempHome();
   quiet(() => inst.installMods(home, false));
   cloneInto(home, inst.LAYOUT_NAME);
@@ -820,7 +820,7 @@ test("UI 모드: inbox가 없으면 만들지 않고, 두 번 실행해도 같�
   assert.equal(fs.readFileSync(uiFile(home), "utf8"), once);
 });
 
-test("UI 모드: 기본 레이아웃이 바뀌면 따라가고, 사용자가 고친 파일은 다시 쓰지 않는다", () => {
+test("대화: 기본 레이아웃이 바뀌면 따라가고, 사용자가 고친 파일은 다시 쓰지 않는다", () => {
   const home = tempHome();
   quiet(() => inst.installMods(home, { add: ["inbox"] }));
   const base = cloneInto(home, inst.LAYOUT_NAME);
@@ -839,7 +839,7 @@ test("UI 모드: 기본 레이아웃이 바뀌면 따라가고, 사용자가 고
   assert.equal(fs.readFileSync(uiFile(home), "utf8"), mine);
 });
 
-test("UI 모드: 표시 없는 같은 이름 레이아웃은 건드리지 않고, inbox를 지우면 만든 파일만 지운다", () => {
+test("대화: 표시 없는 같은 이름 레이아웃은 건드리지 않고, inbox를 지우면 만든 파일만 지운다", () => {
   const home = tempHome();
   quiet(() => inst.installMods(home, { add: ["inbox"] }));
   cloneInto(home, inst.LAYOUT_NAME);
