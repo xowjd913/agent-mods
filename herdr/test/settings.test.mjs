@@ -467,7 +467,7 @@ test("규칙 칸: 열면 프로필을 읽어 지금 쓰는 규칙·이유·파�
   assert.equal(h.clicks["rules-reset"], undefined, "파일이 없으면 되돌릴 것이 없다");
 });
 
-test("규칙 칸: PO 규칙을 골라 저장하면 도우미로 쓰고, 결과·재시작 안내를 보이고, 공유 이름 규칙과 바쁨 표시를 정리한다", async () => {
+test("규칙 칸: 리더·중재자 규칙을 골라 저장하면 도우미로 쓰고, 결과·재시작 안내를 보이고, 공유 이름 규칙과 바쁨 표시를 정리한다", async () => {
   const { h, v, c, file, calls } = await rulesView(null);
   h.clicks["rules-preset-po"]({}, c);
   assert.equal(v.ruleInputs["agent.name"].value(), "^lead-[a-z0-9_-]+$", "고른 규칙의 기본값으로 칸이 채워진다");
@@ -485,7 +485,7 @@ test("규칙 칸: PO 규칙을 골라 저장하면 도우미로 쓰고, 결과·
   assert.equal(h.shared["inbox.names"].strip, "^boss-");
   redraw(h, v, c);
   assert.ok(h.texts.some((x) => x.startsWith("저장했습니다") && x.includes("다시 시작")), h.texts.join("|"));
-  assert.ok(h.texts.includes("지금 쓰는 규칙: PO 규칙"));
+  assert.ok(h.texts.includes("지금 쓰는 규칙: 리더·중재자 규칙"));
   assert.ok(h.clicks["rules-reset"], "파일이 생겼으니 되돌리기가 보인다");
 });
 

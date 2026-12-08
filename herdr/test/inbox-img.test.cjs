@@ -517,14 +517,14 @@ test("#54 re-fix: a view reading higher up is never dragged by growth; the end s
   assert.equal(I.tlFollow(k1, k2, false), false); // a bubble of someone else, reading higher up: no follow
   assert.equal(I.tlFollow(k1, k2, true), true); // at the end: follows
   // (d) wiring: the sentinel is pushed after the typing rows, lastIdx points at it, every go targets it, own send arms sendFollow once
-  const iTyping = MAIN.indexOf("for (const x of this.typing(v)) blocks.push(this.typingRow(t, x));");
+  const iTyping = MAIN.indexOf("if (!v.msgModel) for (const x of typers) blocks.push(this.typingRow(t, x));");
   const iEnd = MAIN.indexOf('blocks.push(div().id("inbox-end").flex_none().h(8));');
   const iLast = MAIN.indexOf("this.lastIdx = Math.max(0, blocks.length - 1);");
   assert.ok(iTyping > 0 && iEnd > iTyping && iLast > iEnd, "sentinel after the typing rows, before lastIdx");
   assert.equal(/\.pb\(8\)\.overflow_y_scrollbar\(\)/.test(MAIN), false); // the 8px moved into the sentinel
   assert.match(MAIN, /const last = blocks\.length - 1; \/\/ the end sentinel/);
   assert.match(MAIN, /scroll_to_item\(this\.lastIdx\)/);
-  assert.equal((MAIN.match(/scroll_to_item\(/g) ?? []).length, 9); // 2 doc comments, pinTick, pinGo, follow, reveal(), jumpToEnd(): none aimed at a bubble; + the terminal preview list (tpPin, #212); + holdPick (end sentinel / thread end, #219)
+  assert.equal((MAIN.match(/scroll_to_item\(/g) ?? []).length, 10); // 2 doc comments, pinTick, pinGo, follow, reveal(), jumpToEnd(): none aimed at a bubble; + the terminal preview list (tpPin, #212); + holdPick (end sentinel / thread end, #219); + threadFollow (thread end, #226)
   assert.match(MAIN, /this\.sentAt2 = Date\.now\(\);/);
   assert.match(MAIN, /if \(mine\) \{ this\.sentAt2 = 0;/); // once
 });

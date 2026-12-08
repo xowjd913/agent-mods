@@ -156,12 +156,18 @@ test("agent-groups: PO·리더 탭 이름 규칙은 프로필의 허브 이름·
   assert.equal(d.poTab("PO"), true);
   assert.equal(d.poTab("POLICY"), false);
   assert.equal(d.poTab("DESK · x"), false);
+  assert.equal(d.poTab("중재자 · repo"), true); // #226: a channel mediator's tab
+  assert.equal(d.poTab("중재자"), true);
+  assert.equal(d.poTab("중재자들 · repo"), false);
   assert.equal(d.leaderTab("리더 · repo"), true);
   assert.equal(d.leaderTab("봇 · repo"), false);
   const b = run(PROFILE.namesOf(PROFILE.loadProfile({ HERDR_INBOX_DIR: botDir() })));
   assert.equal(b.poTab("DESK · x"), true);
   assert.equal(b.poTab("DESKTOP"), false);
   assert.equal(b.poTab("PO · x"), false);
+  assert.equal(b.poTab("중재자 · x"), true);
+  const n = run(PROFILE.namesOf(PROFILE.loadProfile({ HERDR_INBOX_DIR: botDir({ v: 1, preset: "none" }) })));
+  assert.equal(n.poTab("중재자 · x"), false); // no rules: no hub tab at all
   assert.equal(b.leaderTab("봇 · x"), true);
   assert.equal(b.leaderTab("리더 · x"), false);
 });

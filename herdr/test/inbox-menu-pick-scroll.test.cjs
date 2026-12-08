@@ -20,7 +20,8 @@ test("pickMenu: every pick path (Enter / Tab / click all end here) reads the lis
 
 test("threadView: its list has its own tracked handle and last index", () => {
   assert.match(MAIN, /this\.tscroll = ScrollHandle\.new\(\);/);
-  assert.match(THREAD, /this\.tLast = Math\.max\(0, items\.length - 1\);/);
+  assert.match(THREAD, /this\.tLast = items\.length;/); // #226: the end sentinel after the rows
+  assert.match(THREAD, /\[\.\.\.trows, div\(\)\.id\("thread-end"\)/);
   assert.match(THREAD, /id\("thread-items"\)[^\n]*track_scroll\(this\.tscroll\)/);
 });
 

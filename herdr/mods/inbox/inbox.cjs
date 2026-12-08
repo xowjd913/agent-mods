@@ -7,7 +7,7 @@ const fs = require("fs");
 const os = require("os");
 const path = require("path");
 
-const KINDS = new Set(["start", "done", "decision", "verify", "stop", "resume", "answered", "other"]);
+const KINDS = new Set(["start", "done", "decision", "verify", "stop", "resume", "answered", "other", "say", "auto"]); // #226: "say" = a leader's own chat line (herdr-team.sh say), a chat bubble in its thread, never an ask
 const ASK_KINDS = new Set(["decision", "verify"]);
 const MAX_BYTES = 1024 * 1024; // read at most the last 1 MiB of a file: the panel only shows recent lines
 const KEEP = 40; // per leader, newest lines kept for the chat view
@@ -26,16 +26,24 @@ function parseLines(text) {
     if (!o || typeof o !== "object" || Array.isArray(o)) continue;
     if (!KINDS.has(o.kind)) continue;
     const ts = Date.parse(o.ts);
+    const title = typeof o.title === "string" ? unwrapTags(o.title).replace(/\n+/g, " ") : ""; // a report that carries the <hc from=...> wrapper shows only its words
+    // #226 (F): a line whose title ends in "자동 전달" is an auto-forward, whatever its kind: herdr-team.sh (and the Stop hook's forward through `report`)
+    // records one that guesses "(추정: 결정 필요|최종 확인 요청)" under that kind and sets the wait label. It is still raw traffic: kind "auto" (no message,
+    // no card, no wait chip, not unread); a guessed decision/verify is kept as `guess` (markAnswered, autoWait).
+    const isAuto = o.kind === "auto" || /자동 전달\s*$/.test(title.trim());
+    const guess = isAuto && ASK_KINDS.has(o.kind) ? o.kind : "";
     out.push({
       ts: Number.isFinite(ts) ? o.ts : null,
       ms: Number.isFinite(ts) ? ts : 0,
       leader: typeof o.leader === "string" ? o.leader : "",
       terminal: typeof o.terminal === "string" ? o.terminal : "",
-      kind: o.kind,
-      title: typeof o.title === "string" ? unwrapTags(o.title).replace(/\n+/g, " ") : "", // a report that carries the <hc from=...> wrapper shows only its words
+      kind: isAuto ? "auto" : o.kind,
+      ...(guess ? { guess } : {}),
+      title,
       body: typeof o.body === "string" ? unwrapTags(o.body) : "",
       link: typeof o.link === "string" ? o.link : "",
       po: cleanPoId(o.po), // the PO id the leader reports under (optional; "" when absent or not a valid id)
+      channel: typeof o.channel === "string" && SAFE_ID.test(o.channel.trim()) ? o.channel.trim() : "", // #226: the channel id a parentless (direct-mode) leader reports under (optional)
     });
   }
   return out;
@@ -47,10 +55,10 @@ function parseLines(text) {
 function markAnswered(items) {
   const open = [];
   for (const it of items) {
-    if (ASK_KINDS.has(it.kind)) { it.answered = false; open.push(it); continue; }
+    if (ASK_KINDS.has(it.kind) || it.guess) { it.answered = false; open.push(it); continue; } // a guessed auto-forward takes the answer to the label it set
     if (it.kind !== "answered" || !open.length) continue;
     const want = it.body.trim().toLowerCase();
-    let at = ASK_KINDS.has(want) ? open.map((a) => a.kind).lastIndexOf(want) : -1;
+    let at = ASK_KINDS.has(want) ? open.map((a) => a.guess || a.kind).lastIndexOf(want) : -1;
     if (at < 0) at = open.length - 1;
     open[at].answered = true;
     open.splice(at, 1);
@@ -268,12 +276,16 @@ function summarize(leader, text) {
   enrich(ask);
   const open = openAsk(items);
   enrich(open);
+  const lastAsk = [...items].reverse().find((i) => ASK_KINDS.has(i.kind) || i.guess);
+  const autoWait = Boolean(lastAsk?.guess && !lastAsk.answered); // #226 (F): the wait label now on was set by an auto-forward's guess: no wait
   return {
     leader: named,
     terminal: items.length ? items[items.length - 1].terminal : "",
     po: [...items].reverse().find((i) => i.po)?.po ?? "", // the newest PO id the leader named, "" when none
+    channel: [...items].reverse().find((i) => i.channel)?.channel ?? "", // #226: the newest channel id the leader named, "" when none
     open,
     ask, // the newest decision/verify even if answered: shown while the wait label is still on
+    autoWait,
     items: newest,
     last: newest[0] ?? null,
   };
@@ -1172,6 +1184,51 @@ function collect(dir = inboxDir()) {
   return { at: new Date().toISOString(), dir, root: appRoot(), leaders, po: readPo(dir), channels: readChannels(dir), solo: readSolo(dir), soloOn: soloEnabled(dir), imgd: imageDims(), cost, models: md.models, poModels: md.poModels, names: plainNames(), profileError: PROFILE_ERROR };
 }
 
+// #226: what `node inbox.cjs` prints. Herdr's exec keeps 8 MiB of stdout (herdr.d.ts) and a longer answer was cut, so the desk's JSON.parse failed
+// ("Unexpected end of JSON input"). The printed form drops what the desk rebuilds itself (main.js fillWire): blocks, the escaped html copies, the
+// leader's `last` (= items[0]), the open/ask copies of an item (openAt/askAt = its index in items) and a parts list that is just the body. A leader
+// quiet for WIRE_IDLE_MS keeps its WIRE_IDLE_KEEP newest items (WIRE_OLD_KEEP after WIRE_OLD_MS), an active one all (KEEP). Over WIRE_LIMIT bytes every leader keeps fewer (halved each round) until it fits.
+const WIRE_LIMIT = 4 * 1024 * 1024;
+const WIRE_IDLE_MS = 3 * 86400e3;
+const WIRE_IDLE_KEEP = 6;
+const WIRE_OLD_MS = 7 * 86400e3; // quiet for a week: fewer still
+const WIRE_OLD_KEEP = 3;
+function wireItem(it) {
+  if (!it) return null;
+  const { blocks, linkHtml, headHtml, leadHtml, parts, ...rest } = it; // eslint-disable-line no-unused-vars
+  const plain = rest.body ? [{ t: "prose", md: rest.body }] : [];
+  if (Array.isArray(parts) && JSON.stringify(parts.map((p) => (p?.t === "prose" ? { t: p.t, md: p.md } : p))) !== JSON.stringify(plain)) { // the plain form (one prose part = body) is left out: fillWire rebuilds it
+    rest.parts = parts.map((p) => {
+      if (p?.t === "code") return { t: "code", text: p.text, depth: p.depth };
+      if (p?.t === "prose" && typeof p.md === "string" && p.md) return { t: "prose", md: p.md };
+      return p;
+    });
+  }
+  return rest;
+}
+function wireLeader(s, keep) {
+  const items = s.items.slice(0, keep);
+  const out = { ...s, items: items.map(wireItem) };
+  delete out.last;
+  for (const k of ["open", "ask"]) {
+    const at = s[k] ? items.indexOf(s[k]) : -1;
+    if (at >= 0) { out[`${k}At`] = at; out[k] = null; } else out[k] = wireItem(s[k]);
+  }
+  return out;
+}
+function wire(d, now = Date.now(), limit = WIRE_LIMIT) {
+  const leaders = d.leaders ?? [];
+  const keepOf = (s) => { const quiet = now - (s.items[0]?.ms ?? 0); return quiet > WIRE_OLD_MS ? WIRE_OLD_KEEP : quiet > WIRE_IDLE_MS ? WIRE_IDLE_KEEP : KEEP; };
+  let cap = KEEP, text = "";
+  for (;;) {
+    let list = leaders.map((s) => wireLeader(s, Math.min(keepOf(s), cap)));
+    if (cap === 0) list = []; // the last resort: no leader lines at all, never a cut document
+    text = JSON.stringify({ ...d, leaders: list, wireCut: cap < KEEP });
+    if (Buffer.byteLength(text) <= limit || cap === 0) return text;
+    cap = cap > 1 ? Math.floor(cap / 2) : 0;
+  }
+}
+
 // names:begin
 // The names this desk recognizes: which terminals are reporting agents and hubs, the labels it reads, the answer line (the profile, docs/inbox-contract.md
 // §9-§10). The defaults are today's behavior; `node inbox.cjs` prints the loaded profile as `names` (profile.cjs namesOf) and the desk applies it
@@ -1240,6 +1297,10 @@ function loadNames(env = process.env) {
 // ONE rule for the tab-row count (tabs-mine), the summary pane and the Dock badge. The two mods cannot require a .cjs file, so the
 // line below is copied verbatim into inbox/main.js and tabs-mine/main.js and a test checks that all three stay identical.
 const waitingKind = (t) => (isAgentName(t?.name) ? (["decision", "verify"].find((k) => k === labelOf(t, "labelWait").toLowerCase()) ?? "") : "");
+// #226 (F): the leaders whose wait label was set only by an auto-forward's guess (summarize's autoWait): that label is no wait. Filled on each load.
+let AUTO_WAITS = new Set();
+const setAutoWaits = (leaders) => { AUTO_WAITS = new Set((leaders ?? []).filter((s) => s?.autoWait).map((s) => s.leader)); };
+const leaderWait = (t) => (AUTO_WAITS.has(t?.name) ? "" : waitingKind(t));
 
 // leaderName:begin
 // The name a person knows a leader by: its Herdr session name. ONE rule for the inbox (cards, rows), agent-groups (leader headers), leader-tabs (tab text) and work (session rows).
@@ -1380,7 +1441,7 @@ function costTip(c) {
   if (!c || !Number.isFinite(c.usd)) return "";
   const unk = Array.isArray(c.unknown) && c.unknown.length;
   return [
-    "이 PO의 현재 세션에서 쓴 금액: API 기준 추정 금액, 구독 청구액 아님",
+    "이 중재자의 현재 세션에서 쓴 금액: API 기준 추정 금액, 구독 청구액 아님",
     unk ? "" : `달러로는 $${c.usd >= 1000 ? Math.round(c.usd).toLocaleString("en-US") : c.usd.toFixed(2)}`,
     c.rate > 0 ? `환율 ${Number(c.rate).toLocaleString("en-US")}원/$ (${c.rateNote || "고정값"})` : "",
     c.sub > 0 ? "서브에이전트 포함" : "메인 세션만",
@@ -1464,6 +1525,85 @@ function mentionPills(src, names = []) {
     return parts.map((p, i) => (i % 2 ? p : p.replace(mentionRe(), (m, pre, name) => (known.has(name) ? `${pre}\`${PILL_BOT} ${name}\`` : m)))).join("");
   }).join("\n");
 }
+// #226: tinted inline pills in a chat message's Markdown (one block of mdBlocks): what the reader may want to spot or click gets a soft
+// background of its own kind (PILL_TINT, painted by the TextView's highlight_range over the token's source range; bold still gets none, #66).
+// Kinds: "mention" (the `🤖 name` code span of mentionPills, or a known leader's bare name), "issue" (#123, a GitHub issue / PR URL shown as
+// "#123"; linked when the repo is known), "sha" (7-40 hex with a digit and a letter, set in code; linked to its commit when the repo is known),
+// "branch" (feature/..., fix/..., ...), "path" (a path link of linkPathsMd, or a relative file path like herdr/x.js:12, not linked), "term" (a terminal id like t1kt) and "version" (v1.2, v1.2.3-rc.1).
+// Nothing inside a fence; inside a code span only a whole sha / branch / version / terminal id; an ordinary link, URL or word stays as it is.
+// -> {s: the new Markdown, spans: [{start, end, kind}]} with UTF-16 offsets into s. Pure.
+const PILL_KINDS = ["mention", "issue", "sha", "branch", "path", "term", "version"];
+// The theme color each kind is tinted with (the color at PILL_ALPHA behind the token), so one kind reads the same in light and dark.
+const PILL_TINT = { mention: "ansi4", issue: "ansi2", sha: "ansi3", branch: "ansi5", path: "ansi6", term: "ansi12", version: "ansi13" };
+const PILL_ALPHA = "2e";
+// The tint of a kind in theme t ("#rrggbbaa"), "" when the theme has no 6-digit hex color for it (nothing is painted then). Pure.
+function pillTint(t, kind) { const c = String(t?.[PILL_TINT[kind]] ?? ""); return /^#[0-9a-f]{6}$/i.test(c) ? c + PILL_ALPHA : ""; }
+const PILL_KEEP = /(`+[^`\n]*?`+|\[[^\]\n]*\]\([^)\n]*\)|<https?:\/\/[^>\s]*>|https?:\/\/[^\s<>()]*[^\s<>().,;:!?'"])/;
+const PILL_SHA = /^(?=[0-9a-f]*[a-f])(?=[0-9a-f]*\d)[0-9a-f]{7,40}$/;
+const PILL_BRANCH = /^(?:feature|feat|fix|hotfix|bugfix|release|chore|docs|refactor)\/[A-Za-z0-9._/-]*[A-Za-z0-9_]$/;
+const PILL_VERSION = /^v\d+\.\d+(?:\.\d+)?(?:-[0-9A-Za-z]+(?:\.[0-9A-Za-z]+)*)?$/;
+const PILL_TERM = /^t\d[a-z]{2}$/;
+const PILL_GH = /^https?:\/\/(?:www\.)?github\.com\/([\w.-]+\/[\w.-]+)\/(issues|pull|commit)\/([0-9a-f]{7,40}|\d+)(?=$|[/?#])/i;
+// The repo ("owner/name") most of the given GitHub links point at, "" when none does. Pure.
+function pillRepo(links) {
+  const n = new Map();
+  for (const l of links ?? []) { const m = /^https?:\/\/(?:www\.)?github\.com\/([\w.-]+\/[\w.-]+)\//i.exec(String(l ?? "")); if (m) n.set(m[1], (n.get(m[1]) ?? 0) + 1); }
+  let best = "", hi = 0;
+  for (const [k, c] of n) if (c > hi) { best = k; hi = c; }
+  return best;
+}
+function chatPills(md, { names = [], repo = "" } = {}) {
+  const src = String(md ?? "");
+  const known = [...new Set((names ?? []).map((x) => String(x ?? "")).filter((x) => /^[\w.-]{2,}$/.test(x)))].sort((a, b) => b.length - a.length);
+  const rp = /^[\w.-]+\/[\w.-]+$/.test(String(repo ?? "")) ? String(repo) : "";
+  const kindOf = (w) => (PILL_SHA.test(w) ? "sha" : PILL_BRANCH.test(w) ? "branch" : PILL_VERSION.test(w) ? "version" : PILL_TERM.test(w) ? "term" : "");
+  const esc = (x) => x.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  const word = new RegExp(`(?<![\\w#&/@.~-])(?:#(?<issue>\\d{1,6})(?!\\w)|(?<path>(?:[\\w.-]+\\/)+[\\w-][\\w.-]*\\.[A-Za-z]{1,6}(?::\\d{1,7}){0,2})(?![\\w/-])|(?<branch>(?:feature|feat|fix|hotfix|bugfix|release|chore|docs|refactor)\\/[A-Za-z0-9._/-]*[A-Za-z0-9_])(?![\\w/-])|(?<version>v\\d+\\.\\d+(?:\\.\\d+)?(?:-[0-9A-Za-z]+(?:\\.[0-9A-Za-z]+)*)?)(?![\\w.-]*\\w)|(?<sha>[0-9a-f]{7,40})(?![\\w-])|(?<term>t\\d[a-z]{2})(?![\\w-])${known.length ? `|(?<mention>${known.map(esc).join("|")})(?![\\w-])` : ""})`, "g");
+  const spans = [];
+  let out = "", fence = false;
+  const put = (text, kind, from = 0, len = text.length) => { if (kind) spans.push({ start: out.length + from, end: out.length + from + len, kind }); out += text; };
+  const lines = src.split("\n");
+  lines.forEach((line, li) => {
+    if (li) out += "\n";
+    if (/^\s*(?:```|~~~)/.test(line)) { fence = !fence; out += line; return; }
+    if (fence) { out += line; return; }
+    line.split(PILL_KEEP).forEach((seg, i) => {
+      if (!seg) return;
+      if (i % 2) {
+        const code = /^(`+)([^`]*)\1$/.exec(seg);
+        if (code) {
+          const c = code[2], tk = code[1].length;
+          if (c.startsWith(`${PILL_BOT} `)) return put(seg, "mention", tk, c.length);
+          const k = kindOf(c.trim());
+          if (k === "sha" && rp) return put(`[${seg}](https://github.com/${rp}/commit/${c.trim()})`, "sha", 1 + tk, c.length);
+          return put(seg, k, tk, c.length);
+        }
+        const link = /^\[([^\]]*)\]\(([^)]*)\)$/.exec(seg);
+        if (link) {
+          const gh = PILL_GH.exec(link[2]);
+          const k = /^file:\/\/\//i.test(link[2]) ? "path" : gh ? (gh[2].toLowerCase() === "commit" ? "sha" : "issue") : "";
+          return put(seg, k, 1, link[1].length);
+        }
+        const url = seg.replace(/^<|>$/g, "");
+        const gh = PILL_GH.exec(url);
+        if (!gh) return put(seg, "");
+        if (gh[2].toLowerCase() === "commit") return put(`[\`${gh[3].slice(0, 7)}\`](${url})`, "sha", 2, 7);
+        return put(`[#${gh[3]}](${url})`, "issue", 1, 1 + gh[3].length);
+      }
+      let at = 0;
+      for (const m of seg.matchAll(word)) {
+        out += seg.slice(at, m.index);
+        at = m.index + m[0].length;
+        const g = m.groups;
+        if (g.issue) { if (rp) put(`[#${g.issue}](https://github.com/${rp}/issues/${g.issue})`, "issue", 1, m[0].length); else put(m[0], "issue"); }
+        else if (g.sha) { if (PILL_SHA.test(g.sha)) put(rp ? `[\`${g.sha}\`](https://github.com/${rp}/commit/${g.sha})` : `\`${g.sha}\``, "sha", rp ? 2 : 1, g.sha.length); else out += m[0]; }
+        else put(m[0], g.path ? "path" : g.branch ? "branch" : g.version ? "version" : g.term ? "term" : "mention");
+      }
+      out += seg.slice(at);
+    });
+  });
+  return { s: out, spans };
+}
 // What an Enter does in the box: Shift+Enter is a line break, a plain Enter (or Cmd/Ctrl+Enter) sends, any other key nothing.
 const enterIntent = (key, shift) => (/^(enter|return)$/i.test(String(key ?? "")) ? (shift ? "newline" : "send") : "");
 // The widget may or may not add the line break itself for Shift+Enter, so one is added only when no edit landed around the key press
@@ -1546,7 +1686,7 @@ function slashNative(text, own = []) {
 // The terminal preview of the desk (#212): how many lines of the PO terminal it shows (`hc read --lines`), how often it is read again while open, and the line it
 // says when a send did not get into the PO's input (a window of the terminal may be holding the keys).
 const TERM_PREVIEW_LINES = 40, TERM_PREVIEW_MS = 2000;
-const TERM_STUCK_HINT = "PO 터미널에 창이 떠 있으면 글이 들어가지 않습니다 — 터미널 보기에서 확인하고 Esc 보내기로 닫은 뒤 다시 보내세요.";
+const TERM_STUCK_HINT = "중재자 터미널에 창이 떠 있으면 글이 들어가지 않습니다 — 터미널 보기에서 확인하고 Esc 보내기로 닫은 뒤 다시 보내세요.";
 // The last `max` lines of a terminal read: CR and control characters (tab kept) dropped, blank lines at the end cut.
 function termTail(text, max = TERM_PREVIEW_LINES) {
   const lines = String(text ?? "").replace(/\r\n?/g, "\n").replace(/[\u0000-\u0008\u000b-\u001f\u007f]/g, "").split("\n");
@@ -1555,15 +1695,15 @@ function termTail(text, max = TERM_PREVIEW_LINES) {
 }
 // Why the preview's "Esc 보내기" sends nothing ("" when it can): the terminal must be known and running, and not working (Esc would stop its turn). Same safety as remoteClose.
 function termEscBlock(term) {
-  if (!term) return "PO 터미널의 상태를 읽지 못해 Esc를 보내지 않았습니다";
-  if (!term.live) return "PO 터미널이 실행 중이 아니라 Esc를 보내지 않았습니다";
-  if (term.status === "working") return "PO가 일하는 중이라 Esc를 보내지 않았습니다(Esc가 작업을 멈춥니다)";
+  if (!term) return "중재자 터미널의 상태를 읽지 못해 Esc를 보내지 않았습니다";
+  if (!term.live) return "중재자 터미널이 실행 중이 아니라 Esc를 보내지 않았습니다";
+  if (term.status === "working") return "중재자가 일하는 중이라 Esc를 보내지 않았습니다(Esc가 작업을 멈춥니다)";
   return "";
 }
 // #212: the interactive PO terminal as a floating window (Herdr openOverlay {kind: "window"} with a layout of a small bar + a `{terminal: <address>}` block). Esc goes to a terminal block
 // (agents use it), so the bar (this mod, props {mode: "termbar"}) has the way to close. The block takes the terminal's `address` (terminals() record: "t7", "<machine>/t7").
 const TERM_WIN_KEY = "inbox-po-term", TERM_WIN_W = 0.6, TERM_WIN_H = 0.7, TERM_BAR_PX = 30;
-const TERM_WINDOW_HINT = "PO 터미널 창을 띄웠습니다 — 떠 있는 선택창이 있으면 그 창에서 Esc로 닫은 뒤 글을 다시 보내세요.";
+const TERM_WINDOW_HINT = "중재자 터미널 창을 띄웠습니다 — 떠 있는 선택창이 있으면 그 창에서 Esc로 닫은 뒤 글을 다시 보내세요.";
 // The overlay spec for one terminal record (null without an address: nothing to show). `title` is the bar's PO name.
 function termWindowSpec(term, title = "") {
   const address = String(term?.address ?? "").trim();
@@ -1599,7 +1739,7 @@ function termViewPlan(terms, po, room = "", caps = {}) {
 }
 // ---- The PO picker. A PO terminal carries the labels role=po and po=<id>; the id is lowercase [a-z0-9-], 1-40 long (never the terminal
 // address, which changes on a restart). Everything in the window is for the one picked PO.
-const PO_OTHER = "~"; // the pick that holds leaders and reports no live PO owns ("PO 모름"); not a valid id, so it never clashes
+const PO_OTHER = "~"; // the pick that holds leaders and reports no live PO owns ("중재자 모름"); not a valid id, so it never clashes
 // The project a PO terminal is for: its tab's name "PO · <project>" (`where` is "<space> / <tab>"), else "" (the caller falls back to the id).
 const poProject = (t) => {
   const tab = String(t?.where ?? "").split(" / ").slice(1).join(" / ").trim();
@@ -1624,9 +1764,15 @@ function poList(terms) {
 // Which PO a leader belongs to: that PO's id, else PO_OTHER. A live leader belongs to the PO that is its terminal's parent (the terminals are
 // the truth: the id a report names may be old); a leader that is not live, to the PO its reports name (`reportPo`),
 // even when that PO is off now (#192: its room stays; only a leader nothing names goes to PO_OTHER).
-function leaderOwner(terms, leaderName, address, reportPo = "") {
+// #226: a leader whose `channel` label (a live leader) or report line (`reportCh`, a leader that is not live) names a channel belongs to that channel's room (its PO, else the
+// channel id itself: a direct-mode room with no PO). The channels are set by the desk on every view (setChannelRooms).
+let CHANNEL_ROOMS = new Map(); // channel id -> room id
+const setChannelRooms = (channels) => { CHANNEL_ROOMS = new Map((channels ?? []).filter((c) => c?.id && !c.deleted).map((c) => [c.id, c.po || c.id])); };
+function leaderOwner(terms, leaderName, address, reportPo = "", reportCh = "") {
   const list = terms ?? [];
   const leader = (leaderName && list.find((t) => t.name === leaderName)) || (address && list.find((t) => t.address === address)) || null;
+  const named = CHANNEL_ROOMS.get(leader ? String(leader.labels?.channel ?? "").trim() : String(reportCh ?? "")); // the channel label wins over the parent PO
+  if (named) return named;
   return (leader ? poId(leader.parent ? list.find((t) => t.address === leader.parent) : null) : cleanPoId(reportPo)) || PO_OTHER;
 }
 // The PO shown when the window opens: the last one picked while it is still live (PO_OTHER while something still belongs there), else
@@ -1688,7 +1834,7 @@ const folderKey = (p) => {
   return /^[A-Za-z]:/.test(p) ? (s.replace(/\\/g, "/") || p.slice(0, 2)).toLowerCase() : s || p.slice(0, 1);
 };
 // #192: rooms of one project folder become ONE room: {fromId: intoId} for every OFF room that shares its folder with another room. Two LIVE rooms are never merged and a live room is never
-// merged away; the target is the live room with the newest activity (else the off room with the newest; a tie takes the smaller id). Ids without an absolute folder and "PO 모름" never merge. No chains.
+// merged away; the target is the live room with the newest activity (else the off room with the newest; a tie takes the smaller id). Ids without an absolute folder and "중재자 모름" never merge. No chains.
 function mergeRooms({ ids = [], folderById = {}, liveIds = [], lastMsById = {} } = {}) {
   const live = new Set(liveIds ?? []);
   const groups = new Map();
@@ -1732,6 +1878,30 @@ const DRAFT_GRACE_MS = 60000;
 function staleDrafts(keys, live, seen, now) {
   return [...keys].filter((k) => !live.has(k) && !(now - (seen.get(k) ?? 0) < DRAFT_GRACE_MS));
 }
+// #226: a Backspace (or Delete) that touched a mention chip takes the whole chip. `prev` / `next` are the box content ({text, tokens}) before and
+// after one change, `range` the cursor before it. When the change only removed text and the removed span overlaps a chip of `prev`, the result is
+// `prev` without the chip's whole range and its token entry (the other chips shifted), the cursor at the chip's start: {text, tokens, at, gone}.
+// null when nothing is to fix (no chip touched, or `next` already is that result). Pure; the host's own handling of a chip is not known here.
+function chipErase(prev, next, range = null) {
+  const a = String(prev?.text ?? ""), b = String(next?.text ?? "");
+  const toks = Array.isArray(prev?.tokens) ? prev.tokens.filter((x) => x?.range && x.range.end > x.range.start) : [];
+  const d = a.length - b.length;
+  if (!toks.length || !(d > 0)) return null;
+  let p = 0; while (p < b.length && a[p] === b[p]) p++;
+  let s = 0; while (s < b.length && a[a.length - 1 - s] === b[b.length - 1 - s]) s++;
+  const lo = Math.max(0, b.length - s), hi = p; // the removed span starts somewhere in [lo, hi] (repeated characters leave it open)
+  if (lo > hi) return null; // not one removed span: a replace, not a delete
+  const c = range && range.start === range.end ? Number(range.start) : NaN;
+  const st = c - d >= lo && c - d <= hi ? c - d : c >= lo && c <= hi ? c : hi; // a Backspace at the cursor, else a Delete, else the last place
+  const hit = toks.filter((x) => x.range.start < st + d && x.range.end > st);
+  if (!hit.length) return null;
+  const from = Math.min(st, ...hit.map((x) => x.range.start)), to = Math.max(st + d, ...hit.map((x) => x.range.end));
+  const text = a.slice(0, from) + a.slice(to);
+  const tokens = toks.filter((x) => !hit.includes(x)).map((x) => (x.range.start >= to ? { range: { start: x.range.start - (to - from), end: x.range.end - (to - from) }, token: x.token } : x));
+  const left = Array.isArray(next?.tokens) ? next.tokens.length : 0;
+  if (b === text && left === tokens.length) return null; // the box already took the whole chip
+  return { text, tokens, at: from, gone: to - from };
+}
 // #74: a draft mirror. Every change of a text box is copied (`mirror`: {text, content, range}); when the box comes back empty without the
 // person's own key press (`keyAt`, within DRAFT_KEY_MS) and without a clear of ours (which empties the mirror first), the text is put back.
 const DRAFT_KEY_MS = 1000;
@@ -1744,7 +1914,13 @@ const allSelected = (mirror) => {
   const r = mirror?.range, n = String(mirror?.text ?? "").length;
   return Boolean(r) && n > 0 && Math.min(r.start, r.end) <= 0 && Math.max(r.start, r.end) >= n;
 };
-const draftWiped = (mirror, value, keyAt, now) => Boolean(mirror) && [...String(mirror.text ?? "")].length > 1 && String(value ?? "") === "" && !(Number(now) - Number(keyAt) < DRAFT_KEY_MS) && !allSelected(mirror);
+// #226: a box whose text was one mention chip (plus spaces) that goes empty is the person's Backspace on the chip, not a wipe (the host may take a chip whole).
+const chipOnly = (mirror, value) => {
+  if (String(value ?? "") !== "") return false;
+  const a = String(mirror?.content?.text ?? ""), toks = Array.isArray(mirror?.content?.tokens) ? mirror.content.tokens : [];
+  return toks.some((x) => x?.range && x.range.end > x.range.start && a.slice(0, x.range.start).trim() === "" && a.slice(x.range.end).trim() === "");
+};
+const draftWiped = (mirror, value, keyAt, now) => Boolean(mirror) && [...String(mirror.text ?? "")].length > 1 && String(value ?? "") === "" && !(Number(now) - Number(keyAt) < DRAFT_KEY_MS) && !allSelected(mirror) && !chipOnly(mirror, value);
 // #66 (draft per room): the unsent chat text each room holds while another room is shown. `cur` = what the box holds now {text, content, range, pics};
 // leaving `from` stores it there (nothing to keep = the room's entry goes), arriving at `to` takes that room's entry out (it is the box again) and
 // returns it as `load` (null = an empty box). A room that was left empty keeps no entry; the map is capped (oldest dropped). Pure (no mutation of `map`).
@@ -1765,7 +1941,7 @@ function swapDraft(map, from, to, cur) {
 function leaderMenu(terms, memo, query = "", limit = 8, pick = "") {
   const list = terms ?? [];
   const q = String(query ?? "").trim().toLowerCase();
-  const leaders = list.filter((t) => pick && pick !== PO_OTHER && isAgentName(t?.name) && findPo(list, t.name, t.address) && leaderOwner(list, t.name, t.address) === pick)
+  const leaders = list.filter((t) => pick && pick !== PO_OTHER && isAgentName(t?.name) && leaderOwner(list, t.name, t.address) === pick)
     .map((t) => ({ id: t.name, label: leaderName(t.name, t, memo), sub: t.name }))
     .filter((x, i, a) => a.findIndex((y) => y.id === x.id) === i)
     .sort((a, b) => (a.label < b.label ? -1 : a.label > b.label ? 1 : 0)); // code-unit order: the same on every platform
@@ -1788,14 +1964,15 @@ function soloRooms(terms, solo) {
   }
   return out;
 }
-// The PO terminal a line is pasted into: the PO of the leaders it names (they must share one), else the picked PO (`pick`, a PO id).
+// The terminal a line is pasted into: the leader it names (#226: its own live terminal, `lead` = its name), else the picked room's 중재자 (`pick`, a PO id).
 // {po} or {po:null, why:"orphan"|"many"|"none"}.
 function chatTarget(terms, to = [], pick = "") {
   const list = terms ?? [];
-  if (to.length) {
-    const pos = [...new Set(to.map((n) => findPo(list, n)))];
-    if (pos.includes(null)) return { po: null, why: "orphan" };
-    return pos.length > 1 ? { po: null, why: "many" } : { po: pos[0] };
+  if (to.length) { // #226: a line that names a leader goes straight into that leader's own terminal (one leader per line; there is no PO relay)
+    const names = [...new Set(to)];
+    if (names.length > 1) return { po: null, why: "many" };
+    const term = list.find((t) => t?.name === names[0] && t.address);
+    return term ? { po: term.address, lead: term.name } : { po: null, why: "orphan" };
   }
   const p = pick && pick !== PO_OTHER ? poList(list).find((x) => x.id === pick) : null;
   if (p) return { po: p.address };
@@ -1808,9 +1985,10 @@ function chatTarget(terms, to = [], pick = "") {
 // of this room that wait on a decision/verify (ts = the report time of the waited-on ask, "" when no report is known). Entries come
 // oldest first: {key, who ("l:<leader>" | "po" | "me"), ms, ts, s?, leader?, it?, text?, to?, waiting?, wait?}. `waiting` marks the report a
 // waiting leader is blocked on (it carries the answer buttons); `wait` is a made-up entry for a waiting leader with no report in the
-// list (its label alone), placed at `now` (the newest). Reports of kind answered/start are not messages.
+// list (its label alone), placed at `now` (the newest). Reports of kind answered are not messages. #226 (F): a 시작 report is one: the leader's first
+// reply in the thread of the message that started it.
 const TL_GAP_MS = 5 * 60 * 1000; // the same sender within this gap shares one header
-const tlShown = (it) => Boolean(it) && it.kind !== "answered" && it.kind !== "start";
+const tlShown = (it) => Boolean(it) && it.kind !== "answered";
 // Memo for the text work a redraw repeats (#47): every render compares each of the person's messages with each sent record and strips the
 // wrapper tags (regex) of every bubble again; one very long paste made that slow enough that the host cut the render off ("interrupted").
 // Keyed by kind + the text itself, bounded (cleared when full). Only for pure functions of the text.
@@ -1842,7 +2020,7 @@ const fontScale = (st, override) => {
   return Number.isFinite(n) && n > 0 ? Math.min(2.5, Math.max(0.6, n / FONT_BASE)) : 1;
 };
 // #87: a report that is an announcement (finished / started / resumed / stopped) is drawn as one centered line, not a bubble; the ones that
-// need an answer (decision, verify) stay cards. `start` is not a shown report today (tlShown), so it only matters if that ever changes.
+// need an answer (decision, verify) stay cards. #226 (F): inside a thread they are drawn as the leader's plain replies with a kind tag (reportReply).
 const NOTICE_KINDS = new Set(["start", "done", "resume", "stop"]);
 const isNotice = (e) => String(e?.who ?? "").startsWith("l:") && Boolean(e.it) && NOTICE_KINDS.has(e.it.kind) && !e.waiting && !e.wait;
 // "<name> · <kind> · <first line>" ("kind" = the shown kind word); the first line is the report's headline, whitespace squeezed.
@@ -1871,19 +2049,33 @@ const HC_REPORT_MS = 5 * 60 * 1000; // an hc line and the report it carries are 
 // report's title / head / lead (one contains the other, at least 3 characters): the same leader within 5 minutes is not enough, since an unrelated
 // message of that leader (a question, say) must stay on the desk.
 // #210: how sure the match is: 2 = the card's whole words or its kind line ("결정 필요") open the line, 1 = only some words overlap, 0 = not that report.
+// #226: the squeezed words of an <hc> line and of a report are made once, not per pair: hcCopyOf pairs each line with each report of its leader, and
+// redoing this for every pair on every draw pushed a real history past the host's time for one render. A line is kept by its text (tlMemoGet), a
+// report's forms on its item object (made again when its title / body / head / lead are not the same values).
+const hcSq = (v) => String(v ?? "").replace(/\s+/g, " ").trim().toLowerCase().replace(/^\[[^\]]*\]\s*/, "");
+const hcBody = (text) => tlMemoGet("h", text, (s) => hcSq(unwrapTags(s)));
+const HC_FORMS = new WeakMap();
+function hcForms(it) {
+  const t = it?.title, b = it?.body, h = it?.head, l = it?.lead, keep = it !== null && typeof it === "object";
+  const f = keep ? HC_FORMS.get(it) : undefined;
+  if (f && f.t === t && f.b === b && f.h === h && f.l === l) return f;
+  const out = { t, b, h, l, whole: hcSq(`${t ?? ""} ${b ?? ""}`), kind: hcSq(t), words: [t, h, l].map(hcSq).map((r) => r.replace(/…$/, "").trim()).filter((r) => r.length >= 3) };
+  if (keep) HC_FORMS.set(it, out);
+  return out;
+}
 const hcMatch = (text, it) => {
-  const sq = (v) => String(v ?? "").replace(/\s+/g, " ").trim().toLowerCase().replace(/^\[[^\]]*\]\s*/, "");
-  const body = sq(unwrapTags(text));
+  const body = hcBody(text);
   if (body.length < 3) return 0;
+  const f = hcForms(it);
   // the card's own words, whole: the hc line is "[leader] title" + body, so a short title ("재개") alone is too short to match and the lead is cut with "…"
-  const whole = sq(`${it?.title ?? ""} ${it?.body ?? ""}`);
+  const whole = f.whole;
   const cut = body.endsWith("…") ? body.slice(0, -1).trim() : ""; // the hook keeps 2000 characters and ends such a line with "…"
   if (whole.length >= 3 && (body === whole || whole.includes(body) || (cut.length >= 3 && whole.startsWith(cut)))) return 2;
   // a report line is "[leader] <kind>" + its text: when the card's own kind line ("결정 필요", "재개") opens the hc line, it is that report, whatever else
   // was cut, reflowed or reworded on the way (the same leader and the 5 minutes are checked by the caller, one card covers one line)
-  const kind = sq(it?.title);
+  const kind = f.kind;
   if (kind.length >= 2 && kind.length <= 24 && (body === kind || body.startsWith(`${kind} `))) return 2;
-  return [it?.title, it?.head, it?.lead].map(sq).map((r) => r.replace(/…$/, "").trim()).some((r) => r.length >= 3 && (body.includes(r) || r.includes(body))) ? 1 : 0;
+  return f.words.some((r) => body.includes(r) || r.includes(body)) ? 1 : 0;
 };
 const hcSame = (text, it) => hcMatch(text, it) > 0;
 // The PO hook's copy of a submitted line (kind "me") against a desk record: compared without wrapper tags, whitespace squeezed, and (second chance) by words +
@@ -1905,6 +2097,88 @@ const tlWindow = (xms, mms, back = 60000) => (xms - mms) >= -back && (xms - mms)
 // True when the PO's hook saw that record's text submitted (#111: a send that looked failed but reached the PO is proven by this). `back` = how far before `since` a line still counts (the send path passes a few seconds: an identical line from before this send, e.g. a repeated "네", proves nothing).
 function hookProved(recs, m, since = Number(m?.ms ?? m?.at) || 0, back = 60000) {
   return (recs ?? []).some((x) => x && typeof x.text === "string" && tlWindow(Number(x.ms) || 0, since, back) && tlMatches(hookKey(x.text), m ?? {}));
+}
+// #87/#210: which hub lines (`says` indexes, kind me with a sender) are a report's <hc> copy -> Map(index -> that report of `reps` [{leader, ms, it}]).
+// One report covers one such line. Lines whose kind line or whole words match a report are paired first, word overlap only after: a 시작 line that merely
+// mentions "결정 필요" must not take the decision card's place and leave the real copy drawn.
+function hcCopyOf(reps, says) {
+  const copy = new Map();
+  const lines = (says ?? []).map((x, i) => ({ x, i, from: x?.me ? x.from || hcSender(x.text) : "" })).filter((l) => l.from); // the live data carries the sender (parsePoLines): its text has no <hc> wrapper left
+  const used = new Set();
+  const byLead = new Map(); // leader -> the indexes of its reports in `reps`, ascending (the scan order below, so a tie in time goes to the same report as a scan of all)
+  reps.forEach((p, k) => { const b = byLead.get(p.leader); if (b) b.push(k); else byLead.set(p.leader, [k]); });
+  for (const need of [2, 1]) for (const { x, i, from } of lines) {
+    if (copy.has(i)) continue;
+    let r = -1; // the nearest in time among the reports of that leader this line can be a copy of (two reports of one kind in a row: each line takes its own)
+    for (const k of byLead.get(from) ?? []) { const p = reps[k]; if (!used.has(k) && Math.abs(x.ms - p.ms) <= HC_REPORT_MS && hcMatch(x.text, p.it) >= need && (r < 0 || Math.abs(x.ms - p.ms) < Math.abs(x.ms - reps[r].ms))) r = k; }
+    if (r >= 0) { used.add(r); copy.set(i, reps[r]); }
+  }
+  return copy;
+}
+// #226: a leader's line the hub received as <hc from=...> that is no report's copy: the leader's own words (kind say) or an auto-forward (kind auto).
+// #226: a report a leader sent the hub only as <hc from=...> (no formal item in this room) whose first line is "[name] 시작 / 재개 / 멈춤": still that report
+// (its kind), so the thread shows it as the leader's reply (isReply) and it never folds away with the raw lines (isRaw). Its words follow that line.
+const HC_REPORT = { "시작": "start", "재개": "resume", "멈춤": "stop" };
+const hcReport = (e) => Boolean(e?.hc) && Object.values(HC_REPORT).includes(e?.it?.kind);
+function hcLineItem(x) {
+  const body = unwrapTags(x.text).trim();
+  const first = body.split("\n")[0].trim();
+  const auto = /^\[[^\]]*\]\s*자동 전달/.test(first);
+  const rep = /^\[[^\]]*\]\s*(시작|재개|멈춤)\s*$/.exec(first);
+  if (rep) return { kind: HC_REPORT[rep[1]], ts: x.ts, ms: Number(x.ms) || 0, title: first, body: body.split("\n").slice(1).join("\n").trim() };
+  return { kind: auto ? "auto" : "say", ts: x.ts, ms: Number(x.ms) || 0, title: first, body: auto ? body.split("\n").slice(1).join("\n").trim() : body.replace(/^\[[^\]]*\]\s*/, "") };
+}
+// #226 (F): one report = one entry. A 중재자 (hub) line that only restates a leader's report is not drawn and not counted: the report is already the
+// leader's own reply in its thread. Dedupe key, in order:
+//  (1) the hook's prompt id: the hub's reply (`pid`) to the prompt that was a formal report's <hc> copy restates it;
+//  (2) without one: the newest formal report at most RESTATE_MS before the line whose leader name and kind word ("결정 필요", "완료", "Opus 필요" ...)
+//      the line both names.
+// Only formal reports (herdr-team.sh report: the leader's summary items) are keys: a leader's raw line to the hub (<hc> say, 자동 전달) is hidden in the
+// thread (rawFold), so the 중재자's words about it are the one copy the person reads.
+// Either way the line is dropped only when it adds nothing beyond the card: at most RESTATE_EXTRA of its words, and at most a quarter of them, are not
+// found in the card's leader / title / body / link / kind word (words of 2+ characters, a trailing particle cut off, relay filler like "보고" ignored).
+// A line that adds a recommendation, a question or an answer stays.
+const RESTATE_MS = 10 * 60 * 1000, RESTATE_EXTRA = 2;
+const REPORT_WORD = { start: "시작", decision: "결정 필요", verify: "최종 확인 요청", done: "완료", stop: "멈춤", resume: "재개", auto: "자동 전달" };
+const RESTATE_FILL = new Set(["보고", "보고가", "보고를", "보고입니다", "리더", "리더가", "리더의", "왔습니다", "보냈습니다", "받았습니다", "올렸습니다", "했습니다", "입니다", "요청", "전달", "알림", "내용", "from"]);
+// the names a line may call a leader by: its hc name, that without "lead-", and (in the app) its shown session name
+const leadNames = (l) => [...new Set([String(l ?? ""), (String(l ?? "").startsWith("lead-") ? String(l).slice(5) : ""), typeof shortName === "function" ? String(shortName(l) ?? "") : ""].filter((n) => n.length >= 2))];
+const reportWord = (it) => REPORT_WORD[it?.kind] ?? (noticeLine(it?.title) || "알림");
+const restateSq = (v) => String(v ?? "").replace(/\s+/g, " ").trim().toLowerCase();
+// the words a restating line may use: the report's leader names, title, head, lead, body, link and kind word (restatedSays makes it once per report)
+const restateCard = (r) => { const it = r?.it ?? {}; return restateSq(`${leadNames(r?.leader).join(" ")} ${it.title ?? ""} ${it.head ?? ""} ${it.lead ?? ""} ${it.body ?? ""} ${it.link ?? ""} ${reportWord(it)}`); };
+// a hub line's words, kept by its text (read only)
+const restateWords = (text) => tlMemoGet("w", text, (s) => restateSq(unwrapTags(s)).split(/[\s.,:;!?()[\]{}"'`*_~>#|/\\<=·…—]+/).filter((w) => w.length >= 2));
+function restates(text, r, card = restateCard(r)) {
+  const words = restateWords(text);
+  if (!words.length) return false;
+  const stem = (w) => w.replace(/(으로|에서|에게|께서|은|는|이|가|을|를|의|에|도|로|과|와|요)$/, "");
+  const extra = words.filter((w) => !RESTATE_FILL.has(w) && !card.includes(w) && !(stem(w).length >= 2 && card.includes(stem(w))));
+  return extra.length <= RESTATE_EXTRA && extra.length * 4 <= words.length;
+}
+// -> the indexes of `says` (hub lines, not me) that restate a report of `reps` (see above). `copy` = hcCopyOf(reps, says).
+function restatedSays(reps, says, copy) {
+  const formal = (r) => r?.it && r.it.kind !== "auto"; // raw traffic (자동 전달) is no key: the 중재자's summary of it stays
+  const pidRep = new Map(), drop = new Set();
+  // a report's names, kind word and card are made once per call, not once per hub line (one call sees one names profile)
+  const cands = (reps ?? []).filter(formal).map((c) => ({ c, ms: Number(c.ms) || 0, names: null, word: null })), cards = new Map();
+  const cardOf = (r) => { let k = cards.get(r); if (k === undefined) cards.set(r, (k = restateCard(r))); return k; };
+  for (const [i, r] of copy) { const x = says[i]; if (x?.pid && formal(r)) pidRep.set(x.pid, r); }
+  for (const [i, x] of (says ?? []).entries()) {
+    if (!x || x.me) continue;
+    const ms = Number(x.ms) || 0;
+    let r = x.pid ? pidRep.get(x.pid) : null;
+    if (!r) {
+      const text = String(x.text ?? "");
+      for (const k of cands) {
+        const d = ms - k.ms;
+        if (d < 0 || d > RESTATE_MS || !(k.names ??= leadNames(k.c.leader)).some((n) => text.includes(n)) || !text.includes(k.word ??= reportWord(k.c.it))) continue;
+        if (!r || k.c.ms > r.ms) r = k.c;
+      }
+    }
+    if (r && restates(x.text, r, cardOf(r))) drop.add(i);
+  }
+  return drop;
 }
 function timeline(room, leaders, says, mine, waits = [], now = 0) {
   const out = [];
@@ -1942,23 +2216,14 @@ function timeline(room, leaders, says, mine, waits = [], now = 0) {
   const about = new Map();
   const fwdOf = new Map(); // desk record -> the forwards of the hook line it matched (the hook line is not drawn then, so the mark moves onto the desk bubble)
   if (room && room !== PO_OTHER) for (const b of sessionBreaks(says)) out.push({ key: `sep|${b.ms}`, who: "sep", ms: b.ms, ts: b.ts, text: "새 세션 시작", wait: true }); // #192: a divider where a new Claude session began (wait: it never counts as unread)
-  // #87: the PO hook also records a leader's report that arrived as `<hc from=...>`; the report is already on the desk (card or notice), so that copy is not a bubble of the person. One report covers one such line.
-  // #210: a "시작" report has no card but its hc copy is still the leader's words, so it covers its own line too. Lines whose kind line or whole words match a
-  // report are paired first, word overlap only after: a 시작 line that merely mentions "결정 필요" must not take the decision card's place and leave the real copy drawn.
-  const hcCopies = new Set(); // indexes into `says` of the lines that are a report's copy
+  // #87: the PO hook also records a leader's report that arrived as `<hc from=...>`; the report is already on the desk (card or notice), so that copy is not a bubble of the person. One report covers one such line (hcCopyOf).
+  // #226 (F): a hub line that only restates a report is not drawn either (restatedSays).
+  let hcCopies = new Set(), restated = new Set(); // indexes into `says`
   if (room && room !== PO_OTHER) {
-    const reps = out.filter((e) => e.it).map((e) => ({ leader: e.leader, ms: e.ms, it: e.it }));
-    for (const { s, owner } of leaders ?? []) if (owner === room) for (const it of s?.items ?? []) if (it?.kind === "start") reps.push({ leader: s.leader, ms: Number(it.ms) || 0, it });
-    const lines = (says ?? []).map((x, i) => ({ x, i, from: x.me ? x.from || hcSender(x.text) : "" })).filter((l) => l.from); // the live data carries the sender (parsePoLines): its text has no <hc> wrapper left
-    const used = new Set();
-    const byLead = new Map(); // leader -> the indexes of its reports in `reps`, ascending (the scan order below, so a tie in time goes to the same report as a scan of all)
-    reps.forEach((p, k) => { const b = byLead.get(p.leader); if (b) b.push(k); else byLead.set(p.leader, [k]); });
-    for (const need of [2, 1]) for (const { x, i, from } of lines) {
-      if (hcCopies.has(i)) continue;
-      let r = -1; // the nearest in time among the reports of that leader this line can be a copy of (two reports of one kind in a row: each line takes its own)
-      for (const k of byLead.get(from) ?? []) { const p = reps[k]; if (!used.has(k) && Math.abs(x.ms - p.ms) <= HC_REPORT_MS && hcMatch(x.text, p.it) >= need && (r < 0 || Math.abs(x.ms - p.ms) < Math.abs(x.ms - reps[r].ms))) r = k; }
-      if (r >= 0) { used.add(r); hcCopies.add(i); }
-    }
+    const reps = out.filter((e) => e.it).map((e) => ({ leader: e.leader, ms: e.ms, it: e.it })); // every shown report, 시작 included
+    const copy = hcCopyOf(reps, says);
+    hcCopies = new Set(copy.keys());
+    restated = restatedSays(reps, says, copy);
   }
   if (room && room !== PO_OTHER) for (const [n, x] of (says ?? []).entries()) {
     if (x.me) {
@@ -1966,12 +2231,19 @@ function timeline(room, leaders, says, mine, waits = [], now = 0) {
       const k = hookKey(x.text);
       const i = sentBy.findIndex((m, j) => !taken.has(j) && tlWindow(x.ms, Number(m.ms) || 0) && tlMatches(k, m));
       if (i >= 0) { taken.add(i); proven.add(sentBy[i]); if (x.pid && sentBy[i].to) about.set(x.pid, sentBy[i].to); if (x.fwd?.length) fwdOf.set(sentBy[i], x.fwd); continue; }
+      const from = x.from || hcSender(x.text);
+      if (from) { // #226: a leader's line the hub received as <hc from=...> that matched no report: the leader's own (an auto-forward is a status, see msgThreads), never "나"
+        const s = (leaders ?? []).find((l) => l.owner === room && l.s?.leader === from)?.s ?? { leader: from, items: [] };
+        out.push({ key: `hc|${x.ms}|${from}|${x.text}`, who: `l:${from}`, ms: Number(x.ms) || 0, ts: x.ts, s, leader: from, hc: true, it: hcLineItem(x) });
+        continue;
+      }
       out.push({ key: `me|${x.ms}|${x.text}`, who: "me", id: "", at: Number(x.ms) || 0, ms: Number(x.ms) || 0, ts: x.ts, text: unwrapTags(x.text), to: "", kind: "chat", status: "sent", typed: true, ...(x.imgs?.length ? { imgs: x.imgs } : {}), ...(x.files?.length ? { files: x.files } : {}), ...(x.fwd?.length ? { fwd: x.fwd } : {}) });
       continue;
     }
+    if (restated.has(n)) continue; // #226 (F): only restates a report that is already the leader's reply
     out.push({ key: `po|${x.ms}|${x.text}`, who: "po", ms: Number(x.ms) || 0, ts: x.ts, text: unwrapTags(x.text), to: x.to || "", ...(!x.to && x.pid && about.get(x.pid) ? { about: about.get(x.pid) } : {}) });
   }
-  for (const x of mine ?? []) if (x.po === room) out.push({ key: `me|${x.ms}|${x.text}`, who: "me", id: x.id || "", at: Number(x.at ?? x.ms) || 0, ms: Number(x.ms) || 0, ts: x.ts, text: x.text, to: x.to || "", ...(x.tos?.length ? { tos: x.tos } : {}), kind: x.kind || "chat", status: proven.has(x) ? "sent" : liveStatus(x.status || "sent", x.at ?? x.ms, now), ...(x.imgs?.length ? { imgs: x.imgs } : {}), ...(x.files?.length ? { files: x.files } : {}), ...(fwdOf.get(x)?.length ? { fwd: fwdOf.get(x) } : {}) });
+  for (const x of mine ?? []) if (x.po === room) out.push({ key: `me|${x.ms}|${x.text}`, who: "me", id: x.id || "", at: Number(x.at ?? x.ms) || 0, ms: Number(x.ms) || 0, ts: x.ts, text: x.text, to: x.to || "", ...(x.tos?.length ? { tos: x.tos } : {}), kind: x.kind || "chat", ...(x.re ? { re: String(x.re) } : {}), status: proven.has(x) ? "sent" : liveStatus(x.status || "sent", x.at ?? x.ms, now), ...(x.imgs?.length ? { imgs: x.imgs } : {}), ...(x.files?.length ? { files: x.files } : {}), ...(fwdOf.get(x)?.length ? { fwd: fwdOf.get(x) } : {}) });
   // Two entries with the same key (the same text at the same ms) would share one element id: the later ones get a #n suffix.
   const used = new Map();
   for (const e of out) {
@@ -2001,7 +2273,7 @@ function chatRecord(rec, status, now = 0, seq = "") {
   if ((!text && !imgs.length && !files.length) || !rec?.po) return null;
   const ms = Number(now) || 0;
   const tos = [...new Set((Array.isArray(rec?.tos) ? rec.tos : []).map((x) => String(x ?? "")).filter(Boolean))].slice(0, 8); // every leader the line names (#58); `to` stays the first
-  return { id: `${ms}-${String(seq ?? "")}`, at: ms, ts: new Date(ms).toISOString(), ms, text, ...(imgs.length ? { imgs } : {}), ...(files.length ? { files } : {}), line: cutHead(cleanText(rec.line ?? text), 4000), to: String(rec.to ?? ""), ...(tos.length > 1 ? { tos } : {}), po: String(rec.po), kind: CHAT_KINDS.includes(rec.kind) ? rec.kind : "chat", ak: String(rec.ak ?? ""), status: CHAT_STATUS.includes(status) ? status : "failed" };
+  return { id: `${ms}-${String(seq ?? "")}`, at: ms, ts: new Date(ms).toISOString(), ms, text, ...(imgs.length ? { imgs } : {}), ...(files.length ? { files } : {}), line: cutHead(cleanText(rec.line ?? text), 4000), to: String(rec.to ?? ""), ...(tos.length > 1 ? { tos } : {}), po: String(rec.po), kind: CHAT_KINDS.includes(rec.kind) ? rec.kind : "chat", ak: String(rec.ak ?? ""), ...(rec.re ? { re: String(rec.re) } : {}), status: CHAT_STATUS.includes(status) ? status : "failed" };
 }
 // The list with record `id` set to `status` at `now` (null when there is no such record or it already has it).
 function setChatStatus(list, id, status, now = 0) {
@@ -2018,7 +2290,7 @@ function dropChat(list, id) {
 // The small dim note under a bubble that is not (fully) sent: "" when it was sent. `blocked`: the PO still waits on a prompt; `age`: ms since
 // the status last changed (an Enter button older than ENTER_TTL_MS is gone: the pasted line may not be in the input any more).
 const ENTER_TTL_MS = 10 * 60 * 1000;
-const MINE_NOTE = { sending: "보내는 중…", opening: "PO 칸을 여는 중 — 열리면 자동으로 보냅니다", held: "PO가 질문 중이라 붙여 넣기만 했습니다 — 아래 질문에 먼저 답하세요", noenter: "붙여 넣었지만 Enter가 눌리지 않았습니다", gone: "보낸 글이 입력창에 없습니다 — 다시 보내세요", nopane: "보내지 못함 — PO 칸이 열리지 않았습니다", failed: "보내지 못함 — 붙여 넣기 실패" };
+const MINE_NOTE = { sending: "보내는 중…", opening: "중재자 칸을 여는 중 — 열리면 자동으로 보냅니다", held: "중재자가 질문 중이라 붙여 넣기만 했습니다 — 아래 질문에 먼저 답하세요", noenter: "붙여 넣었지만 Enter가 눌리지 않았습니다", gone: "보낸 글이 입력창에 없습니다 — 다시 보내세요", nopane: "보내지 못함 — 중재자 칸이 열리지 않았습니다", failed: "보내지 못함 — 붙여 넣기 실패" };
 function mineNote(status, blocked = true, age = 0) {
   const old = Number(age) > ENTER_TTL_MS;
   if (status === "held" && !blocked) return old ? "오래되어 입력창에 없을 수 있습니다 — 다시 보내세요" : "질문에 답했습니다 — Enter를 눌러 보내거나 다시 보내세요";
@@ -2143,7 +2415,7 @@ function promptInput(screen) {
 const groupTimeline = (entries, gap = TL_GAP_MS) => (entries ?? []).map((e, i, a) => ({ ...e, head: i === 0 || a[i - 1].who !== e.who || e.ms - a[i - 1].ms > gap }));
 // Messages of a room that came after the person last opened it (`seen`, ms; 0/missing = never opened). The person's own lines and
 // the made-up "waiting" entry do not count (a waiting leader has its own count).
-const unreadCount = (entries, seen) => (entries ?? []).filter((e) => e.who !== "me" && !e.wait && e.ms > (Number(seen) || 0)).length;
+const unreadCount = (entries, seen) => (entries ?? []).filter((e) => e.who !== "me" && !e.wait && !e.hc && e.it?.kind !== "auto" && e.ms > (Number(seen) || 0)).length; // #226: a leader's <hc> copy (e.hc) is a hub "me" line: roomUnread never counts it either
 // #195: unreadCount(timeline(room, leaders, says, mine, waits, now), seen) without building the entries (the tabs of the other rooms are drawn on every
 // view()). Only the room's leader reports and the PO's own lines (not the person's: `me`) can be unread: the person's lines, the made-up "waiting" entry and
 // the session divider never count, so `mine`, `waits` and `now` do not matter. Same owner match, same de-duplication key as timeline().
@@ -2157,10 +2429,15 @@ function roomUnread(room, leaders, says, seen) {
       const key = `l|${s.leader}|${it.ts}|${it.kind}`;
       if (!tlShown(it) || keys.has(key)) continue;
       keys.add(key);
-      if ((Number(it.ms) || 0) > since) n++;
+      if ((Number(it.ms) || 0) > since && it.kind !== "auto") n++; // #226 (F): an auto-forward is never unread
     }
   }
-  if (room && room !== PO_OTHER) for (const x of says ?? []) if (!x.me && (Number(x.ms) || 0) > since) n++;
+  if (room && room !== PO_OTHER) {
+    const reps = [];
+    for (const { s, owner } of leaders ?? []) if (owner === room) for (const it of s?.items ?? []) if (tlShown(it)) reps.push({ leader: s.leader, ms: Number(it.ms) || 0, it });
+    const drop = restatedSays(reps, says, hcCopyOf(reps, says)); // #226 (F): a restated report counts once (as the report)
+    for (const [i, x] of (says ?? []).entries()) if (!x.me && !drop.has(i) && (Number(x.ms) || 0) > since) n++;
+  }
   return n;
 }
 // #195: what the picked room's timeline() result depends on, as one string (the caller adds `gen`: the data generation, and `extra`: the owners/alias
@@ -2530,7 +2807,7 @@ function decisionHintsRaw(body) {
 }
 // Who is writing right now: the room's PO (its own terminal is working) and its leaders that have work going on -> [{who, name}] (PO first,
 // then the leaders by shown name). `who` is the timeline owner key ("po" or "l:<hc name>"), the same the entries use. Pure; the dots
-// bubbles read this, never the unread counts. For the "PO 모름" room only leaders count (there is no PO terminal to watch).
+// bubbles read this, never the unread counts. For the "중재자 모름" room only leaders count (there is no PO terminal to watch).
 // A leader's own hc status is "working" only during its own turns: while it waits for a team member it reads "done" or idle. So a leader has
 // work going on when its terminal OR any terminal below it (the `parent` chain) is working or blocked (waiting for a permission), and for
 // TYPING_GRACE_MS after the last such moment (`track`, kept by typingSync) so a short gap does not make the dots flicker. The grace ends
@@ -2592,7 +2869,7 @@ function leaderSaid(leaders) {
   const m = new Map();
   for (const s of leaders ?? []) {
     let x = 0;
-    for (const it of s?.items ?? []) if (tlShown(it)) x = Math.max(x, Number(it.ms) || 0);
+    for (const it of s?.items ?? []) if (tlShown(it) && it.kind !== "start") x = Math.max(x, Number(it.ms) || 0); // #226: a 시작 report opens the work, so the dots go on
     if (x && s?.leader) m.set(s.leader, x);
   }
   return m;
@@ -2765,6 +3042,8 @@ function taskId(e) {
   return m ? m[0] : String(e?.leader ?? "").replace(/^[a-z]+-(?=.)/, "");
 }
 const isDoneCard = (e) => isNotice(e) && e.it.kind === "done";
+// #226 (F): in a thread, a report that needs no answer and is no 완료 card (시작, 멈춤, 재개, Opus 필요, other notes) is the leader's plain reply.
+const isReply = (e) => String(e?.who ?? "").startsWith("l:") && Boolean(e.it) && !e.waiting && !e.wait && (!e.hc || hcReport(e)) && ["start", "stop", "resume", "other"].includes(e.it.kind);
 // The one-line result of a 완료 card (the notice text without the leader's name and the kind word).
 const doneResult = (it) => noticeText("", "완료", it).replace(/^완료(?: · )?/, "");
 // Folds old announcements: a run of 2+ neighbouring notice rows (any leaders) (resume / stop notices and finished 완료 cards) becomes one
@@ -2840,7 +3119,7 @@ function statusSig(terms, remote) {
   for (const t of terms ?? []) {
     const lead = isAgentName(t?.name);
     if (!lead && !poId(t)) continue;
-    rows.push(`${t.address}|${String(t.status ?? "")}|${lead ? waitingKind(t) : ""}|${lead ? liveName(t) : ""}|${lead && hot.has(t.address) ? 1 : 0}|${lead && hot.has(t.address) ? typingLabel(states, t.address) : ""}`);
+    rows.push(`${t.address}|${String(t.status ?? "")}|${lead ? leaderWait(t) : ""}|${lead ? liveName(t) : ""}|${lead && hot.has(t.address) ? 1 : 0}|${lead && hot.has(t.address) ? typingLabel(states, t.address) : ""}`);
   }
   const w = [...roomWorking(terms)].sort().join(",");
   const r = [...(remote ?? [])].sort().join(","); // #119: a room's remote mark comes and goes with the desk's own state, not with a terminal
@@ -3242,9 +3521,12 @@ function bubbleCap(colW, minInner = 0) {
   return pic > cap && pic <= room ? pic : cap;
 }
 
-// ---- "PO 새로 시작": the desk asks the PO for a handoff note, then clears it (/clear) and starts it again (/PO). Everything here is pure.
-// The note is ~/.herdr-inbox/po/<po id>.handoff.md. Steps (RESTART_STEPS): 노트 요청 -> 노트 작성됨 -> 대화 비움 -> PO 다시 시작. `n` = how many are done.
-const RESTART_STEPS = ["노트 요청", "노트 작성됨", "대화 비움", "PO 다시 시작"];
+// ---- "중재자 새로 시작": the desk clears the 중재자 (/clear) and starts it again (/PO). Everything here is pure.
+// #226: a channel's 중재자 needs no note (the channel's threads hold what was said): MEDIATOR_RESTART_STEPS 대화 비움 -> 중재자 다시 시작.
+// Only a legacy /PO hub (a room no channel names as its 중재자) still writes a handoff note first: ~/.herdr-inbox/po/<po id>.handoff.md,
+// RESTART_STEPS 노트 요청 -> 노트 작성됨 -> 대화 비움 -> 중재자 다시 시작. `n` = how many are done.
+const RESTART_STEPS = ["노트 요청", "노트 작성됨", "대화 비움", "중재자 다시 시작"];
+const MEDIATOR_RESTART_STEPS = ["대화 비움", "중재자 다시 시작"];
 const RESTART_WAIT_MS = 5 * 60 * 1000; // a note that has not appeared by then: 다시 / 취소, nothing is cleared
 const RESTART_POLL_MS = 2000; // how often the note file and the PO's state are looked at
 const RESTART_CLEAR_MS = 20 * 1000; // how long the PO gets to finish /clear (its turn counter goes up) before /PO is given up on
@@ -3252,10 +3534,10 @@ const RESTART_MARK = "[desk:handoff]"; // first words of the request (the PO's o
 // Why the button cannot be pressed ("" when it can): the PO must be idle (not working, not on a prompt), a restart of it must not already run.
 function restartBlock({ po = "", status = "", running = false } = {}) {
   const s = String(status ?? "").trim().toLowerCase();
-  if (!po) return "PO 터미널을 찾지 못했습니다";
-  if (running) return "이 PO를 새로 시작하는 중입니다";
-  if (s === "blocked") return "PO가 질문 중입니다 — 먼저 질문에 답하세요";
-  if (s === "working") return "PO가 작업 중입니다 — 끝난 뒤에 누르세요";
+  if (!po) return "중재자 터미널을 찾지 못했습니다";
+  if (running) return "이 중재자를 새로 시작하는 중입니다";
+  if (s === "blocked") return "중재자가 질문 중입니다 — 먼저 질문에 답하세요";
+  if (s === "working") return "중재자가 작업 중입니다 — 끝난 뒤에 누르세요";
   return "";
 }
 // ---- "원격 연결 켜기" (#79): one click sends `/remote-control` to the room's terminal through the same `hc send` path as 새로 시작 (sendLine). The desk cannot
@@ -3297,16 +3579,18 @@ function remoteNote(kind, { url = "", why = "" } = {}) {
 function handoffAsk(file) {
   return `${RESTART_MARK} The user will restart you with /clear. Before that, write a handoff note to ${file} (overwrite it; create the folder if needed) so that the next session can continue seamlessly: (1) decisions and final checks the user still has to answer, (2) each running leader with its task, issue/PR and state, (3) what you were doing and the next steps, (4) anything that is only in this conversation. Keep it short and in the user's language. Do nothing else; reply "handoff written" when the file is saved.`;
 }
-// What the confirm line says: what will happen and how many decisions / final checks still wait on the person.
-function restartConfirm(decisions = 0, verifies = 0) {
+// What the confirm line says: what will happen and how many decisions / final checks still wait on the person. `hand` = the legacy run with a handoff note.
+function restartConfirm(decisions = 0, verifies = 0, hand = true) {
   const d = Math.max(0, Number(decisions) || 0), v = Math.max(0, Number(verifies) || 0);
   const wait = d + v ? `결정 대기 ${d}건 · 확인 대기 ${v}건이 있습니다(새로 시작해도 리더 쪽 대기는 그대로입니다).` : "결정·확인 대기는 없습니다.";
-  return `PO에게 인수인계 노트를 쓰게 한 뒤 대화를 비우고(/clear) /PO로 다시 시작합니다. PO 입력칸은 비어 있어야 합니다(남은 글이 있으면 함께 보내집니다). ${wait}`;
+  const what = hand ? "중재자에게 인수인계 노트를 쓰게 한 뒤 대화를 비우고(/clear) /PO로 다시 시작합니다." : "중재자의 대화를 비우고(/clear) /PO로 다시 시작합니다(대화 기록은 채널에 남습니다).";
+  return `${what} 중재자 입력칸은 비어 있어야 합니다(남은 글이 있으면 함께 보내집니다). ${wait}`;
 }
-// The four steps for the room: `n` done, `fail` = the step at index n failed (so it shows as stopped).
-function restartSteps(n = 0, fail = false) {
-  const k = Math.max(0, Math.min(RESTART_STEPS.length, Number(n) || 0));
-  return RESTART_STEPS.map((label, i) => ({ label, state: i < k ? "done" : i === k ? (fail ? "fail" : "active") : "todo" }));
+// The steps for the room (four with the handoff note, `hand`, else two): `n` done, `fail` = the step at index n failed (so it shows as stopped).
+function restartSteps(n = 0, fail = false, hand = true) {
+  const steps = hand ? RESTART_STEPS : MEDIATOR_RESTART_STEPS;
+  const k = Math.max(0, Math.min(steps.length, Number(n) || 0));
+  return steps.map((label, i) => ({ label, state: i < k ? "done" : i === k ? (fail ? "fail" : "active") : "todo" }));
 }
 // The note may be fetched (text, not an empty file) and was written after the request (mtime in ms, 1 s slack for coarse file clocks).
 const restartNoteFresh = (note, since) => Boolean(note && note.exists && Number(note.size) > 0 && Number(note.ms) >= Number(since) - 1000);
@@ -3336,10 +3620,10 @@ function restartSendResult(r) {
   }
   const kind = String(j?.error?.kind ?? "");
   // exit 0 and started:false with no error: `hc send` waited and gave up (a person's unfinished draft in the PO's input) — the text may or may not be in the box
-  if (code === 0 && j && j.started === false && !j.error) return { ok: false, notStarted: true, turn: null, status: "", why: "PO가 받아 시작하지 않았습니다(입력창에 쓰던 글이 있는지 확인하세요)", detail };
-  const why = kind === "blocked" ? "PO가 질문 중이라 받지 않았습니다"
-    : kind === "status_mismatch" ? "PO가 일하는 중이라 받지 않았습니다"
-    : j?.error?.message ? `PO가 받지 않았습니다(${cutHead(String(j.error.message), 80)})`
+  if (code === 0 && j && j.started === false && !j.error) return { ok: false, notStarted: true, turn: null, status: "", why: "중재자가 받아 시작하지 않았습니다(입력창에 쓰던 글이 있는지 확인하세요)", detail };
+  const why = kind === "blocked" ? "중재자가 질문 중이라 받지 않았습니다"
+    : kind === "status_mismatch" ? "중재자가 일하는 중이라 받지 않았습니다"
+    : j?.error?.message ? `중재자가 받지 않았습니다(${cutHead(String(j.error.message), 80)})`
     : `hc send가 실패했습니다(종료 코드 ${code})`;
   return { ok: false, turn: null, status: "", why, detail };
 }
@@ -3363,26 +3647,26 @@ function termPid(r) {
 }
 // Why nothing is sent now ("" when it can be): the terminal must be known and running, not on a prompt, not working (idle or done are both fine).
 function restartSendBlock(term) {
-  if (!term) return "PO 터미널의 상태를 읽지 못했습니다";
-  if (!term.live) return "PO 터미널이 실행 중이 아닙니다";
-  if (term.status === "blocked") return "PO가 질문 중입니다";
-  if (term.status === "working") return "PO가 일하는 중입니다";
+  if (!term) return "중재자 터미널의 상태를 읽지 못했습니다";
+  if (!term.live) return "중재자 터미널이 실행 중이 아닙니다";
+  if (term.status === "blocked") return "중재자가 질문 중입니다";
+  if (term.status === "working") return "중재자가 일하는 중입니다";
   return "";
 }
 // #133: Esc in the chat box stops the PO's running turn (the way Esc does in its terminal). One Esc only: a second one in a row opens Claude Code's rewind menu,
 // so a press locks the key and the button for STOP_LOCK_MS. Why no Esc goes out now ("" when one can): the terminal must be known, running and working.
 const STOP_LOCK_MS = 2500;
 function stopBlock(term) {
-  if (!term) return "PO 터미널의 상태를 읽지 못해 Esc를 보내지 않았습니다";
-  if (!term.live) return "PO 터미널이 실행 중이 아니라 Esc를 보내지 않았습니다";
-  if (term.status === "blocked") return "PO가 질문 중이라 Esc를 보내지 않았습니다(질문 카드의 Esc를 쓰세요)";
-  if (term.status !== "working") return "PO가 일하는 중이 아니라 Esc를 보내지 않았습니다";
+  if (!term) return "중재자 터미널의 상태를 읽지 못해 Esc를 보내지 않았습니다";
+  if (!term.live) return "중재자 터미널이 실행 중이 아니라 Esc를 보내지 않았습니다";
+  if (term.status === "blocked") return "중재자가 질문 중이라 Esc를 보내지 않았습니다(질문 카드의 Esc를 쓰세요)";
+  if (term.status !== "working") return "중재자가 일하는 중이 아니라 Esc를 보내지 않았습니다";
   return "";
 }
 const stopLocked = (at, now) => Number(at) > 0 && Number(now) - Number(at) >= 0 && Number(now) - Number(at) < STOP_LOCK_MS;
 // Is the Esc key of the chat box a stop? Only with no menu open, an empty box (text is never touched), the room's PO working now and no press just before.
 const stopKey = (key, o) => String(key ?? "").toLowerCase() === "escape" && !o.menu && !String(o.text ?? "").trim() && Boolean(o.working) && !stopLocked(o.at, o.now);
-// The room's PO terminal is working right now (its own hc status), from the live terminals: false for "PO 모름" and for no PO.
+// The room's PO terminal is working right now (its own hc status), from the live terminals: false for "중재자 모름" and for no PO.
 function stopWorking(terms, pick) {
   const po = pick && pick !== PO_OTHER ? chatTarget(terms, [], pick).po : null;
   return Boolean(po) && String((terms ?? []).find((t) => t?.address === po)?.status ?? "").trim().toLowerCase() === "working";
@@ -3400,7 +3684,7 @@ function restartClearState(sent, term) {
 const RESTART_DRAFT_MS = 10 * 60 * 1000;
 function restartDraft(mine, room, now) {
   return (mine ?? []).some((m) => m && m.po === room && (m.status === "held" || m.status === "noenter") && Number(now) - (Number(m.at ?? m.ms) || 0) < RESTART_DRAFT_MS)
-    ? "먼저 PO 입력칸에 남은 글을 보내거나 지우세요(남아 있으면 함께 보내집니다). 채팅 말풍선의 Enter 버튼으로 보낼 수 있습니다" : "";
+    ? "먼저 중재자 입력칸에 남은 글을 보내거나 지우세요(남아 있으면 함께 보내집니다). 채팅 말풍선의 Enter 버튼으로 보낼 수 있습니다" : "";
 }
 // What the PO's hook recorded as submitted (UserPromptSubmit -> kind "me" lines of po/<id>.jsonl) is the proof of what `hc send` really sent.
 // The step-1 request must come back as exactly itself: a draft left in the input box is sent in front of it ("<draft><request>"), and the run stops.
@@ -3452,12 +3736,12 @@ const claudeGone = (term) => Boolean(term && term.live && term.shell && !term.pi
 // `gone` (#192, claudeGone(term)): Claude is already gone from the shell, so no claude in front is expected.
 function restartClaudeBlock({ po = "", status = "", running = false, term, gone = false } = {}) {
   const s = String(status || term?.status || "").trim().toLowerCase();
-  if (!po) return "PO 터미널을 찾지 못했습니다";
-  if (running) return "이 PO를 재시작하는 중입니다";
-  if (s === "blocked") return "PO가 질문 중입니다 — 먼저 질문에 답하세요";
+  if (!po) return "중재자 터미널을 찾지 못했습니다";
+  if (running) return "이 중재자를 재시작하는 중입니다";
+  if (s === "blocked") return "중재자가 질문 중입니다 — 먼저 질문에 답하세요";
   if (term === undefined) return "";
-  if (term === null) return "PO 터미널의 상태를 읽지 못했습니다";
-  if (!term.live) return "PO 터미널이 실행 중이 아닙니다";
+  if (term === null) return "중재자 터미널의 상태를 읽지 못했습니다";
+  if (!term.live) return "중재자 터미널이 실행 중이 아닙니다";
   if (!term.shell || !term.keep) return "이 터미널은 Claude가 끝나면 터미널이 닫힙니다(셸에서 실행한 터미널만 새로 시작할 수 있습니다)";
   if (!term.pid && !gone) return "Claude가 이 터미널에서 실행 중이 아닙니다";
   if (!term.cwd) return "Claude가 실행 중인 폴더를 알 수 없어 새로 시작할 수 없습니다";
@@ -3466,7 +3750,7 @@ function restartClaudeBlock({ po = "", status = "", running = false, term, gone 
 // The confirm sentence: what happens, what stays, the warnings (busy PO, a typed draft) and what still waits on the person.
 function restartClaudeConfirm({ status = "", decisions = 0, verifies = 0, remote = false, gone = false } = {}) {
   const d = Math.max(0, Number(decisions) || 0), v = Math.max(0, Number(verifies) || 0);
-  const busy = String(status ?? "").trim().toLowerCase() === "working" ? "PO가 지금 일하는 중입니다 — 하던 작업은 먼저 멈춘(Esc) 뒤에 새로 시작합니다. " : "";
+  const busy = String(status ?? "").trim().toLowerCase() === "working" ? "중재자가 지금 일하는 중입니다 — 하던 작업은 먼저 멈춘(Esc) 뒤에 새로 시작합니다. " : "";
   const wait = d + v ? `결정 대기 ${d}건 · 확인 대기 ${v}건이 있습니다(새로 시작해도 리더 쪽 대기는 그대로입니다).` : "결정·확인 대기는 없습니다.";
   const rc = remote ? "원격 연결(Remote Control)이 켜져 있어 다시 켭니다." : "";
   if (gone) return `Claude가 꺼진 이 터미널에서 Claude를 새로 실행한 뒤 /PO를 보냅니다. 이 방의 대화 기록은 그대로 두고 "새 세션 시작" 구분선 아래로 이어집니다. 역할 라벨(role=po)은 그대로 남습니다. ${rc ? `${rc} ` : ""}입력칸에 쓰던 글은 사라집니다. ${wait}`;
@@ -3496,10 +3780,10 @@ function claudeAcctDir(stdout, home) {
   }
   return null;
 }
-// The steps of the strip: Claude 종료 -> 새로 실행 -> (remote only) 원격 연결 확인 -> PO 시작(/PO). `n` done, `fail` = step n failed. Same shape as restartSteps.
+// The steps of the strip: Claude 종료 -> 새로 실행 -> (remote only) 원격 연결 확인 -> 중재자 시작(/PO). `n` done, `fail` = step n failed. Same shape as restartSteps.
 // `unsure` (remote only): the run went on, but the remote step could not be confirmed (it shows as failed although the later step ran).
 function restartClaudeSteps(n = 0, fail = false, remote = false, unsure = false) {
-  const labels = remote ? ["Claude 종료", "새로 실행", "원격 연결 확인", "PO 시작(/PO)"] : ["Claude 종료", "새로 실행", "PO 시작(/PO)"];
+  const labels = remote ? ["Claude 종료", "새로 실행", "원격 연결 확인", "중재자 시작(/PO)"] : ["Claude 종료", "새로 실행", "중재자 시작(/PO)"];
   const k = Math.max(0, Math.min(labels.length, Number(n) || 0));
   return labels.map((label, i) => ({ label, state: remote && unsure && i === 2 ? "fail" : i < k ? "done" : i === k ? (fail ? "fail" : "active") : "todo" }));
 }
@@ -3578,10 +3862,10 @@ function channelLeaders(channel, terms, sums, memo, alias = null) {
   for (const t of terms ?? []) {
     if (!isAgentName(t?.name)) continue;
     const s = (sums ?? []).find((l) => l.leader === t.name) ?? (sums ?? []).find((l) => t.address && l.terminal === t.address);
-    const own = leaderOwner(terms, t.name, t.address, s?.po);
+    const own = leaderOwner(terms, t.name, t.address, s?.po, s?.channel);
     if ((alias && Object.hasOwn(alias, own) ? alias[own] : own) !== channel.po) continue; // #192: a merged-away room's leaders belong to its target
-    const rep = (s?.items ?? []).find((it) => it.kind !== "answered");
-    out.push({ id: t.name, label: leaderName(t.name, t, memo), address: t.address, waiting: waitingKind(t), working: isWorking(t), title: rep?.title ?? "", ms: Number(rep?.ms) || 0 });
+    const rep = (s?.items ?? []).find((it) => it.kind !== "answered" && it.kind !== "say");
+    out.push({ id: t.name, label: leaderName(t.name, t, memo), address: t.address, waiting: leaderWait(t), working: isWorking(t), title: rep?.title ?? "", ms: Number(rep?.ms) || 0 });
   }
   return out.sort((a, b) => (b.waiting ? 1 : 0) - (a.waiting ? 1 : 0) || a.label.localeCompare(b.label));
 }
@@ -3603,7 +3887,7 @@ const spaceMissing = (channel, liveIds) => Boolean(channel?.space) && Array.isAr
 // The space id a PO terminal runs in (its `herdr.space` label), "" when unknown.
 const poSpaceId = (terms, id) => String((terms ?? []).find((t) => id && poId(t) === id)?.labels?.["herdr.space"] ?? "");
 // The rows of the channel list: the channels, plus a plain row for every live room (`rooms` = the view's tabs) no channel has yet (a room whose migration is not written
-// yet, or "PO 모름"), so no room is ever hidden. A room in the 보관함 has no row, and neither has a channel whose PO it is (it shows under 보관함 only).
+// yet, or "중재자 모름"), so no room is ever hidden. A room in the 보관함 has no row, and neither has a channel whose PO it is (it shows under 보관함 only).
 // `gone` = room ids of deleted channels whose PO is not running (deletedRooms): they get no plain row either. A channel with no PO that sits in the 보관함 has no row.
 function channelRows(channels, rooms, gone = []) {
   const hidden = new Set((rooms ?? []).filter((r) => r?.archived).map((r) => r.id));
@@ -3706,7 +3990,7 @@ function channelMenuItems(channel, o = {}) {
   const out = [{ id: "edit", label: "편집" }];
   if (channel.archived) out.push({ id: "restore", label: "꺼내기" });
   else if (!channel.po || o.canArchive) out.push({ id: "archive", label: "보관" });
-  out.push(o.live ? { id: "delete", label: "삭제", disabled: "실행 중인 PO가 연결돼 있어 지울 수 없습니다. PO를 끝낸 뒤 지우세요" } : { id: "delete", label: "삭제" });
+  out.push(o.live ? { id: "delete", label: "삭제", disabled: "실행 중인 중재자가 연결돼 있어 지울 수 없습니다. 중재자를 끝낸 뒤 지우세요" } : { id: "delete", label: "삭제" });
   return out;
 }
 // The name a room (= the PO id `po`) shows wherever it names the channel (room header, room lists, thread head): the name of the channel whose po is that room
@@ -3848,7 +4132,7 @@ function threadsOf(entries, chatLines = [], seen = {}) {
     for (const e of items) if (!e.wait) last = Math.max(last, Number(e.ms) || 0);
     out.push({
       lead, items, reports: reports.length, replies: Math.max(0, items.length - 1), last,
-      head: [...reports].reverse().find((e) => e.it) ?? null,
+      head: [...reports].reverse().find((e) => e.it && e.it.kind !== "say") ?? null, // #226: a leader's chat line is no report head
       unread: reports.filter((e) => !e.wait && (Number(e.ms) || 0) > since).length,
       open: reports.filter((e) => e.waiting),
       waiting: reports.find((e) => e.waiting)?.waiting ?? "",
@@ -3878,6 +4162,203 @@ function threadsRetime(threads, now) {
   const made = (e) => e.wait && String(e.key).startsWith("w|");
   return (threads ?? []).map((th) => (th.items.some((e) => made(e) && e.ms !== t)
     ? { ...th, items: th.items.filter((e) => !made(e)).concat(th.items.filter(made).map((e) => ({ ...e, ms: t }))) } : th));
+}
+// #226 (the thread model): the channel shows only the person's own messages; what the agents do about one attaches to it as flat replies (its thread).
+// A message's thread key: its desk record id, else a short hash of its timeline key (a line typed into the hub terminal has no id).
+function rootKeyOf(e) {
+  if (e?.id) return String(e.id);
+  const k = String(e?.key ?? "");
+  let h = 5381;
+  for (let i = 0; i < k.length; i++) h = ((h << 5) + h + k.charCodeAt(i)) | 0;
+  return `k${(h >>> 0).toString(36)}`;
+}
+// An auto-forward (자동 전달): the hub's note that a leader stopped without a report. A status of the thread, never a message of its own.
+const isAuto = (e) => e?.it?.kind === "auto";
+// #226 (F): raw AI-to-AI traffic: a leader's line the hub received as <hc from=...> (its plain words, kind say) or an auto-forward (자동 전달). It is no
+// formal report (herdr-team.sh report: start / decision / verify / done / stop / resume / other): hidden in the channel and the thread, folded into one
+// muted "에이전트 간 메시지 N개" line (rawFold); never unread; it still drives the status chips (msgStatus: answered, th.auto, the working line).
+const isRaw = (e) => isAuto(e) || (Boolean(e?.hc) && String(e?.who ?? "").startsWith("l:") && !hcReport(e)); // #226: a 시작 / 재개 / 멈춤 report that came only as <hc> is no raw line
+// A thread's items with the raw lines folded: they leave the list and one {who: "fold", raw: true, n} entry takes the first one's place; `open` keeps
+// them (in place, after that line, which then folds them again). Nothing changes when there is none.
+function rawFold(items, key, open) {
+  const list = items ?? [];
+  const n = list.filter(isRaw).length;
+  if (!n) return list;
+  const out = [];
+  let put = false;
+  for (const e of list) {
+    if (!isRaw(e)) { out.push(e); continue; }
+    if (!put) { out.push({ who: "fold", raw: true, key: `raw|${key}`, n, open: Boolean(open), ms: Number(e.ms) || 0 }); put = true; }
+    if (open) out.push(e);
+  }
+  return out;
+}
+// #226: the short line of a Claude Code error in an agent's last words (an auto-forward's "핵심" line, a terminal's step line), "" when none. Only the
+// phrases Claude Code itself prints; a bare word "error" is not one (a leader may well write about errors).
+const AGENT_ERR_RE = /(API Error\b[^\n]*|^\s*Error:[^\n]*|\brate[ _-]?limit(?:ed| reached| exceeded)?\b[^\n]*|\busage limit\b[^\n]*|\blimit reached\b[^\n]*|\boverloaded(?:_error)?\b[^\n]*|authentication_error[^\n]*|Authentication required[^\n]*|Invalid API key[^\n]*|OAuth token (?:has expired|expired|revoked)[^\n]*|Please run \/login[^\n]*|Credit balance is too low[^\n]*|Request timed out[^\n]*|Retrying in \d+[^\n]*|\bECONNRESET\b[^\n]*|\bconnection error\b[^\n]*)/im;
+function agentError(text) {
+  const m = AGENT_ERR_RE.exec(String(text ?? ""));
+  return m ? cutHead(m[0].replace(/^[\s\-*•>]+/, "").trim(), 160) : "";
+}
+// #226: the room's threads by message. `entries` = the room timeline (timeline()), `chatLines` = the room's desk records (may not be in `entries` yet),
+// `seen` = {<thread key>: ms read}. Each of the person's messages is a root ("m"); the agents' lines attach to the message they answer:
+// - a line sent from inside a thread (`re` = the thread key) is a reply in that thread, and the agents it names answer there from now on;
+// - an answer / verify / choice to a leader goes to the thread that leader last spoke in;
+// - a leader's report goes to the newest message addressed to it (to, tos, the hub's forwards) before the report; a leader no message named yet that first
+//   speaks after the newest @-less message (one for the 중재자) was routed there by the 중재자, so it goes to that message too, and stays there;
+// - a 중재자 line goes to the message it answers (`about`), else the newest @-less message; the leaders it names or addresses answer there from now on;
+// - a leader line with no message before it goes to a thread of its own ("lead:<name>", kind "lead"); a 중재자 line with none stays in the channel.
+// Known limit: two messages to one leader before it answers: the answer goes to the second one.
+// -> [{key, kind: "m" | "lead", root (the person's entry, null for "lead"), lead, items (the root first), replies, repliers, last, unread, open, waiting,
+//      head, reports, auto ({it, ms, ask, err} of an auto-forward after the last reply), err (that error line), targets, holds (agents, "po" too, answering here now)}],
+// in the order of their roots. Items are the entries themselves (the same objects).
+const HUB_ROUTE_MS = 30 * 60 * 1000; // #226 (F): how long after an @-less message a leader's first line still counts as routed there by the 중재자
+function msgThreads(entries, chatLines = [], seen = {}) {
+  const list = [...(entries ?? [])];
+  const ids = new Set(list.filter((e) => e?.who === "me" && e.id).map((e) => e.id));
+  for (const x of chatLines ?? []) {
+    if (!x || (x.id && ids.has(x.id))) continue;
+    list.push({ key: `me|${x.ms}|${x.text}`, who: "me", id: x.id || "", at: Number(x.at ?? x.ms) || 0, ms: Number(x.ms) || 0, ts: x.ts, text: x.text, to: x.to || "", ...(x.tos?.length ? { tos: x.tos } : {}), kind: x.kind || "chat", ...(x.re ? { re: x.re } : {}), status: x.status || "sent" });
+  }
+  const sorted = list.map((e, i) => ({ e, i })).sort((a, b) => (Number(a.e.ms) || 0) - (Number(b.e.ms) || 0) || a.i - b.i).map((x) => x.e);
+  const leads = new Set(roomLeaders(sorted).map((x) => x.id));
+  const byKey = new Map(), order = [];
+  const openBy = new Map(); // agent ("po" = the 중재자) -> the thread it answers in now
+  const lastRoot = new Map(); // leader -> the thread it last spoke in
+  const spoke = new Map(); // leader -> ms of its newest line
+  const make = (key, kind, root, lead, ms) => { const th = { key, kind, root, lead, ms: Number(ms) || 0, items: [], targets: [] }; byKey.set(key, th); order.push(th); return th; };
+  const point = (who, th) => { const cur = byKey.get(openBy.get(who)); if (!cur || cur.ms <= th.ms) openBy.set(who, th.key); };
+  const targetsOf = (e) => [...new Set([e.to, ...(Array.isArray(e.tos) ? e.tos : []), ...(Array.isArray(e.fwd) ? e.fwd.map((x) => x?.to) : [])].filter(Boolean).map(String))];
+  const toHub = (e) => !e.to && !(Array.isArray(e.tos) && e.tos.length); // no @leader typed: the 중재자 took it (its forwards, fwd, are its own routing)
+  for (const e of sorted) {
+    const who = e?.who;
+    if (!e || who === "sep" || who === "more" || who === "fold") continue;
+    if (who === "me") {
+      const tg = targetsOf(e);
+      const re = e.re ? byKey.get(String(e.re)) : null;
+      if (re) {
+        re.items.push(e);
+        for (const x of tg) openBy.set(x, re.key);
+        if (re.kind === "lead") openBy.set(re.lead, re.key);
+        else if (toHub(e)) openBy.set("po", re.key);
+        continue;
+      }
+      if (["answer", "verify", "choice"].includes(e.kind) && e.to && byKey.get(lastRoot.get(e.to))) { byKey.get(lastRoot.get(e.to)).items.push(e); continue; }
+      const th = make(rootKeyOf(e), "m", e, "", e.ms);
+      th.items.push(e);
+      th.targets = tg;
+      for (const x of tg) openBy.set(x, th.key);
+      if (toHub(e) && e.kind !== "shell") openBy.set("po", th.key);
+      continue;
+    }
+    if (who === "po") {
+      const th = byKey.get(e.about ? openBy.get(e.about) : "") ?? byKey.get(openBy.get("po"));
+      if (!th) continue;
+      th.items.push(e);
+      if (e.to && leads.has(e.to)) openBy.set(e.to, th.key);
+      const text = String(e.text ?? "");
+      for (const l of leads) if (l !== e.to && text.includes(l)) point(l, th);
+      continue;
+    }
+    const lead = entryLeader(e);
+    if (!lead) continue;
+    let th = byKey.get(openBy.get(lead));
+    const hub = byKey.get(openBy.get("po"));
+    // #226 (F): a leader's line goes to (1) the thread it answers in now (openBy: a reply there, or the 중재자 handing it on), else (2) my newest message
+    // to it (a message to a leader always points openBy there, so (1) covers it), else (3) the thread of my newest @-less message (to the 중재자) when
+    // this is the leader's first line since that message and it came within HUB_ROUTE_MS of it: the thread is bound to the leader so its later
+    // reports follow, else (4) its own "lead:<name>" thread.
+    if (!th && hub && hub.ms <= (Number(e.ms) || 0) && (Number(e.ms) || 0) - hub.ms <= HUB_ROUTE_MS && !((spoke.get(lead) ?? -1) >= hub.ms)) { th = hub; openBy.set(lead, hub.key); } // routed by the 중재자
+    if (!th) th = byKey.get(`lead:${lead}`) ?? make(`lead:${lead}`, "lead", null, lead, e.ms);
+    th.items.push(e);
+    if (!e.wait) spoke.set(lead, Number(e.ms) || 0);
+    lastRoot.set(lead, th.key);
+  }
+  const holds = new Map();
+  for (const [who, k] of openBy) { const a = holds.get(k); if (a) a.push(who); else holds.set(k, [who]); }
+  const made = (e) => e.wait && String(e.key).startsWith("w|");
+  return order.map((th) => {
+    const since = Number(seen?.[th.key] ?? seen?.["*"]) || 0;
+    const rest = th.items.filter((e) => e !== th.root);
+    const real = rest.filter((e) => !made(e) && !isAuto(e));
+    const shown = real.filter((e) => !isRaw(e)); // #226 (F): what the thread shows ("답 N개"); a raw AI-to-AI line still answers (status), see rawFold
+    const agent = real.filter((e) => e.who !== "me");
+    const lastReply = agent.length ? Math.max(...agent.map((e) => Number(e.ms) || 0)) : -1;
+    // #226 (E): the person's newest message in the thread (the root or a reply typed there) carries the thread's status: an agent line after it answers it.
+    let mi = -1;
+    th.items.forEach((e, i) => { if (e.who === "me") mi = i; });
+    const mine = mi >= 0 ? th.items[mi] : null;
+    const answered = !mine || th.items.slice(mi + 1).some((e) => e.who !== "me" && !made(e) && !isAuto(e));
+    const autos = rest.filter((e) => isAuto(e) && (Number(e.ms) || 0) >= lastReply && th.items.indexOf(e) > mi);
+    const au = autos[autos.length - 1];
+    const err = autos.map((e) => agentError(`${e.it.title}\n${e.it.body}`)).filter(Boolean).pop() ?? "";
+    const repliers = [];
+    for (const e of [...agent].reverse()) { const w = e.who === "po" ? "po" : entryLeader(e); if (w && !repliers.includes(w)) repliers.push(w); }
+    const reports = th.items.filter((e) => entryLeader(e));
+    let last = 0;
+    for (const e of th.items) if (!made(e) && !isRaw(e)) last = Math.max(last, Number(e.ms) || 0);
+    return {
+      ...th, replies: th.kind === "lead" ? Math.max(0, shown.length - 1) : shown.length, agentReplies: agent.length, repliers, last, mine, answered,
+      unread: agent.filter((e) => !e.hc && (Number(e.ms) || 0) > since).length,
+      open: th.items.filter((e) => e.waiting), waiting: th.items.find((e) => e.waiting)?.waiting ?? "",
+      head: [...reports].reverse().find((e) => e.it && e.it.kind !== "say" && e.it.kind !== "auto") ?? null, reports: reports.length,
+      auto: au ? { it: au.it, ms: Number(au.ms) || 0, err } : null, err,
+      holds: holds.get(th.key) ?? [],
+    };
+  });
+}
+// #226: a message's status chip: "err" (⚠️ an agent answering it hit an error: the thread's auto-forward said so, or `live.err` has a line for an agent
+// answering here), "ask" (❓ a card waits on the person, or the auto-forward says the leader waits), "work" (⚙️ an auto-forward came, or an agent whose
+// open message this is works now: `live.working`, also after it replied), "" (answered: an agent line came after the person's newest message in the
+// thread, `th.mine`: the root or a reply typed there), "eyes" (👀 that newest message was delivered, nothing yet), else "". The status belongs to
+// `th.mine`: a reply typed in the thread brings the chips back until its answer lands. live = {working: Set, err: Map name -> line}.
+// #226 (D): an open card names what it waits on: "decision" (❓ 결정 필요) wins over "verify" (✅ 확인 필요).
+// #226 (F): an auto-forward (자동 전달) is raw traffic: it only sets ⚙️ / ⚠️, never ❓ / ✅, even when it guesses "(추정: 최종 확인 요청)". Only a formal report waits.
+function msgStatus(th, live = {}) {
+  if (!th) return "";
+  const holds = th.holds ?? [];
+  if (th.err || holds.some((n) => live?.err?.get?.(n))) return "err";
+  if (th.open?.length) return th.open.some((e) => e.waiting === "decision") ? "decision" : th.open.some((e) => e.waiting === "verify") ? "verify" : "ask";
+  if (th.auto) return "work";
+  if (holds.some((n) => live?.working?.has?.(n))) return "work";
+  const mine = th.mine === undefined ? (th.kind === "m" ? th.root : null) : th.mine;
+  if (th.answered ?? th.agentReplies > 0) return "";
+  return mine?.status === "sent" ? "eyes" : "";
+}
+// The chip of a status: [emoji, label, colour key]; null for none.
+const MSG_CHIP = { err: ["⚠️", "오류", "blocked"], decision: ["❓", "결정 필요", "blocked"], verify: ["✅", "확인 필요", "blocked"], ask: ["❓", "답 기다림", "blocked"], work: ["⚙️", "작업 중", "working"], eyes: ["👀", "전달됨", "dim"] };
+// What a thread's error line tells the person to do.
+const MSG_ERR_HINT = "다시 보내기 또는 터미널 확인";
+// The error line of a thread to show (its own, else the live one of an agent answering there), "" for none.
+const msgErr = (th, live = {}) => th?.err || (th?.holds ?? []).map((n) => live?.err?.get?.(n)).find(Boolean) || "";
+// #226: the channel's rows in the thread model: each of the person's messages, then a "root-meta" row under it (the reply count, the repliers, the status);
+// a "lead" thread's lines collapse into one thread row (threadRows' shape) after its newest line; anything in no thread is drawn as before.
+// #226 (D): a card that waits on the person (결정 필요 / 최종 확인 요청) is no channel row: it lives in its thread (the root's chip says so and opens it at
+// the card); a card in no thread (none can be: every leader line has one) would still be drawn here. `threads` = msgThreads().
+function rootRows(entries, threads) {
+  const at = new Map();
+  for (const th of threads ?? []) for (const e of th.items) at.set(e.key, th);
+  const list = entries ?? [];
+  const lastAt = new Map();
+  list.forEach((e, i) => { const th = at.get(e?.key); if (th?.kind === "lead" && !isRaw(e)) lastAt.set(th.key, i); }); // #226 (F): raw lines make no row
+  const out = [];
+  list.forEach((e, i) => {
+    const th = at.get(e?.key);
+    if (!th) { out.push(e); return; }
+    if (th.kind === "m") {
+      if (th.root && e.key === th.root.key) { out.push(e); out.push({ key: `rm|${th.key}`, who: "root-meta", thread: th, ms: Number(e.ms) || 0 }); }
+      return;
+    }
+    if (lastAt.get(th.key) === i) out.push({ key: `th|${th.lead}`, who: "thread", lead: th.lead, thread: th, ms: Number(e.ms) || 0 });
+  });
+  return out;
+}
+// #226: the agent a reply typed in a message's thread goes to: the newest replier ("" when that is the 중재자); with no reply yet, the leader the message
+// named (a "lead" thread: its leader), else "" (the 중재자).
+function msgReplyTo(th) {
+  const r = (th?.repliers ?? [])[0];
+  if (r) return r === "po" ? "" : r;
+  return th?.kind === "lead" ? th.lead : (th?.targets ?? [])[0] ?? "";
 }
 // A line that is a command, not a message to the leader: "!cmd" (#163 shell) or "/cmd" (slash command). It keeps its meaning inside a thread.
 const threadCommand = (text) => /^[!/]/.test(String(text ?? "").trim());
@@ -3918,8 +4399,6 @@ function inboxRowsOf(c, threads) {
 }
 // Inbox rows newest activity first; rows of the same time keep their order.
 const inboxOrder = (rows) => (rows ?? []).map((r, i) => ({ r, i })).sort((a, b) => b.r.ms - a.r.ms || a.i - b.i).map((x) => x.r);
-// #225: the Inbox filter chips ("all" | "wait" | "unread") applied to the live rows only (the "지난 스레드" fold is not filtered).
-const inboxFilterRows = (rows, f) => (rows ?? []).filter((r) => (f === "wait" ? Boolean(r.waiting) : f === "unread" ? Number(r.unread) > 0 : true));
 // What the Inbox shows (#219: a to-do list, not every thread): `rows` = only leaders (isAgentName: a Worker's or Reviewer's name never gets a row) that wait on the
 // person (any open wait) or are live (`live` = the row keys "<channel id>|<leader>" of the leaders the Agents panel lists), waiting first, then newest activity; `past` =
 // the other leaders' threads (closed after their report), newest first, at most `max` (the "지난 스레드" fold; older ones are reached from their channel).
@@ -3946,7 +4425,7 @@ function inboxLive(channels, terms, sums, alias = null) {
   for (const t of terms ?? []) {
     if (!isAgentName(t?.name)) continue;
     const s = byName.get(t.name) ?? (t.address ? byTerm.get(t.address) : undefined);
-    const own = leaderOwner(terms, t.name, t.address, s?.po);
+    const own = leaderOwner(terms, t.name, t.address, s?.po, s?.channel);
     const po = alias && Object.hasOwn(alias, own) ? alias[own] : own;
     const list = into.get(po);
     if (list) list.push(t.name); else into.set(po, [t.name]);
@@ -3955,15 +4434,42 @@ function inboxLive(channels, terms, sums, alias = null) {
   for (const c of channels ?? []) if (c?.po) for (const name of into.get(c.po) ?? []) out.add(`${c.id}|${name}`);
   return out;
 }
+// #226: a channel with no PO (direct mode: its leaders were started from a template, no parent PO) still has rows. The desk lists such a channel as a room of its own
+// (id = the channel id) once a live leader belongs to it: directChannels gives it `po: <its id>, direct: true` (the channel's PO id is what every thread function keys on).
+function directChannels(channels, terms, sums, alias = null) {
+  const owned = new Set();
+  for (const t of terms ?? []) {
+    if (!isAgentName(t?.name)) continue;
+    const s = (sums ?? []).find((l) => l.leader === t.name) ?? (sums ?? []).find((l) => t.address && l.terminal === t.address);
+    const own = leaderOwner(terms, t.name, t.address, s?.po, s?.channel);
+    owned.add(alias && Object.hasOwn(alias, own) ? alias[own] : own);
+  }
+  return (channels ?? []).map((c) => (c && !c.po && !c.deleted && owned.has(c.id) ? { ...c, po: c.id, direct: true } : c));
+}
+// The room rows (poList's shape, no terminal: address "") of the direct channels directChannels made, so the room list, the pick and the lifecycle know them.
+const directRooms = (channels, leaders = []) => (channels ?? []).filter((c) => c?.direct && c.po).map((c) => ({ id: c.po, address: "", label: String(c.name || c.id), title: "", n: (leaders ?? []).filter((l) => l?.owner === c.po).length, direct: true }));
+// The Inbox filter (#226): 전체 = every row, 기다림 = leaders that wait on the person, 안 읽음 = rows with an unread line.
+const INBOX_FILTERS = ["all", "waiting", "unread"];
+const inboxFilter = (rows, key) => (key === "waiting" ? (rows ?? []).filter((r) => r?.waiting) : key === "unread" ? (rows ?? []).filter((r) => r?.unread > 0) : [...(rows ?? [])]);
+const inboxCounts = (rows) => ({ all: (rows ?? []).length, waiting: inboxFilter(rows, "waiting").length, unread: inboxFilter(rows, "unread").length });
+// The next thread with something unread after `cur` (a row key, "" = from the top) in the list order, wrapping around; null when nothing is unread.
+function nextUnread(rows, cur = "") {
+  const list = (rows ?? []).filter((r) => r?.key);
+  if (!list.some((r) => r.unread > 0)) return null;
+  const at = list.findIndex((r) => r.key === cur);
+  for (let i = 1; i <= list.length; i++) { const r = list[(at + i + list.length) % list.length]; if (r.unread > 0 && r.key !== cur) return r; }
+  return list[at]?.unread > 0 ? list[at] : null;
+}
 // "mention" when the newest item of a leader's thread is a PO line that is addressed to the leader or names it, else "thread".
 const threadSource = (e, lead) => (e?.who === "po" && lead && (e.to === lead || e.about === lead || String(e.text ?? "").includes(`@${lead}`)) ? "mention" : "thread");
 // The Korean source line under a row: "스레드 · #name" or "언급 · #name".
 const threadSourceLine = (source, name) => `${source === "mention" ? "언급" : "스레드"} · #${name}`;
-// The one-line preview of an item: a report's title (else its text), "나: ..." for the person's line, "PO: ..." for the PO's. First meaningful line, markdown marks dropped.
+// The one-line preview of an item: a report's title (else its text), "나: ..." for the person's line, "중재자: ..." for the PO's. First meaningful line, markdown marks dropped.
 function threadPreview(e) {
+  if (e?.it?.kind === "say") return cutHead(String(e.it.body ?? "").split("\n").map((x) => x.trim()).find(Boolean) ?? "", 160); // #226: a leader's own chat line
   const one = (s) => cutHead(String(s ?? "").split("\n").map((x) => x.replace(/^[#>*\-\s]+/, "").trim()).find(Boolean) ?? "", 160);
   if (e?.who === "me") return `나: ${one(e.text)}`.trim();
-  if (e?.who === "po") return `PO: ${one(e.text)}`.trim();
+  if (e?.who === "po") return `중재자: ${one(e.text)}`.trim();
   return one(e?.it?.title) || one(e?.it?.head) || one(e?.it?.lead) || one(e?.it?.text) || one(e?.it?.body);
 }
 // #219-threads:end
@@ -4175,7 +4681,7 @@ function shellBubble(r) {
   const clip = shellClip(r.out);
   const fence = (x) => String(x).replace(/```/g, "ˋˋˋ");
   const lines = [`$ ${fence(String(r.cmd ?? "").trim())}`];
-  lines.push(r.fellBack ? `폴더: ${r.dir} (PO 터미널의 작업 폴더를 알 수 없어 홈에서 실행)` : `폴더: ${r.dir}`);
+  lines.push(r.fellBack ? `폴더: ${r.dir} (중재자 터미널의 작업 폴더를 알 수 없어 홈에서 실행)` : `폴더: ${r.dir}`);
   if (r.account) lines.push(r.account);
   const body = `\n\`\`\`\n${clip.text ? fence(clip.text) : "(출력 없음)"}\n\`\`\``; // no output is still boxed, so every result looks alike
   const tail = [];
@@ -4301,13 +4807,13 @@ function openPath(raw, platform = process.platform) {
   if (!ok && action === "open") return { action: "reveal", ok: run("reveal", real) };
   return { action, ok };
 }
-module.exports = { PATH_CODE_LINK, pathSpans, pathUrl, pathFromUrl, linkPathsMd, openPathResolve, openPathPlan, openPathCommand, openPath, ROLES, roleOf, leaderAbove, STEP_MAX, stepLine, stepFromGet, stepTargets, subRunning, elapsedText, subBubble, subSummary, SUB_TASK_MAX, crewRows, taskId, isDoneCard, doneResult, foldRuns, foldLabel, fwdHash, fwdMarks, ROOM_W_MIN, ROOM_W_MAX, ROOM_W_KEY, roomWidth, THREAD_W_MIN, THREAD_MAIN_MIN, THREAD_W_KEY, threadWidth, soloMode, soloTerm, soloRooms, STOP_LOCK_MS, stopBlock, stopLocked, stopKey, stopWorking, hookProved, initial, cutPoint, cutHead, cutTail, wellFormed, CLIP_TEXT_MAX, clipText, bangCommand, shellIntent, SHELL_TIMEOUT_MS, SHELL_OUT_MAX, SHELL_TIMEOUT_NOTE, shellClip, shellBubble, ghAccountLabel, runShell, promptInput, promptParse, DEFAULT_NAMES, setNames, plainNames, loadNames, isAgentName, isHubTerm, isAgentTerm, labelOf, mentionRe, COST_PRICES, COST_BIG_PROMPT, COST_READ_MAX, COST_IDS, COST_CACHE, PO_SESSION_DIR, modelKey, costTokens, costUsd, costFold, costFresh, costRead, subagentFiles, poSessionFile, sessionRecord, writePoSession, readPoSession, modelName, modelBadge, modelOf, readModel, collectModels, seedSessions, SEED_MAX, MODEL_CACHE, transcriptCwd, roomFolder, roomFolders, mergeRooms, mergePoData, poCosts, costLabel, costTip, handoffFile, readHandoff, HANDOFF_MAX, RESTART_STEPS, RESTART_WAIT_MS, RESTART_POLL_MS, RESTART_CLEAR_MS, RESTART_MARK, restartBlock, handoffAsk, restartConfirm, restartSteps, restartNoteFresh, restartPoll, restartSendResult, restartTerm, restartSendBlock, restartClearState, restartDraft, RESTART_DRAFT_MS, restartSubmitCheck, restartClearCheck, restartClaudeTerm, restartClaudeBlock, restartClaudeConfirm, restartClaudeLine, claudeAcctDir, CLAUDE_ACCT_ID, restartClaudeSteps, shellSendResult, claudeCwdOk, RESTART_REC_MS, SEND_PROOF_BACK_MS, USAGE_FILE, USAGE_REFRESH_MS, USAGE_STALE_MS, USAGE_WARN, USAGE_TRACK_W, USAGE_TRACK_H, usageFill, usageLeft, parseUsage, usageTip, usageFileName, USAGE_STORE, USAGE_LOGIN_CACHE, USAGE_ACCTS_MAX, USAGE_STATE_TEXT, usageAccounts, usageLogins, usageSegment, usageSegText, usageAccountsTip, unwrapTags, clipLong, moreLabel, LONG_LINES, LONG_CHARS, mdText, mdBlocks, MD_ITEM, IMG_TOTAL_MAX, pruneImages, diagAppend, DIAG_MAX, appRoot, imgRel, fitImg, bubbleWidth, imgSize, imageDims, imgDir, sniffExt, saveImage, importImage, clipImage, transcriptImages, pendingImagePids, MAX_IMG_BYTES, imgOk, imgLine, splitImgs, bubbleParts, MAX_IMGS, MAX_FILES, fileLine, FILE_LINE, fileOk, fileName, splitFiles, attachParts, sizeText, fileExt, sanitizeFileName, fileDir, saveFile, importFile, pruneFiles, clipFiles, parseUriList, MAX_FILE_BYTES, FILE_TOTAL_MAX, pinStep, CUT_MS, renderCut, PIN_SLACK, JUMP_MIN, jumpShown, INPUT_MAX_LINES, quietNow, ROW_DROP_LOG, ROW_MOVE, ROW_LOG_MS, sizeFollow, TEXT_FLOOR_MAX, textFloor, decisionFoldPlan, dropHeadLine, PO_OTHER, cleanPoId, poId, poProject, poList, poFile, leaderOwner, choosePick, composeChat, parseMention, PILL_BOT, mentionPills, enterIntent, needsNewline, strayBreak, imeHold, holdShown, strayHeld, editCore, strayAt, withoutAt, replacedAt, enterPending, atTextEnd, HELD_BREAK_MS, TL_GAP_MS, timeline, groupTimeline, unreadCount, roomUnread, tlMemoKey, tlRetime, seenNext, CHAT_FILTERS, filterEntries, filterCounts, decisionClosed, tlKey, tlFollow, atBottom, chatHtml, chatRecord, setChatStatus, mineNote, mineActs, ENTER_TTL_MS, liveStatus, badgeTurn, cleanText, promptTail, promptSame, PROMPT_TIMER, typingNow, workStates, typingLabel, LABEL_BLOCKED, LABEL_WORKING, LABEL_TEAM, LABEL_GRACE, selRangeOf, bubbleCap, chatColW, BUBBLE_SHARE, BUBBLE_SIDE, typingSync, leaderSaid, graceKey, busyAddrs, TYPING_GRACE_MS, statusSig, promptOptions, promptSig, inputHas, keepWaiting, snapBase, snapStep, SNAP_TTL_MS, tlId, CHAT_KINDS, CHAT_STATUS, dockTarget, decisionOptions, poRecommend, decisionLayout, decisionView, mdPlain, decisionHints, mentionQuery, slashQuery, slashMenu, SLASH_NATIVE, slashNative, TERM_PREVIEW_LINES, TERM_PREVIEW_MS, TERM_STUCK_HINT, termTail, termEscBlock, TERM_WIN_KEY, TERM_WIN_W, TERM_WIN_H, TERM_BAR_PX, TERM_WINDOW_HINT, termWindowSpec, termViewPlan, TERM_AREA_ID, termAreaPresent, slashFront, slashCommands, SLASH_BUILTIN, leaderMenu, chatTarget, parsePoLines, hookLine, readPo, markAnswered, waitingKind, leaderName, rememberNames, liveName, parseBody, toParts, escapeHtml, inlineSegs, linkLabel, linkRef, enrich, parseLines, openAsk, summarize, collect, findPo, answerLine, inboxDir, KINDS, pinCall, COST_KRW_RATE, COST_KRW_NOTE, sendFollow, SEND_FOLLOW_MS, settlePick, staleDrafts, PICK_GRACE_MS, DRAFT_GRACE_MS, DRAFT_KEY_MS, draftWiped, swapDraft, ROOM_DRAFTS_MAX, ROOM_ARCHIVE_DAYS, sessionBreaks, offRooms, claudeGone, entryLeader, roomLeaders, settleLeader, aliveLeaders, leaderEntries, roomWorking, REMOTE_CMD, REMOTE_POLLS, REMOTE_POLL_MS, remoteBlock, remoteScreen, remoteNote, SOLO_DIR, soloEnabled, readSolo, setSolo, SOLO_FLAG, soloFile, decisionGroups, groupAnswer, dropChat, REMOTE_DIR, remoteRecFile, termPid, procStart, bridgeState, readRemoteRec, clearRemote, markRemote, checkRemote, remoteRooms, FONT_BASE, FONT_KEY, FONT_MIN, FONT_MAX, fontOverride, fontScale, NOTICE_KINDS, isNotice, noticeText, hcSender, HC_REPORT_MS, hcMatch, hcSame, CHAT_DRAFT_FILE, DRAFT_FOCUS_MS, DRAFT_KEEP_MS, chatDraftPath, chatDraftSnap, chatDraftWrite, chatDraftRead, chatDraftPart, DRAFT_PART_STALE_MS, shellRunningText,
+module.exports = { PATH_CODE_LINK, pathSpans, pathUrl, pathFromUrl, linkPathsMd, openPathResolve, openPathPlan, openPathCommand, openPath, ROLES, roleOf, leaderAbove, STEP_MAX, stepLine, stepFromGet, stepTargets, subRunning, elapsedText, subBubble, subSummary, SUB_TASK_MAX, crewRows, taskId, isDoneCard, doneResult, foldRuns, foldLabel, fwdHash, fwdMarks, ROOM_W_MIN, ROOM_W_MAX, ROOM_W_KEY, roomWidth, THREAD_W_MIN, THREAD_MAIN_MIN, THREAD_W_KEY, threadWidth, soloMode, soloTerm, soloRooms, STOP_LOCK_MS, stopBlock, stopLocked, stopKey, stopWorking, hookProved, initial, cutPoint, cutHead, cutTail, wellFormed, CLIP_TEXT_MAX, clipText, bangCommand, shellIntent, SHELL_TIMEOUT_MS, SHELL_OUT_MAX, SHELL_TIMEOUT_NOTE, shellClip, shellBubble, ghAccountLabel, runShell, promptInput, promptParse, DEFAULT_NAMES, setNames, plainNames, loadNames, isAgentName, isHubTerm, isAgentTerm, labelOf, mentionRe, COST_PRICES, COST_BIG_PROMPT, COST_READ_MAX, COST_IDS, COST_CACHE, PO_SESSION_DIR, modelKey, costTokens, costUsd, costFold, costFresh, costRead, subagentFiles, poSessionFile, sessionRecord, writePoSession, readPoSession, modelName, modelBadge, modelOf, readModel, collectModels, seedSessions, SEED_MAX, MODEL_CACHE, transcriptCwd, roomFolder, roomFolders, mergeRooms, mergePoData, poCosts, costLabel, costTip, handoffFile, readHandoff, HANDOFF_MAX, RESTART_STEPS, MEDIATOR_RESTART_STEPS, RESTART_WAIT_MS, RESTART_POLL_MS, RESTART_CLEAR_MS, RESTART_MARK, restartBlock, handoffAsk, restartConfirm, restartSteps, restartNoteFresh, restartPoll, restartSendResult, restartTerm, restartSendBlock, restartClearState, restartDraft, RESTART_DRAFT_MS, restartSubmitCheck, restartClearCheck, restartClaudeTerm, restartClaudeBlock, restartClaudeConfirm, restartClaudeLine, claudeAcctDir, CLAUDE_ACCT_ID, restartClaudeSteps, shellSendResult, claudeCwdOk, RESTART_REC_MS, SEND_PROOF_BACK_MS, USAGE_FILE, USAGE_REFRESH_MS, USAGE_STALE_MS, USAGE_WARN, USAGE_TRACK_W, USAGE_TRACK_H, usageFill, usageLeft, parseUsage, usageTip, usageFileName, USAGE_STORE, USAGE_LOGIN_CACHE, USAGE_ACCTS_MAX, USAGE_STATE_TEXT, usageAccounts, usageLogins, usageSegment, usageSegText, usageAccountsTip, unwrapTags, clipLong, moreLabel, LONG_LINES, LONG_CHARS, mdText, mdBlocks, MD_ITEM, IMG_TOTAL_MAX, pruneImages, diagAppend, DIAG_MAX, appRoot, imgRel, fitImg, bubbleWidth, imgSize, imageDims, imgDir, sniffExt, saveImage, importImage, clipImage, transcriptImages, pendingImagePids, MAX_IMG_BYTES, imgOk, imgLine, splitImgs, bubbleParts, MAX_IMGS, MAX_FILES, fileLine, FILE_LINE, fileOk, fileName, splitFiles, attachParts, sizeText, fileExt, sanitizeFileName, fileDir, saveFile, importFile, pruneFiles, clipFiles, parseUriList, MAX_FILE_BYTES, FILE_TOTAL_MAX, pinStep, CUT_MS, renderCut, PIN_SLACK, JUMP_MIN, jumpShown, INPUT_MAX_LINES, quietNow, ROW_DROP_LOG, ROW_MOVE, ROW_LOG_MS, sizeFollow, TEXT_FLOOR_MAX, textFloor, decisionFoldPlan, dropHeadLine, PO_OTHER, cleanPoId, poId, poProject, poList, poFile, leaderOwner, setChannelRooms, directChannels, directRooms, INBOX_FILTERS, inboxFilter, inboxCounts, nextUnread, choosePick, composeChat, parseMention, PILL_BOT, mentionPills, PILL_KINDS, PILL_TINT, pillTint, pillRepo, chatPills, enterIntent, needsNewline, strayBreak, imeHold, holdShown, strayHeld, editCore, strayAt, withoutAt, replacedAt, enterPending, atTextEnd, HELD_BREAK_MS, TL_GAP_MS, timeline, groupTimeline, unreadCount, roomUnread, tlMemoKey, tlRetime, seenNext, CHAT_FILTERS, filterEntries, filterCounts, decisionClosed, tlKey, tlFollow, atBottom, chatHtml, chatRecord, setChatStatus, mineNote, mineActs, ENTER_TTL_MS, liveStatus, badgeTurn, cleanText, promptTail, promptSame, PROMPT_TIMER, typingNow, workStates, typingLabel, LABEL_BLOCKED, LABEL_WORKING, LABEL_TEAM, LABEL_GRACE, selRangeOf, bubbleCap, chatColW, BUBBLE_SHARE, BUBBLE_SIDE, typingSync, leaderSaid, graceKey, busyAddrs, TYPING_GRACE_MS, statusSig, promptOptions, promptSig, inputHas, keepWaiting, snapBase, snapStep, SNAP_TTL_MS, tlId, CHAT_KINDS, CHAT_STATUS, dockTarget, decisionOptions, poRecommend, decisionLayout, decisionView, mdPlain, decisionHints, mentionQuery, slashQuery, slashMenu, SLASH_NATIVE, slashNative, TERM_PREVIEW_LINES, TERM_PREVIEW_MS, TERM_STUCK_HINT, termTail, termEscBlock, TERM_WIN_KEY, TERM_WIN_W, TERM_WIN_H, TERM_BAR_PX, TERM_WINDOW_HINT, termWindowSpec, termViewPlan, TERM_AREA_ID, termAreaPresent, slashFront, slashCommands, SLASH_BUILTIN, leaderMenu, chatTarget, parsePoLines, hookLine, readPo, markAnswered, waitingKind, leaderName, rememberNames, liveName, parseBody, toParts, escapeHtml, inlineSegs, linkLabel, linkRef, enrich, parseLines, openAsk, summarize, collect, wire, wireItem, wireLeader, WIRE_LIMIT, WIRE_IDLE_MS, WIRE_IDLE_KEEP, WIRE_OLD_MS, WIRE_OLD_KEEP, findPo, answerLine, inboxDir, KINDS, pinCall, COST_KRW_RATE, COST_KRW_NOTE, sendFollow, SEND_FOLLOW_MS, settlePick, staleDrafts, PICK_GRACE_MS, DRAFT_GRACE_MS, DRAFT_KEY_MS, draftWiped, chipErase, chipOnly, swapDraft, ROOM_DRAFTS_MAX, ROOM_ARCHIVE_DAYS, sessionBreaks, offRooms, claudeGone, entryLeader, roomLeaders, settleLeader, aliveLeaders, leaderEntries, roomWorking, REMOTE_CMD, REMOTE_POLLS, REMOTE_POLL_MS, remoteBlock, remoteScreen, remoteNote, SOLO_DIR, soloEnabled, readSolo, setSolo, SOLO_FLAG, soloFile, decisionGroups, groupAnswer, dropChat, REMOTE_DIR, remoteRecFile, termPid, procStart, bridgeState, readRemoteRec, clearRemote, markRemote, checkRemote, remoteRooms, FONT_BASE, FONT_KEY, FONT_MIN, FONT_MAX, fontOverride, fontScale, NOTICE_KINDS, isNotice, noticeText, hcSender, HC_REPORT_MS, hcMatch, hcSame, CHAT_DRAFT_FILE, DRAFT_FOCUS_MS, DRAFT_KEEP_MS, chatDraftPath, chatDraftSnap, chatDraftWrite, chatDraftRead, chatDraftPart, DRAFT_PART_STALE_MS, shellRunningText,
   // #219 channels (the #219-nav block + channels.json)
   CHANNEL_NAME_MAX, channelName, cleanChannels, migrateChannels, createChannel, channelOfLeader, channelLeaders, inboxAll, spaceMissing, poSpaceId, channelRows, selectedChannel, channelStat, dedupeChannels, CHANNELS_FILE, channelsFile, readChannels, readChannelsState, writeChannels, withChannelsLock, migrateChannelsFile, addChannelFile,
   // #219: edit, delete and archive of a channel
   CHANNEL_DESC_MAX, channelDesc, liveChannels, deletedRooms, updateChannel, channelMenuItems, updateChannelFile,
   // #219: leader threads in a channel
-  threadsOf, threadRows, threadSendText, threadCommand, threadsRetime, inboxThreads, inboxRowsOf, inboxOrder, inboxFilterRows, inboxSplit, INBOX_PAST_MAX, inboxLive, threadSource, threadSourceLine, threadPreview,
+  threadsOf, threadRows, threadSendText, threadCommand, threadsRetime, msgThreads, msgStatus, msgErr, msgReplyTo, rootRows, rootKeyOf, isAuto, isRaw, rawFold, agentError, setAutoWaits, leaderWait, HUB_ROUTE_MS, RESTATE_MS, restatedSays, hcCopyOf, MSG_CHIP, MSG_ERR_HINT, inboxThreads, inboxRowsOf, inboxOrder, inboxSplit, INBOX_PAST_MAX, inboxLive, threadSource, threadSourceLine, threadPreview,
   // #219: the opened 완료 card without the repeated 핵심 line
   doneKey, doneParts,
   // #219: a renamed channel's name on every room title
@@ -4354,5 +4860,5 @@ if (require.main === module) {
   else if (cmd === "channel-edit") { let r = { channels: readChannels(), error: "채널을 고치지 못했습니다." }; try { r = updateChannelFile(inboxDir(), arg, JSON.parse(process.argv[4]), process.argv[5] ? JSON.parse(process.argv[5]) : null); } catch {} process.stdout.write(JSON.stringify(r)); } // #219: `channel-edit <id> <json {name?, desc?}> [json {name, po, space}]` (the last: a room's plain row not in the file yet) -> {channels, channel} or {channels, error}
   else if (cmd === "channel-del") { let r = { channels: readChannels(), error: "채널을 지우지 못했습니다." }; try { r = updateChannelFile(inboxDir(), arg, { deleted: true }, process.argv[4] ? JSON.parse(process.argv[4]) : null); } catch {} process.stdout.write(JSON.stringify(r)); } // #219: `channel-del <id> [seed json]`: no PO = removed, with a PO = a tombstone (the migration skips it)
   else if (cmd === "channel-arch") { let r = { channels: readChannels(), error: "채널을 옮기지 못했습니다." }; try { r = updateChannelFile(inboxDir(), arg, { archived: process.argv[4] === "1" }); } catch {} process.stdout.write(JSON.stringify(r)); } // #219: `channel-arch <id> <1|0>`: a channel with no PO into / out of the 보관함
-  else process.stdout.write(JSON.stringify(collect()));
+  else process.stdout.write(wire(collect())); // #226: the bounded form (wire), never past WIRE_LIMIT
 }

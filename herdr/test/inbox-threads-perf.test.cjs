@@ -15,9 +15,9 @@ const grabM = (a, b) => { const i = MAIN.indexOf(a), j = MAIN.indexOf(b, i + 1);
 
 // [the code now, the code before #219's speed-up]
 const OLD_CODE = [
-  [ // the <hc> copy pairing in timeline()
-    "    const used = new Set();\n    const byLead = new Map(); // leader -> the indexes of its reports in `reps`, ascending (the scan order below, so a tie in time goes to the same report as a scan of all)\n    reps.forEach((p, k) => { const b = byLead.get(p.leader); if (b) b.push(k); else byLead.set(p.leader, [k]); });\n    for (const need of [2, 1]) for (const { x, i, from } of lines) {\n      if (hcCopies.has(i)) continue;\n      let r = -1; // the nearest in time among the reports of that leader this line can be a copy of (two reports of one kind in a row: each line takes its own)\n      for (const k of byLead.get(from) ?? []) { const p = reps[k]; if (!used.has(k) && Math.abs(x.ms - p.ms) <= HC_REPORT_MS && hcMatch(x.text, p.it) >= need && (r < 0 || Math.abs(x.ms - p.ms) < Math.abs(x.ms - reps[r].ms))) r = k; }",
-    "    const used = new Set();\n    for (const need of [2, 1]) for (const { x, i, from } of lines) {\n      if (hcCopies.has(i)) continue;\n      let r = -1; // the nearest in time among the reports of that leader this line can be a copy of (two reports of one kind in a row: each line takes its own)\n      reps.forEach((p, k) => { if (!used.has(k) && p.leader === from && Math.abs(x.ms - p.ms) <= HC_REPORT_MS && hcMatch(x.text, p.it) >= need && (r < 0 || Math.abs(x.ms - p.ms) < Math.abs(x.ms - reps[r].ms))) r = k; });",
+  [ // the <hc> copy pairing (hcCopyOf, #226 moved it out of timeline())
+    "  const used = new Set();\n  const byLead = new Map(); // leader -> the indexes of its reports in `reps`, ascending (the scan order below, so a tie in time goes to the same report as a scan of all)\n  reps.forEach((p, k) => { const b = byLead.get(p.leader); if (b) b.push(k); else byLead.set(p.leader, [k]); });\n  for (const need of [2, 1]) for (const { x, i, from } of lines) {\n    if (copy.has(i)) continue;\n    let r = -1; // the nearest in time among the reports of that leader this line can be a copy of (two reports of one kind in a row: each line takes its own)\n    for (const k of byLead.get(from) ?? []) { const p = reps[k]; if (!used.has(k) && Math.abs(x.ms - p.ms) <= HC_REPORT_MS && hcMatch(x.text, p.it) >= need && (r < 0 || Math.abs(x.ms - p.ms) < Math.abs(x.ms - reps[r].ms))) r = k; }",
+    "  const used = new Set();\n  for (const need of [2, 1]) for (const { x, i, from } of lines) {\n    if (copy.has(i)) continue;\n    let r = -1; // the nearest in time among the reports of that leader this line can be a copy of (two reports of one kind in a row: each line takes its own)\n    reps.forEach((p, k) => { if (!used.has(k) && p.leader === from && Math.abs(x.ms - p.ms) <= HC_REPORT_MS && hcMatch(x.text, p.it) >= need && (r < 0 || Math.abs(x.ms - p.ms) < Math.abs(x.ms - reps[r].ms))) r = k; });",
   ],
   [ // roomLeaders()
     "  const out = [];\n  const by = new Map(); // id -> its row in `out` (one lookup per entry, not a scan of the rows)\n  for (const e of entries ?? []) {\n    const id = entryLeader(e);\n    if (!id) continue;\n    const had = by.get(id);\n    if (had) had.waiting = had.waiting || Boolean(e.waiting);\n    else { const x = { id, label: String(label(id) ?? id), waiting: Boolean(e.waiting) }; by.set(id, x); out.push(x); }",
@@ -181,7 +181,8 @@ test("UI: 받은함은 기본 줄 + '지난 스레드' 접기를 그리고 머�
   assert.match(it, /inboxSplit\(inboxOrder\(parts\.flat\(\)\), live\)/);
   assert.doesNotMatch(it, /this\.dataGen/); // no rebuild on a change anywhere
   const iv = grabM("  inboxView(t, v, cx) {", "  // The UI mode's whole screen");
-  assert.match(iv, /const \{ rows, past \} = this\.inboxThreads\(v\)/);
+  assert.match(iv, /const all = this\.inboxThreads\(v\)/);
+  assert.match(iv, /const rows = inboxFilter\(all\.rows, fk\), past = inboxFilter\(all\.past, fk\)/); // #226
   assert.match(iv, /지난 스레드 \$\{past\.length\}개/);
   assert.match(iv, /this\.inPast = !this\.inPast/); // the toggle really closes it, also while the opened thread is a past one
   assert.match(iv, /if \(on && this\.inPastAuto !== on && past\.some\(\(r\) => r\.key === on\)\) \{ this\.inPast = true; this\.inPastAuto = on; \}/); // opened by itself once per thread
@@ -226,7 +227,7 @@ const M = {
   roomVer: method("  roomVer(id, leaders, alias, solo) {", "  // A room's timeline, kept per room", GN, GV),
   roomTl: method("  roomTl(id, leaders, says, mineIn, wl, now, alias, solo) {", "  // roomTl's cache key", GN, GV),
   roomTlKey: method("  roomTlKey(id, leaders, mineIn, wl, now, alias, solo) {", "  // A room's threads", GN, GV),
-  roomThreads: method("  roomThreads(id, tlKey, entries, mineIn, sn) {", "\n  // The live terminal", GN, GV),
+  roomThreads: method("  roomThreads(id, tlKey, entries, mineIn, sn) {", "\n  // #226: a room's message threads", GN, GV),
   inboxThreads: method("  inboxThreads(v) {", "  // Is the window wide enough", GN, GV),
 };
 const inDesk = (f, chans, section) => ({ ...M, tlCache: new Map(), thCache: new Map(), vers: new WeakMap(), partVer: new Map(), dataGen: 1, data: { leaders: f.sums, po: {} },

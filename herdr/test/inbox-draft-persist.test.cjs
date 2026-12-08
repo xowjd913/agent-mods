@@ -361,7 +361,7 @@ test("main.js: init이 focus/blur/change를 듣고 초안을 읽고 틱을 돌�
   assert.match(MAIN, /this\.chat\.on\("change", \(\) => this\.draftDirty\(\)\)/);
   assert.match(MAIN, /this\.load\(cx\);\n    this\.loadDraft\(\);\n    cx\.timer\.every\(DRAFT_TICK_MS, \(\) => this\.draftTick\(\)\);/);
   assert.match(grab(MAIN, "  wipe(key, st) {", "  guard(key, st, value) {"), /if \(key === "chat"\) this\.draftDue = 1;/);
-  assert.match(grab(MAIN, "  sendChat(c) {", "  chatBox(t, v) {"), /this\.wipe\("chat", this\.chat\)/);
+  assert.match(grab(MAIN, "  sendChat(c) {", "  chatBox(t, v, to = null) {"), /this\.wipe\("chat", this\.chat\)/);
   // the keyboard is taken in exactly one place besides the older ones (after a send, an "@" pick)
   assert.equal(MAIN.split("\n").filter((l) => /this\.chat\.focus\(\)/.test(l)).length, 4); // + the toolbar @ and / buttons (openMenu, #225)
   assert.equal(grab(MAIN, "  draftTick() {", "  saveDraft(").split("this.chat.focus()").length - 1, 1);

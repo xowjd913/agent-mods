@@ -112,6 +112,6 @@ test("#111 기록(rec)이 없으면 훅을 확인하지 않고 곧바로 failed(
 
 test("#111 main.js: 훅 확인은 시작하지 않은 경우(notStarted)에만 기다린다 — 차단·거절 같은 명확한 실패는 바로 알린다", () => {
   const src = methodOf(mainSrc(), "  deliverByAddress(po, text, c, rec, ok, id) {", "  // Gives the keyboard back after a send");
-  assert.match(src, /res\.notStarted && rec\?\.po && await this\.poSeen\(/);
+  assert.match(src, /res\.notStarted && !lead && rec\?\.po && await this\.poSeen\(/);
   assert.equal((src.match(/poSeen\(/g) ?? []).length, 1);
 });

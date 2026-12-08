@@ -166,7 +166,7 @@ test("#92 readPrompt: 같은 화면이면 다시 그리지 않는다(바뀐 화�
 
 test("#92 promptPanel: 막다른 길이 없다 — 터미널 열기(terminal.peek)와 다시 읽기가 늘 있고, 선택지를 못 찾으면 안내와 화면 원본, 탭이 있으면 ←/→ 키", () => {
   const src = mainSrc();
-  const panel = methodOf(src, "  promptPanel(t, v, cx) {", "  // ---- \"PO 새로 시작\"");
+  const panel = methodOf(src, "  promptPanel(t, v, cx) {", "  // ---- \"중재자 새로 시작\"");
   assert.match(panel, /"pp-term", "터미널 열기"/);
   assert.match(panel, /run\("terminal\.peek", \{ terminal: po \}\)/);
   assert.match(panel, /"pp-reread", "다시 읽기"/);

@@ -19,6 +19,7 @@ const make = new Function("I", "Date", "enterIntent", "needsNewline", "strayBrea
     ${changeSrc}
   }
   guard() { return false; }
+  chipCut(v) { return v; }
   keep() {}
   wipe(_k, box) { box.set_value(""); }
   heldTick() {}

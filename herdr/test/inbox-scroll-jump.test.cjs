@@ -143,7 +143,7 @@ test("main.js: the helpers are the same text as inbox.cjs", () => {
 });
 
 test("main.js: every timeline row reports its height through sizeFollow and re-anchors with scroll_to_item(this.lastIdx)", () => {
-  assert.match(MAIN, /track\(el, key\) \{ return el\.on_size_change\(\(size, c\) => this\.rowSize\(key, size\?\.height, c\)\); \}/);
+  assert.match(MAIN, /track\(el, key\) \{ return this\.inPane \? el : el\.on_size_change\(\(size, c\) => this\.rowSize\(key, size\?\.height, c\)\); \}/); // #226: a thread's rows never move the channel list
   assert.match(MAIN, /blocks\.push\(this\.track\(this\.entryRow\(/); // entry rows
   assert.match(MAIN, /this\.track\(this\.typingRow|return this\.track\(h_flex\(\)\.id\(/); // typing rows
   assert.match(MAIN, /this\.track\([^\n]*`n:rs-\$\{hn\.ms\}`\)/); // handoff note

@@ -207,14 +207,14 @@ test("waitingKind: 탭 줄(tabs-mine)·요약 칸(inbox/main.js)·inbox.cjs가 �
 
 test("main.js: 보고 기록이 없어도 라벨만으로 카드를 만들고 보낸 표시는 공유 상태에 둔다", () => {
   const src = fs.readFileSync(path.join(__dirname, "../mods/inbox/main.js"), "utf8").replace(/\r\n/g, "\n");
-  assert.match(src, /for \(const term of list\) \{\s*const kind = waitingKind\(term\);/); // 터미널을 돈다(보고 파일 목록이 아니라)
+  assert.match(src, /for \(const term of list\) \{\s*const kind = leaderWait\(term\);/); // 터미널을 돈다(보고 파일 목록이 아니라)
   assert.match(src, /items: \[\], last: null/); // 보고 없는 리더의 빈 기록
   assert.match(src, /setShared\(SENT_KEY/);
   assert.match(src, /shared\(SENT_KEY\)/);
   assert.ok(!/this\.sent\b/.test(src)); // 창 안에만 있던 표시는 없다
-  assert.match(src, /PO에 보냄 — 리더가 받으면 사라집니다/); // 보낸 표시(Enter까지 누른 경우)
-  assert.match(src, /PO에 넣음 — PO가 질문 중입니다\. 방의 질문에 먼저 답하세요/); // 막힌 PO에는 붙여넣기만(아직 질문 중)
-  assert.match(src, /PO에 넣음 — 말풍선의 'Enter 누르기'로 보내세요/); // 질문에 답한 뒤에는 말풍선 버튼으로
+  assert.match(src, /중재자에 보냄 — 리더가 받으면 사라집니다/); // 보낸 표시(Enter까지 누른 경우)
+  assert.match(src, /중재자에 넣음 — 중재자가 질문 중입니다\. 방의 질문에 먼저 답하세요/); // 막힌 PO에는 붙여넣기만(아직 질문 중)
+  assert.match(src, /중재자에 넣음 — 말풍선의 'Enter 누르기'로 보내세요/); // 질문에 답한 뒤에는 말풍선 버튼으로
 });
 
 // ---- 읽기 쉬운 본문(parseBody)
@@ -384,7 +384,7 @@ test("main.js: 오른쪽 칸(Dock)도 창과 같은 메신저 화면이다: 좁�
   // Dock이 방을 보여 주는 동안 읽은 것으로 친다(그려지지 않는 동안은 아니다)
   assert.match(src, /this\.drawnAt = Date\.now\(\);/);
   assert.ok(!/if \(!this\.windowed\) return;\s*\n\s*try \{\s*\n\s*const v = this\.view/.test(src));
-  assert.match(src, /unread: r\.id === pick \? 0 : roomUnread/);
+  assert.match(src, /unread: r\.id === pick \? 0 : this\.roomUnreadOf\(/);
 });
 
 // The PO desk as a pane of its own (pane.split {mod: "inbox", props: {mode: "pane"}}), beside the Dock and the window.
@@ -691,11 +691,11 @@ test("leaderMenu: 닫힌 리더는 없고, 기억한 이름은 터미널 제목�
 });
 
 test("chatTarget: 부른 리더들의 PO, 서로 다른 PO나 PO 없는 리더는 거절, 멘션이 없으면 고른 PO", () => {
-  assert.deepEqual(I.chatTarget(TERMS, ["lead-a"], "devnotes"), { po: "t28" });
-  assert.deepEqual(I.chatTarget(TERMS, ["lead-a", "lead-b"], "devnotes"), { po: "t28" });
-  assert.deepEqual(I.chatTarget(TERMS, ["lead-c"], "mascoz"), { po: "t40" });
-  assert.deepEqual(I.chatTarget(TERMS, ["lead-a", "lead-c"], "devnotes"), { po: null, why: "many" });
-  assert.deepEqual(I.chatTarget(TERMS, ["lead-orphan"], "devnotes"), { po: null, why: "orphan" });
+  assert.deepEqual(I.chatTarget(TERMS, ["lead-a"], "devnotes"), { po: "t13", lead: "lead-a" }); // #226: 리더 터미널로 바로
+  assert.deepEqual(I.chatTarget(TERMS, ["lead-c"], "mascoz"), { po: "t41", lead: "lead-c" });
+  assert.deepEqual(I.chatTarget(TERMS, ["lead-orphan"], "devnotes"), { po: "t99", lead: "lead-orphan" }); // 부모 PO가 없어도 리더가 살아 있으면 바로
+  assert.deepEqual(I.chatTarget(TERMS, ["lead-a", "lead-b"], "devnotes"), { po: null, why: "many" }); // 한 글에 리더 한 명
+  assert.deepEqual(I.chatTarget(TERMS, ["lead-gone"], "devnotes"), { po: null, why: "orphan" }); // 닫힌 리더에게 PO 대신 보내지 않는다
   assert.deepEqual(I.chatTarget(TERMS, [], "devnotes"), { po: "t28" });
   assert.deepEqual(I.chatTarget(TERMS, [], "mascoz"), { po: "t40" }); // 리더가 적어도 고른 PO가 받는다
   assert.deepEqual(I.chatTarget(TERMS.slice(0, 1), [], "devnotes"), { po: "t28" }); // 리더가 없어도 고른 PO면 보낼 수 있다
@@ -748,8 +748,8 @@ test("poProject·poList: 칩 이름은 탭 이름 'PO · <프로젝트>'의 프�
 
 test("main.js: 칩 줄에 PO 머리말, 이름 'PO 모름', 세션 제목은 툴팁", () => {
   const src = fs.readFileSync(path.join(__dirname, "..", "mods", "inbox", "main.js"), "utf8").replace(/\r\n/g, "\n");
-  assert.match(src, /const OTHER_LABEL = "PO 모름"/);
-  assert.match(src, /child\(v\.solo \? "터미널" : "PO"\)\)\n\s+\.children\(this\.roomRows\(v\)/); // #90: "터미널" in solo mode
+  assert.match(src, /const OTHER_LABEL = "중재자 모름"/);
+  assert.match(src, /child\(v\.solo \? "터미널" : "중재자"\)\)\n\s+\.children\(this\.roomRows\(v\)/); // #90: "터미널" in solo mode
   assert.match(src, /세션: \$\{x\.title\}/);
   assert.doesNotMatch(src, /label: "기타"|OTHER_LABEL = "기타"/);
 });
@@ -909,15 +909,16 @@ test("parseMention: 글 가운데 @here는 빠지고 남는 공백·문장부호
 const sumOf = (leader, ...items) => ({ leader, items: items.map((i) => ({ ...i, ms: Date.parse(i.ts) })) });
 const T = (m) => new Date(Date.UTC(2026, 0, 1, 0, m)).toISOString();
 
-test("timeline: 방에 속한 리더 보고와 PO 말, 내가 보낸 글이 시간순(오래된 것이 위)으로 한 줄에 섞이고 answered·start는 빠진다", () => {
+test("timeline: 방에 속한 리더 보고와 PO 말, 내가 보낸 글이 시간순(오래된 것이 위)으로 한 줄에 섞이고 answered는 빠진다 (#226 F: start는 리더 답으로 나온다)", () => {
   const a = sumOf("lead-a", { ts: T(5), kind: "done" }, { ts: T(1), kind: "decision" }, { ts: T(2), kind: "answered" }, { ts: T(0), kind: "start" });
   const b = sumOf("lead-b", { ts: T(3), kind: "verify" });
   const says = [{ ts: T(4), ms: Date.parse(T(4)), text: "PO 말", to: "lead-a" }];
   const mine = [{ ts: T(6), ms: Date.parse(T(6)), text: "내 글", to: "lead-a", po: "p1" }];
   const t = I.timeline("p1", [{ s: a, owner: "p1" }, { s: b, owner: "p1" }], says, mine);
-  assert.deepEqual(t.map((e) => e.who), ["l:lead-a", "l:lead-b", "po", "l:lead-a", "me"]);
+  assert.deepEqual(t.map((e) => e.who), ["l:lead-a", "l:lead-a", "l:lead-b", "po", "l:lead-a", "me"]);
   assert.deepEqual(t.map((e) => e.ms), t.map((e) => e.ms).slice().sort((x, y) => x - y));
-  assert.equal(t.filter((e) => e.it && (e.it.kind === "answered" || e.it.kind === "start")).length, 0);
+  assert.equal(t.filter((e) => e.it && e.it.kind === "answered").length, 0);
+  assert.equal(t[0].it.kind, "start");
 });
 
 test("timeline: 다른 PO의 리더·내 글은 들어오지 않고, PO 모름 방에는 PO 말이 없다", () => {
@@ -1044,7 +1045,7 @@ test("main.js: 채팅 입력은 Textarea, Enter는 붙여넣고 hc keys enter까
   assert.ok(!/hc\(\["send"/.test(src.replaceAll('hc(["send", "--json", "--", po, text])', "")));
   assert.match(src, /=== "blocked"/);
   assert.match(src, /enterIntent\(e\?\.key, Boolean\(e\?\.modifiers\?\.shift\)\)/);
-  assert.match(src, /PO에 보내기/);
+  assert.match(src, /중재자에 보내기/);
   const body = deliverOf(src);
   assert.ok(body.indexOf('run("terminal.paste"') > 0 && body.indexOf("this.submitPo(") > body.indexOf('run("terminal.paste"')); // 붙여넣은 뒤에 Enter
   assert.match(src, /import \{[^}]*\bhc\b[^}]*\} from "herdr"/);
@@ -1058,7 +1059,7 @@ test("main.js: 창은 고른 PO 하나만 보이고(카드·보고·@ 목록·�
   assert.match(src, /chatTarget\(terms, p\.to, v\.pick\)/);
   assert.match(src, /for \(const x of mine \?\? \[\]\) if \(x\.po === room\)/); // 내 글은 그 방의 것만
   assert.match(src, /poData\[id\]/); // PO 답글도 그 방의 것만
-  assert.match(src, /po: v\.pick, kind: "chat" \}/); // 보낸 글에 PO를 적어 둔다
+  assert.match(src, /po: v\.pick, kind: "chat", \.\.\.\(mt \? \{ re: th0 \} : \{\}\) \}/); // 보낸 글에 PO를 적어 둔다
   assert.match(src, /setShared\(PICK_KEY, id\)/);
   assert.match(src, /child\("대화"\)/);
   assert.ok(!/받은편지함/.test(src));
@@ -1256,9 +1257,9 @@ test("main.js: 모든 데스크 보내기는 deliver 한 곳에서 한 번만 �
   assert.ok(!/answerLine\([^)]*\)[^;]*kind: "chat"/.test(src));
   // 모양: 내 것은 오른쪽(items_end/justify_end)·강조색 채움, 시간은 말풍선 왼쪽; 남의 것은 말풍선 오른쪽 아래에 시간
   const row = methodOf(src, "  entryRow(t, e, v, cx) {", "  render(cx)");
-  assert.match(row, /this\.flatRow\(t, id, top, e\.head, this\.msgAvatar\(t, t\.working, "나"\), col, this\.sideTools\(t, id, e\.text, e\.head \? 0 : e\.ms\)\)/); // 내 글: 아바타 · 글 · 시간(#225 납작한 줄; 첫 줄은 이름 옆, 이어진 줄은 오른쪽 끝, #226), 폭은 글에서 정한다
+  assert.match(row, /this\.flatRow\(t, id, top, e\.head, this\.msgAvatar\(t, t\.working, "나"\), col, this\.sideTools\(t, id, e\.text, e\.head \? 0 : e\.ms\)\)/); // 내 글: 아바타 · 글 · 오른쪽 끝 시간(#225 납작한 줄), 폭은 글에서 정한다
   assert.match(row, /v_flex\(\)\.flex_none\(\)\.w\(width\)\.max_w\(cap \?\? "75%"\)/);
-  assert.match(row, /this\.flatRow\(t, `po-\$\{id\}`, top, e\.head, this\.msgAvatar\(t, t\.working, "P"\), col, this\.sideTools\(t, id, e\.text, e\.head \? 0 : e\.ms\)\)/); // PO: 같은 줄, 시간은 첫 줄이면 이름 옆(headTime), 이어진 줄이면 오른쪽 끝
+  assert.match(row, /this\.flatRow\(t, `po-\$\{id\}`, top, e\.head, this\.msgAvatar\(t, t\.working, "중"\), col, this\.sideTools\(t, id, e\.text, e\.head \? 0 : e\.ms\)\)/); // PO: 같은 줄, 시간은 오른쪽 끝
   assert.match(row, /mineNote\(e\.status, blockedNow, age\)/);
   assert.ok(!/clock\(it\.ms\)/.test(methodOf(src, "  nameRow(t,", "  // What a waiting leader"))); // 머리줄에서 시간이 빠졌다
 });
@@ -1620,36 +1621,22 @@ test("main.js: chat 블록(필터 함수 포함)은 inbox.cjs와 같다", () => 
   assert.equal(cut(mainSrc()), cut(cjs));
   assert.match(cut(mainSrc()), /function filterEntries/);
 });
-test("main.js: 필터 배선 — 방별 상태, 열 때 기준 저장(표시 전환 전), 칩 줄, 빈 화면 '전체 보기', 세 화면 공통", () => {
+test("main.js: 방 위 필터 줄은 없고(#226) view는 전체로 고정, 읽음 기준 저장은 그대로", () => {
   const src = mainSrc();
-  assert.match(src, /this\.filt = new Map\(\)/);
-  // 기준은 읽음 표시를 올리기 전에 잡는다
-  const ms = methodOf(src, "  markSeen() {", "  setFilter(");
+  const ms = methodOf(src, "  markSeen() {", "  markThread(");
   assert.ok(ms.indexOf("snapStep(") > 0 && ms.indexOf("setShared(SNAP_KEY") > 0 && ms.indexOf("setShared(SNAP_KEY") < ms.indexOf("setShared(SEEN_KEY"));
-  assert.ok(!/this\.snap\b/.test(src));
-  // view: 기준으로 거르고, raw(읽음 표시용)는 거르지 않은 전체
   const vw = methodOf(src, "  view() {", "  // Remembers that the person");
+  assert.match(vw, /const filter = "all", who = "";/);
+  assert.match(vw, /leaderEntries\(raw, who\)/);
   assert.match(vw, /filterEntries\(scope, filter, base\)/);
-  assert.match(vw, /snapBase\(snaps, pick, seen, now\)/);
   assert.match(vw, /keepWaiting\(scope, shown\)/);
-  assert.match(vw, /filterCounts\(scope, base\)/);
-  // 칩 줄: 6칩, 개수, 0이어도 누를 수 있다(on_click은 항상), 누름이 창을 끌지 않게 stop
-  const fb = methodOf(src, "  filterBar(t, v) {", "  pickPo(id, c) {");
-  assert.match(fb, /CHAT_FILTERS\.map/);
-  assert.match(fb, /\$\{label\} \$\{n\}/);
-  assert.match(fb, /on_mouse_down\("left", stop\)/);
-  assert.match(fb, /on_click\(\(_e, c\) => this\.setFilter\(v\.pick, k, c\)\)/);
-  assert.ok(!/disabled/.test(fb));
-  // 빈 상태 + 전체 보기 칩
-  assert.match(src, /해당 메시지 없음 —/);
-  assert.match(src, /"flt-reset", "전체 보기"/);
-  // 한 full()이 Dock·창·페인 모두를 그린다: 칩 줄은 방 칸 안에, 타임라인 위
+  assert.match(vw, /raw, shown, filter, who, choices/);
+  assert.ok(!/this\.(filt|who)\b/.test(src));
+  assert.ok(!/filterBar|leaderBar|setFilter|setWho|"flt-reset"|해당 메시지 없음/.test(src));
   const fl = methodOf(src, "  full(cx) {", "    return v_flex().size_full()");
-  assert.ok(fl.indexOf(".child(el.child(bar))") < 0);
-  assert.ok(fl.indexOf("el.child(bar)") > 0 && fl.indexOf("el.child(bar)") < fl.indexOf(".child(listBox)"));
+  assert.ok(!/el\.child\(bar\)|el\.child\(lbar\)/.test(fl));
   assert.equal((src.match(/^  full\(cx\) \{/gm) ?? []).length, 1);
 });
-// 동작: setFilter / markSeen 기준 / view 필터
 // ---- #58: 특정 리더만(1:1) 보기
 const LD = (leader, kind, ms, extra = {}) => ({ key: `l|${leader}|${ms}`, who: `l:${leader}`, ms, leader, it: { kind }, ...extra });
 const ME = (to, ms) => ({ key: `me|${ms}`, who: "me", ms, text: "t", to, status: "sent" });
@@ -1760,50 +1747,6 @@ test("timeline(#58): 데스크에서 리더에게 보낸 글과 같은 prompt id
   assert.deepEqual(I.leaderEntries(t, "lead-a").map((e) => e.text), ["lead-a 확인해 줘", "확인했습니다"]);
   assert.deepEqual(I.leaderEntries(t, "lead-b").map((e) => e.text), ["lead-a 확인해 줘", "다른 리더 앞으로"]);
 });
-test("main.js: 리더 줄 배선 — 방별 상태, 칩 아래 한 줄, 방을 떠난 리더는 전체, '전체 보기'는 둘 다 푼다", () => {
-  const src = mainSrc();
-  assert.match(src, /this\.who = new Map\(\)/);
-  const vw = methodOf(src, "  view() {", "  // Remembers that the person");
-  assert.match(vw, /roomLeaders\(raw, \(n\) => shortName\(n\)\)/);
-  assert.match(vw, /settleLeader\(choices, this\.who\.get\(pick\)\)/);
-  assert.match(vw, /leaderEntries\(raw, who\)/);
-  assert.match(vw, /raw, shown, filter, who, choices/); // raw(읽음 표시용)는 좁히지 않은 전체
-  const bar = src.slice(src.indexOf("  leaderBar(t, v) {"), src.indexOf("  peek(s) {"));
-  assert.match(bar, /\(v\.choices\?\.length \?\? 0\) < 1\) return null/); // #70: 열린 리더가 하나라도 있으면 보인다, 0명이면 숨긴다
-  assert.match(bar, /on_mouse_down\("left", stop\)/);
-  assert.match(bar, /this\.setWho\(v\.pick, id, c\)/);
-  assert.match(src, /\.when\(Boolean\(lbar\), \(el\) => el\.child\(lbar\)\)/);
-  assert.match(src, /tlKey\(`\$\{v\.pick\}~\$\{v\.filter\}~\$\{v\.who\}`, v\.shown\)/); // 리더를 바꾸면 맨 아래로
-  assert.match(src, /\(v\.filter !== "all" \|\| v\.who\) && v\.raw\.length/);
-  assert.match(src, /this\.setWho\(v\.pick, "", c\); this\.setFilter\(v\.pick, "all", c\)/);
-});
-test("setWho: 방마다 따로 기억하고, 빈 값이면 풀어 다시 그린다", () => {
-  let n = 0;
-  const m = runMethod(mainSrc(), "  setWho(room, leader, c) {", "  // #58: the leader row", mkGlobals()).setWho;
-  const self = { who: new Map() };
-  m.call(self, "r1", "lead-a", { notify: () => n++ });
-  m.call(self, "r2", "lead-b", { notify: () => n++ });
-  m.call(self, "", "lead-c", { notify: () => n++ });
-  assert.equal(self.who.get("r1"), "lead-a");
-  assert.equal(self.who.size, 2);
-  m.call(self, "r1", "", { notify: () => n++ });
-  assert.equal(self.who.has("r1"), false);
-  assert.equal(n, 3);
-});
-test("setFilter: 방마다 따로 기억하고 다시 그린다", () => {
-  const src = mainSrc();
-  let n = 0;
-  const m = runMethod(src, "  setFilter(room, key, c) {", "  // The chips above", mkGlobals()).setFilter;
-  const self = { filt: new Map() };
-  m.call(self, "r1", "done", { notify: () => n++ });
-  m.call(self, "r2", "stop", { notify: () => n++ });
-  m.call(self, "", "stop", { notify: () => n++ });
-  assert.equal(self.filt.get("r1"), "done");
-  assert.equal(self.filt.get("r2"), "stop");
-  assert.equal(self.filt.size, 2);
-  assert.equal(n, 2);
-});
-
 // ---- 글자 드래그 선택 (#36, #37)
 test("글자는 모두 TextView(selectable)로 그린다 — 말풍선·내 글·PO 글·질문 화면 줄, 글자 위 부모에는 누름 처리가 없다", () => {
   const src = mainSrc();
@@ -2205,9 +2148,9 @@ test("main.js: 방 목록 원격 표시(#119) — 켜짐일 때만 강조색 글
   const on = roomSub.call(self, t, { id: "pa", remote: true });
   assert.deepEqual(on.calls.find((c) => c[0] === "text_color"), ["text_color", "#ACC"]); // 강조색
   assert.deepEqual(on.calls.find((c) => c[0] === "tooltip"), ["tooltip", "원격 연결 켜짐"]);
-  assert.deepEqual(on.calls.find((c) => c[0] === "child"), ["child", "PO · 원격"]);
+  assert.deepEqual(on.calls.find((c) => c[0] === "child"), ["child", "중재자 · 원격"]);
   const off = sub(t, { id: "pa", remote: false });
-  assert.deepEqual(off.calls.find((c) => c[0] === "child"), ["child", "PO"]);
+  assert.deepEqual(off.calls.find((c) => c[0] === "child"), ["child", "중재자"]);
   assert.deepEqual(off.calls.find((c) => c[0] === "text_color"), ["text_color", "#DIM"]);
   assert.ok(!kinds(off).includes("tooltip")); // 꺼짐에는 툴팁이 없다
   const other = sub(t, { id: I.PO_OTHER, remote: true });
@@ -2220,7 +2163,7 @@ test("main.js: 방 목록 원격 표시(#119) — 세 보기가 같은 표시를
   const src = mainSrc();
   assert.equal((src.match(/this\.roomRemote\(t, x, "원격"\)/g) ?? []).length, 2); // 고르개·좁은 목록
   assert.equal((src.match(/this\.roomSub\(t, x\)/g) ?? []).length, 1); // 방 칸(넓은 목록)
-  assert.match(methodOf(src, "  roomSub(t, x) {", "\n  }\n"), /this\.roomRemote\(t, x, "PO · 원격"\)/); // 같은 표시를 쓴다
+  assert.match(methodOf(src, "  roomSub(t, x) {", "\n  }\n"), /this\.roomRemote\(t, x, "중재자 · 원격"\)/); // 같은 표시를 쓴다
   assert.match(src, /const remote = remoteRooms\(this\.rc\)/);
   assert.match(src, /remote: remote\.has\(p\.id\)/);
   assert.match(methodOf(src, "  pollStatus(cx) {", "  refreshMs()"), /statusSig\(terms, remoteRooms\(this\.rc\)\)/);
@@ -2346,7 +2289,7 @@ test("startWatch·stopWatch·pollStatus: 가짜 런타임으로 감시 한 번, 
 
 test("typingRow·full: ··· 말풍선은 모든 필터에서 그리고, 안 읽은 수·따라가기·위치 지도에는 넣지 않는다", () => {
   const src = mainSrc();
-  assert.match(src, /\n    for \(const x of this\.typing\(v\)\) blocks\.push\(this\.typingRow\(t, x\)\);/);
+  assert.match(src, /\n    const typers = this\.typing\(v\);\n    if \(!v\.msgModel\) for \(const x of typers\) blocks\.push\(this\.typingRow\(t, x\)\);/); // #226: the thread-model channel draws them in the thread
   const row = methodOf(src, "  typingRow(t, x) {", "  render(cx)");
   assert.match(row, /"···"/);
   assert.ok(!/on_mouse_down|text_view|TextView|selectable/.test(row)); // 드래그를 가로채지 않는다
@@ -2466,11 +2409,12 @@ test("main.js: PO 새로 시작 배선 — 방별 상태, 버튼은 막힌 이�
   const src = mainSrc();
   assert.match(src, /this\.rs = new Map\(\)/);
   assert.match(src, /restartRow\(t, v, cx\) \{/);
-  assert.match(src, /"PO 새로 시작", \(c\) => this\.restartOpen\(room, c\), \{ disabled: why/);
-  assert.match(src, /restartConfirm\(waiting\("decision"\), waiting\("verify"\)\)/);
-  assert.match(src, /"새로 시작", \(c\) => this\.restartRun\(room, po, room, c\)/);
+  assert.match(src, /"중재자 새로 시작", "[^"]+", rsTip, k\.why, \(c\) => this\.restartOpen\(k\.room, c, k\.hand\)/); // #226: a toolbar icon, dim with the reason
+  assert.match(src, /const hand = !this\.chans\(v\.terms\)\.some\(\(x\) => x\?\.po === room && !x\.direct\)/); // #226: only a legacy /PO hub writes a note
+  assert.match(src, /restartConfirm\(waiting\("decision"\), waiting\("verify"\), r\.hand\)/);
+  assert.match(src, /"새로 시작", \(c\) => this\.restartRun\(room, po, room, c, r\.hand\)/);
   assert.match(src, /"다시", \(c\) => this\.restartRun\(/);
-  assert.match(src, /restartSteps\(r\.n, failed\)/);
+  assert.match(src, /restartSteps\(r\.n, failed, r\.hand\)/);
   assert.match(src, /who: "po", head: true, ms: hn\.ms/);
   // sendLine never records a chat bubble; /PO only after the /clear signal; a timeout/failure clears nothing
   const tl = src.slice(src.indexOf("  async sendLine("), src.indexOf("  // 새로 시작 / 다시"));
@@ -2563,7 +2507,7 @@ test("usageLine: main.js 배선 — 파일만 읽고(exec·네트워크 없음),
   assert.match(line, /"Unknown"/);
   // 방 제목 줄 다음, 걸러내기 줄 앞
   const room = src.slice(src.indexOf("const room = v_flex()"));
-  assert.ok(room.indexOf("child(head)") < room.indexOf("el.child(usage)") && room.indexOf("el.child(usage)") < room.indexOf("el.child(bar)"));
+  assert.ok(room.indexOf("child(head)") < room.indexOf("el.child(usage)") && room.indexOf("el.child(usage)") < room.indexOf(".child(listBox)"));
 });
 
 test("usageFileName/usageTip (#206): 다른 계정 폴더의 사용률 파일을 ~로 줄여 툴팁에 쓰고, 기본은 ~/.claude 파일이다", () => {
@@ -2590,7 +2534,7 @@ test("PO 계정 (#206): PO 터미널도 hub:<주소> 키로 계정을 읽고, �
   const line = src.slice(src.indexOf('  usageLine(t, pick = "") {'), src.indexOf("  // ---- redraw gating"));
   assert.match(line, /const acct = this\.poAcct\(pick\);/);
   assert.match(line, /acct\?\.dir \? this\.usageBy\?\.get\(acct\.dir\) : this\.usage/);
-  assert.match(line, /\.tooltip\("이 PO 세션이 쓰는 Claude 계정"\)\.child\(`PO 계정: \$\{acct\.label\}`\)/);
+  assert.match(line, /\.tooltip\("이 중재자 세션이 쓰는 Claude 계정"\)\.child\(`중재자 계정: \$\{acct\.label\}`\)/);
   assert.match(line, /if \(rows === undefined\) return cost \|\| acct \?/);
 });
 // ---- PO 새로 시작: hc send로 보낸다 — 화면(칸 너비)에 기대지 않는다 (#41, 3차 사용자 확인 실패: PO 칸 2열) ----
@@ -2705,15 +2649,17 @@ const restartWorld = ({ clearWorks = true, cols = 2, glue = "", noRecs = false, 
   grab("  async poProof(", "  // The PO's {live, status, turn}");
   grab("  async poTerm(po) {", "  // One line to the PO through");
   grab("  async sendLine(po, text, still", "  // 새로 시작 / 다시");
-  grab("  restartRun(room, po, id, c) {", "  // Steps 1-4.");
-  grab("  async restartFlow(", "  // The strip above the chat box");
+  grab("  restartRun(room, po, id, c, hand = false) {", "  // Steps 1-4.");
+  grab("  async restartFlow(", "  // The legacy note steps");
+  grab("  async restartNote(", "  // /clear, then /PO.");
+  grab("  async restartClear(", "  // The strip above the chat box");
   grab("  soloAlive(room, g)", "  soloEnd(");
   grab("  soloEnd(room, g, patch, c)", "  async soloMe(");
   grab("  async soloMe(id)", "  soloClear(");
   grab("  soloClear(room, po, c)", "  async soloFlow(");
   grab("  async soloFlow(", "  soloOpen(");
   grab("  soloClose(room, c)", "  // The strip above a solo room's chat box");
-  const click = () => { const c = strictCx(log); try { self.restartRun("r", "t9", "r", c); } finally { c.valid = false; } };
+  const click = (hand = true) => { const c = strictCx(log); try { self.restartRun("r", "t9", "r", c, hand); } finally { c.valid = false; } }; // hand: the legacy run with a note
   const settle = async (ms = 4000) => { const t0 = Date.now(); while (Date.now() - t0 < ms) { await tick(); const r = self.rs.get("r"); if (r && (r.phase === "done" || r.phase === "fail" || r.phase === "timeout")) break; } };
   const soloClick = (room = "t9") => { const c = strictCx(log); try { self.soloClear(room, "t9", c); } finally { c.valid = false; } };
   const soloSettle = async (ms = 8000) => { const t0 = Date.now(); while (Date.now() - t0 < ms) { await tick(); const r = self.ss.get("t9"); if (r && (r.phase === "done" || r.phase === "fail")) break; } };
@@ -2732,6 +2678,33 @@ test("새로 시작 전체 흐름(PO 칸 2열): 노트 요청 → 노트 → /cl
   assert.deepEqual(w.log.sends.slice(1), ["/clear", "/PO"]);
   assert.deepEqual(w.log.other, [], "only hc get / hc send: no read, no keys");
   assert.equal(w.log.spawned, 1);
+});
+test("#226 중재자 새로 시작: 노트 없이 /clear → /PO 만 보내고 두 단계로 끝난다", async () => {
+  const w = restartWorld({ cols: 2 });
+  w.click(false);
+  await w.settle(20000);
+  const r = w.self.rs.get("r");
+  assert.deepEqual(w.log.stale, [], "stale cx used");
+  assert.equal(r.phase, "done", JSON.stringify(r) + w.log.says.join("|") + w.log.diag.join("|"));
+  assert.equal(r.n, 2);
+  assert.equal(r.note, null);
+  assert.deepEqual(w.log.sends, ["/clear", "/PO"]);
+  assert.deepEqual(w.log.other, []);
+});
+test("#226 중재자 새로 시작: /clear가 끝났다는 신호가 없으면 /PO를 보내지 않는다", async () => {
+  const w = restartWorld({ clearWorks: false });
+  w.click(false);
+  await w.settle(20000);
+  const r = w.self.rs.get("r");
+  assert.equal(r.phase, "fail");
+  assert.deepEqual(w.log.sends, ["/clear"]);
+});
+test("#226 restartSteps / restartConfirm: 중재자는 두 단계, 노트 말이 없다", () => {
+  assert.deepEqual(I.restartSteps(0, false, false).map((s) => s.label), I.MEDIATOR_RESTART_STEPS);
+  assert.deepEqual(I.restartSteps(1, false, false).map((s) => s.state), ["done", "active"]);
+  assert.doesNotMatch(I.restartConfirm(0, 0, false), /인수인계|노트/);
+  assert.match(I.restartConfirm(1, 0, false), /\/clear/);
+  assert.match(I.restartConfirm(1, 0), /인수인계 노트/);
 });
 test("혼자 모드 새로 시작: /clear 한 줄만 보내고(노트·/PO 없음) turn이 오르면 끝난다", async () => {
   const w = restartWorld({ cols: 2 });
@@ -2807,7 +2780,7 @@ test("새로 시작: 요청의 훅 기록이 제때 오지 않으면 보수적�
   await w.settle(20000);
   const r = w.self.rs.get("r");
   assert.equal(r.phase, "fail");
-  assert.match(r.why, /PO 기록으로 확인하지 못해 \/clear를 보내지 않았습니다/);
+  assert.match(r.why, /중재자 기록으로 확인하지 못해 \/clear를 보내지 않았습니다/);
   assert.equal(w.log.sends.length, 1);
 });
 test("새로 시작: /clear 뒤에 PO의 새 'me' 기록이 생기면(글로 들어감) turn이 올라도 /PO를 보내지 않는다", async () => {
@@ -2850,7 +2823,7 @@ test("새로 시작: 노트 요청 send가 실패하면 아무것도 더 보내�
   await w.settle(5000);
   const r = w.self.rs.get("r");
   assert.equal(r.phase, "fail"); assert.equal(r.n, 0);
-  assert.match(r.why, /노트를 요청하지 못했습니다\(PO가 질문 중이라 받지 않았습니다\)/);
+  assert.match(r.why, /노트를 요청하지 못했습니다\(중재자가 질문 중이라 받지 않았습니다\)/);
   assert.deepEqual(w.log.sends, []);
   assert.ok(w.log.diag.some((d) => /restart send failed: code 1; stdout .*blocked/.test(d)), w.log.diag.join("|"));
   assert.ok(!w.log.diag.some((d) => /row \d+:/.test(d)), "no screen dump");
@@ -3076,7 +3049,7 @@ test("프로필 끝까지: 쓰기 도구 → collect CLI → PO 훅이 lead-/rol
   assert.equal(d.profileError, "");
   assert.equal(d.names.hubDir, "rooms");
   assert.equal(d.names.agentName, "^bot-[a-z0-9]+$");
-  assert.deepEqual(d.leaders.map((x) => [x.leader, x.po, x.open?.kind]), [["bot-x", "team1", "decision"]]);
+  assert.deepEqual(d.leaders.map((x) => [x.leader, x.po, (x.open ?? x.items[x.openAt])?.kind]), [["bot-x", "team1", "decision"]]); // #226: the printed form points open at its item (openAt)
   assert.deepEqual(Object.keys(d.po), ["team1"]);
   assert.equal(d.po.team1[0].text, "안녕하세요");
   // 3) the PO hook: a hub terminal with the profile's labels writes into the profile's folder; the default labels write nothing
@@ -3549,4 +3522,44 @@ test("#226: 첫 줄(머리줄)의 시각은 이름 바로 옆 '· 시각'이고,
   assert.match(MAIN, /headTime\(t, ms\) \{\n\s*return ms \? div\(\)[^\n]*text_color\(t\.dim\)\.child\(`· \$\{clock\(ms\)\}`\) : null;/);
   assert.ok((MAIN.match(/this\.headTime\(t, /g) ?? []).length >= 4, "나·PO·리더 줄과 카드 머리줄");
   assert.equal((MAIN.match(/this\.sideTools\(t, id, [^)]*e\.(it\.)?ms[,)]/g) ?? []).filter((m) => !/e\.head \? 0 :/.test(m)).length, 0, "머리줄은 오른쪽 시각을 비운다");
+});
+
+// #226: Herdr의 exec는 stdout을 8 MiB까지만 넘겨, 그보다 긴 수집 결과는 잘려 "Unexpected end of JSON input"이 났다. 출력(wire)은 WIRE_LIMIT 아래의 온전한 JSON이다.
+test("#226 wire: 큰 받은함도 WIRE_LIMIT 아래의 온전한 JSON이고, 쉬는 리더는 최근 몇 줄만, 넘치면 리더마다 줄을 반씩 줄인다", () => {
+  const NOW = Date.parse("2026-12-08T00:00:00Z");
+  const big = "긴 보고 본문 ".repeat(1500); // ~20 KB per item
+  const lead = (n, quiet) => {
+    const items = Array.from({ length: 40 }, (_, i) => {
+      const ms = NOW - quiet - i * 60000;
+      const body = `${n} ${i} ${big}`;
+      return { kind: i === 2 ? "decision" : "done", ts: new Date(ms).toISOString(), ms, title: `[${n}] t${i}`, body, parts: [{ t: "prose", md: body, html: `<p>${body}</p>` }], blocks: [{ t: "p", text: body }], linkHtml: "", headHtml: `[${n}] t${i}`, leadHtml: "" };
+    });
+    return { leader: n, items, last: items[0], open: items[2], ask: null };
+  };
+  const leaders = [...Array.from({ length: 12 }, (_, i) => lead(`lead-on${i}`, 60000)), lead("lead-idle", 4 * 86400e3), lead("lead-old", 8 * 86400e3)];
+  const d = { at: new Date(NOW).toISOString(), leaders, po: { lines: [] } };
+  assert.ok(Buffer.byteLength(JSON.stringify(d)) > 8 * 1024 * 1024, "the full form is past exec's 8 MiB");
+  const text = I.wire(d, NOW);
+  assert.ok(Buffer.byteLength(text) <= I.WIRE_LIMIT, `${Buffer.byteLength(text)} bytes`);
+  const w = JSON.parse(text); // whole JSON, never a cut document
+  assert.equal(w.wireCut, true, "the active leaders kept fewer lines to fit");
+  const on = w.leaders.find((s) => s.leader === "lead-on0");
+  assert.ok(on.items.length >= 1 && on.items.length < 40);
+  assert.equal(on.items[0].title, "[lead-on0] t0", "the newest lines are the ones kept");
+  assert.ok(!("blocks" in on.items[0]) && !("headHtml" in on.items[0]) && !("parts" in on.items[0]) && !("last" in on), "what the desk rebuilds is left out");
+  assert.equal(on.openAt, 2);
+  assert.equal(on.open, null);
+  assert.equal(w.leaders.find((s) => s.leader === "lead-idle").items.length, Math.min(I.WIRE_IDLE_KEEP, on.items.length));
+  assert.equal(w.leaders.find((s) => s.leader === "lead-old").items.length, Math.min(I.WIRE_OLD_KEEP, on.items.length));
+  // a small inbox: nothing cut, the idle tiers only
+  const small = { leaders: [lead("lead-a", 0), lead("lead-b", 4 * 86400e3), lead("lead-c", 8 * 86400e3)].map((s) => ({ ...s, items: s.items.map((it) => ({ ...it, body: "짧음", parts: [{ t: "prose", md: "짧음" }] })) })) };
+  small.leaders.forEach((s) => { s.last = s.items[0]; s.open = s.items[2]; });
+  const ws = JSON.parse(I.wire(small, NOW));
+  assert.equal(ws.wireCut, false);
+  assert.deepEqual(ws.leaders.map((s) => s.items.length), [40, I.WIRE_IDLE_KEEP, I.WIRE_OLD_KEEP]);
+  assert.equal(ws.leaders[2].openAt, 2, "the open item among the kept lines is sent as its index");
+  // the last resort: no room even for one line each -> no leader lines, still whole JSON
+  const none = JSON.parse(I.wire(d, NOW, 1024 * 64));
+  assert.deepEqual(none.leaders, []);
+  assert.equal(none.wireCut, true);
 });

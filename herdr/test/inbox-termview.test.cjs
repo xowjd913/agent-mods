@@ -175,7 +175,7 @@ test("복구: 대화 화면 전송이 failed로 끝나면 터미널 보기를 �
   const log = await send({ screen: "● Done.\n╭──╮\n│ ❯ │\n╰──╯\n" });
   assert.deepEqual(log.marks, ["sending", "failed"]);
   assert.deepEqual(log.shown, [{ room: "po-a", po: "t1" }]);
-  assert.equal(log.say.at(-1).t, "PO 터미널에 창이 떠 있으면 글이 들어가지 않습니다 — 터미널 보기에서 확인하고 Esc 보내기로 닫은 뒤 다시 보내세요.");
+  assert.equal(log.say.at(-1).t, "중재자 터미널에 창이 떠 있으면 글이 들어가지 않습니다 — 터미널 보기에서 확인하고 Esc 보내기로 닫은 뒤 다시 보내세요.");
   assert.equal(log.say.at(-1).bad, true);
 });
 

@@ -199,7 +199,7 @@ test("#219 main.js: the sidebar rows, the missing-space badge and the create dia
   assert.match(body("openInboxItem"), /section: "inbox", channel: r\.channel, thread: r\.lead/); // #219: the Inbox row opens that leader's thread in the Inbox section
   const dlg = body("chDialog");
   assert.match(dlg, /스페이스 없음/);
-  assert.match(dlg, /PO나 스페이스를 새로 시작하지 않습니다/);
+  assert.match(dlg, /중재자나 스페이스를 새로 시작하지 않습니다/);
   assert.match(body("chCreate"), /"channel-add"/);
   assert.match(body("chMigrate"), /"channels-migrate"/);
   assert.match(body("channelEmpty"), /입력칸도 없습니다/);
@@ -329,7 +329,7 @@ test("dedupeChannels: one channel per resolved po; the one whose own po is not a
   const out = I.dedupeChannels([ch("a", "old1"), ch("n", null), ch("m", null), ch("z", "other")], alias);
   assert.deepEqual(out.map((c) => [c.id, c.po]), [["a", "new"], ["n", null], ["m", null], ["z", "other"]]); // po resolved, no-po channels all kept, order kept
   assert.deepEqual(I.dedupeChannels(undefined, undefined), []);
-  assert.match(read("main.js"), /return dedupeChannels\(liveChannels\(cleanChannels\(this\.data\?\.channels\)\), alias\);/);
+  assert.match(read("main.js"), /const base = dedupeChannels\(liveChannels\(cleanChannels\(this\.data\?\.channels\)\), alias\);/);
 });
 
 test("channels.json lock: EPERM / EBUSY are retried like EEXIST; another open error is a distinct 'cannot write' answer", () => {
@@ -441,7 +441,7 @@ test("channelMenuItems: 편집, 보관 or 꺼내기, 삭제 (not while the PO ru
   assert.deepEqual(ids(rec("a", "A")), ["edit", "archive", "delete"]);
   assert.deepEqual(ids(rec("a", "A", { archived: true })), ["edit", "restore", "delete"]);
   assert.deepEqual(ids(rec("a", "A", { po: "p" }), { live: true }), ["edit", "delete"]);
-  assert.match(I.channelMenuItems(rec("a", "A", { po: "p" }), { live: true }).at(-1).disabled, /PO/);
+  assert.match(I.channelMenuItems(rec("a", "A", { po: "p" }), { live: true }).at(-1).disabled, /중재자/);
   assert.deepEqual(ids(rec("a", "A", { po: "p" }), { canArchive: true }), ["edit", "archive", "delete"]);
   assert.equal(I.channelMenuItems(rec("a", "A", { po: "p" }), { canArchive: true }).at(-1).disabled, undefined);
   assert.deepEqual(I.channelMenuItems(null), []);
@@ -568,4 +568,17 @@ test("#219 main.js: view() names every room by its channel (not in solo, not the
   assert.match(v, /if \(!solo\) \{[^\n]*\n\s*const chs = dedupeChannels\(liveChannels\(cleanChannels\(this\.data\?\.channels\)\), alias\);\n\s*for \(const r of rooms\) if \(r\.id !== PO_OTHER\) r\.label = channelTitle\(chs, r\.id, r\.label\);/);
   assert.ok(v.indexOf("r.label = channelTitle(") > v.indexOf("ghost: true"), "after the ghost room is added");
   assert.match(MAINJS, /const head = v\.pick === PO_OTHER \? OTHER_LABEL : curRoom\?\.label \?\? "";/);
+});
+
+test("#226 main.js: Esc closes the open thread after any open menu or dialog, and keeps its draft", () => {
+  const nav = body("navKey");
+  const at = (re) => nav.search(re);
+  assert.ok(at(/this\.chDlg = null/) >= 0 && at(/this\.chMenu = null/) > at(/this\.chDlg = null/));
+  assert.ok(at(/this\.menu = null/) > at(/this\.chMenu = null/)); // the @ / "/" menu before the thread
+  assert.ok(at(/this\.nav\?\.thread\) this\.closeThread\(\)/) > at(/this\.menu = null/)); // the thread last
+  const inp = body("inputKey");
+  assert.ok(inp.indexOf("this.menuKey(e, c)") < inp.indexOf("this.nav?.thread) return")); // an open menu takes Esc first
+  assert.ok(inp.indexOf("this.nav?.thread) return") < inp.indexOf("stopKey(")); // a thread's Esc is not a PO stop
+  const close = body("closeThread");
+  assert.doesNotMatch(close, /set_value|roomDrafts|draftRoom/); // the draft is not touched: syncRoom keeps it in the thread's slot
 });

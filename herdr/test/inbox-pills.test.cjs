@@ -1,6 +1,6 @@
-// #226: "@lead-x" of a known leader in a chat message is drawn as a pill. The TextView takes no inline element and no CSS (and highlight_range is
-// banned, R18), so the pill is a Markdown inline code span with a bot glyph: the view's own gray, rounded code background. The look in the app is
-// NOT verified here (no app run).
+// #226: "@lead-x" of a known leader in a chat message is drawn as a pill. The TextView takes no inline element and no CSS (highlight_range only tints
+// the chatPills kinds, see inbox-chatpills; R18 still bans a band behind bold), so the pill is a Markdown inline code span with a bot glyph: the view's own gray, rounded code background. The look in the app is
+// NOT verified here (no app run); the strict render test (inbox-render-strict) draws the rows on the single-use runtime.
 const test = require("node:test");
 const assert = require("node:assert/strict");
 const fs = require("node:fs");
@@ -31,14 +31,16 @@ test("#226 mentionPills: a pill survives the Markdown preparation of md() as an 
   assert.match(md, /`🤖 lead-x`/);
 });
 
-test("#226 source: 나 / 중재자 pass through pills(); known = report logs + live agent terminals", () => {
+test("#226 source: 나 / 중재자 / a leader's say line pass through pills(); known = report logs + live agent terminals", () => {
   const row = MAIN.slice(MAIN.indexOf("  entryRow(t, e, v, cx) {"), MAIN.indexOf('    if (e.who === "fold") return this.foldRow'));
   assert.match(row, /const words = this\.pills\(bp\.text, v\);/);
   assert.match(row, /if \(e\.who === "po"\) \{\n      this\.pillV = v;[^\n]*\n[\s\S]*?this\.mdFolded\(id, e\.text, t\)/);
+  assert.match(row, /startsWith\("l:"\)\) \{[^\n]*\n      this\.pillV = v;[^\n]*\n[\s\S]*?this\.mdFolded\(id, e\.it\.body, t\)/);
   const md = MAIN.slice(MAIN.indexOf("  md(id, src) {"), MAIN.indexOf("    const view = (vid0, s0, bold)"));
   assert.match(md, /if \(this\.pillV\) \{ src = this\.pills\(src, this\.pillV\); this\.pillV = null; \}/, "one md() call takes the pills, then the flag is cleared");
   const names = MAIN.slice(MAIN.indexOf("  pillNames(v) {"), MAIN.indexOf("  pills(src, v) {"));
   assert.match(names, /this\.data\?\.leaders/);
   assert.match(names, /isAgentName/);
-  assert.doesNotMatch(MAIN, /highlight_range/, "R18 stays");
+  assert.equal((MAIN.match(/highlight_range\(/g) || []).length, 1, "R18: one highlight_range, for the inline pills of chatPills only (no bold band)");
+  assert.match(md, /const pv = this\.pillV;/);
 });

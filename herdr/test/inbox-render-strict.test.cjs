@@ -1,0 +1,865 @@
+// #226: main.js drawn for real on a strict fake of the UI runtime. The runtime treats elements as single-use values: once an element is
+// given to a parent (child / children / any method that takes an element) it is consumed, and any later call on it throws
+// "element `v_flex` was already added to a parent; elements are single-use values". The other render tests use one loose Proxy for
+// every element, so a parent built with `card.child(box)` and then filled with `box.child(...)` passed there and broke every report card
+// in the installed app (a channel room and a thread opened from 받은함 drew nothing).
+// The fixture is a copy of a real herdr-mods channel: one leader log (lead-agent-templates: start, decision with options, auto, answered,
+// verify) and the channel's PO log (neutral lines written for the test), read by the real collector (inbox.cjs) through load().
+const test = require("node:test");
+const assert = require("node:assert/strict");
+const fs = require("node:fs");
+const path = require("node:path");
+const { execFileSync } = require("node:child_process");
+
+const MAIN = fs.readFileSync(path.join(__dirname, "../mods/inbox/main.js"), "utf8");
+const ROOT = path.join(__dirname, ".."); // appHome(): HELPER() = <ROOT>/mods/inbox/inbox.cjs
+const FIX = path.join(__dirname, "fixtures/render-herdr-mods");
+// The collector runs sealed off from this PC: an empty HOME (no ~/.herdr-inbox, no ~/.claude) and the fixture's own profile (preset "po", the
+// PO team the fixture was copied from). Without them the profile followed the PC: no ~/.claude/skills/leader/herdr-team.sh (a CI runner) picked
+// the "none" preset, so no lead-* agent and no PO room was read and every test below failed on CI only.
+const os = require("node:os");
+const HOME = fs.mkdtempSync(path.join(os.tmpdir(), "herdr-render-home-"));
+test.after(() => fs.rmSync(HOME, { recursive: true, force: true }));
+const HELPER_JS = path.resolve(ROOT, "mods/inbox/inbox.cjs"); // main.js builds `${appHome()}/mods/inbox/inbox.cjs`: compared resolved, so `\` on Windows matches
+
+// ---- the strict element fake
+const STATE = new WeakMap(); // element proxy -> {tag, added}
+const single = (tag) => new Error(`element \`${tag}\` was already added to a parent; elements are single-use values`);
+function adopt(a) {
+  if (Array.isArray(a)) { a.forEach(adopt); return; }
+  const st = a && (typeof a === "object" || typeof a === "function") ? STATE.get(a) : null;
+  if (!st) return;
+  if (st.added) throw single(st.tag);
+  st.added = true;
+}
+function el(tag, log) {
+  const st = { tag, added: false };
+  log.push(st);
+  const p = new Proxy(function () {}, {
+    get(_t, k) {
+      if (k === Symbol.toPrimitive) return () => `[${tag}]`;
+      if (k === "then") return undefined;
+      return (...args) => {
+        if (st.added) throw single(tag);
+        if (k === "when") return args[0] ? args[1](p) : p; // the callback gets this element and returns it (or a chain from it)
+        if (k === "child" && typeof args[0] === "string") (st.texts ??= []).push(args[0]); // the plain text children, for tests that read what was drawn
+        if (k === "id") st.id = String(args[0]);
+        args.forEach(adopt);
+        return p;
+      };
+    },
+  });
+  STATE.set(p, st);
+  return p;
+}
+const loose = new Proxy(function () {}, { get: (_t, k) => (k === Symbol.toPrimitive ? () => "" : k === "then" ? undefined : loose), apply: () => loose, construct: () => loose });
+
+// the live terminals: the channel's PO and its leader (the hub labels the collector and poList read)
+const TERMS = [
+  { name: "po-herdr-mods", address: "1:po", title: "PO · herdr-mods", labels: { role: "po", po: "herdr-mods" }, status: "idle", where: "herdr-mods / PO · herdr-mods" },
+  { name: "lead-agent-templates", address: "t1kn", parent: "1:po", title: "lead-agent-templates", labels: { role: "leader" }, status: "idle" },
+];
+// the same, with the leader waiting on the person (its last report, a 검증 요청, stays a card in the room and in the thread)
+const WAITING = [
+  TERMS[0],
+  { ...TERMS[1], labels: { role: "leader", wait: "verify" } },
+];
+const execCut = { n: null }; // #226: when set, the collector's stdout reaches load() cut to this many characters (as an exec past its output cap)
+const execDir = { dir: null }; // #226: when set, the collector reads this inbox folder instead of the fixture (the real-size perf test)
+function loadInbox(log, mode, terms = TERMS) {
+  const store = new Map();
+  const mk = (tag) => () => el(tag, log);
+  const factory = (tag) => new Proxy(function () {}, { get: (_t, k) => (k === "then" ? undefined : () => el(tag, log)), apply: () => el(tag, log) });
+  class View {}
+  const exec = (cmd, args) => {
+    if (cmd === "node" && typeof args?.[0] === "string" && path.resolve(args[0]) === HELPER_JS) {
+      const env = { ...process.env, HOME, USERPROFILE: HOME, HERDR_INBOX_DIR: execDir.dir ?? FIX, HERDR_INBOX_PROFILE: path.join(FIX, "profile.json") };
+      const stdout = execFileSync("node", args, { env, encoding: "utf8", maxBuffer: 64 << 20 });
+      return Promise.resolve({ code: 0, stdout: execCut.n == null ? stdout : stdout.slice(0, execCut.n), stderr: "" }); // execCut: a stdout cut short (#226)
+    }
+    return Promise.resolve({ code: 1, stdout: "", stderr: "not in the test" });
+  };
+  const mods = {
+    "gpui-kit": { View, div: mk("div"), svg: mk("svg"), image: mk("image") },
+    "./newspace.js": { newSpaceArgs: () => null, reopenSpaceArgs: () => null, withAccount: (a) => a, PICK_FOLDER: [] },
+    "gpui-base": { v_flex: mk("v_flex"), h_flex: mk("h_flex"), TextView: factory("TextView"), Input: factory("Input"), Textarea: factory("Textarea"), InputState: loose, TextareaState: loose, ScrollHandle: loose },
+    herdr: {
+      settings: () => ({}), theme: () => ({}), exec, appHome: () => ROOT, checking: () => false, window: () => ({ platform: "macos" }), run: loose, hc: () => Promise.resolve({}), layout: () => null, layouts: () => [],
+      terminals: () => terms, panes: () => [], focused: () => null, setBadge: () => {}, shared: (k) => store.get(k), setShared: (k, v) => store.set(k, v), props: () => ({ mode }),
+      openOverlay: () => {}, closeOverlay: () => {}, watchFolder: () => {}, pickFiles: () => Promise.resolve([]), home: () => "/nonexistent-home", readTextFile: () => Promise.resolve(""), spaces: () => [],
+    },
+  };
+  let src = MAIN.replace(/^import \{([^}]*)\} from "([^"]+)";/gm, (_m, names, mod) => `const {${names}} = __mods[${JSON.stringify(mod)}];`);
+  src = src.replace("export default class Inbox", "class Inbox") + "\nreturn Inbox;";
+  return { Inbox: new Function("__mods", `"use strict";\n${src}`)(mods), store };
+}
+function makeCx() {
+  const jobs = [];
+  const base = { jobs, notify() {}, stop_propagation() {}, write_to_clipboard() {}, bind_keys: (l) => l.length, timer: { every() {}, after() {} }, spawn(fn) { const p = Promise.resolve().then(() => fn(cx)); jobs.push(p); return p; } };
+  const any = new Proxy(function () {}, { get: () => any, apply: () => any });
+  const cx = new Proxy(base, { get: (t, k) => (k in t ? t[k] : any) });
+  return cx;
+}
+async function ready(mode, terms) {
+  const log = [];
+  const { Inbox, store } = loadInbox(log, mode, terms);
+  const d = new Inbox();
+  const cx = makeCx();
+  d.init({}, cx);
+  d.load(cx);
+  await Promise.all(cx.jobs);
+  assert.ok(d.data?.leaders?.length, `the collector read the fixture (${d.error ?? ""})`);
+  return { d, cx, log, store };
+}
+// counts the report cards drawn: every one goes through bubble()
+function countBubbles(d) {
+  const n = { v: 0 };
+  const orig = d.bubble.bind(d);
+  d.bubble = (...a) => { n.v++; return orig(...a); };
+  return n;
+}
+
+test("the collector on a fresh HOME (no ~/.herdr-inbox, no profile, no PO script) exits 0 with empty data", () => {
+  const env = { ...process.env, HOME, USERPROFILE: HOME };
+  delete env.HERDR_INBOX_DIR;
+  delete env.HERDR_INBOX_PROFILE;
+  const out = JSON.parse(execFileSync("node", [HELPER_JS], { env, encoding: "utf8" })); // throws on a non-zero exit
+  assert.deepEqual(out.leaders, []);
+  assert.deepEqual(out.po, {});
+  assert.equal(out.profileError, "");
+  assert.equal(out.names.agentName, "(?!)", "no profile and no PO script: the none preset");
+});
+
+test("strict fake: giving an element to a parent consumes it", () => {
+  const log = [];
+  const a = el("v_flex", log), b = el("h_flex", log);
+  b.child(a);
+  assert.throws(() => a.child(el("div", log)), /element `v_flex` was already added to a parent; elements are single-use values/);
+  assert.throws(() => el("div", log).child(a), /already added/);
+});
+
+// #226 (D): a waiting card is no channel row; it draws inside the thread its root's chip opens
+async function cardInThread(d, cx) {
+  const n = countBubbles(d);
+  d.render(cx);
+  assert.equal(n.v, 0, `no report card is drawn in the channel: ${n.v}`);
+  const th = (d.view().roots ?? []).find((x) => x.open?.length);
+  assert.ok(th, "a thread holds the waiting card");
+  d.jumpToCard(th, cx);
+  assert.equal(d.nav.thread, th.key);
+  d.render(cx);
+  assert.ok(n.v >= 1, `the card drawn through bubble inside its thread: ${n.v}`);
+}
+test("herdr-mods channel (UI mode): the room's report cards draw through full -> entryRow -> bubble on the single-use runtime", async () => {
+  const { d, cx, store } = await ready("main", WAITING);
+  store.set("inbox.po", "herdr-mods");
+  d.nav = { ...d.nav, section: "channel", channel: "herdr-mods", thread: null };
+  const v = d.view();
+  assert.equal(v.pick, "herdr-mods");
+  await cardInThread(d, cx);
+});
+
+test("herdr-mods channel, whole history (전체, every report a card): every entry row draws", async () => {
+  const { d, cx, store } = await ready("main");
+  store.set("inbox.po", "herdr-mods");
+  const v = d.view();
+  const t = {};
+  const n = countBubbles(d);
+  for (const e of v.raw) d.entryRow(t, e, v, cx);
+  assert.ok(n.v >= 3, `report cards drawn through bubble: ${n.v}`);
+});
+
+test("a thread opened from 받은함 (UI mode): clicking the leader's row draws its thread", async () => {
+  const { d, cx, store } = await ready("main");
+  store.set("inbox.po", "herdr-mods");
+  d.nav = { section: "inbox", channel: null, thread: null };
+  d.render(cx); // the Inbox view itself
+  const rows = d.inboxThreads(d.view());
+  const r = [...rows.rows, ...rows.past].find((x) => x.lead === "lead-agent-templates");
+  assert.ok(r, "the leader has a row in 받은함");
+  d.openInboxItem(r, cx); // the row's own click handler
+  assert.equal(d.nav.thread, "lead-agent-templates");
+  const n = countBubbles(d);
+  d.render(cx);
+  assert.ok(n.v >= 1, `the thread's report cards drawn through bubble: ${n.v}`);
+});
+
+test("terminal mode -> 대화 (UI mode): the first render of a fresh chat view draws", async () => {
+  // layout.switch to `<name>-ui` makes a new main-area view: it draws once before the first load, then with the data
+  const log = [];
+  const { Inbox, store } = loadInbox(log, "main", WAITING);
+  store.set("inbox.po", "herdr-mods");
+  const d = new Inbox();
+  const cx = makeCx();
+  d.init({}, cx);
+  d.render(cx);
+  d.load(cx);
+  await Promise.all(cx.jobs);
+  assert.ok(d.data?.leaders?.length, "the collector read the fixture");
+  await cardInThread(d, cx);
+});
+
+test("the dock / window copy (no UI mode): the room draws", async () => {
+  const { d, cx, store } = await ready("window");
+  store.set("inbox.po", "herdr-mods");
+  const n = countBubbles(d);
+  d.render(cx);
+  assert.ok(n.v >= 1, `report cards drawn through bubble: ${n.v}`);
+});
+
+test("every UI-mode section (channel, 에이전트, 받은함) draws on the single-use runtime", async () => {
+  const { d, cx, store } = await ready("main", WAITING);
+  store.set("inbox.po", "herdr-mods");
+  for (const section of ["channel", "agents", "inbox"]) {
+    d.nav = { section, channel: section === "channel" ? "herdr-mods" : null, thread: null };
+    d.render(cx);
+  }
+});
+
+test("#226 pills: '@lead-x' of a known leader in a 나 / 중재자 / say row draws as a pill (inline code) on the single-use runtime", async () => {
+  const { d, cx, store } = await ready("main", WAITING);
+  store.set("inbox.po", "herdr-mods");
+  const v = d.view();
+  const srcs = [];
+  const orig = d.pills.bind(d);
+  d.pills = (src, vv) => { const out = orig(src, vv); srcs.push(out); return out; }; // what md() is handed after the pills
+  const text = "@lead-agent-templates 확인 부탁, @lead-nobody 는 모르는 이름";
+  const want = "`🤖 lead-agent-templates` 확인 부탁, @lead-nobody 는 모르는 이름";
+  const t = {};
+  d.entryRow(t, { key: "pill-po", who: "po", head: true, ms: 1, ts: "", text, to: "" }, v, cx);
+  d.entryRow(t, { key: "pill-me", who: "me", head: true, ms: 1, ts: "", text, status: "sent" }, v, cx);
+  d.entryRow(t, { key: "pill-say", who: "l:lead-agent-templates", leader: "lead-agent-templates", head: true, it: { kind: "say", body: text, ms: 1, ts: "" } }, v, cx);
+  assert.deepEqual(srcs, [want, want, want]);
+  assert.equal(d.pillV, null, "the one-shot flag never leaks into a later md() (a report body)");
+  d.nav = { section: "channel", channel: "herdr-mods", thread: null };
+  d.render(cx); // the whole room still draws
+});
+
+test("#226 room buttons: Claude 새로 시작 / 중재자 새로 시작 are icons in the input's toolbar after the attach icon; no restart row, no 터미널 보기; 멈추기 in the chat box head", async () => {
+  const BUSY = [{ ...TERMS[0], status: "working" }, TERMS[1]];
+  const { d, cx, store } = await ready("main", BUSY);
+  store.set("inbox.po", "herdr-mods");
+  const ids = [], icons = [];
+  const ob = d.button.bind(d);
+  d.button = (t, id, ...rest) => { ids.push(id); return ob(t, id, ...rest); };
+  const oi = d.iconBtn.bind(d);
+  const meta = {};
+  d.iconBtn = (t, id, ...rest) => { icons.push(id); meta[id] = { path: rest[0], tip: rest[1] }; return oi(t, id, ...rest); };
+  const rows = [];
+  const orow = d.restartRow.bind(d);
+  d.restartRow = (...a) => { const r = orow(...a); rows.push(r); return r; };
+  d.nav = { section: "channel", channel: "herdr-mods", thread: null };
+  d.render(cx);
+  assert.ok(icons.includes("cr-open") && icons.includes("rs-open"), "the restart icons are drawn");
+  const at = icons.indexOf("chat-attach");
+  assert.ok(at >= 0 && icons.indexOf("cr-open") > at && icons.indexOf("rs-open") > icons.indexOf("cr-open"), "after the attach icon, Claude first");
+  assert.ok(!ids.includes("cr-open") && !ids.includes("rs-open"), "no restart button row");
+  assert.ok(rows.length > 0 && rows.every((r) => r === null), "idle: restartRow draws nothing above the input");
+  assert.equal(icons.filter((x) => x === "chat-stop").length, 1, "멈추기 once (an icon in the toolbar)"); assert.ok(!ids.includes("chat-stop"), "no 멈추기 button row");
+  assert.ok(!ids.includes("chat-term") && !icons.includes("chat-term"), "터미널 보기 is gone");
+  // #226 batch 2: three clearly different shapes, and each tooltip names exactly what is reset
+  assert.match(meta["cr-open"].path, /icons\/power\.svg$/);
+  assert.match(meta["rs-open"].path, /icons\/eraser\.svg$/);
+  assert.match(meta["chat-stop"].path, /icons\/stop\.svg$/);
+  assert.equal(new Set([meta["cr-open"].path, meta["rs-open"].path, meta["chat-stop"].path]).size, 3, "no two of them share an icon");
+  assert.match(meta["cr-open"].tip, /^Claude 새로 시작 \(중재자 터미널의 Claude를 끄고 다시 실행한 뒤 \/PO\)/);
+  assert.match(meta["rs-open"].tip, /^중재자 새로 시작 \(중재자의 대화를 지움: \/clear 뒤 \/PO\)/);
+  // the restart in its confirm phase: its box draws above the input, the icons step aside, 멈추기 stays in the head
+  ids.length = 0; icons.length = 0; rows.length = 0;
+  d.rs.set("herdr-mods", { phase: "confirm", gen: 1 });
+  d.nav = { section: "channel", channel: "herdr-mods", thread: null };
+  d.render(cx);
+  assert.ok(rows.some((r) => r !== null), "the confirm box is drawn");
+  assert.ok(!icons.includes("cr-open") && !icons.includes("rs-open"), "no icons while a restart is open");
+  assert.equal(icons.filter((x) => x === "chat-stop").length, 1, "멈추기 once (an icon in the toolbar)"); assert.ok(!ids.includes("chat-stop"), "no 멈추기 button row");
+  d.rs.delete("herdr-mods");
+  // a thread's input goes to the leader: no restart icons there
+  icons.length = 0;
+  d.nav = { section: "inbox", channel: "herdr-mods", thread: "lead-agent-templates", threadRoom: "herdr-mods" };
+  d.render(cx);
+  assert.ok(icons.includes("chat-attach"), "the thread's input is drawn");
+  assert.ok(!icons.includes("cr-open") && !icons.includes("rs-open"), "no restart icons in a thread's input");
+});
+
+test("#226 thread follow: an open thread's list goes to its end when opened, after a send (even from higher up) and on a new row while at its end; one who scrolled up keeps the place", async () => {
+  const { d, cx, store } = await ready("main", WAITING);
+  store.set("inbox.po", "herdr-mods");
+  const jumps = [];
+  const at = { y: 700, vh: 300, ch: 1000 }; // at the end
+  d.tscroll = { offset: () => ({ x: 0, y: at.y }), viewport_size: () => ({ width: 400, height: at.vh }), content_size: () => ({ width: 400, height: at.ch }), scroll_to_item: (i) => jumps.push(i) };
+  const later = [];
+  cx.timer = { every() {}, after: (_ms, fn) => later.push(fn) };
+  const drawn = [];
+  const tv = d.threadView.bind(d);
+  d.threadView = (...a) => { drawn.push(1); return tv(...a); };
+  d.nav = { section: "inbox", channel: "herdr-mods", thread: "lead-agent-templates", threadRoom: "herdr-mods" }; // as openInboxItem sets it
+  d.render(cx);
+  assert.ok(drawn.length, "the 받은함 thread view is drawn");
+  assert.ok(d.tLast >= 1 && jumps.length >= 1 && jumps.every((i) => i === d.tLast), `a thread just opened goes to its end sentinel: ${jumps} / ${d.tLast}`);
+  for (const f of later.splice(0)) f();
+  assert.ok(jumps.length >= 2, "and once more after the new layout");
+  const seen = d.tSeen, room = seen.split("|")[0];
+  // nothing new: no jump
+  jumps.length = 0;
+  d.render(cx);
+  assert.deepEqual(jumps, []);
+  // a new row while the person reads higher up: the place is kept
+  at.y = 0;
+  d.tSeen = `${room}|0|`;
+  d.render(cx);
+  assert.deepEqual(jumps, [], "scrolled up: a new row does not pull the list");
+  // a new row while at the end: it follows
+  at.y = 700;
+  d.tSeen = `${room}|0|`;
+  d.render(cx);
+  assert.equal(jumps.length, 1, "at the end: a new row follows");
+  // a send from the thread, read from higher up: the next draw goes to the end at once, and once more when its row lands
+  jumps.length = 0; at.y = 0;
+  d.tJump = true; d.tSentAt = Date.now(); // what send() sets for a thread send (checked on the source below)
+  d.render(cx);
+  assert.equal(jumps.length, 1, "the send jumps at once");
+  assert.equal(d.tJump, false, "once");
+  d.tSeen = `${room}|0|`; // the sent row lands
+  d.render(cx);
+  assert.equal(jumps.length, 2, "and follows its row once it lands");
+  assert.equal(d.tSentAt, 0, "the send's follow is used up");
+  d.tSeen = `${room}|0|`; // later, another row while the person scrolled back up
+  d.render(cx);
+  assert.equal(jumps.length, 2, "after that a new row does not pull a list read higher up");
+  assert.match(MAIN, /if \(th \|\| mt\) \{ this\.tSentAt = this\.sentAt2; this\.tJump = true; \}/, "a send from an open thread sets the thread's follow");
+});
+
+// #226 (the thread model): the fixture's PO log starts with the person's own message (09:10); every later line of the leader answers it
+const rootOf = (v) => (v.roots ?? []).find((x) => x.kind === "m");
+
+test("#226 thread model, channel: only the person's message and its meta row are drawn (D: no waiting card either); the replies sit in the thread", async () => {
+  const { d, cx, store } = await ready("main", WAITING);
+  store.set("inbox.po", "herdr-mods");
+  d.nav = { section: "channel", channel: "herdr-mods", thread: null };
+  const v = d.view();
+  const th = rootOf(v);
+  assert.ok(th, "the person's message is a thread root");
+  assert.ok(th.replies >= 3, `the leader's lines are its replies: ${th.replies}`);
+  assert.deepEqual(th.repliers.includes("lead-agent-templates"), true);
+  const who = v.entries.map((e) => e.who);
+  assert.ok(who.includes("me") && who.includes("root-meta"), `channel rows: ${who}`);
+  assert.ok(who.indexOf("root-meta") > who.indexOf("me"), "the meta row sits under the message");
+  const others = v.entries.filter((e) => e.who.startsWith("l:"));
+  assert.deepEqual(others, [], "#226 (D): no leader line stays in the channel, not even a card that waits on the person");
+  assert.ok(th.open.length >= 1, "the card waits inside the thread");
+  assert.ok(!v.entries.some((e) => e.hc || e.it?.kind === "auto"), "자동 전달 is never a channel row");
+  const metas = [];
+  const om = d.rootMeta.bind(d);
+  d.rootMeta = (...a) => { metas.push(a[1].key); return om(...a); };
+  d.render(cx);
+  assert.ok(metas.length >= 1, "the meta row is drawn");
+});
+
+test("#226 thread model, thread: a message's thread draws the message, the replies as messages, 자동 전달 as one muted line (never a bubble / 나)", async () => {
+  const { d, cx, store } = await ready("main", WAITING);
+  store.set("inbox.po", "herdr-mods");
+  d.nav = { section: "channel", channel: "herdr-mods", thread: null };
+  const th = rootOf(d.view());
+  d.openThread(th.key, cx, "m");
+  assert.equal(d.nav.threadKind, "m");
+  assert.equal(d.nav.thread, th.key);
+  assert.equal(d.nav.threadLead, "lead-agent-templates", "the input is pre-tagged with the newest replier");
+  const autos = [], mv = [];
+  const oa = d.autoRow.bind(d);
+  d.autoRow = (...a) => { autos.push(a[1].key); return oa(...a); };
+  const ov = d.msgThreadView.bind(d);
+  d.msgThreadView = (...a) => { mv.push(1); return ov(...a); };
+  const n = countBubbles(d);
+  const auto = [];
+  const ob = d.bubble;
+  d.bubble = (t, s, it, ...rest) => { if (it?.kind === "auto") auto.push(it); return ob(t, s, it, ...rest); };
+  const folds = [], rr = [];
+  const of = d.foldRow.bind(d);
+  d.foldRow = (...a) => { folds.push(a[1]); return of(...a); };
+  const orr = d.reportReply.bind(d);
+  d.reportReply = (...a) => { rr.push(a[1].it.kind); return orr(...a); };
+  d.render(cx);
+  assert.ok(mv.length >= 1, "the message thread view is drawn");
+  assert.ok(rr.length >= 1, `#226 (F): a leader's report (시작 ...) is drawn as its plain reply in the thread: ${rr}`);
+  assert.ok(!rr.includes("auto"), "a 자동 전달 is never a reply");
+  // #226 (F): raw AI-to-AI lines (자동 전달, a leader's plain <hc> words) fold into one muted line; open, they go through autoRow
+  const raw = folds.find((e) => e.raw);
+  assert.ok(raw && raw.n >= 1, `one "에이전트 간 메시지 N개" line: ${JSON.stringify(folds)}`);
+  assert.equal(autos.length, 0, "folded: no 자동 전달 row");
+  d.foldOpen.add(raw.key);
+  d.render(cx);
+  assert.ok(autos.length >= 1, `opened, 자동 전달 rows go through autoRow: ${autos.length}`);
+  assert.equal(auto.length, 0, "no 자동 전달 bubble");
+  assert.ok(n.v >= 1, "the leader's reports are drawn as its messages");
+  // the chip's x sends to the 중재자 instead; the thread still draws
+  d.nav = { ...d.nav, threadLead: "" };
+  d.render(cx);
+});
+
+test("#226 fix 9: a Claude Code error in an auto-forward is a short ⚠️ message from that agent with what to do; the root's chip turns ⚠️", async () => {
+  const { d, cx, store } = await ready("main", WAITING);
+  store.set("inbox.po", "herdr-mods");
+  d.nav = { section: "channel", channel: "herdr-mods", thread: null };
+  const v = d.view();
+  const t = {};
+  const rows = [];
+  const of = d.flatRow.bind(d);
+  d.flatRow = (...a) => { rows.push(a[1]); return of(...a); };
+  const e = { key: "hc|err", who: "l:lead-agent-templates", leader: "lead-agent-templates", hc: true, head: true, ms: 1, it: { kind: "auto", title: "[lead-agent-templates] 자동 전달", body: "- 핵심: API Error: 529 overloaded_error" } };
+  d.entryRow(t, e, v, cx);
+  assert.ok(rows.some((k) => String(k).startsWith("au-")), "the error is drawn as the agent's own row");
+  const ok = { ...e, key: "hc|ok", it: { kind: "auto", title: "[lead-agent-templates] 자동 전달", body: "- 핵심: still on it" } };
+  rows.length = 0;
+  d.entryRow(t, ok, v, cx);
+  assert.equal(rows.length, 0, "a plain auto-forward is one muted line, not a message row");
+  // the root's meta row with an error reply
+  const th = { ...rootOf(v), err: "API Error: 529 overloaded_error" };
+  d.entryRow(t, { key: `rm|${th.key}`, who: "root-meta", thread: th, ms: th.ms }, v, cx);
+  assert.match(MAIN, /MSG_ERR_HINT = "다시 보내기 또는 터미널 확인"/);
+});
+
+test("#226 fix 10: every message header reads 'name · time' right after the name; the right side keeps the time only on a follow-up row (copy stays on hover)", async () => {
+  const { d, cx, store } = await ready("main", WAITING);
+  store.set("inbox.po", "herdr-mods");
+  d.nav = { section: "channel", channel: "herdr-mods", thread: null };
+  const v = d.view();
+  const t = {};
+  const heads = [];
+  const sides = [];
+  const oh = d.headTime.bind(d);
+  d.headTime = (tt, ms) => { heads.push(ms); return oh(tt, ms); };
+  const os = d.sideTools.bind(d);
+  d.sideTools = (tt, id, text, ms, lead) => { sides.push(ms); return os(tt, id, text, ms, lead); };
+  const L = "lead-agent-templates";
+  const rows = [
+    { key: "h-me", who: "me", head: true, ms: 11, ts: "", text: "hi", status: "sent" },
+    { key: "h-po", who: "po", head: true, ms: 12, ts: "", text: "ok", to: "" },
+    { key: "h-say", who: `l:${L}`, leader: L, head: true, it: { kind: "say", body: "yo", ms: 13, ts: "" } },
+    { key: "h-rep", who: `l:${L}`, leader: L, s: { leader: L }, head: true, it: { kind: "progress", title: "t", body: "b", ms: 14, ts: "a" } },
+  ];
+  for (const e of rows) d.entryRow(t, e, v, cx);
+  assert.deepEqual(heads, [11, 12, 13, 14], "each header row draws its time after the name");
+  assert.deepEqual(sides, [0, 0, 0, 0], "a header row has no time at the right");
+  heads.length = 0; sides.length = 0;
+  for (const e of rows) d.entryRow(t, { ...e, key: `${e.key}-f`, head: false }, v, cx);
+  assert.deepEqual(heads, [], "a follow-up row has no name line");
+  assert.deepEqual(sides, [11, 12, 13, 14], "a follow-up row keeps its time at the right");
+  assert.match(MAIN, /headTime\(t, ms\) \{\n    return ms \? div\(\)\.flex_none\(\)\.text_size\(fz\(10\.5\)\)\.text_color\(t\.dim\)\.child\(`· \$\{clock\(ms\)\}`\) : null;/);
+  d.render(cx); // the whole room still draws
+});
+
+test("#226 look: the main screen is rounded panels on the tinted window background (channel, channel + thread, 받은함, 에이전트, narrow); the send button is solid", async () => {
+  const { d, cx, store } = await ready("main", WAITING);
+  store.set("inbox.po", "herdr-mods");
+  const ids = [];
+  const op = d.shellPanel.bind(d);
+  d.shellPanel = (t, id, ...rest) => { ids.push(id); return op(t, id, ...rest); };
+  const draw = (nav) => { ids.length = 0; d.nav = nav; d.render(cx); return [...ids]; };
+  assert.deepEqual(draw({ section: "channel", channel: "herdr-mods", thread: null }), ["channel-panel"]);
+  d.onSize(1400, cx);
+  const th = rootOf(d.view());
+  d.openThread(th.key, cx, "m");
+  ids.length = 0;
+  d.render(cx);
+  assert.deepEqual(ids, ["room-panel", "thread-pane"], "the channel and the thread pane are two panels side by side");
+  assert.deepEqual(draw({ section: "inbox", channel: "herdr-mods", thread: null }), ["inbox-panel"]);
+  assert.deepEqual(draw({ section: "agents", channel: "herdr-mods", thread: null }), ["agents-panel"]);
+  d.narrow = true;
+  assert.deepEqual(draw({ section: "channel", channel: "herdr-mods", thread: null }), ["channel-panel"]);
+  d.narrow = false;
+  const shell = MAIN.slice(MAIN.indexOf("  mainShell(t, v, cx) {"), MAIN.indexOf("\n  openChDlg(c) {"));
+  assert.match(shell, /\.bg\(t\.shell\)\.p\(SHELL_PAD\)/);
+  assert.match(shell, /this\.onSize\(size\.width - 2 \* SHELL_PAD, c\)/, "the column math gets the width inside the outer padding");
+  assert.match(MAIN, /id\("nav-rail"\)[^\n]*\.rounded\(PANEL_R\)\.bg\(t\.chrome\)/);
+  assert.match(MAIN, /id\("nav-slim"\)[^\n]*\.rounded\(PANEL_R\)\.bg\(t\.chrome\)/);
+  assert.match(MAIN, /id\("chat-send"\)[^\n]*\.rounded\(14\)[^\n]*\.bg\(off \? t\.hover : t\.solid\)/);
+  assert.match(MAIN, /svg\(OWN\("send"\)\)[^\n]*\.text_color\(off \? t\.dim : t\.solid_foreground\)/);
+});
+
+// the same channel with its 중재자 and leader working now (hc status only)
+const WORKING = [{ ...TERMS[0], status: "working" }, { ...TERMS[1], status: "working" }];
+
+test("#226 fix + G: working agents are no '···' row anywhere; their open message reads ⚙️ in the channel and right under it inside its thread", async () => {
+  const { d, cx, store, log } = await ready("main", WORKING);
+  store.set("inbox.po", "herdr-mods");
+  for (const x of WORKING) d.steps.set(x.address, { msg: `Reading ~/work/${x.name}.png`, at: Date.now() + 60000, busy: false }); // the current step (hc status.msg)
+  const drawn = (id) => log.filter((s) => s.id?.startsWith(id)).flatMap((s) => s.texts ?? []);
+  d.nav = { section: "channel", channel: "herdr-mods", thread: null };
+  const v = d.view();
+  assert.equal(v.msgModel, true, "the whole channel uses the thread model");
+  const th = rootOf(v);
+  assert.ok(th, "the person's message is a thread root");
+  assert.ok(th.holds.length >= 1, `an agent's open message is this one: ${th.holds}`);
+  const live = d.liveOf(v);
+  assert.ok(th.holds.some((n) => live.working.has(n)), `an agent holding the message works: ${[...live.working]}`);
+  const typed = [], tags = [];
+  const oy = d.typingRow.bind(d);
+  d.typingRow = (t, x) => { typed.push(x); return oy(t, x); };
+  const ot = d.tag.bind(d);
+  d.tag = (t, text, ...rest) => { tags.push(text); return ot(t, text, ...rest); };
+  log.length = 0;
+  d.render(cx);
+  assert.deepEqual(typed, [], "no typing bubble in the channel");
+  assert.ok(tags.includes("⚙️ 작업 중"), `the root's chip is ⚙️: ${tags}`);
+  // the thread is closed: the meta row under the message says what its agent does now
+  const act = drawn("rm-act-");
+  assert.equal(act.length, 1, `one live activity line under the message: ${act}`);
+  assert.match(act[0], /^작업 중… Reading ~\/work\/.+\.png$/);
+  assert.ok(log.filter((s) => s.id?.startsWith("typing-")).length === 0, "no '···' row element anywhere in the channel");
+  // the thread beside the channel (#226 G): the status of the message sits right under it inside the thread (⚙️ + "작업 중… <activity>", once);
+  // no '···' bubble at the thread's end, no status text in the thread's header, and still none in the channel
+  d.onSize(1400, cx);
+  d.openThread(th.key, cx, "m");
+  typed.length = 0;
+  tags.length = 0;
+  const ends = [], seq = [];
+  const om = d.msgThreadView.bind(d);
+  d.msgThreadView = (...a) => { seq.length = 0; const out = om(...a); ends.push(d.tLast); return out; };
+  const oe = d.entryRow.bind(d);
+  d.entryRow = (tt, e, ...rest) => { seq.push(e.key); return oe(tt, e, ...rest); };
+  const ops = d.paneStatus.bind(d);
+  d.paneStatus = (...a) => { const out = ops(...a); if (out) seq.push("STATUS"); return out; };
+  log.length = 0;
+  d.render(cx);
+  assert.ok(ends.length >= 1, "the thread is drawn");
+  assert.deepEqual(drawn("rm-act-"), [], "the thread is open: the meta row no longer repeats the activity");
+  const ids = log.map((s) => s.id).filter(Boolean);
+  assert.equal(seq.filter((x) => x === "STATUS").length, 1, `one status row in the thread: ${seq}`);
+  assert.equal(seq[seq.indexOf("STATUS") - 1], th.root.key, `the status row sits right under the root: ${seq}`);
+  assert.ok(tags.includes("⚙️ 작업 중"), `the root inside the thread reads ⚙️: ${tags}`);
+  const tact = drawn("thread-act");
+  assert.equal(tact.length, 1, `'작업 중…' once in the thread: ${tact}`);
+  assert.match(tact[0], /^작업 중… Reading ~\/work\/.+\.png$/);
+  assert.ok(!ids.some((x) => x.startsWith("typing-")), "no '···' bubble in the thread");
+  assert.equal(typed.length, 0, "no typing row drawn");
+  assert.ok(!/const sub = st \?/.test(MAIN), "no status text in the thread's header");
+  // the thread's bottom is the composer only: no target row, no 멈추기 row; its addressee chip and 멈추기 sit in the composer's toolbar
+  assert.ok(!ids.includes("thread-to"), `no '받는 대상' row under the thread: ${ids.filter((x) => x.startsWith("thread-to"))}`);
+  const toolbar = log.find((s) => s.id === "chat-attach");
+  assert.ok(ids.includes("thread-to-chip") && toolbar, "the addressee chip and the composer toolbar are drawn");
+  assert.ok(!log.some((s) => s.id === "chat-stop" && (s.texts ?? []).includes("멈추기")), "no text 멈추기 button");
+  assert.ok(log.filter((s) => s.id === "chat-stop").length >= 1, "멈추기 is an icon in the toolbar while the agent works");
+  assert.ok(ends.at(-1) >= seq.length, "the thread's end sentinel comes after the message rows and the status row");
+  // the dock / window copy (no thread model) keeps its bubbles at the end of the room
+  const w = await ready("window", WORKING);
+  w.store.set("inbox.po", "herdr-mods");
+  const wt = [];
+  const wy = w.d.typingRow.bind(w.d);
+  w.d.typingRow = (t, x) => { wt.push(x.who); return wy(t, x); };
+  w.d.render(w.cx);
+  assert.ok(wt.length >= 1, `the dock / window draws the bubbles: ${wt}`);
+});
+
+// #226 (E, G): a reply the person types inside a thread carries the thread's status: the root's chips come back in the channel (next to "답 N개")
+// and the chip sits right under that reply inside the thread; an agent's answer after it clears them.
+test("#226 E/G: a reply typed in the thread brings ⚙️ back (channel meta row and under the reply in the thread); an answer after it clears the chips", async () => {
+  const drawThread = (d, cx, v, th) => {
+    const seq = [], tags = [];
+    const oe = d.entryRow.bind(d), ops = d.paneStatus.bind(d), ot = d.tag.bind(d);
+    d.entryRow = (tt, e, ...rest) => { seq.push(e.key); return oe(tt, e, ...rest); };
+    d.paneStatus = (...a) => { const out = ops(...a); if (out) seq.push("STATUS"); return out; };
+    d.tag = (tt, text, ...rest) => { tags.push(text); return ot(tt, text, ...rest); };
+    try {
+      d.nav = { section: "channel", channel: "herdr-mods", thread: th.key, threadKind: "m", threadLead: "" };
+      d.msgThreadView({}, v, cx);
+      const meta = []; d.tag = (tt, text, ...rest) => { meta.push(text); return ot(tt, text, ...rest); };
+      d.nav = { section: "channel", channel: "herdr-mods", thread: null };
+      d.rootMeta({}, { key: `rm|${th.key}`, who: "root-meta", thread: th }, v);
+      return { seq, tags, meta };
+    } finally { d.entryRow = oe; d.paneStatus = ops; d.tag = ot; }
+  };
+  const swap = (v, th) => ({ ...v, roots: v.roots.map((x) => (x.key === th.key ? th : x)) });
+  // an agent holding the message works: ⚙️ under the reply (not under the root), and in the channel next to "답 N개"
+  const w = await ready("main", WORKING);
+  w.store.set("inbox.po", "herdr-mods");
+  w.d.nav = { section: "channel", channel: "herdr-mods", thread: null };
+  const v = w.d.view();
+  const th = rootOf(v);
+  const last = Math.max(...th.items.map((e) => Number(e.ms) || 0));
+  const reply = { key: "me|reply-eg", who: "me", id: "reply-eg", ms: last + 1000, at: last + 1000, ts: "", text: "하나 더 물어볼게", kind: "chat", status: "sent", re: th.key };
+  const thW = { ...th, items: [...th.items, reply], mine: reply, answered: false, replies: th.replies + 1 };
+  const a = drawThread(w.d, w.cx, swap(v, thW), thW);
+  assert.equal(a.seq.filter((x) => x === "STATUS").length, 1, `one status row: ${a.seq}`);
+  assert.equal(a.seq[a.seq.indexOf("STATUS") - 1], reply.key, `the status row sits under the reply being worked on: ${a.seq}`);
+  assert.ok(a.tags.includes("⚙️ 작업 중"), `the reply reads ⚙️ inside the thread: ${a.tags}`);
+  assert.ok(a.meta.includes("⚙️ 작업 중"), `the channel's meta row reads ⚙️ again next to the reply count: ${a.meta}`);
+  // nobody works now: the unanswered reply reads 👀; once an agent answers after it, no chip anywhere
+  const i = await ready("main");
+  i.store.set("inbox.po", "herdr-mods");
+  i.d.nav = { section: "channel", channel: "herdr-mods", thread: null };
+  const vi = i.d.view();
+  const ti = rootOf(vi);
+  const thI = { ...ti, items: [...ti.items, reply], mine: reply, answered: false, holds: [], auto: null, err: null }; // no auto-forward (its ⚙️) in this case
+  const b = drawThread(i.d, i.cx, swap(vi, thI), thI);
+  assert.equal(b.seq[b.seq.indexOf("STATUS") - 1], reply.key, `👀 under the reply: ${b.seq}`);
+  assert.ok(b.tags.includes("👀 전달됨") && b.meta.includes("👀 전달됨"), `${b.tags} / ${b.meta}`);
+  const ans = { key: "po|ans-eg", who: "po", ms: last + 2000, ts: "", text: "답했습니다", to: "" };
+  const thA = { ...thI, items: [...thI.items, ans], answered: true };
+  const c = drawThread(i.d, i.cx, swap(vi, thA), thA);
+  assert.ok(!c.seq.includes("STATUS"), `the answer clears the thread's status row: ${c.seq}`);
+  assert.deepEqual(c.meta, [], "and the channel's chip");
+});
+
+test("#226 D: the root's chip reads ❓ 결정 필요 / ✅ 확인 필요; a click opens the thread scrolled to the card, whose answer buttons work there", async () => {
+  const { d, cx, store } = await ready("main", WAITING);
+  store.set("inbox.po", "herdr-mods");
+  d.nav = { section: "channel", channel: "herdr-mods", thread: null };
+  const v = d.view();
+  const th = (v.roots ?? []).find((x) => x.open?.length);
+  assert.ok(th, "a thread holds the card");
+  const kind = th.open[th.open.length - 1].waiting;
+  const want = kind === "verify" ? "✅ 확인 필요" : "❓ 결정 필요";
+  const tags = [];
+  const ot = d.tag.bind(d);
+  d.tag = (...a) => { tags.push(a[1]); return ot(...a); };
+  d.render(cx);
+  assert.ok(tags.includes(want), `the root's meta chip: ${tags}`);
+  // the meta row's click (jumpToCard) opens the thread at the card, not at its end
+  const jumps = [];
+  d.tscroll = { offset: () => ({ x: 0, y: 0 }), viewport_size: () => ({ width: 400, height: 300 }), content_size: () => ({ width: 400, height: 1000 }), scroll_to_item: (i) => jumps.push(i) };
+  const later = [];
+  cx.timer = { every() {}, after: (_ms, fn) => later.push(fn) };
+  const keys = [];
+  const oe = d.entryRow.bind(d);
+  d.entryRow = (...a) => { keys.push(a[1].key); return oe(...a); };
+  d.jumpToCard(th, cx);
+  assert.equal(d.nav.thread, th.key);
+  assert.equal(d.nav.threadKind, "m");
+  tags.length = 0;
+  const n = countBubbles(d);
+  d.render(cx);
+  assert.ok(n.v >= 1, "the card is drawn in the thread");
+  const card = th.open[th.open.length - 1].key;
+  assert.ok(keys.includes(card), "the card's row is in the thread");
+  assert.equal(jumps.length, 1);
+  assert.ok(jumps[0] < d.tLast, `scrolled to the card's row (${jumps[0]}), not the end sentinel (${d.tLast})`);
+  for (const f of later.splice(0)) f();
+  assert.equal(jumps[1], jumps[0], "the retry after the layout goes to the card too");
+  assert.equal(d.tCard, null, "used once");
+  jumps.length = 0;
+  d.render(cx);
+  assert.deepEqual(jumps, [], "the next draw keeps the place");
+  // the card's answer buttons are drawn in the pane and send from there
+  const ids = [];
+  const ob = d.button.bind(d);
+  d.button = (...a) => { ids.push(a[1]); return ob(...a); };
+  d.render(cx);
+  const lead = th.open[th.open.length - 1].leader;
+  assert.ok(ids.some((x) => x.startsWith(`opt-${lead}`) || x === `ok-${lead}` || x.includes(lead)), `the card's buttons in the thread: ${ids}`);
+});
+
+// #226 (D) follow-up. User report (original): "메인 화면이랑 쓰레드의 결정 부분 댓글다는부분이랑 동기화 되던데 그럴 필요가 있을까싶네 ?" The old
+// build drew the waiting card twice (channel + thread) on one answer box, so a draft typed in one showed in the other. Pinned for both kinds: the
+// channel draws no card (no bubble, no askActions, no card button), the thread pane draws it once, and the card's answer box, the thread's composer
+// and the channel's composer keep their own drafts.
+const textBox = (text = "") => {
+  const s = { v: text, r: { start: text.length, end: text.length } };
+  const own = {
+    value: () => s.v, content: () => s.v, selected_range: () => s.r, set_selected_range: (x) => { s.r = x; },
+    set_value: (x) => { s.v = typeof x === "string" ? x : String(x?.text ?? ""); s.r = { start: s.v.length, end: s.v.length }; },
+  };
+  return new Proxy(own, { get: (o, k) => (k in o ? o[k] : k === "then" ? undefined : () => undefined) });
+};
+for (const kind of ["verify", "decision"]) {
+  test(`#226 D (${kind}): the card and its answer box draw only in the thread pane, never in the channel; the drafts do not mirror`, async () => {
+    const { d, cx, store } = await ready("main", [TERMS[0], { ...TERMS[1], labels: { role: "leader", wait: kind } }]);
+    store.set("inbox.po", "herdr-mods");
+    d.nav = { section: "channel", channel: "herdr-mods", thread: null };
+    const lead = "lead-agent-templates";
+    const th = (d.view().roots ?? []).find((x) => x.open?.length);
+    assert.ok(th, `a thread holds the ${kind} card`);
+    assert.equal(th.open[th.open.length - 1].waiting, kind);
+    const log = [];
+    for (const m of ["bubble", "askActions"]) { const o = d[m].bind(d); d[m] = (...a) => { log.push({ m, pane: Boolean(d.inPane) }); return o(...a); }; }
+    const ob = d.button.bind(d);
+    d.button = (...a) => { log.push({ m: "button", id: String(a[1]), pane: Boolean(d.inPane) }); return ob(...a); };
+    const cardPart = (x) => x.m !== "button" || [`ok-${lead}`, `write-${lead}`, `send-${lead}`].includes(x.id) || x.id.startsWith(`opt-${lead}`);
+    d.chat = textBox("");
+    d.render(cx);
+    d.chat.set_value("채널 초안");
+    d.keep("chat", d.chat);
+    d.writing = lead; // the answer box would be open wherever the card is drawn
+    d.inputs.set(lead, textBox(""));
+    log.length = 0;
+    d.render(cx);
+    assert.deepEqual(log.filter(cardPart), [], `the channel draws no ${kind} card, button or answer box`);
+    // open the thread at the card; the window is wide, so the channel column and the thread pane are drawn in one frame
+    d.jumpToCard(th, cx);
+    assert.ok(d.threadBeside(), "the thread is a pane beside the channel");
+    log.length = 0;
+    d.render(cx);
+    const parts = log.filter(cardPart);
+    assert.equal(parts.filter((x) => x.m === "askActions").length, 1, `the card's actions are drawn once: ${JSON.stringify(parts)}`);
+    assert.ok(parts.every((x) => x.pane), `every card part is inside the thread pane: ${JSON.stringify(parts)}`);
+    assert.ok(parts.some((x) => x.id === `send-${lead}`), "the answer box (보내기) is in the pane");
+    if (kind === "verify") assert.ok(parts.some((x) => x.id === `ok-${lead}`), "확인 완료 is in the pane");
+    // drafts: the thread's composer has its own slot, the card's box is its own state
+    assert.equal(d.chat.value(), "", "the thread's composer does not show the channel's draft");
+    const card = d.inputs.get(lead);
+    assert.notEqual(card, d.chat, "the answer box is not the composer");
+    card.set_value("카드 답");
+    d.keep(lead, card);
+    d.render(cx);
+    assert.equal(d.chat.value(), "", "typing in the card's box leaves the thread's composer alone");
+    d.chat.set_value("스레드 글");
+    d.keep("chat", d.chat);
+    d.render(cx);
+    assert.equal(card.value(), "카드 답", "typing in the thread's composer leaves the card's box alone");
+    d.closeThread(cx);
+    log.length = 0;
+    d.render(cx);
+    assert.equal(d.chat.value(), "채널 초안", "the channel's own draft comes back");
+    assert.equal(card.value(), "카드 답", "and the card's box kept its own");
+    assert.deepEqual(log.filter(cardPart), [], "back in the channel: still no card");
+  });
+}
+
+// #226: the collector's answer cut short (an exec past its output cap: "Unexpected end of JSON input") keeps the last good data with a soft note;
+// the red banner only when there is no data at all. The data a load keeps is the compact wire form filled back (fillWire): the recent entries draw.
+test("#226 load: a cut stdout keeps the last data and says so softly; with no data yet it is the red 불러오기 실패", async () => {
+  const { d, cx } = await ready("main");
+  const before = d.data;
+  const lead = before.leaders.find((s) => s.items?.length);
+  assert.ok(lead, "a leader with recent entries");
+  assert.ok(lead.items.every((it) => Array.isArray(it.parts) && typeof it.headHtml === "string"), "fillWire rebuilt what the wire form dropped");
+  assert.ok("last" in lead && "open" in lead && "ask" in lead, "last / open / ask are back on the leader");
+  try {
+    execCut.n = 200;
+    d.load(cx);
+    await Promise.all(cx.jobs);
+    assert.equal(d.data, before, "the last good data stays");
+    assert.ok(!/불러오기 실패/.test(String(d.error ?? "")), `no red banner: ${d.error}`);
+    assert.match(String(d.msg?.text ?? ""), /마지막 내용을 보여 줍니다/);
+    const log = [];
+    const { Inbox } = loadInbox(log, "main");
+    const f = new Inbox();
+    const fx = makeCx();
+    f.init({}, fx);
+    f.load(fx);
+    await Promise.all(fx.jobs);
+    assert.ok(!f.data?.leaders?.length, "nothing to keep");
+    assert.match(String(f.error ?? ""), /^불러오기 실패: /);
+  } finally { execCut.n = null; }
+  d.load(cx);
+  await Promise.all(cx.jobs);
+  assert.notEqual(d.data, before, "a whole answer replaces the data again");
+  assert.ok(d.data.leaders.length >= 1);
+});
+
+// #226: a thread must never look empty after a 전달. With only folded AI-to-AI lines after the person's message, the status row under it names whom it
+// went to with ⚙️; a leader's 재개 report that came only as <hc> is a visible reply (reportReply), never folded.
+test("#226 thread after a 전달: only folded raw lines -> 'x 에 전달됨 · ⚙️ 작업 중' under the message; an hc-only 재개 report draws as a reply", async () => {
+  const { d, cx, log, store } = await ready("main");
+  store.set("inbox.po", "herdr-mods");
+  d.nav = { section: "channel", channel: "herdr-mods", thread: null };
+  const v = d.view();
+  const t0 = rootOf(v);
+  assert.ok(t0, "a message of the person");
+  const last = Math.max(...t0.items.map((e) => Number(e.ms) || 0));
+  const root = { ...t0.root, fwd: [{ to: "lead-quiet" }] };
+  const raw = { key: `hc|${last + 1000}|lead-quiet|x`, who: "l:lead-quiet", ms: last + 1000, ts: "", hc: true, leader: "lead-quiet", s: { leader: "lead-quiet", items: [] }, it: { kind: "say", ms: last + 1000, title: "internal note", body: "internal note" } };
+  const swap = (th) => ({ ...v, roots: v.roots.map((x) => (x.key === th.key ? th : x)) });
+  const draw = (th) => {
+    const seq = [], tags = [], replies = [];
+    const oe = d.entryRow.bind(d), ops = d.paneStatus.bind(d), ot = d.tag.bind(d), orr = d.reportReply.bind(d);
+    d.entryRow = (tt, e, ...rest) => { seq.push(e.key); return oe(tt, e, ...rest); };
+    d.paneStatus = (...a) => { const out = ops(...a); if (out) seq.push("STATUS"); return out; };
+    d.tag = (tt, text, ...rest) => { tags.push(text); return ot(tt, text, ...rest); };
+    d.reportReply = (tt, e, ...rest) => { replies.push(e); return orr(tt, e, ...rest); };
+    try {
+      d.nav = { section: "channel", channel: "herdr-mods", thread: th.key, threadKind: "m", threadLead: "" };
+      log.length = 0;
+      d.msgThreadView({}, swap(th), cx);
+      return { seq, tags, replies };
+    } finally { d.entryRow = oe; d.paneStatus = ops; d.tag = ot; d.reportReply = orr; }
+  };
+  const texts = (id) => log.filter((s) => s.id?.startsWith(id)).flatMap((s) => s.texts ?? []);
+  // (1) answered only by a raw line: not "answered" for the eye
+  const thQ = { ...t0, root, items: [root, raw], mine: root, answered: true, replies: 0, holds: [], auto: null, err: null };
+  const a = draw(thQ);
+  assert.equal(a.seq.filter((x) => x === "STATUS").length, 1, `one status row: ${a.seq}`);
+  assert.equal(a.seq[a.seq.indexOf("STATUS") - 1], root.key, `under the message: ${a.seq}`);
+  assert.ok(!a.seq.includes(raw.key), "the raw line is not drawn as a row");
+  const sent = texts("thread-sent");
+  assert.equal(sent.length, 1, `${sent}`);
+  assert.match(sent[0], /quiet.* 에 전달됨 ·$/);
+  assert.ok(a.tags.includes("⚙️ 작업 중"), `${a.tags}`);
+  assert.ok(log.some((s) => (s.texts ?? []).includes("에이전트 간 메시지 1개")), "the raw line stays folded");
+  // (2) the leader's 재개 report that came only as <hc>: a reply in the thread, its words drawn, no fold for it
+  const res = { key: `hc|${last + 2000}|lead-agent-templates|r`, who: "l:lead-agent-templates", ms: last + 2000, ts: "", hc: true, leader: "lead-agent-templates", s: { leader: "lead-agent-templates", items: [] }, it: { kind: "resume", ms: last + 2000, ts: "", title: "[lead-agent-templates] 재개", body: "원인: 설정 파일이 빠져 다시 시작합니다" } };
+  const thR = { ...thQ, items: [root, raw, res], replies: 1 };
+  const b = draw(thR);
+  assert.deepEqual(b.replies.map((e) => e.key), [res.key], "the report draws through reportReply");
+  assert.ok(b.seq.includes(res.key));
+  assert.ok(!b.seq.includes("STATUS"), `a visible reply clears the 전달됨 row: ${b.seq}`);
+  assert.deepEqual(texts("thread-sent"), []);
+  assert.ok(b.tags.includes("재개"), `the reply's kind tag: ${b.tags}`);
+});
+
+// #226 perf: a real-size inbox folder (the user's had ~200 leaders, ~900 reports and 100 hub lines per channel, many of them <hc from=...> copies).
+// 30 channels x 100 hub lines = 3000 lines; every report has its <hc> copy and a hub line that restates it. Written to a temp folder, read by the
+// real collector. -> the channel ids.
+function perfInbox(dir) {
+  const ROOMS = 30, LEADERS = 200, MIN = 60e3;
+  const t0 = Date.now() - 2 * 24 * 60 * MIN;
+  const iso = (ms) => new Date(ms).toISOString();
+  const rooms = Array.from({ length: ROOMS }, (_, r) => `perf-room-${String(r).padStart(2, "0")}`);
+  fs.mkdirSync(path.join(dir, "po"), { recursive: true });
+  fs.writeFileSync(path.join(dir, "channels.json"), JSON.stringify({ v: 1, channels: rooms.map((id, r) => ({ id, name: id, space: `sp${String(r).padStart(32, "0")}`, po: id, created: iso(t0) })) }));
+  const KINDS = [["start", "시작"], ["auto", "자동 전달"], ["decision", "결정 필요"], ["resume", "재개"], ["auto", "자동 전달"], ["verify", "최종 확인 요청"], ["done", "완료"], ["stop", "멈춤"]];
+  const hub = new Map(rooms.map((id) => [id, []]));
+  for (let i = 0; i < LEADERS; i++) {
+    const leader = `lead-perf-${String(i).padStart(3, "0")}`, room = rooms[i % ROOMS], h = hub.get(room);
+    const items = [...KINDS, ...KINDS].map(([kind, word], k) => { // the leaders of one channel report close together (bursts, as in the real one)
+      const ms = t0 + Math.floor(i / ROOMS) * 3 * MIN + (i % ROOMS) * 7 * MIN + k * 2 * MIN, title = `[${leader}] ${word}`;
+      const body = `- 핵심: ${leader} 작업 ${k}단계 진행 (이슈 #${1000 + i}, 브랜치 feature/${i}-perf)\n- 다음: 테스트 ${k}개 확인 뒤 보고`;
+      h.push({ ms: ms + 20e3, o: { ts: iso(ms + 20e3), kind: "me", text: `<hc from="${leader}">${title}\n${body}</hc>`, src: "hook", pid: `p-${i}-${k}` } });
+      h.push({ ms: ms + MIN, o: { ts: iso(ms + MIN), kind: "say", text: `${leader} ${word} 보고 왔습니다. ${leader} 작업 ${k}단계 진행`, src: "hook", pid: `p-${i}-${k}` } });
+      if (k % 3 === 0) h.push({ ms: ms + 2 * MIN, o: { ts: iso(ms + 2 * MIN), kind: "me", text: `${leader} 진행 상황 알려 줘 ${k}`, src: "hook", pid: `q-${i}-${k}` } });
+      return JSON.stringify({ v: 1, ts: iso(ms), leader, terminal: `t${i}`, kind, title, body, link: "", po: room });
+    });
+    fs.writeFileSync(path.join(dir, `${leader}.jsonl`), `${items.join("\n")}\n`);
+  }
+  for (const [id, h] of hub) fs.writeFileSync(path.join(dir, "po", `${id}.jsonl`), `${h.sort((a, b) => a.ms - b.ms).map((x) => JSON.stringify(x.o)).join("\n")}\n`);
+  return rooms;
+}
+test("#226 perf: a real-size history renders within the host's time for one render, later frames reuse the work (unread counts included)", async (t) => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "herdr-perf-"));
+  try {
+    const rooms = perfInbox(dir);
+    const terms = rooms.map((id, r) => ({ name: `po-${id}`, address: `${r}:po`, title: `PO · ${id}`, labels: { role: "po", po: id }, status: "idle" }));
+    for (let i = 0; i < 20; i++) terms.push({ name: `lead-perf-${String(i).padStart(3, "0")}`, address: `t${i}`, parent: `${i % rooms.length}:po`, title: `lead-perf-${i}`, labels: { role: "leader" }, status: "idle" });
+    execDir.dir = dir;
+    const { d, cx, store } = await ready("main", terms);
+    const po = d.data.po ?? {}, all = Object.values(po).flat();
+    assert.ok(d.data.leaders.length >= 190, `leaders read: ${d.data.leaders.length}`);
+    assert.ok(all.length >= 2500, `hub lines read: ${all.length}`);
+    assert.ok(all.filter((x) => x.me && x.from).length >= 1000, "most of them <hc> copies");
+    store.set("inbox.po", rooms[0]);
+    const ms = (f) => { const a = performance.now(); f(); return performance.now() - a; };
+    const runs = {};
+    for (const section of ["channel", "inbox", "agents"]) {
+      d.nav = { section, channel: section === "channel" ? rooms[0] : null, thread: null };
+      runs[section] = Array.from({ length: 5 }, () => ms(() => d.render(cx)));
+    }
+    // every room's unread count from scratch (what each frame did for every tab before #226), then the tabs' kept counts
+    const H = require(path.join(ROOT, "mods/inbox/inbox.cjs"));
+    const leaders = d.data.leaders.map((s) => ({ s, owner: s.po }));
+    const pure = ms(() => { for (const id of rooms) H.roomUnread(id, leaders, po[id] ?? [], 0); });
+    d.unCache?.clear();
+    const cold = ms(() => d.view());
+    const warm = Array.from({ length: 5 }, () => ms(() => d.view()));
+    const f = (a) => a.map((x) => x.toFixed(1)).join(" ");
+    t.diagnostic(`render ms: channel ${f(runs.channel)} | inbox ${f(runs.inbox)} | agents ${f(runs.agents)}`);
+    t.diagnostic(`roomUnread x${rooms.length} rooms ${pure.toFixed(1)} ms; view() with no kept counts ${cold.toFixed(1)} ms, then ${f(warm)}`);
+    assert.ok(runs.channel[0] < 300, `first render ${runs.channel[0]} ms`);
+    for (const [s, r] of Object.entries(runs)) {
+      const later = Math.max(...r.slice(1));
+      assert.ok(later < Math.max(25, runs.channel[0] / 3), `${s}: later frames reuse the work: ${f(r)}`);
+    }
+    assert.ok(Math.max(...warm) < Math.max(10, cold / 3), `view() reuses the tabs' unread counts: cold ${cold}, warm ${f(warm)}`);
+  } finally {
+    execDir.dir = null;
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});

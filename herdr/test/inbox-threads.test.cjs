@@ -108,35 +108,39 @@ test("스레드 UI: view 는 대화 화면의 전체 채널에서만 묶고 thre
   assert.match(vw, /this\.mained && !solo && pick/);
   assert.match(vw, /this\.roomThreads\(pick, this\.tlMemo\?\.key, raw, mineIn, sn\)/); // #219: through the per-room cache (shared with the Inbox)
   assert.match(grabM("  roomThreads(id, tlKey, entries, mineIn, sn) {", "  // The live terminal of a leader"), /out: threadsOf\(typeof entries === "function" \? entries\(\) : entries, mineIn\.filter\(\(m\) => m\?\.po === id\), sn\)/);
-  assert.match(vw, /if \(filter === "all" && !who\) keep = threadRows\(keep, threads\)/);
-  assert.match(vw, /entries, threads, asks:/);
+  assert.match(vw, /if \(filter === "all" && !who\) keep = rootRows\(keep, roots\)/); // #226 (the thread model): the channel shows the person's messages, the replies sit in their threads
+  assert.match(vw, /this\.roomRoots\(pick, this\.tlMemo\?\.key, raw, mineIn, snM\)/);
+  assert.match(vw, /entries, threads, roots, msgModel, asks:/);
 });
 
 test("스레드 UI: entryRow 머리줄은 그대로이고 thread 줄은 threadRow 로 간다", () => {
   assert.ok(MAIN.includes("  entryRow(t, e, v, cx) {\n"));
   assert.match(grabM("  entryRow(t, e, v, cx) {", "const id = tlId(e.key);"), /if \(e\.who === "thread"\) return this\.threadRow\(t, e, v, cx\);/);
-  const row = grabM("  threadRow(t, e, v, cx) {", "  openThread(lead, cx) {");
+  const row = grabM("  threadRow(t, e, v, cx) {", "  openThread(lead, cx, kind = \"lead\") {");
   assert.match(row, /답글 \$\{th\.replies\}개/);
   assert.match(row, /th\.replies > 0/);
   assert.match(row, /this\.openThread\(lead, c\)/);
+  assert.match(row, /this\.jumpToCard\(th, c\)/); // #226: a lead-only thread (no message of the person before it) opens as a message thread, at its card (D)
+  assert.match(grabM("  jumpToCard(th, cx) {", "  closeThread("), /this\.openThread\(th\.key, cx, "m"\)/);
   assert.doesNotMatch(row, /#[0-9a-fA-F]{3,8}["'`]/); // no hard-coded colors
 });
 
 test("스레드 UI: threadView 는 ← 채널, 상태, 들여다보기, entryRow 로 그린 글, 자기 입력창을 가진다", () => {
-  const tv = grabM("  threadView(t, v, cx) {", "  moreRow(t, e) {");
+  const tv = grabM("  threadView(t, v, cx) {", "  // #226 (the thread model): a message's thread");
   assert.match(tv, /← 채널/);
   assert.match(tv, /this\.closeThread\(c\)/);
   assert.match(tv, /this\.peek\(s\)/);
   assert.match(tv, /items\.map\(\(e\) => this\.entryRow\(t, e, v, cx\)\)/);
-  assert.match(tv, /this\.chatBox\(t, v\)/);
+  assert.match(tv, /this\.chatBox\(t, v, /);
   assert.doesNotMatch(tv, /hc\(|hcSend|deliver/); // never straight to the leader
 });
 
 test("스레드 UI: 스레드 입력은 @리더 글로 PO 에게 가고 리더가 없어도 스레드에 기록된다", () => {
   const sc = grabM("  sendChat(c) {", "  // The chat footer:");
   assert.match(sc, /threadSendText\(th, raw\)/);
-  assert.match(sc, /if \(th && !cmdLine && !p\.to\.includes\(th\)\) p = \{ \.\.\.p, to: \[th, \.\.\.p\.to\] \}/);
-  assert.ok(sc.indexOf("chatTarget(terms, p.to, v.pick)") < sc.indexOf("p = { ...p, to: [th, ...p.to] }")); // the PO is chosen from the typed mentions
+  assert.match(sc, /if \(th && !cmdLine && !named && !p\.to\.includes\(th\)\) p = \{ \.\.\.p, to: \[th, \.\.\.p\.to\] \}/); // #226: an @mention typed in a message's thread wins over the chip
+  assert.match(sc, /\.\.\.\(mt \? \{ re: th0 \} : \{\}\)/); // #226: a send from a message's thread joins that thread
+  assert.ok(sc.indexOf("chatTarget(terms, p.to, v.pick)") > sc.indexOf("to: [th, ...p.to]")); // #226: the thread leader joins the mentions first, so the target is that leader
   assert.doesNotMatch(sc, /hc\(["'`]send/);
 });
 
@@ -206,18 +210,19 @@ test("스레드 UI: 안 읽은 기준은 스레드 자신의 표시 시각이고
 
 test("스레드 UI: 스레드는 열린 방(threadRoom)을 기억하고 다른 방이면 닫으며 그런 글은 보내지 않는다", () => {
   const vw = grabM("  view() {", "  markSeen() {");
-  assert.match(vw, /aliasOf\(this\.nav\.threadRoom \?\? ""\) !== pick \|\| !threads\.some\(\(x\) => x\.lead === nt\)/);
+  assert.match(vw, /const ntGone = this\.nav\?\.threadKind === "m" \? !roots\.some\(\(x\) => x\.key === nt\) : !threads\.some\(\(x\) => x\.lead === nt\)/);
+  assert.match(vw, /aliasOf\(this\.nav\.threadRoom \?\? ""\) !== pick \|\| ntGone/);
   assert.match(vw, /thread: null, threadRoom: null/);
-  assert.match(grabM("  openThread(lead, cx) {", "  closeThread(cx) {"), /thread: lead, threadRoom: room/);
+  assert.match(grabM("  openThread(lead, cx, kind = \"lead\") {", "  closeThread(cx) {"), /thread: lead, threadRoom: room/);
   assert.match(grabM("  openInboxItem(r, c) {", "  // The pills of the sidebar rows"), /section: "inbox", channel: r\.channel, thread: r\.lead, threadRoom: ch\?\.po \?\? null/);
   const sc = grabM("  sendChat(c) {", "  // The chat footer:");
   assert.match(sc, /const th0 = this\.nav\?\.thread/);
-  assert.match(sc, /th0 && v\.pick !== PO_OTHER && \(!th \|\| !this\.threadInRoom\(terms, v\.pick\)\)/); // #219 review: through the #192 alias
+  assert.match(sc, /th0 && v\.pick !== PO_OTHER && \(\(!th && !mt\) \|\| !this\.threadInRoom\(terms, v\.pick\)\)/); // #219 review: through the #192 alias
   assert.ok(sc.indexOf("this.threadInRoom(terms, v.pick)") < sc.indexOf("chatTarget(terms, p.to, v.pick)")); // refused before any target is chosen
 });
 
 test("스레드 UI: 스레드 목록은 방 타임라인처럼 개수를 자르고 이전 보기를 둔다", () => {
-  const tv = grabM("  threadView(t, v, cx) {", "  moreRow(t, e) {");
+  const tv = grabM("  threadView(t, v, cx) {", "  // #226 (the thread model): a message's thread");
   assert.match(tv, /MAX_ENTRIES \+ \(this\.moreN\.get\(room\) \?\? 0\)/);
   assert.match(tv, /who: "more", key: `more\|\$\{room\}`, n: all\.length - rows\.length, room/);
   assert.match(tv, /e\.waiting\)/);
@@ -243,7 +248,7 @@ test("full(): drawnAt is set before the early return into mainShell, so a thread
   const at = f.indexOf("this.drawnAt = Date.now()"), early = f.indexOf("return this.mainShell(");
   assert.ok(at > 0 && early > at, "drawnAt before the mainShell return");
   assert.equal((f.match(/this\.drawnAt = Date\.now\(\)/g) ?? []).length, 1);
-  const ms = grabM("  markSeen() {", "  setFilter(room, key, c) {");
+  const ms = grabM("  markSeen() {", "  markThread(v = null, force = false) {");
   assert.match(ms, /this\.markThread\(v\)/); // markSeen reads the thread on screen
 });
 
@@ -270,7 +275,7 @@ test("inboxThreads: 나의 말과 PO 말이 가장 새 것이면 미리보기에
   assert.equal(out[0].source, "thread");
   const po = { p1: [{ ts: new Date(T(8)).toISOString(), ms: T(8), kind: "say", text: "lead-a 에게 전했습니다", to: "lead-a" }] };
   out = I.inboxThreads(CH, leaders, po, mine, {}, {}, T(30));
-  assert.equal(out[0].preview, "PO: lead-a 에게 전했습니다");
+  assert.equal(out[0].preview, "중재자: lead-a 에게 전했습니다");
   assert.equal(out[0].source, "mention");
   assert.equal(out.length, 1); // the PO's / the person's own lines that name no leader get no row of their own
 });
@@ -316,42 +321,296 @@ test("스레드 UI: 받은함은 왼쪽 목록 + 오른쪽 스레드(받은함 �
 });
 
 test("스레드 UI: 받은함에서 연 스레드의 머리줄은 '스레드 · #채널' 이고 좁을 때만 ← 받은함 이 있다; 입력 위에 고정 @리더 칩", () => {
-  const tv = grabM("  threadView(t, v, cx) {", "  moreRow(t, e) {");
+  const tv = grabM("  threadView(t, v, cx) {", "  // #226 (the thread model): a message's thread");
   assert.match(tv, /this\.nav\?\.section === "inbox"/);
   assert.match(tv, /스레드\$\{chName \? ` · #\$\{chName\}` : ""\}/);
   assert.match(tv, /inb && !this\.inboxWide\(\)/);
   assert.match(tv, /← 받은함/);
   assert.match(tv, /\.id\("thread-to-chip"\)/);
   assert.match(tv, /`@\$\{shortName\(lead\)\}`/);
-  assert.match(tv, /여기서 보낸 글은 PO가 \$\{shortName\(lead\)\}에게 전해 줍니다\./); // the old hint is the chip's tooltip
+  assert.match(tv, /여기서 보낸 글은 \$\{shortName\(lead\)\}의 터미널로 바로 들어갑니다\(리더에게 바로 보냅니다\)\./); // #226: straight to the leader
   assert.doesNotMatch(tv, /thread-hint/);
-  assert.ok(tv.indexOf('"thread-to-chip"') < tv.indexOf("this.chatBox(t, v)")); // the chip sits above the input
+  assert.match(tv, /this\.chatBox\(t, v, div\(\)\.id\("thread-to-chip"\)/); // #226: the chip sits in the composer's toolbar (no row above it)
+  assert.doesNotMatch(tv, /"thread-to"\)/);
   assert.doesNotMatch(tv, /on_click/); // the chip is not removable
 });
 
-test("스레드 UI: 리더 칩은 대화 화면에서 스레드를 열고 전체는 닫는다; 클래식 모드는 필터 그대로", () => {
-  const bar = grabM("  leaderBar(t, v) {", "  peek(s) {");
-  assert.match(bar, /const ui = this\.mained && !v\.solo/);
-  assert.match(bar, /ui \? this\.chipLeader\(id, v, c\) : this\.setWho\(v\.pick, id, c\)/);
-  const cl = grabM("  chipLeader(id, v, c) {", "  peek(s) {");
-  assert.match(cl, /this\.openThread\(id, c\)/);
-  assert.match(cl, /this\.setWho\(v\.pick, "", c\);\s*this\.closeThread\(c\)/);
+test("#226: 방 위의 종류 칩 줄과 리더 줄은 없다(받은함 필터 줄은 남는다), view는 언제나 전체", () => {
+  for (const gone of ["  filterBar(t, v) {", "  leaderBar(t, v) {", "  chipLeader(id, v, c) {", "  setWho(room, leader, c) {", "  setFilter(room, key, c) {"]) assert.ok(!MAIN.includes(gone), gone);
+  for (const gone of ["this.filt", "this.who", "\"flt-reset\"", "`flt-${k}`", "`who-${id"]) assert.ok(!MAIN.includes(gone), gone);
+  assert.match(MAIN, /const filter = "all", who = "";/);
+  assert.ok(MAIN.includes("\"inbox-filter\""));
 });
 
 // #225: Inbox filter chips, sidebar PO row, channel fold, leader avatars.
-test("inboxFilterRows: 전체/기다림/안 읽음 필터와 두 파일의 같은 구현", () => {
-  const rows = [{ key: "a", waiting: "decision", unread: 0 }, { key: "b", waiting: "", unread: 2 }, { key: "c", waiting: "", unread: 0 }];
-  assert.deepEqual(I.inboxFilterRows(rows, "all").map((r) => r.key), ["a", "b", "c"]);
-  assert.deepEqual(I.inboxFilterRows(rows, "wait").map((r) => r.key), ["a"]);
-  assert.deepEqual(I.inboxFilterRows(rows, "unread").map((r) => r.key), ["b"]);
-  assert.deepEqual(I.inboxFilterRows(null, "wait"), []);
-  assert.equal(block(MAIN), block(CJS));
+test("#225 새 id와 상태 필드가 소스에 있다", () => {
+  for (const id of ["inbox-filter", "inbox-next", "nav-po", "ch-fold", "ch-add"]) assert.ok(MAIN.includes(`"${id}"`), id);
+  assert.match(MAIN, /this\.chFold = false/);
+  assert.match(MAIN, /inbf-\$\{k\}/);
+  // #226: the sidebar's bottom row is the channel's 중재자 (not "the picked PO"); a channel without one gets the NO_MEDIATOR notice
+  const np = MAIN.slice(MAIN.indexOf("  navPo(t, v) {"), MAIN.indexOf("  // The narrow sidebar (SLIM_W)"));
+  assert.match(np, /child\("중재자"\)/);
+  assert.match(np, /this\.openMediator\(sel, c\)/);
+  assert.match(np, /this\.chCur\(v\)\.sel/);
+  assert.match(np, /this\.say\(NO_MEDIATOR, true\)/);
+  assert.doesNotMatch(np, /pickPo/);
+  assert.match(MAIN, /\.slice\(0, 3\)\.map\(\(x\) => div\(\)/); // leader avatars in the channel header
 });
 
-test("#225 새 id와 상태 필드가 소스에 있다", () => {
-  for (const id of ["inbox-f-all", "inbox-f-wait", "inbox-f-unread", "nav-po", "ch-fold", "ch-add"]) assert.ok(MAIN.includes(`"${id}"`), id);
-  assert.match(MAIN, /this\.inboxFilter = "all"/);
-  assert.match(MAIN, /this\.chFold = false/);
-  assert.match(MAIN, /inboxFilterRows\(rows, flt\)/);
-  assert.match(MAIN, /\.slice\(0, 3\)\.map\(\(x\) => div\(\)/); // leader avatars in the channel header
+// #226 (the thread model): msgThreads attaches the agents' lines to the person's message they answer.
+const po = (ms, text = "ok", extra = {}) => ({ key: `po|${ms}`, who: "po", ms, text, to: "", ...extra });
+const auto = (lead, ms, body, extra = {}) => ({ key: `hc|${lead}|${ms}`, who: `l:${lead}`, ms, hc: true, leader: lead, it: { kind: "auto", ms, title: `[${lead}] 자동 전달`, body }, ...extra });
+const mOf = (ths) => ths.filter((t) => t.kind === "m");
+
+test("msgThreads: @ 없는 글의 중재자 답과, 중재자가 넘긴 리더의 답이 같은 스레드에 붙는다", () => {
+  const root = me("", 10, "이거 해줘");
+  const ths = I.msgThreads([root, po(20, "lead-a 에게 넘김", { to: "lead-a" }), rep("lead-a", 30, "say"), rep("lead-a", 40)]);
+  assert.equal(ths.length, 1);
+  assert.equal(ths[0].kind, "m");
+  assert.equal(ths[0].root, root);
+  assert.deepEqual(ths[0].items.map((e) => e.ms), [10, 20, 30, 40]);
+  assert.equal(ths[0].replies, 3);
+  assert.deepEqual(ths[0].repliers, ["lead-a", "po"]);
+  assert.equal(I.msgReplyTo(ths[0]), "lead-a");
+});
+
+test("msgThreads: 중재자가 이름을 말하지 않고 넘긴 리더도 그 글 뒤에 처음 말하면 같은 스레드다", () => {
+  const ths = I.msgThreads([me("", 10, "a"), po(15, "맡겼어요"), rep("lead-b", 30, "say")]);
+  assert.equal(ths.length, 1);
+  assert.deepEqual(ths[0].items.map((e) => e.ms), [10, 15, 30]);
+});
+
+test("msgThreads: 중재자의 전달(fwd)만 있는 글도 중재자 답을 받는다", () => {
+  const ths = I.msgThreads([me("", 10, "a", { fwd: [{ to: "lead-a" }] }), po(20, "답"), rep("lead-a", 30, "say")]);
+  assert.equal(mOf(ths).length, 1);
+  assert.deepEqual(ths[0].items.map((e) => e.ms), [10, 20, 30]);
+  assert.deepEqual(ths[0].targets, ["lead-a"]);
+});
+
+test("msgThreads: @리더 글은 그 리더의 다음 답을 받고, 아무 글도 없던 리더는 lead:<이름> 스레드가 된다", () => {
+  const ths = I.msgThreads([rep("lead-c", 5, "say"), me("lead-a", 10, "@lead-a 해줘"), rep("lead-a", 20, "say"), rep("lead-c", 30)]);
+  const a = ths.find((t) => t.kind === "m");
+  assert.deepEqual(a.items.map((e) => e.ms), [10, 20]);
+  const c = ths.find((t) => t.kind === "lead");
+  assert.equal(c.key, "lead:lead-c");
+  assert.equal(c.lead, "lead-c");
+  assert.deepEqual(c.items.map((e) => e.ms), [5, 30]);
+  assert.equal(I.msgReplyTo({ kind: "m", targets: ["lead-a"], repliers: [] }), "lead-a");
+});
+
+test("msgThreads: 스레드 안에서 보낸 글(re)은 그 스레드에 붙고, 그 리더의 다음 답도 거기로 간다", () => {
+  const r1 = me("lead-a", 10, "첫 글");
+  const k = I.rootKeyOf(r1);
+  const ths = I.msgThreads([r1, rep("lead-a", 20, "say"), me("lead-b", 25, "다른 글"), me("lead-a", 30, "이어서", { re: k }), rep("lead-a", 40, "say")]);
+  const t1 = ths.find((t) => t.key === k);
+  assert.deepEqual(t1.items.map((e) => e.ms), [10, 20, 30, 40]);
+  assert.equal(mOf(ths).length, 2);
+});
+
+test("msgThreads: 알려진 한계 - 답하기 전에 같은 리더에게 두 번 보내면 답은 두 번째 글에 붙는다", () => {
+  const ths = I.msgThreads([me("lead-a", 10, "하나"), me("lead-a", 20, "둘"), rep("lead-a", 30, "say")]);
+  assert.deepEqual(ths.map((t) => t.items.length), [1, 2]);
+});
+
+test("msgThreads: 자동 전달은 답으로 세지 않고 칩(⚙️ / ⚠️)만 정한다 (#226 F: 추정 결정·확인이어도 ❓는 없다)", () => {
+  const base = [me("lead-a", 10, "해줘")];
+  const w = I.msgThreads([...base, auto("lead-a", 20, "- 핵심: 구현 중")])[0];
+  assert.equal(w.replies, 0);
+  assert.equal(w.agentReplies, 0);
+  assert.equal(I.msgStatus(w), "work");
+  const q = I.msgThreads([...base, auto("lead-a", 20, "- 핵심: 골라 주세요 (추정: 결정 필요)")])[0];
+  assert.equal(I.msgStatus(q), "work");
+  const x = I.msgThreads([...base, auto("lead-a", 20, "- 핵심: API Error: 529 overloaded")])[0];
+  assert.equal(I.msgStatus(x), "err");
+  assert.match(x.err, /API Error/);
+  assert.match(I.msgErr(x), /API Error/);
+  const done = I.msgThreads([...base, auto("lead-a", 20, "- 핵심: 구현 중"), rep("lead-a", 30, "say")])[0];
+  assert.equal(done.auto, null); // a reply after the auto-forward clears its chip
+  assert.equal(I.msgStatus(done), "");
+  assert.equal(I.msgStatus(I.msgThreads(base)[0]), "eyes");
+});
+
+test("msgStatus: 이 글을 열어 둔 에이전트가 지금 일하면 답이 있어도 ⚙️, 다른 글의 에이전트나 쉬는 에이전트는 칩을 안 바꾼다", () => {
+  const th = I.msgThreads([me("lead-a", 10, "해줘"), rep("lead-a", 20, "say")])[0];
+  assert.deepEqual(th.holds, ["lead-a"]);
+  assert.equal(I.msgStatus(th, { working: new Set(["lead-a"]) }), "work");
+  assert.equal(I.msgStatus(th, { working: new Set(["lead-b"]) }), "");
+  assert.equal(I.msgStatus(th), "");
+  assert.equal(I.msgStatus(th, { working: new Set(["lead-a"]), err: new Map([["lead-a", "API Error"]]) }), "err"); // ⚠️ still wins
+});
+
+test("msgThreads/msgStatus (#226 E): 스레드 안에서 내가 단 답글이 상태를 다시 켜고(👀 / ⚙️), 그 뒤 에이전트 답이 오면 꺼진다", () => {
+  const root = me("lead-a", 10, "해줘");
+  const answered = I.msgThreads([root, rep("lead-a", 20, "say")])[0];
+  assert.equal(answered.mine, root);
+  assert.equal(answered.answered, true);
+  assert.equal(I.msgStatus(answered), "");
+  const reply = me("", 30, "하나 더", { re: root.id });
+  const again = I.msgThreads([root, rep("lead-a", 20, "say"), reply])[0];
+  assert.equal(again.mine, reply, "my newest message in the thread carries the status");
+  assert.equal(again.answered, false);
+  assert.equal(I.msgStatus(again), "eyes");
+  assert.equal(I.msgStatus(again, { working: new Set(["lead-a"]) }), "work", "the agent holding the thread works on the reply: ⚙️ again");
+  const done = I.msgThreads([root, rep("lead-a", 20, "say"), reply, rep("lead-a", 40, "say")])[0];
+  assert.equal(done.answered, true);
+  assert.equal(I.msgStatus(done), "", "its answer clears the chips");
+  // an auto-forward before my reply no longer counts; one after it does
+  const stale = I.msgThreads([root, auto("lead-a", 20, "- 핵심: 골라 주세요 (추정: 결정 필요)"), reply])[0];
+  assert.equal(stale.auto, null);
+  assert.equal(I.msgStatus(stale), "eyes");
+  const fresh = I.msgThreads([root, reply, auto("lead-a", 40, "- 핵심: 구현 중")])[0];
+  assert.equal(I.msgStatus(fresh), "work");
+});
+
+test("rootRows (#226 D): 채널에는 내 글과 그 아래 root-meta 줄만 남고, 기다리는 카드는 그 글의 스레드에서 열려 있다", () => {
+  const card = { key: "w|lead-a", who: "l:lead-a", ms: 40, leader: "lead-a", waiting: "decision", wait: true };
+  const entries = [me("lead-a", 10, "해줘"), rep("lead-a", 20, "say"), auto("lead-a", 30, "- 핵심: x"), card];
+  const ths = I.msgThreads(entries);
+  const rows = I.rootRows(entries, ths);
+  assert.deepEqual(rows.map((e) => e.who), ["me", "root-meta"]);
+  assert.ok(ths[0].items.includes(card), "the card is a reply in its thread");
+  assert.ok(ths[0].open.includes(card), "and still open there");
+  assert.equal(I.msgStatus(ths[0]), "decision");
+  assert.deepEqual(I.MSG_CHIP.decision.slice(0, 2), ["❓", "결정 필요"]);
+  const v = I.msgThreads([...entries.slice(0, 3), { ...card, waiting: "verify" }])[0];
+  assert.equal(I.msgStatus(v), "verify");
+  assert.deepEqual(I.MSG_CHIP.verify.slice(0, 2), ["✅", "확인 필요"]);
+  assert.equal(I.msgStatus({ open: [{ waiting: "verify" }, { waiting: "decision" }] }), "decision", "결정 필요 wins");
+  assert.ok(!rows.some((e) => I.isAuto(e)));
+});
+
+test("rootRows (#226 D): 결정·확인 카드는 어느 경로로도 채널 줄이 되지 않는다(내 글 스레드, 스레드 답글 뒤, lead:<이름> 스레드)", () => {
+  for (const kind of ["decision", "verify"]) {
+    const card = (ms) => ({ ...rep("lead-a", ms, kind), waiting: kind });
+    // (1) a card answering my message, (2) a card after a reply typed in that thread
+    const root = me("lead-a", 10, "해줘");
+    const a = [root, rep("lead-a", 20, "say"), card(30)];
+    const b = [...a.slice(0, 2), me("lead-a", 25, "더 해줘", { re: root.key }), card(30)];
+    // (3) no message of mine to that leader: the card falls back to its own "lead:lead-a" thread
+    const c = [rep("lead-a", 20, "start"), card(30)];
+    for (const [name, entries] of [["root", a], ["reply", b], ["lead", c]]) {
+      const ths = I.msgThreads(entries);
+      const rows = I.rootRows(entries, ths);
+      assert.ok(!rows.some((e) => e.waiting), `${kind}/${name}: no card row in the channel: ${rows.map((e) => e.who)}`);
+      const th = ths.find((x) => x.open.length);
+      assert.ok(th && th.items.some((e) => e.waiting === kind), `${kind}/${name}: the card is a reply in a thread`);
+      assert.equal(I.msgStatus(th), kind, `${kind}/${name}: the root's chip`);
+      assert.ok(rows.some((e) => e.thread === th), `${kind}/${name}: the channel keeps the one row that opens it (root-meta or thread row)`);
+    }
+    assert.equal(I.msgThreads(c)[0].key, "lead:lead-a");
+  }
+  assert.deepEqual(I.MSG_CHIP.decision.slice(0, 2), ["❓", "결정 필요"]);
+  assert.deepEqual(I.MSG_CHIP.verify.slice(0, 2), ["✅", "확인 필요"]);
+});
+
+// #226 (F) tests: leader reports are thread replies, raw AI-to-AI traffic folds, a 중재자 restatement is no second copy, an auto-forward never waits.
+const jl = (...xs) => xs.map((x) => JSON.stringify(x)).join("\n");
+const AT = (m) => new Date(Date.UTC(2026, 0, 1, 0, m)).toISOString();
+
+test("F: 리더 보고는 그 글의 스레드 답이고, @ 없는 글 뒤 30분(HUB_ROUTE_MS)이 지난 첫 말은 그 글로 가지 않는다", () => {
+  const M = I.HUB_ROUTE_MS;
+  assert.equal(M, 30 * 60 * 1000);
+  const ths = I.msgThreads([me("lead-a", 10, "해줘"), rep("lead-a", 20, "done")]);
+  assert.equal(ths.length, 1); // no "lead:" thread: the report is the message's reply, not a channel row of its own
+  assert.equal(ths[0].replies, 1);
+  const near = mOf(I.msgThreads([me("", 10, "누가 해줘"), rep("lead-b", 10 + M, "start")]));
+  assert.equal(near[0].replies, 1);
+  const far = I.msgThreads([me("", 10, "누가 해줘"), rep("lead-b", 11 + M, "start")]);
+  assert.equal(mOf(far)[0].replies, 0);
+  assert.ok(far.some((t) => t.key === "lead:lead-b"));
+});
+
+test("F: 에이전트 간 원문(<hc> 리더 말, 자동 전달)은 한 줄로 접히고, 정식 보고는 보이며, 자동 전달은 칩만 ⚙️로 바꾼다", () => {
+  const say = { key: "hc|20|lead-a", who: "l:lead-a", ms: 20, hc: true, leader: "lead-a", it: { kind: "say", ms: 20, title: "중간 메모" } };
+  const items = [me("lead-a", 10, "해줘"), say, auto("lead-a", 25, "- 핵심: 구현 중"), rep("lead-a", 30, "done")];
+  assert.ok(I.isRaw(say) && I.isRaw(items[2]) && !I.isRaw(items[3]));
+  const shut = I.rawFold(items, "m:k", false);
+  assert.deepEqual(shut.map((e) => e.who), ["me", "fold", "l:lead-a"]);
+  assert.equal(shut[1].n, 2);
+  assert.equal(shut[1].key, "raw|m:k");
+  assert.equal(I.rawFold(items, "m:k", true).length, 5);
+  assert.equal(I.rawFold([items[0], items[3]], "m:k", false).length, 2); // nothing raw: no fold line
+  const th = I.msgThreads(items.slice(0, 3))[0];
+  assert.equal(th.replies, 0); // raw lines are no shown replies
+  assert.equal(I.msgStatus(th), "work");
+});
+
+test("F: 중재자가 같은 보고를 되풀이한 줄은 그리지도 세지도 않고, 덧붙인 말이 있으면 남긴다(키: pid, 없으면 10분 안 리더 이름+보고 종류)", () => {
+  const r = { leader: "lead-a", ms: 1000, it: { kind: "done", title: "[lead-a] 완료", body: "로그인 버그 수정 PR 올림" } };
+  const same = { ms: 2000, text: "lead-a 완료 보고: 로그인 버그 수정 PR 올림" };
+  const more = { ms: 2000, text: "lead-a 완료 보고: 로그인 버그 수정 PR 올림. 제 추천은 오늘 병합하고 다음 단계로 배포 일정을 잡는 것입니다" };
+  const late = { ms: 1000 + 11 * 60 * 1000, text: same.text };
+  assert.deepEqual([...I.restatedSays([r], [same, more, late], new Map())], [0]);
+  // by the prompt id: the hub's reply to the prompt that was the report's <hc> copy, even with no leader name in it
+  const copyLine = { me: true, ms: 1100, pid: "p1", text: "[lead-a] 완료" };
+  const reply = { ms: 1200, pid: "p1", text: "로그인 버그 수정 PR 올림" };
+  assert.deepEqual([...I.restatedSays([r], [copyLine, reply], new Map([[0, r]]))], [1]);
+  // an auto-forward is no key: the 중재자's words about it stay
+  const ar = { leader: "lead-a", ms: 1000, it: { kind: "auto", title: "[lead-a] 자동 전달", body: "구현 중" } };
+  assert.equal(I.restatedSays([ar], [{ ms: 2000, text: "lead-a 자동 전달: 구현 중" }], new Map()).size, 0);
+  // counted once: roomUnread counts the report, not its restatement
+  const s1 = { leader: "lead-a", items: [{ ...r.it, ts: AT(0), ms: 1000 }] };
+  assert.equal(I.roomUnread("p1", [{ s: s1, owner: "p1" }], [same], 0), 1);
+  assert.equal(I.roomUnread("p1", [{ s: s1, owner: "p1" }], [more], 0), 2);
+});
+
+test("F: 제목이 '자동 전달'로 끝나는 줄은 종류(verify·decision·done)와 상관없이 자동 전달: 카드·대기 칩·안 읽음이 없다", () => {
+  const body = "- 핵심: 끝났습니다 (추정: 최종 확인 요청)";
+  for (const kind of ["verify", "decision"]) {
+    const s = I.summarize("lead-x", jl({ ts: AT(0), kind: "start", leader: "lead-x", title: "[lead-x] 시작", body: "b" }, { ts: AT(1), kind, leader: "lead-x", title: "[lead-x] 자동 전달", body }));
+    const it = s.items[0];
+    assert.equal(it.kind, "auto");
+    assert.equal(it.guess, kind);
+    assert.equal(s.open, null); // no 결정 필요 / 확인 card
+    assert.equal(s.ask, null);
+    assert.equal(s.autoWait, true); // the wait label it set is no wait
+    // the wait= label the forward set is ignored (leaderWait), so no waiting entry; the thread gets ⚙️, never ❓ / ✅; never unread
+    I.setAutoWaits([s]);
+    assert.equal(I.leaderWait({ name: "lead-x", labels: { wait: kind } }), "");
+    assert.equal(I.leaderWait({ name: "lead-y", labels: { wait: kind } }), kind);
+    I.setAutoWaits([]);
+    assert.equal(I.leaderWait({ name: "lead-x", labels: { wait: kind } }), kind);
+    const tl = I.timeline("p1", [{ s, owner: "p1" }], [], [{ po: "p1", ms: Date.parse(AT(0)) - 1, ts: AT(0), text: "해줘", to: "lead-x", status: "sent" }]);
+    assert.equal(tl.filter((e) => e.waiting).length, 0);
+    const th = I.msgThreads(tl).find((t) => t.kind === "m");
+    assert.ok(!["decision", "verify", "ask"].includes(I.msgStatus(th)));
+    assert.equal(I.msgStatus(th), "work");
+    assert.equal(I.roomUnread("p1", [{ s, owner: "p1" }], [], Date.parse(AT(0)) + 1), 0);
+    assert.equal(I.unreadCount(tl, Date.parse(AT(0)) + 1), 0);
+  }
+  // the Stop hook's forward through report (PO mode): any kind, title ending in 자동 전달
+  const d = I.parseLines(jl({ ts: AT(1), kind: "done", leader: "lead-x", title: "[lead-x] 자동 전달", body: "b" }))[0];
+  assert.equal(d.kind, "auto");
+  assert.equal(d.guess, undefined);
+  // answered closes the guessed forward: the label it set is gone, no autoWait
+  const a = I.summarize("lead-x", jl({ ts: AT(1), kind: "verify", leader: "lead-x", title: "[lead-x] 자동 전달", body: "b" }, { ts: AT(2), kind: "answered", leader: "lead-x", title: "[lead-x] 답 받음", body: "verify" }));
+  assert.equal(a.autoWait, false);
+  // a real ask then a plain forward (which sets no label): the label is the real ask's, so it still waits
+  const r = I.summarize("lead-x", jl({ ts: AT(1), kind: "decision", leader: "lead-x", title: "[lead-x] 결정 필요", body: "- 1안: a\n- 2안: b\n추천: 1안" }, { ts: AT(2), kind: "auto", leader: "lead-x", title: "[lead-x] 자동 전달", body: "- 핵심: 기다림" }));
+  assert.equal(r.autoWait, false);
+  assert.equal(r.open?.kind, "decision");
+});
+
+// #226: a leader's short 시작 / 재개 / 멈춤 report that reached the hub only as <hc from=...> (no formal item in this room) is that report, a visible
+// reply in the thread; a plain <hc> line of the same leader stays a raw line that folds.
+test("F: <hc>로만 온 '[리더] 재개' 보고는 접히지 않는 스레드 답이고, 보통 <hc> 말은 그대로 접힌다", () => {
+  const T = Date.parse("2026-12-01T00:00:00Z");
+  const says = I.parsePoLines(jl(
+    { ts: new Date(T + 60000).toISOString(), kind: "me", text: '<hc from="lead-a">[lead-a] 재개\n원인: 설정 파일이 빠져 다시 시작합니다</hc>', src: "hook", pid: "p-r1" },
+    { ts: new Date(T + 120000).toISOString(), kind: "me", text: '<hc from="lead-a">중간 메모입니다</hc>', src: "hook", pid: "p-r2" },
+  ));
+  const tl = I.timeline("demo", [], says, [], [], T + 600000).filter((e) => e.hc);
+  assert.equal(tl.length, 2);
+  const [res, say] = tl;
+  assert.equal(res.it.kind, "resume");
+  assert.match(res.it.body, /^원인: 설정 파일이 빠져/);
+  assert.equal(say.it.kind, "say");
+  assert.ok(!I.isRaw(res), "the hc-only report is no raw line");
+  assert.ok(I.isRaw(say), "a plain hc line stays raw");
+  const root = me("lead-a", T, "해줘");
+  const th = mOf(I.msgThreads([root, res, say]))[0];
+  assert.equal(th.replies, 1, "the report counts as the thread's reply");
+  const shut = I.rawFold(th.items, "m:k", false);
+  assert.ok(shut.includes(res), "the report is drawn while the raw line folds");
+  assert.equal(shut.find((e) => e.who === "fold")?.n, 1);
 });

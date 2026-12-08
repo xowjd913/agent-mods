@@ -27,6 +27,7 @@ const make = new Function(...names, `return class Desk {
     ${submitLine}
   }
   guard() { return false; }
+  chipCut(v) { return v; }
   keep() {}
   wipe(_k, box) { box.set_value(""); }
   heldTick() {}
@@ -263,7 +264,7 @@ test("#219: 소스 — 위·아래 바인딩은 init에서 한 번 깔고, 목�
   assert.match(MAIN, /cx\.bind_keys\(MENU_BINDINGS\)/);
   const init = MAIN.slice(MAIN.indexOf("  init(_props, cx) {"), MAIN.indexOf("  init(_props, cx) {") + 60000);
   assert.ok(init.includes("cx.bind_keys(MENU_BINDINGS)")); // (init has a cx; bind_keys is illegal from render)
-  const box = MAIN.slice(MAIN.indexOf("  chatBox(t, v) {"), MAIN.indexOf("  poHint(t) {"));
+  const box = MAIN.slice(MAIN.indexOf("  chatBox(t, v, to = null) {"), MAIN.indexOf("  poHint(t) {"));
   assert.doesNotMatch(box, /bind_keys/);
   assert.match(box, /\.when\(Boolean\(this\.menu\?\.items\?\.length\), \(el\) => el\.key_context\(MENU_CTX\)\.on_action\("inbox_menu_up", [^\n]*\.on_action\("inbox_menu_down", /);
   assert.match(MAIN, /  menuMove\(down, c, via = "key"\) \{/);

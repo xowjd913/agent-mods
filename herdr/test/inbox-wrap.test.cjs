@@ -178,8 +178,9 @@ test("E: statusSig changes when a leader starts and stops working, so the 1.5 s 
 
 test("E: the typing rows are drawn in every filter (no 'all' gate) and after the last message", () => {
   assert.ok(!/v\.filter === "all"\)\s*for \(const x of this\.typing/.test(MAIN), "no filter gate on the typing rows");
-  assert.match(MAIN, /for \(const x of this\.typing\(v\)\) blocks\.push\(this\.typingRow\(t, x\)\)/);
-  const i = MAIN.indexOf("this.typing(v)");
+  // #226: only the thread-model channel (v.msgModel) leaves them out: they go to the open thread there
+  assert.match(MAIN, /const typers = this\.typing\(v\);\n    if \(!v\.msgModel\) for \(const x of typers\) blocks\.push\(this\.typingRow\(t, x\)\)/);
+  const i = MAIN.indexOf("if (!v.msgModel) for (const x of typers)"); // (liveOf and the thread view read this.typing(v) too)
   assert.ok(i > MAIN.indexOf("v.entries.forEach((e) => {"), "typing rows come after the entries");
 });
 
@@ -473,9 +474,10 @@ test("R18: main.js loads and init() runs to the end: the flush timer is set and 
   assert.equal(cx.bound.length, 4, "the four menu key bindings are installed once at init");
 });
 
-test("R18: md() paints nothing behind bold (no highlight_range), and a line of only bold text gets the bold weight (#66)", () => {
+test("R18: md() paints nothing behind bold (highlight_range only for the #226 inline pills), and a line of only bold text gets the bold weight (#66)", () => {
   assert.match(MAIN, /^const DIAG_FLUSH_MS = \d+/m);
-  assert.doesNotMatch(MAIN, /highlight_range|tintHex|boldRanges|BOLD_TINT|HL_ECHO_MS/, "no tint machinery is left");
+  assert.doesNotMatch(MAIN, /tintHex|boldRanges|BOLD_TINT|HL_ECHO_MS/, "no bold tint machinery is left");
+  assert.match(MAIN, /const c = pillTint\(th, sp\.kind\); if \(c [^\n]*tv\.highlight_range\(sp\.start, sp\.end, c\)/, "highlight_range paints only a chatPills span");
   const views = [];
   const mk = (id, s) => { const v = { id, s, w: 0, raw_html() { return this; }, selectable() { return this; }, on_link_click() { return this; }, on_selection_change() { return this; }, font_weight(n) { this.w = n; return this; } }; views.push(v); return v; };
   const Inbox = loadInbox({ base: { TextView: { markdown: mk } } });
@@ -488,6 +490,18 @@ test("R18: md() paints nothing behind bold (no highlight_range), and a line of o
   views.length = 0;
   d.md("y", "【결과】\nfirst\n- a\n- b\n**끝**");
   assert.deepEqual(views.map((v) => [v.id, v.w, v.s]), [["y-0", 700, "【결과】"], ["y-1", 0, "first\n\n- a\n- b"], ["y-2", 700, "끝"]]);
+});
+
+test("#226: md() tints each inline pill of its kind from the chat theme, and nothing without a hex theme", () => {
+  const views = [];
+  const mk = (id, s) => { const v = { id, s, hl: [], raw_html() { return this; }, selectable() { return this; }, on_link_click() { return this; }, on_selection_change() { return this; }, font_weight() { return this; }, highlight_range(a, b, c) { this.hl.push([s.slice(a, b), c]); return this; } }; views.push(v); return v; };
+  const d = new (loadInbox({ base: { TextView: { markdown: mk } } }))();
+  d.tNow = { ansi2: "#22aa22", ansi3: "#aaaa22", ansi5: "#aa22aa" };
+  d.md("x", "#5 와 392a500ae, feature/a-b **굵게**");
+  assert.deepEqual(views[0].hl, [["#5", "#22aa222e"], ["392a500ae", "#aaaa222e"], ["feature/a-b", "#aa22aa2e"]]);
+  views.length = 0; d.tNow = {};
+  d.md("y", "#5");
+  assert.deepEqual(views[0].hl, []);
 });
 
 test("R18: pinTick keeps the pin when a scroll is held back, so the view goes to the bottom after the release", () => {
@@ -1161,15 +1175,15 @@ test("#74: 답변 상자의 글도 같은 방식으로 지켜진다", () => {
 
 test("#74: 소스 — 채팅 상자는 모든 방에서 같은 자리에 그려지고(id 고정), 상태는 한 번만 만들며, 다시 그리기 경로가 상자를 비우지 않는다", () => {
   assert.equal((MAIN.match(/TextareaState\.new\(/g) ?? []).length, 2); // the chat box and, since #110, the answer box of a card (made once per leader in box())
-  const box = MAIN.slice(MAIN.indexOf("  chatBox(t, v) {"), MAIN.indexOf("  poHint(t) {"));
+  const box = MAIN.slice(MAIN.indexOf("  chatBox(t, v, to = null) {"), MAIN.indexOf("  poHint(t) {"));
   assert.doesNotMatch(box, /chat-none/); // the "PO 모름" room no longer swaps the box out of the tree
   for (const id of ["chat-box", "chat-target", "chat-row", "chat-input"]) assert.match(box, new RegExp(`id\\("${id}"\\)`));
   assert.match(MAIN, /full\(cx\) \{\n    syncFont\(\);\n    this\.tvN = 0;\n    this\.noteRedraw\(cx\);\n    this\.guardAll\(\);/);
   assert.match(MAIN, /pinTick\(cx\) \{\n    this\.guardAll\(\);/);
-  // the only places that write into the box: our own clears (wipe), the guard's restore, the "@" pick, the held / stray line break (dropAt, dropBreak) and the restore of a selection an Enter swapped for a line break (putBack), the room switch (syncRoom, #66), the draft that comes back after a restart of the mod (applyDraft, #138)
+  // the only places that write into the box: our own clears (wipe), the guard's restore, the "@" pick, the held / stray line break (dropAt, dropBreak) and the restore of a selection an Enter swapped for a line break (putBack), the room switch (syncRoom, #66), the draft that comes back after a restart of the mod (applyDraft, #138), the rest of a mention chip a Backspace touched (chipCut, #226)
   const writers = MAIN.split("\n").map((l, i) => [i + 1, l]).filter(([, l]) => /this\.chat\.(set_value|replace)\(/.test(l));
   const where = (n) => { const head = MAIN.slice(0, MAIN.split("\n").slice(0, n).join("\n").length); return head.slice(head.lastIndexOf("\n  ") + 1).split("\n")[0]; };
-  for (const [n] of writers) assert.match(MAIN.split("\n").slice(0, n).reverse().find((l) => /^  [a-zA-Z]+\(.*\) \{$/.test(l)), /pickMenu|openMenu|enterBox|dropBreak|dropAt|putBack|syncRoom|applyDraft/, `line ${n}`);
+  for (const [n] of writers) assert.match(MAIN.split("\n").slice(0, n).reverse().find((l) => /^  [a-zA-Z]+\(.*\) \{$/.test(l)), /pickMenu|openMenu|enterBox|dropBreak|dropAt|putBack|syncRoom|applyDraft|chipCut/, `line ${n}`);
 });
 
 test("#66 mdText: a numbered list stays compact even when the source has blank lines between its items, like the '-' list", () => {

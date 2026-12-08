@@ -115,7 +115,7 @@ test("restartClaudeBlock / restartClaudeConfirm: a gone Claude (shell in front) 
 
 test("main.js wiring: archive key, off hints, divider row, gone detection, gone path of the Claude restart", () => {
   assert.match(MAIN, /const ARCHIVE_KEY = "inbox\.archive"/);
-  assert.match(MAIN, /ROOM_OFF_HINT = "PO가 꺼져 있습니다\. 'Claude 새로 시작'을 누르면 이어서 대화할 수 있어요"/);
+  assert.match(MAIN, /ROOM_OFF_HINT = "중재자가 꺼져 있습니다\. 'Claude 새로 시작'을 누르면 이어서 대화할 수 있어요"/);
   assert.match(MAIN, /if \(e\.who === "sep"\) return this\.sepRow\(t, e\)/);
   assert.match(MAIN, /this\.loadGone\?\.\(cx, terms\)/);
   assert.match(MAIN, /this\.roomLife\(pos, leaders, reps, asks, hasOther, now, alias\)/);
@@ -165,7 +165,7 @@ test("roomFolder: the transcript's cwd only when it is an existing directory; {}
 
 test("main.js wiring: closed off room gets the 새 세션 시작 row; a gone room gets only Claude 새로 시작", () => {
   assert.match(MAIN, /import \{ newSpaceArgs, reopenSpaceArgs, withAccount, PICK_FOLDER \} from "\.\/newspace\.js"/);
-  assert.match(MAIN, /if \(!po && offRoom\) return this\.reopenRow\(t, room\)/);
+  assert.match(MAIN, /if \(!po && k\.offRoom\) return this\.reopenRow\(t, room\)/);
   const row = MAIN.slice(MAIN.indexOf("  reopenRow(t, room) {"), MAIN.indexOf("  restartRow(t, v, cx) {"));
   assert.match(row, /"po-reopen", "새 세션 시작", \(\) => \{ this\.reopenSpace\(room\); \}, \{ primary: true/);
   assert.match(row, /폴더: \$\{name\}에서 새로 엽니다/);
@@ -179,9 +179,9 @@ test("main.js wiring: closed off room gets the 새 세션 시작 row; a gone roo
   const load = MAIN.slice(MAIN.indexOf("  loadRoomFolders(cx, terms) {"), MAIN.indexOf("  roomAlias(terms) {"));
   assert.match(load, /"room-folders"\]/); // ONE helper call for every room, off the render path (polled, cached)
   assert.match(MAIN, /this\.loadRoomFolders\?\.\(cx, terms\)/);
-  const restart = MAIN.slice(MAIN.indexOf("  restartRow(t, v, cx) {"), MAIN.indexOf("  // ---- #188"));
-  assert.match(restart, /\.when\(!gone, \(el\) => el\.child\(this\.button\(t, "rs-open", "PO 새로 시작"/);
-  assert.match(restart, /\{ primary: gone, disabled: cwhy/);
+  const restart = MAIN.slice(MAIN.indexOf("  restartIcons(t, v) {"), MAIN.indexOf("  restartRow(t, v, cx) {")); // #226: the toolbar icons
+  assert.match(restart, /if \(!k\.gone\) out\.push\(icon\("rs-open", "eraser", "중재자 새로 시작"/);
+  assert.match(restart, /k\.cwhy, \(c\) => this\.claudeOpen\(k\.room, c\), k\.gone\)/);
 });
 
 // ---- #192 follow-up 2: rooms of one project folder are one room
@@ -281,7 +281,7 @@ test("main.js wiring: the alias hides merged-away rooms, merges their history, r
   const block = MAIN.slice(MAIN.indexOf("// chat:begin"), MAIN.indexOf("// chat:end"));
   for (const name of ["mergeRooms", "mergePoData", "NO_ALIAS"]) assert.ok(block.includes(name), name);
   const view = MAIN.slice(MAIN.indexOf("    const alias = solo ? NO_ALIAS : this.roomAlias(terms);"), MAIN.indexOf("    const room = (id) => timeline("));
-  assert.match(view, /owner: aliasOf\(leaderOwner\(terms, s\.leader, s\.terminal, s\.po\)\)/);
+  assert.match(view, /owner: aliasOf\(leaderOwner\(terms, s\.leader, s\.terminal, s\.po, s\.channel\)\)/);
   assert.match(view, /last = aliasOf\(shared\(PICK_KEY\) \?\? ""\)/);
   assert.match(view, /this\.mergedPo\(alias\)/);
   assert.match(view, /mine\.map\(\(m\) => \(Object\.hasOwn\(alias, m\?\.po\) \? \{ \.\.\.m, po: alias\[m\.po\] \} : m\)\)/);
@@ -289,11 +289,11 @@ test("main.js wiring: the alias hides merged-away rooms, merges their history, r
   assert.match(ra, /if \(soloMode\(terms\)\) return NO_ALIAS/); // UI mode is one room: no merge
   assert.match(ra, /poList\(terms\)\.map\(\(p\) => p\.id\)/); // an open PO terminal (Claude gone or not) counts as live: only closed rooms merge
   assert.match(ra, /mergeRooms\(\{ ids, folderById/);
-  assert.match(MAIN, /const owner0 = leaderOwner\(list, s\.leader, s\.terminal, s\.po\), owner = Object\.hasOwn\(alias, owner0\)/); // reports()
+  assert.match(MAIN, /const owner0 = leaderOwner\(list, s\.leader, s\.terminal, s\.po, s\.channel\), owner = Object\.hasOwn\(alias, owner0\)/); // reports()
   const life = MAIN.slice(MAIN.indexOf("  roomLife(pos, leaders"), MAIN.indexOf("  roomLife(pos, leaders") + 1800);
   assert.match(life, /note\(into\(id\)/);
   assert.match(life, /\.map\(into\)\)\]\.filter/);
-  assert.match(MAIN, /같은 폴더의 새 PO가 이 방으로 합쳐져/);
+  assert.match(MAIN, /같은 폴더의 새 중재자가 이 방으로 합쳐져/);
   assert.ok(/"room-folders"\) process\.stdout\.write/.test(fs.readFileSync(path.join(__dirname, "../mods/inbox/inbox.cjs"), "utf8")));
 });
 
