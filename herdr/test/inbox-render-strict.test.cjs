@@ -18,6 +18,12 @@ const SPACELIST = (() => {
   const names = [...s.matchAll(/^export (?:const|function) (\w+)/gm)].map((m) => m[1]);
   return new Function(`"use strict";\n${s.replace(/^export /gm, "")}\nreturn { ${names.join(", ")} };`)();
 })();
+// #242: the real agenttree.js (an ES module with no imports), loaded the same way
+const AGENTTREE = (() => {
+  const s = fs.readFileSync(path.join(__dirname, "../mods/inbox/agenttree.js"), "utf8");
+  const names = [...s.matchAll(/^export (?:const|function) (\w+)/gm)].map((m) => m[1]);
+  return new Function(`"use strict";\n${s.replace(/^export /gm, "")}\nreturn { ${names.join(", ")} };`)();
+})();
 const ROOT = path.join(__dirname, ".."); // appHome(): HELPER() = <ROOT>/mods/inbox/inbox.cjs
 const FIX = path.join(__dirname, "fixtures/render-herdr-mods");
 // The collector runs sealed off from this PC: an empty HOME (no ~/.herdr-inbox, no ~/.claude) and the fixture's own profile (preset "po", the
@@ -76,7 +82,7 @@ const execCut = { n: null }; // #226: when set, the collector's stdout reaches l
 const execDir = { dir: null }; // #226: when set, the collector reads this inbox folder instead of the fixture (the real-size perf test)
 // #233: when set, layout() returns this tree (the terminal area of the UI-mode layout), and the text box states (TextareaState.new) are live
 // boxes whose listeners fire (liveBox) instead of the loose stand-in
-const host = { layout: null, live: false, runs: null, spaces: null, git: null }; // runs: when an array, every run(...) call is pushed to it
+const host = { layout: null, live: false, runs: null, spaces: null, git: null, panes: null, agents: null }; // runs: when an array, every run(...) call is pushed to it
 const liveCx = new Proxy({}, { get: () => () => {} });
 function liveBox(value = "") {
   const on = {};
@@ -106,11 +112,12 @@ function loadInbox(log, mode, terms = TERMS) {
   const mods = {
     "gpui-kit": { View, div: mk("div"), svg: mk("svg"), image: mk("image") },
     "./spacelist.js": SPACELIST,
+    "./agenttree.js": AGENTTREE,
     "./newspace.js": { newSpaceArgs: () => null, reopenSpaceArgs: () => null, withAccount: (a) => a, PICK_FOLDER: [] },
     "gpui-base": { v_flex: mk("v_flex"), h_flex: mk("h_flex"), TextView: factory("TextView"), Input: factory("Input"), Textarea: factory("Textarea"), InputState: loose, TextareaState: host.live ? { new: (o) => liveBox(o?.value) } : loose, ScrollHandle: loose },
     herdr: {
       settings: () => ({}), theme: () => ({}), exec, appHome: () => ROOT, checking: () => false, window: () => ({ platform: "macos" }), run: (...a) => { host.runs?.push(a); return loose(...a); }, hc: () => Promise.resolve({}), layout: () => host.layout, layouts: () => [],
-      terminals: () => terms, panes: () => [], focused: () => null, setBadge: () => {}, shared: (k) => store.get(k), setShared: (k, v) => store.set(k, v), props: () => ({ mode }),
+      terminals: () => terms, panes: () => host.panes ?? [], agents: () => host.agents ?? [], focused: () => null, setBadge: () => {}, shared: (k) => store.get(k), setShared: (k, v) => store.set(k, v), props: () => ({ mode }),
       openOverlay: () => {}, closeOverlay: () => {}, watchFolder: () => {}, pickFiles: () => Promise.resolve([]), home: () => "/nonexistent-home", readTextFile: () => Promise.resolve(""), spaces: () => host.spaces ?? [],
     },
   };
@@ -1294,5 +1301,80 @@ test("#241 스페이스 section: the rows draw in the wide and the narrow sideba
     d.narrow = false;
   } finally {
     host.spaces = null; host.git = null; host.runs = null;
+  }
+});
+
+test("#242 실행 중인 에이전트 section: grouped rows draw on the single-use runtime; fold hides the rows; a click opens the terminal; the menu runs its commands", async () => {
+  const SP = "sp0000000000000000000000000000test";
+  host.spaces = [
+    { id: "sp-other", index: 2, name: "other", folder: "/repo/other", machine: null, branch: "main", active: false, status: null, tabs: [{ id: "tab-o" }] },
+    { id: SP, index: 1, name: "herdr-mods", folder: "/repo/herdr-mods", machine: null, branch: "main", active: true, status: null, tabs: [{ id: "tab-h" }] },
+  ];
+  const terms = [
+    ...WAITING,
+    { name: "dev", address: "t9", parent: "t1kn", title: "개발", labels: {}, status: "working", program: { agent: true } }, // a paneless child of the leader
+    { name: "lead-solo", address: "t5", title: "lead-solo", labels: { role: "leader", "herdr.space": "sp-other" }, status: "done" },
+    { name: "zsh", address: "t6", labels: {}, status: "idle", program: { agent: false, shell: true }, where: "other / shell" }, // not an agent
+  ];
+  host.panes = [{ pane: "p1", terminal: "1:po", tab: "tab-h" }, { pane: "p2", terminal: "t1kn", tab: "tab-h" }, { pane: "p3", terminal: "t5", tab: "tab-o" }];
+  host.agents = [{ address: "t1kn", space: SP, since: Date.now() - 5 * 60000 }];
+  host.runs = [];
+  try {
+    const { d, cx, log, store } = await ready("main", terms);
+    store.set("inbox.po", "herdr-mods");
+    d.nav = { section: "inbox", channel: null, thread: null };
+    d.onSize(1400, cx);
+    d.narrow = false;
+    const drawn = () => log.filter((x) => /^ag-/.test(x.id ?? "")).map((x) => x.id);
+    log.length = 0;
+    d.render(cx);
+    assert.deepEqual(drawn(), ["ag-head", "ag-fold", `ag-sp-${SP}`, "ag-1:po", "ag-t1kn", "ag-t9", "ag-sp-sp-other", "ag-t5"], "spaces in index order, PO first, children under their parent");
+    assert.ok(log.some((x) => (x.texts ?? []).includes("실행 중인 에이전트")), "the header");
+    assert.ok(log.some((x) => (x.texts ?? []).includes("4")), "the count");
+    assert.ok(log.some((x) => (x.texts ?? []).includes("5m")), "the age from agents().since");
+    assert.ok(log.some((x) => (x.texts ?? []).includes("└")), "the tree line");
+    const rows = d.agRows();
+    assert.deepEqual(rows.map((r) => [r.address, r.depth, r.lead, r.status, r.paneless]), [["1:po", 0, "", "idle", false], ["t1kn", 1, "└", "idle", false], ["t9", 2, " └", "working", true], ["t5", 0, "", "done", false]]);
+    // fold: the header stays, the rows go
+    d.agFold = true;
+    log.length = 0;
+    d.render(cx);
+    assert.deepEqual(drawn(), ["ag-head", "ag-fold"], "folded: only the header");
+    d.agFold = false;
+    // a click with the terminal area: agent.focus + layout.show, then the keyboard
+    host.layout = AREA;
+    d.agOpen(rows.find((r) => r.address === "t9"), cx);
+    assert.deepEqual(host.runs.find((a) => a[0] === "agent.focus"), ["agent.focus", { terminal: "t9" }]);
+    assert.deepEqual(host.runs.find((a) => a[0] === "layout.show"), ["layout.show", { id: "inbox-term" }]);
+    assert.ok(host.runs.some(([m, a]) => m === "pane.focus" && a?.terminal === "t9"));
+    // without the area: the window (openOverlay), no layout.show
+    host.layout = null;
+    host.runs.length = 0;
+    d.agOpen(rows.find((r) => r.address === "t5"), cx);
+    assert.equal(host.runs.some(([m]) => m === "layout.show"), false);
+    assert.ok(host.runs.some(([m, a]) => m === "pane.focus" && a?.terminal === "t5"));
+    // the right-click menu: drawn under its row; 고정 only for the paneless one
+    d.openAgMenu(rows.find((r) => r.address === "t9"), cx);
+    log.length = 0;
+    d.render(cx);
+    assert.deepEqual(drawn().filter((x) => x.startsWith("ag-menu-")), ["ag-menu-t9", "ag-menu-peek", "ag-menu-focus", "ag-menu-keep"]);
+    d.openAgMenu(rows.find((r) => r.address === "t5"), cx);
+    log.length = 0;
+    d.render(cx);
+    assert.deepEqual(drawn().filter((x) => x.startsWith("ag-menu-")), ["ag-menu-t5", "ag-menu-peek", "ag-menu-focus"], "a terminal with a pane has no 고정");
+    host.runs.length = 0;
+    d.agRun("terminal.keep", { terminal: "t9" }, "x", cx);
+    d.agRun("terminal.peek", { terminal: "t9" }, "x", cx);
+    assert.deepEqual(host.runs.map((a) => a[0]), ["terminal.keep", "terminal.peek"]);
+    d.navKey({ key: "Escape" }, cx);
+    assert.equal(d.agMenu, null, "Esc closes the menu");
+    // the narrow sidebar draws none of it
+    d.narrow = true;
+    log.length = 0;
+    d.render(cx);
+    assert.deepEqual(drawn(), [], "narrow: no agent tree");
+    d.narrow = false;
+  } finally {
+    host.spaces = null; host.panes = null; host.agents = null; host.layout = null; host.runs = null;
   }
 });

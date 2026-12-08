@@ -13,6 +13,12 @@ const SPACELIST = (() => {
   const names = [...s.matchAll(/^export (?:const|function) (\w+)/gm)].map((m) => m[1]);
   return new Function(`"use strict";\n${s.replace(/^export /gm, "")}\nreturn { ${names.join(", ")} };`)();
 })();
+// #242: the real agenttree.js (an ES module with no imports), loaded the same way
+const AGENTTREE = (() => {
+  const s = fs.readFileSync(path.join(__dirname, "../mods/inbox/agenttree.js"), "utf8");
+  const names = [...s.matchAll(/^export (?:const|function) (\w+)/gm)].map((m) => m[1]);
+  return new Function(`"use strict";\n${s.replace(/^export /gm, "")}\nreturn { ${names.join(", ")} };`)();
+})();
 const ROOT = "/app";
 const PIC = `${ROOT}/data/inbox/img/ab12.png`;
 
@@ -452,6 +458,7 @@ function loadInbox(over = {}) {
   const mods = {
     "gpui-kit": { View, div: chain, svg: chain, image: chain },
     "./spacelist.js": SPACELIST,
+    "./agenttree.js": AGENTTREE,
     "./newspace.js": { newSpaceArgs: () => null, PICK_FOLDER: [] },
     "gpui-base": { v_flex: chain, h_flex: chain, InputState: chain, Input: chain, TextareaState: chain, Textarea: chain, TextView: chain, ScrollHandle: chain, ...over.base },
     herdr: { theme: () => ({}), exec: () => Promise.resolve({ code: 0, stdout: "" }), appHome: () => "/nonexistent-app-home", checking: () => false, window: chain, run: chain, hc: () => Promise.resolve({}),
