@@ -2014,6 +2014,16 @@ const roomWidth = (raw, winW, dflt = 168) => {
   const base = Number.isFinite(w) && raw !== "" && raw !== null ? w : dflt; // a dragged-past-zero value is clamped to the minimum, not replaced
   return Math.max(ROOM_W_MIN, Math.min(cap, Math.round(base)));
 };
+// #226: the width of the thread side pane, dragged by the person on its left edge. At least THREAD_W_MIN, and never so wide that the timeline
+// beside it gets less than THREAD_MAIN_MIN of the chat column (the minimum wins in a narrow column; an unknown column has no cap); a missing or
+// broken saved value is the default width.
+const THREAD_W_MIN = 260, THREAD_MAIN_MIN = 360, THREAD_W_KEY = "inbox.threadw";
+const threadWidth = (raw, colW, dflt = 380) => {
+  const w = Number(raw), col = Number(colW);
+  const cap = Number.isFinite(col) && col > 0 ? Math.max(THREAD_W_MIN, Math.floor(col - THREAD_MAIN_MIN)) : Infinity;
+  const base = Number.isFinite(w) && raw !== "" && raw !== null ? w : dflt; // a dragged-past-zero value is clamped to the minimum, not replaced
+  return Math.max(THREAD_W_MIN, Math.min(cap, Math.round(base)));
+};
 // The px a bubble may take: 75% of the column, and always leaving BUBBLE_SIDE px (the copy chip, the time, the gutters) on its other side, so
 // the bubble and its chip fit the column down to narrow docks (150px column -> 60, 200 -> 110, 260 -> 170); only a column under ~130px gets the
 // BUBBLE_MIN_CAP floor (a few characters), and the cap is never wider than the column itself. `minInner` is the widest picture (with its padding):
@@ -3092,6 +3102,8 @@ export default class Inbox extends View {
     this.compact = false;
     this.roomW = roomWidth((() => { try { return shared(ROOM_W_KEY); } catch { return null; } })(), null); // #68: the dragged room list width (saved when the drag ends)
     this.rdrag = null; // {x, w}: a drag of the room list's edge is going on
+    this.threadW = (() => { try { return shared(THREAD_W_KEY) ?? null; } catch { return null; } })(); // #226: the dragged thread pane width (saved when the drag ends; clamped to the column when drawn)
+    this.tdrag = null; // {x, w}: a drag of the thread pane's left edge is going on
     this.narrow = !this.windowed; // narrower than WIDE_MIN (until the first size report: the dock and a pane start narrow, the window wide)
     this.writing = null; // leader whose answer box is open
     this.inputs = new Map(); // leader -> TextareaState (the answer box of a card)
@@ -3480,6 +3492,7 @@ export default class Inbox extends View {
   // which a TextView that handles the press itself never lets through - the pin and redraws then ran under a drag and dropped the selection.
   pointer(e, cx) {
     if (this.rdrag) { this.roomDrag(e, cx); return; }
+    if (this.tdrag) { this.threadDrag(e, cx); return; }
     if (e?.pressed_button === "left") { if (!this.ui.press) this.diag("press (left held, window move)", cx); this.ui.press = true; this.ui.pressAt = Date.now(); return; }
     if (this.ui.press) { this.diag("release (move without button)", cx); this.ui.press = false; if (this.dirty) this.softNotify(cx); }
   }
@@ -3727,6 +3740,7 @@ export default class Inbox extends View {
 
   pointerUp(cx, e) {
     if (this.rdrag) { this.roomDragEnd(cx); return; }
+    if (this.tdrag) { this.threadDragEnd(cx); return; }
     // A release seen after a settled selection is the clue to what cleared it: a press-and-release a moment after the settle is a second click
     // (the native view clears a selection on any press), not a redraw. Counts and ms only.
     const m = this.selMark, ago = this.ui.selAt ? Date.now() - this.ui.selAt : -1;
@@ -6455,7 +6469,8 @@ export default class Inbox extends View {
       if (this.threadBeside() && sel0?.po && this.roomCol) {
         return h_flex().id("nav-body").flex_1().min_w(0).min_h(0).h_full()
           .child(v_flex().flex_1().min_w(0).min_h(0).h_full().child(this.roomCol))
-          .child(v_flex().id("thread-pane").flex_none().w(THREAD_W).min_h(0).h_full().border_l(1).border_color(t.border).child(this.threadView(t, v, cx)));
+          .child(this.threadGrip(t)) // #226: drag the pane's left edge to resize it
+          .child(v_flex().id("thread-pane").flex_none().w(this.threadWidthNow()).min_h(0).h_full().border_l(1).border_color(t.border).child(this.threadView(t, v, cx)));
       }
       return this.threadView(t, v, cx);
     }
@@ -7587,12 +7602,40 @@ export default class Inbox extends View {
     try { cx.notify(); } catch {}
   }
 
+  // #226: the thread side pane's width now (the dragged one, kept within the chat column), and the grip on its left edge; dragging left widens it.
+  // The same press / window mouse move / release as the room list's grip (#68); the release saves the width (setShared).
+  threadColW() { return chatColW(this.winW, this.windowed && this.narrow, this.narrow, this.roomWidthNow(), SLIM_W); }
+  threadWidthNow() { return threadWidth(this.threadW, this.threadColW(), THREAD_W); }
+  threadGrip(t) {
+    return div().id("thread-grip").flex_none().w(5).h_full().cursor_col_resize().hover((s) => s.bg(t.border))
+      .tooltip("끌어서 스레드 칸 너비 조절")
+      .on_mouse_down("left", (e, c) => { this.tdrag = { x: Number(e?.position?.x) || 0, w: this.threadWidthNow() }; this.ui.press = true; this.ui.pressAt = Date.now(); c.stop_propagation(); });
+  }
+  threadDrag(e, cx) {
+    const d = this.tdrag;
+    if (!d) return;
+    if (e?.pressed_button !== "left") { this.threadDragEnd(cx); return; }
+    const x = Number(e?.position?.x);
+    if (!Number.isFinite(x)) return;
+    const w = threadWidth(d.w - (x - d.x), this.threadColW(), THREAD_W); // the grip is on the left edge: moving left widens
+    if (w === this.threadW) return;
+    this.threadW = w;
+    try { cx.notify(); } catch {}
+  }
+  threadDragEnd(cx) {
+    this.tdrag = null;
+    this.ui.press = false;
+    if (this.threadW != null) { try { setShared(THREAD_W_KEY, this.threadW); } catch {} }
+    if (this.dirty && !this.ui.sel) this.softNotify(cx);
+    try { cx.notify(); } catch {}
+  }
+
   // The most px a message bubble may take (see bubbleCap). null before the first size report: the bubbles then use a percentage.
   capOf(minInner = 0) {
     const strip = this.windowed && this.narrow;
-    if (this.inPane && this.threadBeside()) return bubbleCap(THREAD_W, minInner); // #225: rows drawn inside the thread side pane
+    if (this.inPane && this.threadBeside()) return bubbleCap(this.threadWidthNow(), minInner); // #225: rows drawn inside the thread side pane (#226: its dragged width)
     const col = chatColW(this.winW, strip, this.narrow, this.roomWidthNow(), SLIM_W);
-    return bubbleCap(col != null && this.threadBeside() ? Math.max(0, col - THREAD_W) : col, minInner); // the timeline beside the pane is that much narrower
+    return bubbleCap(col != null && this.threadBeside() ? Math.max(0, col - this.threadWidthNow()) : col, minInner); // the timeline beside the pane is that much narrower
   }
 
   // The line above the drawn entries: the older ones are not drawn (each redraw rebuilds every bubble); a click draws MORE_STEP more of them.
