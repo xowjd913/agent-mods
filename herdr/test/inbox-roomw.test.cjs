@@ -31,7 +31,7 @@ test("wiring: grip beside the wide list, drag in the window mouse move, saved on
   assert.match(MAIN, /\.when\(!this\.narrow, \(el\) => el\.child\(this\.roomGrip\(t\)\)\)/);
   assert.match(MAIN, /id\("po-rooms-grip"\)[^\n]*cursor_col_resize\(\)/);
   assert.match(MAIN, /pointer\(e, cx\) \{\n    if \(this\.rdrag\) \{ this\.roomDrag\(e, cx\); return; \}/);
-  assert.match(MAIN, /pointerUp\(cx, e\) \{\n    if \(this\.rdrag\) \{ this\.roomDragEnd\(cx\); return; \}/);
+  assert.match(MAIN, /pointerUp\(cx, e\) \{\n(?:    [^\n]*pressOut[^\n]*\n)*    if \(this\.rdrag\) \{ this\.roomDragEnd\(cx\); return; \}/);
   assert.match(MAIN, /setShared\(ROOM_W_KEY, this\.roomW\)/);
   assert.match(MAIN, /\.tooltip\(x\.id === PO_OTHER \? OTHER_TIP : `\$\{x\.label\} · po=/);
 });

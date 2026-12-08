@@ -315,12 +315,16 @@ test("deriveUiLayout: 데스크 밑에 숨은 inbox-term 영역(막대 + 에이�
 test("termKeys: 터미널 칸·창을 열면 pane.focus로 키보드를 그 PO 터미널에 준다(그려진 뒤 한 번 더)", () => {
   const src = MAIN.slice(MAIN.indexOf("function termKeys(terminal) {"), MAIN.indexOf("const TERM_FOCUS_LATE_MS"));
   const calls = [], later = [];
-  const f = new Function("run", "setTimeout", "TERM_FOCUS_LATE_MS", `${src}; return termKeys;`)((c, a) => calls.push([c, a]), (fn, ms) => later.push([fn, ms]), 150);
+  let away = 0; // #233: keysAway marks each hand-off, so the inbox shell does not take the keyboard back right after
+  const f = new Function("run", "setTimeout", "TERM_FOCUS_LATE_MS", "keysAway", `${src}; return termKeys;`)((c, a) => calls.push([c, a]), (fn, ms) => later.push([fn, ms]), 150, () => { away++; });
   f("");
   assert.equal(calls.length, 0);
+  assert.equal(away, 0);
   f("t7");
   assert.deepEqual(calls, [["pane.focus", { terminal: "t7" }]]);
-  assert.equal(later.length, 1); later[0][0]();
+  assert.ok(away >= 1, "the hand-off is marked");
+  assert.equal(later.length, 1); const before = away; later[0][0]();
   assert.equal(calls.length, 2);
+  assert.ok(away > before, "the late focus marks it again");
   assert.ok(/termbar-type/.test(MAIN) && /termKeys\(plan\.spec/.test(MAIN));
 });

@@ -3415,12 +3415,17 @@ const roleTint = (t, key) => (key === "dev" ? t.ansi4 : key === "review" ? t.ans
 const safeProps = () => { try { return props() ?? {}; } catch { return {}; } };
 // A press the mod handles must not start a drag of the floating window.
 const stop = (_e, cx) => cx.stop_propagation();
-// #233: an Esc right after an IME edit (a Korean/Japanese/Chinese syllable at the end, edited within IME_MS) belongs to the composition: it is let
-// through once, the next one acts. KeyEvent has no composing flag, so this is the same clue imeHold uses for Enter (time-limited here).
+// #233: an Esc during an IME composition commits the syllable, and that commit's edit reaches the box just before the key (a few ms). So an Esc
+// whose box was edited within ESC_IME_MS and ends in a Korean/Japanese/Chinese syllable belongs to the composition: let through once, the next one
+// acts. KeyEvent has no composing flag. A pause after typing (no composition left) is past ESC_IME_MS, so one Esc acts. Edits the mod makes itself
+// (set_value: a draft restore, a chip) do not count (ownSet).
+const ESC_IME_MS = 60;
 const escIme = (value, changedAt, heldAt, now) => {
   if (Number(heldAt) > 0 && Number(changedAt) <= Number(heldAt) + 100) return false;
-  return Number(now) - Number(changedAt) < IME_MS && IME_TAIL.test(String(value ?? "").trimEnd());
+  const ago = Number(now) - Number(changedAt);
+  return ago >= 0 && ago < ESC_IME_MS && IME_TAIL.test(String(value ?? "").trimEnd());
 };
+const OWN_EDIT_MS = 30; // #233: a change this soon after the mod's own set_value is that set_value's (ownEdit)
 const NAV_FOCUS_MS = 150; // #233: after a press in the shell, how long the text boxes get to report their focus before the shell takes the keyboard
 
 const NAMES_KEY = "leader.names"; // {<hc name>: session name}, shared with agent-groups: a closed leader keeps a readable name
@@ -3446,11 +3451,17 @@ function rememberLeaders() {
 // `pane.focus {terminal}` prefers a visible layout terminal block showing it. Run a moment later too: the area/window is drawn after the call that showed it.
 function termKeys(terminal) {
   if (!terminal) return;
-  const go = () => { try { run("pane.focus", { terminal }); } catch {} };
+  keysAway();
+  const go = () => { try { keysAway(); run("pane.focus", { terminal }); } catch {} };
   go();
   try { setTimeout(go, TERM_FOCUS_LATE_MS); } catch {}
 }
 const TERM_FOCUS_LATE_MS = 150;
+// #233: when the mod last gave the keyboard to a terminal (termKeys, the paste path). For NAV_TERM_MS after it the inbox shell does not take the keyboard
+// back (navFocus): the click that opened a terminal ends in a release that would otherwise race the terminal's pane.focus. Module-wide: every view of the mod.
+let keysAwayAt = 0;
+const keysAway = () => { keysAwayAt = Date.now(); };
+const NAV_TERM_MS = 600;
 // #219: the multi-line box very likely binds Up/Down itself (input::MoveUp / MoveDown, in its key context "Input"), so the arrows never reach the
 // box wrapper's on_key_down. While a menu is open the wrapper declares the key context MENU_CTX; these host bindings send Up/Down to our own actions
 // there. "MENU_CTX > Input" matches at the box's own depth (a later binding wins a tie), plain MENU_CTX is the fallback. Whether the host takes them
@@ -4035,9 +4046,9 @@ export default class Inbox extends View {
     this.mirror.delete("chat"); // the swap below is the mod's own write, not a loss
     try {
       if (r.load) {
-        try { this.chat.set_value(r.load.content ?? r.load.text); } catch { this.chat.set_value(r.load.text); }
+        try { this.ownSet(this.chat, r.load.content ?? r.load.text); } catch { this.ownSet(this.chat, r.load.text); }
         if (r.load.range) this.chat.set_selected_range(r.load.range);
-      } else this.chat.set_value("");
+      } else this.ownSet(this.chat, "");
     } catch {}
     this.pics = r.load?.pics ?? [];
     this.picBusy = this.picBusyBy.get(pick) ?? 0;
@@ -4061,7 +4072,7 @@ export default class Inbox extends View {
     this.diag(`chip: Backspace took the whole mention chip (${cut.gone} chars)`, c);
     this.mirror.delete("chat"); // the write below is the mod's own, not a loss
     try {
-      this.chat.set_value(cut.tokens.length ? { text: cut.text, tokens: cut.tokens } : cut.text);
+      this.ownSet(this.chat, cut.tokens.length ? { text: cut.text, tokens: cut.tokens } : cut.text);
       this.chat.set_selected_range({ start: cut.at, end: cut.at });
     } catch {}
     try { return this.chat.value(); } catch { return cut.text; }
@@ -4069,7 +4080,7 @@ export default class Inbox extends View {
   wipe(key, st) {
     this.mirror.delete(key);
     if (key === "chat") this.draftDue = 1; // #138 (1 = DRAFT_NOW, a plain number: this method is run on its own in tests): a cleared box (sent, stale) leaves no draft behind, at once: a re-init right after must not bring the sent text back
-    try { st.set_value(""); } catch {}
+    try { this.ownSet(st, ""); } catch {}
   }
   guard(key, st, value) {
     const m = this.mirror.get(key);
@@ -4080,9 +4091,9 @@ export default class Inbox extends View {
       return false;
     }
     try {
-      st.set_value(m.content ?? m.text);
+      this.ownSet(st, m.content ?? m.text);
       if (m.range) st.set_selected_range(m.range);
-    } catch { try { st.set_value(m.text); } catch {} }
+    } catch { try { this.ownSet(st, m.text); } catch {} }
     this.diag(`draft restored in ${key === "chat" ? "chat" : "answer box"} (${m.text.length} chars)`);
     return true;
   }
@@ -4174,7 +4185,7 @@ export default class Inbox extends View {
     if (d && typeof d.text === "string" && d.text !== "" && cur === "") {
       this.mirror.delete("chat"); // the restore is the mod's own write, not a loss
       try {
-        this.chat.set_value(d.text);
+        this.ownSet(this.chat, d.text);
         const n = [...d.text].length;
         if (d.range && d.range.start <= d.text.length && d.range.end <= d.text.length) this.chat.set_selected_range(d.range);
         else if (n) this.chat.set_selected_range({ start: d.text.length, end: d.text.length });
@@ -4213,6 +4224,8 @@ export default class Inbox extends View {
   }
 
   pointerUp(cx, e) {
+    const out = this.pressOut; // #233: read and cleared first, so no release (a drag's, a right button's) leaves it standing for the next press
+    this.pressOut = false;
     if (this.rdrag) { this.roomDragEnd(cx); return; }
     if (this.tdrag) { this.threadDragEnd(cx); return; }
     // A release seen after a settled selection is the clue to what cleared it: a press-and-release a moment after the settle is a second click
@@ -4222,19 +4235,20 @@ export default class Inbox extends View {
     this.diag(`release (window mouse up)${e?.click_count ? `, click ${e.click_count}` : ""}${m && ago >= 0 ? `, ${ago}ms after the last settle` : ""}`, cx);
     this.ui.press = false;
     if (this.dirty && !this.ui.sel) this.softNotify(cx);
-    const out = this.pressOut; // #233: a press inside the shell that left no text box with the keyboard gives the shell the keyboard (Esc then reaches navKey)
-    this.pressOut = false;
-    if (this.shellOn && !out) this.navFocusSoon(cx);
+    if (this.shellOn && !out) this.navFocusSoon(cx); // #233: a press inside the shell that left no text box with the keyboard gives the shell the keyboard (Esc then reaches navKey)
   }
   // #233: after NAV_FOCUS_MS (the text boxes report their focus by then), the shell takes the keyboard unless a drawn text box has it, a selection
-  // is held (a TextView keeps it for copying) or a new press is going on. true = it took it.
+  // is held (the TextView that holds it has the keyboard for Cmd+C, and inside the shell an Esc still reaches navKey), a new press is going on, or
+  // the mod just gave the keyboard to a terminal (keysAway: 터미널 보기, a send's paste). Only the last release's timer acts. true = it took it.
   navFocusSoon(cx) {
     if (!this.navH) return;
-    try { cx.timer.after(NAV_FOCUS_MS, () => this.navFocus()); } catch {}
+    const gen = this.navGen = (this.navGen ?? 0) + 1;
+    try { cx.timer.after(NAV_FOCUS_MS, () => { if (gen === this.navGen) this.navFocus(); }); } catch {}
   }
   navFocus() {
     const h = this.navH;
     if (!h || !this.shellOn || this.ui.sel || this.ui.press) return false;
+    if (Date.now() - keysAwayAt < NAV_TERM_MS) return false;
     const k = this.kbBox;
     if (k && this.kbDrawn?.has(k.st)) return false;
     if (this.chatFocus && this.kbDrawn?.has(this.chat)) return false;
@@ -4249,8 +4263,17 @@ export default class Inbox extends View {
     seen.add(st);
     try { st.on("focus", () => { this.kbBox = { st, kind, key, at: 0 }; }); } catch {}
     try { st.on("blur", () => { if (this.kbBox?.st === st) this.kbBox = null; }); } catch {}
-    try { st.on("change", () => { if (this.kbBox?.st === st) this.kbBox.at = Date.now(); }); } catch {}
+    try { st.on("change", () => { if (this.kbBox?.st === st && !this.ownEdit(st)) this.kbBox.at = Date.now(); }); } catch {}
   }
+  // #233: the mod's own set_value (a draft put back, a chip, a wipe): its change event is not the person's typing, so escIme does not count it.
+  // Its change may arrive inside the call or a moment later (OWN_EDIT_MS).
+  ownSet(st, v) {
+    const was = this.ownSetting;
+    this.ownSetting = st;
+    this.ownSetAt = { st, at: Date.now() };
+    try { return st.set_value(v); } finally { this.ownSetting = was; }
+  }
+  ownEdit(st) { return this.ownSetting === st || (this.ownSetAt?.st === st && Date.now() - this.ownSetAt.at < OWN_EDIT_MS); }
   // #233: the dialog and template fields on screen (their states are made elsewhere): watched, and counted as drawn in this draw.
   kbScan() {
     const fields = (o, kind) => {
@@ -5125,6 +5148,7 @@ export default class Inbox extends View {
         return "opening";
       }
       const blocked = this.isBlocked(po); // a prompt waits there: Enter would answer it
+      keysAway(); // #233: the shell must not take the keyboard back in the middle of the paste
       run("pane.focus", { terminal: po }); // terminal.paste has no terminal argument: it pastes into the focused terminal
       try { run("terminal.paste", {}); }
       catch { this.mark(id, "failed"); this.restore(back, c, id); this.say(`중재자(${po})에 붙여 넣지 못해 보내지 않았습니다. 말풍선의 '다시 보내기'를 누르세요.`, true); return "failed"; }
@@ -5232,7 +5256,7 @@ export default class Inbox extends View {
   restore(back, c, id = "", after = 0) {
     const go = (cx) => {
       if (id) this.backs.delete(id);
-      if (back) { try { run("pane.focus", { pane: back }); } catch {} }
+      if (back) { try { keysAway(); run("pane.focus", { pane: back }); } catch {} }
       try { this.chat.focus(); } catch {}
       try { cx.notify(); } catch {}
     };
@@ -6184,7 +6208,7 @@ export default class Inbox extends View {
     k.lastValue = next; k.core = editCore(next); k.editAt = editAt; k.brk = null;
     try {
       if (span) { st.set_selected_range(span); st.replace(text); }
-      if (st.value() !== next) st.set_value(next);
+      if (st.value() !== next) this.ownSet(st, next);
       st.set_selected_range(range);
     } catch {}
   }
@@ -6292,7 +6316,7 @@ export default class Inbox extends View {
     } catch {
       try {
         const text = composeChat(this.chat.content());
-        this.chat.set_value(text.slice(0, range.start) + token.text + text.slice(range.end));
+        this.ownSet(this.chat, text.slice(0, range.start) + token.text + text.slice(range.end));
         this.chat.set_selected_range({ start: range.start + token.text.length, end: range.start + token.text.length });
       } catch {}
     }
@@ -6386,7 +6410,7 @@ export default class Inbox extends View {
     try {
       this.chat.set_selected_range({ start: idx, end: idx + 1 });
       this.chat.replace("");
-      if (this.chat.value() !== next) this.chat.set_value(next); // the widget would not replace with nothing: plain text instead
+      if (this.chat.value() !== next) this.ownSet(this.chat, next); // the widget would not replace with nothing: plain text instead
       this.chat.set_selected_range({ start: idx, end: idx });
     } catch {}
   }
@@ -6401,7 +6425,7 @@ export default class Inbox extends View {
     try {
       this.chat.set_selected_range({ start: rep.idx, end: rep.idx + 1 });
       this.chat.replace(prev.slice(rep.idx, rep.end));
-      if (this.chat.value() !== prev) this.chat.set_value(prev);
+      if (this.chat.value() !== prev) this.ownSet(this.chat, prev);
       this.chat.set_selected_range({ start: rep.idx, end: rep.end });
     } catch {}
   }
@@ -6410,7 +6434,7 @@ export default class Inbox extends View {
   dropBreak(value) {
     try {
       const next = String(value).replace(/\n$/, "");
-      this.chat.set_value(next);
+      this.ownSet(this.chat, next);
       this.chat.set_selected_range({ start: next.length, end: next.length });
     } catch {}
   }
@@ -7768,9 +7792,8 @@ export default class Inbox extends View {
     const k = this.kbBox;
     if (!k?.st || !this.kbDrawn?.has(k.st)) return false;
     let value = ""; try { value = k.st.value(); } catch { return false; }
-    const at = Math.max(Number(k.at) || 0, k.st === this.chat ? Number(this.changedAt) || 0 : k.kind === "card" ? Number(this.cardK.get(k.key)?.changedAt) || 0 : 0);
     const now = Date.now();
-    if (!escIme(value, at, this.escHeldAt, now)) return false;
+    if (!escIme(value, Number(k.at) || 0, this.escHeldAt, now)) return false; // k.at: the person's last edit of this box (kbWatch; the mod's own set_value excluded)
     this.escHeldAt = now;
     return true;
   }

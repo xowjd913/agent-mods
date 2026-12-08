@@ -15,7 +15,7 @@ const methods = [
   cut("  wipe(key, st) {", "  // Every box is looked at once per draw"),
   cut("  cardState(leader) {", "  // ---- PO chat: the text goes"),
 ].join("\n");
-const Desk = new Function("MAX", `${drafts}\n${helpers}\nreturn class Desk {
+const Desk = new Function("MAX", `${drafts}\n${helpers}\nreturn class Desk { ownSet(st, v) { return st.set_value(v); }
   constructor() { this.cardK = new Map(); this.inputs = new Map(); this.mirror = new Map(); this.keyAt = 0; this.sent = []; this.asked = [{ s: { leader: "lead-a" } }]; this.diag = () => {}; }
   asks() { return this.asked; }
   send(a, text) { this.sent.push(text); const st = this.inputs.get(a.s.leader); this.wipe(a.s.leader, st); this.cardChange(a.s.leader, st); } // (the real send empties the box, and the widget reports that change)
