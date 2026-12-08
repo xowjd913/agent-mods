@@ -228,3 +228,51 @@ test("#226 room buttons: Claude 새로 시작, 중재자 새로 시작 and 멈�
   d.render(cx);
   assert.equal(ids.filter((x) => x === "chat-stop").length, 1, "멈추기 once (in the chat box head)");
 });
+
+test("#226 thread follow: an open thread's list goes to its end when opened, after a send (even from higher up) and on a new row while at its end; one who scrolled up keeps the place", async () => {
+  const { d, cx, store } = await ready("main", WAITING);
+  store.set("inbox.po", "herdr-mods");
+  const jumps = [];
+  const at = { y: 700, vh: 300, ch: 1000 }; // at the end
+  d.tscroll = { offset: () => ({ x: 0, y: at.y }), viewport_size: () => ({ width: 400, height: at.vh }), content_size: () => ({ width: 400, height: at.ch }), scroll_to_item: (i) => jumps.push(i) };
+  const later = [];
+  cx.timer = { every() {}, after: (_ms, fn) => later.push(fn) };
+  const drawn = [];
+  const tv = d.threadView.bind(d);
+  d.threadView = (...a) => { drawn.push(1); return tv(...a); };
+  d.nav = { section: "inbox", channel: "herdr-mods", thread: "lead-agent-templates", threadRoom: "herdr-mods" }; // as openInboxItem sets it
+  d.render(cx);
+  assert.ok(drawn.length, "the 받은함 thread view is drawn");
+  assert.ok(d.tLast >= 1 && jumps.length >= 1 && jumps.every((i) => i === d.tLast), `a thread just opened goes to its end sentinel: ${jumps} / ${d.tLast}`);
+  for (const f of later.splice(0)) f();
+  assert.ok(jumps.length >= 2, "and once more after the new layout");
+  const seen = d.tSeen, room = seen.split("|")[0];
+  // nothing new: no jump
+  jumps.length = 0;
+  d.render(cx);
+  assert.deepEqual(jumps, []);
+  // a new row while the person reads higher up: the place is kept
+  at.y = 0;
+  d.tSeen = `${room}|0|`;
+  d.render(cx);
+  assert.deepEqual(jumps, [], "scrolled up: a new row does not pull the list");
+  // a new row while at the end: it follows
+  at.y = 700;
+  d.tSeen = `${room}|0|`;
+  d.render(cx);
+  assert.equal(jumps.length, 1, "at the end: a new row follows");
+  // a send from the thread, read from higher up: the next draw goes to the end at once, and once more when its row lands
+  jumps.length = 0; at.y = 0;
+  d.tJump = true; d.tSentAt = Date.now(); // what send() sets for a thread send (checked on the source below)
+  d.render(cx);
+  assert.equal(jumps.length, 1, "the send jumps at once");
+  assert.equal(d.tJump, false, "once");
+  d.tSeen = `${room}|0|`; // the sent row lands
+  d.render(cx);
+  assert.equal(jumps.length, 2, "and follows its row once it lands");
+  assert.equal(d.tSentAt, 0, "the send's follow is used up");
+  d.tSeen = `${room}|0|`; // later, another row while the person scrolled back up
+  d.render(cx);
+  assert.equal(jumps.length, 2, "after that a new row does not pull a list read higher up");
+  assert.match(MAIN, /if \(th\) \{ this\.tSentAt = this\.sentAt2; this\.tJump = true; \}/, "a send from an open thread sets the thread's follow");
+});

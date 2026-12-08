@@ -3227,6 +3227,9 @@ export default class Inbox extends View {
     this.tscroll = null; // #219: an open thread's list (threadView), so a menu pick can put it back at its end (see holdPick)
     try { this.tscroll = ScrollHandle.new(); } catch {}
     this.tLast = 0; // index of the last child of the thread's list
+    this.tSeen = ""; // #226: the thread list's last key (tlKey), as tlSeen is the room's: a new row follows only while the list is at its end
+    this.tSentAt = 0; // #226: when the person last sent from an open thread (sendFollow: the draw that shows the new row goes to the end once)
+    this.tJump = false; // #226: a send from an open thread goes to its end on the next draw, even before the new row lands
     this.at = new Map(); // spot key -> index of that child in the window's list, rebuilt on every frame
     if (checking()) return;
     this.watch = null; // the pending watchFolder call on the inbox folder (null: not watching)
@@ -6179,6 +6182,7 @@ export default class Inbox extends View {
       const r = this.deliver(po, line, c, { text: p.text, imgs: att.imgs.map((x) => x.path), ...(att.files.length ? { files: att.files.map((x) => x.path) } : {}), to: p.to[0] ?? "", tos: p.to, po: v.pick, kind: "chat" });
       if (r === "sent" || r === "held" || r === "opening") { // opening: the bubble holds the text and sends it by itself once the pane opens
         this.sentAt2 = Date.now(); // the draw that shows the new bubble goes to the end once (sendFollow)
+        if (th) { this.tSentAt = this.sentAt2; this.tJump = true; } // #226: the open thread's list follows the send too (threadFollow)
         this.wipe("chat", this.chat);
         this.pics = [];
         this.menu = null;
@@ -7654,11 +7658,12 @@ export default class Inbox extends View {
     if (all.length > rows.length) items.unshift({ who: "more", key: `more|${room}`, n: all.length - rows.length, room });
     const inb = this.nav?.section === "inbox"; // opened from the Inbox: the list is beside it (wide) or it replaced the list (a back button)
     const chName = this.chCur(v).sel?.name ?? "";
-    this.tLast = Math.max(0, items.length - 1);
+    this.tLast = items.length; // #226: the end sentinel below (not the last row: a row taller than the list would show its top)
     const side = !inb && this.threadBeside(); // #225: the right side pane: a fixed-height header with a close icon instead of the "← 채널" button
     this.inPane = true;
     let trows;
     try { trows = items.map((e) => this.entryRow(t, e, v, cx)); } finally { this.inPane = false; }
+    this.threadFollow(tlKey(`${v.pick}~t:${lead}`, all), cx);
     return v_flex().id("thread-view").flex_1().min_h(0).min_w(0)
       .child(h_flex().id("thread-head").flex_none().min_w(0).px(10).py(6).gap(8).items_center().border_b(1).border_color(t.border).when(side, (el) => el.h(fz(44)).py(0))
         .when(!inb && !side, (el) => el.child(this.button(t, "thread-back", "← 채널", (c) => this.closeThread(c), { tip: "채널로 돌아가기" })))
@@ -7672,12 +7677,31 @@ export default class Inbox extends View {
         .child(this.button(t, "thread-peek", "들여다보기", () => this.peek(s), { tip: "그 리더 터미널 들여다보기", disabled: term ? "" : "그 리더 터미널이 지금 없습니다." }))
         .when(side, (el) => el.child(this.iconBtn(t, "thread-back", OWN("close"), "스레드 닫기", (c) => this.closeThread(c), { box: 26, size: 14 }))))
       .child(v_flex().id("thread-items").flex_1().min_h(0).overflow_y_scrollbar().pb(10).when(Boolean(this.tscroll), (el) => el.track_scroll(this.tscroll))
-        .children(items.length ? trows : [div().id("thread-empty").px(14).pt(14).text_size(fz(12)).text_color(t.dim).child("이 리더의 글이 아직 없습니다.")]))
+        .children(items.length ? [...trows, div().id("thread-end").flex_none().h(1)] : [div().id("thread-empty").px(14).pt(14).text_size(fz(12)).text_color(t.dim).child("이 리더의 글이 아직 없습니다.")]))
       .child(h_flex().id("thread-to").flex_none().px(12).pt(4).gap(6).items_center() // the addressed leader as a fixed chip (not removable): a send goes straight into its terminal (#226)
         .child(div().id("thread-to-chip").flex_none().h(fz(20)).px(8).rounded(10).bg(tint(t, lead) + "26").flex().items_center().text_size(fz(11)).font_semibold().text_color(tint(t, lead))
           .tooltip(`여기서 보낸 글은 ${shortName(lead)}의 터미널로 바로 들어갑니다.`).child(`@${shortName(lead)}`))
         .child(div().min_w(0).truncate().text_size(fz(10.5)).text_color(t.dim).child("리더에게 바로 보냅니다")))
       .child(this.chatBox(t, v));
+  }
+
+  // #226: an open thread's list follows its newest like the room's list (tlFollow / sendFollow, #221): a thread just opened and a new row while the
+  // list is at its end go to the end; a send from the thread goes there at once (tJump) and once more when its row lands (tSentAt); one who
+  // scrolled up keeps the place. The handle's numbers are those of the last layout; the retry lands after the new layout.
+  threadFollow(key, cx) {
+    const h = this.tscroll;
+    if (!h) { this.tSeen = key; return; }
+    let atEnd = true;
+    try { const o = h.offset(), vp = h.viewport_size(), ct = h.content_size(); atEnd = atBottom(o.y, vp.height, ct.height); } catch {}
+    const mine = sendFollow(this.tSentAt, Date.now(), key, this.tSeen);
+    if (mine) this.tSentAt = 0;
+    const go = this.tJump || mine || tlFollow(this.tSeen, key, atEnd);
+    this.tJump = false;
+    this.tSeen = key;
+    if (!go) return;
+    const end = () => { try { h.scroll_to_item(this.tLast ?? 0); } catch {} };
+    end();
+    try { cx.timer.after(80, () => { if (!quietNow(this.ui, Date.now())) end(); }); } catch {}
   }
 
   moreRow(t, e) {
