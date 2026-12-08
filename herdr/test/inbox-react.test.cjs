@@ -161,6 +161,51 @@ test("자동 반응: 'wait' 줄과 구분선은 반응 대상이 아니다", () 
   assert.equal(I.reactModel([wait, { key: "s", who: "sep", ms: sec(0) }], { turnOf: turnOf({ prompt: sec(2), stop: sec(9) }) }).size, 0);
 });
 
+// ---- #251: the sessions working on a message (⚙️ 작업 중 next to the chips)
+const work = (out, e) => out.get(e.key) ?? [];
+test("reactWork: 턴이 도는 중이면 그 메시지에 그 세션, 끝났으면 없다", () => {
+  const m = me(sec(0), { key: "k" });
+  assert.deepEqual(work(I.reactWork([m], { turnOf: turnOf({ prompt: sec(2), stop: sec(1) }) }), m), ["l:a"]);
+  assert.deepEqual(work(I.reactWork([m], { turnOf: turnOf({ prompt: sec(2), stop: sec(1), live: "blocked" }) }), m), ["l:a"]);
+  assert.equal(I.reactWork([m], { turnOf: turnOf({ prompt: sec(2), stop: sec(9) }) }).size, 0, "끝난 턴(✅)");
+  assert.equal(I.reactWork([m], { turnOf: turnOf({ prompt: sec(2), stop: sec(1), live: "idle" }) }).size, 0, "터미널이 쉬는 중");
+  assert.equal(I.reactWork([m], { turnOf: turnOf({ prompt: sec(-5), stop: sec(-9) }) }).size, 0, "메시지 전에 시작한 턴");
+  assert.equal(I.reactWork([m], {}).size, 0, "턴 기록 없음");
+});
+
+test("reactWork: 답이 있거나 clear했으면 없다, 리더가 직접 단 👀가 있어도 도는 중이면 있다", () => {
+  const m = me(sec(0), { key: "k" });
+  const open = turnOf({ prompt: sec(2), stop: sec(1) });
+  const card = { key: "c", who: "l:a", ms: sec(5), it: { kind: "report" }, leader: "a" };
+  assert.equal(I.reactWork([m, card], { turnOf: open }).size, 0, "답한 메시지");
+  assert.equal(I.reactWork([m], { lr: [react(sec(3), "a", "", "clear")], turnOf: open }).size, 0, "clear");
+  const own = { lr: [react(sec(3), "a", "👀")], turnOf: open };
+  assert.deepEqual(chips(I.reactModel([m], own), m), [{ emoji: "👀", count: 1 }], "자동 👀는 리더의 👀에 합쳐진다");
+  assert.deepEqual(work(I.reactWork([m], own), m), ["l:a"]);
+});
+
+test("reactWork: 그 세션에 보낸 가장 새 메시지에만, 두 세션이면 둘 다", () => {
+  const m1 = me(sec(0), { key: "k1" });
+  const m2 = me(sec(10), { key: "k2", tos: ["a", "b"] });
+  const t = { prompt: sec(12), stop: sec(11) };
+  const out = I.reactWork([m1, m2], { turnOf: (actor) => (actor === "l:a" || actor === "l:b" ? t : null) });
+  assert.deepEqual(work(out, m1), []);
+  assert.deepEqual(work(out, m2), ["l:a", "l:b"]);
+  assert.deepEqual([...I.reactModel([m1, m2], { turnOf: (actor) => (actor === "l:a" || actor === "l:b" ? t : null) }).keys()], ["k2"]);
+});
+
+test("workStep: 첫 줄만, 40자에서 자르고(…), 한국어가 없는 글은 보이지 않는다", () => {
+  assert.equal(I.WORK_STEP_MAX, 40);
+  assert.equal(I.workStep("테스트 돌리는 중\n둘째 줄"), "테스트 돌리는 중");
+  assert.equal(I.workStep("  PR #12 검토\t중 "), "PR #12 검토 중");
+  const long = I.workStep("가".repeat(60));
+  assert.equal(Array.from(long).length, 40);
+  assert.ok(long.endsWith("…"));
+  assert.equal(I.workStep("Running npm test"), "");
+  assert.equal(I.workStep(""), "");
+  assert.equal(I.workStep(null), "");
+});
+
 // ---- the person's own
 test("reactToggle: 같은 이모지를 다시 누르면 빠지고, 세트 밖 이모지는 바꾸지 못한다", () => {
   let l = I.reactToggle([], "m:1", "👍", 10);
@@ -233,7 +278,7 @@ test("session 턴 기록: UserPromptSubmit·Stop 시각을 터미널별로 남�
 });
 
 // ---- the shared block
-test("reactModel·reactToggle·reactMine·rxKey: main.js의 chat 블록과 inbox.cjs가 글자까지 같다", () => {
+test("reactModel·reactWork·reactToggle·reactMine·rxKey: main.js의 chat 블록과 inbox.cjs가 글자까지 같다", () => {
   const grab = (f) => {
     const s = fs.readFileSync(path.join(__dirname, "../mods/inbox", f), "utf8");
     const a = s.indexOf("const REACT_SET");

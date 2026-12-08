@@ -618,6 +618,59 @@ test("#226 E/G: a reply typed in the thread brings ⚙️ back (channel meta row
   assert.deepEqual(c.meta, [], "and the channel's chip");
 });
 
+// #251: a session working on a message: its reaction row reads "⚙️ 작업 중" and the step (short Korean only); the channel's meta row and the thread's
+// status row then leave out their own ⚙️ chip and "작업 중… <step>" (not shown twice). A raw English step shows only the chip (full line on hover).
+test("#251: the reaction row carries ⚙️ 작업 중 and the Korean step; the meta row and the thread status skip their ⚙️ then", async () => {
+  const { d, cx, log, store } = await ready("main", WORKING);
+  store.set("inbox.po", "herdr-mods");
+  d.nav = { section: "channel", channel: "herdr-mods", thread: null };
+  const v = d.view();
+  const th = rootOf(v);
+  const last = Math.max(...th.items.map((e) => Number(e.ms) || 0));
+  const reply = { key: "me|reply-251", who: "me", id: "reply-251", ms: last + 1000, at: last + 1000, ts: "", text: "하나 더", kind: "chat", status: "sent", re: th.key };
+  const thW = { ...th, items: [...th.items, reply], mine: reply, answered: false, replies: th.replies + 1 };
+  const addr = TERMS[1].address;
+  const who = [{ actor: "l:lead-agent-templates", addr }];
+  const vw = { ...v, roots: v.roots.map((x) => (x.key === th.key ? thW : x)), rxWork: new Map([[th.root.key, who], [reply.key, who]]) };
+  const tags = [], inPane = [], ot = d.tag.bind(d), ops = d.paneStatus.bind(d);
+  let pane = false;
+  d.tag = (tt, text, ...rest) => { (pane ? inPane : tags).push(text); return ot(tt, text, ...rest); };
+  d.paneStatus = (...a) => { pane = true; try { return ops(...a); } finally { pane = false; } };
+  try {
+    d.steps.set(addr, { msg: "테스트 실행 중", at: Date.now(), busy: false });
+    const from = log.length;
+    d.entryRow({}, th.root, vw, cx);
+    const drawn = log.slice(from);
+    assert.ok(drawn.some((x) => String(x.id ?? "").startsWith("rxw-")), "the work piece is drawn in the message's reaction row");
+    assert.ok(tags.includes("⚙️ 작업 중"), `the piece's chip: ${tags}`);
+    assert.ok(drawn.some((x) => (x.texts ?? []).includes("테스트 실행 중")), "the Korean step next to it");
+    tags.length = 0;
+    d.rootMeta({}, { key: `rm|${thW.key}`, who: "root-meta", thread: thW }, vw);
+    assert.ok(!tags.includes("⚙️ 작업 중"), `the meta row leaves its ⚙️ out: ${tags}`);
+    assert.ok(!log.some((x) => String(x.id ?? "").startsWith("rm-act-")), "and its 작업 중… line");
+    d.nav = { section: "channel", channel: "herdr-mods", thread: thW.key, threadKind: "m", threadLead: "" };
+    const at = log.length;
+    d.msgThreadView({}, vw, cx);
+    assert.ok(!inPane.includes("⚙️ 작업 중"), `the thread status leaves its ⚙️ out: ${inPane}`);
+    assert.ok(!log.slice(at).some((x) => x.id === "thread-act"), "and its 작업 중… line");
+    assert.ok(log.slice(at).some((x) => String(x.id ?? "").startsWith("rxw-")), "the reply's own reaction row reads ⚙️ inside the thread");
+    // an English step: the chip only (the line is its tooltip)
+    d.steps.set(addr, { msg: "Running npm test", at: Date.now(), busy: false });
+    const en = log.length;
+    d.nav = { section: "channel", channel: "herdr-mods", thread: null };
+    d.entryRow({}, th.root, vw, cx);
+    assert.ok(!log.slice(en).some((x) => (x.texts ?? []).includes("Running npm test")), "no English step inline");
+    // nobody works: no piece, and the meta row reads ⚙️ again from the live status
+    tags.length = 0;
+    const off = { ...vw, rxWork: new Map() };
+    const n0 = log.length;
+    d.entryRow({}, th.root, off, cx);
+    assert.ok(!log.slice(n0).some((x) => String(x.id ?? "").startsWith("rxw-")), "no piece without a working session");
+    d.rootMeta({}, { key: `rm|${thW.key}`, who: "root-meta", thread: thW }, off);
+    assert.ok(tags.includes("⚙️ 작업 중"), `the meta row's own chip is back: ${tags}`);
+  } finally { d.tag = ot; d.paneStatus = ops; }
+});
+
 test("#226 D: the root's chip reads ❓ 결정 필요 / ✅ 확인 필요; a click opens the thread scrolled to the card, whose answer buttons work there", async () => {
   const { d, cx, store } = await ready("main", WAITING);
   store.set("inbox.po", "herdr-mods");

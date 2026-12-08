@@ -999,9 +999,9 @@ function reactMine(list) {
 }
 // entries: the room's timeline. ctx: {lr: [{leader, ms, emoji, op}] (leader files), pr: [{ms, emoji, op, pid}] (PO files), mine: reactMine(...),
 //   turnOf(actor): the session of actor "po" | "l:<leader>" as {prompt, stop (ms), live ("working" | "blocked" | "idle" | "" when unknown)} or null}.
-// -> Map(entry key -> [{emoji, count, mine?, auto?}]): the automatic ones first, then in the order they were added; a message with none is absent.
-function reactModel(entries, ctx = {}) {
-  const out = new Map();
+// The parts reactModel and reactWork share: the room's lines that can carry a reaction (list), the react lines applied (cells: entry key -> {by: Map(actor ->
+// Map(emoji -> auto)), off: Set(actor)}, made by cell(e)) and the automatic targets (auto: [{actor, key, open}], open = the turn is running = 👀, else ✅).
+function rxBase(entries, ctx = {}) {
   const list = (Array.isArray(entries) ? entries : []).filter((e) => e && e.key && !e.wait && e.who !== "sep" && e.who !== "more" && e.who !== "thread" && e.who !== "root-meta");
   const lastReply = new Map(); // "po" | "l:<leader>" -> the newest line of that actor (an auto-forward is none)
   const msgs = [];
@@ -1032,14 +1032,23 @@ function reactModel(entries, ctx = {}) {
   // 2. the automatic ones: only the newest message to each session (an older one was answered or passed over), and only a message that reached it
   const newest = new Map();
   for (const m of msgs) if (m.status === "sent") for (const a of actorsOf(m)) if (!newest.has(a) || (Number(m.ms) || 0) >= (Number(newest.get(a).ms) || 0)) newest.set(a, m);
+  const auto = [];
   for (const [actor, m] of newest) {
     const ms = Number(m.ms) || 0;
     const c = cell(m);
     const t = typeof ctx.turnOf === "function" ? ctx.turnOf(actor) : null;
     if (c.off.has(actor) || (lastReply.get(actor) ?? 0) > ms || !t || !((Number(t.prompt) || 0) >= ms - REACT_SLACK_MS)) continue; // none yet: no turn began after the message
     // Running: the live terminal status when it is known (a turn the person interrupted fires no Stop hook, the hook times alone would show 👀 forever), else the hook times.
-    const open = t.live ? t.live === "working" || t.live === "blocked" : (Number(t.prompt) || 0) > (Number(t.stop) || 0);
-    const emoji = open ? "👀" : "✅";
+    auto.push({ actor, key: m.key, open: t.live ? t.live === "working" || t.live === "blocked" : (Number(t.prompt) || 0) > (Number(t.stop) || 0) });
+  }
+  return { list, cells, cell, auto };
+}
+// -> Map(entry key -> [{emoji, count, mine?, auto?}]): the automatic ones first, then in the order they were added; a message with none is absent.
+function reactModel(entries, ctx = {}) {
+  const out = new Map();
+  const { list, cells, cell, auto } = rxBase(entries, ctx);
+  for (const { actor, key, open } of auto) {
+    const c = cells.get(key), emoji = open ? "👀" : "✅";
     if (!c.by.has(actor)) c.by.set(actor, new Map());
     if (!c.by.get(actor).has(emoji)) c.by.get(actor).set(emoji, true);
   }
@@ -1058,6 +1067,13 @@ function reactModel(entries, ctx = {}) {
     const arr = [...chips.values()].map((x) => ({ emoji: x.emoji, count: x.count, ...(x.mine ? { mine: true } : {}), ...(x.auto ? { auto: true } : {}) }));
     if (arr.length) out.set(key, [...arr.filter((x) => x.auto), ...arr.filter((x) => !x.auto)]);
   }
+  return out;
+}
+// #251: the sessions working on a message right now: Map(entry key -> [actor]) for each automatic target whose turn runs (where reactModel puts the automatic 👀,
+// also when the session's own 👀 stands in for it); a cleared, answered or ended one is absent. The desk draws "⚙️ 작업 중" and the step line next to its chips.
+function reactWork(entries, ctx = {}) {
+  const out = new Map();
+  for (const { actor, key, open } of rxBase(entries, ctx).auto) if (open) out.set(key, [...(out.get(key) ?? []), actor]);
   return out;
 }
 // What the person sent from the desk, one record per send (answer buttons, option chips and the chat box all go through deliver()):
@@ -1823,6 +1839,13 @@ function subRunning(map, addr, now = 0) {
   return raw.filter((r) => r && typeof r.id === "string" && r.id && r.state !== "done" && !(now - (Number(r.started) || 0) > SUB_RUN_TTL))
     .sort((a, b) => (Number(b.started) || 0) - (Number(a.started) || 0) || (a.id < b.id ? -1 : 1))
     .map((r) => ({ id: r.id, name: stepLine(r.desc, 40) || stepLine(r.type, 40) || ROLES.sub.label, task: stepLine(r.desc, SUB_TASK_MAX) || stepLine(r.type, SUB_TASK_MAX), started: Number(r.started) || 0 }));
+}
+// #251: the step text next to a message's "⚙️ 작업 중" chip: the first line of a status message, at most `max` characters ("…" when cut), and only when it has
+// Korean in it (the person reads short Korean; a raw English terminal line is not shown inline); "" otherwise.
+const WORK_STEP_MAX = 40;
+function workStep(msg, max = WORK_STEP_MAX) {
+  const s = stepLine(String(typeof msg === "string" ? msg : "").split("\n")[0], max);
+  return /[가-힣]/.test(s) ? s : "";
 }
 // The "working" rows of the team members and subagents of a room's leaders (the leaders' own rows come from typingNow): [{who: "m:<address>" | "s:<address>#<id>",
 // name, role, glyph, addr, label}]. A member counts while it is busy itself; a subagent while it runs (the hook records it per owning terminal).
@@ -5158,9 +5181,9 @@ export default class Inbox extends View {
     const rows = keep.filter((e, i) => i >= keep.length - cap || e.waiting);
     const entries = groupTimeline(foldRuns(rows, (k) => this.foldOpen.has(k), (e) => this.isOpen(e.s, e.it))); // #171: old announcements of a leader fold into one line
     if (keep.length > rows.length) entries.unshift({ who: "more", key: `more|${pick}`, n: keep.length - rows.length, room: pick }); // the older entries not drawn
-    const rx = this.reactView(pick, raw, rstore, terms);
+    const { rx, work: rxWork } = this.reactView(pick, raw, rstore, terms); // #251: rxWork = the sessions working on a message now (entry key -> [{actor, addr}])
     return { terms, solo, tabs, pick, raw, shown, filter, who, choices, counts: filterCounts(scope, base), entries, threads, roots, msgModel, asks: asks.filter((a) => a.owner === pick), reports: reps.filter((r) => r.owner === pick),
-      rx, inb: solo ? null : { leaders, all: asks, alias, mineIn, poData } }; // #219: what the Inbox reads too (made once per frame here)
+      rx, rxWork, inb: solo ? null : { leaders, all: asks, alias, mineIn, poData } }; // #219: what the Inbox reads too (made once per frame here)
   }
 
   // Remembers that the person has the picked room's newest message on screen. Both the window and the dock show a room, so both
@@ -8173,19 +8196,25 @@ export default class Inbox extends View {
   // #237: the reactions of the picked room's messages (reactModel) -> Map(entry key -> chips). The automatic 👀 / ✅ read each session's turn times (session.cjs, the hooks
   // of ANY terminal) and the live terminal status. The status alone cannot tell "answered" from "finished without a word", and the hook times alone show 👀 for ever after a
   // turn the person interrupted (no Stop hook fires), so the live status wins for "running" and the hook times say the rest. A terminal that is gone leaves the hook times.
+  // #251: also `work` (reactWork): entry key -> [{actor, addr}] of the sessions working on it now, addr = the live terminal (its hc step line is this.steps.get(addr)).
   reactView(pick, raw, stored, terms) {
-    if (!pick || !raw?.length) return new Map();
+    if (!pick || !raw?.length) return { rx: new Map(), work: new Map() };
     const d = this.data ?? {}, turns = d.turns ?? {}, leaders = d.leaders ?? [];
+    const idOf = (actor) => (actor === "po" ? pick : leaders.find((x) => `l:${x.leader}` === actor)?.terminal ?? "");
+    const termOf = (actor, id) => terms.find((x) => x.address === id) ?? (actor === "po" ? null : terms.find((x) => `l:${x.name}` === actor));
     const turnOf = (actor) => {
-      const id = actor === "po" ? pick : leaders.find((x) => `l:${x.leader}` === actor)?.terminal ?? "";
+      const id = idOf(actor);
       const tr = id ? turns[id] : null;
       if (!tr) return null;
-      const term = terms.find((x) => x.address === id) ?? (actor === "po" ? null : terms.find((x) => `l:${x.name}` === actor));
+      const term = termOf(actor, id);
       return { prompt: tr.prompt, stop: tr.stop, live: term ? (isBusy(term) ? "working" : "idle") : "" };
     };
     const pr = [];
     for (const list of Object.values(d.poReacts ?? {})) for (const x of Array.isArray(list) ? list : []) pr.push(x);
-    return reactModel(raw, { lr: d.reacts ?? [], pr, mine: reactMine(stored), turnOf });
+    const ctx = { lr: d.reacts ?? [], pr, mine: reactMine(stored), turnOf };
+    const work = new Map();
+    for (const [k, actors] of reactWork(raw, ctx)) work.set(k, actors.map((actor) => { const id = idOf(actor); return { actor, addr: termOf(actor, id)?.address ?? id }; }));
+    return { rx: reactModel(raw, ctx), work };
   }
 
   // #237: the person adds / removes their own reaction on a message (kept in REACT_KEY; never sent to any session).
@@ -8197,17 +8226,30 @@ export default class Inbox extends View {
   // The chips under a message: small gray pills (the emoji, plus a count above 1); the person's own has a thin accent border and a click on it takes it back,
   // a click on another's adds the person's own. null when the message has none.
   rxChips(t, e, v) {
-    const chips = v?.rx?.get(e.key);
-    if (!chips?.length) return null;
+    const chips = v?.rx?.get(e.key) ?? [], work = this.rxWorkPiece(t, e, v);
+    if (!chips.length && !work) return null;
     const id = tlId(e.key);
-    return h_flex().min_w(0).gap(4).flex_wrap().children(chips.map((x, i) => {
+    return h_flex().min_w(0).gap(4).flex_wrap().items_center().children(chips.map((x, i) => {
       const can = REACT_SET.includes(x.emoji);
       return div().id(`rx-${id}-${i}`).flex_none().px(6).h(fz(18)).rounded(9).flex().items_center().gap(3).bg(t.raised).border(1).border_color(x.mine ? t.working + "99" : t.border)
         .text_size(fz(11)).text_color(t.muted).when(can || x.mine, (el) => el.cursor_pointer().hover((z) => z.bg(t.hover))).on_mouse_down("left", stop)
         .on_click((_e, c) => { if (can) this.rxToggle(e, x.emoji, c); })
         .tooltip(x.mine ? "내 반응 빼기" : x.auto ? "자동으로 보인 상태(세션 활동에서 읽음)" : can ? "같은 반응 달기" : "리더가 단 반응")
         .child(x.emoji).when(x.count > 1, (el) => el.child(`${x.count}`));
-    }));
+    })).when(Boolean(work), (el) => el.child(work));
+  }
+  // #251: the step a session working on this message is at: [Korean text (workStep, else its running subagents), the full step line]; the first session with text wins.
+  rxWorkText(v, key) {
+    const ws = v?.rxWork?.get(key) ?? [], now = Date.now();
+    const rows = ws.map(({ addr }) => { const msg = addr ? String(this.steps?.get?.(addr)?.msg ?? "") : ""; return [workStep(msg) || (addr ? subSummary(subRunning(this.subs, addr, now)) : ""), stepLine(msg, 1e4)]; });
+    return rows.find((r) => r[0]) ?? rows.find((r) => r[1]) ?? ["", ""];
+  }
+  // #251: "⚙️ 작업 중" and that step (one short line, the full line on hover) after the chips while a session works on the message; it wraps under them when the row is full.
+  rxWorkPiece(t, e, v) {
+    if (!v?.rxWork?.get(e.key)?.length) return null;
+    const [text, full] = this.rxWorkText(v, e.key);
+    return h_flex().id(`rxw-${tlId(e.key)}`).flex_none().min_w(0).gap(5).items_center().tooltip(full || "작업 중").child(this.tag(t, "⚙️ 작업 중", "working"))
+      .when(Boolean(text), (el) => el.child(div().min_w(0).max_w(fz(320)).truncate().text_size(fz(11)).text_color(t.dim).child(text)));
   }
   // The picker under the message whose menu is open (right-click or the ☺ tool): the fixed set, one click each; Esc closes it.
   rxPicker(t, e) {
@@ -8687,14 +8729,16 @@ export default class Inbox extends View {
     const id = tlId(e.key);
     const live = this.liveOf(v);
     const st = msgStatus(th, live), err = st === "err" ? msgErr(th, live) : "";
-    const chip = st ? MSG_CHIP[st] : null;
+    let chip = st ? MSG_CHIP[st] : null;
     const n = th?.replies ?? 0;
     const mini = (w) => { const po = w === "po"; const col = po ? t.working : tint(t, w); return div().flex_none().size(fz(16)).rounded(4).bg(col + "33").flex().items_center().justify_center().text_size(fz(9.5)).font_semibold().text_color(col).child(po ? "중" : initial(shortName(w))); };
     const when = th?.last && n ? clock(th.last) : "";
     // the live work of the agents holding this message, while its thread is closed (an open thread shows their "···" rows at its end instead)
     const open = this.nav?.threadKind === "m" && this.nav?.thread === th?.key;
-    const typers = open ? [] : this.holdTypers(v, th);
+    const shown = Boolean(th?.root && v?.rxWork?.get(th.root.key)?.length); // #251: the message's own reaction row shows ⚙️ 작업 중 and the step: not twice
+    const typers = open || shown ? [] : this.holdTypers(v, th);
     const act = typers.length ? `작업 중… ${typers.map((x) => this.activityOf(x)).find(Boolean) ?? ""}`.trim() : "";
+    if (shown && st === "work") chip = null;
     const actEl = () => div().id(`rm-act-${id}`).min_w(0).truncate().text_size(fz(11)).text_color(t.dim).child(act);
     if (!chip && !n && !act) return div().id(`rm-${id}`).flex_none();
     const line = h_flex().id(`rm-${id}`).min_w(0).px(6).py(3).gap(6).items_center().rounded(6).cursor_pointer().on_mouse_down("left", stop)
@@ -8723,9 +8767,11 @@ export default class Inbox extends View {
     let chip = st ? MSG_CHIP[st] : null;
     const err = st === "err" ? msgErr(th, live) : "";
     const typers = this.holdTypers(v, th);
-    const act = typers.length ? `작업 중… ${typers.map((x) => this.activityOf(x)).find(Boolean) ?? ""}`.trim() : "";
+    let act = typers.length ? `작업 중… ${typers.map((x) => this.activityOf(x)).find(Boolean) ?? ""}`.trim() : "";
     let sent = q.quiet && q.names.length && (st || act || q.fwd) ? `${q.names.map(shortName).join(", ")} 에 전달됨` : "";
     if (sent && st === "eyes") { sent = `👀 ${sent}`; chip = null; } // the names say 전달됨 already
+    const mine = th?.mine === undefined ? (th?.kind === "m" ? th.root : null) : th?.mine;
+    if (mine && v?.rxWork?.get(mine.key)?.length) { act = ""; if (st === "work") chip = null; } // #251: that message's reaction row shows ⚙️ 작업 중 and the step
     if (!chip && !act && !sent) return null;
     return v_flex().id("thread-status").flex_none().pl((this.compact ? 8 : 14) + this.gutW() + (this.compact ? 8 : 10) - 6).pr(14).pt(2).gap(2)
       .child(h_flex().min_w(0).px(6).py(3).gap(6).items_center()
