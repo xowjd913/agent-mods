@@ -480,3 +480,26 @@ test("#179 the chat block still has no require() (it is copied verbatim into mai
   assert.equal(cut(MAIN), cut(cjs));
   assert.ok(!/require\(/.test(cut(MAIN)));
 });
+
+test("#253 an open thread takes a drop too: both thread views join the one composer and stop the event there", () => {
+  const drop = /\.on_drop\(\(ev, c\) => \{ try \{ c\.stop_propagation\(\); \} catch \{\} return this\.dropPics\(ev\?\.paths, c\); \}\)/;
+  const views = [...MAIN.matchAll(/return v_flex\(\)\.id\("thread-view"\)/g)].map((m) => m.index);
+  assert.equal(views.length, 2, "the two thread views (leader thread, channel thread)");
+  for (const at of views) {
+    const head = MAIN.slice(at, MAIN.indexOf("\n", MAIN.indexOf("\n", at) + 1));
+    assert.match(head, drop, "the handler sits on the thread view itself");
+    const body = MAIN.slice(at, at + 4000);
+    assert.match(body, /\.child\(this\.chatBox\(t, v, /, "the drop target holds the composer it fills");
+  }
+  const thread = MAIN.slice(views[0], views[0] + 200);
+  assert.doesNotMatch(thread, /s\.leader|lead-/, "no answer-box key: the drop lands in the open room's box");
+});
+
+test("#253 a drop in a thread fills the same box as the room's chat area", async () => {
+  const calls = [];
+  const d = desk(helper(calls), {});
+  d.draftRoom = "room-t";
+  await d.dropPics(["/x/t.pdf"], cx()); // the thread view's handler calls dropPics with no key
+  assert.equal(d.pics.length, 1);
+  assert.ok(d.pics[0].file);
+});
