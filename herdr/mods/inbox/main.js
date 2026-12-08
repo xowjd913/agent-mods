@@ -1001,9 +1001,9 @@ function reactMine(list) {
 }
 // entries: the room's timeline. ctx: {lr: [{leader, ms, emoji, op}] (leader files), pr: [{ms, emoji, op, pid}] (PO files), mine: reactMine(...),
 //   turnOf(actor): the session of actor "po" | "l:<leader>" as {prompt, stop (ms), live ("working" | "blocked" | "idle" | "" when unknown)} or null}.
-// -> Map(entry key -> [{emoji, count, mine?, auto?}]): the automatic ones first, then in the order they were added; a message with none is absent.
-function reactModel(entries, ctx = {}) {
-  const out = new Map();
+// The parts reactModel and reactWork share: the room's lines that can carry a reaction (list), the react lines applied (cells: entry key -> {by: Map(actor ->
+// Map(emoji -> auto)), off: Set(actor)}, made by cell(e)) and the automatic targets (auto: [{actor, key, open}], open = the turn is running = 👀, else ✅).
+function rxBase(entries, ctx = {}) {
   const list = (Array.isArray(entries) ? entries : []).filter((e) => e && e.key && !e.wait && e.who !== "sep" && e.who !== "more" && e.who !== "thread" && e.who !== "root-meta");
   const lastReply = new Map(); // "po" | "l:<leader>" -> the newest line of that actor (an auto-forward is none)
   const msgs = [];
@@ -1034,14 +1034,23 @@ function reactModel(entries, ctx = {}) {
   // 2. the automatic ones: only the newest message to each session (an older one was answered or passed over), and only a message that reached it
   const newest = new Map();
   for (const m of msgs) if (m.status === "sent") for (const a of actorsOf(m)) if (!newest.has(a) || (Number(m.ms) || 0) >= (Number(newest.get(a).ms) || 0)) newest.set(a, m);
+  const auto = [];
   for (const [actor, m] of newest) {
     const ms = Number(m.ms) || 0;
     const c = cell(m);
     const t = typeof ctx.turnOf === "function" ? ctx.turnOf(actor) : null;
     if (c.off.has(actor) || (lastReply.get(actor) ?? 0) > ms || !t || !((Number(t.prompt) || 0) >= ms - REACT_SLACK_MS)) continue; // none yet: no turn began after the message
     // Running: the live terminal status when it is known (a turn the person interrupted fires no Stop hook, the hook times alone would show 👀 forever), else the hook times.
-    const open = t.live ? t.live === "working" || t.live === "blocked" : (Number(t.prompt) || 0) > (Number(t.stop) || 0);
-    const emoji = open ? "👀" : "✅";
+    auto.push({ actor, key: m.key, open: t.live ? t.live === "working" || t.live === "blocked" : (Number(t.prompt) || 0) > (Number(t.stop) || 0) });
+  }
+  return { list, cells, cell, auto };
+}
+// -> Map(entry key -> [{emoji, count, mine?, auto?}]): the automatic ones first, then in the order they were added; a message with none is absent.
+function reactModel(entries, ctx = {}) {
+  const out = new Map();
+  const { list, cells, cell, auto } = rxBase(entries, ctx);
+  for (const { actor, key, open } of auto) {
+    const c = cells.get(key), emoji = open ? "👀" : "✅";
     if (!c.by.has(actor)) c.by.set(actor, new Map());
     if (!c.by.get(actor).has(emoji)) c.by.get(actor).set(emoji, true);
   }
@@ -1060,6 +1069,13 @@ function reactModel(entries, ctx = {}) {
     const arr = [...chips.values()].map((x) => ({ emoji: x.emoji, count: x.count, ...(x.mine ? { mine: true } : {}), ...(x.auto ? { auto: true } : {}) }));
     if (arr.length) out.set(key, [...arr.filter((x) => x.auto), ...arr.filter((x) => !x.auto)]);
   }
+  return out;
+}
+// #251: the sessions working on a message right now: Map(entry key -> [actor]) for each automatic target whose turn runs (where reactModel puts the automatic 👀,
+// also when the session's own 👀 stands in for it); a cleared, answered or ended one is absent. The desk draws "⚙️ 작업 중" and the step line next to its chips.
+function reactWork(entries, ctx = {}) {
+  const out = new Map();
+  for (const { actor, key, open } of rxBase(entries, ctx).auto) if (open) out.set(key, [...(out.get(key) ?? []), actor]);
   return out;
 }
 // What the person sent from the desk, one record per send (answer buttons, option chips and the chat box all go through deliver()):
@@ -1825,6 +1841,13 @@ function subRunning(map, addr, now = 0) {
   return raw.filter((r) => r && typeof r.id === "string" && r.id && r.state !== "done" && !(now - (Number(r.started) || 0) > SUB_RUN_TTL))
     .sort((a, b) => (Number(b.started) || 0) - (Number(a.started) || 0) || (a.id < b.id ? -1 : 1))
     .map((r) => ({ id: r.id, name: stepLine(r.desc, 40) || stepLine(r.type, 40) || ROLES.sub.label, task: stepLine(r.desc, SUB_TASK_MAX) || stepLine(r.type, SUB_TASK_MAX), started: Number(r.started) || 0 }));
+}
+// #251: the step text next to a message's "⚙️ 작업 중" chip: the first line of a status message, at most `max` characters ("…" when cut), and only when it has
+// Korean in it (the person reads short Korean; a raw English terminal line is not shown inline); "" otherwise.
+const WORK_STEP_MAX = 40;
+function workStep(msg, max = WORK_STEP_MAX) {
+  const s = stepLine(String(typeof msg === "string" ? msg : "").split("\n")[0], max);
+  return /[가-힣]/.test(s) ? s : "";
 }
 // The "working" rows of the team members and subagents of a room's leaders (the leaders' own rows come from typingNow): [{who: "m:<address>" | "s:<address>#<id>",
 // name, role, glyph, addr, label}]. A member counts while it is busy itself; a subagent while it runs (the hook records it per owning terminal).
@@ -2609,6 +2632,14 @@ function shellSendResult(r) {
   return { ok: false, why, detail };
 }
 // chat:end
+// #251: who works on a message, by the name the "@" menu shows: the leader's Korean name (leaderName), soloWords("중재자") for the PO.
+const workWho = (actor, term, memo) => (actor === "po" ? soloWords("중재자") : String(actor ?? "").startsWith("l:") ? leaderName(String(actor).slice(2), term, memo) : "");
+// #251: the chip: "⚙️ <name> 작업 중", two names at most ("외 n명" for the rest), plain "⚙️ 작업 중" when no name is known. Pure.
+function workChipText(whos) {
+  const n = [...new Set((whos ?? []).map((x) => String(x ?? "").trim()).filter(Boolean))];
+  const names = n.length > 2 ? `${n.slice(0, 2).join(", ")} 외 ${n.length - 2}명` : n.join(", ");
+  return names ? `⚙️ ${names} 작업 중` : "⚙️ 작업 중";
+}
 // #226: the collector prints a short form (inbox.cjs wire): this puts back, in place, what it left out. Only a missing field is filled, so data in
 // the full form (collect(), the tests) passes unchanged.
 function fillItem(it) {
@@ -3271,11 +3302,20 @@ function threadPreview(e) {
 const CLAUDE_STOP_MS = 15 * 1000, CLAUDE_EXIT_MS = 20 * 1000, CLAUDE_BACK_MS = 30 * 1000, CLAUDE_READY_MS = 30 * 1000, CLAUDE_POLL_MS = 500, CLAUDE_REMOTE_POLLS = 15; // #188: waits (Esc -> stopped, /exit -> shell, line -> claude back, back -> ready for /PO; the screen is read 1 s apart)
 const GONE_TTL_MS = 4000, GONE_TIMEOUT_MS = 3000, GONE_READS = 2; // #192: a PO terminal is read again after 4 s; a read of 3 s gives nothing; "Claude gone" must be seen twice in a row
 const STEP_TTL_MS = 4000, STEP_TIMEOUT_MS = 3000, SUB_EVERY = 3; // #171: the step line is read again after 4 s; a `hc get` that takes 3 s gives no line; subagents are read every 3rd status poll
+// #250: terminals() and spaces() are Live (herdr.d.ts): a read during render makes every change of them (a terminal title's spinner, about every
+// 0.8 s; a status) redraw the whole inbox at once, outside the SOFT_GAP_MS gap, and a draw still being built when the next change lands is cut off by
+// the host ("This view could not be re-rendered / interrupted"). So render reads the copies its view's hostPoll (a timer) keeps; timers and click
+// handlers read the host directly (a terminal just launched is there at once). Without a copy yet (the first draw, tests) render reads the host.
+const hostSnap = { on: false, terms: null, spaces: null };
+const termsNow = () => (hostSnap.on && hostSnap.terms ? hostSnap.terms : terminals());
+const spacesNow = () => (hostSnap.on && hostSnap.spaces ? hostSnap.spaces : spaces());
+// What a draw shows of the terminals: the title without its leading spinner glyph (sessionName), no selection. A redraw is asked only when it changes.
+const termsSig = (list) => JSON.stringify((list ?? []).map((t) => { const { selection, ...r } = t ?? {}; return { ...r, title: sessionName(r.title) }; }));
 const NEW_SPACE_OK = () => window()?.platform === "macos"; // the folder picker is osascript, so the "새 스페이스" button exists only on macOS
 // A notice says "터미널(<address>)" for a solo room (there is no PO there); every other notice keeps "PO(<address>)". The same for the few fixed phrases
 // the shared blocks use ("PO 터미널", "이 PO를", "PO가").
 const soloWords = (text) => {
-  let solo = false; try { solo = soloMode(terminals()); } catch {}
+  let solo = false; try { solo = soloMode(termsNow()); } catch {}
   return solo ? String(text).replace(/중재자\(([^)]*)\)/g, "터미널($1)").replace(/중재자 터미널/g, "터미널").replace(/이 중재자를/g, "이 터미널을").replace(/중재자가/g, "터미널이").replace(/중재자 입력칸/g, "터미널 입력칸").replace(/이 중재자의/g, "이 터미널의").replace(/중재자 화면/g, "터미널 화면") : text;
 };
 // What claude-account.cjs needs of a terminal (`hc get <t> --json`): the single CLAUDE_CONFIG_DIR= token of its argv env part (nothing else of
@@ -3571,13 +3611,13 @@ const namesMemo = () => { try { return shared(NAMES_KEY) ?? {}; } catch { return
 // The shown name of a leader (by hc name): live terminal, else remembered, else the hc name.
 function shortName(leader) {
   let list = [];
-  try { list = terminals() ?? []; } catch {}
+  try { list = termsNow() ?? []; } catch {}
   return leaderName(leader, list.find((t) => t.name === leader), namesMemo());
 }
 // Remember the live names (only changes are written).
 function rememberLeaders() {
   try {
-    const next = rememberNames(namesMemo(), terminals() ?? []);
+    const next = rememberNames(namesMemo(), termsNow() ?? []);
     if (next) setShared(NAMES_KEY, next);
   } catch {}
 }
@@ -3902,7 +3942,8 @@ export default class Inbox extends View {
     // row, the dots, a picture that finished loading) is seen here and the view goes back to the bottom. A held-back redraw is let go
     // once the selection / press is over.
     cx.timer.every(PIN_TICK_MS, (cx) => this.pinTick(cx));
-    cx.timer.every(AG_POLL_MS, (cx) => this.agPoll(cx)); // #250: the agent rows are read here, not in render (see agRows)
+    this.hostPoll(null); // #250: render reads these copies, never the Live lists (see hostSnap)
+    cx.timer.every(AG_POLL_MS, (cx) => { this.hostPoll(cx); this.agPoll(cx); }); // #250: the agent rows are read here, not in render (see agRows)
     cx.timer.every(MSG_TICK_MS, (cx) => { if (this.msg && Date.now() - this.msg.at >= MSG_MS) { this.msg = null; this.softNotify(cx); } });
     cx.timer.every(DIAG_FLUSH_MS, () => this.flushDiag());
     try { // #219: Up/Down for the open "@" / "/" menu through host key bindings (see MENU_BINDINGS); once per process, never from render
@@ -3924,7 +3965,7 @@ export default class Inbox extends View {
   // usage line of an account other than the default one; `dir` is that account's folder path (null = default), never anything read from it.
   loadAccounts(cx) {
     let list = [];
-    try { list = terminals() ?? []; } catch {}
+    try { list = termsNow() ?? []; } catch {}
     this.accts ??= new Map();
     const now = Date.now();
     const hubs = new Set();
@@ -3959,7 +4000,7 @@ export default class Inbox extends View {
   poAcct(pick) {
     if (!pick || pick === PO_OTHER || !this.accts) return null;
     let list = [];
-    try { list = terminals() ?? []; } catch {}
+    try { list = termsNow() ?? []; } catch {}
     const p = poList(list).find((x) => x.id === pick);
     const e = p ? this.accts.get(acctHubKey(p.address)) : null;
     return e?.label ? e : null;
@@ -4864,7 +4905,7 @@ export default class Inbox extends View {
     try {
       const f = focused();
       const here = (panes() ?? []).filter((p) => p.tab === f?.tab); // panes() lists every tab: only the one being shown
-      const d = dockTarget(here, f, terminals() ?? []);
+      const d = dockTarget(here, f, terminals() ?? []); // a click handler: the host now, not the draw's copy
       if (d.action === "focus") run("pane.focus", { pane: d.pane });
       else run("pane.split", { direction: "right", mod: "inbox", props: { mode: "pane" }, ...(d.pane ? { pane: d.pane } : {}) });
       if (this.windowed) { try { closeOverlay(safeProps().overlay); } catch {} }
@@ -5061,7 +5102,7 @@ export default class Inbox extends View {
 
   // The live terminal of a leader: by name first, else by the address its reports carry.
   terminalOf(s) {
-    const list = terminals() ?? [];
+    const list = termsNow() ?? [];
     return list.find((t) => t.name === s.leader) ?? list.find((t) => t.address === s.terminal) ?? null;
   }
 
@@ -5070,7 +5111,7 @@ export default class Inbox extends View {
   // card (kind and wait-link only), as the contract says.
   asks() {
     const out = [];
-    const list = terminals() ?? [];
+    const list = termsNow() ?? [];
     for (const term of list) {
       const kind = leaderWait(term);
       if (!kind) continue;
@@ -5204,9 +5245,9 @@ export default class Inbox extends View {
     const rows = keep.filter((e, i) => i >= keep.length - cap || e.waiting);
     const entries = groupTimeline(foldRuns(rows, (k) => this.foldOpen.has(k), (e) => this.isOpen(e.s, e.it))); // #171: old announcements of a leader fold into one line
     if (keep.length > rows.length) entries.unshift({ who: "more", key: `more|${pick}`, n: keep.length - rows.length, room: pick }); // the older entries not drawn
-    const rx = this.reactView(pick, raw, rstore, terms);
+    const { rx, work: rxWork } = this.reactView(pick, raw, rstore, terms); // #251: rxWork = the sessions working on a message now (entry key -> [{actor, addr}])
     return { terms, solo, tabs, pick, raw, shown, filter, who, choices, counts: filterCounts(scope, base), entries, threads, roots, msgModel, asks: asks.filter((a) => a.owner === pick), reports: reps.filter((r) => r.owner === pick),
-      rx, inb: solo ? null : { leaders, all: asks, alias, mineIn, poData } }; // #219: what the Inbox reads too (made once per frame here)
+      rx, rxWork, inb: solo ? null : { leaders, all: asks, alias, mineIn, poData } }; // #219: what the Inbox reads too (made once per frame here)
   }
 
   // Remembers that the person has the picked room's newest message on screen. Both the window and the dock show a room, so both
@@ -6406,7 +6447,7 @@ export default class Inbox extends View {
   }
 
   // ---- PO chat: the text goes to the PO's prompt through deliver(), the same path as a panel answer.
-  liveTerms() { try { return terminals() ?? []; } catch { return []; } }
+  liveTerms() { try { return termsNow() ?? []; } catch { return []; } }
 
   // Opens, updates or closes the box menu from the text before the cursor: the "/" command list (#212) when the first word is being typed, else the "@" leader list.
   syncMenu(c) {
@@ -7238,14 +7279,14 @@ export default class Inbox extends View {
   // ---- #219: the UI mode's navigation. A sidebar (Inbox, Agents, Channels) beside one body: a channel's room, the Agents panel or the Inbox view (this.nav).
   // The live (non-remote) spaces [{id, name}]; null when the host list cannot be read (then no channel is called disconnected).
   liveSpaces() {
-    try { return (spaces() ?? []).filter((s) => !s.machine).map((s) => ({ id: String(s.id), name: String(s.name ?? s.id) })); } catch { return null; }
+    try { return (spacesNow() ?? []).filter((s) => !s.machine).map((s) => ({ id: String(s.id), name: String(s.name ?? s.id) })); } catch { return null; }
   }
   // The ids of every space the host lists (remote machines' too), for the "스페이스 연결 안 됨" mark; null when the list cannot be read, or when the channel's PO runs
   // on another machine (its space cannot be checked here, so it is never called missing).
   spaceIds(ch, terms) {
     const remote = ch?.po && (terms ?? []).some((t) => poId(t) === ch.po && String(t.address ?? "").includes("/"));
     if (remote) return null;
-    try { const all = spaces(); return all ? all.map((s) => String(s.id)) : null; } catch { return null; }
+    try { const all = spacesNow(); return all ? all.map((s) => String(s.id)) : null; } catch { return null; }
   }
   // #219: is the open thread's room the room on screen, through the #192 alias (the same compare view() makes)?
   threadInRoom(terms, pick) {
@@ -7479,7 +7520,7 @@ export default class Inbox extends View {
   }
   // ---- #241: the 스페이스 section of the chat sidebar (the Herdr sidebar's spaces list, ported). Rows come from spaces() through spacelist.js.
   // The host's space list, or null when it cannot be read.
-  spList() { try { return spaces() ?? null; } catch { return null; } }
+  spList() { try { return spacesNow() ?? null; } catch { return null; } }
   // The rows on screen, every machine's (#243), each with the channel (from the sidebar's own channel rows) a click opens. Flat: the narrow list.
   spRows(f) { return spaceRows(this.spList(), f?.rows ?? null, anySpace); }
   // #243: the host's machines (name null = this computer), or [] when they cannot be read.
@@ -7698,6 +7739,20 @@ export default class Inbox extends View {
   // #250: built by agPoll (a timer), never in render: reading terminals()/agents()/panes() in render made every terminal change (a title spinner,
   // a status) redraw the whole inbox outside the SOFT_GAP_MS gap, and the host dropped the superseded draw ("This view could not be re-rendered").
   agRows() { return this.agCache ?? []; }
+  // #250: the copies of terminals() / spaces() render reads (hostSnap); a redraw is asked only when what a draw shows of them changed.
+  hostPoll(cx) {
+    if (cx && window()?.visible === false) return; // a hidden window draws nothing; the next poll after it shows again catches up
+    let terms = null, sp = null;
+    try { terms = terminals() ?? []; } catch {}
+    try { sp = spaces() ?? []; } catch {}
+    const sig = `${terms ? termsSig(terms) : ""}\n${sp ? JSON.stringify(sp) : ""}`;
+    if (terms) this.hTerms = terms;
+    if (sp) this.hSpaces = sp;
+    if (sig === this.hSig) return;
+    const first = this.hSig === undefined;
+    this.hSig = sig;
+    if (cx && !first) this.softNotify(cx);
+  }
   // The rows as drawn (the age as its label): a redraw is asked only when this changes.
   agSigOf(rows) { return rows.map((r) => [r.address, r.label, r.depth, r.lead, r.status, r.acct, agAge(r.age), r.space, r.spaceName, r.paneless].join("\u0001")).join("\n"); }
   agPoll(cx) {
@@ -7948,7 +8003,7 @@ export default class Inbox extends View {
     const po = room ? chatTarget(terms, [], room).po : null;
     let cwd = "";
     try {
-      const sp = ch?.space ? (spaces() ?? []).find((s) => !s.machine && String(s.id) === String(ch.space)) : null; // #226: the channel's space folder first
+      const sp = ch?.space ? (spacesNow() ?? []).find((s) => !s.machine && String(s.id) === String(ch.space)) : null; // #226: the channel's space folder first
       cwd = tplCwd({ spaceFolder: sp?.folder, poCwd: po ? (terms ?? []).find((t) => t.address === po)?.cwd : "", paneCwd: po ? (panes() ?? []).find((p) => p.terminal === po)?.cwd : "", roomFolder: room ? this.roomFolders.get(room) : "" });
     } catch {}
     const p = tplLaunchInput({ template: x, task, channel: ch, cwd, space: ch?.space || (room ? poSpaceId(terms, room) : "") });
@@ -8557,19 +8612,26 @@ export default class Inbox extends View {
   // #237: the reactions of the picked room's messages (reactModel) -> Map(entry key -> chips). The automatic 👀 / ✅ read each session's turn times (session.cjs, the hooks
   // of ANY terminal) and the live terminal status. The status alone cannot tell "answered" from "finished without a word", and the hook times alone show 👀 for ever after a
   // turn the person interrupted (no Stop hook fires), so the live status wins for "running" and the hook times say the rest. A terminal that is gone leaves the hook times.
+  // #251: also `work` (reactWork): entry key -> [{actor, addr}] of the sessions working on it now, addr = the live terminal (its hc step line is this.steps.get(addr)).
   reactView(pick, raw, stored, terms) {
-    if (!pick || !raw?.length) return new Map();
+    if (!pick || !raw?.length) return { rx: new Map(), work: new Map() };
     const d = this.data ?? {}, turns = d.turns ?? {}, leaders = d.leaders ?? [];
+    const idOf = (actor) => (actor === "po" ? pick : leaders.find((x) => `l:${x.leader}` === actor)?.terminal ?? "");
+    const termOf = (actor, id) => terms.find((x) => x.address === id) ?? (actor === "po" ? null : terms.find((x) => `l:${x.name}` === actor));
     const turnOf = (actor) => {
-      const id = actor === "po" ? pick : leaders.find((x) => `l:${x.leader}` === actor)?.terminal ?? "";
+      const id = idOf(actor);
       const tr = id ? turns[id] : null;
       if (!tr) return null;
-      const term = terms.find((x) => x.address === id) ?? (actor === "po" ? null : terms.find((x) => `l:${x.name}` === actor));
+      const term = termOf(actor, id);
       return { prompt: tr.prompt, stop: tr.stop, live: term ? (isBusy(term) ? "working" : "idle") : "" };
     };
     const pr = [];
     for (const list of Object.values(d.poReacts ?? {})) for (const x of Array.isArray(list) ? list : []) pr.push(x);
-    return reactModel(raw, { lr: d.reacts ?? [], pr, mine: reactMine(stored), turnOf });
+    const ctx = { lr: d.reacts ?? [], pr, mine: reactMine(stored), turnOf };
+    const work = new Map();
+    const memo = namesMemo();
+    for (const [k, actors] of reactWork(raw, ctx)) work.set(k, actors.map((actor) => { const id = idOf(actor), term = termOf(actor, id); return { actor, addr: term?.address ?? id, who: workWho(actor, term, memo) }; }));
+    return { rx: reactModel(raw, ctx), work };
   }
 
   // #237: the person adds / removes their own reaction on a message (kept in REACT_KEY; never sent to any session).
@@ -8581,17 +8643,31 @@ export default class Inbox extends View {
   // The chips under a message: small gray pills (the emoji, plus a count above 1); the person's own has a thin accent border and a click on it takes it back,
   // a click on another's adds the person's own. null when the message has none.
   rxChips(t, e, v) {
-    const chips = v?.rx?.get(e.key);
-    if (!chips?.length) return null;
+    const chips = v?.rx?.get(e.key) ?? [], work = this.rxWorkPiece(t, e, v);
+    if (!chips.length && !work) return null;
     const id = tlId(e.key);
-    return h_flex().min_w(0).gap(4).flex_wrap().children(chips.map((x, i) => {
+    return h_flex().min_w(0).gap(4).flex_wrap().items_center().children(chips.map((x, i) => {
       const can = REACT_SET.includes(x.emoji);
       return div().id(`rx-${id}-${i}`).flex_none().px(6).h(fz(18)).rounded(9).flex().items_center().gap(3).bg(t.raised).border(1).border_color(x.mine ? t.working + "99" : t.border)
         .text_size(fz(11)).text_color(t.muted).when(can || x.mine, (el) => el.cursor_pointer().hover((z) => z.bg(t.hover))).on_mouse_down("left", stop)
         .on_click((_e, c) => { if (can) this.rxToggle(e, x.emoji, c); })
         .tooltip(x.mine ? "내 반응 빼기" : x.auto ? "자동으로 보인 상태(세션 활동에서 읽음)" : can ? "같은 반응 달기" : "리더가 단 반응")
         .child(x.emoji).when(x.count > 1, (el) => el.child(`${x.count}`));
-    }));
+    })).when(Boolean(work), (el) => el.child(work));
+  }
+  // #251: the step a session working on this message is at: [Korean text (workStep, else its running subagents), the full step line]; the first session with text wins.
+  rxWorkText(v, key) {
+    const ws = v?.rxWork?.get(key) ?? [], now = Date.now();
+    const rows = ws.map(({ addr }) => { const msg = addr ? String(this.steps?.get?.(addr)?.msg ?? "") : ""; return [workStep(msg) || (addr ? subSummary(subRunning(this.subs, addr, now)) : ""), stepLine(msg, 1e4)]; });
+    return rows.find((r) => r[0]) ?? rows.find((r) => r[1]) ?? ["", ""];
+  }
+  // #251: "⚙️ 작업 중" and that step (one short line, the full line on hover) after the chips while a session works on the message; it wraps under them when the row is full.
+  rxWorkPiece(t, e, v) {
+    if (!v?.rxWork?.get(e.key)?.length) return null;
+    const [text, full] = this.rxWorkText(v, e.key);
+    const label = workChipText(v.rxWork.get(e.key).map((w) => w.who));
+    return h_flex().id(`rxw-${tlId(e.key)}`).flex_none().min_w(0).gap(5).items_center().tooltip(full || label.slice(3)).child(this.tag(t, label, "working"))
+      .when(Boolean(text), (el) => el.child(div().min_w(0).max_w(fz(320)).truncate().text_size(fz(11)).text_color(t.dim).child(text)));
   }
   // The picker under the message whose menu is open (right-click or the ☺ tool): the fixed set, one click each; Esc closes it.
   rxPicker(t, e) {
@@ -9071,14 +9147,16 @@ export default class Inbox extends View {
     const id = tlId(e.key);
     const live = this.liveOf(v);
     const st = msgStatus(th, live), err = st === "err" ? msgErr(th, live) : "";
-    const chip = st ? MSG_CHIP[st] : null;
+    let chip = st ? MSG_CHIP[st] : null;
     const n = th?.replies ?? 0;
     const mini = (w) => { const po = w === "po"; const col = po ? t.working : tint(t, w); return div().flex_none().size(fz(16)).rounded(4).bg(col + "33").flex().items_center().justify_center().text_size(fz(9.5)).font_semibold().text_color(col).child(po ? "중" : initial(shortName(w))); };
     const when = th?.last && n ? clock(th.last) : "";
     // the live work of the agents holding this message, while its thread is closed (an open thread shows their "···" rows at its end instead)
     const open = this.nav?.threadKind === "m" && this.nav?.thread === th?.key;
-    const typers = open ? [] : this.holdTypers(v, th);
+    const shown = Boolean(th?.root && v?.rxWork?.get(th.root.key)?.length); // #251: the message's own reaction row shows ⚙️ 작업 중 and the step: not twice
+    const typers = open || shown ? [] : this.holdTypers(v, th);
     const act = typers.length ? `작업 중… ${typers.map((x) => this.activityOf(x)).find(Boolean) ?? ""}`.trim() : "";
+    if (shown && st === "work") chip = null;
     const actEl = () => div().id(`rm-act-${id}`).min_w(0).truncate().text_size(fz(11)).text_color(t.dim).child(act);
     if (!chip && !n && !act) return div().id(`rm-${id}`).flex_none();
     const line = h_flex().id(`rm-${id}`).min_w(0).px(6).py(3).gap(6).items_center().rounded(6).cursor_pointer().on_mouse_down("left", stop)
@@ -9107,9 +9185,11 @@ export default class Inbox extends View {
     let chip = st ? MSG_CHIP[st] : null;
     const err = st === "err" ? msgErr(th, live) : "";
     const typers = this.holdTypers(v, th);
-    const act = typers.length ? `작업 중… ${typers.map((x) => this.activityOf(x)).find(Boolean) ?? ""}`.trim() : "";
+    let act = typers.length ? `작업 중… ${typers.map((x) => this.activityOf(x)).find(Boolean) ?? ""}`.trim() : "";
     let sent = q.quiet && q.names.length && (st || act || q.fwd) ? `${q.names.map(shortName).join(", ")} 에 전달됨` : "";
     if (sent && st === "eyes") { sent = `👀 ${sent}`; chip = null; } // the names say 전달됨 already
+    const mine = th?.mine === undefined ? (th?.kind === "m" ? th.root : null) : th?.mine;
+    if (mine && v?.rxWork?.get(mine.key)?.length) { act = ""; if (st === "work") chip = null; } // #251: that message's reaction row shows ⚙️ 작업 중 and the step
     if (!chip && !act && !sent) return null;
     return v_flex().id("thread-status").flex_none().pl((this.compact ? 8 : 14) + this.gutW() + (this.compact ? 8 : 10) - 6).pr(14).pt(2).gap(2)
       .child(h_flex().min_w(0).px(6).py(3).gap(6).items_center()
@@ -9400,8 +9480,9 @@ export default class Inbox extends View {
     const t0 = Date.now();
     this.rOpen = t0; // #181: breadcrumb: still set when the host cut this draw off (see pinTick)
     let out;
+    hostSnap.on = true; hostSnap.terms = this.hTerms ?? null; hostSnap.spaces = this.hSpaces ?? null; // #250: this draw reads its view's copies
     try { out = this.full(cx); }
-    catch (e) { this.rOpen = 0; this.diag(`render threw: ${cutHead(String(e?.stack ?? e?.message ?? e).replace(/\s+/g, " "), 400)} (text views so far=${this.tvN ?? 0})`); throw e; } // #183: say WHAT broke the draw (it is not a "cut off")
+    catch (e) { this.rOpen = 0; this.diag(`render threw: ${cutHead(String(e?.stack ?? e?.message ?? e).replace(/\s+/g, " "), 400)} (text views so far=${this.tvN ?? 0})`); throw e; } finally { hostSnap.on = false; hostSnap.terms = null; hostSnap.spaces = null; } // #183: say WHAT broke the draw (it is not a "cut off")
     this.rOpen = 0;
     const ms = Date.now() - t0;
     if (ms >= SLOW_DRAW_MS) this.diag(`slow draw: ${ms}ms building the view (script side; ${this.tvN ?? 0} text views so far)`); // evidence for the "interrupted" warning: how long the script takes per redraw
