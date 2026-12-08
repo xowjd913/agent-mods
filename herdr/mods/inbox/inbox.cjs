@@ -2005,12 +2005,21 @@ function timeline(room, leaders, says, mine, waits = [], now = 0) {
       const k = hookKey(x.text);
       const i = sentBy.findIndex((m, j) => !taken.has(j) && tlWindow(x.ms, Number(m.ms) || 0) && tlMatches(k, m));
       if (i >= 0) { taken.add(i); proven.add(sentBy[i]); if (x.pid && sentBy[i].to) about.set(x.pid, sentBy[i].to); if (x.fwd?.length) fwdOf.set(sentBy[i], x.fwd); continue; }
+      const from = x.from || hcSender(x.text);
+      if (from) { // #226: a leader's line the hub received as <hc from=...> that matched no report: the leader's own (an auto-forward is a status, see msgThreads), never "나"
+        const body = unwrapTags(x.text).trim();
+        const first = body.split("\n")[0].trim();
+        const auto = /^\[[^\]]*\]\s*자동 전달/.test(first);
+        const s = (leaders ?? []).find((l) => l.owner === room && l.s?.leader === from)?.s ?? { leader: from, items: [] };
+        out.push({ key: `hc|${x.ms}|${from}|${x.text}`, who: `l:${from}`, ms: Number(x.ms) || 0, ts: x.ts, s, leader: from, hc: true, it: { kind: auto ? "auto" : "say", ts: x.ts, ms: Number(x.ms) || 0, title: first, body: auto ? body.split("\n").slice(1).join("\n").trim() : body.replace(/^\[[^\]]*\]\s*/, "") } });
+        continue;
+      }
       out.push({ key: `me|${x.ms}|${x.text}`, who: "me", id: "", at: Number(x.ms) || 0, ms: Number(x.ms) || 0, ts: x.ts, text: unwrapTags(x.text), to: "", kind: "chat", status: "sent", typed: true, ...(x.imgs?.length ? { imgs: x.imgs } : {}), ...(x.files?.length ? { files: x.files } : {}), ...(x.fwd?.length ? { fwd: x.fwd } : {}) });
       continue;
     }
     out.push({ key: `po|${x.ms}|${x.text}`, who: "po", ms: Number(x.ms) || 0, ts: x.ts, text: unwrapTags(x.text), to: x.to || "", ...(!x.to && x.pid && about.get(x.pid) ? { about: about.get(x.pid) } : {}) });
   }
-  for (const x of mine ?? []) if (x.po === room) out.push({ key: `me|${x.ms}|${x.text}`, who: "me", id: x.id || "", at: Number(x.at ?? x.ms) || 0, ms: Number(x.ms) || 0, ts: x.ts, text: x.text, to: x.to || "", ...(x.tos?.length ? { tos: x.tos } : {}), kind: x.kind || "chat", status: proven.has(x) ? "sent" : liveStatus(x.status || "sent", x.at ?? x.ms, now), ...(x.imgs?.length ? { imgs: x.imgs } : {}), ...(x.files?.length ? { files: x.files } : {}), ...(fwdOf.get(x)?.length ? { fwd: fwdOf.get(x) } : {}) });
+  for (const x of mine ?? []) if (x.po === room) out.push({ key: `me|${x.ms}|${x.text}`, who: "me", id: x.id || "", at: Number(x.at ?? x.ms) || 0, ms: Number(x.ms) || 0, ts: x.ts, text: x.text, to: x.to || "", ...(x.tos?.length ? { tos: x.tos } : {}), kind: x.kind || "chat", ...(x.re ? { re: String(x.re) } : {}), status: proven.has(x) ? "sent" : liveStatus(x.status || "sent", x.at ?? x.ms, now), ...(x.imgs?.length ? { imgs: x.imgs } : {}), ...(x.files?.length ? { files: x.files } : {}), ...(fwdOf.get(x)?.length ? { fwd: fwdOf.get(x) } : {}) });
   // Two entries with the same key (the same text at the same ms) would share one element id: the later ones get a #n suffix.
   const used = new Map();
   for (const e of out) {
@@ -2040,7 +2049,7 @@ function chatRecord(rec, status, now = 0, seq = "") {
   if ((!text && !imgs.length && !files.length) || !rec?.po) return null;
   const ms = Number(now) || 0;
   const tos = [...new Set((Array.isArray(rec?.tos) ? rec.tos : []).map((x) => String(x ?? "")).filter(Boolean))].slice(0, 8); // every leader the line names (#58); `to` stays the first
-  return { id: `${ms}-${String(seq ?? "")}`, at: ms, ts: new Date(ms).toISOString(), ms, text, ...(imgs.length ? { imgs } : {}), ...(files.length ? { files } : {}), line: cutHead(cleanText(rec.line ?? text), 4000), to: String(rec.to ?? ""), ...(tos.length > 1 ? { tos } : {}), po: String(rec.po), kind: CHAT_KINDS.includes(rec.kind) ? rec.kind : "chat", ak: String(rec.ak ?? ""), status: CHAT_STATUS.includes(status) ? status : "failed" };
+  return { id: `${ms}-${String(seq ?? "")}`, at: ms, ts: new Date(ms).toISOString(), ms, text, ...(imgs.length ? { imgs } : {}), ...(files.length ? { files } : {}), line: cutHead(cleanText(rec.line ?? text), 4000), to: String(rec.to ?? ""), ...(tos.length > 1 ? { tos } : {}), po: String(rec.po), kind: CHAT_KINDS.includes(rec.kind) ? rec.kind : "chat", ak: String(rec.ak ?? ""), ...(rec.re ? { re: String(rec.re) } : {}), status: CHAT_STATUS.includes(status) ? status : "failed" };
 }
 // The list with record `id` set to `status` at `now` (null when there is no such record or it already has it).
 function setChatStatus(list, id, status, now = 0) {
@@ -2182,7 +2191,7 @@ function promptInput(screen) {
 const groupTimeline = (entries, gap = TL_GAP_MS) => (entries ?? []).map((e, i, a) => ({ ...e, head: i === 0 || a[i - 1].who !== e.who || e.ms - a[i - 1].ms > gap }));
 // Messages of a room that came after the person last opened it (`seen`, ms; 0/missing = never opened). The person's own lines and
 // the made-up "waiting" entry do not count (a waiting leader has its own count).
-const unreadCount = (entries, seen) => (entries ?? []).filter((e) => e.who !== "me" && !e.wait && e.ms > (Number(seen) || 0)).length;
+const unreadCount = (entries, seen) => (entries ?? []).filter((e) => e.who !== "me" && !e.wait && !e.hc && e.ms > (Number(seen) || 0)).length; // #226: a leader's <hc> copy (e.hc) is a hub "me" line: roomUnread never counts it either
 // #195: unreadCount(timeline(room, leaders, says, mine, waits, now), seen) without building the entries (the tabs of the other rooms are drawn on every
 // view()). Only the room's leader reports and the PO's own lines (not the person's: `me`) can be unread: the person's lines, the made-up "waiting" entry and
 // the session divider never count, so `mine`, `waits` and `now` do not matter. Same owner match, same de-duplication key as timeline().
@@ -3915,6 +3924,171 @@ function threadsRetime(threads, now) {
   return (threads ?? []).map((th) => (th.items.some((e) => made(e) && e.ms !== t)
     ? { ...th, items: th.items.filter((e) => !made(e)).concat(th.items.filter(made).map((e) => ({ ...e, ms: t }))) } : th));
 }
+// #226 (the Buzz model): the channel shows only the person's own messages; what the agents do about one attaches to it as flat replies (its thread).
+// A message's thread key: its desk record id, else a short hash of its timeline key (a line typed into the hub terminal has no id).
+function rootKeyOf(e) {
+  if (e?.id) return String(e.id);
+  const k = String(e?.key ?? "");
+  let h = 5381;
+  for (let i = 0; i < k.length; i++) h = ((h << 5) + h + k.charCodeAt(i)) | 0;
+  return `k${(h >>> 0).toString(36)}`;
+}
+// An auto-forward (자동 전달): the hub's note that a leader stopped without a report. A status of the thread, never a message of its own.
+const isAuto = (e) => e?.it?.kind === "auto";
+// #226: the short line of a Claude Code error in an agent's last words (an auto-forward's "핵심" line, a terminal's step line), "" when none. Only the
+// phrases Claude Code itself prints; a bare word "error" is not one (a leader may well write about errors).
+const AGENT_ERR_RE = /(API Error\b[^\n]*|^\s*Error:[^\n]*|\brate[ _-]?limit(?:ed| reached| exceeded)?\b[^\n]*|\busage limit\b[^\n]*|\blimit reached\b[^\n]*|\boverloaded(?:_error)?\b[^\n]*|authentication_error[^\n]*|Authentication required[^\n]*|Invalid API key[^\n]*|OAuth token (?:has expired|expired|revoked)[^\n]*|Please run \/login[^\n]*|Credit balance is too low[^\n]*|Request timed out[^\n]*|Retrying in \d+[^\n]*|\bECONNRESET\b[^\n]*|\bconnection error\b[^\n]*)/im;
+function agentError(text) {
+  const m = AGENT_ERR_RE.exec(String(text ?? ""));
+  return m ? cutHead(m[0].replace(/^[\s\-*•>]+/, "").trim(), 160) : "";
+}
+// What an auto-forward says the leader stopped at: it waits on the person (a decision / the final check) or not.
+const autoAsks = (it) => /\(추정:\s*(?:결정 필요|최종 확인 요청)\)/.test(`${it?.title ?? ""}\n${it?.body ?? ""}`);
+// #226: the room's threads by message. `entries` = the room timeline (timeline()), `chatLines` = the room's desk records (may not be in `entries` yet),
+// `seen` = {<thread key>: ms read}. Each of the person's messages is a root ("m"); the agents' lines attach to the message they answer:
+// - a line sent from inside a thread (`re` = the thread key) is a reply in that thread, and the agents it names answer there from now on;
+// - an answer / verify / choice to a leader goes to the thread that leader last spoke in;
+// - a leader's report goes to the newest message addressed to it (to, tos, the hub's forwards) before the report; a leader no message named yet that first
+//   speaks after the newest @-less message (one for the 중재자) was routed there by the 중재자, so it goes to that message too, and stays there;
+// - a 중재자 line goes to the message it answers (`about`), else the newest @-less message; the leaders it names or addresses answer there from now on;
+// - a leader line with no message before it goes to a thread of its own ("lead:<name>", kind "lead"); a 중재자 line with none stays in the channel.
+// Known limit: two messages to one leader before it answers: the answer goes to the second one.
+// -> [{key, kind: "m" | "lead", root (the person's entry, null for "lead"), lead, items (the root first), replies, repliers, last, unread, open, waiting,
+//      head, reports, auto ({it, ms, ask, err} of an auto-forward after the last reply), err (that error line), targets, holds (agents, "po" too, answering here now)}],
+// in the order of their roots. Items are the entries themselves (the same objects).
+function msgThreads(entries, chatLines = [], seen = {}) {
+  const list = [...(entries ?? [])];
+  const ids = new Set(list.filter((e) => e?.who === "me" && e.id).map((e) => e.id));
+  for (const x of chatLines ?? []) {
+    if (!x || (x.id && ids.has(x.id))) continue;
+    list.push({ key: `me|${x.ms}|${x.text}`, who: "me", id: x.id || "", at: Number(x.at ?? x.ms) || 0, ms: Number(x.ms) || 0, ts: x.ts, text: x.text, to: x.to || "", ...(x.tos?.length ? { tos: x.tos } : {}), kind: x.kind || "chat", ...(x.re ? { re: x.re } : {}), status: x.status || "sent" });
+  }
+  const sorted = list.map((e, i) => ({ e, i })).sort((a, b) => (Number(a.e.ms) || 0) - (Number(b.e.ms) || 0) || a.i - b.i).map((x) => x.e);
+  const leads = new Set(roomLeaders(sorted).map((x) => x.id));
+  const byKey = new Map(), order = [];
+  const openBy = new Map(); // agent ("po" = the 중재자) -> the thread it answers in now
+  const lastRoot = new Map(); // leader -> the thread it last spoke in
+  const spoke = new Map(); // leader -> ms of its newest line
+  const make = (key, kind, root, lead, ms) => { const th = { key, kind, root, lead, ms: Number(ms) || 0, items: [], targets: [] }; byKey.set(key, th); order.push(th); return th; };
+  const point = (who, th) => { const cur = byKey.get(openBy.get(who)); if (!cur || cur.ms <= th.ms) openBy.set(who, th.key); };
+  const targetsOf = (e) => [...new Set([e.to, ...(Array.isArray(e.tos) ? e.tos : []), ...(Array.isArray(e.fwd) ? e.fwd.map((x) => x?.to) : [])].filter(Boolean).map(String))];
+  const toHub = (e) => !e.to && !(Array.isArray(e.tos) && e.tos.length); // no @leader typed: the 중재자 took it (its forwards, fwd, are its own routing)
+  for (const e of sorted) {
+    const who = e?.who;
+    if (!e || who === "sep" || who === "more" || who === "fold") continue;
+    if (who === "me") {
+      const tg = targetsOf(e);
+      const re = e.re ? byKey.get(String(e.re)) : null;
+      if (re) {
+        re.items.push(e);
+        for (const x of tg) openBy.set(x, re.key);
+        if (re.kind === "lead") openBy.set(re.lead, re.key);
+        else if (toHub(e)) openBy.set("po", re.key);
+        continue;
+      }
+      if (["answer", "verify", "choice"].includes(e.kind) && e.to && byKey.get(lastRoot.get(e.to))) { byKey.get(lastRoot.get(e.to)).items.push(e); continue; }
+      const th = make(rootKeyOf(e), "m", e, "", e.ms);
+      th.items.push(e);
+      th.targets = tg;
+      for (const x of tg) openBy.set(x, th.key);
+      if (toHub(e) && e.kind !== "shell") openBy.set("po", th.key);
+      continue;
+    }
+    if (who === "po") {
+      const th = byKey.get(e.about ? openBy.get(e.about) : "") ?? byKey.get(openBy.get("po"));
+      if (!th) continue;
+      th.items.push(e);
+      if (e.to && leads.has(e.to)) openBy.set(e.to, th.key);
+      const text = String(e.text ?? "");
+      for (const l of leads) if (l !== e.to && text.includes(l)) point(l, th);
+      continue;
+    }
+    const lead = entryLeader(e);
+    if (!lead) continue;
+    let th = byKey.get(openBy.get(lead));
+    const hub = byKey.get(openBy.get("po"));
+    if (!th && hub && hub.ms <= (Number(e.ms) || 0) && !((spoke.get(lead) ?? -1) >= hub.ms)) { th = hub; openBy.set(lead, hub.key); } // routed by the 중재자
+    if (!th) th = byKey.get(`lead:${lead}`) ?? make(`lead:${lead}`, "lead", null, lead, e.ms);
+    th.items.push(e);
+    if (!e.wait) spoke.set(lead, Number(e.ms) || 0);
+    lastRoot.set(lead, th.key);
+  }
+  const holds = new Map();
+  for (const [who, k] of openBy) { const a = holds.get(k); if (a) a.push(who); else holds.set(k, [who]); }
+  const made = (e) => e.wait && String(e.key).startsWith("w|");
+  return order.map((th) => {
+    const since = Number(seen?.[th.key] ?? seen?.["*"]) || 0;
+    const rest = th.items.filter((e) => e !== th.root);
+    const real = rest.filter((e) => !made(e) && !isAuto(e));
+    const agent = real.filter((e) => e.who !== "me");
+    const lastReply = agent.length ? Math.max(...agent.map((e) => Number(e.ms) || 0)) : -1;
+    const autos = rest.filter((e) => isAuto(e) && (Number(e.ms) || 0) >= lastReply);
+    const au = autos[autos.length - 1];
+    const err = autos.map((e) => agentError(`${e.it.title}\n${e.it.body}`)).filter(Boolean).pop() ?? "";
+    const repliers = [];
+    for (const e of [...agent].reverse()) { const w = e.who === "po" ? "po" : entryLeader(e); if (w && !repliers.includes(w)) repliers.push(w); }
+    const reports = th.items.filter((e) => entryLeader(e));
+    let last = 0;
+    for (const e of th.items) if (!made(e) && !isAuto(e)) last = Math.max(last, Number(e.ms) || 0);
+    return {
+      ...th, replies: th.kind === "lead" ? Math.max(0, real.length - 1) : real.length, agentReplies: agent.length, repliers, last,
+      unread: agent.filter((e) => !e.hc && (Number(e.ms) || 0) > since).length,
+      open: th.items.filter((e) => e.waiting), waiting: th.items.find((e) => e.waiting)?.waiting ?? "",
+      head: [...reports].reverse().find((e) => e.it && e.it.kind !== "say" && e.it.kind !== "auto") ?? null, reports: reports.length,
+      auto: au ? { it: au.it, ms: Number(au.ms) || 0, ask: autoAsks(au.it), err } : null, err,
+      holds: holds.get(th.key) ?? [],
+    };
+  });
+}
+// #226: a message's status chip: "err" (⚠️ an agent answering it hit an error: the thread's auto-forward said so, or `live.err` has a line for an agent
+// answering here), "ask" (❓ a card waits on the person, or the auto-forward says the leader waits), "" (answered: replies clear the chips), "work" (⚙️ an
+// auto-forward came, or an agent answering here works: `live.working`), "eyes" (👀 delivered, nothing yet), else "". live = {working: Set, err: Map name -> line}.
+function msgStatus(th, live = {}) {
+  if (!th) return "";
+  const holds = th.holds ?? [];
+  if (th.err || holds.some((n) => live?.err?.get?.(n))) return "err";
+  if (th.open?.length || th.auto?.ask) return "ask";
+  if (th.auto) return "work";
+  if (th.agentReplies > 0) return "";
+  if (holds.some((n) => live?.working?.has?.(n))) return "work";
+  return th.kind === "m" && th.root?.status === "sent" ? "eyes" : "";
+}
+// The chip of a status: [emoji, label, colour key]; null for none.
+const MSG_CHIP = { err: ["⚠️", "오류", "blocked"], ask: ["❓", "답 기다림", "blocked"], work: ["⚙️", "작업 중", "working"], eyes: ["👀", "전달됨", "dim"] };
+// What a thread's error line tells the person to do.
+const MSG_ERR_HINT = "다시 보내기 또는 터미널 확인";
+// The error line of a thread to show (its own, else the live one of an agent answering there), "" for none.
+const msgErr = (th, live = {}) => th?.err || (th?.holds ?? []).map((n) => live?.err?.get?.(n)).find(Boolean) || "";
+// #226: the channel's rows in the Buzz model: each of the person's messages, then a "root-meta" row under it (the reply count, the repliers, the status);
+// a reply that waits on the person (a decision / verify card) stays in the channel as its own entry; a "lead" thread's lines collapse into one thread row
+// (threadRows' shape) after its newest line; anything in no thread is drawn as before. `threads` = msgThreads().
+function rootRows(entries, threads) {
+  const at = new Map();
+  for (const th of threads ?? []) for (const e of th.items) at.set(e.key, th);
+  const list = entries ?? [];
+  const lastAt = new Map();
+  list.forEach((e, i) => { const th = at.get(e?.key); if (th?.kind === "lead") lastAt.set(th.key, i); });
+  const out = [];
+  list.forEach((e, i) => {
+    const th = at.get(e?.key);
+    if (!th) { out.push(e); return; }
+    if (th.kind === "m") {
+      if (th.root && e.key === th.root.key) { out.push(e); out.push({ key: `rm|${th.key}`, who: "root-meta", thread: th, ms: Number(e.ms) || 0 }); return; }
+      if (e.waiting) out.push(e);
+      return;
+    }
+    if (e.waiting) out.push(e);
+    if (lastAt.get(th.key) === i) out.push({ key: `th|${th.lead}`, who: "thread", lead: th.lead, thread: th, ms: Number(e.ms) || 0 });
+  });
+  return out;
+}
+// #226: the agent a reply typed in a message's thread goes to: the newest replier ("" when that is the 중재자); with no reply yet, the leader the message
+// named (a "lead" thread: its leader), else "" (the 중재자).
+function msgReplyTo(th) {
+  const r = (th?.repliers ?? [])[0];
+  if (r) return r === "po" ? "" : r;
+  return th?.kind === "lead" ? th.lead : (th?.targets ?? [])[0] ?? "";
+}
 // A line that is a command, not a message to the leader: "!cmd" (#163 shell) or "/cmd" (slash command). It keeps its meaning inside a thread.
 const threadCommand = (text) => /^[!/]/.test(String(text ?? "").trim());
 // What a reply typed inside a leader's thread sends: "@<lead> <text>" (the PO passes it on), unchanged when it already starts with that mention or is a
@@ -4368,7 +4542,7 @@ module.exports = { PATH_CODE_LINK, pathSpans, pathUrl, pathFromUrl, linkPathsMd,
   // #219: edit, delete and archive of a channel
   CHANNEL_DESC_MAX, channelDesc, liveChannels, deletedRooms, updateChannel, channelMenuItems, updateChannelFile,
   // #219: leader threads in a channel
-  threadsOf, threadRows, threadSendText, threadCommand, threadsRetime, inboxThreads, inboxRowsOf, inboxOrder, inboxSplit, INBOX_PAST_MAX, inboxLive, threadSource, threadSourceLine, threadPreview,
+  threadsOf, threadRows, threadSendText, threadCommand, threadsRetime, msgThreads, msgStatus, msgErr, msgReplyTo, rootRows, rootKeyOf, isAuto, agentError, autoAsks, MSG_CHIP, MSG_ERR_HINT, inboxThreads, inboxRowsOf, inboxOrder, inboxSplit, INBOX_PAST_MAX, inboxLive, threadSource, threadSourceLine, threadPreview,
   // #219: the opened 완료 card without the repeated 핵심 line
   doneKey, doneParts };
 

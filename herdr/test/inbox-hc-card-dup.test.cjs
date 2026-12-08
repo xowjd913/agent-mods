@@ -15,7 +15,8 @@ const start = () => I.enrich({ leader: L, kind: "start", title: `[${L}] 시작`,
 const decision = () => I.enrich({ leader: L, kind: "decision", title: `[${L}] 결정 필요`, body: decBody, ts: iso(T0 + 8000), ms: T0 + 8000 });
 const room = (...items) => [{ owner: "devnotes", s: { leader: L, items } }];
 const hc = (ms, title, body) => ({ ts: iso(ms), ms, text: `<hc from="t1jj ${L}">[${L}] ${title}\n${body}</hc>`, me: true });
-const meOf = (tl) => tl.filter((e) => e.who === "me");
+// #226: an hc copy left visible is drawn as its leader's line (e.hc), never as "나"; count either
+const meOf = (tl) => tl.filter((e) => e.who === "me" || e.hc);
 
 test("hcMatch: 종류 줄·전체 글이 맞으면 2, 낱말만 겹치면 1, 아니면 0", () => {
   assert.equal(I.hcMatch(hc(T0, "결정 필요", decBody).text, decision()), 2);
@@ -37,7 +38,8 @@ test("timeline: 시작 보고가 없어도 결정 필요 원문은 종류 줄로
   const says = [hc(T0 + 2000, "시작", startBody), hc(T0 + 13000, "결정 필요", decBody)];
   const m = meOf(I.timeline("devnotes", room(decision()), says, [], [], T0 + 60000));
   assert.equal(m.length, 1);
-  assert.match(m[0].text, /\] 시작\n/);
+  assert.equal(m[0].who, `l:${L}`); // #226: the leftover copy is the leader's line, never "나"
+  assert.equal(m[0].it.title, `[${L}] 시작`);
 });
 
 test("timeline: 카드가 없는 시작 보고도 제 hc 줄을 가리고, 한 보고는 한 줄만 가린다", () => {

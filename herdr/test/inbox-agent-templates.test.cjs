@@ -133,7 +133,7 @@ test("#224 main.js 연결: 경로, 보내기의 한 갈래, @ 메뉴, Agents 패
   assert.match(mainSrc, /const AGENTS = \(\) => `\$\{appHome\(\)\}\/mods\/inbox\/agents\.cjs`, LAUNCH = \(\) => `\$\{appHome\(\)\}\/mods\/inbox\/agent-launch\.cjs`;/);
   const send = slice("  sendChat(c) {", "    let p, cmdLine = false;");
   assert.equal((send.match(/tplSend/g) ?? []).length, 1);
-  assert.ok(send.includes("if (!th && this.tplSend?.(v, known, c)) return;"));
+  assert.ok(send.includes("if (!th && !mt && this.tplSend?.(v, known, c)) return;"));
   assert.ok(slice("  syncMenu(", "\n  }\n").includes("const items = live ? this.tplItems?.(live, q, content.text, c) ?? live : [];"));
   assert.ok(mainSrc.includes(".child(this.tplSection(t, v, sel))"));
   const view = slice("// ---- #224: agent templates (view)", "// ---- #224 end (view) ----");

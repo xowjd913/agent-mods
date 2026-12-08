@@ -47,7 +47,8 @@ test("hcSender: <hc from=\"t1 lead-x\">의 마지막 낱말이 보낸 리더이�
 
 const leaders = (ms = ms0) => [{ owner: "p1", s: { leader: "lead-a", items: [{ kind: "done", title: "[lead-a] 설치 완료", head: "설치 완료", ts: new Date(ms).toISOString(), ms }] } }];
 const hook = (ms, from = "t1 lead-a", text = "[lead-a] 설치 완료: 확인해 주세요") => ({ ts: new Date(ms).toISOString(), ms, text: `<hc from="${from}">${text}</hc>`, me: true });
-const meCount = (tl) => tl.filter((e) => e.who === "me").length;
+// #226: an hc copy left visible is drawn as its leader's line (e.hc), never as "나"; count either
+const meCount = (tl) => tl.filter((e) => e.who === "me" || e.hc).length;
 
 test("timeline: 보고가 있으면 같은 리더의 <hc> 복사본은 내 말풍선으로 나오지 않는다", () => {
   const tl = I.timeline("p1", leaders(), [hook(ms0 + 2000)], [], [], ms0 + 9000);
@@ -59,6 +60,11 @@ test("timeline: 맞는 보고가 없거나 ±5분 밖이거나 다른 리더면 
   assert.equal(meCount(I.timeline("p1", [], [hook(ms0)], [], [], ms0 + 9000)), 1); // 보고 없음
   assert.equal(meCount(I.timeline("p1", leaders(), [hook(ms0 + 6 * 60000)], [], [], ms0 + 9e6)), 1); // 5분 밖
   assert.equal(meCount(I.timeline("p1", leaders(), [hook(ms0 + 1000, "t1 lead-b")], [], [], ms0 + 9000)), 1); // 다른 리더
+
+  // #226: the copy left over is the sending leader's line, never "나"
+  const left = I.timeline("p1", [], [hook(ms0)], [], [], ms0 + 9000).filter((e) => e.who !== "sep");
+  assert.equal(left.filter((e) => e.who === "me").length, 0);
+  assert.ok(left.some((e) => e.hc && e.who.startsWith("l:")));
 });
 
 test("timeline: 보고 하나는 복사본 한 줄만 덮고 두 번째 줄은 남는다", () => {

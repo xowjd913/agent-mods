@@ -227,7 +227,7 @@ const M = {
   roomVer: method("  roomVer(id, leaders, alias, solo) {", "  // A room's timeline, kept per room", GN, GV),
   roomTl: method("  roomTl(id, leaders, says, mineIn, wl, now, alias, solo) {", "  // roomTl's cache key", GN, GV),
   roomTlKey: method("  roomTlKey(id, leaders, mineIn, wl, now, alias, solo) {", "  // A room's threads", GN, GV),
-  roomThreads: method("  roomThreads(id, tlKey, entries, mineIn, sn) {", "\n  // The live terminal", GN, GV),
+  roomThreads: method("  roomThreads(id, tlKey, entries, mineIn, sn) {", "\n  // #226: a room's message threads", GN, GV),
   inboxThreads: method("  inboxThreads(v) {", "  // Is the window wide enough", GN, GV),
 };
 const inDesk = (f, chans, section) => ({ ...M, tlCache: new Map(), thCache: new Map(), vers: new WeakMap(), partVer: new Map(), dataGen: 1, data: { leaders: f.sums, po: {} },

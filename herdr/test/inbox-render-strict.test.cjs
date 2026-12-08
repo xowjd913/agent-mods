@@ -287,5 +287,80 @@ test("#226 thread follow: an open thread's list goes to its end when opened, aft
   d.tSeen = `${room}|0|`; // later, another row while the person scrolled back up
   d.render(cx);
   assert.equal(jumps.length, 2, "after that a new row does not pull a list read higher up");
-  assert.match(MAIN, /if \(th\) \{ this\.tSentAt = this\.sentAt2; this\.tJump = true; \}/, "a send from an open thread sets the thread's follow");
+  assert.match(MAIN, /if \(th \|\| mt\) \{ this\.tSentAt = this\.sentAt2; this\.tJump = true; \}/, "a send from an open thread sets the thread's follow");
+});
+
+// #226 (the Buzz model): the fixture's PO log starts with the person's own message (09:10); every later line of the leader answers it
+const rootOf = (v) => (v.roots ?? []).find((x) => x.kind === "m");
+
+test("#226 Buzz channel: only the person's message and its meta row (plus the card still waiting) are drawn; the replies sit in the thread", async () => {
+  const { d, cx, store } = await ready("main", WAITING);
+  store.set("inbox.po", "herdr-mods");
+  d.nav = { section: "channel", channel: "herdr-mods", thread: null };
+  const v = d.view();
+  const th = rootOf(v);
+  assert.ok(th, "the person's message is a thread root");
+  assert.ok(th.replies >= 3, `the leader's lines are its replies: ${th.replies}`);
+  assert.deepEqual(th.repliers.includes("lead-agent-templates"), true);
+  const who = v.entries.map((e) => e.who);
+  assert.ok(who.includes("me") && who.includes("root-meta"), `channel rows: ${who}`);
+  assert.ok(who.indexOf("root-meta") > who.indexOf("me"), "the meta row sits under the message");
+  const others = v.entries.filter((e) => e.who.startsWith("l:"));
+  assert.ok(others.every((e) => e.waiting), "a leader's line stays in the channel only while it waits on the person");
+  assert.ok(!v.entries.some((e) => e.hc || e.it?.kind === "auto"), "자동 전달 is never a channel row");
+  const metas = [];
+  const om = d.rootMeta.bind(d);
+  d.rootMeta = (...a) => { metas.push(a[1].key); return om(...a); };
+  d.render(cx);
+  assert.ok(metas.length >= 1, "the meta row is drawn");
+});
+
+test("#226 Buzz thread: a message's thread draws the message, the replies as messages, 자동 전달 as one muted line (never a bubble / 나)", async () => {
+  const { d, cx, store } = await ready("main", WAITING);
+  store.set("inbox.po", "herdr-mods");
+  d.nav = { section: "channel", channel: "herdr-mods", thread: null };
+  const th = rootOf(d.view());
+  d.openThread(th.key, cx, "m");
+  assert.equal(d.nav.threadKind, "m");
+  assert.equal(d.nav.thread, th.key);
+  assert.equal(d.nav.threadLead, "lead-agent-templates", "the input is pre-tagged with the newest replier");
+  const autos = [], mv = [];
+  const oa = d.autoRow.bind(d);
+  d.autoRow = (...a) => { autos.push(a[1].key); return oa(...a); };
+  const ov = d.msgThreadView.bind(d);
+  d.msgThreadView = (...a) => { mv.push(1); return ov(...a); };
+  const n = countBubbles(d);
+  const auto = [];
+  const ob = d.bubble;
+  d.bubble = (t, s, it, ...rest) => { if (it?.kind === "auto") auto.push(it); return ob(t, s, it, ...rest); };
+  d.render(cx);
+  assert.ok(mv.length >= 1, "the message thread view is drawn");
+  assert.ok(autos.length >= 1, `자동 전달 rows go through autoRow: ${autos.length}`);
+  assert.equal(auto.length, 0, "no 자동 전달 bubble");
+  assert.ok(n.v >= 1, "the leader's reports are drawn as its messages");
+  // the chip's x sends to the 중재자 instead; the thread still draws
+  d.nav = { ...d.nav, threadLead: "" };
+  d.render(cx);
+});
+
+test("#226 fix 9: a Claude Code error in an auto-forward is a short ⚠️ message from that agent with what to do; the root's chip turns ⚠️", async () => {
+  const { d, cx, store } = await ready("main", WAITING);
+  store.set("inbox.po", "herdr-mods");
+  d.nav = { section: "channel", channel: "herdr-mods", thread: null };
+  const v = d.view();
+  const t = {};
+  const rows = [];
+  const of = d.flatRow.bind(d);
+  d.flatRow = (...a) => { rows.push(a[1]); return of(...a); };
+  const e = { key: "hc|err", who: "l:lead-agent-templates", leader: "lead-agent-templates", hc: true, head: true, ms: 1, it: { kind: "auto", title: "[lead-agent-templates] 자동 전달", body: "- 핵심: API Error: 529 overloaded_error" } };
+  d.entryRow(t, e, v, cx);
+  assert.ok(rows.some((k) => String(k).startsWith("au-")), "the error is drawn as the agent's own row");
+  const ok = { ...e, key: "hc|ok", it: { kind: "auto", title: "[lead-agent-templates] 자동 전달", body: "- 핵심: still on it" } };
+  rows.length = 0;
+  d.entryRow(t, ok, v, cx);
+  assert.equal(rows.length, 0, "a plain auto-forward is one muted line, not a message row");
+  // the root's meta row with an error reply
+  const th = { ...rootOf(v), err: "API Error: 529 overloaded_error" };
+  d.entryRow(t, { key: `rm|${th.key}`, who: "root-meta", thread: th, ms: th.ms }, v, cx);
+  assert.match(MAIN, /MSG_ERR_HINT = "다시 보내기 또는 터미널 확인"/);
 });
