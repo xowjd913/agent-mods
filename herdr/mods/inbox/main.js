@@ -2994,6 +2994,34 @@ function msgThreads(entries, chatLines = [], seen = {}) {
   const point = (who, th) => { const cur = byKey.get(openBy.get(who)); if (!cur || cur.ms <= th.ms) openBy.set(who, th.key); };
   const targetsOf = (e) => [...new Set([e.to, ...(Array.isArray(e.tos) ? e.tos : []), ...(Array.isArray(e.fwd) ? e.fwd.map((x) => x?.to) : [])].filter(Boolean).map(String))];
   const toHub = (e) => !e.to && !(Array.isArray(e.tos) && e.tos.length); // no @leader typed: the 중재자 took it (its forwards, fwd, are its own routing)
+  // #250: the issue / PR numbers a line names (#N, .../issues/N, .../pull/N).
+  const refsIn = (s) => [...String(s ?? "").matchAll(/(?:#|\/(?:issues|pull)\/)(\d{1,6})(?!\d)/g)].map((m) => m[1]);
+  const textOf = (e) => (e.it ? `${e.it.title ?? ""}\n${e.it.body ?? ""}\n${e.it.link ?? ""}` : String(e.text ?? ""));
+  const refsCache = new Map(); // thread key -> [items counted, Set of refs]
+  const threadRefs = (th) => {
+    let c = refsCache.get(th.key);
+    if (!c) { c = [0, new Set()]; refsCache.set(th.key, c); }
+    for (; c[0] < th.items.length; c[0]++) for (const r of refsIn(textOf(th.items[c[0]]))) c[1].add(r);
+    return c[1];
+  };
+  // #250: a leader's formal report (not a say, an auto-forward or a raw <hc> line) whose link is an issue / PR that the thread it answers in now never
+  // named, while an older thread of this leader (it spoke there, or the message was handed to it) did: the report belongs to that older thread (the
+  // person asked about the next task in a new message, and the report on the previous one is no answer to it). Only the link counts: a body often names
+  // the previous number too ("#250과 따로 #251"). `th` keeps answering the new message (openBy is not moved).
+  const reportHome = (e, lead, th) => {
+    if (!th || !e.it || e.hc || isAuto(e) || e.it.kind === "say") return null;
+    const want = refsIn(e.it.link);
+    if (!want.length) return null;
+    const here = threadRefs(th);
+    if (want.some((r) => here.has(r))) return null;
+    for (let i = order.length - 1; i >= 0; i--) {
+      const o = order[i];
+      if (o === th || !(o.targets.includes(lead) || o.items.some((x) => entryLeader(x) === lead))) continue;
+      const refs = threadRefs(o);
+      if (want.some((r) => refs.has(r))) return o;
+    }
+    return null;
+  };
   for (const e of sorted) {
     const who = e?.who;
     if (!e || who === "sep" || who === "more" || who === "fold") continue;
@@ -3016,7 +3044,9 @@ function msgThreads(entries, chatLines = [], seen = {}) {
       continue;
     }
     if (who === "po") {
-      const th = byKey.get(e.about ? openBy.get(e.about) : "") ?? byKey.get(openBy.get("po"));
+      // #250: a 중재자 line about a leader whose newest report went elsewhere (reportHome) follows that report, not the leader's open thread.
+      const ob = e.about ? byKey.get(openBy.get(e.about)) : null, lr = e.about ? byKey.get(lastRoot.get(e.about)) : null;
+      const th = (lr && ob && lr !== ob && (spoke.get(e.about) ?? -1) >= ob.ms ? lr : ob) ?? byKey.get(openBy.get("po"));
       if (!th) continue;
       th.items.push(e);
       if (e.to && leads.has(e.to)) openBy.set(e.to, th.key);
@@ -3034,6 +3064,7 @@ function msgThreads(entries, chatLines = [], seen = {}) {
     // reports follow, else (4) its own "lead:<name>" thread.
     if (!th && hub && hub.ms <= (Number(e.ms) || 0) && (Number(e.ms) || 0) - hub.ms <= HUB_ROUTE_MS && !((spoke.get(lead) ?? -1) >= hub.ms)) { th = hub; openBy.set(lead, hub.key); } // routed by the 중재자
     if (!th) th = byKey.get(`lead:${lead}`) ?? make(`lead:${lead}`, "lead", null, lead, e.ms);
+    th = reportHome(e, lead, th) ?? th;
     th.items.push(e);
     if (!e.wait) spoke.set(lead, Number(e.ms) || 0);
     lastRoot.set(lead, th.key);
@@ -3303,6 +3334,7 @@ const MSG_TICK_MS = 500; // how often the notice is checked for expiry
 const DRAFT_TICK_MS = 250, DRAFT_SAVE_MS = 600, DRAFT_WAIT_MS = 3000, DRAFT_BEAT_MS = 10000, DRAFT_FOCUS_WAIT_MS = 5000, DRAFT_NOW = 1;
 const DRAFT_TEXT_MAX = 6000, DRAFT_TOTAL_MAX = 20000, DRAFT_PARTS_MAX = 64; // the helper's caps (inbox.cjs): per room and in all, the first rooms listed win
 const DRAFT_ARG_MAX = 3000; // #147: a snapshot longer than this goes to the helper in pieces of this size (Windows: ~32K per command line, each quote can cost 4 characters)
+const AG_POLL_MS = 1000; // #250: how often the chat sidebar's agent rows are read (outside render)
 const PIN_TICK_MS = 250; // how often the timeline checks that it still sits at the newest
 const LOAD_REDRAW_MS = 25000; // an unchanged load still redraws this often (the "5분 전" clocks)
 
@@ -3870,6 +3902,7 @@ export default class Inbox extends View {
     // row, the dots, a picture that finished loading) is seen here and the view goes back to the bottom. A held-back redraw is let go
     // once the selection / press is over.
     cx.timer.every(PIN_TICK_MS, (cx) => this.pinTick(cx));
+    cx.timer.every(AG_POLL_MS, (cx) => this.agPoll(cx)); // #250: the agent rows are read here, not in render (see agRows)
     cx.timer.every(MSG_TICK_MS, (cx) => { if (this.msg && Date.now() - this.msg.at >= MSG_MS) { this.msg = null; this.softNotify(cx); } });
     cx.timer.every(DIAG_FLUSH_MS, () => this.flushDiag());
     try { // #219: Up/Down for the open "@" / "/" menu through host key bindings (see MENU_BINDINGS); once per process, never from render
@@ -7390,7 +7423,7 @@ export default class Inbox extends View {
         .child(h_flex().id("ch-fold").flex_1().min_w(0).h_full().gap(4).items_center().rounded(6).cursor_pointer().on_mouse_down("left", stop).hover((s) => s.bg(t.hover))
           .on_click((_e, c) => { this.chFold = !this.chFold; c.notify(); }).tooltip("채널 목록 접기/펼치기") // #225: the fold toggle is the left part only, so "+" never toggles it
           .child(svg(ICON(this.chFold ? "chevron-right" : "chevron-down")).size(fz(12)).text_color(t.dim).flex_none())
-          .child(div().text_size(fz(12)).font_semibold().text_color(t.muted).child("채널")))
+          .child(div().text_size(fz(12.5)).font_bold().text_color(t.foreground).child("채널")))
         .child(this.iconBtn(t, "ch-add", ICON("plus"), "새 채널 만들기 (이름과 스페이스만 정합니다)", (c) => this.openChDlg(c), { box: 22, size: 13 })))
       .children(f.chans.filter((x) => !this.chFold || x.c.id === f.sel?.id).map((x) => withMenu(x.c, x.st, x.gone)))
       .when(f.nKept > 0, (el) => el.child(this.archiveBar(t, { n: f.nKept, open: f.archOpen }, "row")))
@@ -7527,7 +7560,7 @@ export default class Inbox extends View {
       .child(h_flex().id("sp-fold").flex_1().min_w(0).h_full().gap(4).items_center().rounded(6).cursor_pointer().on_mouse_down("left", stop).hover((s) => s.bg(t.hover))
         .on_click((_e, c) => { this.spFold = !this.spFold; c.notify(); }).tooltip("스페이스 목록 접기/펼치기")
         .child(svg(ICON(this.spFold ? "chevron-right" : "chevron-down")).size(fz(12)).text_color(t.dim).flex_none())
-        .child(div().text_size(fz(12)).font_semibold().text_color(t.muted).child("스페이스")))
+        .child(div().text_size(fz(12.5)).font_bold().text_color(t.foreground).child("스페이스")))
       .child(this.iconBtn(t, "sp-add", ICON("plus"), "새 스페이스 만들기", (c) => { this.spaceNew(); c.notify(); }, { box: 22, size: 13 }));
     const row = (r) => this.spWithMenu(t, r, this.spRow(t, r), false);
     const rule = this.navRule(t);
@@ -7662,7 +7695,22 @@ export default class Inbox extends View {
   // ---- #242: the 실행 중인 에이전트 section of the chat sidebar (the Herdr sidebar's agents list, ported from agent-groups). Rows come from
   // terminals() through agenttree.js, grouped by space; the narrow sidebar draws none of it.
   // The rows on screen, built once per render: every live agent-like terminal (PO, leaders, reporting programs) and its live children.
-  agRows() {
+  // #250: built by agPoll (a timer), never in render: reading terminals()/agents()/panes() in render made every terminal change (a title spinner,
+  // a status) redraw the whole inbox outside the SOFT_GAP_MS gap, and the host dropped the superseded draw ("This view could not be re-rendered").
+  agRows() { return this.agCache ?? []; }
+  // The rows as drawn (the age as its label): a redraw is asked only when this changes.
+  agSigOf(rows) { return rows.map((r) => [r.address, r.label, r.depth, r.lead, r.status, r.acct, agAge(r.age), r.space, r.spaceName, r.paneless].join("\u0001")).join("\n"); }
+  agPoll(cx) {
+    if (this.narrow || window()?.visible === false) return; // the narrow sidebar draws no agent rows; a hidden window needs none
+    let rows = [];
+    try { rows = this.agBuild(); } catch (e) { this.diag(`agent tree: build failed: ${cutHead(String(e?.message ?? e), 120)}`); return; }
+    const sig = this.agSigOf(rows);
+    this.agCache = rows;
+    if (sig === this.agSig) return;
+    this.agSig = sig;
+    this.softNotify(cx);
+  }
+  agBuild() {
     let terms = [], sp = [], ag = null, pn = null;
     try { terms = terminals() ?? []; } catch {}
     try { sp = spaces() ?? []; } catch {}
@@ -7685,7 +7733,7 @@ export default class Inbox extends View {
       .child(h_flex().id("ag-fold").flex_1().min_w(0).h_full().gap(4).items_center().rounded(6).cursor_pointer().on_mouse_down("left", stop).hover((s) => s.bg(t.hover))
         .on_click((_e, c) => { this.agFold = !this.agFold; c.notify(); }).tooltip("실행 중인 에이전트 목록 접기/펼치기")
         .child(svg(ICON(this.agFold ? "chevron-right" : "chevron-down")).size(fz(12)).text_color(t.dim).flex_none())
-        .child(div().text_size(fz(12)).font_semibold().text_color(t.muted).child("실행 중인 에이전트"))
+        .child(div().text_size(fz(12.5)).font_bold().text_color(t.foreground).child("실행 중인 에이전트"))
         .when(rows.length > 0, (el) => el.child(div().flex_none().text_size(fz(10.5)).text_color(t.dim).child(String(rows.length)))));
     const rule = this.navRule(t);
     if (this.agFold) return [rule, head];
@@ -7693,7 +7741,7 @@ export default class Inbox extends View {
       // #243: the space's own badge (the same color and letter as in the 스페이스 list) ties the group to its space
       h_flex().id(`ag-sp-${g.space}`).flex_none().h(fz(24)).px(8).mt(4).gap(6).items_center().min_w(0)
         .child(this.spBadge(t, { id: g.space, name: g.name }, fz(16)))
-        .child(div().flex_1().min_w(0).truncate().text_size(fz(11)).font_semibold().text_color(t.muted).child(g.name)),
+        .child(div().flex_1().min_w(0).truncate().text_size(fz(11)).font_semibold().text_color(t.foreground).child(g.name)),
       ...g.rows.map((r) => this.agWithMenu(t, r)),
     ])];
   }

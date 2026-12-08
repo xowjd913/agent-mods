@@ -1429,6 +1429,19 @@ test("#242 실행 중인 에이전트 section: grouped rows draw on the single-u
     d.onSize(1400, cx);
     d.narrow = false;
     const drawn = () => log.filter((x) => /^ag-/.test(x.id ?? "")).map((x) => x.id);
+    // #250: render reads no live host list: the rows come from agPoll (a timer)
+    d.agCache = null;
+    d.agSig = undefined;
+    log.length = 0;
+    d.render(cx);
+    assert.deepEqual(drawn(), ["ag-head", "ag-fold"], "no poll yet: the header only");
+    let asks = 0;
+    const soft = d.softNotify.bind(d);
+    d.softNotify = (c) => { asks++; soft(c); };
+    d.agPoll(cx);
+    assert.equal(asks, 1, "the first poll asks for a redraw");
+    d.agPoll(cx);
+    assert.equal(asks, 1, "the same rows ask for none");
     log.length = 0;
     d.render(cx);
     assert.deepEqual(drawn(), ["ag-head", "ag-fold", `ag-sp-${SP}`, "ag-1:po", "ag-t1kn", "ag-t9", "ag-sp-sp-other", "ag-t5"], "spaces in index order, PO first, children under their parent");
@@ -1438,6 +1451,19 @@ test("#242 실행 중인 에이전트 section: grouped rows draw on the single-u
     assert.ok(log.some((x) => (x.texts ?? []).includes("└")), "the tree line");
     const rows = d.agRows();
     assert.deepEqual(rows.map((r) => [r.address, r.depth, r.lead, r.status, r.paneless]), [["1:po", 0, "", "idle", false], ["t1kn", 1, "└", "idle", false], ["t9", 2, " └", "working", true], ["t5", 0, "", "done", false]]);
+    // a terminal's title changing (a spinner) is no row change; its status is, and only the next poll sees it
+    const t9 = terms.find((x) => x.address === "t9");
+    t9.title = "✳ 개발";
+    d.agPoll(cx);
+    assert.equal(asks, 1, "a title-only change asks for no redraw");
+    t9.status = "idle";
+    assert.equal(d.agRows().find((r) => r.address === "t9").status, "working", "render keeps the polled rows");
+    d.agPoll(cx);
+    assert.equal(asks, 2, "a status change asks for one redraw");
+    assert.equal(d.agRows().find((r) => r.address === "t9").status, "idle");
+    t9.status = "working";
+    d.agPoll(cx);
+    d.softNotify = soft;
     // fold: the header stays, the rows go
     d.agFold = true;
     log.length = 0;
