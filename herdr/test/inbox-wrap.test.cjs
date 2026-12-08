@@ -7,6 +7,18 @@ const path = require("node:path");
 const I = require("../mods/inbox/inbox.cjs");
 
 const MAIN = fs.readFileSync(path.join(__dirname, "../mods/inbox/main.js"), "utf8").replace(/\r\n/g, "\n");
+// #241: the real spacelist.js (an ES module with no imports) for the main.js loaders below: its exports turned into one object
+const SPACELIST = (() => {
+  const s = fs.readFileSync(path.join(__dirname, "../mods/inbox/spacelist.js"), "utf8");
+  const names = [...s.matchAll(/^export (?:const|function) (\w+)/gm)].map((m) => m[1]);
+  return new Function(`"use strict";\n${s.replace(/^export /gm, "")}\nreturn { ${names.join(", ")} };`)();
+})();
+// #242: the real agenttree.js (an ES module with no imports), loaded the same way
+const AGENTTREE = (() => {
+  const s = fs.readFileSync(path.join(__dirname, "../mods/inbox/agenttree.js"), "utf8");
+  const names = [...s.matchAll(/^export (?:const|function) (\w+)/gm)].map((m) => m[1]);
+  return new Function(`"use strict";\n${s.replace(/^export /gm, "")}\nreturn { ${names.join(", ")} };`)();
+})();
 const ROOT = "/app";
 const PIC = `${ROOT}/data/inbox/img/ab12.png`;
 
@@ -445,11 +457,13 @@ function loadInbox(over = {}) {
   class View {}
   const mods = {
     "gpui-kit": { View, div: chain, svg: chain, image: chain },
+    "./spacelist.js": SPACELIST,
+    "./agenttree.js": AGENTTREE,
     "./newspace.js": { newSpaceArgs: () => null, PICK_FOLDER: [] },
     "gpui-base": { v_flex: chain, h_flex: chain, InputState: chain, Input: chain, TextareaState: chain, Textarea: chain, TextView: chain, ScrollHandle: chain, ...over.base },
     herdr: { theme: () => ({}), exec: () => Promise.resolve({ code: 0, stdout: "" }), appHome: () => "/nonexistent-app-home", checking: () => false, window: chain, run: chain, hc: () => Promise.resolve({}),
       terminals: () => [], panes: () => [], focused: () => null, setBadge: () => {}, shared: () => undefined, setShared: () => {}, props: () => ({ mode: "window" }),
-      openOverlay: () => {}, closeOverlay: () => {}, watchFolder: () => {}, pickFiles: () => Promise.resolve([]), ...over.herdr },
+      openOverlay: () => {}, closeOverlay: () => {}, watchFolder: () => {}, pickFiles: () => Promise.resolve([]), spaces: () => [], machines: () => [], ...over.herdr },
   };
   let src = MAIN.replace(/^import \{([^}]*)\} from "([^"]+)";/gm, (_m, names, mod) => `const {${names}} = __mods[${JSON.stringify(mod)}];`);
   src = src.replace("export default class Inbox", "class Inbox") + "\nreturn Inbox;";

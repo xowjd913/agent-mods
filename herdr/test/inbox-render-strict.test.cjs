@@ -12,6 +12,18 @@ const path = require("node:path");
 const { execFileSync } = require("node:child_process");
 
 const MAIN = fs.readFileSync(path.join(__dirname, "../mods/inbox/main.js"), "utf8");
+// #241: the real spacelist.js (an ES module with no imports) for the main.js loaders below: its exports turned into one object
+const SPACELIST = (() => {
+  const s = fs.readFileSync(path.join(__dirname, "../mods/inbox/spacelist.js"), "utf8");
+  const names = [...s.matchAll(/^export (?:const|function) (\w+)/gm)].map((m) => m[1]);
+  return new Function(`"use strict";\n${s.replace(/^export /gm, "")}\nreturn { ${names.join(", ")} };`)();
+})();
+// #242: the real agenttree.js (an ES module with no imports), loaded the same way
+const AGENTTREE = (() => {
+  const s = fs.readFileSync(path.join(__dirname, "../mods/inbox/agenttree.js"), "utf8");
+  const names = [...s.matchAll(/^export (?:const|function) (\w+)/gm)].map((m) => m[1]);
+  return new Function(`"use strict";\n${s.replace(/^export /gm, "")}\nreturn { ${names.join(", ")} };`)();
+})();
 const ROOT = path.join(__dirname, ".."); // appHome(): HELPER() = <ROOT>/mods/inbox/inbox.cjs
 const FIX = path.join(__dirname, "fixtures/render-herdr-mods");
 // The collector runs sealed off from this PC: an empty HOME (no ~/.herdr-inbox, no ~/.claude) and the fixture's own profile (preset "po", the
@@ -46,6 +58,9 @@ function el(tag, log) {
         if (k === "child" && typeof args[0] === "string") (st.texts ??= []).push(args[0]); // the plain text children, for tests that read what was drawn
         if (k === "id") st.id = String(args[0]);
         if (HELD.has(k)) st[k] = args[0]; // #233: the keyboard hooks, for tests that call them as the runtime would
+        if ((k === "on_mouse_down" || k === "on_mouse_up") && typeof args[0] === "string") (st.mouse ??= {})[`${k}:${args[0]}`] = args[1]; // #243: the row's mouse handlers
+        if (k === "on_mouse_move") (st.mouse ??= {}).move = args[0];
+        if (k === "on_click") st.click = args[0]; // #243: a button's click, for tests that press it
         args.forEach(adopt);
         return p;
       };
@@ -70,7 +85,7 @@ const execCut = { n: null }; // #226: when set, the collector's stdout reaches l
 const execDir = { dir: null }; // #226: when set, the collector reads this inbox folder instead of the fixture (the real-size perf test)
 // #233: when set, layout() returns this tree (the terminal area of the UI-mode layout), and the text box states (TextareaState.new) are live
 // boxes whose listeners fire (liveBox) instead of the loose stand-in
-const host = { layout: null, live: false, runs: null }; // runs: when an array, every run(...) call is pushed to it
+const host = { layout: null, live: false, runs: null, spaces: null, git: null, panes: null, agents: null, machines: null, overlays: null }; // runs / overlays: when an array, every run(...) / openOverlay(...) call is pushed to it
 const liveCx = new Proxy({}, { get: () => () => {} });
 function liveBox(value = "") {
   const on = {};
@@ -88,22 +103,25 @@ function loadInbox(log, mode, terms = TERMS) {
   const mk = (tag) => () => el(tag, log);
   const factory = (tag) => new Proxy(function () {}, { get: (_t, k) => (k === "then" ? undefined : () => el(tag, log)), apply: () => el(tag, log) });
   class View {}
-  const exec = (cmd, args) => {
+  const exec = (cmd, args, opts) => {
     if (cmd === "node" && typeof args?.[0] === "string" && path.resolve(args[0]) === HELPER_JS) {
       const env = { ...process.env, HOME, USERPROFILE: HOME, HERDR_INBOX_DIR: execDir.dir ?? FIX, HERDR_INBOX_PROFILE: path.join(FIX, "profile.json") };
       const stdout = execFileSync("node", args, { env, encoding: "utf8", maxBuffer: 64 << 20 });
       return Promise.resolve({ code: 0, stdout: execCut.n == null ? stdout : stdout.slice(0, execCut.n), stderr: "" }); // execCut: a stdout cut short (#226)
     }
+    if (cmd === "git" && host.git) return host.git(args, opts); // #241: the 스페이스 rows' ahead/behind read
     return Promise.resolve({ code: 1, stdout: "", stderr: "not in the test" });
   };
   const mods = {
     "gpui-kit": { View, div: mk("div"), svg: mk("svg"), image: mk("image") },
+    "./spacelist.js": SPACELIST,
+    "./agenttree.js": AGENTTREE,
     "./newspace.js": { newSpaceArgs: () => null, reopenSpaceArgs: () => null, withAccount: (a) => a, PICK_FOLDER: [] },
     "gpui-base": { v_flex: mk("v_flex"), h_flex: mk("h_flex"), TextView: factory("TextView"), Input: factory("Input"), Textarea: factory("Textarea"), InputState: loose, TextareaState: host.live ? { new: (o) => liveBox(o?.value) } : loose, ScrollHandle: loose },
     herdr: {
       settings: () => ({}), theme: () => ({}), exec, appHome: () => ROOT, checking: () => false, window: () => ({ platform: "macos" }), run: (...a) => { host.runs?.push(a); return loose(...a); }, hc: () => Promise.resolve({}), layout: () => host.layout, layouts: () => [],
-      terminals: () => terms, panes: () => [], focused: () => null, setBadge: () => {}, shared: (k) => store.get(k), setShared: (k, v) => store.set(k, v), props: () => ({ mode }),
-      openOverlay: () => {}, closeOverlay: () => {}, watchFolder: () => {}, pickFiles: () => Promise.resolve([]), home: () => "/nonexistent-home", readTextFile: () => Promise.resolve(""), spaces: () => [],
+      terminals: () => terms, panes: () => host.panes ?? [], agents: () => host.agents ?? [], focused: () => null, setBadge: () => {}, shared: (k) => store.get(k), setShared: (k, v) => store.set(k, v), props: () => ({ mode }),
+      openOverlay: (spec) => { if (host.overlayFails) throw new Error("no overlay"); host.overlays?.push(spec); return "ov"; }, closeOverlay: () => {}, watchFolder: () => {}, pickFiles: () => Promise.resolve([]), home: () => "/nonexistent-home", readTextFile: () => Promise.resolve(""), spaces: () => host.spaces ?? [], machines: () => host.machines ?? [],
     },
   };
   let src = MAIN.replace(/^import \{([^}]*)\} from "([^"]+)";/gm, (_m, names, mod) => `const {${names}} = __mods[${JSON.stringify(mod)}];`);
@@ -1287,4 +1305,258 @@ test("#233 Esc keeps the drafts: the thread's input text and a card's answer sta
   assert.equal(JSON.stringify([...(d.roomDrafts?.entries?.() ?? [])]), roomDrafts);
   d.chat = chat;
   d.render(cx);
+});
+
+test("#241 스페이스 section: the rows draw in the wide and the narrow sidebar on the single-use runtime; a click selects the space and opens its channel; the counts come in the background", async () => {
+  const SP = "sp0000000000000000000000000000test"; // the fixture channel's space
+  host.spaces = [
+    { id: "sp-other", index: 2, name: "🚀 other", folder: "/repo/other", machine: null, branch: "main", active: false, status: "working", tabs: [] },
+    { id: SP, index: 1, name: "herdr-mods", folder: "/repo/herdr-mods", machine: null, branch: "feature/x", active: true, status: null, tabs: [] },
+    { id: "sp-remote", index: 3, name: "remote", folder: "/r", machine: "mac-2", branch: "main", active: false, status: null, tabs: [] },
+  ];
+  const reads = [];
+  host.git = (args, opts) => { reads.push(opts?.cwd); return Promise.resolve(opts?.cwd === "/repo/herdr-mods" ? { code: 0, stdout: "2\t5\n", stderr: "" } : { code: 128, stdout: "", stderr: "fatal: no upstream" }); };
+  host.runs = [];
+  try {
+    const { d, cx, log, store } = await ready("main", WAITING);
+    store.set("inbox.po", "herdr-mods");
+    d.nav = { section: "inbox", channel: null, thread: null };
+    d.onSize(1400, cx);
+    d.narrow = false;
+    const drawn = () => log.filter((x) => /^sp-/.test(x.id ?? "")).map((x) => x.id);
+    log.length = 0;
+    d.render(cx);
+    assert.deepEqual(drawn(), ["sp-head", "sp-fold", "sp-add", "sp-m-local", "sp-add-local", `sp-${SP}`, "sp-sp-other", "sp-m-r-mac-2", "sp-add-r-mac-2", "sp-sp-remote"],
+      "#243: every machine's spaces, in index order, under a sub-header per machine (this computer first)");
+    await Promise.all(cx.jobs);
+    assert.deepEqual(reads.sort(), ["/repo/herdr-mods", "/repo/other"], "one git read per local folder");
+    log.length = 0;
+    d.render(cx);
+    assert.ok(log.some((x) => (x.texts ?? []).includes("feature/x ↑2 ↓5")), "the counts show under the row once read");
+    assert.ok(log.some((x) => (x.texts ?? []).includes("main")), "a failed read leaves the plain branch");
+    const n = reads.length;
+    d.render(cx);
+    await Promise.all(cx.jobs);
+    assert.equal(reads.length, n, "no new read within SP_GIT_MS");
+    const r = d.spRows(d.navFacts(d.view())).find((x) => x.id === SP);
+    assert.equal(r.channel?.id, "herdr-mods");
+    d.spaceOpen(r, cx);
+    assert.deepEqual(host.runs.find((a) => a[0] === "space.select"), ["space.select", { id: SP }]);
+    assert.equal(d.nav.section, "channel");
+    assert.equal(d.nav.channel, "herdr-mods");
+    d.spaceNew();
+    assert.deepEqual(host.runs.find((a) => a[0] === "space.new"), ["space.new", { machine: "" }]);
+    d.spFold = true;
+    log.length = 0;
+    d.render(cx);
+    assert.deepEqual(drawn().filter((x) => x.startsWith("sp-sp")), [`sp-${SP}`], "folded: only the active space");
+    d.spFold = false;
+    d.narrow = true;
+    log.length = 0;
+    d.render(cx);
+    assert.deepEqual(drawn(), ["sp-add", `sp-${SP}`, "sp-sp-other", "sp-sp-remote"], "narrow: the + and one cell per space, a flat list");
+    d.narrow = false;
+  } finally {
+    host.spaces = null; host.git = null; host.runs = null;
+  }
+});
+
+test("#243 스페이스 section: drag to reorder runs space.move; a release on the same row selects it; right-click opens the space menu; remote machines get sub-headers with their own +", async () => {
+  const A = "sp-a", B = "sp-b", C = "sp-c";
+  host.spaces = [
+    { id: A, index: 1, name: "a", folder: "/repo/a", machine: null, branch: "main", active: true, status: null, tabs: [] },
+    { id: B, index: 2, name: "b", folder: "/repo/b", machine: null, branch: "main", active: false, status: null, tabs: [] },
+    { id: C, index: 3, name: "c", folder: "/repo/c", machine: null, branch: "main", active: false, status: null, tabs: [] },
+  ];
+  host.runs = [];
+  host.overlays = [];
+  try {
+    const { d, cx, log, store } = await ready("main", WAITING);
+    store.set("inbox.po", "herdr-mods");
+    d.nav = { section: "inbox", channel: null, thread: null };
+    d.onSize(1400, cx);
+    d.narrow = false;
+    const drawn = () => log.filter((x) => /^sp-/.test(x.id ?? "")).map((x) => x.id);
+    const draw = () => { log.length = 0; d.render(cx); };
+    const row = (id) => { const st = log.find((x) => x.id === `sp-${id}`); assert.ok(st?.mouse, `row ${id} has mouse handlers`); return st.mouse; };
+    draw();
+    assert.deepEqual(drawn(), ["sp-head", "sp-fold", "sp-add", `sp-${A}`, `sp-${B}`, `sp-${C}`], "local spaces only: no machine sub-header, the old look");
+    // drag A onto C: the move goes to C's place in the host's list (index 3)
+    row(A)["on_mouse_down:left"]({}, cx);
+    row(C).move({ pressed_button: "left" }, cx);
+    assert.equal(d.spOver, C, "C is the drop target");
+    draw();
+    row(C)["on_mouse_up:left"]({}, cx);
+    assert.deepEqual(host.runs.filter((a) => a[0] === "space.move"), [["space.move", { id: A, index: 3 }]]);
+    assert.equal(host.runs.some((a) => a[0] === "space.select"), false, "a drop is no click");
+    assert.equal(d.spPress, null, "the press ends with the drop");
+    // a press and release on the same row: the click (space.select), no move
+    host.runs.length = 0;
+    draw();
+    row(B)["on_mouse_down:left"]({}, cx);
+    row(B)["on_mouse_up:left"]({}, cx);
+    assert.deepEqual(host.runs.find((a) => a[0] === "space.select"), ["space.select", { id: B }]);
+    assert.equal(host.runs.some((a) => a[0] === "space.move"), false);
+    // a press released outside the rows (the next move with no button held) ends without a move
+    host.runs.length = 0;
+    draw();
+    row(B)["on_mouse_down:left"]({}, cx);
+    d.pointer({ pressed_button: null }, cx);
+    assert.equal(d.spPress, null);
+    assert.equal(host.runs.length, 0);
+    // a release between the rows: the section's own on_mouse_up ends the press
+    draw();
+    row(B)["on_mouse_down:left"]({}, cx);
+    log.find((x) => x.id === "spaces-section").mouse["on_mouse_up:left"]({}, cx);
+    assert.equal(d.spPress, null);
+    assert.equal(host.runs.length, 0);
+    // right-click: the menu mod's space popup
+    draw();
+    row(B)["on_mouse_down:right"]({}, cx);
+    assert.deepEqual(host.overlays, [{ mod: "menu", kind: "popup", width: 200, height: 260, props: { tab: "space", target: { id: B } } }]);
+    assert.equal(d.spMenu, null);
+    // without the overlay: the small menu under the row, its items run space.rename / space.close
+    host.overlayFails = true;
+    row(B)["on_mouse_down:right"]({}, cx);
+    draw();
+    assert.deepEqual(drawn().filter((x) => x.startsWith("sp-menu")), [`sp-menu-${B}`, "sp-menu-rename", "sp-menu-close"]);
+    host.runs.length = 0;
+    d.spRun("space.rename", { id: B }, "x", cx);
+    d.spRun("space.close", { id: B }, "x", cx);
+    assert.deepEqual(host.runs, [["space.rename", { id: B }], ["space.close", { id: B }]]);
+    d.navKey({ key: "Escape" }, cx);
+    assert.equal(d.spMenu, null, "Esc closes the menu");
+    host.overlayFails = false;
+    // a connected remote machine with no spaces yet: sub-headers, each with its own +
+    host.machines = [{ name: null, layout: "ready" }, { name: "mac-2", layout: "ready" }, { name: "mac-3", layout: "unavailable" }];
+    host.spaces.push({ id: "sp-r", index: 4, name: "r", folder: "/repo/a", machine: "mac-3", branch: "main", active: false, status: null, tabs: [] });
+    draw();
+    assert.deepEqual(drawn(), ["sp-head", "sp-fold", "sp-add", "sp-m-local", "sp-add-local", `sp-${A}`, `sp-${B}`, `sp-${C}`, "sp-m-r-mac-2", "sp-add-r-mac-2", "sp-m-r-mac-3", "sp-sp-r"],
+      "this computer first, then the machines by name; no + on a machine that is not connected");
+    assert.ok(log.some((x) => (x.texts ?? []).includes("이 컴퓨터")) && log.some((x) => (x.texts ?? []).includes("mac-2")), "the sub-header names");
+    host.runs.length = 0;
+    log.find((x) => x.id === "sp-add-r-mac-2").click({}, cx);
+    log.find((x) => x.id === "sp-add-local").click({}, cx);
+    assert.deepEqual(host.runs.filter((a) => a[0] === "space.new"), [["space.new", { machine: "mac-2" }], ["space.new", { machine: "" }]], "each machine's + makes a space there");
+    // a drag across machines has no drop target; a remote space's click only selects it
+    row(A)["on_mouse_down:left"]({}, cx);
+    row("sp-r").move({ pressed_button: "left" }, cx);
+    assert.equal(d.spOver, null, "another machine's row is no drop target");
+    d.spDragEnd(cx);
+    host.runs.length = 0;
+    d.nav = { section: "inbox", channel: null, thread: null };
+    d.spaceOpen(d.spRows(d.navFacts(d.view())).find((r) => r.id === "sp-r"), cx);
+    assert.deepEqual(host.runs.map((a) => a[0]), ["space.select"]);
+    assert.equal(d.nav.section, "inbox", "a remote space opens no channel");
+    // narrow: a flat list, the remote cell's tooltip names its machine
+    d.narrow = true;
+    draw();
+    assert.deepEqual(drawn().filter((x) => x.startsWith("sp-m-")), [], "narrow: no machine sub-headers");
+    assert.ok(drawn().includes("sp-sp-r"));
+    assert.match(d.spTip(d.spRows(d.navFacts(d.view())).find((r) => r.id === "sp-r"), "", false), /mac-3의 스페이스/);
+    d.narrow = false;
+  } finally {
+    host.spaces = null; host.runs = null; host.overlays = null; host.machines = null; host.overlayFails = false;
+  }
+});
+
+test("#242 실행 중인 에이전트 section: grouped rows draw on the single-use runtime; fold hides the rows; a click opens the terminal; the menu runs its commands", async () => {
+  const SP = "sp0000000000000000000000000000test";
+  host.spaces = [
+    { id: "sp-other", index: 2, name: "other", folder: "/repo/other", machine: null, branch: "main", active: false, status: null, tabs: [{ id: "tab-o" }] },
+    { id: SP, index: 1, name: "herdr-mods", folder: "/repo/herdr-mods", machine: null, branch: "main", active: true, status: null, tabs: [{ id: "tab-h" }] },
+  ];
+  const terms = [
+    ...WAITING,
+    { name: "dev", address: "t9", parent: "t1kn", title: "개발", labels: {}, status: "working", program: { agent: true } }, // a paneless child of the leader
+    { name: "lead-solo", address: "t5", title: "lead-solo", labels: { role: "leader", "herdr.space": "sp-other" }, status: "done" },
+    { name: "zsh", address: "t6", labels: {}, status: "idle", program: { agent: false, shell: true }, where: "other / shell" }, // not an agent
+  ];
+  host.panes = [{ pane: "p1", terminal: "1:po", tab: "tab-h" }, { pane: "p2", terminal: "t1kn", tab: "tab-h" }, { pane: "p3", terminal: "t5", tab: "tab-o" }];
+  host.agents = [{ address: "t1kn", space: SP, since: Date.now() - 5 * 60000 }];
+  host.runs = [];
+  try {
+    const { d, cx, log, store } = await ready("main", terms);
+    store.set("inbox.po", "herdr-mods");
+    d.nav = { section: "inbox", channel: null, thread: null };
+    d.onSize(1400, cx);
+    d.narrow = false;
+    const drawn = () => log.filter((x) => /^ag-/.test(x.id ?? "")).map((x) => x.id);
+    // #250: render reads no live host list: the rows come from agPoll (a timer)
+    d.agCache = null;
+    d.agSig = undefined;
+    log.length = 0;
+    d.render(cx);
+    assert.deepEqual(drawn(), ["ag-head", "ag-fold"], "no poll yet: the header only");
+    let asks = 0;
+    const soft = d.softNotify.bind(d);
+    d.softNotify = (c) => { asks++; soft(c); };
+    d.agPoll(cx);
+    assert.equal(asks, 1, "the first poll asks for a redraw");
+    d.agPoll(cx);
+    assert.equal(asks, 1, "the same rows ask for none");
+    log.length = 0;
+    d.render(cx);
+    assert.deepEqual(drawn(), ["ag-head", "ag-fold", `ag-sp-${SP}`, "ag-1:po", "ag-t1kn", "ag-t9", "ag-sp-sp-other", "ag-t5"], "spaces in index order, PO first, children under their parent");
+    assert.ok(log.some((x) => (x.texts ?? []).includes("실행 중인 에이전트")), "the header");
+    assert.ok(log.some((x) => (x.texts ?? []).includes("4")), "the count");
+    assert.ok(log.some((x) => (x.texts ?? []).includes("5m")), "the age from agents().since");
+    assert.ok(log.some((x) => (x.texts ?? []).includes("└")), "the tree line");
+    const rows = d.agRows();
+    assert.deepEqual(rows.map((r) => [r.address, r.depth, r.lead, r.status, r.paneless]), [["1:po", 0, "", "idle", false], ["t1kn", 1, "└", "idle", false], ["t9", 2, " └", "working", true], ["t5", 0, "", "done", false]]);
+    // a terminal's title changing (a spinner) is no row change; its status is, and only the next poll sees it
+    const t9 = terms.find((x) => x.address === "t9");
+    t9.title = "✳ 개발";
+    d.agPoll(cx);
+    assert.equal(asks, 1, "a title-only change asks for no redraw");
+    t9.status = "idle";
+    assert.equal(d.agRows().find((r) => r.address === "t9").status, "working", "render keeps the polled rows");
+    d.agPoll(cx);
+    assert.equal(asks, 2, "a status change asks for one redraw");
+    assert.equal(d.agRows().find((r) => r.address === "t9").status, "idle");
+    t9.status = "working";
+    d.agPoll(cx);
+    d.softNotify = soft;
+    // fold: the header stays, the rows go
+    d.agFold = true;
+    log.length = 0;
+    d.render(cx);
+    assert.deepEqual(drawn(), ["ag-head", "ag-fold"], "folded: only the header");
+    d.agFold = false;
+    // a click with the terminal area: agent.focus + layout.show, then the keyboard
+    host.layout = AREA;
+    d.agOpen(rows.find((r) => r.address === "t9"), cx);
+    assert.deepEqual(host.runs.find((a) => a[0] === "agent.focus"), ["agent.focus", { terminal: "t9" }]);
+    assert.deepEqual(host.runs.find((a) => a[0] === "layout.show"), ["layout.show", { id: "inbox-term" }]);
+    assert.ok(host.runs.some(([m, a]) => m === "pane.focus" && a?.terminal === "t9"));
+    // without the area: the window (openOverlay), no layout.show
+    host.layout = null;
+    host.runs.length = 0;
+    d.agOpen(rows.find((r) => r.address === "t5"), cx);
+    assert.equal(host.runs.some(([m]) => m === "layout.show"), false);
+    assert.ok(host.runs.some(([m, a]) => m === "pane.focus" && a?.terminal === "t5"));
+    // the right-click menu: drawn under its row; 고정 only for the paneless one
+    d.openAgMenu(rows.find((r) => r.address === "t9"), cx);
+    log.length = 0;
+    d.render(cx);
+    assert.deepEqual(drawn().filter((x) => x.startsWith("ag-menu-")), ["ag-menu-t9", "ag-menu-peek", "ag-menu-focus", "ag-menu-keep"]);
+    d.openAgMenu(rows.find((r) => r.address === "t5"), cx);
+    log.length = 0;
+    d.render(cx);
+    assert.deepEqual(drawn().filter((x) => x.startsWith("ag-menu-")), ["ag-menu-t5", "ag-menu-peek", "ag-menu-focus"], "a terminal with a pane has no 고정");
+    host.runs.length = 0;
+    d.agRun("terminal.keep", { terminal: "t9" }, "x", cx);
+    d.agRun("terminal.peek", { terminal: "t9" }, "x", cx);
+    assert.deepEqual(host.runs.map((a) => a[0]), ["terminal.keep", "terminal.peek"]);
+    d.navKey({ key: "Escape" }, cx);
+    assert.equal(d.agMenu, null, "Esc closes the menu");
+    // the narrow sidebar draws none of it
+    d.narrow = true;
+    log.length = 0;
+    d.render(cx);
+    assert.deepEqual(drawn(), [], "narrow: no agent tree");
+    d.narrow = false;
+  } finally {
+    host.spaces = null; host.panes = null; host.agents = null; host.layout = null; host.runs = null;
+  }
 });
