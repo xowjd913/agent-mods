@@ -569,3 +569,16 @@ test("#219 main.js: view() names every room by its channel (not in solo, not the
   assert.ok(v.indexOf("r.label = channelTitle(") > v.indexOf("ghost: true"), "after the ghost room is added");
   assert.match(MAINJS, /const head = v\.pick === PO_OTHER \? OTHER_LABEL : curRoom\?\.label \?\? "";/);
 });
+
+test("#226 main.js: Esc closes the open thread after any open menu or dialog, and keeps its draft", () => {
+  const nav = body("navKey");
+  const at = (re) => nav.search(re);
+  assert.ok(at(/this\.chDlg = null/) >= 0 && at(/this\.chMenu = null/) > at(/this\.chDlg = null/));
+  assert.ok(at(/this\.menu = null/) > at(/this\.chMenu = null/)); // the @ / "/" menu before the thread
+  assert.ok(at(/this\.nav\?\.thread\) this\.closeThread\(\)/) > at(/this\.menu = null/)); // the thread last
+  const inp = body("inputKey");
+  assert.ok(inp.indexOf("this.menuKey(e, c)") < inp.indexOf("this.nav?.thread) return")); // an open menu takes Esc first
+  assert.ok(inp.indexOf("this.nav?.thread) return") < inp.indexOf("stopKey(")); // a thread's Esc is not a PO stop
+  const close = body("closeThread");
+  assert.doesNotMatch(close, /set_value|roomDrafts|draftRoom/); // the draft is not touched: syncRoom keeps it in the thread's slot
+});

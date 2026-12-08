@@ -6193,6 +6193,7 @@ export default class Inbox extends View {
     this.keyAt = Date.now();
     if (this.menu) { this.menuKey(e, c); return; }
     if (String(e?.key ?? "").toLowerCase() === "escape") { // #133: Esc with an empty box stops the PO's running turn
+      if (this.nav?.thread) return; // #226: with a thread open, Esc goes on to navKey and closes the thread (not a stop)
       const v = this.view();
       let text = ""; try { text = this.chat.value(); } catch {}
       if (stopKey(e?.key, { menu: false, text, working: stopWorking(v.terms, v.pick), at: this.stopAt, now: Date.now() })) { try { c.stop_propagation(); } catch {} this.stopPo(c); }
@@ -7485,10 +7486,13 @@ export default class Inbox extends View {
           .on_mouse_down("left", stop).hover((s) => s.bg(t.hover)).on_click((_e, c) => { this.chMenu = null; act[it.id](c); }).child(mark(it, it.id === "delete" ? t.blocked : t.muted)).child(it.label)));
   }
   // Escape closes the open row menu or dialog (it reaches here while something inside the shell has the focus).
+  // #226: with none open, it closes the open thread; the box's @ / "/" menu closes first (menuKey stops the key), and the thread's draft stays in its own slot (syncRoom).
   navKey(e, c) {
     if (String(e?.key ?? "").toLowerCase() !== "escape") return;
     if (this.chDlg) { if (this.chDlg.busy) return; this.chDlg = null; }
     else if (this.chMenu) this.chMenu = null;
+    else if (this.menu) this.menu = null;
+    else if (this.nav?.thread) this.closeThread();
     else return;
     try { c.stop_propagation(); } catch {}
     c.notify();
