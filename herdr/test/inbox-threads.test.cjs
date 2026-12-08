@@ -106,7 +106,8 @@ const grabM = (a, b) => { const i = MAIN.indexOf(a), j = MAIN.indexOf(b, i + a.l
 test("스레드 UI: view 는 UI 모드의 전체 채널에서만 묶고 threads 를 돌려준다", () => {
   const vw = grabM("  view() {", "  markSeen() {");
   assert.match(vw, /this\.mained && !solo && pick/);
-  assert.match(vw, /threads = threadsOf\(raw, /);
+  assert.match(vw, /this\.roomThreads\(pick, this\.tlMemo\?\.key, raw, mineIn, sn\)/); // #219: through the per-room cache (shared with the Inbox)
+  assert.match(grabM("  roomThreads(id, tlKey, entries, mineIn, sn) {", "  // The live terminal of a leader"), /out: threadsOf\(typeof entries === "function" \? entries\(\) : entries, mineIn\.filter\(\(m\) => m\?\.po === id\), sn\)/);
   assert.match(vw, /if \(filter === "all" && !who\) keep = threadRows\(keep, threads\)/);
   assert.match(vw, /entries, threads, asks:/);
 });
@@ -208,7 +209,7 @@ test("스레드 UI: 스레드는 열린 방(threadRoom)을 기억하고 다른 �
   assert.match(vw, /aliasOf\(this\.nav\.threadRoom \?\? ""\) !== pick \|\| !threads\.some\(\(x\) => x\.lead === nt\)/);
   assert.match(vw, /thread: null, threadRoom: null/);
   assert.match(grabM("  openThread(lead, cx) {", "  closeThread(cx) {"), /thread: lead, threadRoom: room/);
-  assert.match(grabM("  openInboxItem(e, c) {", "  // The pills of the sidebar rows"), /thread: lead, threadRoom: lead \? ch\?\.po \?\? null : null/);
+  assert.match(grabM("  openInboxItem(r, c) {", "  // The pills of the sidebar rows"), /section: "inbox", channel: r\.channel, thread: r\.lead, threadRoom: ch\?\.po \?\? null/);
   const sc = grabM("  sendChat(c) {", "  // The chat footer:");
   assert.match(sc, /const th0 = this\.nav\?\.thread/);
   assert.match(sc, /th0 && v\.pick !== PO_OTHER && \(!th \|\| !this\.threadInRoom\(terms, v\.pick\)\)/); // #219 review: through the #192 alias
@@ -244,4 +245,95 @@ test("full(): drawnAt is set before the early return into mainShell, so a thread
   assert.equal((f.match(/this\.drawnAt = Date\.now\(\)/g) ?? []).length, 1);
   const ms = grabM("  markSeen() {", "  setFilter(room, key, c) {");
   assert.match(ms, /this\.markThread\(v\)/); // markSeen reads the thread on screen
+});
+
+// ---- Inbox as a per-leader thread list + a thread chip + leader chips that open threads (#219 fix round 2)
+const T = (s) => Date.parse(`2026-01-01T00:00:${String(s).padStart(2, "0")}Z`);
+const lead = (name, owner, items) => ({ s: { leader: name, items: items.map((x) => ({ ts: new Date(x.ms).toISOString(), ...x })) }, owner });
+const CH = [{ id: "p1", name: "결제", po: "p1" }, { id: "p2", name: "로그인", po: "p2" }, { id: "ch-x", name: "빈채널", po: null }];
+
+test("inboxThreads: (채널, 리더)마다 한 줄, 최근 활동 순, PO 없는 채널은 줄이 없다", () => {
+  const leaders = [lead("lead-a", "p1", [{ kind: "done", ms: T(5), title: "A 끝" }]), lead("lead-b", "p2", [{ kind: "done", ms: T(9), title: "B 끝" }]), lead("lead-a", "p2", [{ kind: "done", ms: T(7), title: "A 다른 채널" }])];
+  const out = I.inboxThreads(CH, leaders, {}, [], {}, {}, T(30));
+  assert.deepEqual(out.map((r) => r.key), ["p2|lead-b", "p2|lead-a", "p1|lead-a"]);
+  assert.deepEqual(out.map((r) => r.channel), ["p2", "p2", "p1"]);
+  assert.equal(out[0].preview, "B 끝");
+  assert.equal(out[0].source, "thread");
+  assert.deepEqual(I.inboxThreads(undefined, leaders, {}, []), []);
+});
+
+test("inboxThreads: 나의 말과 PO 말이 가장 새 것이면 미리보기에 나:/PO: 가 붙고, 그 리더를 부른 PO 줄은 언급이다", () => {
+  const leaders = [lead("lead-a", "p1", [{ kind: "done", ms: T(5), title: "A 끝" }])];
+  const mine = [{ po: "p1", ms: T(6), at: T(6), ts: new Date(T(6)).toISOString(), text: "진행은?", to: "lead-a", status: "sent", kind: "chat" }];
+  let out = I.inboxThreads(CH, leaders, {}, mine, {}, {}, T(30));
+  assert.equal(out[0].preview, "나: 진행은?");
+  assert.equal(out[0].source, "thread");
+  const po = { p1: [{ ts: new Date(T(8)).toISOString(), ms: T(8), kind: "say", text: "lead-a 에게 전했습니다", to: "lead-a" }] };
+  out = I.inboxThreads(CH, leaders, po, mine, {}, {}, T(30));
+  assert.equal(out[0].preview, "PO: lead-a 에게 전했습니다");
+  assert.equal(out[0].source, "mention");
+  assert.equal(out.length, 1); // the PO's / the person's own lines that name no leader get no row of their own
+});
+
+test("inboxThreads: 안 읽은 수는 스레드 표시 시각이 먼저, 없으면 방 표시 시각에서 센다; 기다림이 드러난다", () => {
+  const leaders = [lead("lead-a", "p1", [{ kind: "done", ms: T(5), title: "1" }, { kind: "decision", ms: T(9), title: "고르세요" }])];
+  assert.equal(I.inboxThreads(CH, leaders, {}, [], {}, {}, T(30))[0].unread, 2);
+  assert.equal(I.inboxThreads(CH, leaders, {}, [], {}, { p1: T(5) }, T(30))[0].unread, 1);
+  assert.equal(I.inboxThreads(CH, leaders, {}, [], { "p1|lead-a": T(9) }, { p1: T(5) }, T(30))[0].unread, 0); // the thread's own marker wins
+  assert.equal(I.inboxThreads(CH, leaders, {}, [], {}, {}, T(30))[0].waiting, "");
+  const waits = { p1: [{ leader: "lead-a", ts: leaders[0].s.items[1].ts, kind: "decision" }, { leader: "lead-z", ts: "", kind: "verify" }] };
+  const w = I.inboxThreads(CH, leaders, {}, [], {}, {}, T(30), waits);
+  assert.equal(w[0].waiting, "decision");
+  assert.equal(w.length, 1); // a leader with nothing but a wait (no report) has no row
+});
+
+test("threadSource / threadSourceLine / threadPreview", () => {
+  assert.equal(I.threadSource({ who: "po", text: "x", to: "lead-a" }, "lead-a"), "mention");
+  assert.equal(I.threadSource({ who: "po", text: "@lead-a 봐 주세요" }, "lead-a"), "mention");
+  assert.equal(I.threadSource({ who: "po", text: "x", about: "lead-a" }, "lead-a"), "mention");
+  assert.equal(I.threadSource({ who: "po", text: "x", to: "lead-b" }, "lead-a"), "thread");
+  assert.equal(I.threadSource({ who: "l:lead-a", it: {} }, "lead-a"), "thread");
+  assert.equal(I.threadSourceLine("thread", "결제"), "스레드 · #결제");
+  assert.equal(I.threadSourceLine("mention", "결제"), "언급 · #결제");
+  assert.equal(I.threadPreview({ who: "me", text: "\n  - 안녕" }), "나: 안녕");
+  assert.equal(I.threadPreview({ who: "l:a", it: { title: "## 제목", text: "본문" } }), "제목");
+  assert.equal(I.threadPreview({ who: "l:a", it: { text: "본문" } }), "본문");
+});
+
+test("스레드 UI: 받은함은 왼쪽 목록 + 오른쪽 스레드(받은함 구역 유지)이고 좁으면 목록을 스레드가 대신한다", () => {
+  const iv = grabM("  inboxView(t, v, cx) {", "  // The UI mode's whole screen");
+  assert.match(iv, /this\.inboxThreads\(v\)/);
+  assert.match(iv, /threadSourceLine\(r\.source, /);
+  assert.match(iv, /this\.openInboxItem\(r, c\)/);
+  assert.match(iv, /r\.key === on/); // the selected row
+  assert.match(iv, /this\.threadView\(t, v, cx\)/); // the same thread view as a channel's
+  assert.match(iv, /wide \|\| !open/);
+  assert.match(iv, /wide \|\| open/);
+  assert.doesNotMatch(iv, /#[0-9a-fA-F]{3,8}["'`]/);
+  assert.match(grabM("  inboxWide() {", "  // The Inbox view (master-detail)"), /INBOX_SPLIT_W/);
+  const nr = grabM("  mainNeedsRoom(v) {", "  // The body of a channel");
+  assert.match(nr, /this\.nav\.section !== "channel"\) return false/); // an Inbox thread has no room column either
+});
+
+test("스레드 UI: 받은함에서 연 스레드의 머리줄은 '스레드 · #채널' 이고 좁을 때만 ← 받은함 이 있다; 입력 위에 고정 @리더 칩", () => {
+  const tv = grabM("  threadView(t, v, cx) {", "  moreRow(t, e) {");
+  assert.match(tv, /this\.nav\?\.section === "inbox"/);
+  assert.match(tv, /스레드\$\{chName \? ` · #\$\{chName\}` : ""\}/);
+  assert.match(tv, /inb && !this\.inboxWide\(\)/);
+  assert.match(tv, /← 받은함/);
+  assert.match(tv, /\.id\("thread-to-chip"\)/);
+  assert.match(tv, /`@\$\{shortName\(lead\)\}`/);
+  assert.match(tv, /여기서 보낸 글은 PO가 \$\{shortName\(lead\)\}에게 전해 줍니다\./); // the old hint is the chip's tooltip
+  assert.doesNotMatch(tv, /thread-hint/);
+  assert.ok(tv.indexOf('"thread-to-chip"') < tv.indexOf("this.chatBox(t, v)")); // the chip sits above the input
+  assert.doesNotMatch(tv, /on_click/); // the chip is not removable
+});
+
+test("스레드 UI: 리더 칩은 UI 모드에서 스레드를 열고 전체는 닫는다; 클래식 모드는 필터 그대로", () => {
+  const bar = grabM("  leaderBar(t, v) {", "  peek(s) {");
+  assert.match(bar, /const ui = this\.mained && !v\.solo/);
+  assert.match(bar, /ui \? this\.chipLeader\(id, v, c\) : this\.setWho\(v\.pick, id, c\)/);
+  const cl = grabM("  chipLeader(id, v, c) {", "  peek(s) {");
+  assert.match(cl, /this\.openThread\(id, c\)/);
+  assert.match(cl, /this\.setWho\(v\.pick, "", c\);\s*this\.closeThread\(c\)/);
 });
