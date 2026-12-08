@@ -2,14 +2,14 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import fs from "node:fs";
-import { spaceRows, spaceBadge, gitTail, parseAheadBehind, spaceColor, spaceStatus, localSpace, SP_GIT_MS, AHEAD_BEHIND } from "../mods/inbox/spacelist.js";
+import { spaceRows, spaceBadge, gitTail, parseAheadBehind, spaceColor, spaceStatus, localSpace, anySpace, spaceGroups, spaceMove, spaceDropSide, LOCAL_LABEL, SP_GIT_MS, AHEAD_BEHIND } from "../mods/inbox/spacelist.js";
 
 const S = (o) => ({ index: 1, name: "s", named: true, folder: "/r", machine: null, branch: "main", active: false, status: null, tabs: [], ...o });
 
 test("spaceRows: 로컬 스페이스만, index 순서, 문자열 id", () => {
   const rows = spaceRows([S({ id: 3, index: 2, name: "b" }), S({ id: "x", index: 1, name: "a", active: true }), S({ id: "r", index: 3, machine: "mac-2" })], []);
   assert.deepEqual(rows.map((r) => r.id), ["x", "3"]);
-  assert.deepEqual(rows[0], { id: "x", name: "a", branch: "main", active: true, status: null, folder: "/r", channel: null });
+  assert.deepEqual(rows[0], { id: "x", name: "a", branch: "main", active: true, status: null, folder: "/r", machine: null, channel: null });
 });
 test("spaceRows: 그 스페이스의 채널(PO 있는 것 먼저, 보관한 것은 빼고)을 붙인다", () => {
   const chans = [{ id: "c0", space: "1", po: "p0", archived: true }, { id: "c1", space: "1", po: null }, { id: "c2", space: "1", po: "p2" }, { id: "c3", space: "2" }];
@@ -82,11 +82,52 @@ test("main.js: 스페이스 구역이 사이드바에 이어져 있다 (#241)", 
   const mj = fs.readFileSync(new URL("../mods/inbox/main.js", import.meta.url), "utf8");
   assert.match(mj, /from "\.\/spacelist\.js"/);
   assert.match(mj, /"sp-add"/);
-  assert.match(mj, /run\("space\.new", \{ machine: "" \}\)/);
+  assert.match(mj, /run\("space\.new", \{ machine: machine \?\? "" \}\)/); // #243: "" = this computer, else the machine sub-header's name
   assert.match(mj, /run\("space\.select", \{ id: r\.id \}\)/);
   assert.match(mj, /child\("스페이스"\)/);
   assert.match(mj, /\.children\(this\.spSection\(t, f\)\)/); // wide sidebar
   assert.match(mj, /\.children\(this\.spSlim\(t, f\)\)/); // narrow sidebar
   assert.match(mj, /this\.spGit\(cx\)/); // the counts are read from mainShell, in the background
   assert.doesNotMatch(mj, /await[^;\n]*spGit/);
+});
+
+// #243: every machine's spaces, grouped per machine
+test("spaceRows + anySpace: 원격 스페이스도 넣고 machine을 붙인다", () => {
+  const rows = spaceRows([S({ id: "a", index: 1 }), S({ id: "r", index: 2, machine: "mac-2" })], null, anySpace);
+  assert.deepEqual(rows.map((r) => [r.id, r.machine]), [["a", null], ["r", "mac-2"]]);
+});
+test("spaceGroups: 로컬만 있으면 머리줄 없는 한 묶음(지금 모습)", () => {
+  const g = spaceGroups([S({ id: "a" }), S({ id: "b", index: 2 })], [{ name: null, layout: "ready" }], null);
+  assert.equal(g.length, 1);
+  assert.equal(g[0].head, false);
+  assert.equal(g[0].label, LOCAL_LABEL);
+  assert.deepEqual(g[0].rows.map((r) => r.id), ["a", "b"]);
+  assert.deepEqual(spaceGroups(null, null, null).map((x) => [x.head, x.rows.length]), [[false, 0]]);
+});
+test("spaceGroups: 원격 머신이 있으면 이 컴퓨터 먼저, 그 뒤 이름 순; 연결 상태", () => {
+  const spaces = [S({ id: "a" }), S({ id: "z", index: 2, machine: "zeta" }), S({ id: "m", index: 3, machine: "mac-2" })];
+  const ms = [{ name: null, layout: "ready" }, { name: "mac-2", layout: "unavailable" }, { name: "beta", layout: "ready" }, { name: "gone", layout: "loading" }];
+  const g = spaceGroups(spaces, ms, null);
+  assert.deepEqual(g.map((x) => [x.machine, x.label, x.connected, x.head, x.rows.map((r) => r.id)]), [
+    [null, LOCAL_LABEL, true, true, ["a"]],
+    ["beta", "beta", true, true, []], // a connected machine with no space yet
+    ["mac-2", "mac-2", false, true, ["m"]],
+    ["zeta", "zeta", true, true, ["z"]], // not in machines(): its spaces say it is there
+  ]);
+});
+test("spaceGroups: 연결된 원격 머신만 있어도 묶는다", () => {
+  const g = spaceGroups([S({ id: "a" })], [{ name: "mac-2", layout: "ready" }], null);
+  assert.deepEqual(g.map((x) => x.machine), [null, "mac-2"]);
+});
+test("spaceMove / spaceDropSide: 같은 머신 안에서만, 대상의 목록 위치 + 1", () => {
+  const spaces = [S({ id: 1 }), S({ id: "b" }), S({ id: "c" }), S({ id: "r", machine: "mac-2" })];
+  assert.deepEqual(spaceMove(spaces, "1", "c"), { id: 1, index: 3 }, "the host's own id");
+  assert.deepEqual(spaceMove(spaces, "c", "1"), { id: "c", index: 1 });
+  assert.equal(spaceMove(spaces, "b", "b"), null);
+  assert.equal(spaceMove(spaces, "b", "r"), null, "another machine");
+  assert.equal(spaceMove(spaces, "b", "nope"), null);
+  assert.equal(spaceMove(null, "b", "c"), null);
+  assert.equal(spaceDropSide(spaces, "1", "c"), "bottom");
+  assert.equal(spaceDropSide(spaces, "c", "b"), "top");
+  assert.equal(spaceDropSide(spaces, "b", "r"), null);
 });

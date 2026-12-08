@@ -20,9 +20,9 @@
 import { View, div, svg, image } from "gpui-kit";
 import { v_flex, h_flex, InputState, Input, TextareaState, Textarea, TextView, ScrollHandle } from "gpui-base";
 import { newSpaceArgs, reopenSpaceArgs, withAccount, PICK_FOLDER } from "./newspace.js";
-import { spaceRows, spaceBadge, gitTail, parseAheadBehind, spaceColor, spaceStatus, SP_GIT_MS, AHEAD_BEHIND } from "./spacelist.js";
+import { spaceRows, spaceGroups, spaceMove, spaceDropSide, anySpace, spaceBadge, gitTail, parseAheadBehind, spaceColor, spaceStatus, SP_GIT_MS, AHEAD_BEHIND } from "./spacelist.js";
 import { agentRows, agentGroups, agStamps, agAge, AG_STATUS_LABEL } from "./agenttree.js";
-import { settings, theme, exec, appHome, checking, window, run, hc, layout, terminals, panes, focused, setBadge, shared, layouts, setShared, props, openOverlay, closeOverlay, watchFolder, pickFiles, home, readTextFile, spaces, agents } from "herdr";
+import { settings, theme, exec, appHome, checking, window, run, hc, layout, terminals, panes, focused, setBadge, shared, layouts, setShared, props, openOverlay, closeOverlay, watchFolder, pickFiles, home, readTextFile, spaces, agents, machines } from "herdr";
 
 const HELPER = () => `${appHome()}/mods/inbox/inbox.cjs`;
 const ACCT = () => `${appHome()}/mods/inbox/claude-account.cjs`; // which Claude account a session runs on (#121); bundled by the installer
@@ -3678,6 +3678,10 @@ export default class Inbox extends View {
     this.chFold = false; // #225: the sidebar's 채널 section is folded (the selected channel stays), not saved
     this.spFold = false; // #241: the sidebar's 스페이스 section is folded (the active space stays), not saved
     this.spGitM = new Map(); // #241: folder -> {at, busy, ab, branch}: the ahead/behind counts read in the background (spGit)
+    this.spPress = null; // #243: the space row id a left press started on (a drag to reorder, or a click on release); null when no press
+    this.spOver = null; // #243: the row of the same machine the pointer is over during that press (the drop target), else null
+    this.spDownId = null; // #243: the space row the last left press went down on (cleared by any release in the section)
+    this.spMenu = null; // #243: the space whose in-sidebar fallback menu is open (only when the Herdr menu overlay cannot open): {id}
     this.agFold = false; // #242: the sidebar's 실행 중인 에이전트 section is folded (the header stays), not saved
     this.agMenu = null; // #242: the agent row whose right-click menu is open: {address}
     this.agStampM = new Map(); // #242: address -> {key, at}: when a terminal without an agents() `since` last changed status (agStamps)
@@ -4089,6 +4093,7 @@ export default class Inbox extends View {
   pointer(e, cx) {
     if (this.rdrag) { this.roomDrag(e, cx); return; }
     if (this.tdrag) { this.threadDrag(e, cx); return; }
+    if (this.spPress != null && e?.pressed_button !== "left") this.spDragEnd(cx); // #243: a space press released somewhere no row saw
     if (e?.pressed_button === "left") { if (!this.ui.press) this.diag("press (left held, window move)", cx); this.ui.press = true; this.ui.pressAt = Date.now(); return; }
     if (this.ui.press) { this.diag("release (move without button)", cx); this.ui.press = false; if (this.dirty) this.softNotify(cx); }
   }
@@ -7440,8 +7445,14 @@ export default class Inbox extends View {
   // ---- #241: the 스페이스 section of the chat sidebar (the Herdr sidebar's spaces list, ported). Rows come from spaces() through spacelist.js.
   // The host's space list, or null when it cannot be read.
   spList() { try { return spaces() ?? null; } catch { return null; } }
-  // The rows on screen, each with the channel (from the sidebar's own channel rows) a click opens.
-  spRows(f) { return spaceRows(this.spList(), f?.rows ?? null); }
+  // The rows on screen, every machine's (#243), each with the channel (from the sidebar's own channel rows) a click opens. Flat: the narrow list.
+  spRows(f) { return spaceRows(this.spList(), f?.rows ?? null, anySpace); }
+  // #243: the host's machines (name null = this computer), or [] when they cannot be read.
+  spMachines() { try { return typeof machines === "function" ? machines() ?? [] : []; } catch { return []; } }
+  // #243: the wide section's rows per machine (spaceGroups): one group with no sub-header while no remote machine is there.
+  spGroups(f) { return spaceGroups(this.spList(), this.spMachines(), f?.rows ?? null); }
+  // #243: the host's own id of a row (the rows carry it as a string), for the run commands that take a space id.
+  spHostId(r) { return this.spList()?.find((s) => s && String(s.id) === r.id)?.id ?? r.id; }
   // A space's color: the one the spaces mod stores for it, else the stable tint of its id.
   spColor(t, id) {
     let m = null;
@@ -7450,10 +7461,13 @@ export default class Inbox extends View {
   }
   // The row's branch with its cached ahead/behind counts ("main ↑2 ↓5"); the counts only while the cache is for the same branch.
   spTail(r) {
-    const e = r.folder ? this.spGitM?.get(r.folder) : null;
+    const e = r.folder && !r.machine ? this.spGitM?.get(r.folder) : null;
     return gitTail({ branch: r.branch, ...(e && e.branch === r.branch ? e.ab ?? {} : {}) });
   }
-  spTip(r, tail) { return [r.name, r.folder, tail || r.branch].filter(Boolean).join("\n") + (r.active ? "\n지금 스페이스" : ""); }
+  spTip(r, tail, wide) {
+    return [r.name, r.machine ? `${r.machine}의 스페이스` : null, r.folder, tail || r.branch].filter(Boolean).join("\n") + (r.active ? "\n지금 스페이스" : "")
+      + (wide ? "\n끌어서 순서 바꾸기 · 우클릭: 메뉴" : "\n우클릭: 메뉴");
+  }
   // Read each local space's ahead/behind counts in the background: at most once per SP_GIT_MS per folder (sooner when its branch changes),
   // at most 4 reads at a time. A git failure (no upstream, not a repo) leaves no counts. A changed count redraws through softNotify.
   spGit(cx) {
@@ -7481,12 +7495,15 @@ export default class Inbox extends View {
     }
   }
   // A click on a space: make it Herdr's active space, then open its channel when that channel has a PO (the channel rows' own click).
+  // #243: a remote machine's space is only selected.
   spaceOpen(r, c) {
     try { run("space.select", { id: r.id }); } catch (e) { this.say(`스페이스를 고르지 못했습니다: ${cutHead(String(e?.message ?? e), 120)}`, true); }
+    if (r.machine) { c.notify(); return; }
     const ch = r.channel ? this.chCur(this.view()).rows.find((x) => x.id === r.channel.id) : null;
     if (ch?.po) this.openChannel(ch, c); else c.notify();
   }
-  spaceNew() { try { run("space.new", { machine: "" }); } catch (e) { this.say(`새 스페이스를 만들지 못했습니다: ${cutHead(String(e?.message ?? e), 120)}`, true); } }
+  // A new space on a machine ("" = this computer; #243: a machine sub-header's "+" gives its name).
+  spaceNew(machine = "") { try { run("space.new", { machine: machine ?? "" }); } catch (e) { this.say(`새 스페이스를 만들지 못했습니다: ${cutHead(String(e?.message ?? e), 120)}`, true); } }
   // The round badge of a space: its emoji or first letter on a tint of its color.
   spBadge(t, r, size) {
     const color = this.spColor(t, r.id);
@@ -7499,22 +7516,118 @@ export default class Inbox extends View {
     return st ? div().flex_none().size(6).rounded(3).bg(t[st.key] ?? t.dim).tooltip(st.label) : null;
   }
   // The wide section: the header (fold, "스페이스", "+") and one row per space. Folded, only the active space stays.
+  // #243: with a remote machine, the rows go under one sub-header per machine (this computer first), each with its own "+".
   spSection(t, f) {
-    const rows = this.spRows(f);
+    const groups = this.spGroups(f);
     const head = h_flex().id("sp-head").flex_none().h(fz(30)).px(8).mt(6).items_center().justify_between()
       .child(h_flex().id("sp-fold").flex_1().min_w(0).h_full().gap(4).items_center().rounded(6).cursor_pointer().on_mouse_down("left", stop).hover((s) => s.bg(t.hover))
         .on_click((_e, c) => { this.spFold = !this.spFold; c.notify(); }).tooltip("스페이스 목록 접기/펼치기")
         .child(svg(ICON(this.spFold ? "chevron-right" : "chevron-down")).size(fz(12)).text_color(t.dim).flex_none())
         .child(div().text_size(fz(11)).font_semibold().text_color(t.dim).child("스페이스")))
       .child(this.iconBtn(t, "sp-add", ICON("plus"), "새 스페이스 만들기", (c) => { this.spaceNew(); c.notify(); }, { box: 22, size: 13 }));
-    return [head, ...rows.filter((r) => !this.spFold || r.active).map((r) => this.spRow(t, r))];
+    const row = (r) => this.spWithMenu(t, r, this.spRow(t, r), false);
+    const items = this.spFold ? [head, ...groups.flatMap((g) => g.rows.filter((r) => r.active)).map(row)] // folded: the active space alone, no machine sub-headers
+      : [head, ...groups.flatMap((g) => [...(g.head ? [this.spMachineHead(t, g)] : []), ...g.rows.map(row)])];
+    // #243: one box around the section (the rail's own gap), whose on_mouse_up ends a press released between the rows (a row's own
+    // on_mouse_up runs first and ends it there). A release anywhere else ends it on the next pointer move (pointer).
+    return [v_flex().id("spaces-section").flex_none().gap(3).on_mouse_up("left", (_e, c) => { this.spDownId = null; if (this.spPress != null) this.spDragEnd(c); }).children(items)];
+  }
+  // #243: a machine's sub-header: its icon and name ("이 컴퓨터" for this one), the connection dot, and "+" (a new space there) while connected.
+  spMachineHead(t, g) {
+    const key = g.machine == null ? "local" : `r-${g.machine}`; // "r-": a machine named "local" keeps its own ids
+    return h_flex().id(`sp-m-${key}`).flex_none().h(fz(24)).pl(10).pr(8).mt(2).gap(6).items_center()
+      .tooltip(g.machine ? `${g.machine} · ${g.connected ? "연결됨" : "연결 안 됨"}` : g.label)
+      .child(svg(ICON(g.machine ? "server" : "monitor")).size(fz(12)).text_color(t.dim).flex_none())
+      .child(div().flex_1().min_w(0).truncate().text_size(fz(10.5)).text_color(t.dim).child(g.label))
+      .child(div().flex_none().size(6).rounded(3).bg(g.connected ? t.working : t.dim))
+      .when(g.connected, (el) => el.child(this.iconBtn(t, `sp-add-${key}`, ICON("plus"), `${g.label}에 새 스페이스 만들기`, (c) => { this.spaceNew(g.machine ?? ""); c.notify(); }, { box: 20, size: 12 })));
+  }
+  // #243: drag to reorder, the spaces mod's mechanics. A left press marks the row; moving over a row of the same machine makes it the drop
+  // target; the release on another row moves the pressed space there (space.move with the target's place in the host's full list), on the
+  // pressed row itself it is the click (spaceOpen; the row has no on_click, so nothing fires twice). A release anywhere else ends the press:
+  // the section's on_mouse_up, or the next pointer move with no button held (pointer, spMove).
+  spDown(r, c) {
+    c.stop_propagation();
+    this.spPress = r.id;
+    this.spOver = r.id;
+    this.spDownId = r.id; // the click's own mark: a release on this row still opens it even if a stray pointer move ended the drag state
+  }
+  spMove(r, e, c) {
+    if (this.spPress == null) return;
+    if (e?.pressed_button !== "left") { this.spDragEnd(c); return; }
+    const over = r.id === this.spPress || spaceMove(this.spList(), this.spPress, r.id) ? r.id : null;
+    if (this.spOver !== over) { this.spOver = over; c.notify(); }
+  }
+  spUp(r, c) {
+    const from = this.spPress, over = this.spOver, down = this.spDownId;
+    this.spPress = null;
+    this.spOver = null;
+    this.spDownId = null;
+    if (from == null) { if (down === r.id) this.spaceOpen(r, c); return; }
+    if (from === r.id) { this.spaceOpen(r, c); return; }
+    const mv = over === r.id ? spaceMove(this.spList(), from, r.id) : null;
+    if (mv) this.spRun("space.move", mv, "스페이스 순서를 바꾸지 못했습니다", c);
+    else c.notify();
+  }
+  spDragEnd(c) {
+    this.spPress = null;
+    this.spOver = null;
+    try { c.notify(); } catch {}
+  }
+  // One run command from a space row or its menu; a failure is said in the status line and logged.
+  spRun(cmd, args, fail, c) {
+    try { run(cmd, args); }
+    catch (e) { const msg = cutHead(String(e?.message ?? e), 120); this.diag(`spaces: ${cmd} failed: ${msg}`); this.say(`${fail}: ${msg}`, true); }
+    c.notify();
+  }
+  // #243: a right-click on a space: Herdr's own space menu (the menu mod's popup, opened as the spaces mod opens it: rename, close and the
+  // rest, the same as the terminal sidebar). When that overlay cannot open, a small menu under the row instead (spMenuView).
+  spOpenMenu(r, c) {
+    this.spPress = null;
+    this.spOver = null;
+    try {
+      if (typeof openOverlay !== "function") throw new Error("openOverlay is not available");
+      openOverlay({ mod: "menu", kind: "popup", width: 200, height: 260, props: { tab: "space", target: { id: this.spHostId(r) } } });
+      this.spMenu = null;
+    } catch (e) {
+      this.diag(`spaces: menu overlay failed: ${cutHead(String(e?.message ?? e), 120)}`);
+      this.spMenu = { id: r.id };
+    }
+    c.notify();
+  }
+  closeSpMenu(c, id) {
+    if (!this.spMenu || (id && this.spMenu.id !== id)) return;
+    this.spMenu = null;
+    c.notify();
+  }
+  // The fallback menu under a row: 이름 바꾸기 (space.rename with no name: Herdr asks for it) and 닫기. A press outside it closes it; so does Esc.
+  spMenuView(t, r, slim) {
+    const id = this.spHostId(r);
+    const items = [
+      { id: "rename", label: "이름 바꾸기", act: (c) => this.spRun("space.rename", { id }, "이름을 바꾸지 못했습니다", c) },
+      { id: "close", label: "닫기", act: (c) => this.spRun("space.close", { id }, "스페이스를 닫지 못했습니다", c) },
+    ];
+    return v_flex().id(`sp-menu-${r.id}`).flex_none().mx(slim ? 0 : 6).p(4).gap(1).rounded(8).bg(t.popover ?? t.raised).border(1).border_color(t.border).shadow_md()
+      .on_mouse_down("left", stop).on_mouse_down_out((_e, c) => this.closeSpMenu(c, r.id))
+      .children(items.map((it) => div().id(`sp-menu-${it.id}`).h(fz(28)).px(slim ? 4 : 8).rounded(6).flex().items_center().cursor_pointer().min_w(0).truncate()
+        .text_size(fz(slim ? 10.5 : 12)).text_color(it.id === "close" ? t.blocked : t.foreground)
+        .on_mouse_down("left", stop).hover((s) => s.bg(t.hover)).on_click((_e, c) => { this.spMenu = null; it.act(c); }).child(it.label)));
+  }
+  spWithMenu(t, r, row, slim) {
+    return this.spMenu?.id === r.id ? v_flex().id(`spw-${r.id}`).flex_none().gap(2).child(row).child(this.spMenuView(t, r, slim)) : row;
   }
   // One wide row: badge, name, the git tail under it, the status dot. The active space is bold with an accent bar at its left edge
   // (not the selected background, which stays the channel's).
   spRow(t, r) {
     const tail = this.spTail(r), dot = this.spDot(t, r);
-    return h_flex().id(`sp-${r.id}`).flex_none().relative().h(fz(tail ? 42 : 32)).px(8).gap(8).items_center().rounded(6).cursor_pointer().on_mouse_down("left", stop)
-      .bg(t.chrome).hover((s) => s.bg(t.hover)).on_click((_e, c) => this.spaceOpen(r, c)).tooltip(this.spTip(r, tail))
+    const dragged = this.spPress === r.id && this.spOver !== r.id; // #243: the dragged row fades while it is over another row
+    const side = this.spPress != null && this.spOver === r.id ? spaceDropSide(this.spList(), this.spPress, r.id) : null; // the drop line's edge
+    return h_flex().id(`sp-${r.id}`).flex_none().relative().h(fz(tail ? 42 : 32)).px(8).gap(8).items_center().rounded(6).cursor_pointer()
+      .bg(this.spMenu?.id === r.id ? t.hover : t.chrome).hover((s) => s.bg(t.hover)).tooltip(this.spTip(r, tail, true))
+      .on_mouse_down("left", (_e, c) => this.spDown(r, c)).on_mouse_move((e, c) => this.spMove(r, e, c)).on_mouse_up("left", (_e, c) => this.spUp(r, c))
+      .on_mouse_down("right", (_e, c) => { c.stop_propagation(); this.spOpenMenu(r, c); })
+      .when(dragged, (s) => s.opacity(0.5))
+      .when(Boolean(side), (s) => s.child(div().absolute().left(0).right(0).h(2).bg(t.accent).when(side === "top", (l) => l.top(0)).when(side === "bottom", (l) => l.bottom(0))))
       .when(r.active, (s) => s.child(div().absolute().left(0).top(fz(tail ? 13 : 8)).w(3).h(fz(16)).rounded(2).bg(t.accent)))
       .child(this.spBadge(t, r, fz(20)))
       .child(v_flex().flex_1().min_w(0).gap(2)
@@ -7528,13 +7641,14 @@ export default class Inbox extends View {
     return [
       div().flex_none().h(1).mx(6).my(4).bg(t.border),
       h_flex().flex_none().justify_center().child(this.iconBtn(t, "sp-add", ICON("plus"), "새 스페이스 만들기", (c) => { this.spaceNew(); c.notify(); }, { box: 26, size: 14 })),
-      ...rows.map((r) => this.spCell(t, r)),
+      ...rows.map((r) => this.spWithMenu(t, r, this.spCell(t, r), true)),
     ];
   }
   spCell(t, r) {
     const tail = this.spTail(r), dot = this.spDot(t, r);
     return v_flex().id(`sp-${r.id}`).flex_none().relative().items_center().py(5).gap(3).rounded(8).cursor_pointer().on_mouse_down("left", stop)
-      .bg(t.chrome).hover((s) => s.bg(t.hover)).on_click((_e, c) => this.spaceOpen(r, c)).tooltip(this.spTip(r, tail))
+      .bg(this.spMenu?.id === r.id ? t.hover : t.chrome).hover((s) => s.bg(t.hover)).on_click((_e, c) => this.spaceOpen(r, c)).tooltip(this.spTip(r, tail, false))
+      .on_mouse_down("right", (_e, c) => { c.stop_propagation(); this.spOpenMenu(r, c); }) // #243: the same space menu as the wide row
       .when(r.active, (s) => s.child(div().absolute().left(0).top(fz(11)).w(3).h(fz(16)).rounded(2).bg(t.accent)))
       .child(this.spBadge(t, r, 28))
       .child(div().w(SLIM_W - 10).min_w(0).truncate().text_center().text_size(fz(9.5)).when(r.active, (d) => d.font_semibold()).text_color(r.active ? t.foreground : t.dim).child(r.name))
@@ -8099,6 +8213,7 @@ export default class Inbox extends View {
     if (this.chDlg) { if (this.chDlg.busy) return; this.chDlg = null; }
     else if (this.chMenu) this.chMenu = null;
     else if (this.agMenu) this.agMenu = null;
+    else if (this.spMenu) this.spMenu = null;
     else if (this.rxMenu) this.rxMenu = null;
     else if (this.menu) this.menu = null;
     else if (this.tp && this.tpVisible((() => { try { return this.view(); } catch { return null; } })())) { this.tp = null; this.tpGen++; }
