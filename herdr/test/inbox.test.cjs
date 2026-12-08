@@ -550,6 +550,19 @@ test("leaderName: 제목이 비었거나 쓸모없으면 session 라벨, 그다�
   assert.equal(NAMES.leaderName("lead-sched-acct", undefined, null), "sched acct");
 });
 
+test("leaderName: session 라벨이 터미널 제목보다 먼저, 라벨이 없을 때만 제목을 쓰고 걸러내는 값은 그대로 거른다", () => {
+  const base = { name: "lead-po-inbox", address: "t137" };
+  const name = (term) => NAMES.leaderName("lead-po-inbox", { ...base, ...term }, {});
+  assert.equal(name({ title: "옛 제목", labels: { session: "리더 · 새 이름" } }), "새 이름"); // 라벨이 이긴다(retitle 직후 Claude 제목이 아직 옛것)
+  assert.equal(name({ title: "✦ 리더 · 제목 이름" }), "제목 이름"); // 라벨이 없으면 제목
+  assert.equal(name({ title: "제목 이름", labels: { session: "  " } }), "제목 이름"); // 빈 라벨은 없는 것
+  assert.equal(name({ title: "제목 이름", labels: { session: "lead-po-inbox" } }), "제목 이름"); // 라벨이 hc 이름이면 걸러서 제목
+  assert.equal(name({ title: "제목 이름", labels: { session: "t137" } }), "제목 이름"); // 라벨이 주소면 걸러서 제목
+  assert.equal(name({ title: "제목 이름", labels: { session: "Claude" } }), "제목 이름"); // 라벨이 claude면 걸러서 제목
+  assert.equal(name({ title: "claude", labels: { session: "라벨 이름" } }), "라벨 이름");
+  assert.equal(name({ title: "lead-po-inbox", labels: { session: "claude" } }), "po inbox"); // 둘 다 걸러지면 내부 이름
+});
+
 test("leaderName: 이미 닫힌 리더(터미널 없음)는 마지막으로 본 이름을 쓴다", () => {
   assert.equal(NAMES.leaderName("lead-gone", null, { "lead-gone": "닫힌 작업" }), "닫힌 작업");
   assert.equal(NAMES.leaderName("lead-other", null, { "lead-gone": "닫힌 작업" }), "other"); // 다른 리더의 이름을 가져오지 않는다
@@ -584,8 +597,7 @@ test("leaderName: 받은편지함·에이전트 목록·inbox.cjs가 같은 블�
     return src.slice(a, b);
   };
   const ref = block("../mods/inbox/inbox.cjs");
-  assert.equal(block("../mods/inbox/main.js"), ref);
-  // agent-groups, leader-tabs and work still copy the old (default-name) block until #60 step B part 2 moves them to the profile.
+  for (const f of ["../mods/inbox/main.js", "../mods/agent-groups/main.js", "../mods/leader-tabs/main.js", "../mods/work/main.js"]) assert.equal(block(f), ref, f);
 });
 
 test("leader-tabs·work: 리더 이름을 hc 이름(lead-x) 그대로 그리지 않는다", () => {
