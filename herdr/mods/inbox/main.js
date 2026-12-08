@@ -2880,6 +2880,25 @@ function clock(ms) {
   return Date.now() - d.getTime() < 20 * 3600 * 1000 ? hm : `${d.getMonth() + 1}/${d.getDate()} ${hm}`;
 }
 
+// #225: the chat's own neutral palette (light and dark), picked from the reference look: white or near-black panels, gray text
+// and lines, a near-black (light) or near-white (dark) primary button. Only the surface, text and line colors change; the status
+// colors (working, blocked, done, idle) and the ANSI colors stay the host theme's. Light or dark follows the host theme.
+const CHAT_PALETTE = {
+  light: { background: "#ffffff", surface: "#ffffff", canvas: "#ffffff", chrome: "#ffffff", popover: "#ffffff", raised: "#f7f7f8", hover: "#f2f2f3", selected: "#ebebec",
+    border: "#e4e4e6", input: "#dcdcdf", foreground: "#24292e", muted: "#5c6066", dim: "#7a7a7a", accent: "#24292e", accent_foreground: "#ffffff", solid: "#24292e", solid_foreground: "#ffffff" },
+  dark: { background: "#1a1a1a", surface: "#1a1a1a", canvas: "#1a1a1a", chrome: "#1a1a1a", popover: "#202122", raised: "#202122", hover: "#2a2b2d", selected: "#2e2f32",
+    border: "#2e3033", input: "#383839", foreground: "#e0e4e8", muted: "#b9bdc2", dim: "#9d9d9d", accent: "#e0e4e8", accent_foreground: "#1a1a1a", solid: "#e0e4e8", solid_foreground: "#1a1a1a" },
+};
+// True for a light host theme: the background's luminance (a 6-digit hex; anything else counts as dark).
+function lightTheme(t) {
+  const m = /^#?([0-9a-f]{2})([0-9a-f]{2})([0-9a-f]{2})/i.exec(String(t?.background ?? ""));
+  if (!m) return false;
+  const [r, g, b] = m.slice(1, 4).map((x) => parseInt(x, 16));
+  return 0.2126 * r + 0.7152 * g + 0.0722 * b > 140;
+}
+// The host theme with the chat palette laid over it.
+function chatTheme(t) { return { ...t, ...CHAT_PALETTE[lightTheme(t) ? "light" : "dark"] }; }
+
 // A stable color per leader name, from the theme's ANSI colors.
 function tint(t, name) {
   const pool = [t.ansi4, t.ansi5, t.ansi6, t.ansi2, t.ansi3, t.ansi1].filter(Boolean);
@@ -7507,7 +7526,7 @@ export default class Inbox extends View {
 
   // #212: the bar of the PO terminal window: the PO's name and a close button (a press on the button must not drag the window).
   termBar() {
-    const t = theme(), p = safeProps();
+    const t = chatTheme(theme()), p = safeProps();
     const typeIn = () => termKeys(p.po || focused()?.agent || "");
     return h_flex().w_full().h_full().px(10).gap(8).items_center().bg(t.raised)
       .child(div().flex_1().min_w(0).truncate().text_size(fz(12)).font_semibold().text_color(t.muted).child(p.title || p.po ? `PO 터미널 — ${String(p.title ?? p.po)}` : "PO 터미널"))
@@ -7539,7 +7558,7 @@ export default class Inbox extends View {
       const now = Date.now();
       if (this.tvLast !== this.tvN || now - (this.tvLogAt ?? 0) > 10000) { this.tvLast = this.tvN; this.tvLogAt = now; this.diag(`draw: ${this.tvN} selectable TextView(s)`, cx); }
     });
-    const t = theme();
+    const t = chatTheme(theme()); // #225: the chat's own palette
     const tv0 = Date.now();
     this.phTl = 0;
     const v = this.view();
