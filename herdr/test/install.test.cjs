@@ -669,13 +669,13 @@ test("훅 명령줄: --settings 경로로 넣고 빼며, 읽지 못하는 파일
   const { home, dir, file } = hookEnv();
   let r = cli("hook", "--home", home, "--settings", file);
   assert.equal(r.status, 0, r.stdout + r.stderr);
-  assert.match(r.stdout, /PO 훅을 넣었습니다/);
+  assert.match(r.stdout, /리더 보고 훅을 넣었습니다/);
   assert.equal(ourCommands(readJson(file)).length, 4);
   r = cli("hook", "--home", home, "--settings", file);
   assert.match(r.stdout, /이미 들어 있습니다/);
   r = cli("hook", "--home", home, "--settings", file, "--remove");
   assert.equal(r.status, 0);
-  assert.match(r.stdout, /PO 훅을 뺐습니다/);
+  assert.match(r.stdout, /리더 보고 훅을 뺐습니다/);
   assert.equal(ourCommands(readJson(file)).length, 0);
   fs.writeFileSync(file, "{ nope");
   r = cli("hook", "--home", home, "--settings", file);
