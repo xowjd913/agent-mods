@@ -5317,7 +5317,7 @@ export default class Inbox extends View {
       .child(div().id("po-reopen-folder").min_w(0).truncate().text_size(fz(10.5)).text_color(t.dim).child(name ? `폴더: ${name}에서 새로 엽니다` : "폴더를 골라서 새로 엽니다"))
       .child(this.button(t, "po-reopen", "새 세션 시작", () => { this.reopenSpace(room); }, { primary: true, disabled: noPicker ? "이 컴퓨터에서는 폴더 선택창을 쓸 수 없어 폴더를 알 수 없습니다" : "", tip: "새 스페이스에서 중재자를 시작합니다(이 방의 마지막 폴더. 모르면 폴더를 고릅니다). 새 중재자는 같은 폴더의 이 방으로 합쳐지고, 기록은 그대로 남습니다" }));
   }
-  // #226: the room's own buttons (보관 / 꺼내기 / 멈추기), each a fresh element per call, in the chat box's head row (only when one applies).
+  // #226: the room's own buttons (보관 / 꺼내기), each a fresh element per call, in the channel chat box's head row (only when one applies; never in a thread).
   // "터미널 보기" is gone: it was only drawn in the UI mode (mained), whose top bar has the terminal mode button; the preview still opens by
   // itself after a built-in "/" command and after a failed send (tpOpen). The restart buttons are icons in the input's toolbar (restartIcons).
   roomActs(t, v) {
@@ -5325,8 +5325,12 @@ export default class Inbox extends View {
     const out = [];
     if (cur?.canArchive && !cur.archived) out.push(this.button(t, "chat-archive", "보관", (c) => this.archiveRoom(v.pick, c), { tip: "이 방을 보관함으로 옮깁니다(대화 기록은 지우지 않고, 보관함에서 꺼낼 수 있습니다)" }));
     if (cur?.archived) out.push(this.button(t, "chat-restore", "꺼내기", (c) => this.restoreRoom(v.pick, c), { tip: "보관함에서 꺼내 방 목록으로 되돌립니다" }));
-    if (stopWorking(v.terms, v.pick)) out.push(this.button(t, "chat-stop", "멈추기", (c) => this.stopPo(c), { tip: "중재자의 지금 작업을 멈춥니다(터미널에서 Esc를 누르는 것과 같습니다). 입력칸이 비어 있을 때 Esc 키로도 됩니다" }));
     return out;
+  }
+  // #226: 멈추기 is a small icon in the input's toolbar (no row of its own), shown while the room's 중재자 works (stopWorking), as the button was.
+  stopIcon(t, v) {
+    if (!stopWorking(v.terms, v.pick)) return null;
+    return this.iconBtn(t, "chat-stop", OWN("stop"), "멈추기: 중재자의 지금 작업을 멈춥니다(터미널에서 Esc를 누르는 것과 같습니다). 입력칸이 비어 있을 때 Esc 키로도 됩니다", (c) => this.stopPo(c), { box: 26, size: 14, color: t.blocked });
   }
   // The room's restart state, shared by restartRow (its confirm / steps boxes) and restartIcons (the idle buttons). null: no room to restart.
   restartCtx(v) {
@@ -6519,7 +6523,8 @@ export default class Inbox extends View {
   }
 
   // The chat footer: the "@" menu, the input with mention chips, the send button. The room has no box while it is "중재자 모름" (no PO to send to).
-  chatBox(t, v) {
+  // to: a thread's addressee chip (#226): it takes the place of the target pill in the toolbar, and the thread's box has no head row above it.
+  chatBox(t, v, to = null) {
     this.menuMoved = null; // (#219: a new draw ends the press that menuMove was keeping from moving twice)
     // #74: the box is drawn in every room (the "중재자 모름" room too, with a note instead of a target), at the same place in the tree with ids on
     // its parts, so a room switch, a refresh or a hint line coming and going never rebuilds the input the person is typing in.
@@ -6537,11 +6542,12 @@ export default class Inbox extends View {
     const off = Boolean(cur?.off); // #192: no live PO: the input is a static note (the draft stays in this.chat), the hint says how to continue
     const chip = (ctx) => div().h(ctx.line_height).px(5).rounded(5).flex().items_center().bg(t.working + "26").text_color(t.working).text_size(fz(12.5)).font_semibold()
       .child(ctx.token.label ?? ctx.token.text.trim());
-    const tgt = div().id("chat-target").min_w(0).truncate().px(8).py(2).rounded(10).bg(t.hover).text_size(fz(10.5)).text_color(t.muted).child(none ? "중재자를 알 수 없는 방이라 여기서는 보낼 곳이 없습니다 — 왼쪽에서 방을 고르세요(쓰던 글은 그대로 있습니다)" : cur?.direct ? NO_MEDIATOR : off ? (chatTarget(v.terms, [], v.pick).po ? ROOM_OFF_HINT : ROOM_CLOSED_HINT) : target ? `${v.solo ? "받는 터미널" : "받는 중재자"}: ${target.label}` : ghost ? "중재자 터미널을 다시 찾는 중입니다 — 쓰던 글은 그대로 있습니다" : v.solo ? "받는 터미널이 없습니다 — 왼쪽에서 방을 고르세요" : "받는 중재자가 없습니다 — 방을 고르세요");
+    const tgt = to ?? div().id("chat-target").min_w(0).truncate().px(8).py(2).rounded(10).bg(t.hover).text_size(fz(10.5)).text_color(t.muted).child(none ? "중재자를 알 수 없는 방이라 여기서는 보낼 곳이 없습니다 — 왼쪽에서 방을 고르세요(쓰던 글은 그대로 있습니다)" : cur?.direct ? NO_MEDIATOR : off ? (chatTarget(v.terms, [], v.pick).po ? ROOM_OFF_HINT : ROOM_CLOSED_HINT) : target ? `${v.solo ? "받는 터미널" : "받는 중재자"}: ${target.label}` : ghost ? "중재자 터미널을 다시 찾는 중입니다 — 쓰던 글은 그대로 있습니다" : v.solo ? "받는 터미널이 없습니다 — 왼쪽에서 방을 고르세요" : "받는 중재자가 없습니다 — 방을 고르세요");
     const tpanel = this.termPreview(t, v); // #212: the PO terminal's screen end above the input (null while closed)
     const tip = "고른 중재자 터미널에 글을 붙여 넣고 Enter까지 눌러 보냅니다(글은 클립보드를 거칩니다). Shift+Enter는 줄바꿈";
-    const acts = this.roomActs(t, v);
+    const acts = to ? [] : this.roomActs(t, v);
     const optional = acts.length > 0;
+    const stopEl = this.stopIcon(t, v);
     return v_flex().id("chat-box").flex_none().px(14).pb(12).pt(6).gap(6)
       .on_key_down((e, c) => this.inputKey(e, c))
       .when(Boolean(this.menu?.items?.length), (el) => el.key_context(MENU_CTX).on_action("inbox_menu_up", (_e, c) => this.menuMove(false, c, "action")).on_action("inbox_menu_down", (_e, c) => this.menuMove(true, c, "action")))
@@ -6558,6 +6564,7 @@ export default class Inbox extends View {
           .child(this.iconBtn(t, "chat-slash", OWN("slash"), off ? ROOM_OFF_WHY : "중재자의 / 명령을 고릅니다", (c) => { if (!off) this.openMenu("/", c); }, { box: 26, size: 14, color: off ? t.dim : t.muted }))
           .child(this.iconBtn(t, "chat-attach", OWN("paperclip"), off ? ROOM_OFF_WHY : "그림이나 다른 파일(PDF·문서·로그 등, 20 MB까지)을 골라 붙입니다. Cmd+V로 붙여넣거나 채팅 화면 어디에든 끌어다 놓아도 됩니다. 보내면 중재자가 파일을 열어 봅니다", (c) => { if (!off) this.pickPics(c); }, { box: 26, size: 14, color: off ? t.dim : t.muted }))
           .children(this.restartIcons(t, v)) // #226: Claude 새로 시작 / 중재자 새로 시작 beside the attach icon (in an off room too: Claude 새로 시작 brings it back)
+          .when(Boolean(stopEl), (el) => el.child(stopEl)) // #226: 멈추기 (while the 중재자 works)
           .child(h_flex().flex_1().min_w(0).pl(6).child(tgt))
           .child(div().id("chat-send").flex_none().size(fz(28)).rounded(14).flex().items_center().justify_center().bg(off ? t.hover : t.solid).cursor_pointer().on_mouse_down("left", stop)
             .on_click((_e, c) => { if (!off) this.sendChat(c); }).tooltip(off ? ROOM_OFF_WHY : `${v.solo ? "보내기" : "중재자에 보내기"} — ${tip}`)
@@ -8046,11 +8053,9 @@ export default class Inbox extends View {
         .when(side, (el) => el.child(this.iconBtn(t, "thread-back", OWN("close"), "스레드 닫기", (c) => this.closeThread(c), { box: 26, size: 14 }))))
       .child(v_flex().id("thread-items").flex_1().min_h(0).overflow_y_scrollbar().pb(10).when(Boolean(this.tscroll), (el) => el.track_scroll(this.tscroll))
         .children(items.length ? [...trows, div().id("thread-end").flex_none().h(1)] : [div().id("thread-empty").px(14).pt(14).text_size(fz(12)).text_color(t.dim).child("이 리더의 글이 아직 없습니다.")]))
-      .child(h_flex().id("thread-to").flex_none().px(12).pt(4).gap(6).items_center() // the addressed leader as a fixed chip (not removable): a send goes straight into its terminal (#226)
-        .child(div().id("thread-to-chip").flex_none().h(fz(20)).px(8).rounded(10).bg(tint(t, lead) + "26").flex().items_center().text_size(fz(11)).font_semibold().text_color(tint(t, lead))
-          .tooltip(`여기서 보낸 글은 ${shortName(lead)}의 터미널로 바로 들어갑니다.`).child(`@${shortName(lead)}`))
-        .child(div().min_w(0).truncate().text_size(fz(10.5)).text_color(t.dim).child("리더에게 바로 보냅니다")))
-      .child(this.chatBox(t, v));
+      // the addressed leader as a fixed chip (not removable) in the composer's toolbar: a send goes straight into its terminal (#226; no row of its own)
+      .child(this.chatBox(t, v, div().id("thread-to-chip").flex_none().h(fz(20)).px(8).rounded(10).bg(tint(t, lead) + "26").flex().items_center().text_size(fz(11)).font_semibold().text_color(tint(t, lead))
+        .tooltip(`여기서 보낸 글은 ${shortName(lead)}의 터미널로 바로 들어갑니다(리더에게 바로 보냅니다).`).child(`@${shortName(lead)}`)));
   }
 
   // #226 (the thread model): a message's thread: the message first, then every reply in order (cards keep their answer buttons; an auto-forward is one muted
@@ -8104,10 +8109,7 @@ export default class Inbox extends View {
         .when(side, (el) => el.child(this.iconBtn(t, "thread-back", OWN("close"), "스레드 닫기", (c) => this.closeThread(c), { box: 26, size: 14 }))))
       .child(v_flex().id("thread-items").flex_1().min_h(0).overflow_y_scrollbar().pb(10).when(Boolean(this.tscroll), (el) => el.track_scroll(this.tscroll))
         .children(items.length || yrows.length ? [...trows, ...yrows, div().id("thread-end").flex_none().h(1)] : [div().id("thread-empty").px(14).pt(14).text_size(fz(12)).text_color(t.dim).child("이 스레드의 글이 아직 없습니다.")]))
-      .child(h_flex().id("thread-to").flex_none().px(12).pt(4).gap(6).items_center()
-        .child(chip)
-        .child(div().min_w(0).truncate().text_size(fz(10.5)).text_color(t.dim).child(to ? "리더에게 바로 보냅니다" : "중재자에게 보냅니다")))
-      .child(this.chatBox(t, v));
+      .child(this.chatBox(t, v, chip)); // #226: the composer only: the addressee chip sits in its toolbar (no 받는 대상 row, no 멈추기 row)
   }
 
   // #226: the line under one of the person's messages in the channel: before any reply its status chip (👀 전달됨 / ⚙️ 작업 중 / ❓ 답 기다림 / ⚠️ 오류);

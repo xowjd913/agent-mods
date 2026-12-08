@@ -94,7 +94,7 @@ test("stopPo: hc keys가 실패하면 실패를 알리고 잠금을 돌려준다
 
 test("배선: 입력칸 Esc와 멈추기 버튼은 같은 stopPo로 가고, 글이 있으면 stopKey가 막는다", () => {
   assert.match(MAIN, /stopKey\(e\?\.key, \{ menu: false, text, working: stopWorking\(v\.terms, v\.pick\)/);
-  assert.match(MAIN, /"chat-stop", "멈추기", \(c\) => this\.stopPo\(c\)/);
-  assert.match(MAIN, /if \(stopWorking\(v\.terms, v\.pick\)\) out\.push\(this\.button\(t, "chat-stop"/); // #226: roomActs (one row with the restart buttons)
+  assert.match(MAIN, /"chat-stop", OWN\("stop"\), "멈추기: [^"]+", \(c\) => this\.stopPo\(c\)/);
+  assert.match(MAIN, /if \(!stopWorking\(v\.terms, v\.pick\)\) return null;\n    return this\.iconBtn\(t, "chat-stop"/); // #226: stopIcon (an icon in the input's toolbar)
   assert.equal((MAIN.match(/hc\(\["keys", po, "esc"\]\)/g) ?? []).length >= 2, true);
 });

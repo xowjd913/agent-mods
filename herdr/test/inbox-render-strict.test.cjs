@@ -225,7 +225,7 @@ test("#226 room buttons: Claude 새로 시작 / 중재자 새로 시작 are icon
   assert.ok(at >= 0 && icons.indexOf("cr-open") > at && icons.indexOf("rs-open") > icons.indexOf("cr-open"), "after the attach icon, Claude first");
   assert.ok(!ids.includes("cr-open") && !ids.includes("rs-open"), "no restart button row");
   assert.ok(rows.length > 0 && rows.every((r) => r === null), "idle: restartRow draws nothing above the input");
-  assert.equal(ids.filter((x) => x === "chat-stop").length, 1, "멈추기 once (in the chat box head)");
+  assert.equal(icons.filter((x) => x === "chat-stop").length, 1, "멈추기 once (an icon in the toolbar)"); assert.ok(!ids.includes("chat-stop"), "no 멈추기 button row");
   assert.ok(!ids.includes("chat-term") && !icons.includes("chat-term"), "터미널 보기 is gone");
   // the restart in its confirm phase: its box draws above the input, the icons step aside, 멈추기 stays in the head
   ids.length = 0; icons.length = 0; rows.length = 0;
@@ -234,7 +234,7 @@ test("#226 room buttons: Claude 새로 시작 / 중재자 새로 시작 are icon
   d.render(cx);
   assert.ok(rows.some((r) => r !== null), "the confirm box is drawn");
   assert.ok(!icons.includes("cr-open") && !icons.includes("rs-open"), "no icons while a restart is open");
-  assert.equal(ids.filter((x) => x === "chat-stop").length, 1, "멈추기 once (in the chat box head)");
+  assert.equal(icons.filter((x) => x === "chat-stop").length, 1, "멈추기 once (an icon in the toolbar)"); assert.ok(!ids.includes("chat-stop"), "no 멈추기 button row");
   d.rs.delete("herdr-mods");
   // a thread's input goes to the leader: no restart icons there
   icons.length = 0;
@@ -470,6 +470,12 @@ test("#226 fix: working agents are no '···' row at the end of the channel; th
   const rowIds = ids.slice(0, ids.lastIndexOf("thread-view")).filter((x) => !x.startsWith("thread-")); // the thread's rows, made before its frame
   assert.match(rowIds.at(-1) ?? "", /^typing-/, `the open thread's last row is the working bubble: ${rowIds.slice(-6)}`);
   assert.ok(log.some((s) => (s.texts ?? []).some((x) => /^Reading ~\/work\//.test(x))), "the bubble carries the activity line");
+  // the thread's bottom is the composer only: no target row, no 멈추기 row; its addressee chip and 멈추기 sit in the composer's toolbar
+  assert.ok(!ids.includes("thread-to"), `no '받는 대상' row under the thread: ${ids.filter((x) => x.startsWith("thread-to"))}`);
+  const toolbar = log.find((s) => s.id === "chat-attach");
+  assert.ok(ids.includes("thread-to-chip") && toolbar, "the addressee chip and the composer toolbar are drawn");
+  assert.ok(!log.some((s) => s.id === "chat-stop" && (s.texts ?? []).includes("멈추기")), "no text 멈추기 button");
+  assert.ok(log.filter((s) => s.id === "chat-stop").length >= 1, "멈추기 is an icon in the toolbar while the agent works");
   assert.ok(typed.length >= 1, `the thread draws the working agents' bubbles: ${typed.map((x) => x.who)}`);
   const v2 = d.view();
   assert.ok(typed.every((x) => th.holds.includes(d.typerOf(v2, x))), `only agents holding this message: ${typed.map((x) => x.who)} / ${th.holds}`);

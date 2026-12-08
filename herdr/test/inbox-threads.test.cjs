@@ -130,7 +130,7 @@ test("스레드 UI: threadView 는 ← 채널, 상태, 들여다보기, entryRow
   assert.match(tv, /this\.closeThread\(c\)/);
   assert.match(tv, /this\.peek\(s\)/);
   assert.match(tv, /items\.map\(\(e\) => this\.entryRow\(t, e, v, cx\)\)/);
-  assert.match(tv, /this\.chatBox\(t, v\)/);
+  assert.match(tv, /this\.chatBox\(t, v, /);
   assert.doesNotMatch(tv, /hc\(|hcSend|deliver/); // never straight to the leader
 });
 
@@ -327,9 +327,10 @@ test("스레드 UI: 받은함에서 연 스레드의 머리줄은 '스레드 · 
   assert.match(tv, /← 받은함/);
   assert.match(tv, /\.id\("thread-to-chip"\)/);
   assert.match(tv, /`@\$\{shortName\(lead\)\}`/);
-  assert.match(tv, /여기서 보낸 글은 \$\{shortName\(lead\)\}의 터미널로 바로 들어갑니다\./); // #226: straight to the leader
+  assert.match(tv, /여기서 보낸 글은 \$\{shortName\(lead\)\}의 터미널로 바로 들어갑니다\(리더에게 바로 보냅니다\)\./); // #226: straight to the leader
   assert.doesNotMatch(tv, /thread-hint/);
-  assert.ok(tv.indexOf('"thread-to-chip"') < tv.indexOf("this.chatBox(t, v)")); // the chip sits above the input
+  assert.match(tv, /this\.chatBox\(t, v, div\(\)\.id\("thread-to-chip"\)/); // #226: the chip sits in the composer's toolbar (no row above it)
+  assert.doesNotMatch(tv, /"thread-to"\)/);
   assert.doesNotMatch(tv, /on_click/); // the chip is not removable
 });
 
