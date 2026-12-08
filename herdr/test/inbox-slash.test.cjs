@@ -82,7 +82,7 @@ test("slashCommands: 폴더가 없거나 깨진 파일이어도 던지지 않고
 
 test("syncMenu·pickMenu: /는 일반 글로 들어가고(칩 아님), @는 그대로 칩이며, 글을 못 보낼 방에서는 메뉴가 없다", () => {
   const methods = [cut("  syncMenu(c) {", "  // Enter in the box:")].join("\n");
-  const Desk = new Function("slashQuery", "slashMenu", "mentionQuery", "leaderMenu", "soloMode", "namesMemo", "composeChat", "PO_OTHER", "SLASH_TTL_MS", `return class Desk {
+  const Desk = new Function("slashQuery", "slashMenu", "mentionQuery", "leaderMenu", "soloMode", "namesMemo", "composeChat", "PO_OTHER", "SLASH_TTL_MS", `return class Desk { ownSet(st, v) { return st.set_value(v); }
     constructor(v) { this.v = v; this.menu = null; this.slashCache = new Map(); this.slashBusy = new Set(); this.loads = []; this.chat = null; }
     view() { return this.v; } liveTerms() { return []; }
     async loadSlash(room) { this.loads.push(room); }

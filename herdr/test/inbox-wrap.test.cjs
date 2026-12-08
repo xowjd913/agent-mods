@@ -191,7 +191,7 @@ function pictureDesk(execImpl) {
   const b = MAIN.indexOf("  // The chips of a box");
   assert.ok(a > 0 && b > a, "the picture methods are found");
   const body = MAIN.slice(a, b);
-  const make = new Function("exec", "HELPER", "MAX_IMGS", "pickFiles", "cutHead", "MAX_FILES", "IMG_EXT", `return class Desk {
+  const make = new Function("exec", "HELPER", "MAX_IMGS", "pickFiles", "cutHead", "MAX_FILES", "IMG_EXT", `return class Desk { ownSet(st, v) { return st.set_value(v); }
     constructor() { this.pics = []; this.picBusy = 0; this.picBusyBy = new Map(); this.draftRoom = null; this.roomDrafts = new Map(); this.replyPics = new Map(); this.replyBusy = new Map(); this.imgd = new Map(); this.msg = "x"; this.said = []; }
     say(m, bad) { this.said.push([m, Boolean(bad)]); }
     ${body}
@@ -310,7 +310,7 @@ test("R16: the same closing-tag regex is in the mod copy, and the terminal-line 
 function replyDesk(store = {}) {
   const grab = (name, end) => { const a = MAIN.indexOf(name), b = MAIN.indexOf(end, a); assert.ok(a > 0 && b > a, name); return MAIN.slice(a, b); };
   const body = [grab("  picsOf(key = null)", "  bumpBusy("), grab("  pruneReply(asks)", "  pruneSent(asks)"), grab("  clearBox(a, how", "  box(leader, cx)"), grab("  // #74: the draft mirror.", "  // A held Enter whose second Enter")].join("\n");
-  const make = new Function("shared", "setShared", "SENT_KEY", "staleDrafts", "draftWiped", `return class Desk {
+  const make = new Function("shared", "setShared", "SENT_KEY", "staleDrafts", "draftWiped", `return class Desk { ownSet(st, v) { return st.set_value(v); }
     constructor() { this.pics = []; this.replyPics = new Map(); this.replyBusy = new Map(); this.inputs = new Map(); this.inputSeen = new Map(); this.writing = null; this.mirror = new Map(); this.keyAt = 0; this.chat = null; }
     diag() {}
     askKey(a) { return a.kind + "|" + a.link; }
@@ -378,7 +378,7 @@ test("R17: pruneReply also empties the reply text of a leader that is gone", () 
 
 function diagDesk(exec) {
   const body = MAIN.slice(MAIN.indexOf("  diag(msg, _cx) {"), MAIN.indexOf("  // A press the list itself got"));
-  const make = new Function("exec", "HELPER", `return class D { ${body} }`);
+  const make = new Function("exec", "HELPER", `return class D { ownSet(st, v) { return st.set_value(v); } ${body} }`);
   return new (make(exec, () => "inbox.cjs"))();
 }
 

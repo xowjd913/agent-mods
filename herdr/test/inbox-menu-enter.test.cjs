@@ -19,7 +19,7 @@ const keysSrc = grab("  // Enter in the box:", "  // Keys the open menu handles"
 const menuSrc = grab("  // Keys the open menu handles", "  // Presses Enter in the PO terminal once");
 const names = ["I", "Date", "enterIntent", "needsNewline", "strayBreak", "imeHold", "strayHeld", "editCore", "strayAt", "withoutAt", "replacedAt", "enterPending", "atTextEnd",
   "slashQuery", "slashMenu", "mentionQuery", "leaderMenu", "soloMode", "namesMemo", "composeChat", "HELD_BREAK_MS", "IME_TAIL"];
-const make = new Function(...names, `return class Desk {
+const make = new Function(...names, `return class Desk { ownSet(st, v) { return st.set_value(v); }
   constructor(box) {
     this.chat = box; this.sent = []; this.menu = null; this.pickedAt = 0; this.sentAt = -1e6; this.heldAt = 0; this.nlAt = 0; this.changedAt = 0; this.keyAt = 0;
     this.core = ""; this.lastValue = ""; this.enterAt = 0; this.brk = null; this.editAt = 0; this.logs = [];

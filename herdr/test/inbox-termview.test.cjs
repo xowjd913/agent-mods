@@ -47,7 +47,7 @@ test("tpOpen: 바로 한 번 읽고 끝 줄을 보이며, 2초 뒤 다시 읽고
   w.self.tpOpen("po-a", "t1", w.cx);
   await settle();
   assert.equal(w.log.reads, 1);
-  assert.deepEqual(w.self.tp, { room: "po-a", po: "t1", text: "one\ntwo", failed: false });
+  assert.deepEqual(w.self.tp, { room: "po-a", po: "t1", where: "po-a", who: "중재자", text: "one\ntwo", failed: false }); // #233: where = the room (no thread), who = the label
   const next = w.log.timers.find((t) => t.ms === I.TERM_PREVIEW_MS);
   assert.ok(next, "the next read is 2 s later");
   next.fn(); await settle();
@@ -241,7 +241,7 @@ const opener = ({ terms = TERMS, tree = { id: "root", children: [{ id: "inbox-te
     run: (c, a) => { log.run.push([c, a]); if (failRun) throw new Error("no"); },
     ...(overlay ? { openOverlay: (s) => { log.overlay.push(s); if (failOverlay) throw new Error("old"); } } : {}) };
   const names = Object.keys(g);
-  const m = methodOf(MAIN, "  tpOpen(room, po, c) {", "  tpClose(c) {").replace(/\n\s*\/\/[^\n]*(?=\n)/g, "");
+  const m = methodOf(MAIN, "  tpOpen(room, po, c, where = room, who = \"중재자\") {", "  tpClose(c) {").replace(/\n\s*\/\/[^\n]*(?=\n)/g, "");
   const K = new Function(...names, `return (class { ${m} });`)(...names.map((k) => g[k]));
   const self = Object.assign(Object.create(K.prototype), { tp: { room: "po-a", po: "t7", text: "x", failed: false }, tpGen: 3, liveTerms: () => terms, diag: (t) => log.diag.push(t), say: (t, bad) => log.say.push({ t, bad }),
     tpTick: () => { log.ticked = true; } });
@@ -315,12 +315,16 @@ test("deriveUiLayout: 데스크 밑에 숨은 inbox-term 영역(막대 + 에이�
 test("termKeys: 터미널 칸·창을 열면 pane.focus로 키보드를 그 PO 터미널에 준다(그려진 뒤 한 번 더)", () => {
   const src = MAIN.slice(MAIN.indexOf("function termKeys(terminal) {"), MAIN.indexOf("const TERM_FOCUS_LATE_MS"));
   const calls = [], later = [];
-  const f = new Function("run", "setTimeout", "TERM_FOCUS_LATE_MS", `${src}; return termKeys;`)((c, a) => calls.push([c, a]), (fn, ms) => later.push([fn, ms]), 150);
+  let away = 0; // #233: keysAway marks each hand-off, so the inbox shell does not take the keyboard back right after
+  const f = new Function("run", "setTimeout", "TERM_FOCUS_LATE_MS", "keysAway", `${src}; return termKeys;`)((c, a) => calls.push([c, a]), (fn, ms) => later.push([fn, ms]), 150, () => { away++; });
   f("");
   assert.equal(calls.length, 0);
+  assert.equal(away, 0);
   f("t7");
   assert.deepEqual(calls, [["pane.focus", { terminal: "t7" }]]);
-  assert.equal(later.length, 1); later[0][0]();
+  assert.ok(away >= 1, "the hand-off is marked");
+  assert.equal(later.length, 1); const before = away; later[0][0]();
   assert.equal(calls.length, 2);
+  assert.ok(away > before, "the late focus marks it again");
   assert.ok(/termbar-type/.test(MAIN) && /termKeys\(plan\.spec/.test(MAIN));
 });
