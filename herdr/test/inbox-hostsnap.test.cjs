@@ -45,10 +45,12 @@ test("hostSnap: the helpers render reaches read termsNow()/spacesNow(), never th
 test("hostPoll: keeps the copies, asks a redraw only when what a draw shows changed (not for a spinner glyph or a selection)", () => {
   const sessionName = new Function("NAMES", `${line("const sessionName = ")}\nreturn sessionName;`)({});
   let terms = [{ address: "t1", title: "⠋ 작업", selection: null }], sp = [{ id: "s1" }], visible = true;
-  const termsSig = new Function("sessionName", `${line("const termsSig = ")}\nreturn termsSig;`)(sessionName);
-  const proto = new Function("terminals", "spaces", "window", "termsSig", `return { ${method("hostPoll")} };`)(() => terms, () => sp, () => ({ visible }), termsSig);
+  const fn = SRC.slice(SRC.indexOf("function hostWhat("), SRC.indexOf("\n}\n", SRC.indexOf("function hostWhat(")) + 2);
+  const [termsSig, spacesSig, hostWhat] = new Function("sessionName", `${line("const termRow = ")}\n${line("const termsSig = ")}\n${line("const spacesSig = ")}\n${fn}\nreturn [termsSig, spacesSig, hostWhat];`)(sessionName);
+  const proto = new Function("terminals", "spaces", "window", "termsSig", "spacesSig", "hostWhat", `return { ${method("hostPoll")} };`)(() => terms, () => sp, () => ({ visible }), termsSig, spacesSig, hostWhat);
   let asks = 0;
-  const v = Object.assign(Object.create(proto), { softNotify: () => asks++ });
+  const whys = [];
+  const v = Object.assign(Object.create(proto), { softNotify: (_c, w) => { asks++; whys.push(w); } });
   v.hostPoll(null); // init: copies, no redraw
   assert.deepEqual(v.hTerms, terms);
   assert.equal(asks, 0);
@@ -61,13 +63,29 @@ test("hostPoll: keeps the copies, asks a redraw only when what a draw shows chan
   terms = [{ address: "t1", title: "⠙ 작업", selection: null, status: "idle" }];
   v.hostPoll({});
   assert.equal(asks, 1);
-  sp = [{ id: "s1" }, { id: "s2" }];
+  assert.equal(whys[0], "host:t1.status"); // #255: the reason names what changed
+  // #255: the turn counter, the report text (not whether there is one) and the tab times draw nothing
+  terms = [{ address: "t1", title: "⠙ 작업", selection: null, status: "idle", turn: 4, report: "1단계" }];
   v.hostPoll({});
   assert.equal(asks, 2);
+  assert.equal(whys[1], "host:t1.report");
+  terms = [{ address: "t1", title: "⠙ 작업", selection: null, status: "idle", turn: 5, report: "2단계" }];
+  v.hostPoll({});
+  assert.equal(asks, 2);
+  sp = [{ id: "s1", tabs: [{ id: "a", changed_at: 1, working_since: 2, settled_at: null }] }];
+  v.hostPoll({});
+  assert.equal(asks, 3); // a tab appeared
+  assert.equal(whys[2], "host:spaces");
+  sp = [{ id: "s1", tabs: [{ id: "a", changed_at: 9, working_since: 8, settled_at: 7 }] }];
+  v.hostPoll({});
+  assert.equal(asks, 3); // only its times moved
+  sp = [{ id: "s1", tabs: [{ id: "a" }] }, { id: "s2" }];
+  v.hostPoll({});
+  assert.equal(asks, 4);
   visible = false;
   sp = [];
   v.hostPoll({});
-  assert.equal(asks, 2); // a hidden window does not poll
+  assert.equal(asks, 4); // a hidden window does not poll
 });
 
 test("workChipText: names who works (two at most), plain chip when none is known", () => {

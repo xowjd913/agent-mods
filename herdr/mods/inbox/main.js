@@ -3362,7 +3362,24 @@ const hostSnap = { on: false, terms: null, spaces: null };
 const termsNow = () => (hostSnap.on && hostSnap.terms ? hostSnap.terms : terminals());
 const spacesNow = () => (hostSnap.on && hostSnap.spaces ? hostSnap.spaces : spaces());
 // What a draw shows of the terminals: the title without its leading spinner glyph (sessionName), no selection. A redraw is asked only when it changes.
-const termsSig = (list) => JSON.stringify((list ?? []).map((t) => { const { selection, ...r } = t ?? {}; return { ...r, title: sessionName(r.title) }; }));
+// #255: no turn counter (only timers read it) and only whether there is a report (its text changes with every step; a draw reads only Boolean(report)).
+const termRow = (t) => { const { selection, turn, report, ...r } = t ?? {}; return { ...r, report: Boolean(report), title: sessionName(r.title) }; };
+const termsSig = (list) => JSON.stringify((list ?? []).map(termRow));
+// #255: what a draw shows of the spaces: their tabs without the change / settle / work times (no draw reads them; changed_at moves with every status).
+const spacesSig = (list) => JSON.stringify((list ?? []).map((s) => ({ ...s, tabs: (s?.tabs ?? []).map(({ changed_at, settled_at, working_since, ...x }) => x) })));
+// #255: the first thing a host change touched, for the redraw reason ("host:t12.status", "host:spaces"): the diag names what keeps redrawing.
+function hostWhat(prev, next) {
+  const a = new Map((prev ?? []).map((t) => [t?.address, t])), seen = new Set();
+  for (const t of next ?? []) {
+    const o = a.get(t?.address); seen.add(t?.address);
+    if (!o) return `${t?.address}+`;
+    const r = termRow(t), q = termRow(o);
+    const k = [...new Set([...Object.keys(r), ...Object.keys(q)])].find((x) => JSON.stringify(r[x]) !== JSON.stringify(q[x]));
+    if (k) return `${t?.address}.${k}`;
+  }
+  const gone = [...a.keys()].find((x) => !seen.has(x));
+  return gone ? `${gone}-` : "spaces";
+}
 const NEW_SPACE_OK = () => window()?.platform === "macos"; // the folder picker is osascript, so the "새 스페이스" button exists only on macOS
 // A notice says "터미널(<address>)" for a solo room (there is no PO there); every other notice keeps "PO(<address>)". The same for the few fixed phrases
 // the shared blocks use ("PO 터미널", "이 PO를", "PO가").
@@ -7848,13 +7865,14 @@ export default class Inbox extends View {
     let terms = null, sp = null;
     try { terms = terminals() ?? []; } catch {}
     try { sp = spaces() ?? []; } catch {}
-    const sig = `${terms ? termsSig(terms) : ""}\n${sp ? JSON.stringify(sp) : ""}`;
+    const sig = `${terms ? termsSig(terms) : ""}\n${sp ? spacesSig(sp) : ""}`;
+    const prev = this.hTerms;
     if (terms) this.hTerms = terms;
     if (sp) this.hSpaces = sp;
     if (sig === this.hSig) return;
     const first = this.hSig === undefined;
     this.hSig = sig;
-    if (cx && !first) this.softNotify(cx, "host");
+    if (cx && !first) this.softNotify(cx, `host:${hostWhat(prev, terms ?? prev)}`); // #255: the reason names what changed (diag "redraws 10s")
   }
   // The rows as drawn (the age as its label): a redraw is asked only when this changes.
   agSigOf(rows) { return rows.map((r) => [r.address, r.label, r.depth, r.lead, r.status, r.acct, agAge(r.age), r.space, r.spaceName, r.paneless].join("\u0001")).join("\n"); }
