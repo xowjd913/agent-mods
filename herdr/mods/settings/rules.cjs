@@ -16,6 +16,7 @@ if (!P) throw new Error("profile.cjs not found next to rules.cjs");
 const FIELDS = {
   "agent.name": ["agent", "name"], "agent.role": ["agent", "role"], "agent.titlePrefix": ["agent", "titlePrefix"], "agent.strip": ["agent", "strip"],
   "hub.role": ["hub", "role"], "hub.id": ["hub", "id"], arrangeScript: ["arrangeScript"],
+  "prompts.mediator": ["prompts", "mediator"], "prompts.leader": ["prompts", "leader"], // #297: the rules a new 중재자 / leader is told to follow (a /command or a file path; empty = auto)
 };
 const MAX_VALUE = 300;
 const plain = (v) => v && typeof v === "object" && !Array.isArray(v);
@@ -87,7 +88,9 @@ function applyPatch(raw, patch) {
     if (!p) throw new P.ProfileError(`unknown field ${id}`);
     if (typeof value !== "string") throw new P.ProfileError(`${id} must be text`);
     if (value.length > MAX_VALUE) throw new P.ProfileError(`${id} is longer than ${MAX_VALUE} characters`);
-    const v = id === "arrangeScript" ? value.trim() : value;
+    const isPrompt = id.startsWith("prompts.");
+    if (isPrompt && /[\r\n]/.test(value)) throw new P.ProfileError(`${id} must be one line`);
+    const v = id === "arrangeScript" || isPrompt ? value.trim() : value;
     const parent = p.length === 2 ? (plain(next[p[0]]) ? next[p[0]] : (next[p[0]] = {})) : next;
     const key = p[p.length - 1];
     if (v === d[id]) delete parent[key]; else parent[key] = v;

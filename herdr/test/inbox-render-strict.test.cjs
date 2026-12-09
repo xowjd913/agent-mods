@@ -162,7 +162,7 @@ test("the collector on a fresh HOME (no ~/.herdr-inbox, no profile, no PO script
   assert.deepEqual(out.leaders, []);
   assert.deepEqual(out.po, {});
   assert.equal(out.profileError, "");
-  assert.equal(out.names.agentName, "(?!)", "no profile and no PO script: the none preset");
+  assert.equal(out.names.agentName, "^lead-[a-z0-9_-]+$", "no profile: the po preset (#297)");
 });
 
 test("strict fake: giving an element to a parent consumes it", () => {
@@ -298,8 +298,8 @@ test("#226 room buttons: Claude 새로 시작 / 터미널 보기 (#233) / 중재
   assert.match(meta["rs-open"].path, /icons\/eraser\.svg$/);
   assert.match(meta["chat-stop"].path, /icons\/stop\.svg$/);
   assert.equal(new Set([meta["cr-open"].path, meta["rs-open"].path, meta["chat-stop"].path]).size, 3, "no two of them share an icon");
-  assert.match(meta["cr-open"].tip, /^Claude 새로 시작 \(중재자 터미널의 Claude를 끄고 다시 실행한 뒤 \/PO\)/);
-  assert.match(meta["rs-open"].tip, /^중재자 새로 시작 \(중재자의 대화를 지움: \/clear 뒤 \/PO\)/);
+  assert.match(meta["cr-open"].tip, /^Claude 새로 시작 \(중재자 터미널의 Claude를 끄고 다시 실행한 뒤 중재자 시작 줄 보내기\)/);
+  assert.match(meta["rs-open"].tip, /^중재자 새로 시작 \(중재자의 대화를 지움: \/clear 뒤 시작 줄\)/);
   // the restart in its confirm phase: its box draws above the input, the icons step aside, 멈추기 stays in the head
   ids.length = 0; icons.length = 0; rows.length = 0;
   d.rs.set("herdr-mods", { phase: "confirm", gen: 1 });

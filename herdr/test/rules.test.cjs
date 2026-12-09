@@ -38,9 +38,9 @@ test("show: 파일이 없으면 PO 배치 스크립트 유무로 규칙을 정�
   const none = cli(env().e, "show").out;
   assert.equal(none.ok, true);
   assert.equal(none.exists, false);
-  assert.equal(none.preset, "none");
-  assert.equal(none.why, "no-script");
-  assert.equal(none.names.preset, "none");
+  assert.equal(none.preset, "po");
+  assert.equal(none.why, "builtin");
+  assert.equal(none.names.preset, "po");
   const po = cli(env({ script: true }).e, "show").out;
   assert.equal(po.preset, "po");
   assert.equal(po.why, "script");
@@ -124,7 +124,7 @@ test("깨진 JSON: show는 오류와 broken을 알리고, set은 덮어쓰지 �
   assert.equal(fs.readFileSync(`${x.file}.bak`, "utf8"), "{ not json");
   assert.equal(r.broken, false);
   assert.equal(r.exists, false);
-  assert.equal(r.preset, "none", "파일이 없으면 스크립트 유무를 따른다");
+  assert.equal(r.preset, "po", "파일이 없으면 스크립트 유무를 따른다");
 });
 
 test("모르는 preset이 든 파일은 오류를 보이되 고칠 수 있고, 저장하면 고쳐진다", () => {
@@ -176,7 +176,7 @@ test("explainPreset: 파일 preset → 파일(preset 없음) → 스크립트 �
   assert.deepEqual(P.explainPreset({ preset: "none" }, true, env({ script: true }).e), { preset: "none", why: "file" });
   assert.deepEqual(P.explainPreset({}, true, env().e), { preset: "po", why: "file-default" });
   assert.deepEqual(P.explainPreset({}, false, env({ script: true }).e), { preset: "po", why: "script" });
-  assert.deepEqual(P.explainPreset({}, false, env().e), { preset: "none", why: "no-script" });
+  assert.deepEqual(P.explainPreset({}, false, env().e), { preset: "po", why: "builtin" });
   assert.throws(() => P.explainPreset({ preset: "x" }, true, env().e), P.ProfileError);
-  assert.equal(P.resolvePreset({}, false, env().e), "none");
+  assert.equal(P.resolvePreset({}, false, env().e), "po");
 });

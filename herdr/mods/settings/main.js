@@ -183,6 +183,8 @@ const RULE_FIELDS = [
   { id: "hub.role", label: "중재자 role 값", hint: "채널의 중재자 터미널을 찾는 role 값(기본 po). 규칙 없음에서는 비웁니다" },
   { id: "hub.id", label: "중재자 id 패턴", hint: "정규식. 채널 하나의 중재자를 가리키는 id 모양입니다" },
   { id: "arrangeScript", label: "배치 스크립트", hint: "옛 PO 방식(/PO legacy)에서 리더 칸을 다시 앉히는 스크립트 경로. 비우면 꺼집니다" },
+  { id: "prompts.mediator", label: "중재자 규칙", hint: "새 중재자에게 줄 규칙: /명령(예: /PO) 또는 규칙 파일 경로. 비우면 자동(내 /PO가 있으면 그것, 없으면 기본 규칙)" },
+  { id: "prompts.leader", label: "리더 규칙", hint: "새 리더에게 줄 규칙 파일 경로. 비우면 자동(내 리더 스킬이 있으면 그것, 없으면 기본 규칙)" },
 ];
 const RULE_PRESETS = [
   { id: "none", label: "규칙 없음", hint: "이름 규칙을 쓰지 않습니다. 부모 링크와 wait 라벨만으로 보여 줍니다" },
@@ -192,7 +194,7 @@ const RULE_WHY = {
   file: "프로필 파일의 preset 값입니다",
   "file-default": "프로필 파일에 preset이 없어 리더·중재자 규칙으로 봅니다",
   script: "프로필 파일이 없고 팀 스크립트(herdr-team.sh)가 있어 리더·중재자 규칙으로 봅니다",
-  "no-script": "프로필 파일이 없고 팀 스크립트(herdr-team.sh)도 없어 규칙 없음으로 봅니다",
+  builtin: "프로필 파일과 팀 스크립트(herdr-team.sh)가 없어 기본 제공 리더·중재자 규칙으로 봅니다",
 };
 // 대화 글자 크기 칸. inbox의 FONT_BASE·FONT_KEY·fontOverride·fontScale과 같은 규칙이다(테스트가 둘이 같은지 본다).
 const FONT_BASE = 13;
