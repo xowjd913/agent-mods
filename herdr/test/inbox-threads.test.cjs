@@ -149,10 +149,10 @@ test("스레드 UI: 스레드 입력은 @리더 글로 PO 에게 가고 리더�
 test("스레드 UI: 열린 스레드는 방과 리더마다 자기 초안 칸을 쓴다 (nav 가 없으면 그대로)", () => {
   const src = grabM("  syncRoom(pick) {", "  wipe(key, st) {");
   const seen = [];
-  const Desk = new Function("swapDraft", "editCore", `return class D { ${src} diag() {} keep() {} }`)(
+  const Desk = new Function("swapDraft", "editCore", "draftThreadKey", `return class D { ${src} diag() {} keep() {} }`)(
     (map, from, to, cur) => { seen.push([from, to]); return { map, load: null }; },
-    () => ({}));
-  const mk = (nav) => { const d = new Desk(); d.nav = nav; d.chat = { value: () => "", content: () => "", selected_range: () => null, set_value() {}, set_selected_range() {} }; d.pics = []; d.roomDrafts = {}; d.picBusyBy = new Map(); d.mirror = new Map(); return d; };
+    () => ({}), I.draftThreadKey);
+  const mk = (nav) => { const d = new Desk(); d.nav = nav; d.chat = { value: () => "", content: () => "", selected_range: () => null, set_value() {}, set_selected_range() {} }; d.pics = []; d.roomDrafts = new Map(); d.picBusyBy = new Map(); d.mirror = new Map(); return d; };
   const a = mk(undefined);
   a.syncRoom("r1"); a.syncRoom("r2");
   assert.deepEqual(seen.pop(), ["r1", "r2"]);
@@ -162,6 +162,12 @@ test("스레드 UI: 열린 스레드는 방과 리더마다 자기 초안 칸을
   b.syncRoom("r1"); // another call with the thread still open does nothing
   b.nav = { thread: null }; b.syncRoom("r1");
   assert.deepEqual(seen.pop(), ["r1\u0001t:lead-x", "r1"]);
+  // #281: the card's "lead:<name>" opens the same slot, and a slot kept under the old card key moves there
+  const c = mk({ thread: null });
+  c.roomDrafts = new Map([["r1\u0001t:lead:lead-y", { text: "쓰던 글" }]]);
+  c.syncRoom("r1"); c.nav = { thread: "lead:lead-y" }; c.syncRoom("r1");
+  assert.deepEqual(seen.pop(), ["r1", "r1\u0001t:lead-y"]);
+  assert.deepEqual([...c.roomDrafts.keys()], ["r1\u0001t:lead-y"]);
 });
 
 // ---- review fixes (#219)
@@ -219,7 +225,7 @@ test("스레드 UI: 스레드는 열린 방(threadRoom)을 기억하고 다른 �
   assert.match(grabM("  openInboxItem(r, c) {", "  // The pills of the sidebar rows"), /section: "inbox", channel: r\.channel, thread: r\.lead, threadRoom: ch\?\.po \?\? null/);
   const sc = grabM("  sendChat(c) {", "  // The chat footer:");
   assert.match(sc, /const th0 = this\.nav\?\.thread/);
-  assert.match(sc, /th0 && v\.pick !== PO_OTHER && \(\(!th && !mt\) \|\| !this\.threadInRoom\(terms, v\.pick\)\)/); // #219 review: through the #192 alias
+  assert.match(sc, /th0 && \(\(!th && !mt\) \|\| !this\.threadInRoom\(terms, v\.pick\)\)/); // #219 review: through the #192 alias
   assert.ok(sc.indexOf("this.threadInRoom(terms, v.pick)") < sc.indexOf("chatTarget(terms, p.to, v.pick)")); // refused before any target is chosen
 });
 

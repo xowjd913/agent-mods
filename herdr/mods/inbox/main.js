@@ -680,6 +680,23 @@ function swapDraft(map, from, to, cur) {
   while (out.size > ROOM_DRAFTS_MAX) out.delete(out.keys().next().value);
   return { map: out, load };
 }
+// #277: does a place hold an unsent draft that is not on screen? `drafts` = roomDrafts (the places NOT shown), `shown` = draftRoom (the box on screen never counts).
+// A draft counts when its text is not blank or it has a picture. A place's key: its room id (the channel's main box) or `${room}\u0001t:${thread}` (an open thread).
+// #281: the box's chips (an auto-filled "@leader" mention) are not typed text: a draft of chips and spaces alone is not "작성 중".
+const draftTyped = (d) => {
+  const c = d?.content, toks = Array.isArray(c?.tokens) ? c.tokens.filter((x) => x?.range && x.range.end > x.range.start) : null;
+  if (!toks || typeof c.text !== "string") return String(d?.text ?? "").trim() !== "";
+  let s = c.text;
+  for (const x of [...toks].sort((a, b) => b.range.start - a.range.start)) s = s.slice(0, x.range.start) + s.slice(x.range.end);
+  return s.trim() !== "";
+};
+const draftHeld = (d) => Boolean(d) && ((d.pics ?? []).length > 0 || draftTyped(d));
+// #281: one leader thread opens as "lead:<name>" (its card in the main chat) and as "<name>" (the thread list, 받은함): both are the same draft slot.
+const draftThreadId = (th) => { const s = String(th ?? ""); return s.startsWith("lead:") ? s.slice(5) : s; };
+const draftThreadKey = (room, th) => `${room}\u0001t:${draftThreadId(th)}`;
+const draftKept = (drafts, shown, key) => key != null && key !== shown && draftHeld(drafts?.get?.(key));
+const threadDraftKept = (drafts, shown, room, ...ths) => room != null && ths.some((th) => th != null && th !== "" && draftKept(drafts, shown, draftThreadKey(room, th)));
+const roomDraftKept = (drafts, shown, room) => room != null && [...(drafts?.keys?.() ?? [])].some((k) => (k === room || String(k).startsWith(`${room}\u0001t:`)) && draftKept(drafts, shown, k));
 // The "@" menu: "@here" first, then the live leaders of the picked PO (`pick`, a PO id; none for PO_OTHER), by shown name. `query`
 // filters by hc name or shown name.
 function leaderMenu(terms, memo, query = "", limit = 8, pick = "") {
@@ -4496,7 +4513,13 @@ export default class Inbox extends View {
   syncRoom(pick) {
     if (pick == null) return;
     const th = this.nav?.thread; // #219: an open leader thread has its own draft slot (room + leader)
-    if (th) pick = `${pick}\u0001t:${th}`;
+    if (th) {
+      const old = `${pick}\u0001t:${th}`; // #281: a slot kept under the card's "lead:<name>" before the two opens shared one
+      pick = draftThreadKey(pick, th);
+      if (old !== pick && this.roomDrafts.has(old) && !this.roomDrafts.has(pick) && this.draftRoom !== old) {
+        const m = new Map(this.roomDrafts); m.set(pick, m.get(old)); m.delete(old); this.roomDrafts = m;
+      }
+    }
     if (pick === this.draftRoom) return;
     const from = this.draftRoom;
     this.draftRoom = pick;
@@ -7349,10 +7372,10 @@ export default class Inbox extends View {
     const v = this.view();
     const terms = v.terms;
     if (v.tabs.find((x) => x.id === v.pick)?.off) { this.say(ROOM_OFF_HINT, true); c.notify(); return; } // #192: an off room takes no chat (its PO is gone)
-    const known = v.pick === PO_OTHER ? [] : terms.filter((t) => isAgentName(t?.name) && t.address).map((t) => t.name); // #226: any live leader can be named; one outside this room still goes straight to its own terminal
-    const mt = v.pick !== PO_OTHER && Boolean(th0) && this.nav?.threadKind === "m"; // #226: a message's thread: the reply goes to the chip's agent ("" = the 중재자) and joins that thread (re)
-    const th = v.pick === PO_OTHER ? "" : mt ? this.nav?.threadLead || "" : this.nav?.thread || ""; // #219: a send from an open leader thread is an "@<leader> text" line (the PO passes it on)
-    if (th0 && v.pick !== PO_OTHER && ((!th && !mt) || !this.threadInRoom(terms, v.pick))) { this.say("이 스레드는 지금 방의 것이 아니어서 닫혔습니다. 채널에서 다시 보내세요.", true); c.notify(); return; } // never "@<leader> ..." to another room's PO
+    const known = terms.filter((t) => isAgentName(t?.name) && t.address).map((t) => t.name); // #226: any live leader can be named; one outside this room still goes straight to its own terminal (#278: also in "중재자 모름", where a named leader is the only target)
+    const mt = Boolean(th0) && this.nav?.threadKind === "m"; // #226: a message's thread: the reply goes to the chip's agent ("" = the 중재자) and joins that thread (re)
+    const th = mt ? this.nav?.threadLead || "" : this.nav?.thread || ""; // #219: a send from an open leader thread is an "@<leader> text" line (the PO passes it on); #278: "중재자 모름" threads too
+    if (th0 && ((!th && !mt) || !this.threadInRoom(terms, v.pick))) { this.say("이 스레드는 지금 방의 것이 아니어서 닫혔습니다. 채널에서 다시 보내세요.", true); c.notify(); return; } // never "@<leader> ..." to another room's PO
     if (!th && !mt && this.tplSend?.(v, known, c)) return; // #224: "@<template> <task>" (no live leader of that name) starts a leader; nothing goes to the PO
     let p, cmdLine = false;
     let named = false;
@@ -7788,7 +7811,7 @@ export default class Inbox extends View {
     const chanRow = (c, st, gone, extra = {}) => {
       const on = sec === "channel" && f.sel?.id === c.id;
       return this.navRow(t, {
-        id: `ch-${c.id}`, on, faded: st.off, icon: OWN("hash"), title: c.name, click: (cx) => this.openChannel(c, cx), badges: [...this.navBadges(t, st), ...this.navRemote(t, st)], ...extra,
+        id: `ch-${c.id}`, on, faded: st.off, icon: OWN("hash"), title: c.name, click: (cx) => this.openChannel(c, cx), badges: [...this.navDraft(t, c), ...this.navBadges(t, st), ...this.navRemote(t, st)], ...extra,
         sub: gone ? this.tag(t, "스페이스 연결 안 됨", "dim") : null, menu: (cx) => this.openChMenu(c, cx),
         tip: `# ${c.name}${c.desc ? `\n${c.desc}` : ""}${c.po ? ` · po=${c.po}` : " · 중재자 없음"}${st.remote ? " · 원격 연결 켜짐" : ""}${gone ? " · 스페이스가 열려 있지 않습니다(기록은 그대로 있습니다)" : ""}`,
       });
@@ -7854,7 +7877,7 @@ export default class Inbox extends View {
       .children(f.chans.map(({ c, st, gone }) => this.navCell(t, {
         id: `ch-${c.id}`, on: sec === "channel" && f.sel?.id === c.id, faded: st.off, title: c.name, letter: initial(c.name), color: st.off ? t.dim : tint(t, c.id),
         tip: `# ${c.name}${c.desc ? `\n${c.desc}` : ""}${c.po ? ` · po=${c.po}` : " · 중재자 없음"}${st.remote ? " · 원격 연결 켜짐" : ""}${gone ? " · 스페이스 연결 안 됨" : ""}\n우클릭: 편집`, click: (cx) => this.openChannel(c, cx), menu: (cx) => this.openChEdit(c, cx),
-        badges: [...(gone ? [div().flex_none().text_size(fz(10)).text_color(t.dim).child("!")] : []), ...this.navBadges(t, st), ...this.navRemote(t, st)] })))
+        badges: [...(gone ? [div().flex_none().text_size(fz(10)).text_color(t.dim).child("!")] : []), ...this.navDraft(t, c), ...this.navBadges(t, st), ...this.navRemote(t, st)] })))
       .when(f.nKept > 0, (el) => el.child(this.archiveBar(t, { n: f.nKept, open: f.archOpen }, "slim")))
       .when(f.archOpen, (el) => el.children(f.keptCh.map((c) => this.navCell(t, { id: `archch-${c.id}`, on: sec === "channel" && f.sel?.id === c.id, faded: true, title: c.name, letter: initial(c.name), color: t.dim,
         tip: `보관한 채널 · ${c.name}${c.desc ? `\n${c.desc}` : ""}\n우클릭: 편집`, click: (cx) => this.openChannel(c, cx), menu: (cx) => this.openChEdit(c, cx) }))))
@@ -8497,6 +8520,7 @@ export default class Inbox extends View {
     const rows = inboxFilter(all.rows, fk), past = inboxFilter(all.past, fk); // #226: 전체 / 기다림 / 안 읽음
     const counts = inboxCounts(all.rows);
     const names = new Map(this.chCur(v).rows.map((c) => [c.id, c.name]));
+    const pos = new Map(this.chCur(v).rows.map((c) => [c.id, c.po]));
     const open = Boolean(this.nav.thread), wide = this.inboxWide();
     const on = open ? `${this.nav.channel}|${this.nav.thread}` : "";
     const item = (r, faded = false) => {
@@ -8514,6 +8538,7 @@ export default class Inbox extends View {
           .child(h_flex().min_w(0).gap(6).items_center()
             .child(div().flex_1().min_w(0).truncate().text_size(fz(11.5)).text_color(t.muted).child(r.preview || "(내용 없음)"))
             .when(Boolean(kind), (el) => el.child(this.tag(t, `${kind} 기다림`, "blocked")))
+            .when(threadDraftKept(this.roomDrafts, this.draftRoom, pos.get(r.channel), r.lead, `lead:${r.lead}`), (el) => el.child(this.draftTag(t))) // #277: openInboxItem keys it by the name
             .when(!faded && r.unread > 0, (el) => el.child(this.navPill(t, String(r.unread), t.working))))); // a finished thread's unread is not a to-do
     };
     if (on && this.inPastAuto !== on && past.some((r) => r.key === on)) { this.inPast = true; this.inPastAuto = on; } // the opened thread shows in its fold once; the toggle still closes it
@@ -8859,6 +8884,13 @@ export default class Inbox extends View {
 
   tag(t, text, color) {
     return div().flex_none().px(6).h(fz(17)).rounded(4).bg((t[color] ?? t.dim) + "26").text_size(fz(10.5)).text_color(t[color] ?? t.dim).flex().items_center().child(text);
+  }
+
+  // #277: "✏️ 작성 중": an unsent draft waits in a thread or a channel's box that is not on screen (the click that opens the place brings the draft back).
+  draftTag(t) { return this.tag(t, "✏️ 작성 중", "working"); }
+  // #277: the sidebar row's mark for a channel whose main box or any thread holds such a draft (its PO room is the draft key's room).
+  navDraft(t, c) {
+    return c?.po && roomDraftKept(this.roomDrafts, this.draftRoom, c.po) ? [div().flex_none().text_size(fz(10)).text_color(t.working).tooltip("✏️ 작성 중: 보내지 않은 글이 남아 있습니다").child("✏️")] : [];
   }
 
   // The kind tag of a report. Red (the kind's own color) only while the leader is still waiting on it; a decision/verify line that is not
@@ -9366,6 +9398,7 @@ export default class Inbox extends View {
       .child(h_flex().min_w(0).gap(6).items_center()
         .child(div().min_w(0).truncate().text_size(fz(12)).font_semibold().text_color(tint(t, lead)).child(shortName(lead)))
         .when(Boolean(kind), (el) => el.child(this.tag(t, `${kind} 기다림`, "blocked")))
+        .when(threadDraftKept(this.roomDrafts, this.draftRoom, v?.pick, th.key, lead), (el) => el.child(this.draftTag(t))) // #277: jumpToCard keys it "lead:<name>", openThread by the name
         .child(div().flex_1())
         .when(th.unread > 0, (el) => el.child(div().flex_none().px(5).h(fz(15)).rounded(8).bg(t.working).flex().items_center().text_size(fz(10)).font_semibold().text_color(t.chrome).child(String(th.unread)))))
       .child(div().min_w(0).truncate().text_size(fz(12)).text_color(t.muted).child(title || "보고 기록 없음"))
@@ -9547,7 +9580,8 @@ export default class Inbox extends View {
     const act = typers.length ? `작업 중… ${typers.map((x) => this.activityOf(x)).find(Boolean) ?? ""}`.trim() : "";
     if (shown && st === "work") chip = null;
     const actEl = () => div().id(`rm-act-${id}`).min_w(0).truncate().text_size(fz(11)).text_color(t.dim).tooltip(act).on_hover(this.hoverDiag("act")).child(act); // #255: the whole line on hover (it is cut to the width)
-    if (!chip && !n && !act) return div().id(`rm-${id}`).flex_none();
+    const drafted = threadDraftKept(this.roomDrafts, this.draftRoom, v?.pick, th?.key); // #277: an unsent reply waits in this thread
+    if (!chip && !n && !act && !drafted) return div().id(`rm-${id}`).flex_none();
     const line = h_flex().id(`rm-${id}`).min_w(0).px(6).py(3).gap(6).items_center().rounded(6).cursor_pointer().on_mouse_down("left", stop)
       .hover((x) => x.bg(t.hover)).on_click((_e, c) => this.jumpToCard(th, c)).tooltip("눌러서 이 메시지의 스레드 열기")
       .children((n ? th.repliers ?? [] : []).slice(0, 3).map(mini))
@@ -9556,6 +9590,7 @@ export default class Inbox extends View {
       .when(Boolean(when), (el) => el.child(div().flex_none().text_size(fz(11)).text_color(t.dim).child(`마지막 답 ${when}`)))
       .when(Boolean(chip), (el) => el.child(this.tag(t, `${chip[0]} ${chip[1]}`, chip[2])))
       .when(Boolean(act) && !n, (el) => el.child(actEl())) // no reply yet: next to the chip
+      .when(drafted, (el) => el.child(this.draftTag(t)))
       .when((th?.unread ?? 0) > 0, (el) => el.child(div().flex_none().px(5).h(fz(15)).rounded(8).bg(t.working).flex().items_center().text_size(fz(10)).font_semibold().text_color(t.chrome).child(String(th.unread))));
     return v_flex().flex_none().pl((this.compact ? 8 : 14) + this.gutW() + (this.compact ? 8 : 10) - 6).pr(14).pt(2).gap(2)
       .child(line)

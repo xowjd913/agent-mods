@@ -102,7 +102,7 @@ test("main.js (#280): the draw arms its own recovery timer; onCut logs the true 
 
 test("main.js (#280): a slow draw logs one numbers-only step line; lite only drops decorations, never the list or the input box", () => {
   assert.match(src, /draw steps: \$\{stepSpans\(this\.rSteps, ms\)\}/);
-  assert.match(method("degrade"), /cutPlan\(kind === "cut" \? this\.cutHist : this\.budgetHist, now\)/);
+  assert.match(method("degrade"), /cutPlan\(kind === "cut" \? this\.cutHist : this\.budgetHist, now, kind === "cut" \? LITE_MAX_MS : BUDGET_LITE_MAX_MS\)/);
   assert.match(method("degrade"), /this\.ask\(cx, "lite-end"\)/);
   assert.match(method("budget"), /overBudget\(this\.rOpen, Date\.now\(\)\)/);
   // lite stays quiet: no section or mark disappears (only tooltips, header avatars and usage bars go)
