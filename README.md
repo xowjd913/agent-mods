@@ -10,6 +10,8 @@ Herdr는 터미널 작업 공간 앱이고, 모드는 그 화면에 패널과 �
 
 ![에이전트 두 개가 도는 칸, 오른쪽 예약 패널, 아래 상태 줄의 Claude 사용률이 함께 보이는 Herdr 화면](docs/images/herdr-main.png)
 
+- **휴대폰 원격**: 리더 보고를 휴대폰 브라우저에서 읽고 답합니다 ([remote](remote/README.md)).
+
 ---
 
 ## 모드

@@ -1,0 +1,32 @@
+<!doctype html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="color-scheme" content="light dark">
+<meta name="theme-color" content="#111418">
+<meta name="referrer" content="no-referrer">
+<link rel="manifest" href="manifest.json">
+<link rel="icon" href="icon.svg" type="image/svg+xml">
+<link rel="apple-touch-icon" href="icon.svg">
+<link rel="stylesheet" href="style.css">
+<title>Herdr 원격</title>
+</head>
+<body>
+<header>
+  <button id="back" hidden aria-label="목록으로">‹</button>
+  <h1 id="title">Herdr 원격</h1>
+  <span id="state" class="pill">연결 중</span>
+</header>
+<main id="list"></main>
+<section id="thread" hidden>
+  <div id="msgs"></div>
+  <form id="form">
+    <textarea id="text" rows="2" placeholder="답장 쓰기" maxlength="4000"></textarea>
+    <button id="send" type="submit">보내기</button>
+  </form>
+</section>
+<p id="unpaired" hidden>페어링 링크가 없습니다. 데스크톱에서 <code>node bridge.cjs pair</code>로 만든 링크를 여세요.</p>
+<script type="module" src="app.js"></script>
+</body>
+</html>
