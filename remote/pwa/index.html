@@ -30,9 +30,12 @@
   var s = document.getElementById("splash"), t0 = Date.now(), done = false;
   if (!s) return;
   if (matchMedia("(prefers-reduced-motion: reduce)").matches) { s.remove(); return; }
+  // Paint the phone's status bar the splash colour while it shows, then give back the page colours.
+  var tc = [].slice.call(document.querySelectorAll('meta[name="theme-color"]')), keep = tc.map(function (m) { return m.content; });
+  tc.forEach(function (m) { m.content = "#110e33"; });
   function hide() {
     if (done) return; done = true;
-    setTimeout(function () { s.classList.add("out"); setTimeout(function () { s.remove(); }, 500); }, Math.max(0, 600 - (Date.now() - t0)));
+    setTimeout(function () { s.classList.add("out"); tc.forEach(function (m, i) { m.content = keep[i]; }); setTimeout(function () { s.remove(); }, 500); }, Math.max(0, 600 - (Date.now() - t0)));
   }
   setTimeout(hide, 2000);
   document.addEventListener("DOMContentLoaded", function () {
