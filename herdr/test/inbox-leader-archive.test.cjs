@@ -99,3 +99,26 @@ test("main.js runs it once a day off the render path with the open leader names"
   assert.match(body, /j\.moved\.length\) this\.load\(cx\)/);
   assert.match(body, /cx\.spawn\(/);
 });
+
+test("three desks archiving at once: every log lands once, no line doubled or lost", async () => {
+  const { spawn } = require("child_process");
+  const dir = tmpDir();
+  const want = {};
+  for (let i = 0; i < 60; i++) { const n = `lead-r${i}`; want[n] = report(n, NOW - 20 * DAY) + report(n, NOW - 19 * DAY); put(dir, n, want[n], 20); }
+  const code = `const I=require(${JSON.stringify(path.join(__dirname, "../mods/inbox/inbox.cjs"))});I.archiveLeaders(${JSON.stringify(dir)},{now:${NOW}});`;
+  await Promise.all([0, 1, 2].map(() => new Promise((ok) => spawn(process.execPath, ["-e", code]).on("exit", ok))));
+  const adir = path.join(dir, I.LEADER_ARCHIVE_DIR);
+  assert.deepEqual(fs.readdirSync(dir).filter((n) => n.endsWith(".jsonl")), []);
+  assert.deepEqual(fs.readdirSync(adir).sort(), Object.keys(want).map((n) => `${n}.jsonl`).sort());
+  for (const [n, text] of Object.entries(want)) assert.equal(fs.readFileSync(path.join(adir, `${n}.jsonl`), "utf8"), text, n);
+});
+
+test("a restored log is not moved straight back by the next run", () => {
+  const dir = tmpDir();
+  put(dir, "lead-back", report("lead-back", NOW - 30 * DAY), 30);
+  I.archiveLeaders(dir, { now: NOW });
+  assert.deepEqual(I.restoreLeader(dir, "lead-back"), { ok: true });
+  assert.deepEqual(I.archiveLeaders(dir, { now: Date.now() }).moved, []);
+  assert.ok(kept(dir, "lead-back"));
+  assert.deepEqual(fs.readdirSync(dir).filter((n) => n.includes(".claim-") || n.includes(".tmp-")), []);
+});

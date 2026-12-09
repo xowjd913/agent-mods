@@ -1278,12 +1278,19 @@ function newestLineMs(text) {
   }
   return ms;
 }
-// `a` then `b` into `dst` (written whole through a temp file), then `src` removed.
-function joinLogs(dst, a, b, src) {
-  const tmp = `${dst}.tmp-${process.pid}`;
-  fs.writeFileSync(tmp, a + (a && !a.endsWith("\n") ? "\n" : "") + b, { mode: 0o600 });
-  fs.renameSync(tmp, dst);
-  fs.unlinkSync(src);
+const joinText = (a, b) => a + (a && b && !a.endsWith("\n") ? "\n" : "") + b;
+let claimSeq = 0;
+const claimName = (file) => `${file}.claim-${process.pid}-${++claimSeq}`;
+// Takes `file` for this process alone (a rename: two desks running at once never both get it) -> the claimed path, or null when it is gone.
+function claim(file) {
+  const c = claimName(file);
+  try { fs.renameSync(file, c); return c; } catch { return null; }
+}
+// Puts `text` at `dst` only when no file is there (a hard link never replaces one) -> false when one appeared.
+function placeNew(dst, text) {
+  const tmp = `${dst}.tmp-${process.pid}-${++claimSeq}`;
+  fs.writeFileSync(tmp, text, { mode: 0o600 });
+  try { fs.linkSync(tmp, dst); return true; } catch (e) { if (e?.code === "EEXIST") return false; throw e; } finally { try { fs.unlinkSync(tmp); } catch {} }
 }
 function archiveLeaders(dir = inboxDir(), { live = [], now = Date.now(), days = LEADER_ARCHIVE_DAYS } = {}) {
   const out = { moved: [], kept: 0 };
@@ -1301,22 +1308,39 @@ function archiveLeaders(dir = inboxDir(), { live = [], now = Date.now(), days = 
       if (newestLineMs(text) > cut || summarize(name, text).open) { out.kept++; continue; }
       const adir = path.join(dir, LEADER_ARCHIVE_DIR), dst = path.join(adir, n);
       fs.mkdirSync(adir, { recursive: true, mode: 0o700 });
-      if (fs.existsSync(dst)) joinLogs(dst, fs.readFileSync(dst, "utf8"), text, file);
-      else fs.renameSync(file, dst);
+      const c = claim(file); // another desk moved it first: skip
+      if (!c) { out.kept++; continue; }
+      const got = fs.readFileSync(c, "utf8");
+      if (!placeNew(dst, got)) { // archived before (the leader came back, then went quiet again): the new lines go after the old
+        const tmp = `${dst}.tmp-${process.pid}-${++claimSeq}`;
+        fs.writeFileSync(tmp, joinText(fs.readFileSync(dst, "utf8"), got), { mode: 0o600 });
+        fs.renameSync(tmp, dst);
+      }
+      fs.unlinkSync(c);
       out.moved.push(name);
     } catch { out.kept++; }
   }
   return out;
 }
-// Moves <inbox dir>/archive/<name>.jsonl back. A log the leader started again since then keeps its lines after the archived ones. -> {ok, error?}
+// Moves <inbox dir>/archive/<name>.jsonl back. A log the leader started again since then keeps its lines after the archived ones: that live file is
+// claimed (renamed) before it is read, and the joined log is put back only where no file is (a line written meanwhile starts a new file, which is
+// claimed in turn). The restored file gets the current time, so the next daily run does not move it straight back. -> {ok, error?}
 function restoreLeader(dir = inboxDir(), name = "") {
   name = String(name ?? "");
   if (!SAFE_ID.test(name)) return { ok: false, error: "bad name" };
   const src = path.join(dir, LEADER_ARCHIVE_DIR, `${name}.jsonl`), dst = path.join(dir, `${name}.jsonl`);
   if (!fs.existsSync(src)) return { ok: false, error: "not archived" };
-  if (fs.existsSync(dst)) joinLogs(dst, fs.readFileSync(src, "utf8"), fs.readFileSync(dst, "utf8"), src);
-  else fs.renameSync(src, dst);
-  return { ok: true };
+  let body = fs.readFileSync(src, "utf8");
+  const claims = [];
+  for (let i = 0; i < 5; i++) {
+    const c = fs.existsSync(dst) ? claim(dst) : null;
+    if (c) { claims.push(c); body = joinText(body, fs.readFileSync(c, "utf8")); }
+    if (placeNew(dst, body)) {
+      for (const f of [src, ...claims]) { try { fs.unlinkSync(f); } catch {} }
+      return { ok: true };
+    }
+  }
+  return { ok: false, error: "busy" }; // the claimed files stay next to the log: nothing is lost
 }
 
 // #226: what `node inbox.cjs` prints. Herdr's exec keeps 8 MiB of stdout (herdr.d.ts) and a longer answer was cut, so the desk's JSON.parse failed
