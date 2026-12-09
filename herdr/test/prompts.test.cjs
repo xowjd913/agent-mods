@@ -11,6 +11,9 @@ const W = require("../tools/inbox-write.cjs");
 const ctx = (have = []) => ({ home: "/h", modDir: "/m", exists: (p) => have.includes(p) });
 const SKILL = "/h/.claude/skills/po/SKILL.md";
 const LEADER_SH = "/h/.claude/skills/leader/leader-start.sh";
+// Windows에서 path.resolve가 드라이브 문자와 \\ 를 붙이므로 기대값도 같은 식으로 만든다.
+const readLine = (...p) => `Read ${path.resolve(...p)} and follow it as your role rules.`;
+const esc = (s) => s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 
 test("중재자: 슬래시 값은 그대로 보낸다", () => {
   assert.deepEqual(P.resolveMediatorLine({ promptMediator: "/mine" }, ctx()), { line: "/mine", slash: true });
@@ -18,8 +21,8 @@ test("중재자: 슬래시 값은 그대로 보낸다", () => {
 test("중재자: 파일 경로 값은 읽기 줄이 되고 리더 규칙이 덧붙는다", () => {
   const r = P.resolveMediatorLine({ promptMediator: "~/rules/med.md" }, ctx());
   assert.equal(r.slash, false);
-  assert.ok(r.line.startsWith("Read /h/rules/med.md and follow it as your role rules."));
-  assert.match(r.line, /put this line in its first message: Read \/m\/rules\/leader\.md/);
+  assert.ok(r.line.startsWith(readLine("/h/rules/med.md")));
+  assert.match(r.line, new RegExp(`put this line in its first message: ${esc(readLine("/m/rules/leader.md"))}`));
 });
 test("중재자: 비어 있으면 사설 스킬이 있을 때 /PO", () => {
   assert.deepEqual(P.resolveMediatorLine({}, ctx([SKILL])), { line: "/PO", slash: true });
@@ -27,15 +30,15 @@ test("중재자: 비어 있으면 사설 스킬이 있을 때 /PO", () => {
 test("중재자: 비어 있고 스킬이 없으면 번들 규칙 줄", () => {
   const r = P.resolveMediatorLine({}, ctx());
   assert.equal(r.slash, false);
-  assert.ok(r.line.startsWith("Read /m/rules/mediator.md and follow it as your role rules."));
+  assert.ok(r.line.startsWith(readLine("/m/rules/mediator.md")));
 });
 test("리더: 사설 스크립트가 있으면 private", () => {
   assert.deepEqual(P.resolveLeaderRule({}, ctx([LEADER_SH])), { kind: "private" });
 });
 test("리더: 없으면 번들 leader.md 줄, 값이 있으면 그 값", () => {
-  assert.deepEqual(P.resolveLeaderRule({}, ctx()), { kind: "line", line: "Read /m/rules/leader.md and follow it as your role rules." });
+  assert.deepEqual(P.resolveLeaderRule({}, ctx()), { kind: "line", line: readLine("/m/rules/leader.md") });
   assert.deepEqual(P.resolveLeaderRule({ promptLeader: "/lead" }, ctx([LEADER_SH])), { kind: "line", line: "/lead" });
-  assert.deepEqual(P.resolveLeaderRule({ promptLeader: "~/l.md" }, ctx()), { kind: "line", line: "Read /h/l.md and follow it as your role rules." });
+  assert.deepEqual(P.resolveLeaderRule({ promptLeader: "~/l.md" }, ctx()), { kind: "line", line: readLine("/h/l.md") });
 });
 test("프로필: prompts.* 컴파일", () => {
   const ok = compileProfile({ prompts: { mediator: "/PO", leader: "~/l.md" } });
