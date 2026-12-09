@@ -1,0 +1,51 @@
+<!doctype html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, interactive-widget=resizes-content">
+<meta name="color-scheme" content="light dark">
+<meta name="theme-color" content="#f8f8fa" media="(prefers-color-scheme: light)">
+<meta name="theme-color" content="#16181d" media="(prefers-color-scheme: dark)">
+<meta name="referrer" content="no-referrer">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-title" content="Herdr">
+<meta name="apple-mobile-web-app-status-bar-style" content="default">
+<link rel="manifest" href="manifest.json">
+<link rel="icon" href="icon.svg" type="image/svg+xml">
+<link rel="apple-touch-icon" href="icon-180.png">
+<link rel="stylesheet" href="style.css">
+<title>Herdr</title>
+</head>
+<body>
+<header id="bar">
+  <button id="back" class="icon-btn" hidden aria-label="뒤로">
+    <svg viewBox="0 0 24 24"><path d="M15 5l-7 7 7 7"/></svg>
+  </button>
+  <div class="ttl">
+    <h1 id="title">Herdr</h1>
+    <div id="sub" hidden></div>
+  </div>
+  <span id="conn" class="conn wait"><i></i><span id="connText">연결 중</span></span>
+  <button id="menu" class="icon-btn" aria-label="메뉴">
+    <svg viewBox="0 0 24 24"><circle cx="5" cy="12" r="1.6"/><circle cx="12" cy="12" r="1.6"/><circle cx="19" cy="12" r="1.6"/></svg>
+  </button>
+</header>
+<main id="main"></main>
+<footer id="composer" hidden>
+  <div id="tray" hidden></div>
+  <form id="form">
+    <button id="attach" type="button" class="icon-btn" aria-label="사진·파일 첨부">
+      <svg viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></svg>
+    </button>
+    <input id="file" type="file" multiple hidden>
+    <textarea id="text" rows="1" maxlength="4000" placeholder="메시지"></textarea>
+    <button id="send" type="submit" aria-label="보내기" disabled>
+      <svg viewBox="0 0 24 24"><path d="M12 19V5M6 11l6-6 6 6"/></svg>
+    </button>
+  </form>
+</footer>
+<div id="toast" role="status" hidden></div>
+<script type="module" src="app.js"></script>
+</body>
+</html>

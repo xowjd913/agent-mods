@@ -1,0 +1,351 @@
+#!/usr/bin/env node
+// Desktop bridge: mirrors the Herdr inbox files to a phone through the relay (end-to-end encrypted) and delivers the phone's replies.
+//   node bridge.cjs pair --host <relay host>   make a room + key, save ~/.herdr-remote.json (0600), print the pairing link
+//   node bridge.cjs run                        connect outbound, send recent records, follow the files, deliver replies
+// No dependencies (Node 22+: global WebSocket and WebCrypto). Contract: docs/inbox-contract.md. Delivery mirrors the desk: herdr/mods/inbox/main.js send().
+"use strict";
+const fs = require("fs");
+const os = require("os");
+const path = require("path");
+const { execFile } = require("child_process");
+const { pathToFileURL } = require("url");
+
+const CONFIG = process.env.HERDR_REMOTE_CONFIG || path.join(os.homedir(), ".herdr-remote.json");
+const inboxDir = () => process.env.HERDR_INBOX_DIR || path.join(os.homedir(), ".herdr-inbox");
+// Where the desk keeps pictures and files (<app root>/data/inbox/img|file): the same folders and names as the desk's own attachments (inbox.cjs saveImage/saveFile).
+const appHome = () => process.env.HERDR_APP_HOME || path.join(os.homedir(), ".config", "herdr-app");
+const SAFE_AGENT = /^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/; // contract §2: agent name = file name
+const SAFE_TERM = /^[A-Za-z0-9][A-Za-z0-9/_-]{0,63}$/; // hc address: t7, <machine>/t7
+const SAFE_HUB = /^[a-z0-9-]{1,40}$/;
+const SAFE_LABEL = /^[A-Za-z0-9_.-]{1,40}$/;
+const SAFE_FID = /^[A-Za-z0-9_-]{8,24}$/;
+const TEXT_MAX = 4000, BODY_MAX = 20000, BACKLOG_FILE = 40, BACKLOG_TOTAL = 800, RELAY_BACKLOG = 100, TAIL_BYTES = 1 << 20;
+const BATCH_BYTES = 120 * 1024; // plaintext per frame; sealed + base64 it stays under the relay's 256 KB frame limit
+const CHUNK_MAX = 96 * 1024, FILE_MAX = 20 * 1024 * 1024, UPLOAD_TTL_MS = 10 * 60 * 1000, MAX_FILES_PER_REPLY = 4;
+const REPORT_KINDS = new Set(["start", "done", "decision", "verify", "stop", "resume", "answered", "other", "say"]);
+const HUB_KINDS = new Set(["say", "me", "fwd", "img"]);
+// eslint-disable-next-line no-control-regex
+const cleanText = (s) => String(s ?? "").replace(/\r\n?/g, "\n").replace(/[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f]/g, "");
+const tsMs = (ts) => { const t = Date.parse(ts); return Number.isNaN(t) ? 0 : t; };
+let desk_ = null; // herdr/mods/inbox/inbox.cjs (attachment folders and line formats, the <hc> sender rule), loaded on first use
+const desk = () => (desk_ ??= require(path.join(__dirname, "..", "..", "herdr", "mods", "inbox", "inbox.cjs")));
+
+// ---- tailing the inbox files ------------------------------------------------------------------------------------------------
+// A record = { agent, file: "agent"|"po", rec }. Report lines come from <agent>.jsonl; the channel's own conversation (the person's words, the
+// mediator's answers, which leader a message was handed to, pictures) from po/<hub>.jsonl, all under agent "po:<hub>".
+function toRecord(file, line) {
+  let o; try { o = JSON.parse(line); } catch { return null; }
+  if (!o || typeof o !== "object") return null;
+  const s = (v, n) => (typeof v === "string" ? v.slice(0, n) : "");
+  if (file.hub) { // po/<hub>.jsonl: no `v`
+    if (!HUB_KINDS.has(o.kind)) return null;
+    const rec = { ts: s(o.ts, 40), kind: o.kind, hub: file.hub, pid: s(o.pid, 80) };
+    if (o.kind === "say" || o.kind === "me") {
+      if (typeof o.text !== "string" || !o.text.trim()) return null;
+      rec.body = o.text.slice(0, BODY_MAX);
+      if (o.kind === "me") { const hc = desk().hcSender(o.text); if (hc) rec.hc = hc.slice(0, 64); } // a leader's report pasted into the hub, not the person's words
+    } else if (o.kind === "fwd") {
+      if (!SAFE_AGENT.test(String(o.to ?? "")) || !rec.pid) return null;
+      rec.to = o.to;
+    } else { // img: only how many; the files stay on the desk
+      if (!Array.isArray(o.imgs) || !o.imgs.length || !rec.pid) return null;
+      rec.n = Math.min(o.imgs.length, 20);
+    }
+    return { agent: `po:${file.hub}`, file: "po", rec };
+  }
+  if (!REPORT_KINDS.has(o.kind)) return null;
+  return { agent: file.agent, file: "agent", rec: { ts: s(o.ts, 40), kind: o.kind, title: s(o.title, 300), body: s(o.body, BODY_MAX), link: s(o.link, 500), terminal: s(o.terminal, 64), po: s(o.po, 40), channel: s(o.channel, 40) } };
+}
+
+class Tail {
+  constructor(dir) { this.dir = dir; this.files = new Map(); } // path -> { off, rest, meta }
+  list() {
+    const out = [];
+    const add = (d, hub) => {
+      let names = []; try { names = fs.readdirSync(d); } catch { return; }
+      for (const n of names) {
+        if (!n.endsWith(".jsonl")) continue;
+        const base = n.slice(0, -6);
+        if (hub ? !SAFE_HUB.test(base) : !SAFE_AGENT.test(base)) continue;
+        out.push({ p: path.join(d, n), meta: hub ? { hub: base } : { agent: base } });
+      }
+    };
+    add(this.dir, false); add(path.join(this.dir, "po"), true);
+    return out;
+  }
+  read(p, from, to) {
+    const fd = fs.openSync(p, "r");
+    try { const b = Buffer.alloc(to - from); fs.readSync(fd, b, 0, b.length, from); return b; } finally { fs.closeSync(fd); }
+  }
+  // The newest records at start (last TAIL_BYTES of each file), then remember each file's end.
+  init() {
+    const all = [];
+    for (const { p, meta } of this.list()) {
+      let size; try { size = fs.statSync(p).size; } catch { continue; }
+      const from = Math.max(0, size - TAIL_BYTES);
+      let text = this.read(p, from, size).toString("utf8");
+      const cut = text.lastIndexOf("\n");
+      const rest = cut === text.length - 1 ? "" : text.slice(cut + 1);
+      text = cut < 0 ? "" : text.slice(0, cut + 1);
+      let lines = text.split("\n"); if (from > 0) lines = lines.slice(1); // the first line may be cut in half
+      const recs = lines.map((l) => toRecord(meta, l)).filter(Boolean);
+      this.files.set(p, { off: size - Buffer.byteLength(rest), meta }); // a partial last line is re-read by poll() once it is finished
+      all.push(...recs.slice(meta.hub ? -BACKLOG_FILE * 4 : -BACKLOG_FILE)); // a channel's own conversation is denser
+    }
+    return all.sort((a, b) => tsMs(a.rec.ts) - tsMs(b.rec.ts)).slice(-BACKLOG_TOTAL);
+  }
+  // New complete lines since the last call; a partial last line waits for its newline.
+  poll() {
+    const out = [];
+    for (const { p, meta } of this.list()) {
+      let st = this.files.get(p);
+      let size; try { size = fs.statSync(p).size; } catch { this.files.delete(p); continue; }
+      if (!st) { st = { off: 0, meta }; this.files.set(p, st); }
+      if (size < st.off) st.off = 0; // truncated / rotated
+      if (size === st.off) continue;
+      const buf = this.read(p, st.off, size);
+      const cut = buf.lastIndexOf(0x0a);
+      if (cut < 0) continue; // no newline yet
+      st.off += cut + 1;
+      for (const l of buf.subarray(0, cut + 1).toString("utf8").split("\n")) { const r = l.trim() && toRecord(meta, l); if (r) out.push(r); }
+    }
+    return out;
+  }
+}
+
+// ---- what the phone is told besides records: channels and who is working ---------------------------------------------------------
+// channels.json (contract §7): [{id, name, po}] of the live channels; archived and deleted ones are left out.
+function readChannels(dir) {
+  try {
+    const raw = JSON.parse(fs.readFileSync(path.join(dir, "channels.json"), "utf8"));
+    return (Array.isArray(raw?.channels) ? raw.channels : [])
+      .filter((c) => c && SAFE_HUB.test(String(c.id ?? "")) && !c.archived && !c.deleted)
+      .map((c) => ({ id: c.id, name: String(c.name ?? c.id).slice(0, 60), po: SAFE_HUB.test(String(c.po ?? "")) ? c.po : c.id }));
+  } catch { return []; }
+}
+// The live leaders: {<name>: status} from `hc ls --json --label role=leader` (idle | working | blocked | done ...).
+async function readRoster(names, run = hcRun) {
+  const ls = parseJson((await run(["ls", "--json", "--label", `${names.labelRole}=leader`])).stdout);
+  const out = {};
+  for (const t of Array.isArray(ls?.terminals) ? ls.terminals : []) if (SAFE_AGENT.test(String(t.name ?? ""))) out[t.name] = String(t.status ?? "").slice(0, 20);
+  return out;
+}
+// Records -> frames of at most `max` bytes of JSON each ({t:"recs", list}); the last one carries `end: true`.
+function batches(list, max = BATCH_BYTES) {
+  const out = []; let cur = [], size = 0;
+  for (const r of list) {
+    const n = Buffer.byteLength(JSON.stringify(r));
+    if (cur.length && size + n > max) { out.push(cur); cur = []; size = 0; }
+    cur.push(r); size += n;
+  }
+  if (cur.length || !out.length) out.push(cur);
+  return out.map((l, i, a) => ({ t: "recs", list: l, ...(i === a.length - 1 ? { end: true } : {}) }));
+}
+
+// ---- files from the phone ------------------------------------------------------------------------------------------------------
+// The phone sends a file as {t:"file", fid, name, mime, i, n, data (base64 of at most 96 KB)} frames; once all n are in, the file is saved
+// where the desk saves its own attachments and a later reply names it by fid. Unfinished or unused uploads are dropped after 10 minutes.
+class Uploads {
+  constructor(root = appHome()) { this.root = root; this.parts = new Map(); this.done = new Map(); }
+  sweep(now = Date.now()) { for (const m of [this.parts, this.done]) for (const [k, v] of m) if (now - v.at > UPLOAD_TTL_MS) m.delete(k); }
+  // -> null (more parts to come) | {fid, ok, msg}
+  add(m, now = Date.now()) {
+    this.sweep(now);
+    const fid = String(m?.fid ?? ""), n = Number(m?.n), i = Number(m?.i);
+    if (!SAFE_FID.test(fid)) return { fid, ok: false, msg: "잘못된 파일 번호" };
+    if (!Number.isInteger(n) || n < 1 || n > Math.ceil(FILE_MAX / CHUNK_MAX) || !Number.isInteger(i) || i < 0 || i >= n || typeof m.data !== "string") return { fid, ok: false, msg: "잘못된 파일 조각" };
+    let u = this.parts.get(fid);
+    if (!u) { if (this.parts.size >= 8) return { fid, ok: false, msg: "올리는 파일이 너무 많습니다" }; u = { n, got: new Array(n), count: 0, bytes: 0, name: String(m.name ?? "file").slice(0, 200), mime: String(m.mime ?? "").slice(0, 100), at: now }; this.parts.set(fid, u); }
+    if (u.n !== n) return { fid, ok: false, msg: "잘못된 파일 조각" };
+    const buf = Buffer.from(m.data, "base64");
+    if (buf.length > CHUNK_MAX || (i < n - 1 && buf.length === 0)) { this.parts.delete(fid); return { fid, ok: false, msg: "잘못된 파일 조각" }; }
+    if (!u.got[i]) { u.got[i] = buf; u.count++; u.bytes += buf.length; }
+    u.at = now;
+    if (u.bytes > FILE_MAX) { this.parts.delete(fid); return { fid, ok: false, msg: "20MB보다 큰 파일은 보낼 수 없습니다" }; }
+    if (u.count < n) return null;
+    this.parts.delete(fid);
+    const all = Buffer.concat(u.got), d = desk();
+    let file = null, image = false;
+    try {
+      if (d.sniffExt(all) && all.length <= d.MAX_IMG_BYTES) { file = d.saveImage(all, this.root, now); image = Boolean(file); }
+      if (!file) file = d.saveFile(all, u.name, this.root, now);
+    } catch (e) { return { fid, ok: false, msg: `저장 실패: ${String(e.message).slice(0, 80)}` }; }
+    if (!file) return { fid, ok: false, msg: "저장하지 못했습니다" };
+    this.done.set(fid, { file, image, at: now });
+    return { fid, ok: true, msg: image ? "사진 받음" : "파일 받음" };
+  }
+  // fids -> the desk's attachment lines, or null when one is unknown (not uploaded, failed or expired)
+  lines(fids) {
+    const out = [];
+    for (const fid of fids) { const x = this.done.get(String(fid)); if (!x) return null; out.push(x.image ? desk().imgLine(x.file) : desk().fileLine(x.file)); }
+    return out;
+  }
+}
+
+// ---- delivering a reply ---------------------------------------------------------------------------------------------------------
+// Same as the desk's send() (herdr/mods/inbox/main.js ~6806-6825): an open decision/verify of an agent that has a hub (`po`) gets the answer line in the HUB terminal
+// (answerLine, inbox.cjs:131); otherwise the line "@<agent> text" goes straight into the agent's own terminal (chatTarget, inbox.cjs:2092; #275/#226).
+// A message to a channel's own conversation ({hub}) goes as typed into that channel's hub (mediator) terminal, like the desk's main input box.
+// The desk delivers with `hc send --json -- <terminal> <text>` (main.js:5868). The desk does not write a record itself; the hub's po-hook writes the `me` line
+// and the agent writes `answered`. Attachments are the desk's own "[image: …]" / "[file: …]" lines on lines of their own after the text.
+const DEFAULT_NAMES = { hubRole: "po", hubIdLabel: "po", labelRole: "role", answerLine: 'Panel answer ({kind}) for {agent}: "{text}".{ Target: {link}}' };
+function loadNames(dir) {
+  try {
+    const raw = JSON.parse(fs.readFileSync(path.join(dir, "profile.json"), "utf8"));
+    const n = { ...DEFAULT_NAMES };
+    for (const k of ["hubRole", "hubIdLabel", "labelRole"]) if (typeof raw[k] === "string" && SAFE_LABEL.test(raw[k])) n[k] = raw[k];
+    if (typeof raw.answerLine === "string" && ["{kind}", "{agent}", "{text}"].every((x) => raw.answerLine.includes(x))) n.answerLine = raw.answerLine;
+    return n;
+  } catch { return DEFAULT_NAMES; }
+}
+function answerLine(tpl, kind, agent, text, link) {
+  const v = { kind, agent, text: text.replace(/\s*\n\s*/g, " ").trim(), link: link || "" };
+  return tpl.replace(/\{([^{}]*)\{link\}([^{}]*)\}/g, (_, a, b) => (v.link ? `${a}{link}${b}` : "")).replace(/\{(kind|agent|text|link)\}/g, (_, k) => v[k]);
+}
+const hcRun = (args) => new Promise((resolve) => {
+  execFile(process.env.HERDR_HC || "hc", args, { timeout: 90000, maxBuffer: 4 << 20, windowsHide: true }, (err, stdout, stderr) =>
+    resolve({ code: err ? (typeof err.code === "number" ? err.code : -1) : 0, stdout: String(stdout ?? ""), stderr: String(stderr ?? err?.message ?? "") }));
+});
+const parseJson = (s) => { try { return JSON.parse(s); } catch { return null; } };
+
+class State { // the newest record per agent, and whether its latest decision/verify is still open
+  constructor() { this.last = new Map(); }
+  add({ agent, file, rec }) {
+    if (file !== "agent") return;
+    const st = this.last.get(agent) ?? { open: null, terminal: "", po: "" };
+    if (rec.kind === "decision" || rec.kind === "verify") st.open = { kind: rec.kind, link: rec.link };
+    else if (rec.kind === "answered") st.open = null;
+    if (rec.terminal) st.terminal = rec.terminal;
+    if (rec.po) st.po = rec.po;
+    this.last.set(agent, st);
+  }
+}
+
+// msg = {agent, text, lines?} or {hub, text, lines?}; run(args) -> {code, stdout, stderr} (injectable for tests). -> {ok, msg}
+async function deliver({ agent, hub, text, lines = [] }, state, names, run = hcRun) {
+  text = cleanText(text).trim().slice(0, TEXT_MAX);
+  if (!text && !lines.length) return { ok: false, msg: "빈 답" };
+  const tail = lines.length ? `${text ? "\n" : ""}${lines.join("\n")}` : "";
+  const hubTerm = async (id) => parseJson((await run(["ls", "--json", "--label", `${names.labelRole}=${names.hubRole}`, "--label", `${names.hubIdLabel}=${id}`])).stdout)?.terminals?.[0]?.address ?? "";
+  let target = "", line = "", via = "";
+  if (hub !== undefined) {
+    if (!SAFE_HUB.test(String(hub))) return { ok: false, msg: "알 수 없는 채널" };
+    target = await hubTerm(hub); line = text + tail; via = "hub";
+  } else {
+    if (!SAFE_AGENT.test(String(agent ?? ""))) return { ok: false, msg: "알 수 없는 에이전트" };
+    const st = state.last.get(agent);
+    if (!st) return { ok: false, msg: "이 에이전트의 보고가 없어 보낼 곳을 모릅니다" };
+    if (st.open && st.po && SAFE_HUB.test(st.po)) { target = await hubTerm(st.po); line = answerLine(names.answerLine, st.open.kind, agent, text, st.open.link) + tail; via = "hub"; }
+    else { target = st.terminal; line = `@${agent} ${text}${tail}`; via = "agent"; }
+  }
+  if (!SAFE_TERM.test(String(target))) return { ok: false, msg: via === "hub" ? "중재자 터미널을 찾지 못했습니다" : "에이전트 터미널을 알 수 없습니다" };
+  const ls = parseJson((await run(["ls", "--json"])).stdout);
+  const t = (Array.isArray(ls?.terminals) ? ls.terminals : []).find((x) => x.address === target);
+  if (!t) return { ok: false, msg: "터미널이 지금 없습니다" };
+  if (String(t.status ?? "").toLowerCase() === "blocked") return { ok: false, msg: "그 터미널이 질문에 답을 기다리는 중이라 보내지 않았습니다" }; // desk: isBlocked()
+  const r = await run(["send", "--json", "--", target, line]);
+  if (r.code !== 0) return { ok: false, msg: `보내지 못했습니다: ${r.stderr.trim().slice(0, 120)}` };
+  return { ok: true, msg: via === "hub" ? "중재자에게 보냈습니다" : "에이전트에게 보냈습니다" };
+}
+
+// ---- pairing / running ----------------------------------------------------------------------------------------------------------
+async function loadCrypto() { return import(pathToFileURL(path.join(__dirname, "..", "pwa", "crypto.js")).href); }
+const readConfig = () => { try { return JSON.parse(fs.readFileSync(CONFIG, "utf8")); } catch { return null; } };
+const cleanHost = (h) => String(h ?? "").replace(/^[a-z]+:\/\//i, "").replace(/\/.*$/, "");
+const isLocal = (h) => /^(localhost|127\.0\.0\.1|\[::1\])(:\d+)?$/.test(h);
+
+async function pair(host) {
+  host = cleanHost(host);
+  if (!host) { console.error("usage: node bridge.cjs pair --host <relay host, e.g. herdr-remote-relay.me.workers.dev>"); process.exit(2); }
+  const c = await loadCrypto();
+  const cfg = { v: 1, host, room: c.randomId(16), key: c.newKey() };
+  fs.writeFileSync(CONFIG, JSON.stringify(cfg, null, 2) + "\n", { mode: 0o600 });
+  try { fs.chmodSync(CONFIG, 0o600); } catch {}
+  console.log(`Saved ${CONFIG} (0600). Open this link on the phone (anyone with it can read your reports):\n`);
+  console.log(`${isLocal(host) ? "http" : "https"}://${host}/#r=${cfg.room}&k=${cfg.key}\n`);
+}
+
+async function run() {
+  const cfg = readConfig();
+  if (!cfg?.host || !cfg.room || !cfg.key) { console.error("Not paired. Run: node bridge.cjs pair --host <host>"); process.exit(2); }
+  const c = await loadCrypto();
+  const ch = new c.Channel(await c.importKey(cfg.key), "desk", { maxAgeMs: 5 * 60 * 1000, monotonic: true });
+  const dir = inboxDir(), names = loadNames(dir), state = new State(), tail = new Tail(dir), uploads = new Uploads();
+  const url = `${isLocal(cfg.host) ? "ws" : "wss"}://${cfg.host}/ws/${cfg.room}?role=desk`;
+  let ws = null, tries = 0, timer = null, busy = Promise.resolve();
+  const send = (m, buffer) => { if (ws?.readyState === 1) busy = busy.then(() => ch.seal(m, { buffer })).then((f) => { if (ws?.readyState === 1) ws.send(f); }).catch(() => {}); };
+  const recent = []; // the newest records, for a phone that asks with {t:"sync", since}
+  const remember = (r) => { recent.push(r); if (recent.length > BACKLOG_TOTAL) recent.splice(0, recent.length - BACKLOG_TOTAL); };
+  const pending = []; // records seen while the relay is unreachable
+  const push = (r) => { state.add(r); remember(r); if (ws?.readyState === 1) send({ t: "rec", ...r }, true); else if (pending.push(r) > RELAY_BACKLOG) pending.shift(); };
+  const backlog = tail.init();
+  for (const r of backlog) { state.add(r); remember(r); }
+  pending.push(...backlog.slice(-RELAY_BACKLOG)); // sent on the first connect, so the relay can show them while this desk is off
+  const poll = () => { try { for (const r of tail.poll()) push(r); } catch (e) { console.error("poll:", e.message); } };
+  let deb = null; const kick = () => { clearTimeout(deb); deb = setTimeout(poll, 100); };
+  try { fs.watch(dir, kick); } catch {}
+  try { fs.watch(path.join(dir, "po"), kick); } catch {}
+  setInterval(poll, 2000).unref?.(); // fs.watch is best effort (missed events, new files)
+
+  let channels = readChannels(dir), roster = {}, rosterSig = "";
+  const meta = () => send({ t: "meta", channels, roster }, false);
+  const refresh = async (force) => {
+    if (ws?.readyState !== 1) return;
+    const chs = readChannels(dir);
+    const r = await readRoster(names).catch(() => roster);
+    const sig = JSON.stringify([chs, r]);
+    if (force || sig !== rosterSig) { channels = chs; roster = r; rosterSig = sig; meta(); }
+  };
+  setInterval(() => refresh(false), 10000).unref?.();
+
+  const onPhone = async (m) => {
+    if (m?.t === "sync") {
+      const since = Number(m.since) || 0;
+      await refresh(true);
+      for (const f of batches(recent.filter((r) => tsMs(r.rec.ts) > since))) send(f, false);
+    } else if (m?.t === "file") {
+      const res = uploads.add(m);
+      if (res) { if (!res.ok) console.log(`file ${res.fid}: ${res.msg}`); send({ t: "fileack", ...res }, false); }
+    } else if (m?.t === "reply") {
+      const fids = Array.isArray(m.files) ? m.files.slice(0, MAX_FILES_PER_REPLY + 1) : [];
+      let res;
+      if (fids.length > MAX_FILES_PER_REPLY) res = { ok: false, msg: `첨부는 한 번에 ${MAX_FILES_PER_REPLY}개까지입니다` };
+      else {
+        const lines = uploads.lines(fids);
+        if (!lines) res = { ok: false, msg: "첨부 파일이 아직 데스크톱에 없습니다. 다시 보내 주세요" };
+        else res = await deliver({ ...(m.hub !== undefined ? { hub: m.hub } : { agent: m.agent }), text: m.text, lines }, state, names).catch((e) => ({ ok: false, msg: String(e.message) }));
+      }
+      console.log(`reply to ${m.hub !== undefined ? `channel ${m.hub}` : m.agent}: ${res.ok ? "ok" : "failed"} (${res.msg})`);
+      send({ t: "ack", id: String(m.id ?? ""), ok: res.ok, msg: res.msg }, false);
+    }
+  };
+
+  const connect = () => {
+    ws = new WebSocket(url);
+    ws.onopen = () => {
+      tries = 0; console.log("connected");
+      send({ t: "hello", at: Date.now() });
+      for (const r of pending.splice(0)) send({ t: "rec", ...r }, true); // a phone that connects later gets these from the relay's buffer
+      refresh(true);
+    };
+    ws.onmessage = async (ev) => {
+      if (typeof ev.data !== "string" || ev.data.includes('"type":"presence"')) return;
+      let m; try { m = await ch.open(ev.data); } catch (e) { console.error("dropped frame:", e.message); return; }
+      await onPhone(m).catch((e) => console.error("phone message:", e.message));
+    };
+    ws.onclose = () => { const wait = Math.min(30000, 1000 * 2 ** Math.min(tries++, 5)) + Math.random() * 500; console.log(`disconnected, retry in ${Math.round(wait / 1000)}s`); clearTimeout(timer); timer = setTimeout(connect, wait); };
+    ws.onerror = () => {};
+  };
+  console.log(`inbox: ${dir}\nrelay: ${url.replace(/\?.*/, "")}`);
+  connect();
+}
+
+module.exports = { Tail, State, Uploads, toRecord, deliver, answerLine, loadNames, readChannels, readRoster, batches, cleanText, SAFE_TERM, SAFE_AGENT, CHUNK_MAX };
+
+if (require.main === module) {
+  const [cmd, ...rest] = process.argv.slice(2);
+  const i = rest.indexOf("--host");
+  if (cmd === "pair") pair(i >= 0 ? rest[i + 1] : "").catch((e) => { console.error(e.message); process.exit(1); });
+  else if (cmd === "run") run().catch((e) => { console.error(e.message); process.exit(1); });
+  else { console.error("usage: node bridge.cjs pair --host <host> | run"); process.exit(2); }
+}
