@@ -410,12 +410,20 @@ function imgChip(name, label) {
   b.onclick = (e) => { e.stopPropagation(); openImage(name); };
   return b;
 }
+// #325: which long messages the person opened, kept across redraws (a redraw rebuilds every bubble, which used to fold them again)
+const openFolds = new Set();
+const foldKey = (s) => { let x = 0; for (let i = 0; i < s.length; i++) x = (Math.imul(x, 31) + s.charCodeAt(i)) | 0; return `${s.length}:${x}`; };
 function foldable(node, text, full) {
   const s = String(text ?? "");
   if (s.length <= 420 && s.split("\n").length <= 9) return node;
   node.classList.add("fold");
-  const more = h("button", "more", "더 보기");
-  more.onclick = () => { const open = node.classList.toggle("open"); more.textContent = open ? "접기" : "더 보기"; };
+  const k = foldKey(s), was = openFolds.has(k);
+  if (was) node.classList.add("open");
+  const more = h("button", "more", was ? "접기" : "더 보기");
+  more.onclick = () => {
+    const open = node.classList.toggle("open"); more.textContent = open ? "접기" : "더 보기";
+    if (open) { openFolds.add(k); if (openFolds.size > 200) openFolds.delete(openFolds.values().next().value); } else openFolds.delete(k);
+  };
   const acts = h("div", "fold-acts", more);
   if (full) { const b = h("button", "more", "전체 보기"); b.onclick = full; acts.append(b); }
   return h("div", "", node, acts);
