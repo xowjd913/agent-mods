@@ -212,9 +212,9 @@ test("main.js: 보고 기록이 없어도 라벨만으로 카드를 만들고 �
   assert.match(src, /putShared\(SENT_KEY/);
   assert.match(src, /shared\(SENT_KEY\)/);
   assert.ok(!/this\.sent\b/.test(src)); // 창 안에만 있던 표시는 없다
-  assert.match(src, /중재자에 보냄 — 리더가 받으면 사라집니다/); // 보낸 표시(Enter까지 누른 경우)
-  assert.match(src, /중재자에 넣음 — 중재자가 질문 중입니다\. 방의 질문에 먼저 답하세요/); // 막힌 PO에는 붙여넣기만(아직 질문 중)
-  assert.match(src, /중재자에 넣음 — 말풍선의 'Enter 누르기'로 보내세요/); // 질문에 답한 뒤에는 말풍선 버튼으로
+  assert.match(src, /\$\{gets\}에 보냄 — 리더가 받으면 사라집니다/); // 보낸 표시(Enter까지 누른 경우)
+  assert.match(src, /\$\{gets\}에 넣음 — \$\{gets\}가 질문 중입니다\. \$\{a\.direct \? "리더 터미널의" : "방의"\} 질문에 먼저 답하세요/); // 막힌 PO에는 붙여넣기만(아직 질문 중)
+  assert.match(src, /\$\{gets\}에 넣음 — 말풍선의 'Enter 누르기'로 보내세요/); // 질문에 답한 뒤에는 말풍선 버튼으로
 });
 
 // ---- 읽기 쉬운 본문(parseBody)
@@ -1171,7 +1171,7 @@ test("main.js: 칩은 대기 중인 결정(decision) 말풍선에만, 같은 sen
   assert.match(body, /`\$\{n\}안 선택`/);
   assert.match(body, /this\.send\(a, `\$\{n\}안 선택`, c, "choice"\)/);
   assert.match(body, /primary: n === opts\.recommended/);
-  assert.match(body, /disabled: a\.po \? "" : NO_PO\(\), tip: CLIP/);
+  assert.match(body, /disabled: a\.po \? "" : NO_PO\(\), tip: a\.direct \? CLIP_LEAD : CLIP/);
   assert.ok(body.indexOf("opt-") < body.indexOf("`ok-${s.leader}`") && body.indexOf("`ok-${s.leader}`") < body.indexOf("`write-${s.leader}`")); // 칩 → 확인 완료 → 답 쓰기
   // verify에는 칩이 없다(확인 완료만): 칩은 kind === "decision" 안에서만 만든다
   assert.equal((body.match(/decisionOptions\(/g) ?? []).length, 1);
@@ -1263,7 +1263,7 @@ test("main.js: 모든 데스크 보내기는 deliver 한 곳에서 한 번만 �
   assert.equal((del.match(/this\.record\(/g) ?? []).length, 1); // 새 기록은 deliver 한 곳에서 한 번(다시 보내기는 같은 id로 상태만 바꾼다)
   assert.match(del, /if \(!id\) id = this\.record\(\{ \.\.\.rec, line: text \}, "sending"\)/);
   for (const st of ["failed", "held", "nopane"]) assert.match(del, new RegExp(`this\\.mark\\(id, "${st}"\\)`));
-  assert.match(src, /\{ text: body, imgs: att\.imgs\.map\(\(x\) => x\.path\), \.\.\.\(att\.files\.length \? \{ files: att\.files\.map\(\(x\) => x\.path\) \} : \{\}\), to: a\.s\.leader, po: a\.owner, kind, ak: this\.askKey\(a\) \}/); // 버튼·칩·답 상자는 사람이 쓴 글(body)을 기록한다
+  assert.match(src, /\{ text: body, imgs: att\.imgs\.map\(\(x\) => x\.path\), \.\.\.\(att\.files\.length \? \{ files: att\.files\.map\(\(x\) => x\.path\) \} : \{\}\), to: a\.s\.leader, po: a\.owner, kind, ak: this\.askKey\(a\), \.\.\.\(a\.direct \? \{ direct: true \} : \{\}\) \}/); // 버튼·칩·답 상자는 사람이 쓴 글(body)을 기록한다
   assert.match(src, /send\(a, "확인 완료", c, "verify"\)/);
   assert.match(src, /send\(a, `\$\{n\}안 선택`, c, "choice"\)/);
   assert.ok(!/answerLine\([^)]*\)[^;]*kind: "chat"/.test(src));
@@ -1446,7 +1446,7 @@ const runMethod = (src, head, next, globals) => {
   return new Function(...names, `return ({ ${m.replace(/\n\s*\/\/[^\n]*\s*$/g, "")} });`)(...names.map((k) => globals[k]));
 };
 const tick = () => new Promise((r) => setImmediate(r));
-const mkGlobals = (extra = {}) => ({ hc: () => ({ code: 0, stdout: "" }), liveStatus: I.liveStatus, mineActs: I.mineActs, promptSig: I.promptSig, inputHas: I.inputHas, PROMPT_LINES: 40, NO_PO: "NOPO", chatTarget: null, ...extra });
+const mkGlobals = (extra = {}) => ({ hc: () => ({ code: 0, stdout: "" }), liveStatus: I.liveStatus, mineActs: I.mineActs, promptSig: I.promptSig, inputHas: I.inputHas, PROMPT_LINES: 40, NO_PO: "NOPO", chatTarget: null, toLead: (r) => Boolean(r?.to && (r.kind === "chat" || r.direct)), whoGets: (r, po) => `중재자(${po})`, ...extra });
 
 test("resend: 붙여 넣기 전에 sending으로 바꾸고, sending 중의 두 번째 클릭은 아무것도 보내지 않으며, 같은 카드를 sent로 닫는다", () => {
   const src = mainSrc();

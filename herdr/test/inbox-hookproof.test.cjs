@@ -23,6 +23,7 @@ const empty = "● Done.\n╭────────────────╮
 const world = ({ me = [], rec = { text: TEXT, po: "devnotes", kind: "chat" } } = {}) => {
   const log = { marks: [], say: [], diag: [], oks: [], hc: [], poMe: 0 };
   const g = {
+    toLead: (r) => Boolean(r?.to && (r.kind === "chat" || r.direct)),
     restartSendResult: I.restartSendResult, inputHas: I.inputHas, PROMPT_LINES: 40, RESTART_REC_MS: 30, SEND_PROOF_BACK_MS: I.SEND_PROOF_BACK_MS, hookProved: I.hookProved,
     hc: async (a) => { log.hc.push(a[0]); if (a[0] === "send") return NOT_STARTED; if (a[0] === "read") return { code: 0, stdout: empty, stderr: "" }; return { code: 0, stdout: "", stderr: "" }; },
   };

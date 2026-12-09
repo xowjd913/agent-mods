@@ -145,7 +145,7 @@ test("sendChat: 고른 방 밖의 살아 있는 리더도 @이름으로 그 터�
 
 test("deliverByAddress: 리더 직행은 리더 이름으로 안내하고 방 중재자의 hook 으로 성공을 가리지 않는다", () => {
   const d = grab("  deliverByAddress(", "  // Gives the keyboard back");
-  assert.match(d, /rec\?\.kind === "chat" && rec\?\.to/);
+  assert.match(d, /toLead\(rec\)/);
   assert.match(d, /에게/);
   assert.match(d, /res\.notStarted && !lead && rec\?\.po && await this\.poSeen/);
   assert.match(d, /lead \|\| !this\.tpShow/);
