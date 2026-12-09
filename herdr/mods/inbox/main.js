@@ -39,6 +39,7 @@ const SENT_KEY = "inbox.sent";
 const SOLO_PICK_KEY = "inbox.solo"; // #90: the room picked in solo mode (kept apart, so a PO appearing for a moment does not lose the PO pick)
 const PICK_KEY = "inbox.po"; // the PO id the person picked last (shared, so it also holds across window reopens)
 const REACT_KEY = "inbox.react"; // #237: the person's own reactions [{k: message id (rxKey), e: [emoji], at}] (the desk's own record; never sent to a session)
+const REACT_PHONE_KEY = "inbox.reactPhone"; // #289: the ms of the newest phone reaction op (remote/react.jsonl) already applied to REACT_KEY; missing = 0
 const CHAT_KEY = "inbox.chat"; // the lines the person sent through the chat box [{ts, ms, text, to, po}] (po: the PO id they went to)
 const MAX_CHAT = 100, MAX_ENTRIES = 12, MORE_STEP = 12; // MAX_ENTRIES: the newest timeline entries drawn per redraw (a waiting one is always drawn); "이전 보기" adds MORE_STEP. Every drawn bubble is rebuilt on each redraw (a keystroke, a click), and 80+ of them made the host cut the render off ("interrupted")
 const SOFT_GAP_MS = 700; // a background redraw waits until the last draw is this old, so it never lands on top of a draw still being laid out (the host drops a superseded draw: "interrupted")
@@ -1064,7 +1065,7 @@ function timeline(room, leaders, says, mine, waits = [], now = 0) {
     turns.push({ pid: x.pid, ms: po.ms, ent: po });
   }
   const recEnt = new Map(); // desk record -> the entry drawn for it
-  for (const x of mine ?? []) if (x.po === room) { const ent = { key: `me|${x.ms}|${x.text}`, who: "me", id: x.id || "", at: Number(x.at ?? x.ms) || 0, ms: Number(x.ms) || 0, ts: x.ts, text: x.text, to: x.to || "", ...(x.tos?.length ? { tos: x.tos } : {}), kind: x.kind || "chat", ...(x.direct ? { direct: true } : {}), ...(x.re ? { re: String(x.re) } : {}), status: proven.has(x) ? "sent" : liveStatus(x.status || "sent", x.at ?? x.ms, now), ...(x.imgs?.length ? { imgs: x.imgs } : {}), ...(x.files?.length ? { files: x.files } : {}), ...(fwdOf.get(x)?.length ? { fwd: fwdOf.get(x) } : {}), ...(pidOf.get(x) ? { pid: pidOf.get(x) } : {}) }; out.push(ent); recEnt.set(x, ent); }
+  for (const x of mine ?? []) if (x.po === room) { const ent = { key: `me|${x.ms}|${x.text}`, who: "me", id: x.id || "", at: Number(x.at ?? x.ms) || 0, ms: Number(x.ms) || 0, ts: x.ts, text: x.text, to: x.to || "", ...(x.tos?.length ? { tos: x.tos } : {}), kind: x.kind || "chat", ...(x.direct ? { direct: true } : {}), ...(x.re ? { re: String(x.re) } : {}), status: proven.has(x) ? "sent" : liveStatus(x.status || "sent", x.at ?? x.ms, now), ...(x.imgs?.length ? { imgs: x.imgs } : {}), ...(x.files?.length ? { files: x.files } : {}), ...(fwdOf.get(x)?.length ? { fwd: fwdOf.get(x) } : {}), ...(pidOf.get(x) ? { pid: pidOf.get(x) } : {}), ...(x.phone ? { phone: true } : {}) }; out.push(ent); recEnt.set(x, ent); }
   // #260: a card the person already answered is no longer waiting, though the leader's wait label is still set (waitAnswered).
   const lines = out.filter((e) => e.who === "me");
   for (const e of out) if (e.waiting && !e.wait && waitAnswered(e.leader, e.ms, lines)) delete e.waiting;
@@ -1134,6 +1135,17 @@ function reactMine(list) {
   const out = {};
   for (const x of Array.isArray(list) ? list : []) if (x && typeof x.k === "string" && Array.isArray(x.e)) { const e = x.e.filter((m) => REACT_SET.includes(m)); if (e.length) out[x.k] = e; }
   return out;
+}
+// #289: the phone's SET ops [{ms, k, e, on}] (inbox.cjs readRemoteReact) applied to the stored list: only ops newer than `mark` (the newest ms already
+// applied), in ms order; an op whose state already holds changes nothing. -> {list (the same array when nothing changed), mark (the newest ms seen, else mark)}.
+function reactApplyPhone(list, ops, mark = 0) {
+  let out = Array.isArray(list) ? list : [], m = Number(mark) || 0;
+  const todo = (Array.isArray(ops) ? ops : []).filter((o) => o && typeof o.ms === "number" && o.ms > m && typeof o.k === "string" && o.k && REACT_SET.includes(o.e) && typeof o.on === "boolean");
+  for (const o of todo.sort((a, b) => a.ms - b.ms)) {
+    if ((reactMine(out)[o.k] ?? []).includes(o.e) !== o.on) out = reactToggle(out, o.k, o.e, o.ms);
+    m = o.ms;
+  }
+  return { list: out, mark: m };
 }
 // entries: the room's timeline. ctx: {lr: [{leader, ms, emoji, op}] (leader files), pr: [{ms, emoji, op, pid}] (PO files), mine: reactMine(...),
 //   turnOf(actor): the session of actor "po" | "l:<leader>" as {prompt, stop (ms), live ("working" | "blocked" | "idle" | "" when unknown)} or null}.
@@ -1247,6 +1259,19 @@ function setChatStatus(list, id, status, now = 0) {
 function dropChat(list, id) {
   if (!Array.isArray(list) || !list.some((x) => x && x.id === id)) return null;
   return list.filter((x) => !(x && x.id === id));
+}
+// The person's sends from the phone (inbox.cjs readRemoteSent: remote/sent.jsonl) as read-only "me" records, merged into the desk's own at render time and
+// never written to the shared chat store: status "sent" (mineActs gives no resend / delete) and an `r-` id no desk record has. `leaders` = [{s, owner}] as
+// view() builds them: a record to a leader goes to the room that owns that leader now, else to the hub it names; one with neither is dropped.
+function remoteMine(list, leaders) {
+  const out = [];
+  for (const r of Array.isArray(list) ? list : []) {
+    if (!r || typeof r !== "object") continue;
+    const owner = r.to ? (leaders ?? []).find((l) => l?.s?.leader === r.to)?.owner : "";
+    const po = String(owner || r.po || "");
+    if (po) out.push({ ...r, status: "sent", phone: true, at: Number(r.ms) || 0, po });
+  }
+  return out;
 }
 // The small dim note under a bubble that is not (fully) sent: "" when it was sent. `blocked`: the PO still waits on a prompt; `age`: ms since
 // the status last changed (an Enter button older than ENTER_TTL_MS is gone: the pasted line may not be in the input any more).
@@ -3469,6 +3494,9 @@ function msgThreads(entries, chatLines = [], seen = {}) {
         continue;
       }
       if (["answer", "verify", "choice"].includes(e.kind) && e.to && byKey.get(lastRoot.get(e.to))) { byKey.get(lastRoot.get(e.to)).items.push(e); homeOf.set(e.key, lastRoot.get(e.to)); continue; }
+      // #289: a line the person sent from the phone's leader screen (phone, to) names no thread (the phone has no thread keys): it is a reply in the thread
+      // that leader answers in now, else the one it last spoke in; only a leader with no thread yet makes it a new message.
+      if (e.phone && e.to) { const h = byKey.get(openBy.get(e.to)) ?? byKey.get(lastRoot.get(e.to)); if (h) { h.items.push(e); homeOf.set(e.key, h.key); bind(e.to, h.key); continue; } }
       const th = make(rootKeyOf(e), "m", e, "", e.ms);
       th.items.push(e);
       homeOf.set(e.key, th.key);
@@ -5507,6 +5535,7 @@ export default class Inbox extends View {
         this.loadAccounts(cx);
         this.tplList(cx); // #224: reads agents.json again once the cached list is stale
         this.markSeen();
+        this.phoneReacts();
         this.chMigrate(cx);
         this.remoteRestore(cx);
         this.remoteRecheck(cx);
@@ -5757,6 +5786,8 @@ export default class Inbox extends View {
     }
     let mine = [], seen = {};
     try { mine = sharedNow(CHAT_KEY) ?? []; } catch {}
+    const phone = remoteMine(this.data?.remoteSent, leaders); // the person's sends from the phone (remote/sent.jsonl): read-only "me" records, never written to CHAT_KEY
+    if (phone.length) mine = [...(Array.isArray(mine) ? mine : []), ...phone];
     try { seen = sharedNow(SEEN_KEY) ?? {}; } catch {}
     let rstore = [];
     try { rstore = sharedNow(REACT_KEY) ?? []; } catch {}
@@ -6867,6 +6898,19 @@ export default class Inbox extends View {
     if (!n) return null;
     return h_flex().id(`rc-note-${room}`).flex_none().min_w(0).px(14).py(4).gap(6).justify_center().items_center()
       .child(div().min_w(0).text_size(fz(11)).text_color(n.bad ? t.blocked : t.dim).child(this.text(`rc-note-t-${room}`, chatHtml(`원격 연결 · ${new Date(n.ms).toTimeString().slice(0, 5)} · ${n.text}`))));
+  }
+
+  // #289: the reactions the person set on the phone (this.data.remoteReact: remote/react.jsonl) applied to REACT_KEY after a load (never inside view():
+  // a setShared there re-renders every mod mid-draw). The watermark REACT_PHONE_KEY keeps an op from applying twice; written only when something moved.
+  phoneReacts() {
+    try {
+      const ops = this.data?.remoteReact;
+      if (!Array.isArray(ops) || !ops.length) return;
+      const cur = shared(REACT_KEY) ?? [], mark = Number(shared(REACT_PHONE_KEY)) || 0;
+      const r = reactApplyPhone(cur, ops, mark);
+      if (r.list !== cur) putShared(REACT_KEY, r.list);
+      if (r.mark !== mark) putShared(REACT_PHONE_KEY, r.mark);
+    } catch {}
   }
 
   // After a start or a reload of the desk the in-memory state is gone, so every PO terminal is checked ONCE (read only, nothing is sent or pressed). Two sources, the screen first:
@@ -10248,7 +10292,7 @@ export default class Inbox extends View {
       const rxb = this.rxBlock(t, e, v); // #237: filled once, then handed to the column (a gpui element is single-use)
       const col = v_flex().flex_1().min_w(0).gap(2)
         .when(e.head, (el) => el.child(h_flex().gap(6).items_center().child(div().text_size(fz(12)).font_semibold().text_color(t.foreground).child("나")).when(Boolean(e.ms), (x) => x.child(this.headTime(t, e.ms)))))
-        .when(Boolean(e.to), (el) => el.child(div().min_w(0).truncate().text_size(fz(10)).text_color(t.dim).child(`→ ${shortName(e.to)}`)))
+        .when(Boolean(e.to) || Boolean(e.phone), (el) => el.child(div().min_w(0).truncate().text_size(fz(10)).text_color(t.dim).child([e.to ? `→ ${shortName(e.to)}` : "", e.phone ? "📱 휴대폰" : ""].filter(Boolean).join(" · ")))) // a phone send (remoteMine) says so
         .children(fwdMarks(e, v.who, (n) => shortName(n)).map((x, i) => div().id(`${id}-fwd${i}`).min_w(0).truncate().text_size(fz(10)).text_color(t.dim).child(x))) // #82: the PO passed these words on (only the picked leader's mark in its 1:1 view)
         .child(h_flex().min_w(0)
           .child(v_flex().flex_none().w(width).max_w(cap ?? "75%").min_w(0).gap(6).when(bad, (x) => x.pl(8).border_l(2).border_color(t.blocked)).text_size(fz(12.5)).text_color(t.foreground)

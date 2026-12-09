@@ -1,0 +1,1163 @@
+#!/usr/bin/env node
+// Desktop bridge: mirrors the Herdr inbox files to a phone through the relay (end-to-end encrypted) and delivers the phone's replies.
+//   node bridge.cjs pair --host <relay host>   make a room + key, save ~/.herdr-remote.json (0600), print the pairing link
+//   node bridge.cjs run                        connect outbound, send recent records, follow the files, deliver replies (one per config: <config>.lock)
+//   node bridge.cjs install | uninstall | status   macOS: run it from launchd at login (~/Library/LaunchAgents/com.herdr.remote-bridge.plist)
+// No dependencies (Node 22+: global WebSocket and WebCrypto). Contract: docs/inbox-contract.md. Delivery mirrors the desk: herdr/mods/inbox/main.js send().
+"use strict";
+const fs = require("fs");
+const os = require("os");
+const path = require("path");
+const { execFile } = require("child_process");
+const { pathToFileURL } = require("url");
+
+const CONFIG = process.env.HERDR_REMOTE_CONFIG || path.join(os.homedir(), ".herdr-remote.json");
+const inboxDir = () => process.env.HERDR_INBOX_DIR || path.join(os.homedir(), ".herdr-inbox");
+// Where the desk keeps pictures and files (<app root>/data/inbox/img|file): the same folders and names as the desk's own attachments (inbox.cjs saveImage/saveFile).
+const appHome = () => process.env.HERDR_APP_HOME || path.join(os.homedir(), ".config", "herdr-app");
+const SAFE_AGENT = /^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/; // contract §2: agent name = file name
+const SAFE_TERM = /^[A-Za-z0-9][A-Za-z0-9/_-]{0,63}$/; // hc address: t7, <machine>/t7
+const SAFE_HUB = /^[a-z0-9-]{1,40}$/;
+const SAFE_LABEL = /^[A-Za-z0-9_.-]{1,40}$/;
+const SAFE_FID = /^[A-Za-z0-9_-]{8,24}$/;
+const SAFE_ID = /^[A-Za-z0-9_-]{1,40}$/; // a phone request id (randomId)
+const IMG_NAME = /^[A-Za-z0-9_-][A-Za-z0-9._-]{0,119}$/; // a picture's file name in the desk's picture folder
+const TEXT_MAX = 4000, BODY_MAX = 20000, BACKLOG_FILE = 40, BACKLOG_TOTAL = 800, RELAY_BACKLOG = 100, TAIL_BYTES = 1 << 20;
+const BATCH_BYTES = 120 * 1024; // plaintext per frame; sealed + base64 it stays under the relay's 256 KB frame limit
+const CHUNK_MAX = 96 * 1024, FILE_MAX = 20 * 1024 * 1024, UPLOAD_TTL_MS = 10 * 60 * 1000, MAX_FILES_PER_REPLY = 4;
+const REPORT_KINDS = new Set(["start", "done", "decision", "verify", "stop", "resume", "answered", "other", "say", "auto"]); // auto: a hook's raw 자동 전달
+const HUB_KINDS = new Set(["say", "me", "fwd", "img", "react"]);
+const REACT_OPS = new Set(["add", "clear"]);
+// A reaction line (contract §2, #237): one emoji (a short string, no letters) added to, or "clear" of every reaction on, the message it answers.
+const reactOf = (o) => (REACT_OPS.has(o.op) && (o.op === "clear" || (typeof o.emoji === "string" && o.emoji.length > 0 && o.emoji.length <= 16 && !/[\p{L}\p{N}\s]/u.test(o.emoji))) ? { op: o.op, emoji: o.op === "clear" ? "" : o.emoji } : null);
+// eslint-disable-next-line no-control-regex
+const cleanText = (s) => String(s ?? "").replace(/\r\n?/g, "\n").replace(/[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f]/g, "");
+const tsMs = (ts) => { const t = Date.parse(ts); return Number.isNaN(t) ? 0 : t; };
+let desk_ = null; // herdr/mods/inbox/inbox.cjs (attachment folders and line formats, the <hc> sender rule), loaded on first use
+const desk = () => (desk_ ??= require(path.join(__dirname, "..", "..", "herdr", "mods", "inbox", "inbox.cjs")));
+
+// ---- tailing the inbox files ------------------------------------------------------------------------------------------------
+// A record = { agent, file: "agent"|"po", rec }. Report lines come from <agent>.jsonl; the channel's own conversation (the person's words, the
+// mediator's answers, which leader a message was handed to, pictures) from po/<hub>.jsonl, all under agent "po:<hub>".
+function toRecord(file, line) {
+  let o; try { o = JSON.parse(line); } catch { return null; }
+  if (!o || typeof o !== "object") return null;
+  const s = (v, n) => (typeof v === "string" ? v.slice(0, n) : "");
+  if (file.hub) { // po/<hub>.jsonl: no `v`
+    if (!HUB_KINDS.has(o.kind)) return null;
+    const rec = { ts: s(o.ts, 40), kind: o.kind, hub: file.hub, pid: s(o.pid, 80) };
+    if (o.kind === "say" || o.kind === "me") {
+      if (typeof o.text !== "string" || !o.text.trim()) return null;
+      rec.body = o.text.slice(0, BODY_MAX);
+      if (o.kind === "me") { const hc = desk().hcSender(o.text); if (hc) rec.hc = hc.slice(0, 64); } // a leader's report pasted into the hub, not the person's words
+    } else if (o.kind === "react") { // the mediator's one-emoji answer (po-hook), on the `me` line with the same pid
+      const x = reactOf(o); if (!x || !rec.pid) return null;
+      Object.assign(rec, x);
+    } else if (o.kind === "fwd") {
+      if (!SAFE_AGENT.test(String(o.to ?? "")) || !rec.pid) return null;
+      rec.to = o.to;
+    } else { // img: how many, and the names (up to 4) of the ones in the desk's picture folder; the phone asks for one with {t:"img", name}
+      if (!Array.isArray(o.imgs) || !o.imgs.length || !rec.pid) return null;
+      rec.n = Math.min(o.imgs.length, 20);
+      const root = appHome();
+      const imgs = o.imgs.filter((x) => typeof x === "string" && desk().imgOk(root, x)).slice(0, 4).map((x) => path.basename(x)).filter((x) => IMG_NAME.test(x));
+      if (imgs.length) rec.imgs = imgs;
+    }
+    if (o.kind === "say" || o.kind === "me") { const rx = rxOf(file, line, o); if (rx) rec.rx = rx; }
+    return { agent: `po:${file.hub}`, file: "po", rec };
+  }
+  if (o.kind === "react") { const x = reactOf(o); return x ? { agent: file.agent, file: "agent", rec: { ts: s(o.ts, 40), kind: "react", ...x } } : null; } // herdr-team.sh react
+  if (!REPORT_KINDS.has(o.kind)) return null;
+  const rx = rxOf(file, line, o);
+  return { agent: file.agent, file: "agent", rec: { ts: s(o.ts, 40), kind: o.kind, title: s(o.title, 300), body: s(o.body, BODY_MAX), link: s(o.link, 500), terminal: s(o.terminal, 64), po: s(o.po, 40), channel: s(o.channel, 40), ...(rx ? { rx } : {}) } };
+}
+
+class Tail {
+  constructor(dir) { this.dir = dir; this.files = new Map(); } // path -> { off, rest, meta }
+  list() {
+    const out = [];
+    const add = (d, hub) => {
+      let names = []; try { names = fs.readdirSync(d); } catch { return; }
+      for (const n of names) {
+        if (!n.endsWith(".jsonl")) continue;
+        const base = n.slice(0, -6);
+        if (hub ? !SAFE_HUB.test(base) : !SAFE_AGENT.test(base)) continue;
+        out.push({ p: path.join(d, n), meta: hub ? { hub: base } : { agent: base } });
+      }
+    };
+    add(this.dir, false); add(path.join(this.dir, "po"), true);
+    return out;
+  }
+  read(p, from, to) {
+    const fd = fs.openSync(p, "r");
+    try { const b = Buffer.alloc(to - from); fs.readSync(fd, b, 0, b.length, from); return b; } finally { fs.closeSync(fd); }
+  }
+  // The newest records at start (last TAIL_BYTES of each file), then remember each file's end.
+  init() {
+    const all = [];
+    for (const { p, meta } of this.list()) {
+      let size; try { size = fs.statSync(p).size; } catch { continue; }
+      const from = Math.max(0, size - TAIL_BYTES);
+      let text = this.read(p, from, size).toString("utf8");
+      const cut = text.lastIndexOf("\n");
+      const rest = cut === text.length - 1 ? "" : text.slice(cut + 1);
+      text = cut < 0 ? "" : text.slice(0, cut + 1);
+      let lines = text.split("\n"); if (from > 0) lines = lines.slice(1); // the first line may be cut in half
+      const recs = lines.map((l) => toRecord(meta, l)).filter(Boolean);
+      this.files.set(p, { off: size - Buffer.byteLength(rest), meta }); // a partial last line is re-read by poll() once it is finished
+      all.push(...recs.slice(meta.hub ? -BACKLOG_FILE * 4 : -BACKLOG_FILE)); // a channel's own conversation is denser
+    }
+    return all.sort((a, b) => tsMs(a.rec.ts) - tsMs(b.rec.ts)).slice(-BACKLOG_TOTAL);
+  }
+  // New complete lines since the last call; a partial last line waits for its newline.
+  poll() {
+    const out = [];
+    for (const { p, meta } of this.list()) {
+      let st = this.files.get(p);
+      let size; try { size = fs.statSync(p).size; } catch { this.files.delete(p); continue; }
+      if (!st) { st = { off: 0, meta }; this.files.set(p, st); }
+      if (size < st.off) st.off = 0; // truncated / rotated
+      if (size === st.off) continue;
+      const buf = this.read(p, st.off, size);
+      const cut = buf.lastIndexOf(0x0a);
+      if (cut < 0) continue; // no newline yet
+      st.off += cut + 1;
+      for (const l of buf.subarray(0, cut + 1).toString("utf8").split("\n")) { const r = l.trim() && toRecord(meta, l); if (r) out.push(r); }
+    }
+    return out;
+  }
+}
+
+// ---- what the phone is told besides records: channels and who is working ---------------------------------------------------------
+// channels.json (contract §7): [{id, name, po}] of the live channels; archived and deleted ones are left out.
+function readChannels(dir) {
+  try {
+    const raw = JSON.parse(fs.readFileSync(path.join(dir, "channels.json"), "utf8"));
+    return (Array.isArray(raw?.channels) ? raw.channels : [])
+      .filter((c) => c && SAFE_HUB.test(String(c.id ?? "")) && !c.archived && !c.deleted)
+      .map((c) => ({ id: c.id, name: String(c.name ?? c.id).slice(0, 60), po: SAFE_HUB.test(String(c.po ?? "")) ? c.po : c.id }));
+  } catch { return []; }
+}
+// The live leaders: {<name>: status} from `hc ls --json --label role=leader` (idle | working | blocked | done ...).
+async function readRoster(names, run = hcRun) {
+  const ls = parseJson((await run(["ls", "--json", "--label", `${names.labelRole}=leader`])).stdout);
+  const out = {};
+  for (const t of Array.isArray(ls?.terminals) ? ls.terminals : []) if (SAFE_AGENT.test(String(t.name ?? ""))) out[t.name] = String(t.status ?? "").slice(0, 20);
+  return out;
+}
+// Who is working right now, like the desk's chat mode (#226 status, #237 automatic 👀 / ✅): for each channel's hub ("po:<id>") and each leader,
+// {s: terminal status, crew: "working" | "blocked" when a terminal under it (its team) is, p / e: when its session last began / ended a turn
+// (session.cjs turn files), m: what it says it is doing (hc get status.msg) while busy, u / uc: the names of its running subagents (newest first, at most
+// SUB_NAMES) and how many run, like the desk's subSummary (subagents.cjs files)}. terms = `hc ls --json` terminals; hubs = {id: address}.
+const BUSY = new Set(["working", "blocked"]);
+const SUB_NAMES = 2;
+// The running subagents of one terminal from subagents.cjs readAll ({address: [{id, type, desc, state, started}]}), newest first: [name], like the desk's
+// subRunning: its task (desc) or type cut at 40, else "서브에이전트".
+const subNames = (subs, addr) => (Array.isArray(subs?.[addr]) ? subs[addr] : []).filter((r) => r && typeof r.id === "string" && r.state !== "done")
+  .sort((a, b) => (Number(b.started) || 0) - (Number(a.started) || 0))
+  .map((r) => { const n = String(r.desc || r.type || "").replace(/\s+/g, " ").trim(); return n ? (n.length > 40 ? `${n.slice(0, 40)}…` : n) : "서브에이전트"; });
+function liveState(terms, { leaders = [], hubs = {}, turns = {}, steps = {}, subs = {} } = {}) {
+  const by = new Map(), kids = new Map(), st = (t) => String(t?.status ?? "").toLowerCase().slice(0, 20);
+  for (const t of Array.isArray(terms) ? terms : []) {
+    if (!SAFE_TERM.test(String(t?.address ?? ""))) continue;
+    by.set(t.address, t);
+    if (t.parent) (kids.get(t.parent) ?? kids.set(t.parent, []).get(t.parent)).push(t.address);
+  }
+  const crewOf = (addr) => {
+    let out = ""; const seen = new Set([addr]), todo = [addr];
+    while (todo.length) for (const k of kids.get(todo.pop()) ?? []) {
+      if (seen.has(k)) continue; seen.add(k); todo.push(k);
+      const s = st(by.get(k)); if (s === "blocked") out = "blocked"; else if (s === "working" && !out) out = "working";
+    }
+    return out;
+  };
+  const entry = (addr) => {
+    const t = by.get(addr); if (!t) return null;
+    const o = { s: st(t) }, crew = crewOf(addr), tu = turns[addr];
+    if (crew) o.crew = crew;
+    if (tu && (tu.prompt || tu.stop)) { o.p = Number(tu.prompt) || 0; o.e = Number(tu.stop) || 0; }
+    if (BUSY.has(o.s) && typeof steps[addr] === "string" && steps[addr]) o.m = steps[addr].slice(0, 200);
+    const u = BUSY.has(o.s) ? subNames(subs, addr) : [];
+    if (u.length) { o.u = u.slice(0, SUB_NAMES); o.uc = u.length; }
+    return o;
+  };
+  const out = {};
+  for (const [id, addr] of Object.entries(hubs)) { const e = SAFE_HUB.test(id) && entry(addr); if (e) out[`po:${id}`] = e; }
+  const want = new Set(leaders);
+  for (const t of by.values()) if (want.has(t.name) && SAFE_AGENT.test(String(t.name))) { const e = entry(t.address); if (e) out[t.name] = e; }
+  return out;
+}
+// A hub's terminal address: the terminal labeled role=<hubRole>, <hubIdLabel>=<id>.
+const hubAddress = async (names, id, run = hcRun) => parseJson((await run(["ls", "--json", "--label", `${names.labelRole}=${names.hubRole}`, "--label", `${names.hubIdLabel}=${id}`])).stdout)?.terminals?.[0]?.address ?? "";
+// `hc get <addr> --json` -> its status line while it works ("" otherwise), like the desk's stepFromGet.
+const stepOf = (g) => (BUSY.has(String(g?.status?.state ?? "")) && typeof g.status.msg === "string" ? g.status.msg.trim().slice(0, 200) : "");
+let turns_ = null;
+let subs_ = null;
+const readSubs = (dir) => { try { return (subs_ ??= require(path.join(__dirname, "..", "..", "herdr", "mods", "inbox", "subagents.cjs")).readAll)(dir); } catch { return {}; } };
+const readTurns = (dir) => { try { return (turns_ ??= require(path.join(__dirname, "..", "..", "herdr", "mods", "inbox", "session.cjs")).readTurns)(dir); } catch { return {}; } };
+
+// The leaders' readable names, as the desk shows them and tags them ({<name>: "모바일 앱 연결 방식 조사"}): the session names the desk
+// remembers in its shared store (main.js NAMES_KEY "leader.names"), cut like main.js sessionName (leading marks, "리더 · ") plus a leading
+// status word ("대기 · ", "완료 · ") so the phone shows the task, not its state. A missing or unreadable store gives {} (the phone falls back).
+const NAMES_KEY = "leader.names";
+const cleanSession = (s) => String(s ?? "").replace(/^[^\p{L}\p{N}\p{Ps}\p{Pi}]+/u, "").replace(/^\s*리더\s*·\s*/, "").replace(/^[^\s·]{1,4}\s*·\s*/, "").trim().slice(0, 40);
+function readLeaderNames(home = appHome()) {
+  try {
+    const memo = JSON.parse(fs.readFileSync(path.join(home, "shared.json"), "utf8"))?.[NAMES_KEY];
+    const out = {};
+    for (const [k, v] of Object.entries(memo && typeof memo === "object" ? memo : {})) { const n = typeof v === "string" ? cleanSession(v) : ""; if (SAFE_AGENT.test(k) && n) out[k] = n; }
+    return out;
+  } catch { return {}; }
+}
+// Records -> frames of at most `max` bytes of JSON each ({t:"recs", list}); the last one carries `end: true`.
+function batches(list, max = BATCH_BYTES) {
+  const out = []; let cur = [], size = 0;
+  for (const r of list) {
+    const n = Buffer.byteLength(JSON.stringify(r));
+    if (cur.length && size + n > max) { out.push(cur); cur = []; size = 0; }
+    cur.push(r); size += n;
+  }
+  if (cur.length || !out.length) out.push(cur);
+  return out.map((l, i, a) => ({ t: "recs", list: l, ...(i === a.length - 1 ? { end: true } : {}) }));
+}
+
+// ---- files from the phone ------------------------------------------------------------------------------------------------------
+// The phone sends a file as {t:"file", fid, name, mime, i, n, data (base64 of at most 96 KB)} frames; once all n are in, the file is saved
+// where the desk saves its own attachments and a later reply names it by fid. Unfinished or unused uploads are dropped after 10 minutes.
+class Uploads {
+  constructor(root = appHome()) { this.root = root; this.parts = new Map(); this.done = new Map(); }
+  sweep(now = Date.now()) { for (const m of [this.parts, this.done]) for (const [k, v] of m) if (now - v.at > UPLOAD_TTL_MS) m.delete(k); }
+  drop(fid) { this.parts.delete(String(fid ?? "")); } // the phone gave up on this upload: free its slot now
+  // -> null (more parts to come) | {fid, ok, msg}
+  add(m, now = Date.now()) {
+    this.sweep(now);
+    const fid = String(m?.fid ?? ""), n = Number(m?.n), i = Number(m?.i);
+    if (!SAFE_FID.test(fid)) return { fid, ok: false, msg: "잘못된 파일 번호" };
+    if (!Number.isInteger(n) || n < 1 || n > Math.ceil(FILE_MAX / CHUNK_MAX) || !Number.isInteger(i) || i < 0 || i >= n || typeof m.data !== "string") return { fid, ok: false, msg: "잘못된 파일 조각" };
+    let u = this.parts.get(fid);
+    if (!u) { if (this.parts.size >= 8) return { fid, ok: false, msg: "올리는 파일이 너무 많습니다" }; u = { n, got: new Array(n), count: 0, bytes: 0, name: String(m.name ?? "file").slice(0, 200), mime: String(m.mime ?? "").slice(0, 100), at: now }; this.parts.set(fid, u); }
+    if (u.n !== n) return { fid, ok: false, msg: "잘못된 파일 조각" };
+    const buf = Buffer.from(m.data, "base64");
+    if (buf.length > CHUNK_MAX || (i < n - 1 && buf.length === 0)) { this.parts.delete(fid); return { fid, ok: false, msg: "잘못된 파일 조각" }; }
+    if (!u.got[i]) { u.got[i] = buf; u.count++; u.bytes += buf.length; }
+    u.at = now;
+    if (u.bytes > FILE_MAX) { this.parts.delete(fid); return { fid, ok: false, msg: "20MB보다 큰 파일은 보낼 수 없습니다" }; }
+    if (u.count < n) return null;
+    this.parts.delete(fid);
+    const all = Buffer.concat(u.got), d = desk();
+    let file = null, image = false;
+    try {
+      if (d.sniffExt(all) && all.length <= d.MAX_IMG_BYTES) { file = d.saveImage(all, this.root, now); image = Boolean(file); }
+      if (!file) file = d.saveFile(all, u.name, this.root, now);
+    } catch (e) { return { fid, ok: false, msg: `저장 실패: ${String(e.message).slice(0, 80)}` }; }
+    if (!file) return { fid, ok: false, msg: "저장하지 못했습니다" };
+    this.done.set(fid, { file, image, at: now });
+    return { fid, ok: true, msg: image ? "사진 받음" : "파일 받음" };
+  }
+  // fids -> the desk's attachment lines, or null when one is unknown (not uploaded, failed or expired)
+  lines(fids) {
+    const out = [];
+    for (const fid of fids) { const x = this.done.get(String(fid)); if (!x) return null; out.push(x.image ? desk().imgLine(x.file) : desk().fileLine(x.file)); }
+    return out;
+  }
+}
+
+// ---- delivering a reply ---------------------------------------------------------------------------------------------------------
+// Same as the desk's send() (herdr/mods/inbox/main.js ~6806-6825): an open decision/verify of an agent that has a hub (`po`) gets the answer line in the HUB terminal
+// (answerLine, inbox.cjs:131); otherwise the line "@<agent> text" goes straight into the agent's own terminal (chatTarget, inbox.cjs:2092; #275/#226).
+// A message to a channel's own conversation ({hub}) goes as typed into that channel's hub (mediator) terminal, like the desk's main input box.
+// The desk delivers with `hc send --json -- <terminal> <text>` (main.js:5868). The desk does not write a record itself; the hub's po-hook writes the `me` line
+// and the agent writes `answered`. Attachments are the desk's own "[image: …]" / "[file: …]" lines on lines of their own after the text.
+const DEFAULT_NAMES = { hubRole: "po", hubIdLabel: "po", labelRole: "role", answerLine: 'Panel answer ({kind}) for {agent}: "{text}".{ Target: {link}}' };
+function loadNames(dir) {
+  try {
+    const raw = JSON.parse(fs.readFileSync(path.join(dir, "profile.json"), "utf8"));
+    const n = { ...DEFAULT_NAMES };
+    for (const k of ["hubRole", "hubIdLabel", "labelRole"]) if (typeof raw[k] === "string" && SAFE_LABEL.test(raw[k])) n[k] = raw[k];
+    if (typeof raw.answerLine === "string" && ["{kind}", "{agent}", "{text}"].every((x) => raw.answerLine.includes(x))) n.answerLine = raw.answerLine;
+    return n;
+  } catch { return DEFAULT_NAMES; }
+}
+function answerLine(tpl, kind, agent, text, link) {
+  const v = { kind, agent, text: text.replace(/\s*\n\s*/g, " ").trim(), link: link || "" };
+  return tpl.replace(/\{([^{}]*)\{link\}([^{}]*)\}/g, (_, a, b) => (v.link ? `${a}{link}${b}` : "")).replace(/\{(kind|agent|text|link)\}/g, (_, k) => v[k]);
+}
+const hcRun = (args) => new Promise((resolve) => {
+  execFile(process.env.HERDR_HC || "hc", args, { timeout: 90000, maxBuffer: 4 << 20, windowsHide: true }, (err, stdout, stderr) =>
+    resolve({ code: err ? (typeof err.code === "number" ? err.code : -1) : 0, stdout: String(stdout ?? ""), stderr: String(stderr ?? err?.message ?? "") }));
+});
+const parseJson = (s) => { try { return JSON.parse(s); } catch { return null; } };
+
+class State { // the newest record per agent, and whether its latest decision/verify is still open
+  constructor() { this.last = new Map(); }
+  add({ agent, file, rec }) {
+    if (file !== "agent") return;
+    const st = this.last.get(agent) ?? { open: null, terminal: "", po: "" };
+    if (rec.kind === "decision" || rec.kind === "verify") st.open = { kind: rec.kind, link: rec.link };
+    else if (rec.kind === "answered") st.open = null;
+    if (rec.terminal) st.terminal = rec.terminal;
+    if (rec.po) st.po = rec.po;
+    if (rec.channel) st.channel = rec.channel;
+    this.last.set(agent, st);
+  }
+}
+
+// msg = {agent, text, lines?, direct?, chan?} or {hub, text, lines?}; direct: an "@<leader>" line of a channel (chan = its hub), sent to the
+// leader's own terminal even when it has an open card, like the desk's chatTarget. run(args) -> {code, stdout, stderr} (injectable for tests). -> {ok, msg}
+async function deliver({ agent, hub, text, lines = [], direct = false, chan = "" }, state, names, run = hcRun) {
+  text = cleanText(text).trim().slice(0, TEXT_MAX);
+  if (!text && !lines.length) return { ok: false, msg: "빈 답" };
+  const tail = lines.length ? `${text ? "\n" : ""}${lines.join("\n")}` : "";
+  const hubTerm = (id) => hubAddress(names, id, run);
+  let target = "", line = "", via = "", sent = null;
+  if (hub !== undefined) {
+    if (!SAFE_HUB.test(String(hub))) return { ok: false, msg: "알 수 없는 채널" };
+    target = await hubTerm(hub); line = text + tail; via = "hub"; sent = { to: "", po: String(hub), kind: "chat" };
+  } else {
+    if (!SAFE_AGENT.test(String(agent ?? ""))) return { ok: false, msg: "알 수 없는 에이전트" };
+    const st = state.last.get(agent);
+    if (direct) {
+      const named = new RegExp(`(^|\\s)@${agent.replace(/\./g, "\\.")}(?=$|[^A-Za-z0-9_-])`).test(text);
+      target = st?.terminal ?? ""; line = (named ? text : `@${agent} ${text}`) + tail; via = "agent";
+      sent = { to: agent, po: SAFE_HUB.test(String(chan)) ? String(chan) : SAFE_HUB.test(st?.po ?? "") ? st.po : "", kind: "chat", direct: true };
+    } else if (!st) return { ok: false, msg: "이 에이전트의 보고가 없어 보낼 곳을 모릅니다" };
+    else if (st.open && st.po && SAFE_HUB.test(st.po)) { target = await hubTerm(st.po); line = answerLine(names.answerLine, st.open.kind, agent, text, st.open.link) + tail; via = "hub"; sent = { to: agent, po: st.po, kind: st.open.kind === "verify" ? "verify" : "answer" }; }
+    else { target = st.terminal; line = `@${agent} ${text}${tail}`; via = "agent"; sent = { to: agent, po: SAFE_HUB.test(st.po ?? "") ? st.po : "", kind: "chat", direct: true }; }
+  }
+  if (!direct && !SAFE_TERM.test(String(target))) return { ok: false, msg: via === "hub" ? "중재자 터미널을 찾지 못했습니다" : "에이전트 터미널을 알 수 없습니다" };
+  const ls = parseJson((await run(["ls", "--json"])).stdout), all = Array.isArray(ls?.terminals) ? ls.terminals : [];
+  // a direct line finds the leader by name when its reported terminal is gone (or it has not reported yet)
+  const t = all.find((x) => target && x.address === target) ?? (direct ? all.find((x) => x?.name === agent && SAFE_TERM.test(String(x.address ?? ""))) : null);
+  if (!t) return { ok: false, msg: direct ? "그 리더의 터미널이 지금 열려 있지 않습니다" : "터미널이 지금 없습니다" };
+  target = t.address;
+  if (String(t.status ?? "").toLowerCase() === "blocked") return { ok: false, msg: "그 터미널이 질문에 답을 기다리는 중이라 보내지 않았습니다" }; // desk: isBlocked()
+  const r = await run(["send", "--json", "--", target, line]);
+  if (r.code !== 0) return { ok: false, msg: `보내지 못했습니다: ${r.stderr.trim().slice(0, 120)}` };
+  const who = via === "hub" ? "중재자" : `${agent} 리더`, out = { ok: true, msg: via === "hub" ? "중재자에게 보냈습니다" : "에이전트에게 보냈습니다", sent: { ...sent, text: text + tail, line }, addr: target, who };
+  // Like the desk (restartSendResult + its screen read): exit 0 and started:false with no error means no turn started. When the line is still in the
+  // input box it only needs Enter (the phone offers 'Enter 누르기'); else it may be queued behind a running turn, so it still counts as sent.
+  const j = parseJson(r.stdout);
+  if (j && j.started === false && !j.error) {
+    const rd = await run(["read", target, "--lines", String(SCREEN_LINES)]);
+    if (rd.code === 0 && desk().inputHas(stripAnsi(rd.stdout), line)) Object.assign(out, { noenter: true, msg: `${who}의 입력창에 글은 들어갔지만 시작되지 않았습니다. 'Enter 누르기'를 누르세요.` });
+  }
+  return out;
+}
+
+// ---- phone controls (#289): the desk's conversation-mode buttons, with the desk's checks ----------------------------------------
+// Every one acts only on a terminal the desk knows (a channel's hub terminal by its label, a leader's reported terminal or its hc name), never on
+// an address the phone sends, and re-checks the terminal right before a key. All `hc` calls go through run(args) (execFile, an argument array).
+const SCREEN_LINES = 40, SCREEN_LINE_MAX = 300, SCREEN_BYTES = 16 * 1024;
+// eslint-disable-next-line no-control-regex
+const ANSI = /\x1b\[[0-?]*[ -/]*[@-~]|\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)|\x1b[@-Z\\-_]/g;
+const stripAnsi = (s) => String(s ?? "").replace(ANSI, "");
+// A terminal read for the phone: escapes and control characters out, the last SCREEN_LINES lines, each cut to SCREEN_LINE_MAX, SCREEN_BYTES in all.
+function screenLines(text, max = SCREEN_LINES) {
+  const lines = desk().termTail(stripAnsi(text), max).map((l) => (l.length > SCREEN_LINE_MAX ? `${l.slice(0, SCREEN_LINE_MAX - 1)}…` : l));
+  const out = []; let bytes = 0;
+  for (let i = lines.length - 1; i >= 0; i--) { bytes += Buffer.byteLength(lines[i]) + 1; if (bytes > SCREEN_BYTES) break; out.unshift(lines[i]); }
+  return out;
+}
+const isBlocked = (t) => String(t?.status ?? "").toLowerCase() === "blocked";
+const termsOf = async (run) => { const ls = parseJson((await run(["ls", "--json"])).stdout); return Array.isArray(ls?.terminals) ? ls.terminals : []; };
+// {hub} or {agent} -> {addr, who, status} of a terminal that is open now, or {msg} why not.
+async function findTerm({ agent, hub }, state, names, run = hcRun) {
+  let addr = "", who = "", byName = "";
+  if (hub !== undefined) {
+    if (!SAFE_HUB.test(String(hub))) return { msg: "알 수 없는 채널" };
+    addr = await hubAddress(names, String(hub), run).catch(() => ""); who = "중재자";
+  } else {
+    if (!SAFE_AGENT.test(String(agent ?? ""))) return { msg: "알 수 없는 에이전트" };
+    addr = state.last.get(agent)?.terminal ?? ""; who = `${agent} 리더`; byName = agent;
+  }
+  const all = await termsOf(run);
+  const t = (SAFE_TERM.test(String(addr)) ? all.find((x) => x?.address === addr) : null) ?? (byName ? all.find((x) => x?.name === byName && SAFE_TERM.test(String(x.address ?? ""))) : null);
+  if (!t) return { msg: `${who} 터미널이 지금 열려 있지 않습니다` };
+  return { addr: String(t.address), who, status: String(t.status ?? "").toLowerCase() };
+}
+// 멈추기 (the desk's stopPo): ONE Esc to a channel's 중재자, only when its status, read again right before, is "working" (a second Esc in a row opens
+// Claude Code's rewind menu, so a terminal is locked for STOP_LOCK_MS after a press; the lock is given back on a refusal). Like the desk: 중재자 only.
+const stopLocks = new Map(); // address -> ms of the last press
+async function phoneStop(target, state, names, run = hcRun, now = Date.now(), locks = stopLocks) {
+  if (target.hub === undefined) return { ok: false, msg: "멈추기는 채널의 중재자에만 보냅니다" };
+  const f = await findTerm({ hub: target.hub }, state, names, run);
+  if (!f.addr) return { ok: false, msg: f.msg };
+  if (desk().stopLocked(locks.get(f.addr), now)) return { ok: false, msg: "방금 Esc를 보냈습니다. 잠시 뒤에 다시 누르세요" };
+  locks.set(f.addr, now); // taken before the status read, so two quick presses send one Esc
+  if (locks.size > 50) locks.delete(locks.keys().next().value);
+  const no = desk().stopBlock(desk().restartTerm(await run(["get", f.addr, "--json"])));
+  if (no) { locks.delete(f.addr); return { ok: false, msg: no }; }
+  const k = await run(["keys", f.addr, "esc"]);
+  if (k.code !== 0) locks.delete(f.addr);
+  return k.code === 0 ? { ok: true, msg: "중재자에 Esc를 보냈습니다. 멈추는 데 잠시 걸릴 수 있습니다." } : { ok: false, msg: "중재자에 Esc를 보내지 못했습니다." };
+}
+// 터미널 보기: the last lines of the screen, read only.
+async function phoneScreen(target, state, names, run = hcRun) {
+  const f = await findTerm(target, state, names, run);
+  if (!f.addr) return { ok: false, msg: f.msg };
+  const r = await run(["read", f.addr, "--lines", String(SCREEN_LINES)]);
+  if (r.code !== 0) return { ok: false, msg: `${f.who}의 화면을 읽지 못했습니다`, who: f.who, status: f.status };
+  return { ok: true, lines: screenLines(r.stdout), who: f.who, status: f.status };
+}
+// The question panel of a blocked 중재자 (the desk's promptPanel): the screen's end, its numbered choices and the signature of the question the
+// buttons are built from. Hubs only, like the desk.
+const SIG_MAX = 4000;
+async function phonePrompt(target, state, names, run = hcRun) {
+  if (target.hub === undefined) return { ok: false, msg: "알 수 없는 채널" };
+  const f = await findTerm({ hub: target.hub }, state, names, run);
+  if (!f.addr) return { ok: false, msg: f.msg };
+  if (f.status !== "blocked") return { ok: false, off: true, msg: "중재자가 지금 질문 중이 아닙니다" };
+  const r = await run(["read", f.addr, "--lines", String(SCREEN_LINES)]);
+  if (r.code !== 0) return { ok: false, msg: "화면을 읽지 못했습니다. '다시 읽기'를 누르세요" };
+  const text = stripAnsi(r.stdout), p = desk().promptParse(text);
+  return { ok: true, lines: screenLines(desk().promptTail(text, SCREEN_LINES).join("\n")), options: p.options.map((o) => ({ key: o.key, label: o.label, on: o.on })),
+    head: p.head, tabs: p.tabs, sig: desk().promptSig(text).slice(0, SIG_MAX) };
+}
+// A key from the question panel (the desk's pressPrompt): never on a stale panel. The 중재자 must still be blocked, its screen is read again right
+// before the key and must show the question the phone's buttons were built from (sig), and it must still be blocked after that read.
+const PROMPT_KEY = /^([1-8]|enter|esc|left|right)$/;
+async function phonePkey(target, state, names, run = hcRun) {
+  const key = String(target.key ?? ""), want = typeof target.sig === "string" ? target.sig.slice(0, SIG_MAX) : "";
+  if (target.hub === undefined || !PROMPT_KEY.test(key)) return { ok: false, msg: "알 수 없는 키" };
+  if (!want) return { ok: false, msg: `중재자의 화면을 읽지 못해 처음 본 질문이 없어 ${key}를 누르지 않았습니다. 다시 읽기를 누르세요.` };
+  const f = await findTerm({ hub: target.hub }, state, names, run);
+  if (!f.addr) return { ok: false, msg: f.msg };
+  const off = { ok: false, off: true, msg: `중재자가 이제 질문 중이 아니라 ${key}를 누르지 않았습니다.` };
+  if (f.status !== "blocked") return off;
+  const r = await run(["read", f.addr, "--lines", String(SCREEN_LINES)]);
+  if (r.code !== 0) return { ok: false, msg: `중재자의 화면을 다시 읽지 못해 ${key}를 누르지 않았습니다.` };
+  if (desk().promptSig(stripAnsi(r.stdout)).slice(0, SIG_MAX) !== want) return { ok: false, changed: true, msg: "질문이 바뀌었습니다, 다시 확인하세요" };
+  const again = (await termsOf(run)).find((x) => x?.address === f.addr);
+  if (!isBlocked(again)) return off;
+  const k = await run(["keys", f.addr, key]);
+  return k.code === 0 ? { ok: true, msg: `중재자에 ${key}를 눌렀습니다.` } : { ok: false, msg: `중재자에 ${key}를 누르지 못했습니다.` };
+}
+// Enter 누르기 (the desk's enterNow) for a line this bridge pasted: ref = {addr, line, who, at} kept per phone message for ENTER_TTL_MS. Only when
+// the terminal is not on a question, before and after the screen read, and the pasted line is still in its input box.
+async function phoneEnter(ref, run = hcRun, now = Date.now()) {
+  if (!ref || !SAFE_TERM.test(String(ref.addr ?? ""))) return { ok: false, msg: "이 메시지는 데스크톱이 Enter를 누를 수 없습니다 — 다시 보내세요" };
+  if (!(now - Number(ref.at) <= desk().ENTER_TTL_MS)) return { ok: false, msg: "오래되어 입력창에 없을 수 있습니다 — 다시 보내세요" };
+  const who = ref.who, term = async () => (await termsOf(run)).find((x) => x?.address === ref.addr) ?? null;
+  const t = await term();
+  if (!t) return { ok: false, msg: `${who} 터미널이 지금 열려 있지 않습니다` };
+  if (isBlocked(t)) return { ok: false, msg: `${who}가 지금 질문 중이라 Enter를 누르지 않았습니다. 질문에 먼저 답하세요.` };
+  const rd = await run(["read", ref.addr, "--lines", String(SCREEN_LINES)]);
+  if (rd.code !== 0) return { ok: false, msg: `${who}의 화면을 읽지 못해 Enter를 누르지 않았습니다.` };
+  if (!desk().inputHas(stripAnsi(rd.stdout), ref.line)) return { ok: false, gone: true, msg: `${who}의 입력창에 보낸 글이 없어 Enter를 누르지 않았습니다. '다시 보내기'를 누르세요.` };
+  const t2 = await term();
+  if (!t2 || isBlocked(t2)) return { ok: false, msg: `${who}가 질문 중이 되어 Enter를 누르지 않았습니다. 질문에 먼저 답하세요.` };
+  const k = await run(["keys", ref.addr, "enter"]);
+  return k.code === 0 ? { ok: true, msg: `${who}에 Enter를 눌렀습니다.` } : { ok: false, msg: `${who}에 Enter를 누르지 못했습니다.` };
+}
+// 터미널 쓰기: text or one key into the same terminal 터미널 보기 reads (findTerm: a hub by its label, a leader by its report or hc name; never an
+// address from the phone). A blocked terminal is written to on purpose (answering its question). hc 0.1.23 cannot type text without Enter: `send`
+// always pastes then presses Enter, and `keys` takes only key names (a-z, 0-9 and a few marks, letters typed lower case, no Korean), so text is
+// accepted only with submit: true and goes as `hc send --force -- <addr> <text>`; a key goes as `hc keys -- <addr> <name>` from TWRITE_KEYS.
+// `--` ends hc's options, so phone text that looks like a flag ("--force", "-h") is typed as is; the address passed SAFE_TERM (starts with a letter
+// or digit). The text itself never goes into a log or a reply. -> {ok, msg, lines? (the screen read again after TWRITE_READ_MS), what (for the log)}.
+const TWRITE_MAX = 2000, TWRITE_RATE = 10, TWRITE_WINDOW_MS = 1000, TWRITE_READ_MS = 500;
+const TWRITE_KEYS = new Map([["enter", "enter"], ["esc", "esc"], ["tab", "tab"], ["backspace", "backspace"], ["up", "up"], ["down", "down"], ["left", "left"],
+  ["right", "right"], ["ctrl-c", "ctrl+c"], ["ctrl-d", "ctrl+d"], ...[1, 2, 3, 4, 5, 6, 7, 8, 9].map((n) => [String(n), String(n)])]); // phone name -> hc key name
+// eslint-disable-next-line no-control-regex
+const TWRITE_BAD = /[\u0000-\u0009\u000b-\u001f\u007f-\u009f]/; // control characters (C0, DEL, C1) except \n
+const twriteRates = new Map(); // address -> ms of the writes in the last TWRITE_WINDOW_MS
+const hcErr = (r) => { const k = parseJson(r.stdout)?.error?.kind ?? parseJson(r.stderr)?.error?.kind; return /^[a-z_]{1,30}$/.test(String(k ?? "")) ? ` (${k})` : ""; };
+async function phoneTwrite(target, state, names, run = hcRun, { now = Date.now(), rates = twriteRates, wait = TWRITE_READ_MS } = {}) {
+  const has = (v) => v !== undefined && v !== null;
+  const { text, key, submit } = target;
+  if (has(text) === has(key)) return { ok: false, msg: "글이나 키 중 하나만 보내세요", what: "invalid" };
+  let args, what;
+  if (has(key)) {
+    const hk = typeof key === "string" ? TWRITE_KEYS.get(key) : undefined;
+    if (!hk) return { ok: false, msg: "알 수 없는 키", what: "invalid key" };
+    what = `key ${key}`; args = (addr) => ["keys", "--", addr, hk];
+  } else {
+    if (typeof text !== "string" || !text) return { ok: false, msg: "빈 글", what: "invalid text" };
+    const n = [...text].length;
+    if (n > TWRITE_MAX) return { ok: false, msg: `글은 ${TWRITE_MAX}자까지입니다`, what: `text ${n} chars, too long` };
+    if (TWRITE_BAD.test(text)) return { ok: false, msg: "글에 제어 문자가 있어 보내지 않았습니다", what: `text ${n} chars, control characters` };
+    if (has(submit) && typeof submit !== "boolean") return { ok: false, msg: "알 수 없는 submit", what: "invalid submit" };
+    if (submit !== true) return { ok: false, nosubmit: true, msg: "Enter 없이 글만 넣기는 아직 안 됩니다. Enter와 함께 보내세요", what: `text ${n} chars, no submit` };
+    what = `text ${n} chars + enter`; args = (addr) => ["send", "--json", "--force", "--", addr, text];
+  }
+  const f = await findTerm(target, state, names, run);
+  if (!f.addr) return { ok: false, msg: f.msg, what };
+  const recent = (rates.get(f.addr) ?? []).filter((t) => now - t < TWRITE_WINDOW_MS && t <= now);
+  if (recent.length >= TWRITE_RATE) return { ok: false, msg: "너무 빨리 보내고 있습니다. 잠시 뒤에 다시 보내세요", what: `${what}, rate limited` };
+  rates.delete(f.addr); rates.set(f.addr, [...recent, now]); // re-inserted, so the map's first entry is the least recently written terminal
+  if (rates.size > 50) rates.delete(rates.keys().next().value);
+  const w = await run(args(f.addr));
+  if (w.code !== 0) return { ok: false, msg: `${f.who}에 ${has(key) ? `${key}를 누르지` : "글을 보내지"} 못했습니다${hcErr(w)}`, what };
+  if (wait > 0) await new Promise((r) => setTimeout(r, wait));
+  const rd = await run(["read", f.addr, "--lines", String(SCREEN_LINES)]);
+  const msg = has(key) ? `${f.who}에 ${key}를 눌렀습니다.` : `${f.who}에 글을 보냈습니다.`;
+  return rd.code === 0 ? { ok: true, msg, lines: screenLines(rd.stdout), what } : { ok: true, msg: `${msg} 화면은 읽지 못했습니다`, what };
+}
+// The phone's answer to {t:"twrite"}: {t:"twriteack", id, ok, msg, lines?, nosubmit?}.
+const twriteAck = (id, r) => ({ t: "twriteack", id, ok: Boolean(r.ok), msg: String(r.msg ?? ""), ...(Array.isArray(r.lines) ? { lines: r.lines } : {}), ...(r.nosubmit ? { nosubmit: true } : {}) });
+// 이전 기록 더 보기: records of one inbox file further back than the phone has, read backward from byte `off` (the file's end when absent) in
+// OLDER_WIN windows, never more than `scan` bytes or `max` bytes of lines per call. A line longer than OLDER_LINE_MAX is skipped.
+// -> {list (oldest first), next: the byte offset to go on from (0: the file's start was reached)}, or null when the file is not a regular file.
+const OLDER_WIN = 256 * 1024, OLDER_SCAN = 4 << 20, OLDER_OUT = 400 * 1024, OLDER_LINE_MAX = 1 << 20;
+// pick: an optional filter (검색); only the records it keeps count toward `limit` and `max`.
+function readOlder(p, meta, { before = 0, off = 0, limit = 40, scan = OLDER_SCAN, max = OLDER_OUT, pick = null } = {}) {
+  let size;
+  try { const st = fs.lstatSync(p); if (!st.isFile()) return null; size = st.size; } catch { return null; }
+  const read = (from, to) => { const fd = fs.openSync(p, "r"); try { const b = Buffer.alloc(to - from); fs.readSync(fd, b, 0, b.length, from); return b; } finally { fs.closeSync(fd); } };
+  let stop = Number.isInteger(off) && off > 0 && off <= size ? off : size; // everything from `stop` on has been read (a line start, or the end)
+  const found = []; let scanned = 0, bytes = 0;
+  while (stop > 0 && scanned < scan && found.length < limit && bytes < max) {
+    let from = Math.max(0, stop - OLDER_WIN), buf = read(from, stop), cut = from > 0 ? buf.indexOf(0x0a) : -1;
+    while (from > 0 && cut < 0 && stop - from < OLDER_LINE_MAX) { from = Math.max(0, stop - Math.min(OLDER_LINE_MAX, (stop - from) * 2)); buf = read(from, stop); cut = from > 0 ? buf.indexOf(0x0a) : -1; }
+    scanned += buf.length;
+    if (from > 0 && cut < 0) { stop = from; continue; } // one huge line: skipped
+    const start = from > 0 ? from + cut + 1 : 0, body = buf.subarray(start - from);
+    // lines of [start, stop), newest first, each with its start offset
+    const lines = []; let pos = 0;
+    while (pos < body.length) { const nl = body.indexOf(0x0a, pos); const e = nl < 0 ? body.length : nl; lines.push([start + pos, body.subarray(pos, e)]); pos = e + 1; }
+    let next = start;
+    for (let i = lines.length - 1; i >= 0; i--) {
+      const [at, b] = lines[i];
+      if (found.length >= limit || bytes >= max) { next = lines[i + 1][0]; break; }
+      const r = b.length ? toRecord(meta, b.toString("utf8")) : null;
+      if (r && (!(before > 0) || tsMs(r.rec.ts) <= before) && (!pick || pick(r))) { found.push(r); bytes += b.length; }
+      if (i === 0) next = at;
+    }
+    stop = next;
+  }
+  return { list: found.reverse(), next: stop };
+}
+// {agent} or {hub} of the phone -> that inbox file's older records (OLDER_LIMIT, a channel's own conversation is denser).
+const OLDER_LIMIT = 40;
+function olderOf(dir, m) {
+  const hub = m?.hub !== undefined;
+  const name = String(hub ? m.hub : m?.agent ?? "");
+  if (hub ? !SAFE_HUB.test(name) : !SAFE_AGENT.test(name)) return { ok: false, msg: hub ? "알 수 없는 채널" : "알 수 없는 에이전트", list: [], next: 0 };
+  const p = hub ? path.join(dir, "po", `${name}.jsonl`) : path.join(dir, `${name}.jsonl`);
+  const r = readOlder(p, hub ? { hub: name } : { agent: name }, { before: Number(m.before) || 0, off: Number(m.off) || 0, limit: hub ? OLDER_LIMIT * 4 : OLDER_LIMIT });
+  return r ? { ok: true, ...r } : { ok: false, msg: "기록 파일이 없습니다", list: [], next: 0 };
+}
+// 검색 (#289): the phone's words over every inbox file, read backward like readOlder (newest files first, SEARCH_FILE bytes per file and
+// SEARCH_SCAN in all), every word as a plain substring (case ignored; no pattern is ever built from the words). q: 1-100 characters after trim.
+// -> {ok, list: [{agent, file, ts, kind, title, snip}] newest first (at most `max`), cut: true when a byte cap stopped the scan} or {ok:false, msg}.
+const SEARCH_MAX = 50, SEARCH_FILE = 4 << 20, SEARCH_SCAN = 24 << 20, SEARCH_SNIP = 160;
+const searchWords = (q) => q.toLowerCase().split(/\s+/).filter(Boolean).slice(0, 8);
+function searchSnip(text, ws, n = SEARCH_SNIP) {
+  const t = String(text ?? "").replace(/\s+/g, " ").trim(), low = t.toLowerCase();
+  const first = ws.reduce((m, w) => { const i = low.indexOf(w); return i >= 0 && (m < 0 || i < m) ? i : m; }, -1);
+  const from = first > n / 3 ? first - Math.floor(n / 4) : 0;
+  const s = t.slice(from, from + n);
+  return `${from > 0 ? "…" : ""}${s}${from + n < t.length ? "…" : ""}`;
+}
+const searchText = (r) => (r.file === "po" ? ((r.rec.kind === "say" || (r.rec.kind === "me" && !r.rec.hc)) ? String(r.rec.body ?? "") : "")
+  : r.rec.kind === "react" ? "" : `${r.rec.title ?? ""}\n${r.rec.body ?? ""}`);
+function searchInbox(dir, q, { max = SEARCH_MAX, perFile = SEARCH_FILE, total = SEARCH_SCAN } = {}) {
+  q = typeof q === "string" ? q.trim() : "";
+  if (!q || q.length > 100) return { ok: false, msg: "검색어는 1~100자입니다", list: [] };
+  const ws = searchWords(q);
+  const files = new Tail(dir).list().map((f) => { try { const st = fs.lstatSync(f.p); return st.isFile() ? { ...f, at: st.mtimeMs, size: st.size } : null; } catch { return null; } })
+    .filter(Boolean).sort((a, b) => b.at - a.at);
+  const hits = []; let left = total, cut = false;
+  for (const f of files) {
+    if (left <= 0) { cut = true; break; }
+    const scan = Math.min(perFile, left);
+    const pick = (r) => { const t = searchText(r).toLowerCase(); return Boolean(t) && ws.every((w) => t.includes(w)); };
+    const r = readOlder(f.p, f.meta, { limit: max, scan, max: OLDER_OUT * 4, pick });
+    if (!r) continue;
+    left -= f.size - r.next;
+    if (r.next > 0) cut = true;
+    for (const x of r.list) hits.push({ agent: x.agent, file: x.file, ts: x.rec.ts, kind: x.rec.kind, title: String(x.rec.title ?? "").slice(0, 120), snip: searchSnip(x.file === "po" ? x.rec.body : `${x.rec.title ?? ""} ${x.rec.body ?? ""}`, ws) });
+  }
+  hits.sort((a, b) => tsMs(b.ts) - tsMs(a.ts));
+  return { ok: true, list: hits.slice(0, max), cut: cut || hits.length > max };
+}
+
+// 보고 속 사진 보기: one picture of the desk's picture folder by its file name (never a path): the name must be a plain file name, the file a regular
+// file right in that folder (after links are resolved), at most MAX_IMG_BYTES, and its first bytes a PNG / JPEG / GIF / WebP.
+const IMG_MIME = { ".png": "image/png", ".jpg": "image/jpeg", ".gif": "image/gif", ".webp": "image/webp" };
+function readImage(name, root = appHome()) {
+  const bad = { ok: false, msg: "보낼 수 없는 사진입니다" };
+  name = String(name ?? "");
+  if (!IMG_NAME.test(name)) return bad;
+  const folder = desk().imgDir(root), p = path.join(folder, name);
+  if (path.dirname(p) !== folder || !desk().imgOk(root, p)) return bad;
+  let real;
+  try { real = fs.realpathSync(p); if (path.dirname(real) !== fs.realpathSync(folder)) return bad; } catch { return { ok: false, msg: "사진이 데스크톱에 없습니다" }; }
+  let buf;
+  try {
+    const st = fs.statSync(real);
+    if (!st.isFile()) return bad;
+    if (st.size > desk().MAX_IMG_BYTES) return { ok: false, msg: "사진이 5MB보다 커서 보내지 않았습니다" };
+    buf = fs.readFileSync(real);
+  } catch { return { ok: false, msg: "사진을 읽지 못했습니다" }; }
+  if (buf.length > desk().MAX_IMG_BYTES) return { ok: false, msg: "사진이 5MB보다 커서 보내지 않았습니다" };
+  const mime = IMG_MIME[desk().sniffExt(buf)];
+  return mime ? { ok: true, mime, buf } : { ok: false, msg: "사진 파일이 아닙니다" };
+}
+// The frames of one picture for the phone: IMG_CHUNK bytes each, base64 (96 KB, under BATCH_BYTES of plaintext per frame)
+// ({t:"imgpart", id, ok, i, n, mime, data}); one frame {ok:false, msg} when it cannot go.
+const IMG_CHUNK = 72 * 1024;
+function imageFrames(id, name, root = appHome()) {
+  const r = readImage(name, root);
+  if (!r.ok) return [{ t: "imgpart", id, ok: false, msg: r.msg }];
+  const n = Math.max(1, Math.ceil(r.buf.length / IMG_CHUNK));
+  return Array.from({ length: n }, (_, i) => ({ t: "imgpart", id, ok: true, i, n, mime: r.mime, data: r.buf.subarray(i * IMG_CHUNK, (i + 1) * IMG_CHUNK).toString("base64") }));
+}
+// The lines this bridge pasted, per phone message id, for its 'Enter 누르기' (ENTER_TTL_MS, at most ENTER_REFS).
+const ENTER_REFS = 50;
+function rememberEnter(refs, id, res, now = Date.now()) {
+  if (!SAFE_ID.test(String(id ?? "")) || !res?.ok || !SAFE_TERM.test(String(res.addr ?? "")) || !res.sent?.line) return;
+  refs.delete(id); refs.set(id, { addr: res.addr, line: res.sent.line, who: res.who, at: now });
+  for (const [k, v] of refs) if (refs.size > ENTER_REFS || !(now - v.at <= desk().ENTER_TTL_MS)) refs.delete(k); else break;
+}
+
+// ---- what the phone sent, for the desk (docs/inbox-contract.md §2) ---------------------------------------------------------------
+// One line per delivered reply in <inbox>/remote/sent.jsonl; the desk only reads it and shows it as the person's own bubble. Only written after
+// `hc send` succeeded. The file is cut to its newer half past SENT_MAX_BYTES (the desk keeps the last 100 records anyway).
+const SENT_MAX_BYTES = 256 * 1024;
+let sentSeq = 0;
+function appendCapped(dir, name, rec) {
+  try {
+    const d = path.join(dir, "remote"), f = path.join(d, name);
+    fs.mkdirSync(d, { recursive: true, mode: 0o700 });
+    fs.appendFileSync(f, JSON.stringify(rec) + "\n", { mode: 0o600 });
+    if (fs.statSync(f).size > SENT_MAX_BYTES) {
+      const lines = fs.readFileSync(f, "utf8").split("\n").filter(Boolean);
+      const tmp = `${f}.${process.pid}.tmp`;
+      fs.writeFileSync(tmp, lines.slice(Math.floor(lines.length / 2)).join("\n") + "\n", { mode: 0o600 });
+      fs.renameSync(tmp, f);
+    }
+    return rec;
+  } catch (e) { logErr(`${name}:`, e.message); return null; }
+}
+function appendRemoteSent(dir, s, now = Date.now()) {
+  if (!s || (!s.to && !s.po)) return null;
+  return appendCapped(dir, "sent.jsonl", { v: 1, id: `r-${now}-${++sentSeq}`, ts: new Date(now).toISOString(), ms: now, text: s.text, line: s.line, to: s.to || "", po: s.po || "", kind: s.kind, ...(s.direct ? { direct: true } : {}), src: "phone" });
+}
+
+// ---- the person's own emoji reactions (#289, docs/inbox-contract.md §2) ---------------------------------------------------------
+// The desk keeps them in its shared store (REACT_KEY, a list of {k, e: [emoji], at}); nothing outside the desk can write there, so a reaction set on the
+// phone becomes one SET line in <inbox>/remote/react.jsonl ({ms strictly increasing, k, e, on}) and the desk applies the lines newer than its mark
+// (REACT_PHONE_KEY) on its next load. The phone is shown the desk's list (read-only from shared.json) with the lines the desk has not applied yet on top.
+const REACT_KEY = "inbox.react", REACT_PHONE_KEY = "inbox.reactPhone", CHAT_KEY = "inbox.chat";
+const RX_K = /^[\x21-\x7e]{1,80}$/;
+let reactLast = -1, reactSeq = 0;
+function appendRemoteReact(dir, x, now = Date.now()) {
+  if (!x || typeof x.k !== "string" || !RX_K.test(x.k) || !desk().REACT_SET.includes(x.e) || typeof x.on !== "boolean") return null;
+  if (reactLast < 0) { // after a restart: past the newest line already written (the desk skips a line at or below its mark)
+    reactLast = 0;
+    try { const ls = fs.readFileSync(path.join(dir, "remote", "react.jsonl"), "utf8").trim().split("\n"); for (const l of ls.slice(-20)) { const m = Number(parseJson(l)?.ms); if (m > reactLast) reactLast = m; } } catch {}
+  }
+  const ms = Math.max(Math.floor(now), reactLast + 1);
+  reactLast = ms;
+  return appendCapped(dir, "react.jsonl", { v: 1, id: `x-${ms}-${++reactSeq}`, ms, k: x.k, e: x.e, on: x.on, src: "phone" });
+}
+// The keys shared.json holds that the bridge reads (only these; the file is the desk's whole store). Re-read only when its mtime moved.
+let shared_ = { at: -1, v: {} };
+function readShared(home = appHome()) {
+  const f = path.join(home, "shared.json");
+  let at = 0; try { at = fs.statSync(f).mtimeMs; } catch { return (shared_ = { at: 0, v: {} }).v; }
+  if (at !== shared_.at) {
+    const o = parseJson((() => { try { return fs.readFileSync(f, "utf8"); } catch { return ""; } })()) ?? {};
+    shared_ = { at, v: { [REACT_KEY]: o[REACT_KEY], [REACT_PHONE_KEY]: o[REACT_PHONE_KEY], [CHAT_KEY]: o[CHAT_KEY], [SEEN_KEY]: o[SEEN_KEY], [THREAD_SEEN_KEY]: o[THREAD_SEEN_KEY] } };
+  }
+  return shared_.v;
+}
+// ---- read state shared with the desk (#289) ------------------------------------------------------------------------------------
+// The desk keeps what the person read in shared.json: SEEN_KEY {<room>: ms} (a channel's room is its po) and THREAD_SEEN_KEY
+// {"<room>|<leader>": ms, "<room>|m:<key>": ms}. Only the desk writes that file, so the bridge reads it and never writes it. What the phone
+// read goes to the bridge's own <inbox>/remote/seen.json ({"ch:<id>" | "ag:<leader>": ms}), which only the bridge writes (tmp + rename, 0600);
+// another phone of the same desk gets both merged (max per key). The desk does not read seen.json (phone -> desk would need a desk change).
+const SEEN_KEY = "inbox.seen", THREAD_SEEN_KEY = "inbox.threadseen";
+const SEEN_K = /^(ch|ag):[A-Za-z0-9._-]{1,64}$/, SEEN_FILE_MAX = 500;
+const obj = (v) => (v && typeof v === "object" && !Array.isArray(v) ? v : {});
+function readSeenFile(dir) {
+  const o = obj(parseJson((() => { try { return fs.readFileSync(path.join(dir, "remote", "seen.json"), "utf8"); } catch { return ""; } })()));
+  const out = {};
+  for (const [k, v] of Object.entries(o)) if (SEEN_K.test(k) && Number.isFinite(v) && v > 0) out[k] = Math.floor(v);
+  return out;
+}
+// One phone's mark: k "ch:<channel id>" | "ag:<leader>", at its ms (not ahead of now by more than a minute). Kept when newer; the file holds
+// the SEEN_FILE_MAX newest keys. -> the file's map after the write, or null when refused or not written.
+function writeSeen(dir, k, at, now = Date.now()) {
+  if (typeof k !== "string" || !SEEN_K.test(k) || !Number.isFinite(at) || at <= 0 || at > now + 60000) return null;
+  const cur = readSeenFile(dir);
+  if ((cur[k] ?? 0) >= at) return cur;
+  cur[k] = Math.floor(at);
+  const keep = Object.fromEntries(Object.entries(cur).sort((a, b) => b[1] - a[1]).slice(0, SEEN_FILE_MAX));
+  try {
+    const d = path.join(dir, "remote"), f = path.join(d, "seen.json"), tmp = `${f}.${process.pid}.tmp`;
+    fs.mkdirSync(d, { recursive: true, mode: 0o700 });
+    fs.writeFileSync(tmp, JSON.stringify(keep), { mode: 0o600 });
+    fs.renameSync(tmp, f);
+    return keep;
+  } catch (e) { try { fs.unlinkSync(path.join(dir, "remote", `seen.json.${process.pid}.tmp`)); } catch {} logErr("seen:", e.message); return null; }
+}
+// {"ch:<id>" | "ag:<leader>": ms} for the phone: the desk's marks (a room's to each channel of that room, a leader's thread mark in any room
+// to that leader, the newest) with the phones' marks (own) laid on, max per key.
+function seenMap(sh, channels = [], own = {}) {
+  const out = {};
+  const put = (k, v) => { v = Number(v); if (SEEN_K.test(k) && Number.isFinite(v) && v > 0 && v > (out[k] ?? 0)) out[k] = Math.floor(v); };
+  for (const [room, ms] of Object.entries(obj(sh?.[SEEN_KEY]))) {
+    put(`ch:${room}`, ms);
+    for (const c of channels ?? []) if (c && c.po === room && c.id !== room) put(`ch:${c.id}`, ms);
+  }
+  for (const [k, ms] of Object.entries(obj(sh?.[THREAD_SEEN_KEY]))) {
+    const i = k.indexOf("|"), who = i < 0 ? "" : k.slice(i + 1);
+    if (who && !who.startsWith("m:") && SAFE_AGENT.test(who)) put(`ag:${who}`, ms);
+  }
+  for (const [k, ms] of Object.entries(obj(own))) put(k, ms);
+  return out;
+}
+// Direct messages the person typed at the desk (its CHAT_KEY records with direct: true), for the phone to show as its own sent bubbles
+// "데스크톱에서": the last DESK_DIRECT_MAX, only known fields. Channel messages are not here: they reach the phone as the hub's "me" lines.
+const DESK_DIRECT_MAX = 100;
+function deskDirect(sh, n = DESK_DIRECT_MAX) {
+  const l = Array.isArray(sh?.[CHAT_KEY]) ? sh[CHAT_KEY] : [];
+  const out = [];
+  for (const r of l) {
+    if (!r || r.direct !== true || typeof r.id !== "string" || !SAFE_ID.test(r.id) || !SAFE_AGENT.test(String(r.to ?? "")) || typeof r.text !== "string") continue;
+    const ms = Number(r.ms) || tsMs(r.ts);
+    if (!(ms > 0)) continue;
+    out.push({ id: r.id, ms, text: r.text.slice(0, TEXT_MAX), to: r.to, po: SAFE_HUB.test(String(r.po ?? "")) ? r.po : "", status: typeof r.status === "string" ? r.status.slice(0, 16) : "" });
+  }
+  return out.sort((a, b) => a.ms - b.ms).slice(-n);
+}
+
+// {k: [emoji]}: the desk's list with the phone's ops it has not applied yet (ms above its mark) laid on top, in ms order.
+function myReacts(sh, ops = []) {
+  const out = desk().reactMine(sh?.[REACT_KEY]), mark = Number(sh?.[REACT_PHONE_KEY]) || 0;
+  for (const o of [...ops].filter((x) => x.ms > mark).sort((a, b) => a.ms - b.ms)) {
+    const cur = (out[o.k] ?? []).filter((e) => e !== o.e);
+    if (o.on) cur.push(o.e);
+    if (cur.length) out[o.k] = cur; else delete out[o.k];
+  }
+  return out;
+}
+// The id the desk stores the person's reactions on a record under (inbox.cjs rxKey of the timeline entry), or "" when the phone cannot know it:
+// a report `l|<leader>|<ts>|<kind>`; a hub reply `po|<ms>|<text>`; a line typed into the hub terminal `me|<ms>|<text>` (text and ms as parsePoLines makes them).
+function rxOf(file, line, o) {
+  const rx = (key) => desk().rxKey({ key });
+  if (!file.hub) return Number.isFinite(Date.parse(o.ts)) ? rx(`l|${file.agent}|${o.ts}|${o.kind}`) : "";
+  const x = desk().parsePoLines(line)[0];
+  if (!x) return "";
+  if (!x.me) return rx(`po|${x.ms}|${x.text}`);
+  return x.from ? "" : rx(`me|${x.ms}|${x.text}`);
+}
+// A typed hub line that the desk drew as one of its own records (a desk send, or a phone send in sent.jsonl) has that record's id instead (inbox.cjs timeline).
+function hubMeRx(rec, recs) {
+  const x = { ms: tsMs(rec.ts), text: desk().unwrapTags(String(rec.body ?? "")).trim() };
+  const m = (recs ?? []).find((r) => r && typeof r.id === "string" && r.id && r.po === rec.hub && desk().hookProved([x], r));
+  return m ? `m:${m.id}` : "";
+}
+
+// ---- pairing / running ----------------------------------------------------------------------------------------------------------
+async function loadCrypto() { return import(pathToFileURL(path.join(__dirname, "..", "pwa", "crypto.js")).href); }
+// true when the config on disk now names another relay, room or key than the one this process runs with (a missing or broken file is not a move).
+const configMoved = (a, b) => Boolean(b?.host && b.room && b.key) && (a.host !== b.host || a.room !== b.room || a.key !== b.key);
+const readConfig = (file = CONFIG) => { try { return JSON.parse(fs.readFileSync(file, "utf8")); } catch { return null; } };
+const writeConfig = (cfg, file = CONFIG) => { fs.writeFileSync(file, JSON.stringify(cfg, null, 2) + "\n", { mode: 0o600 }); try { fs.chmodSync(file, 0o600); } catch {} };
+const cleanHost = (h) => String(h ?? "").replace(/^[a-z]+:\/\//i, "").replace(/\/.*$/, "");
+const isLocal = (h) => /^(localhost|127\.0\.0\.1|\[::1\])(:\d+)?$/.test(h);
+// The desk's socket URL; t = the desk token (the relay keeps only its hash and then refuses a desk without it).
+const deskUrl = (cfg) => `${isLocal(cfg.host) ? "ws" : "wss"}://${cfg.host}/ws/${cfg.room}?role=desk${cfg.deskToken ? `&t=${cfg.deskToken}` : ""}`;
+const stamp = () => new Date().toISOString();
+const log = (...a) => console.log(stamp(), ...a), logErr = (...a) => console.error(stamp(), ...a);
+const PING_MS = 25000, SILENT_MS = 60000, REPLACED_WAIT_MS = 5 * 60 * 1000, LOCK_WAIT_MS = 30000;
+const NOTIFY_KINDS = new Set(["decision", "verify", "stop"]), NOTIFY_AGE_MS = 10 * 60 * 1000;
+// A record worth waking the phone for: an agent's decision / verify / stop written in the last 10 minutes.
+const shouldNotify = (r, now = Date.now()) => { const t = tsMs(r?.rec?.ts); return r?.file === "agent" && NOTIFY_KINDS.has(r.rec.kind) && t > 0 && now - t < NOTIFY_AGE_MS; };
+
+// Best effort: as the desk of the old room, empty its history at the relay and say bye. Resolves true once both went out (5 s at most).
+function wipeRoom(cfg, timeout = 5000) {
+  return new Promise((resolve) => {
+    let ws = null, sent = false;
+    const done = () => { clearTimeout(t); if (ws) ws.onopen = ws.onclose = ws.onerror = null; try { ws?.close(1000); } catch {} resolve(sent); };
+    const t = setTimeout(done, timeout);
+    try { ws = new WebSocket(deskUrl(cfg)); } catch { return done(); }
+    ws.onopen = () => { try { ws.send('{"type":"wipe"}'); ws.send('{"type":"bye"}'); sent = true; } catch {} setTimeout(done, 500); };
+    ws.onclose = ws.onerror = () => done();
+  });
+}
+
+async function pair(host) {
+  host = cleanHost(host);
+  if (!host) { console.error("사용법: node bridge.cjs pair --host <릴레이 주소, 예: herdr-remote-relay.me.workers.dev>"); process.exit(2); }
+  const c = await loadCrypto(), old = readConfig();
+  if (old?.host && old.room) console.log((await wipeRoom(old)) ? "이전 방의 보관 기록을 릴레이에서 지웠습니다." : "이전 방에 연결하지 못해 릴레이의 보관 기록을 지우지 못했습니다(7일 뒤 자동으로 사라집니다).");
+  const cfg = { v: 1, host, room: c.randomId(16), key: c.newKey(), deskToken: c.randomId(32) };
+  writeConfig(cfg);
+  console.log(`${CONFIG}에 저장했습니다(0600). 이 링크를 휴대폰에서 여세요(링크를 가진 사람은 누구나 보고를 읽을 수 있습니다):\n`);
+  console.log(`${isLocal(host) ? "http" : "https"}://${host}/#r=${cfg.room}&k=${cfg.key}\n`);
+  const plist = launchPaths(os.homedir()).plist;
+  console.log(fs.existsSync(plist) ? `자동 실행 중인 bridge가 새 방을 쓰도록 다시 시작하세요: launchctl kickstart -k gui/${process.getuid()}/${LABEL}`
+    : "실행 중인 bridge(node bridge.cjs run)가 있으면 껐다가 다시 켜세요.");
+}
+
+// ---- one bridge per config: <config>.lock holds "pid\nboot time" ---------------------------------------------------------------------
+// The boot time makes a lock left by a crash before a reboot stale even if its pid now belongs to some other process.
+const bootTime = () => Math.round(Date.now() / 1000 - os.uptime());
+const pidAlive = (pid) => { try { process.kill(pid, 0); return true; } catch (e) { return e.code === "EPERM"; } };
+function lockHolder(file, alive = pidAlive) {
+  let pid, boot;
+  try { [pid, boot] = fs.readFileSync(file, "utf8").split("\n").map(Number); } catch { return 0; }
+  if (!Number.isInteger(pid) || pid <= 0 || (boot && Math.abs(boot - bootTime()) > 120)) return 0;
+  return alive(pid) ? pid : 0;
+}
+// -> true when this process holds the lock (taken now, or already ours)
+function takeLock(file, pid = process.pid, alive = pidAlive) {
+  for (let i = 0; i < 2; i++) {
+    try { fs.writeFileSync(file, `${pid}\n${bootTime()}\n`, { flag: "wx", mode: 0o600 }); return true; } catch (e) { if (e.code !== "EEXIST") throw e; }
+    const h = lockHolder(file, alive);
+    if (h === pid) return true;
+    if (h) return false;
+    try { fs.unlinkSync(file); } catch {} // stale
+  }
+  return false;
+}
+function releaseLock(file, pid = process.pid) {
+  try { if (Number(fs.readFileSync(file, "utf8").split("\n")[0]) === pid) fs.unlinkSync(file); } catch {}
+}
+
+async function run() {
+  const cfg = readConfig();
+  if (!cfg?.host || !cfg.room || !cfg.key) { console.error("페어링이 안 되어 있습니다. 먼저: node bridge.cjs pair --host <host>"); process.exit(2); }
+  const c = await loadCrypto();
+  const lockFile = `${CONFIG}.lock`;
+  let ws = null, tries = 0, timer = null, beat = null, stopping = false, unopened = 0, hinted = false;
+  const stop = (sig) => {
+    if (stopping) process.exit(0);
+    stopping = true; clearTimeout(timer); clearInterval(beat); log(`${sig}: stopping`);
+    const s = ws;
+    if (s?.readyState !== 1) process.exit(0);
+    try { s.send('{"type":"bye"}'); s.close(1000, "bye"); } catch {} // the relay tells the phone "stopped", not "lost"
+    setTimeout(() => process.exit(0), 500);
+  };
+  process.on("SIGINT", () => stop("SIGINT")); process.on("SIGTERM", () => stop("SIGTERM"));
+  process.on("exit", () => releaseLock(lockFile));
+  if (!takeLock(lockFile)) {
+    log(`another bridge (pid ${lockHolder(lockFile)}) is running with ${CONFIG}; waiting until it stops`);
+    while (!takeLock(lockFile)) await new Promise((r) => setTimeout(r, LOCK_WAIT_MS));
+    log("the other bridge stopped; starting");
+  }
+  if (!cfg.deskToken) { cfg.deskToken = c.randomId(32); writeConfig(cfg); log("added a desk token to the config"); } // an older config
+  const ch = new c.Channel(await c.importKey(cfg.key), "desk", { maxAgeMs: 5 * 60 * 1000, monotonic: true });
+  const dir = inboxDir(), names = loadNames(dir), state = new State(), tail = new Tail(dir), uploads = new Uploads();
+  const url = deskUrl(cfg);
+  let busy = Promise.resolve();
+  const send = (m, buffer, notify) => { if (ws?.readyState === 1) busy = busy.then(() => ch.seal(m, { buffer, notify })).then((f) => { if (ws?.readyState === 1) ws.send(f); }).catch(() => {}); };
+  const recent = []; // the newest records, for a phone that asks with {t:"sync", since}
+  const remember = (r) => { recent.push(r); if (recent.length > BACKLOG_TOTAL) recent.splice(0, recent.length - BACKLOG_TOTAL); };
+  const pending = []; // {r, live} records seen while the relay is unreachable (live: written after start, so it may still notify)
+  // A typed hub line drawn by the desk as one of its records takes that record's id (hubMeRx); the records are read once per batch.
+  const ownRecs = () => { const sh = readShared(); return [...(Array.isArray(sh[CHAT_KEY]) ? sh[CHAT_KEY] : []), ...desk().readRemoteSent(dir)]; };
+  const withRx = (list) => { let recs = null; for (const r of list) if (r.file === "po" && r.rec.kind === "me" && !r.rec.hc) { const id = hubMeRx(r.rec, (recs ??= ownRecs())); if (id) r.rec.rx = id; } return list; };
+  const push = (r) => { state.add(r); remember(r); if (ws?.readyState === 1) send({ t: "rec", ...r }, true, shouldNotify(r)); else if (pending.push({ r, live: true }) > RELAY_BACKLOG) pending.shift(); };
+  const backlog = withRx(tail.init());
+  for (const r of backlog) { state.add(r); remember(r); }
+  pending.push(...backlog.slice(-RELAY_BACKLOG).map((r) => ({ r, live: false }))); // sent on the first connect, so the relay can show them while this desk is off
+  const poll = () => { try { for (const r of withRx(tail.poll())) push(r); } catch (e) { logErr("poll:", e.message); } };
+  let deb = null; const kick = () => { clearTimeout(deb); deb = setTimeout(poll, 100); };
+  try { fs.watch(dir, kick); } catch {}
+  try { fs.watch(path.join(dir, "po"), kick); } catch {}
+  setInterval(poll, 2000).unref?.(); // fs.watch is best effort (missed events, new files)
+
+  let channels = readChannels(dir), roster = {}, labels = {}, rosterSig = "";
+  const meta = () => send({ t: "meta", channels, roster, names: labels, host: os.hostname().replace(/\.local$/i, "").slice(0, 64) }, false);
+  const refresh = async (force) => {
+    if (ws?.readyState !== 1) return;
+    const chs = readChannels(dir);
+    const r = await readRoster(names).catch(() => roster);
+    const nm = readLeaderNames();
+    const sig = JSON.stringify([chs, r, nm]);
+    if (force || sig !== rosterSig) { channels = chs; roster = r; labels = nm; rosterSig = sig; meta(); }
+  };
+  setInterval(() => refresh(false), 10000).unref?.();
+
+  // Every 3 s while connected: who works, sent only when it changed ({t:"live"}; not kept by the relay, a phone that connects later asks with sync).
+  let live = {}, liveSig = "", liveBusy = false, liveForce = false, hubAddr = {}, hubAt = 0;
+  const steps = new Map(); // address -> {m, at}
+  const liveTick = async (force) => {
+    if (liveBusy) { liveForce ||= force; return; } // a sync during a tick: send the next one even if unchanged
+    if (ws?.readyState !== 1) return;
+    liveBusy = true; force ||= liveForce; liveForce = false;
+    try {
+      const now = Date.now();
+      if (now - hubAt > 30000) { // hub terminals rarely move
+        const ids = new Set(channels.map((c) => c.po));
+        for (const r of recent) if (r.file === "po") ids.add(r.rec.hub);
+        const m = {};
+        for (const id of [...ids].filter((x) => SAFE_HUB.test(String(x))).slice(0, 20)) { const a = await hubAddress(names, id).catch(() => ""); if (SAFE_TERM.test(a)) m[id] = a; }
+        hubAddr = m; hubAt = now;
+      }
+      const terms = parseJson((await hcRun(["ls", "--json"])).stdout)?.terminals;
+      if (!Array.isArray(terms)) return;
+      const lead = new Set(Object.keys(roster)), watch = new Set(Object.values(hubAddr));
+      for (const t of terms) if (lead.has(t.name)) watch.add(t.address);
+      const busyNow = terms.filter((t) => watch.has(t.address) && BUSY.has(String(t.status ?? "").toLowerCase())).map((t) => t.address);
+      for (const a of busyNow.filter((x) => now - (steps.get(x)?.at ?? 0) > 4000).slice(0, 8)) {
+        const g = parseJson((await hcRun(["get", a, "--json"])).stdout);
+        steps.set(a, { m: stepOf(g), at: now });
+      }
+      for (const a of steps.keys()) if (!busyNow.includes(a)) steps.delete(a);
+      const next = liveState(terms, { leaders: lead, hubs: hubAddr, turns: readTurns(dir), subs: readSubs(dir), steps: Object.fromEntries([...steps].map(([a, v]) => [a, v.m])) });
+      const sig = JSON.stringify(next);
+      if (force || sig !== liveSig) { live = next; liveSig = sig; send({ t: "live", live }, false); }
+    } catch (e) { logErr("live:", e.message); } finally { liveBusy = false; }
+  };
+  setInterval(() => liveTick(false), 3000).unref?.();
+
+  // The person's own reactions: sent on connect / sync and whenever the desk's list (or an op of the phone) changes it ({t:"myreact", map}).
+  const enterRefs = new Map(); // phone message id -> {addr, line, who, at} of a line this bridge pasted (rememberEnter)
+  const phoneOps = []; // the ops this bridge wrote, until the desk applied them (its mark passed them)
+  let rxSig = "";
+  const reactTick = (force) => {
+    if (ws?.readyState !== 1) return;
+    try {
+      const sh = readShared(), mark = Number(sh[REACT_PHONE_KEY]) || 0;
+      while (phoneOps.length && (phoneOps[0].ms <= mark || phoneOps.length > 200)) phoneOps.shift();
+      const map = myReacts(sh, phoneOps), sig = JSON.stringify(map);
+      if (force || sig !== rxSig) { rxSig = sig; send({ t: "myreact", map }, false); }
+    } catch (e) { logErr("react:", e.message); }
+  };
+  setInterval(() => reactTick(false), 2000).unref?.();
+  // Read state and the desk's direct messages: sent on connect / sync and whenever they change ({t:"seen", map}, {t:"deskmine", list}).
+  let seenSig = "", dmSig = "";
+  const deskTick = (force) => {
+    if (ws?.readyState !== 1) return;
+    try {
+      const sh = readShared(), map = seenMap(sh, channels, readSeenFile(dir)), list = deskDirect(sh);
+      const a = JSON.stringify(map), b = JSON.stringify(list);
+      if (force || a !== seenSig) { seenSig = a; send({ t: "seen", map }, false); }
+      if (force || b !== dmSig) { dmSig = b; send({ t: "deskmine", list }, false); }
+    } catch (e) { logErr("desk state:", e.message); }
+  };
+  setInterval(() => deskTick(false), 2000).unref?.();
+
+  const onPhone = async (m) => {
+    if (m?.t === "sync") {
+      const since = Number(m.since) || 0;
+      await refresh(true);
+      liveTick(true);
+      reactTick(true);
+      deskTick(true);
+      for (const f of batches(recent.filter((r) => tsMs(r.rec.ts) > since))) send(f, false);
+    } else if (m?.t === "react") {
+      const op = appendRemoteReact(dir, { k: m.k, e: m.e, on: m.on });
+      if (op) phoneOps.push(op);
+      send({ t: "reactack", id: String(m.id ?? ""), ok: Boolean(op), ...(op ? {} : { msg: "반응을 저장하지 못했습니다" }) }, false);
+      reactTick(false);
+    } else if (m?.t === "seen") {
+      if (writeSeen(dir, m.k, Number(m.at))) deskTick(false);
+    } else if (m?.t === "search") {
+      const id = String(m.id ?? "").slice(0, 40);
+      let r;
+      try { r = searchInbox(dir, m.q); } catch (e) { r = { ok: false, msg: String(e?.message ?? e).slice(0, 160), list: [] }; }
+      send({ t: "search", id, ok: r.ok, list: r.list, ...(r.cut ? { cut: true } : {}), ...(r.msg ? { msg: r.msg } : {}) }, false);
+    } else if (m?.t === "file") {
+      const res = uploads.add(m);
+      if (res) { if (!res.ok) log(`file ${res.fid}: ${res.msg}`); send({ t: "fileack", ...res }, false); }
+    } else if (m?.t === "filedrop") {
+      uploads.drop(m.fid);
+    } else if (m?.t === "reply") {
+      const fids = Array.isArray(m.files) ? m.files.slice(0, MAX_FILES_PER_REPLY + 1) : [];
+      let res;
+      if (fids.length > MAX_FILES_PER_REPLY) res = { ok: false, msg: `첨부는 한 번에 ${MAX_FILES_PER_REPLY}개까지입니다` };
+      else {
+        const lines = uploads.lines(fids);
+        if (!lines) res = { ok: false, msg: "첨부 파일이 아직 데스크톱에 없습니다. 다시 보내 주세요" };
+        else res = await deliver({ ...(m.hub !== undefined ? { hub: m.hub } : { agent: m.agent, direct: m.direct === true, chan: String(m.chan ?? "") }), text: m.text, lines }, state, names).catch((e) => ({ ok: false, msg: String(e.message) }));
+      }
+      log(`reply to ${m.hub !== undefined ? `channel ${m.hub}` : m.agent}: ${res.ok ? "ok" : "failed"} (${res.msg})`);
+      const rec = res.ok ? appendRemoteSent(dir, res.sent) : null;
+      rememberEnter(enterRefs, m.id, res); // its 'Enter 누르기' (the bubble of a pasted line that did not start, or the long-press menu)
+      send({ t: "ack", id: String(m.id ?? ""), ok: res.ok, msg: res.msg, ...(rec ? { sid: rec.id } : {}), ...(res.noenter ? { noenter: true } : {}) }, false); // sid: the desk keys this message's reactions m:<sid>
+    } else if (["stop", "screen", "twrite", "prompt", "pkey", "enter", "older", "img"].includes(m?.t)) {
+      // The desk's conversation-mode controls (#289). id: the phone's request id, echoed so it can match the answer.
+      const id = String(m.id ?? "").slice(0, 40);
+      const who = m.hub !== undefined ? { hub: m.hub } : { agent: m.agent };
+      const fail = (e) => ({ ok: false, msg: String(e?.message ?? e).slice(0, 160) });
+      if (m.t === "stop") {
+        const r = await phoneStop({ hub: m.hub }, state, names).catch(fail);
+        log(`stop ${m.hub !== undefined ? `channel ${m.hub}` : m.agent}: ${r.ok ? "ok" : "no"} (${r.msg})`);
+        send({ t: "stopack", id, ok: r.ok, msg: r.msg }, false);
+      } else if (m.t === "screen") send({ t: "screen", id, ...(await phoneScreen(who, state, names).catch(fail)) }, false);
+      else if (m.t === "twrite") { // 터미널 쓰기: the log names the terminal and the text's length or the key, never the text
+        const r = await phoneTwrite({ ...who, text: m.text, key: m.key, submit: m.submit }, state, names).catch(fail);
+        log(`twrite ${m.hub !== undefined ? `channel ${SAFE_HUB.test(String(m.hub)) ? m.hub : "?"}` : SAFE_AGENT.test(String(m.agent ?? "")) ? m.agent : "?"}: ${r.what ?? "?"}: ${r.ok ? "ok" : "no"} (${r.msg})`);
+        send(twriteAck(id, r), false);
+      }
+      else if (m.t === "prompt") send({ t: "prompt", id, ...(await phonePrompt(who, state, names).catch(fail)) }, false);
+      else if (m.t === "pkey") {
+        const r = await phonePkey({ hub: m.hub, key: m.key, sig: m.sig }, state, names).catch(fail);
+        log(`key ${String(m.key ?? "").slice(0, 8)} to channel ${m.hub}: ${r.ok ? "ok" : "no"} (${r.msg})`);
+        send({ t: "pkeyack", id, ...r }, false);
+      } else if (m.t === "enter") {
+        const ref = SAFE_ID.test(String(m.ref ?? "")) ? enterRefs.get(String(m.ref)) : null;
+        const r = await phoneEnter(ref).catch(fail);
+        if (r.ok || r.gone) enterRefs.delete(String(m.ref));
+        log(`enter for ${String(m.ref ?? "").slice(0, 40)}: ${r.ok ? "ok" : "no"} (${r.msg})`);
+        send({ t: "enterack", id, ok: r.ok, msg: r.msg, ...(r.gone ? { gone: true } : {}) }, false);
+      } else if (m.t === "older") {
+        let r;
+        try { r = olderOf(dir, m); } catch (e) { r = { ...fail(e), list: [], next: 0 }; }
+        for (const f of batches(withRx(r.list))) send({ ...f, t: "oldrecs", id }, false);
+        send({ t: "older", id, ok: r.ok, n: r.list.length, next: r.next, ...(r.msg ? { msg: r.msg } : {}) }, false);
+      } else if (m.t === "img") {
+        let frames;
+        try { frames = imageFrames(id, m.name); } catch (e) { frames = [{ t: "imgpart", id, ...fail(e) }]; }
+        for (const f of frames) send(f, false);
+      }
+    }
+  };
+
+  // Keepalive: "ping" every 25 s (the relay answers "pong" itself). Nothing heard for 60 s (a sleeping Mac, a dead network that never closed
+  // the socket) -> that socket is dropped, its handlers detached so its late close does nothing, and a new one connects at once.
+  const drop = (sock) => { sock.onopen = sock.onmessage = sock.onclose = sock.onerror = null; try { sock.close(); } catch {} if (ws === sock) ws = null; };
+  let inbound = Promise.resolve();
+  const connect = () => {
+    if (stopping) return;
+    const sock = new WebSocket(url);
+    ws = sock;
+    let heard = Date.now(), pinged = Date.now(), opened = false;
+    clearInterval(beat);
+    beat = setInterval(() => {
+      const now = Date.now();
+      if (now - heard > SILENT_MS) { log(`nothing from the relay for ${Math.round((now - heard) / 1000)}s, reconnecting`); clearInterval(beat); drop(sock); clearTimeout(timer); tries = 0; connect(); return; }
+      if (sock.readyState === 1 && now - pinged >= PING_MS) { pinged = now; try { sock.send("ping"); } catch {} }
+    }, 5000);
+    sock.onopen = () => {
+      heard = Date.now(); tries = 0; unopened = 0; opened = true; log("connected");
+      send({ t: "hello", at: Date.now() });
+      for (const { r, live } of pending.splice(0)) send({ t: "rec", ...r }, true, live && shouldNotify(r)); // a phone that connects later gets these from the relay's buffer
+      refresh(true);
+      reactTick(true); // the phone gets the person's emoji again after a reconnect
+      deskTick(true);
+    };
+    // Frames are opened one at a time in arrival order: decrypts run on a thread pool and may finish out of order, and the
+    // channel's replay check (monotonic) would then drop the earlier frame. Handling is not awaited, so a slow reply does not hold up file chunks.
+    sock.onmessage = (ev) => {
+      heard = Date.now();
+      if (typeof ev.data !== "string" || ev.data === "pong" || ev.data.includes('"type":"presence"')) return;
+      inbound = inbound.then(() => ch.open(ev.data)).then(
+        (m) => { onPhone(m).catch((e) => logErr("phone message:", e.message)); },
+        (e) => logErr("dropped frame:", e.message));
+    };
+    sock.onclose = (ev) => {
+      clearInterval(beat); if (ws === sock) ws = null;
+      if (stopping) return;
+      // `pair` ran on this Mac (new room or key): this process still holds the old ones. Exit so launchd (KeepAlive) starts it again with the new config.
+      if (configMoved(cfg, readConfig())) { log("paired again with a new link: stopping so the bridge restarts with it (run `node bridge.cjs run` again if it is not installed)"); stopping = true; process.exit(0); }
+      // A refused desk token (HTTP 403) only shows up as a close before open (1006), like a network failure: say it once after a few in a row.
+      if (!opened && ++unopened >= 3 && !hinted) { hinted = true; log("the relay keeps refusing the connection before it opens. If the network is fine, the desk token may have been refused: run `node bridge.cjs pair --host <host>` again"); }
+      const replaced = ev?.reason === "replaced"; // another desk took the room: do not fight over it
+      const wait = replaced ? REPLACED_WAIT_MS : Math.min(30000, 1000 * 2 ** Math.min(tries++, 5)) + Math.random() * 500;
+      log(`${replaced ? "replaced by another desk" : `disconnected${ev?.code ? ` (${ev.code}${ev.reason ? ` ${ev.reason}` : ""})` : ""}`}, retry in ${Math.round(wait / 1000)}s`);
+      clearTimeout(timer); timer = setTimeout(connect, wait);
+    };
+    sock.onerror = () => {};
+  };
+  log(`inbox: ${dir}\nrelay: ${url.replace(/\?.*/, "")}`);
+  connect();
+}
+
+// ---- autostart (macOS launchd) ------------------------------------------------------------------------------------------------
+const LABEL = "com.herdr.remote-bridge";
+const launchPaths = (home) => ({ plist: path.join(home, "Library", "LaunchAgents", `${LABEL}.plist`), log: path.join(home, "Library", "Logs", "herdr-remote-bridge.log") });
+// eslint-disable-next-line no-control-regex
+const xmlEsc = (s) => String(s).replace(/[\u0000-\u0008\u000b\u000c\u000e-\u001f]/g, "").replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;").replace(/'/g, "&apos;");
+// The environment the agent runs with: PATH (to find `hc`) and HOME, plus the bridge's own settings when set (paths made absolute).
+function launchEnv(env, home) {
+  const out = { PATH: env.PATH || "/usr/bin:/bin:/usr/sbin:/sbin", HOME: home };
+  if (env.HERDR_HC) out.HERDR_HC = env.HERDR_HC;
+  for (const k of ["HERDR_INBOX_DIR", "HERDR_APP_HOME", "HERDR_REMOTE_CONFIG"]) if (env[k]) out[k] = path.resolve(env[k]);
+  return out;
+}
+function plistXml({ args, env, log: logPath, label = LABEL }) {
+  const str = (s) => `<string>${xmlEsc(s)}</string>`;
+  return `<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+\t<key>Label</key>${str(label)}
+\t<key>ProgramArguments</key>
+\t<array>
+${args.map((a) => `\t\t${str(a)}`).join("\n")}
+\t</array>
+\t<key>RunAtLoad</key><true/>
+\t<key>KeepAlive</key><true/>
+\t<key>ThrottleInterval</key><integer>10</integer>
+\t<key>EnvironmentVariables</key>
+\t<dict>
+${Object.entries(env).map(([k, v]) => `\t\t<key>${xmlEsc(k)}</key>${str(v)}`).join("\n")}
+\t</dict>
+\t<key>StandardOutPath</key>${str(logPath)}
+\t<key>StandardErrorPath</key>${str(logPath)}
+</dict>
+</plist>
+`;
+}
+const launchctl = (args) => new Promise((resolve) => {
+  execFile("launchctl", args, { timeout: 20000 }, (err, stdout, stderr) =>
+    resolve({ code: err ? (typeof err.code === "number" ? err.code : -1) : 0, stdout: String(stdout ?? ""), stderr: String(stderr ?? err?.message ?? "") }));
+});
+// opts (all injectable for tests): home, uid, platform, env, runner(args) -> {code, stdout, stderr}, cfg, node, script, out(line), wait(ms). -> exit code
+const launchOpts = (o = {}) => ({ home: os.homedir(), uid: process.getuid?.(), platform: process.platform, env: process.env, runner: launchctl, node: process.execPath,
+  script: path.resolve(__filename), out: console.log, wait: (ms) => new Promise((r) => setTimeout(r, ms)), ...o });
+async function install(opts) {
+  const o = launchOpts(opts), cfg = "cfg" in o ? o.cfg : readConfig();
+  if (o.platform !== "darwin") { o.out("자동 실행 설치는 macOS에서만 됩니다. 다른 OS에서는 node bridge.cjs run을 직접 켜 두세요."); return 1; }
+  if (!cfg?.host || !cfg.room || !cfg.key) { o.out("페어링이 안 되어 있습니다. 먼저: node bridge.cjs pair --host <host>"); return 2; }
+  const p = launchPaths(o.home);
+  fs.mkdirSync(path.dirname(p.plist), { recursive: true }); fs.mkdirSync(path.dirname(p.log), { recursive: true });
+  fs.writeFileSync(p.plist, plistXml({ args: [o.node, o.script, "run"], env: launchEnv(o.env, o.home), log: p.log }), { mode: 0o644 });
+  await o.runner(["bootout", `gui/${o.uid}/${LABEL}`]); // not loaded yet: fails, fine
+  let r = await o.runner(["bootstrap", `gui/${o.uid}`, p.plist]);
+  if (r.code !== 0) { await o.wait(1500); r = await o.runner(["bootstrap", `gui/${o.uid}`, p.plist]); } // bootout can take a moment
+  if (r.code !== 0) { o.out(`launchctl bootstrap 실패: ${r.stderr.trim().slice(0, 200)}`); return 1; }
+  o.out(`설치했습니다. 로그인하면 bridge가 자동으로 켜지고, 꺼지면 다시 켜집니다.\n설정: ${p.plist}\n로그: ${p.log}\n직접 켜 둔 node bridge.cjs run이 있으면 끄세요(둘이 함께 돌면 하나는 기다립니다).`);
+  return 0;
+}
+async function uninstall(opts) {
+  const o = launchOpts(opts), p = launchPaths(o.home);
+  if (o.platform !== "darwin") { o.out("자동 실행은 macOS에서만 씁니다."); return 1; }
+  await o.runner(["bootout", `gui/${o.uid}/${LABEL}`]);
+  let had = false; try { fs.unlinkSync(p.plist); had = true; } catch {}
+  o.out(had ? "자동 실행을 껐고 설정 파일을 지웠습니다." : "설치되어 있지 않습니다.");
+  return 0;
+}
+// Never shows the key or the desk token.
+async function status(opts) {
+  const o = launchOpts(opts), p = launchPaths(o.home), cfg = "cfg" in o ? o.cfg : readConfig(), lock = o.lockFile ?? `${CONFIG}.lock`;
+  const lines = [`페어링: ${cfg?.host && cfg.room ? `됨 (${cfg.host})` : "안 됨"}`];
+  if (o.platform === "darwin") {
+    if (!fs.existsSync(p.plist)) lines.push("자동 실행: 설치 안 됨 (node bridge.cjs install)");
+    else {
+      const r = await o.runner(["print", `gui/${o.uid}/${LABEL}`]);
+      const st = /^\s*state = (.+)$/m.exec(r.stdout)?.[1]?.trim(), pid = /^\s*pid = (\d+)/m.exec(r.stdout)?.[1], ex = /^\s*last exit code = (.+)$/m.exec(r.stdout)?.[1]?.trim();
+      lines.push(`자동 실행: 설치됨, ${r.code !== 0 ? "launchd에 올라가 있지 않음" : st === "running" ? `실행 중 (pid ${pid ?? "?"})` : `멈춤 (${st ?? "상태 모름"}${ex ? `, 마지막 종료 코드 ${ex}` : ""})`}`);
+    }
+  }
+  const h = lockHolder(lock);
+  lines.push(h ? `bridge 실행 중: pid ${h}` : "실행 중인 bridge 없음");
+  lines.push(`로그: ${p.log}`);
+  for (const l of lines) o.out(l);
+  return 0;
+}
+
+module.exports = { appendRemoteReact, myReacts, rxOf, hubMeRx, readShared, Tail, State, Uploads, toRecord, liveState, stepOf, deliver, appendRemoteSent, configMoved, answerLine, loadNames, readChannels, readRoster, readLeaderNames, batches, cleanText, SAFE_TERM, SAFE_AGENT, CHUNK_MAX,
+  stripAnsi, screenLines, findTerm, phoneStop, phoneScreen, phonePrompt, phonePkey, phoneEnter, phoneTwrite, twriteAck, TWRITE_KEYS, readOlder, olderOf, searchInbox, searchSnip, writeSeen, readSeenFile, seenMap, deskDirect, readImage, imageFrames, rememberEnter,
+  shouldNotify, deskUrl, takeLock, releaseLock, lockHolder, plistXml, launchEnv, launchPaths, install, uninstall, status, LABEL };
+
+if (require.main === module) {
+  const [cmd, ...rest] = process.argv.slice(2);
+  const i = rest.indexOf("--host");
+  const fail = (e) => { console.error(e.message); process.exit(1); };
+  const exit = (code) => process.exit(code);
+  if (cmd === "pair") pair(i >= 0 ? rest[i + 1] : "").catch(fail);
+  else if (cmd === "run") run().catch(fail);
+  else if (cmd === "install") install().then(exit, fail);
+  else if (cmd === "uninstall") uninstall().then(exit, fail);
+  else if (cmd === "status") status().then(exit, fail);
+  else { console.error("사용법: node bridge.cjs pair --host <host> | run | install | uninstall | status"); process.exit(2); }
+}
