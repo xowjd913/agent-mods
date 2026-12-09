@@ -130,6 +130,19 @@ async function readRoster(names, run = hcRun) {
   for (const t of Array.isArray(ls?.terminals) ? ls.terminals : []) if (SAFE_AGENT.test(String(t.name ?? ""))) out[t.name] = String(t.status ?? "").slice(0, 20);
   return out;
 }
+// The leaders' readable names, as the desk shows them and tags them ({<name>: "모바일 앱 연결 방식 조사"}): the session names the desk
+// remembers in its shared store (main.js NAMES_KEY "leader.names"), cut like main.js sessionName (leading marks, "리더 · ") plus a leading
+// status word ("대기 · ", "완료 · ") so the phone shows the task, not its state. A missing or unreadable store gives {} (the phone falls back).
+const NAMES_KEY = "leader.names";
+const cleanSession = (s) => String(s ?? "").replace(/^[^\p{L}\p{N}\p{Ps}\p{Pi}]+/u, "").replace(/^\s*리더\s*·\s*/, "").replace(/^[^\s·]{1,4}\s*·\s*/, "").trim().slice(0, 40);
+function readLeaderNames(home = appHome()) {
+  try {
+    const memo = JSON.parse(fs.readFileSync(path.join(home, "shared.json"), "utf8"))?.[NAMES_KEY];
+    const out = {};
+    for (const [k, v] of Object.entries(memo && typeof memo === "object" ? memo : {})) { const n = typeof v === "string" ? cleanSession(v) : ""; if (SAFE_AGENT.test(k) && n) out[k] = n; }
+    return out;
+  } catch { return {}; }
+}
 // Records -> frames of at most `max` bytes of JSON each ({t:"recs", list}); the last one carries `end: true`.
 function batches(list, max = BATCH_BYTES) {
   const out = []; let cur = [], size = 0;
@@ -288,14 +301,15 @@ async function run() {
   try { fs.watch(path.join(dir, "po"), kick); } catch {}
   setInterval(poll, 2000).unref?.(); // fs.watch is best effort (missed events, new files)
 
-  let channels = readChannels(dir), roster = {}, rosterSig = "";
-  const meta = () => send({ t: "meta", channels, roster }, false);
+  let channels = readChannels(dir), roster = {}, labels = {}, rosterSig = "";
+  const meta = () => send({ t: "meta", channels, roster, names: labels }, false);
   const refresh = async (force) => {
     if (ws?.readyState !== 1) return;
     const chs = readChannels(dir);
     const r = await readRoster(names).catch(() => roster);
-    const sig = JSON.stringify([chs, r]);
-    if (force || sig !== rosterSig) { channels = chs; roster = r; rosterSig = sig; meta(); }
+    const nm = readLeaderNames();
+    const sig = JSON.stringify([chs, r, nm]);
+    if (force || sig !== rosterSig) { channels = chs; roster = r; labels = nm; rosterSig = sig; meta(); }
   };
   setInterval(() => refresh(false), 10000).unref?.();
 
@@ -347,7 +361,7 @@ async function run() {
   connect();
 }
 
-module.exports = { Tail, State, Uploads, toRecord, deliver, answerLine, loadNames, readChannels, readRoster, batches, cleanText, SAFE_TERM, SAFE_AGENT, CHUNK_MAX };
+module.exports = { Tail, State, Uploads, toRecord, deliver, answerLine, loadNames, readChannels, readRoster, readLeaderNames, batches, cleanText, SAFE_TERM, SAFE_AGENT, CHUNK_MAX };
 
 if (require.main === module) {
   const [cmd, ...rest] = process.argv.slice(2);

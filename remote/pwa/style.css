@@ -207,3 +207,7 @@ svg { fill: none; stroke: currentColor; stroke-width: 2; stroke-linecap: round; 
 .bub.only-pics { background: none; padding: 0; } .bub.only-pics .pics { margin: 0; justify-content: flex-end; }
 .bub .pics img { display: block; max-width: 220px; max-height: 260px; width: auto; height: auto; border-radius: 12px; object-fit: cover; }
 .bub .pics img:only-child { max-width: min(240px, 100%); }
+/* Leaders show their Korean task names (meta.names), which can be long: keep chips and name lines to one cut line. */
+.lchip { max-width: 70vw; min-width: 0; } .lchip .nm { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; min-width: 0; }
+.thread { max-width: 100%; min-width: 0; } .thread b { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; min-width: 0; }
+.mh b { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; min-width: 0; } .mh time { flex: none; }

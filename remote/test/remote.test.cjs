@@ -186,3 +186,14 @@ test("deliver: channel message goes as typed to that channel's hub terminal, wit
   assert.equal((await bridge.deliver({ hub: "Bad Hub", text: "a" }, st, names, run)).msg, "알 수 없는 채널");
   assert.match((await bridge.deliver({ hub: "none", text: "a" }, st, names, run)).msg, /중재자 터미널/);
 });
+
+test("leader names: the desk's remembered session names, cut to the task; junk and a missing store give {}", () => {
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), "hr-names-"));
+  assert.deepEqual(bridge.readLeaderNames(home), {});
+  fs.writeFileSync(path.join(home, "shared.json"), JSON.stringify({ "leader.names": {
+    "lead-a": "모바일 앱 연결 방식 조사", "lead-b": "대기 · 대화 모드 탭 줄 숨기기", "lead-c": "✳ 리더 · 완료 · 새 PC 세팅 개선",
+    "bad name": "x", "lead-d": 5, "lead-e": "   " } }));
+  assert.deepEqual(bridge.readLeaderNames(home), { "lead-a": "모바일 앱 연결 방식 조사", "lead-b": "대화 모드 탭 줄 숨기기", "lead-c": "새 PC 세팅 개선" });
+  fs.writeFileSync(path.join(home, "shared.json"), "{oops");
+  assert.deepEqual(bridge.readLeaderNames(home), {});
+});

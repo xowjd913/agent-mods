@@ -30,7 +30,8 @@ const ago = (t) => {
 };
 const load = (k, d) => { try { const v = JSON.parse(localStorage.getItem(k)); return v ?? d; } catch { return d; } };
 const save = (k, v) => { try { localStorage.setItem(k, JSON.stringify(v)); return true; } catch { return false; } };
-const short = (name) => String(name).replace(/^lead-/, "");
+// A leader's shown name: the desk's session name (the one its @ menu tags, sent in meta.names), else the hc name without "lead-".
+const short = (name) => S.meta?.names?.[name] || String(name).replace(/^lead-/, "");
 const hue = (s) => { let x = 0; for (const c of String(s)) x = (x * 31 + c.charCodeAt(0)) >>> 0; return x % 360; };
 const oneLine = (s, n = 90) => String(s ?? "").replace(/\[(image|file): [^\]]*\]/g, (_, k) => (k === "image" ? "📷 사진" : "📎 파일")).replace(/[#*`>]/g, "").replace(/\s+/g, " ").trim().slice(0, n);
 
@@ -369,7 +370,7 @@ function chanView(D, id) {
   if (ls.length) {
     box.append(h("div", "strip", ...ls.map((L) => {
       const n = unreadLeader(L);
-      const b = h("button", "lchip" + (L.open ? " ask" : ""), h("span", "avw", avatar(L.name, "sm"), dot(statusOf(L.name))), short(L.name), n ? h("span", "badge sm", String(n)) : null);
+      const b = h("button", "lchip" + (L.open ? " ask" : ""), h("span", "avw", avatar(L.name, "sm"), dot(statusOf(L.name))), h("span", "nm", short(L.name)), n ? h("span", "badge sm", String(n)) : null);
       b.onclick = () => go({ type: "lead", name: L.name });
       return b;
     })));
@@ -520,7 +521,7 @@ function render(jump = false) {
     main.replaceChildren(v.type === "home" ? homeView(D) : v.type === "chan" ? chanView(D, v.id) : leadView(D, v.name));
     $("composer").hidden = v.type === "home";
     if (v.type === "home") { if (j) main.scrollTop = 0; else main.scrollTop = prevTop; return; }
-    text.placeholder = v.type === "chan" ? `#${D.channels.get(v.id)?.name ?? v.id}에 메시지` : `${short(v.name)}에게 답장`;
+    text.placeholder = v.type === "chan" ? `#${D.channels.get(v.id)?.name ?? v.id}에 메시지` : "답장 보내기";
     grow(); renderTray(); updateSend();
     main.scrollTop = stick ? main.scrollHeight : prevTop;
     markSeenSoon();
@@ -656,7 +657,8 @@ function onDesk(m) {
   if (m?.t === "rec") { if (addRecs([m])) render(); }
   else if (m?.t === "recs") { if (addRecs(Array.isArray(m.list) ? m.list : [])) render(); }
   else if (m?.t === "meta") {
-    S.meta = { channels: Array.isArray(m.channels) ? m.channels : [], roster: m.roster && typeof m.roster === "object" ? m.roster : {} };
+    S.meta = { channels: Array.isArray(m.channels) ? m.channels : [], roster: m.roster && typeof m.roster === "object" ? m.roster : {},
+      names: m.names && typeof m.names === "object" ? Object.fromEntries(Object.entries(m.names).filter(([, v]) => typeof v === "string").map(([k, v]) => [k, v.slice(0, 40)])) : {} };
     save(K.meta, S.meta); render();
   } else if (m?.t === "ack" || m?.t === "fileack") waiters.get(`${m.t}:${m.t === "ack" ? m.id : m.fid}`)?.(m);
 }
