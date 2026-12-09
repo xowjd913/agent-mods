@@ -388,13 +388,17 @@ function parsePoLines(text) {
     if (!(ms > 0)) continue;
     out.push({ ts: new Date(ms).toISOString(), ms, text: cutHead(body.trim(), MAX_PO_TEXT), to: typeof o.to === "string" ? o.to.trim() : "", ...(o.kind === "me" ? { me: true, raw: o.text, from: hcSender(o.text), ...(hcAnon(o.text) ? { anon: true } : {}) } : {}), pid: typeof o.pid === "string" ? o.pid : "", ...(typeof o.sid === "string" && o.sid ? { sid: o.sid.slice(0, 80) } : {}) });
   }
-  const byPid = new Map(); // the prompt id -> its (latest) `me` line
-  for (const x of out) if (x.me && x.pid) byPid.set(x.pid, x);
+  // #270: one prompt id can carry several `me` lines: an agent's <hc> that came in during the turn is logged under the id of the person's line that
+  // started it. A forward belongs to the line whose text it hashed (h), else to the person's own line (no <hc> sender), else to the latest line.
+  const byPid = new Map(); // the prompt id -> its `me` lines, in file order
+  for (const x of out) if (x.me && x.pid) { const a = byPid.get(x.pid); if (a) a.push(x); else byPid.set(x.pid, [x]); }
+  const hashOf = (m) => (m.whole ??= fwdHash(unwrapTags(m.raw))); // hashed only for a prompt that was forwarded
   for (const f of fwds) {
-    const m = byPid.get(f.pid);
-    if (!m || (m.fwd ?? []).some((y) => y.to === f.to)) continue;
-    m.whole ??= fwdHash(unwrapTags(m.raw)); // hashed only for a prompt that was forwarded
-    (m.fwd ??= []).push({ to: f.to, exact: Boolean(f.h) && f.h === m.whole });
+    const all = byPid.get(f.pid);
+    if (!all) continue;
+    const m = (f.h && all.find((x) => hashOf(x) === f.h)) || [...all].reverse().find((x) => !x.from) || all[all.length - 1];
+    if ((m.fwd ?? []).some((y) => y.to === f.to)) continue;
+    (m.fwd ??= []).push({ to: f.to, exact: Boolean(f.h) && f.h === hashOf(m) });
   }
   // An image line belongs to the prompt with its prompt id, else to the latest prompt within 2 minutes before it.
   for (const g of pics) {
@@ -4501,7 +4505,11 @@ function msgThreads(entries, chatLines = [], seen = {}) {
   const homeOf = new Map(); // #259: entry key of the person's line -> the thread it was placed in (a 중재자 reply with `ans` follows it)
   const spoke = new Map(); // leader -> ms of its newest line
   const make = (key, kind, root, lead, ms) => { const th = { key, kind, root, lead, ms: Number(ms) || 0, items: [], targets: [] }; byKey.set(key, th); order.push(th); return th; };
-  const point = (who, th) => { const cur = byKey.get(openBy.get(who)); if (!cur || cur.ms <= th.ms) openBy.set(who, th.key); };
+  // #270: the thread a leader was handed on purpose (a fwd, an @leader, a reply in its thread) -> a 중재자 line that only names the leader elsewhere
+  // ("`lead-x`는 작업 중입니다") does not move it; a line that moves it another way (openBy no longer that thread) ends the hold.
+  const firm = new Map();
+  const bind = (who, key) => { openBy.set(who, key); firm.set(who, key); };
+  const point = (who, th) => { if (firm.has(who) && firm.get(who) === openBy.get(who)) return; const cur = byKey.get(openBy.get(who)); if (!cur || cur.ms <= th.ms) openBy.set(who, th.key); };
   const targetsOf = (e) => [...new Set([e.to, ...(Array.isArray(e.tos) ? e.tos : []), ...(Array.isArray(e.fwd) ? e.fwd.map((x) => x?.to) : [])].filter(Boolean).map(String))];
   const toHub = (e) => !e.to && !(Array.isArray(e.tos) && e.tos.length); // no @leader typed: the 중재자 took it (its forwards, fwd, are its own routing)
   // #250: the issue / PR numbers a line names (#N, .../issues/N, .../pull/N).
@@ -4541,8 +4549,8 @@ function msgThreads(entries, chatLines = [], seen = {}) {
       if (re) {
         re.items.push(e);
         homeOf.set(e.key, re.key);
-        for (const x of tg) openBy.set(x, re.key);
-        if (re.kind === "lead") openBy.set(re.lead, re.key);
+        for (const x of tg) bind(x, re.key);
+        if (re.kind === "lead") bind(re.lead, re.key);
         else if (toHub(e)) openBy.set("po", re.key);
         continue;
       }
@@ -4551,7 +4559,7 @@ function msgThreads(entries, chatLines = [], seen = {}) {
       th.items.push(e);
       homeOf.set(e.key, th.key);
       th.targets = tg;
-      for (const x of tg) openBy.set(x, th.key);
+      for (const x of tg) bind(x, th.key);
       if (toHub(e) && e.kind !== "shell") openBy.set("po", th.key);
       continue;
     }
