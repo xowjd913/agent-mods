@@ -221,7 +221,8 @@ function derive(d = A) {
   for (const m of d.mine) if (!m.failed && m.status?.startsWith("전달")) mark(m.key.startsWith("ag:") ? m.key.slice(3) : m.to?.direct ? m.to.agent : "", m.at);
   for (const x of d.deskmine ?? []) if (x.status === "sent") mark(x.to, x.ms);
   for (const r of d.recs) if (r.file === "po" && r.kind === "fwd") mark(r.to, r.at);
-  for (const L of leaders.values()) if (L.open && (toAt.get(L.name) ?? 0) > L.open.at) L.open = null;
+  // the card itself keeps its buttons (L.ask) until the leader closes it or asks again: a chat line ends the 답 기다림 only
+  for (const L of leaders.values()) { L.ask = L.open; if (L.open && (toAt.get(L.name) ?? 0) > L.open.at) L.open = null; }
   for (const c of channels.values()) for (const n of c.leaders) { const r = leaders.get(n)?.last; if (r && (!c.last || r.at > c.last.at)) c.last = r; }
   const ans = new Map(), hcSays = new Map(), placed = new Set();
   for (const hub of hubs.values()) {
@@ -597,7 +598,8 @@ function mediatorPick(D, L, r, nums) {
 }
 function decisionBox(L, r, again = false, D = derive()) {
   const box = h("div", "choose");
-  const sent = !again && A.mine.find((m) => m.key === `ag:${L.name}` && !m.failed && m.at > r.at);
+  // #331 a verify is answered by a line that is just 확인 완료: another line (even one that mentions it) to the leader (a question, a test) keeps the button
+  const sent = !again && A.mine.find((m) => m.key === `ag:${L.name}` && !m.failed && m.at > r.at && (r.kind !== "verify" || /^\s*(@\S+\s+)?확인\s*완료\s*[.!]?\s*$/.test(m.text ?? "")));
   if (sent) {
     const re = h("button", "linkish", "다시 답하기");
     re.onclick = () => box.replaceWith(decisionBox(L, r, true, D));
@@ -1353,7 +1355,7 @@ function leadView(D, name) {
         b.onclick = () => openReader({ label: short(name), at: r.at, title: "자동 전달", body }); return b; } });
       continue;
     }
-    const isOpen = L.open === r, fe = { key: `${r.at}:${r.kind}`, who: `l:${name}`, leader: name, ms: r.at, it: { kind: r.kind }, waiting: isOpen };
+    const isOpen = L.open === r || L.ask === r, fe = { key: `${r.at}:${r.kind}`, who: `l:${name}`, leader: name, ms: r.at, it: { kind: r.kind }, waiting: L.open === r };
     // 시작 · 재개 · 중단: one centered line like the desk's notice (a 완료 stays a card); a tap opens the whole report
     const word = NOTICE_WORD[r.kind];
     if (word && !isOpen) {
@@ -1562,13 +1564,14 @@ pillEl.onclick = () => { pillEl.hidden = true; pillEl.textContent = "새 메시�
 $("main").addEventListener("scroll", () => { if (!pillEl.hidden && nearBottom($("main"), 40)) pillEl.hidden = true; }, { passive: true });
 
 let raf = 0, jumpNext = false;
-function render(jump = false) {
+let sentNext = false; // #331 a send scrolls to its own message at the end, never back up to the 새 메시지 line
+function render(jump = false, sent = false) {
   if (!A) return; // not paired: the pairing screen stays
-  jumpNext ||= jump;
+  jumpNext ||= jump; sentNext ||= sent;
   if (raf) return;
   raf = requestAnimationFrame(() => {
     raf = 0;
-    const j = jumpNext; jumpNext = false;
+    const j = jumpNext, sj = sentNext; jumpNext = sentNext = false;
     if (!A || nudgeCheck()) return; // a switch renders again
     const D = derive(), v = S.view, main = $("main");
     pillCtx(D); header(D); appBadge();
@@ -1585,7 +1588,7 @@ function render(jump = false) {
     if (anchorNext !== null) { main.scrollTop = main.scrollHeight - anchorNext; anchorNext = null; } // 이전 기록 더 보기 (#289)
     else main.scrollTop = stick ? main.scrollHeight : prevTop;
     // #289: on opening, the 새 메시지 line is brought into sight when it is above the screen
-    const nl = j ? main.querySelector(".newline") : null;
+    const nl = j && !sj ? main.querySelector(".newline") : null;
     if (nl) { const off = nl.getBoundingClientRect().top - main.getBoundingClientRect().top - 56; if (off < 0) main.scrollTop += off; }
     const pl = main.querySelector(".pp-l"); if (pl) pl.scrollTop = pl.scrollHeight; // the question panel shows the screen's end
     const n = main.querySelector(".tl")?.childElementCount ?? 0, vk = viewKey(v);
@@ -1676,7 +1679,7 @@ async function send(target, raw, files) {
   d.mine.push(m);
   if (d === A && target.key === viewKey(S.view)) { text.value = ""; grow(); }
   setDraft(d, target.key, "");
-  render(true);
+  render(true, true);
   try { await deliver(d, m, files.map((x) => x.f)); } finally { for (const x of files) if (x.url) URL.revokeObjectURL(x.url); }
 }
 // Uploads the files, then hands the text to the desk. Shared by send and resend; the files stay in memory until the desk takes the message.
@@ -1710,7 +1713,7 @@ function resend(m) {
   m.to ??= targetOf(m.key, d);
   Object.assign(m, { id: randomId(6), at: Date.now(), failed: false, status: raw.length ? "올리는 중" : "보내는 중" });
   d.mine = [...d.mine.filter((x) => x !== m), m];
-  render(true);
+  render(true, true);
   deliver(d, m, raw);
 }
 
