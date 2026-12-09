@@ -179,7 +179,7 @@ function attachChip(kind, p) {
 }
 function foldable(node, text) {
   const s = String(text ?? "");
-  if (s.length <= 700 && s.split("\n").length <= 16) return node;
+  if (s.length <= 420 && s.split("\n").length <= 9) return node;
   node.classList.add("fold");
   const more = h("button", "more", "더 보기");
   more.onclick = () => { const open = node.classList.toggle("open"); more.textContent = open ? "접기" : "더 보기"; };
@@ -244,17 +244,25 @@ function decisionBox(L, r, again = false) {
   return box;
 }
 
-// Desk side: Slack-like rows (avatar, name, time). My own words: KakaoTalk-like bubbles on the right.
-function msgRow({ who, label, at, kind, title, body, extra }) {
-  const head = h("div", "mh", h("b", "", label), pill(kind), h("time", "", hm(at)));
-  const content = h("div", "mc", head);
+// Desk side: Slack-like rows (avatar, name, time). My own words: quiet gray bubbles on the right.
+// A report is a bordered card (its title as the heading, a long body folded), like the desk's chat; a plain line (the hub's own words) has no card.
+function msgRow({ who, label, at, kind, title, body, extra }, head = true) {
+  const ask = kind === "decision" || kind === "verify";
+  const content = h("div", "mc", head ? h("div", "mh", h("b", "", label), h("time", "", hm(at))) : null);
   const tt = String(title ?? "").replace(/^\[[^\]]+\]\s*/, "").trim();
-  if (tt && !PLAIN_TITLE.test(tt)) content.append(h("div", "mt", tt));
-  if (body) content.append(foldable(md(body), body));
-  if (extra) content.append(extra);
-  return h("div", `msg${kind === "decision" || kind === "verify" ? " ask" : ""}`, avatar(who), content);
+  if (KIND[kind]) {
+    const card = h("div", `card${ask ? " ask" : ""}`, h("div", "ch", pill(kind), head ? null : h("time", "", hm(at))));
+    if (tt && !PLAIN_TITLE.test(tt)) card.append(h("div", "mt", tt));
+    if (body) card.append(foldable(md(body), body));
+    if (extra) card.append(extra);
+    content.append(card);
+  } else {
+    if (body) content.append(foldable(md(body), body));
+    if (extra) content.append(extra);
+  }
+  return h("div", `msg${head ? "" : " cont"}`, head ? avatar(who) : h("span", "gut"), content);
 }
-function mineRow({ text, at, status, failed, files, from }) {
+function mineRow({ text, at, status, failed, files, from }, head = true) {
   const bub = h("div", "bub");
   if (from) bub.append(h("div", "from", from));
   const body = md(text);
@@ -264,13 +272,16 @@ function mineRow({ text, at, status, failed, files, from }) {
     i.src = f.thumb; return i; })));
   if (rest.length) body.append(h("div", "chips", ...rest.map((f) => h("span", "att", f.image ? "📷 " : "📎 ", f.name))));
   if (text || rest.length) bub.append(body); else bub.classList.add("only-pics");
-  return h("div", "mine", h("div", "side", status ? h("span", failed ? "st bad" : "st", status) : null, h("time", "", hm(at))), bub);
+  return h("div", `mine${head ? "" : " cont"}`, h("div", "side", status ? h("span", failed ? "st bad" : "st", status) : null, h("time", "", hm(at))), bub);
 }
+// Like the desk's chat: a run of messages from the same sender within 5 minutes draws its avatar and name once (`head`).
 function timeline(items) {
-  const out = []; let day = "";
+  const out = []; let day = "", prev = null;
   for (const it of items.sort((a, b) => a.at - b.at)) {
-    if (dayKey(it.at) !== day) { day = dayKey(it.at); out.push(h("div", "day", h("span", "", dayLabel(it.at)))); }
-    out.push(it.node());
+    if (dayKey(it.at) !== day) { day = dayKey(it.at); prev = null; out.push(h("div", "day", h("span", "", dayLabel(it.at)))); }
+    const head = !it.by || !prev || prev.by !== it.by || it.at - prev.at > 5 * 60e3;
+    out.push(it.node(head));
+    prev = it;
   }
   return out;
 }
@@ -370,13 +381,13 @@ function chanView(D, id) {
   for (const r of hub) {
     if (r.kind === "me" && !r.hc) {
       const att = byPid.get(r.pid) ?? []; usedPid.add(r.pid);
-      items.push({ at: r.at, node: () => { const row = mineRow({ text: r.body, at: r.at }), ex = threadChips(att, D); return ex ? h("div", "grp", row, ex) : row; } });
-    } else if (r.kind === "say") items.push({ at: r.at, node: () => msgRow({ who: "중재자", label: "중재자", at: r.at, body: r.body }) });
+      items.push({ at: r.at, by: "me", node: (hd) => { const row = mineRow({ text: r.body, at: r.at }, hd), ex = threadChips(att, D); return ex ? h("div", "grp", row, ex) : row; } });
+    } else if (r.kind === "say") items.push({ at: r.at, by: "po", node: (hd) => msgRow({ who: "중재자", label: "중재자", at: r.at, body: r.body }, hd) });
   }
   for (const [pid, att] of byPid) if (!usedPid.has(pid)) items.push({ at: att[0].at, node: () => threadChips(att, D) ?? h("span") });
   // what this phone sent that the hub has not written back yet
   for (const m of S.mine.filter((x) => x.key === `ch:${id}`)) {
-    if (!mes.some((r) => r.at >= m.at - 60e3 && stripAttach(r.body) === m.text.trim())) items.push({ at: m.at, node: () => mineRow(m) });
+    if (!mes.some((r) => r.at >= m.at - 60e3 && stripAttach(r.body) === m.text.trim())) items.push({ at: m.at, by: "me", node: (hd) => mineRow(m, hd) });
   }
   const tl = h("div", "tl", ...timeline(items));
   if (!items.length) tl.append(h("div", "empty", "이 채널의 대화가 아직 없습니다"));
@@ -407,15 +418,15 @@ function leadView(D, name) {
   for (const r of L.recs) {
     if (r.kind === "answered") { items.push({ at: r.at, node: () => h("div", "sys", "✓ 답을 받았습니다") }); continue; }
     const isOpen = L.open === r;
-    items.push({ at: r.at, node: () => msgRow({ who: name, label: short(name), at: r.at, kind: r.kind, title: r.title, body: r.body,
-      extra: h("div", "", r.link && !String(r.body ?? "").includes(r.link) ? inline(h("div", "link"), r.link) : null, isOpen ? decisionBox(L, r) : null) }) });
+    items.push({ at: r.at, by: name, node: (hd) => msgRow({ who: name, label: short(name), at: r.at, kind: r.kind, title: r.title, body: r.body,
+      extra: h("div", "", r.link && !String(r.body ?? "").includes(r.link) ? inline(h("div", "link"), r.link) : null, isOpen ? decisionBox(L, r) : null) }, hd) });
   }
   // the person's channel messages that were handed to this leader
   for (const hub of D.hubs.values()) {
     const fw = new Set(hub.filter((r) => r.kind === "fwd" && r.to === name).map((r) => r.pid));
-    if (fw.size) for (const r of hub) if (r.kind === "me" && !r.hc && fw.has(r.pid)) items.push({ at: r.at, node: () => mineRow({ text: r.body, at: r.at, from: "채널에서" }) });
+    if (fw.size) for (const r of hub) if (r.kind === "me" && !r.hc && fw.has(r.pid)) items.push({ at: r.at, by: "me", node: (hd) => mineRow({ text: r.body, at: r.at, from: "채널에서" }, hd) });
   }
-  for (const m of S.mine.filter((x) => x.key === `ag:${name}`)) items.push({ at: m.at, node: () => mineRow(m) });
+  for (const m of S.mine.filter((x) => x.key === `ag:${name}`)) items.push({ at: m.at, by: "me", node: (hd) => mineRow(m, hd) });
   const tl = h("div", "tl", ...timeline(items));
   if (!items.length) tl.append(h("div", "empty", "아직 보고가 없습니다"));
   return h("div", "conv", tl);

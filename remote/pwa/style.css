@@ -1,17 +1,18 @@
-/* Herdr phone app: Slack-like rows for the desk, KakaoTalk-like bubbles for my own words. Light and dark follow the phone. */
+/* Herdr phone app: the desk chat's own neutral palette (CHAT_PALETTE in herdr/mods/inbox/main.js): white or near-black panels,
+   gray text and lines, a near-black (light) or near-white (dark) primary. Slack-like rows for the desk, quiet gray bubbles for my words. */
 :root {
-  --bg: #ffffff; --bg2: #f6f6f8; --card: #ffffff; --fg: #1d1c1d; --mut: #6b6f76; --line: #e6e6ea; --hover: #f2f2f5;
-  --acc: #4a5bd4; --acc-fg: #ffffff; --me: #fee500; --me-fg: #191919;
-  --ok: #1f9d55; --bad: #d93a3a; --warn: #e08a00; --blue: #2f6fe4; --code: #f3f3f6; --shadow: 0 1px 2px rgb(0 0 0 / .06), 0 4px 16px rgb(0 0 0 / .06);
+  --bg: #ffffff; --bg2: #f7f7f8; --card: #f7f7f8; --fg: #24292e; --mut: #5c6066; --dim: #7a7a7a; --line: #e4e4e6; --hover: #f2f2f3;
+  --acc: #24292e; --acc-fg: #ffffff; --me: #ebebec; --me-fg: #24292e;
+  --ok: #2a9d5c; --bad: #d1453b; --warn: #c9822b; --blue: #3a6fd8; --code: #f2f2f3; --shadow: 0 1px 2px rgb(0 0 0 / .05), 0 4px 14px rgb(0 0 0 / .05);
   --font: -apple-system, BlinkMacSystemFont, "Apple SD Gothic Neo", "Pretendard", "Noto Sans KR", "Segoe UI", Roboto, sans-serif;
   --mono: ui-monospace, "SF Mono", Menlo, Consolas, monospace;
   color-scheme: light dark;
 }
 @media (prefers-color-scheme: dark) {
   :root {
-    --bg: #16181d; --bg2: #1c1f25; --card: #20232a; --fg: #e8e9ec; --mut: #9a9ea8; --line: #2c3038; --hover: #23262d;
-    --acc: #7e8cf5; --acc-fg: #10121a; --me: #f5dc2a; --me-fg: #191919;
-    --ok: #46c47e; --bad: #f06a6a; --warn: #f0a63a; --blue: #6c9ef8; --code: #262a32; --shadow: 0 1px 2px rgb(0 0 0 / .3), 0 6px 20px rgb(0 0 0 / .35);
+    --bg: #1a1a1a; --bg2: #202122; --card: #202122; --fg: #e0e4e8; --mut: #b9bdc2; --dim: #9d9d9d; --line: #2e3033; --hover: #2a2b2d;
+    --acc: #e0e4e8; --acc-fg: #1a1a1a; --me: #2e2f32; --me-fg: #e0e4e8;
+    --ok: #4fb37a; --bad: #e0675e; --warn: #d69a4a; --blue: #7aa2e8; --code: #2a2b2d; --shadow: 0 1px 2px rgb(0 0 0 / .3), 0 6px 20px rgb(0 0 0 / .35);
   }
 }
 * { box-sizing: border-box; -webkit-tap-highlight-color: transparent; }
@@ -55,7 +56,7 @@ svg { fill: none; stroke: currentColor; stroke-width: 2; stroke-linecap: round; 
 .row.unread b { font-weight: 800; } .row.unread .pre { color: var(--fg); }
 .hash { flex: none; width: 40px; height: 40px; border-radius: 12px; display: grid; place-items: center; background: var(--bg2); color: var(--mut); font-size: 20px; font-weight: 700; }
 .work { display: inline-flex; align-items: center; gap: 3px; font-size: 12px; color: var(--ok); flex: none; }
-.badge { flex: none; min-width: 20px; height: 20px; padding: 0 6px; border-radius: 99px; background: #ff4b3a; color: #fff; font-size: 11.5px; font-weight: 700; display: grid; place-items: center; }
+.badge { flex: none; min-width: 20px; height: 20px; padding: 0 6px; border-radius: 99px; background: var(--bad); color: #fff; font-size: 11.5px; font-weight: 700; display: grid; place-items: center; }
 .badge.sm { min-width: 16px; height: 16px; font-size: 10px; padding: 0 4px; }
 .wait-card { display: flex; gap: 12px; align-items: flex-start; width: calc(100% - 24px); margin: 4px 12px; padding: 12px; border-radius: 14px;
   background: var(--card); border: 1px solid var(--line); box-shadow: var(--shadow); border-left: 4px solid var(--warn); }
@@ -65,8 +66,9 @@ svg { fill: none; stroke: currentColor; stroke-width: 2; stroke-linecap: round; 
 .empty .big { font-size: 44px; margin-bottom: 8px; }
 
 /* avatars and status dots */
-.av { flex: none; width: 40px; height: 40px; border-radius: 12px; display: grid; place-items: center; color: #fff; font-weight: 750; font-size: 17px;
-  background: hsl(var(--h, 220) 55% 52%); }
+.av { flex: none; width: 40px; height: 40px; border-radius: 10px; display: grid; place-items: center; font-weight: 700; font-size: 16px;
+  color: hsl(var(--h, 220) 42% 40%); background: hsl(var(--h, 220) 40% 50% / .16); }
+@media (prefers-color-scheme: dark) { .av { color: hsl(var(--h, 220) 50% 72%); background: hsl(var(--h, 220) 40% 60% / .18); } }
 .av.sm { width: 26px; height: 26px; border-radius: 8px; font-size: 12px; }
 .av.xs { width: 20px; height: 20px; border-radius: 6px; font-size: 10px; }
 .avw { position: relative; flex: none; display: inline-flex; }
@@ -92,13 +94,19 @@ svg { fill: none; stroke: currentColor; stroke-width: 2; stroke-linecap: round; 
 .day { display: flex; align-items: center; gap: 10px; margin: 14px 16px 6px; color: var(--mut); font-size: 12px; font-weight: 600; }
 .day::before, .day::after { content: ""; flex: 1; height: 1px; background: var(--line); }
 .day span { padding: 2px 10px; border: 1px solid var(--line); border-radius: 99px; background: var(--bg); }
-.msg { display: flex; gap: 10px; padding: 8px 14px; }
-.msg.ask { background: color-mix(in srgb, var(--warn) 7%, transparent); box-shadow: inset 3px 0 0 var(--warn); }
-.mc { flex: 1; min-width: 0; }
-.mh { display: flex; align-items: center; gap: 6px; line-height: 1.3; }
-.mh b { font-weight: 750; }
-.mh time { font-size: 11.5px; color: var(--mut); }
-.mt { font-weight: 650; margin-top: 2px; }
+.msg { display: flex; gap: 10px; padding: 14px 14px 2px; }
+.msg.cont { padding-top: 6px; }
+.msg .av { width: 36px; height: 36px; font-size: 15px; }
+.gut { flex: none; width: 36px; }
+.mc { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 4px; font-size: 14.5px; }
+.mh { display: flex; align-items: baseline; gap: 6px; line-height: 1.3; }
+.mh b { font-weight: 650; font-size: 14px; }
+.mh time, .ch time { font-size: 11.5px; color: var(--dim); }
+.card { background: var(--card); border: 1px solid var(--line); border-radius: 10px; padding: 10px 12px; display: flex; flex-direction: column; gap: 6px; min-width: 0; }
+.card.ask { border-left: 3px solid var(--warn); }
+.ch { display: flex; align-items: center; gap: 6px; }
+.ch:empty { display: none; }
+.mt { font-weight: 700; font-size: 15.5px; line-height: 1.4; }
 .sys { align-self: center; margin: 6px 16px; font-size: 12px; color: var(--mut); background: var(--bg2); padding: 3px 12px; border-radius: 99px; }
 .link { font-size: 13px; margin-top: 4px; }
 
@@ -120,14 +128,15 @@ svg { fill: none; stroke: currentColor; stroke-width: 2; stroke-linecap: round; 
 .more { color: var(--blue); font-size: 13px; font-weight: 600; padding: 4px 0; }
 
 /* my own words: right-hand bubbles */
-.mine { display: flex; justify-content: flex-end; align-items: flex-end; gap: 6px; padding: 3px 12px 3px 56px; }
-.mine .side { display: flex; flex-direction: column; align-items: flex-end; font-size: 10.5px; color: var(--mut); white-space: nowrap; }
+.mine { display: flex; justify-content: flex-end; align-items: flex-end; gap: 6px; padding: 12px 14px 2px 60px; }
+.mine.cont { padding-top: 3px; }
+.mine .side { display: flex; flex-direction: column; align-items: flex-end; font-size: 10.5px; color: var(--dim); white-space: nowrap; }
 .mine .st { color: var(--mut); } .mine .st.bad { color: var(--bad); white-space: normal; text-align: right; max-width: 120px; }
-.bub { background: var(--me); color: var(--me-fg); padding: 8px 12px; border-radius: 16px 4px 16px 16px; max-width: 100%; min-width: 0; }
-.bub a { color: #1a4fb8; } .bub code, .bub pre { background: rgb(0 0 0 / .08); } .bub .att { background: rgb(255 255 255 / .6); border-color: transparent; color: var(--me-fg); }
+.bub { background: var(--me); color: var(--me-fg); padding: 8px 12px; border-radius: 14px 4px 14px 14px; max-width: 100%; min-width: 0; font-size: 14.5px; }
+.bub code, .bub pre { background: rgb(127 127 127 / .14); } .bub .att { background: var(--bg); border-color: var(--line); color: var(--me-fg); }
 .bub .from { font-size: 11px; font-weight: 650; opacity: .6; margin-bottom: 2px; }
 .grp { display: flex; flex-direction: column; }
-.grp .threads, .tl > .threads { justify-content: flex-end; padding: 0 12px 4px 56px; margin-top: 2px; }
+.grp .threads, .tl > .threads { justify-content: flex-end; padding: 0 14px 4px 60px; margin-top: 4px; }
 .thread { display: inline-flex; align-items: center; gap: 6px; padding: 5px 10px 5px 6px; border-radius: 10px; background: var(--card); border: 1px solid var(--line); font-size: 12.5px; }
 .thread b { font-weight: 650; } .thread .n { color: var(--blue); font-weight: 600; } .thread .go { color: var(--mut); font-size: 15px; }
 .thread .avw .dot { width: 9px; height: 9px; }
@@ -136,13 +145,13 @@ svg { fill: none; stroke: currentColor; stroke-width: 2; stroke-linecap: round; 
 .choose { margin-top: 8px; display: flex; flex-direction: column; gap: 8px; }
 .opts { display: flex; flex-direction: column; gap: 6px; }
 .opts .mark { font-weight: 750; color: var(--mut); }
-.opt { display: flex; gap: 8px; align-items: flex-start; padding: 10px 12px; border-radius: 12px; border: 1.5px solid var(--line); background: var(--card); font-size: 14px; }
-.opt b { flex: none; color: var(--acc); }
-.opt.rec { border-color: color-mix(in srgb, var(--acc) 45%, var(--line)); }
-.opt.rec span::after { content: " · 추천"; color: var(--acc); font-size: 12px; font-weight: 700; }
-.opt.on { border-color: var(--acc); background: color-mix(in srgb, var(--acc) 12%, var(--card)); }
+.opt { display: flex; gap: 8px; align-items: flex-start; padding: 10px 12px; border-radius: 8px; border: 1px solid var(--line); background: var(--bg); font-size: 14px; }
+.opt b { flex: none; font-size: 12px; font-weight: 650; color: var(--mut); background: var(--hover); border-radius: 5px; padding: 1px 6px; margin-top: 1px; }
+.opt.rec span::after { content: " · 추천"; color: var(--ok); font-size: 12px; font-weight: 700; }
+.opt.on { border-color: var(--acc); background: color-mix(in srgb, var(--acc) 8%, var(--bg)); }
+.opt.on b { background: var(--acc); color: var(--acc-fg); }
 .opt.wide { justify-content: center; font-weight: 700; border-color: var(--ok); color: var(--ok); }
-.send-choice, .primary { width: 100%; padding: 12px; border-radius: 12px; background: var(--acc); color: var(--acc-fg); font-weight: 700; text-align: center; }
+.send-choice, .primary { width: 100%; padding: 11px; border-radius: 8px; background: var(--acc); color: var(--acc-fg); font-weight: 700; text-align: center; }
 .send-choice:disabled { opacity: .4; }
 .hint { font-size: 12px; color: var(--mut); }
 
