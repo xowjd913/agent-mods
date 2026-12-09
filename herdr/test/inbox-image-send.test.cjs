@@ -26,6 +26,7 @@ const empty = "● Done.\n╭────────────────╮
 const world = ({ send, screen, blocked = false } = {}) => {
   const log = { hc: [], marks: [], say: [], diag: [], notify: 0 };
   const g = {
+    toLead: (r) => Boolean(r?.to && (r.kind === "chat" || r.direct)),
     restartSendResult: I.restartSendResult, inputHas: I.inputHas, PROMPT_LINES: 40,
     hc: async (a) => { log.hc.push(a); if (a[0] === "send") return send; if (a[0] === "read") return screen; return { code: 0, stdout: "", stderr: "" }; },
   };

@@ -156,7 +156,7 @@ const NOT_STARTED = { code: 0, stdout: JSON.stringify({ started: false, status: 
 const TEXT = "안녕 PO";
 const send = async ({ screen, withShow = true }) => {
   const log = { marks: [], say: [], shown: [] };
-  const g = { restartSendResult: I.restartSendResult, inputHas: I.inputHas, PROMPT_LINES: 40, RESTART_REC_MS: 20, SEND_PROOF_BACK_MS: I.SEND_PROOF_BACK_MS, hookProved: I.hookProved, cutHead: I.cutHead,
+  const g = { toLead: (r) => Boolean(r?.to && (r.kind === "chat" || r.direct)), restartSendResult: I.restartSendResult, inputHas: I.inputHas, PROMPT_LINES: 40, RESTART_REC_MS: 20, SEND_PROOF_BACK_MS: I.SEND_PROOF_BACK_MS, hookProved: I.hookProved, cutHead: I.cutHead,
     hc: async (a) => (a[0] === "send" ? NOT_STARTED : { code: 0, stdout: screen, stderr: "" }) };
   const self = {
     ...(() => { const m = methodOf(MAIN, "  deliverByAddress(po, text, c, rec, ok, id) {", "  // Gives the keyboard back after a send").replace(/\n\s*\/\/[^\n]*\s*$/g, ""); const names = Object.keys(g); return new Function(...names, `return ({ ${m} });`)(...names.map((k) => g[k])); })(),

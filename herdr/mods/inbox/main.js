@@ -80,6 +80,7 @@ const ROOM_CLOSED_HINT = "중재자가 꺼져 있습니다. '새 세션 시작'�
 const ROOM_OFF_WHY = "중재자가 꺼져 있어 보낼 수 없습니다";
 const OTHER_TIP = "중재자를 알 수 없는 리더와 보고: 이미 닫힌 리더인데 보고 줄에 po가 없고 그 중재자도 지금 없는 것(이 변경 전에 쓴 보고 줄 등). 여기서는 채팅을 보낼 수 없습니다";
 const CLIP = "답을 클립보드에 담아 중재자 터미널에 붙여 넣고 Enter까지 눌러 보냅니다(중재자가 질문 중이면 붙여 넣기만 합니다). 클립보드 내용이 바뀝니다.";
+const CLIP_LEAD = "답을 클립보드에 담아 리더 터미널에 붙여 넣고 Enter까지 눌러 보냅니다(리더가 질문 중이면 붙여 넣기만 합니다). 클립보드 내용이 바뀝니다.";
 
 // names:begin
 // The names this desk recognizes: which terminals are reporting agents and hubs, the labels it reads, the answer line (the profile, docs/inbox-contract.md
@@ -176,6 +177,9 @@ function findPo(terms, leaderName, address) {
   const parent = leader?.parent ? list.find((t) => t.address === leader.parent) : null;
   return parent && isHubTerm(parent) ? parent.address : null;
 }
+// #275: a record sent into a leader's own terminal: an "@<leader>" chat line, or a card answer of a direct leader (no parent, so no 중재자; rec.direct).
+const toLead = (r) => Boolean(r?.to && (r.kind === "chat" || r.direct));
+const whoGets = (r, po) => (toLead(r) ? `${shortName(r.to)} 리더` : `중재자(${po})`);
 
 
 const SEED_EVERY_MS = 60000; // #200: the session records of already-open sessions are looked for at most this often
@@ -994,7 +998,7 @@ function timeline(room, leaders, says, mine, waits = [], now = 0) {
     turns.push({ pid: x.pid, ms: po.ms, ent: po });
   }
   const recEnt = new Map(); // desk record -> the entry drawn for it
-  for (const x of mine ?? []) if (x.po === room) { const ent = { key: `me|${x.ms}|${x.text}`, who: "me", id: x.id || "", at: Number(x.at ?? x.ms) || 0, ms: Number(x.ms) || 0, ts: x.ts, text: x.text, to: x.to || "", ...(x.tos?.length ? { tos: x.tos } : {}), kind: x.kind || "chat", ...(x.re ? { re: String(x.re) } : {}), status: proven.has(x) ? "sent" : liveStatus(x.status || "sent", x.at ?? x.ms, now), ...(x.imgs?.length ? { imgs: x.imgs } : {}), ...(x.files?.length ? { files: x.files } : {}), ...(fwdOf.get(x)?.length ? { fwd: fwdOf.get(x) } : {}), ...(pidOf.get(x) ? { pid: pidOf.get(x) } : {}) }; out.push(ent); recEnt.set(x, ent); }
+  for (const x of mine ?? []) if (x.po === room) { const ent = { key: `me|${x.ms}|${x.text}`, who: "me", id: x.id || "", at: Number(x.at ?? x.ms) || 0, ms: Number(x.ms) || 0, ts: x.ts, text: x.text, to: x.to || "", ...(x.tos?.length ? { tos: x.tos } : {}), kind: x.kind || "chat", ...(x.direct ? { direct: true } : {}), ...(x.re ? { re: String(x.re) } : {}), status: proven.has(x) ? "sent" : liveStatus(x.status || "sent", x.at ?? x.ms, now), ...(x.imgs?.length ? { imgs: x.imgs } : {}), ...(x.files?.length ? { files: x.files } : {}), ...(fwdOf.get(x)?.length ? { fwd: fwdOf.get(x) } : {}), ...(pidOf.get(x) ? { pid: pidOf.get(x) } : {}) }; out.push(ent); recEnt.set(x, ent); }
   // #260: a card the person already answered is no longer waiting, though the leader's wait label is still set (waitAnswered).
   const lines = out.filter((e) => e.who === "me");
   for (const e of out) if (e.waiting && !e.wait && waitAnswered(e.leader, e.ms, lines)) delete e.waiting;
@@ -1164,7 +1168,7 @@ function chatRecord(rec, status, now = 0, seq = "") {
   if ((!text && !imgs.length && !files.length) || !rec?.po) return null;
   const ms = Number(now) || 0;
   const tos = [...new Set((Array.isArray(rec?.tos) ? rec.tos : []).map((x) => String(x ?? "")).filter(Boolean))].slice(0, 8); // every leader the line names (#58); `to` stays the first
-  return { id: `${ms}-${String(seq ?? "")}`, at: ms, ts: new Date(ms).toISOString(), ms, text, ...(imgs.length ? { imgs } : {}), ...(files.length ? { files } : {}), line: cutHead(cleanText(rec.line ?? text), 4000), to: String(rec.to ?? ""), ...(tos.length > 1 ? { tos } : {}), po: String(rec.po), kind: CHAT_KINDS.includes(rec.kind) ? rec.kind : "chat", ak: String(rec.ak ?? ""), ...(rec.re ? { re: String(rec.re) } : {}), status: CHAT_STATUS.includes(status) ? status : "failed" };
+  return { id: `${ms}-${String(seq ?? "")}`, at: ms, ts: new Date(ms).toISOString(), ms, text, ...(imgs.length ? { imgs } : {}), ...(files.length ? { files } : {}), line: cutHead(cleanText(rec.line ?? text), 4000), to: String(rec.to ?? ""), ...(tos.length > 1 ? { tos } : {}), po: String(rec.po), kind: CHAT_KINDS.includes(rec.kind) ? rec.kind : "chat", ak: String(rec.ak ?? ""), ...(rec.direct ? { direct: true } : {}), ...(rec.re ? { re: String(rec.re) } : {}), status: CHAT_STATUS.includes(status) ? status : "failed" };
 }
 // The list with record `id` set to `status` at `now` (null when there is no such record or it already has it).
 function setChatStatus(list, id, status, now = 0) {
@@ -5355,7 +5359,8 @@ export default class Inbox extends View {
       const s = (this.data?.leaders ?? []).find((l) => l.leader === term.name) ?? (this.data?.leaders ?? []).find((l) => l.terminal === term.address)
         ?? { leader: term.name, terminal: term.address, open: null, ask: null, items: [], last: null };
       const item = s.ask ?? s.open;
-      out.push({ s, term, kind, item, po: findPo(list, term.name, term.address), owner: leaderOwner(list, term.name, term.address, s.po, s.channel), link: labelOf(term, "labelWaitLink") || item?.link || "" });
+      const hub = findPo(list, term.name, term.address), direct = !hub && !term.parent; // #275: a leader with no parent has no 중재자: its answers go to its own terminal
+      out.push({ s, term, kind, item, po: hub ?? (direct ? term.address : null), ...(direct ? { direct } : {}), owner: leaderOwner(list, term.name, term.address, s.po, s.channel), link: labelOf(term, "labelWaitLink") || item?.link || "" });
     }
     return out.sort((a, b) => (b.item?.ms ?? 0) - (a.item?.ms ?? 0));
   }
@@ -5572,7 +5577,8 @@ export default class Inbox extends View {
   // `id`/`opened`: a resend of that record / the second pass after the pane opened (never opens a pane a second time).
   deliver(po, text, c, rec = null, ok = null, id = "", opened = false) {
     text = cleanText(text); // nothing but plain text is pasted into a PO
-    if (!opened && this.opening.has(po)) { this.say(`중재자(${po})의 칸을 여는 중입니다. 열리면 먼저 보낸 글이 자동으로 갑니다.`, true); return "busy"; }
+    const who = whoGets(rec, po);
+    if (!opened && this.opening.has(po)) { this.say(`${who}의 칸을 여는 중입니다. 열리면 먼저 보낸 글이 자동으로 갑니다.`, true); return "busy"; }
     if (!id) id = this.record({ ...rec, line: text }, "sending");
     if (this.mained) return this.deliverByAddress(po, text, c, rec, ok, id); // UI mode: no terminal block is on screen, so there is no pane to focus or paste into
     try {
@@ -5580,32 +5586,33 @@ export default class Inbox extends View {
       if (!this.backs.has(id)) { let fp = ""; try { fp = focused()?.pane ?? ""; } catch {} this.backs.set(id, fp); } // where the keyboard is now: given back after Enter
       const back = this.backs.get(id) ?? "";
       if (!(panes() ?? []).some((p) => p.terminal === po)) {
-        if (opened) { this.mark(id, "nopane"); this.backs.delete(id); this.say(`중재자(${po})의 칸이 열리지 않아 보내지 못했습니다. 말풍선의 '다시 보내기'를 누르세요.`, true); return "nopane"; }
+        if (opened) { this.mark(id, "nopane"); this.backs.delete(id); this.say(`${who}의 칸이 열리지 않아 보내지 못했습니다. 말풍선의 '다시 보내기'를 누르세요.`, true); return "nopane"; }
         run("terminal.keep", { terminal: po }); // finishes in the background
         this.awaitPane(po, text, c, rec, ok, id);
-        this.say(`중재자(${po})에 칸이 없어 여는 중입니다. 열리면 자동으로 보냅니다.`);
+        this.say(`${who}에 칸이 없어 여는 중입니다. 열리면 자동으로 보냅니다.`);
         return "opening";
       }
       const blocked = this.isBlocked(po); // a prompt waits there: Enter would answer it
       keysAway(); // #233: the shell must not take the keyboard back in the middle of the paste
       run("pane.focus", { terminal: po }); // terminal.paste has no terminal argument: it pastes into the focused terminal
       try { run("terminal.paste", {}); }
-      catch { this.mark(id, "failed"); this.restore(back, c, id); this.say(`중재자(${po})에 붙여 넣지 못해 보내지 않았습니다. 말풍선의 '다시 보내기'를 누르세요.`, true); return "failed"; }
-      if (blocked) { this.mark(id, "held"); this.restore(back, c, id, PASTE_SETTLE_MS); this.say(`중재자(${po})가 질문에 답을 기다리는 중이라 붙여 넣기만 했습니다. 아래 질문에 먼저 답하세요.`); return "held"; }
+      catch { this.mark(id, "failed"); this.restore(back, c, id); this.say(`${who}에 붙여 넣지 못해 보내지 않았습니다. 말풍선의 '다시 보내기'를 누르세요.`, true); return "failed"; }
+      if (blocked) { this.mark(id, "held"); this.restore(back, c, id, PASTE_SETTLE_MS); this.say(`${who}가 질문에 답을 기다리는 중이라 붙여 넣기만 했습니다. 아래 질문에 먼저 답하세요.`); return "held"; }
       this.submitPo(po, c, PASTE_SETTLE_MS + Math.min(600, Math.floor(String(text).length / 2)), back, id); // a longer paste gets longer to land
-      this.say(`중재자(${po})에 보냈습니다.`);
+      this.say(`${who}에 보냈습니다.`);
       return "sent";
     } catch (e) { this.mark(id, "failed"); this.backs.delete(id); throw e; }
   }
 
   // A send to a PO with no pane: the pane is opening. Polls for it (PANE_POLL_MS, up to PANE_WAIT_MS) and delivers once, or gives up with "nopane".
   awaitPane(po, text, c, rec, ok, id) {
+    const who = whoGets(rec, po);
     this.opening.add(po);
     this.mark(id, "opening");
     const t0 = Date.now();
     const giveUp = (cx) => {
       this.opening.delete(po); this.backs.delete(id); this.mark(id, "nopane");
-      this.say(`중재자(${po})의 칸이 열리지 않아 보내지 못했습니다. 말풍선의 '다시 보내기'를 누르세요.`, true);
+      this.say(`${who}의 칸이 열리지 않아 보내지 못했습니다. 말풍선의 '다시 보내기'를 누르세요.`, true);
       this.noteReq?.("send"); try { cx.notify(); } catch {}
     };
     const poll = (cx) => {
@@ -5635,7 +5642,7 @@ export default class Inbox extends View {
   //   "failed"   the PO is on a prompt (`hc send` would refuse; --force is never used): nothing sent
   // One send per PO at a time (`opening`, same guard as the pane path). Real-app behavior of a hidden terminal is unverified (see docs/mods/inbox.md).
   deliverByAddress(po, text, c, rec, ok, id) {
-    const lead = rec?.kind === "chat" && rec?.to ? rec.to : ""; // #226: a send to a leader's own terminal names that leader (and never uses the room's 중재자 hook)
+    const lead = toLead(rec) ? rec.to : ""; // #226: a send to a leader's own terminal names that leader (and never uses the room's 중재자 hook)
     const who = lead ? shortName(lead) : `중재자(${po})`, dat = lead ? `${who}에게` : `${who}에`;
     if (this.isBlocked(po)) {
       this.mark(id, "failed");
@@ -5746,7 +5753,7 @@ export default class Inbox extends View {
   // #226: a chat line that names a leader was sent into that leader's own terminal (no PO relay), so a resend / Enter goes there; other records (an answer ...) still go to the PO.
   recordPo(r) {
     const list = this.liveTerms();
-    if (r.to && r.kind === "chat") return chatTarget(list, [r.to], r.po).po;
+    if (toLead(r)) return chatTarget(list, [r.to], r.po).po;
     return (r.to ? findPo(list, r.to) : null) || chatTarget(list, [], r.po).po;
   }
   recordActs(r, po, now = Date.now()) {
@@ -5761,7 +5768,7 @@ export default class Inbox extends View {
     if (!r) return;
     const po = this.recordPo(r);
     if (!this.recordActs(r, po).includes("resend")) return;
-    if (!po) { this.say(r.to && r.kind === "chat" ? `${shortName(r.to)} 리더가 열려 있지 않아 보내지 못했습니다.` : NO_PO(), true); c.notify(); return; }
+    if (!po) { this.say(toLead(r) ? `${shortName(r.to)} 리더가 열려 있지 않아 보내지 못했습니다.` : NO_PO(), true); c.notify(); return; }
     const before = r.status;
     if (bangCommand(r.line || r.text) !== null) { this.resendBang(id, c, po, r, before); return; }
     this.mark(id, "sending");
@@ -5802,8 +5809,8 @@ export default class Inbox extends View {
     if (!r) return;
     const po = this.recordPo(r);
     if (!this.recordActs(r, po).includes("enter")) return;
-    const who = r.to && r.kind === "chat" ? `${shortName(r.to)} 리더` : `중재자(${po})`; // #226: a line sent straight to a leader
-    if (!po) { this.say(r.to && r.kind === "chat" ? `${shortName(r.to)} 리더가 열려 있지 않아 Enter를 누르지 못했습니다.` : NO_PO(), true); c.notify(); return; }
+    const who = whoGets(r, po); // #226: a line sent straight to a leader
+    if (!po) { this.say(toLead(r) ? `${shortName(r.to)} 리더가 열려 있지 않아 Enter를 누르지 못했습니다.` : NO_PO(), true); c.notify(); return; }
     if (this.isBlocked(po)) { this.say(`${who}가 지금 질문 중이라 Enter를 누르지 않았습니다. 질문에 먼저 답하세요.`, true); c.notify(); return; }
     const before = r.status;
     const back = (st, msg) => { this.mark(id, st); if (msg) this.say(msg, true); try { c.notify(); } catch {} };
@@ -6598,9 +6605,10 @@ export default class Inbox extends View {
     if (!po) { this.say(NO_PO(), true); cx.notify(); return; }
     try {
       // The PO reads a picture or file from its file: each path goes in the answer as a line it can open with the Read tool (as the PO box does).
-      const line = [answerLine(a.kind, a.s.leader, body || (att.files.length && !att.imgs.length ? "(file only)" : "(picture only)"), a.link), ...att.lines].join("\n");
+      const said = body || (att.files.length && !att.imgs.length ? "(file only)" : "(picture only)");
+      const line = [a.direct ? `@${a.s.leader} ${said}` : answerLine(a.kind, a.s.leader, said, a.link), ...att.lines].join("\n"); // #275: a direct leader gets the line the chat box would send ("@<leader> text")
       const sent = { text: body, imgs: pics.map((x) => x.path) }; // the paths of both kinds: clearBox drops exactly these
-      const r = this.deliver(po, line, cx, { text: body, imgs: att.imgs.map((x) => x.path), ...(att.files.length ? { files: att.files.map((x) => x.path) } : {}), to: a.s.leader, po: a.owner, kind, ak: this.askKey(a) }, (r2) => { this.clearBox(a, r2, sent); });
+      const r = this.deliver(po, line, cx, { text: body, imgs: att.imgs.map((x) => x.path), ...(att.files.length ? { files: att.files.map((x) => x.path) } : {}), to: a.s.leader, po: a.owner, kind, ak: this.askKey(a), ...(a.direct ? { direct: true } : {}) }, (r2) => { this.clearBox(a, r2, sent); });
       if (r === "sent" || r === "held") this.clearBox(a, r, sent);
     } catch (e) { this.say(`붙여 넣지 못했습니다: ${cutHead(String(e?.message ?? e), 160)}`, true); }
     cx.notify();
@@ -9098,7 +9106,7 @@ export default class Inbox extends View {
       if (!a.po) return el.opacity(0.5).tooltip(NO_PO()).on_mouse_down("left", stop);
       if (!live) return el;
       return el.cursor_pointer().on_mouse_down("left", stop).hover((x) => x.bg(accent + "26"))
-        .tooltip(multi ? `${g.label}번 질문에 ${o.n}안을 고릅니다. 모든 질문을 고르면 한 번에 보냅니다` : `누르면 "${o.n}안 선택"을 중재자에 보냅니다`)
+        .tooltip(multi ? `${g.label}번 질문에 ${o.n}안을 고릅니다. 모든 질문을 고르면 한 번에 보냅니다` : `누르면 "${o.n}안 선택"을 ${a?.direct ? "리더" : "중재자"}에 보냅니다`)
         .on_click((_e, c) => (multi ? this.pickGroup(a, groups, g.label, o.n, c) : this.send(a, `${o.n}안 선택`, c, "choice")));
     };
     const out = v_flex().min_w(0).gap(8);
@@ -9160,6 +9168,7 @@ export default class Inbox extends View {
     const { s, kind, item, link } = a;
     const writing = this.writing === s.leader;
     const done = this.sentOf(a);
+    const gets = a.direct ? "리더" : "중재자"; // #275
     const view = kind === "decision" ? decisionView(item?.body) : null; // #152: the bubble's option cards take the buttons' place
     const groups = kind === "decision" ? decisionGroups(item?.body) : []; // several questions (#76): one button row per question
     const opts = kind === "decision" && !groups.length ? decisionOptions(item?.body) : { options: [], recommended: 0 }; // once: the chips and the recommended one read the same list
@@ -9176,11 +9185,11 @@ export default class Inbox extends View {
       .children(hint.lines.map((x, i) => div().id(`hint-${s.leader}-${i}`).min_w(0).text_size(fz(12)).text_color(t.foreground).child(x)))
       .child(h_flex().gap(6).items_center().flex_wrap()
         .when(Boolean(link) && link !== item?.link, (el) => el.child(this.button(t, `link-${s.leader}`, "링크 열기", (c) => openUrl(link, c))))
-        .children(kind === "decision" && !view ? opts.options.map((n) => this.button(t, `opt-${s.leader}-${n}`, `${n}안 선택${n === opts.recommended ? " (추천)" : ""}`, (c) => this.send(a, `${n}안 선택`, c, "choice"), { primary: n === opts.recommended, disabled: a.po ? "" : NO_PO(), tip: CLIP })) : [])
-        .children(hint.answers.map((w, i) => this.button(t, `ans-${s.leader}-${i}`, w, (c) => this.send(a, w, c, "choice"), { primary: w === hint.recommended, disabled: a.po ? "" : NO_PO(), tip: CLIP })))
-        .when(kind === "verify", (el) => el.child(this.button(t, `ok-${s.leader}`, "확인 완료", (c) => this.send(a, "확인 완료", c, "verify"), { primary: true, disabled: a.po ? "" : NO_PO(), tip: CLIP })))
+        .children(kind === "decision" && !view ? opts.options.map((n) => this.button(t, `opt-${s.leader}-${n}`, `${n}안 선택${n === opts.recommended ? " (추천)" : ""}`, (c) => this.send(a, `${n}안 선택`, c, "choice"), { primary: n === opts.recommended, disabled: a.po ? "" : NO_PO(), tip: a.direct ? CLIP_LEAD : CLIP })) : [])
+        .children(hint.answers.map((w, i) => this.button(t, `ans-${s.leader}-${i}`, w, (c) => this.send(a, w, c, "choice"), { primary: w === hint.recommended, disabled: a.po ? "" : NO_PO(), tip: a.direct ? CLIP_LEAD : CLIP })))
+        .when(kind === "verify", (el) => el.child(this.button(t, `ok-${s.leader}`, "확인 완료", (c) => this.send(a, "확인 완료", c, "verify"), { primary: true, disabled: a.po ? "" : NO_PO(), tip: a.direct ? CLIP_LEAD : CLIP })))
         .child(this.button(t, `write-${s.leader}`, writing ? "닫기" : "답 쓰기", (c) => { this.writing = writing ? null : s.leader; if (!writing) this.box(s.leader, c); this.reveal(this.spot(s, item)); c.notify(); }, { disabled: a.po ? "" : NO_PO() }))
-        .child(div().text_size(fz(11)).text_color(done === "sent" ? t.working : done === "held" ? t.blocked : t.dim).child(done === "sent" ? "중재자에 보냄 — 리더가 받으면 사라집니다" : done === "held" ? (this.isBlocked(a.po) ? "중재자에 넣음 — 중재자가 질문 중입니다. 방의 질문에 먼저 답하세요" : "중재자에 넣음 — 말풍선의 'Enter 누르기'로 보내세요") : "누르면 중재자에 바로 보내고, 리더가 받으면 사라집니다")));
+        .child(div().text_size(fz(11)).text_color(done === "sent" ? t.working : done === "held" ? t.blocked : t.dim).child(done === "sent" ? `${gets}에 보냄 — 리더가 받으면 사라집니다` : done === "held" ? (this.isBlocked(a.po) ? `${gets}에 넣음 — ${gets}가 질문 중입니다. ${a.direct ? "리더 터미널의" : "방의"} 질문에 먼저 답하세요` : `${gets}에 넣음 — 말풍선의 'Enter 누르기'로 보내세요`) : `누르면 ${gets}에 바로 보내고, 리더가 받으면 사라집니다`)));
     if (!a.po) box.child(div().text_size(fz(11)).text_color(t.dim).child(NO_PO()));
     if (writing) {
       const input = this.box(s.leader, cx);
@@ -9190,9 +9199,9 @@ export default class Inbox extends View {
       box.child(h_flex().id(`reply-${s.leader}`).gap(6).items_center()
         .on_key_down((e, c) => this.answerKey(s.leader, e, c))
         .on_drop((ev, c) => { try { c.stop_propagation(); } catch {} return this.dropPics(ev?.paths, c, s.leader); }) // this answer box only, not also the room box behind it
-        .child(this.button(t, `attach-${s.leader}`, "그림·파일 붙이기", (c) => { this.pickPics(c, s.leader); }, { tip: "그림이나 다른 파일(PDF·문서·로그 등, 20 MB까지)을 골라 붙입니다. Cmd+V로 붙여넣거나 채팅 화면 어디에든 끌어다 놓아도 됩니다. 보내면 중재자가 파일을 열어 봅니다" }))
+        .child(this.button(t, `attach-${s.leader}`, "그림·파일 붙이기", (c) => { this.pickPics(c, s.leader); }, { tip: `그림이나 다른 파일(PDF·문서·로그 등, 20 MB까지)을 골라 붙입니다. Cmd+V로 붙여넣거나 채팅 화면 어디에든 끌어다 놓아도 됩니다. 보내면 ${gets}가 파일을 열어 봅니다` }))
         .child(div().flex_1().min_w(0).on_mouse_down("left", stop).child(Textarea.new(input).min_h(fz(30)).px(10).py(5).rounded(8).border(1).border_color(t.input).bg(t.background).text_size(fz(12.5)).text_color(t.foreground)))
-        .child(this.button(t, `send-${s.leader}`, "보내기", (c) => this.send(a, input.value(), c), { primary: true, disabled: a.po ? "" : NO_PO(), tip: CLIP })));
+        .child(this.button(t, `send-${s.leader}`, "보내기", (c) => this.send(a, input.value(), c), { primary: true, disabled: a.po ? "" : NO_PO(), tip: a.direct ? CLIP_LEAD : CLIP })));
     }
     return box;
   }
@@ -9599,7 +9608,7 @@ export default class Inbox extends View {
       const note = mineNote(e.status, blockedNow, age);
       const bad = e.status === "nopane" || e.status === "failed" || e.status === "noenter" || e.status === "gone" || (e.status === "held" && !blockedNow);
       const acts = mineActs(e.status, blockedNow, age);
-      const dst = e.to && (e.kind ?? "chat") === "chat" ? `${shortName(e.to)} 리더` : "중재자"; // #226: a direct chat bubble went to the leader
+      const dst = toLead(e) ? `${shortName(e.to)} 리더` : "중재자"; // #226: a direct chat bubble went to the leader
       const ACT = { resend: ["다시 보내기", `같은 글을 같은 ${dst}에게 다시 보냅니다(말풍선은 늘지 않습니다)`, (c) => this.resend(e.id, c)], delete: ["삭제", "보내지 못한 이 말풍선을 채팅에서 지웁니다(되돌릴 수 없습니다)", (c) => this.discard(e.id, c)], enter: ["Enter 누르기", `${dst}의 입력창에 보낸 글이 아직 있는지 확인한 뒤 Enter만 누릅니다(질문 중이면 누르지 않습니다)`, (c) => this.enterNow(e.id, c)] };
       const root = this.data?.root ?? "";
       const bp = bubbleParts(e.text, e.imgs, root, e.files);
