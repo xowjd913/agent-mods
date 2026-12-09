@@ -712,6 +712,16 @@ function seenMap(sh, channels = [], own = {}) {
 // Direct messages the person typed at the desk (its CHAT_KEY records with direct: true), for the phone to show as its own sent bubbles
 // "데스크톱에서": the last DESK_DIRECT_MAX, only known fields. Channel messages are not here: they reach the phone as the hub's "me" lines.
 const DESK_DIRECT_MAX = 100;
+// #327 the desk's Claude usage line for the phone ({t:"usage", list}): the same files and parsing as the desk (inbox.cjs usageLine), file reads only.
+// One entry per logged-in account ({name, selected, state, rows:[{label, percent, resetsAt}]}); folders and file names never leave the desktop.
+function usageInfo(home = os.homedir(), now = Date.now()) {
+  const d = desk(), rd = (f) => { try { return fs.readFileSync(f, "utf8"); } catch { return null; } };
+  const raw = rd(path.join(home, d.USAGE_FILE)), accts = d.usageAccounts(rd(path.join(home, d.USAGE_STORE)), home);
+  if (!accts.length) { const rows = d.parseUsage(raw, now); return [{ name: "Claude", selected: true, state: rows ? "ok" : "none", rows }]; }
+  const logins = d.usageLogins(rd(path.join(home, d.USAGE_LOGIN_CACHE)));
+  return accts.map((a) => d.usageSegment(a, a.id ? rd(path.join(a.dir, "usage-limits.json")) : raw, logins, now))
+    .map((g) => ({ name: g.name, selected: g.selected, state: g.state, rows: g.rows }));
+}
 function deskDirect(sh, n = DESK_DIRECT_MAX) {
   const l = Array.isArray(sh?.[CHAT_KEY]) ? sh[CHAT_KEY] : [];
   const out = [];
@@ -933,6 +943,16 @@ async function run() {
     } catch (e) { logErr("desk state:", e.message); }
   };
   setInterval(() => deskTick(false), 2000).unref?.();
+  // #327 the usage numbers: checked every 30 s (the status line rewrites the file about once a minute), sent when they change
+  let useSig = "";
+  const usageTick = (force) => {
+    if (ws?.readyState !== 1) return;
+    try {
+      const list = usageInfo(), sig = JSON.stringify(list);
+      if (force || sig !== useSig) { useSig = sig; send({ t: "usage", list, at: Date.now() }, false); }
+    } catch (e) { logErr("usage:", e.message); }
+  };
+  setInterval(() => usageTick(false), 30000).unref?.();
 
   const onPhone = async (m) => {
     if (m?.t === "sync") {
@@ -941,6 +961,7 @@ async function run() {
       liveTick(true);
       reactTick(true);
       deskTick(true);
+      usageTick(true);
       for (const f of batches(recent.filter((r) => tsMs(r.rec.ts) > since))) send(f, false);
     } else if (m?.t === "react") {
       const op = appendRemoteReact(dir, { k: m.k, e: m.e, on: m.on });
@@ -1033,6 +1054,7 @@ async function run() {
       refresh(true);
       reactTick(true); // the phone gets the person's emoji again after a reconnect
       deskTick(true);
+      usageTick(true);
     };
     // Frames are opened one at a time in arrival order: decrypts run on a thread pool and may finish out of order, and the
     // channel's replay check (monotonic) would then drop the earlier frame. Handling is not awaited, so a slow reply does not hold up file chunks.
@@ -1146,7 +1168,7 @@ async function status(opts) {
 }
 
 module.exports = { appendRemoteReact, myReacts, rxOf, hubMeRx, readShared, Tail, State, Uploads, toRecord, liveState, stepOf, deliver, appendRemoteSent, configMoved, answerLine, loadNames, readChannels, readRoster, readLeaderNames, batches, cleanText, SAFE_TERM, SAFE_AGENT, CHUNK_MAX,
-  stripAnsi, screenLines, findTerm, phoneStop, phoneScreen, phonePrompt, phonePkey, phoneEnter, phoneTwrite, twriteAck, TWRITE_KEYS, readOlder, olderOf, searchInbox, searchSnip, writeSeen, readSeenFile, seenMap, deskDirect, readImage, imageFrames, rememberEnter,
+  stripAnsi, screenLines, findTerm, phoneStop, phoneScreen, phonePrompt, phonePkey, phoneEnter, phoneTwrite, twriteAck, TWRITE_KEYS, readOlder, olderOf, searchInbox, searchSnip, writeSeen, readSeenFile, seenMap, deskDirect, usageInfo, readImage, imageFrames, rememberEnter,
   shouldNotify, deskUrl, takeLock, releaseLock, lockHolder, plistXml, launchEnv, launchPaths, install, uninstall, status, LABEL };
 
 if (require.main === module) {
