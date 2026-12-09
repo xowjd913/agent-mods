@@ -148,6 +148,7 @@ function batches(list, max = BATCH_BYTES) {
 class Uploads {
   constructor(root = appHome()) { this.root = root; this.parts = new Map(); this.done = new Map(); }
   sweep(now = Date.now()) { for (const m of [this.parts, this.done]) for (const [k, v] of m) if (now - v.at > UPLOAD_TTL_MS) m.delete(k); }
+  drop(fid) { this.parts.delete(String(fid ?? "")); } // the phone gave up on this upload: free its slot now
   // -> null (more parts to come) | {fid, ok, msg}
   add(m, now = Date.now()) {
     this.sweep(now);
@@ -306,6 +307,8 @@ async function run() {
     } else if (m?.t === "file") {
       const res = uploads.add(m);
       if (res) { if (!res.ok) console.log(`file ${res.fid}: ${res.msg}`); send({ t: "fileack", ...res }, false); }
+    } else if (m?.t === "filedrop") {
+      uploads.drop(m.fid);
     } else if (m?.t === "reply") {
       const fids = Array.isArray(m.files) ? m.files.slice(0, MAX_FILES_PER_REPLY + 1) : [];
       let res;
@@ -320,6 +323,7 @@ async function run() {
     }
   };
 
+  let inbound = Promise.resolve();
   const connect = () => {
     ws = new WebSocket(url);
     ws.onopen = () => {
@@ -328,10 +332,13 @@ async function run() {
       for (const r of pending.splice(0)) send({ t: "rec", ...r }, true); // a phone that connects later gets these from the relay's buffer
       refresh(true);
     };
-    ws.onmessage = async (ev) => {
+    // Frames are opened one at a time in arrival order: decrypts run on a thread pool and may finish out of order, and the
+    // channel's replay check (monotonic) would then drop the earlier frame. Handling is not awaited, so a slow reply does not hold up file chunks.
+    ws.onmessage = (ev) => {
       if (typeof ev.data !== "string" || ev.data.includes('"type":"presence"')) return;
-      let m; try { m = await ch.open(ev.data); } catch (e) { console.error("dropped frame:", e.message); return; }
-      await onPhone(m).catch((e) => console.error("phone message:", e.message));
+      inbound = inbound.then(() => ch.open(ev.data)).then(
+        (m) => { onPhone(m).catch((e) => console.error("phone message:", e.message)); },
+        (e) => console.error("dropped frame:", e.message));
     };
     ws.onclose = () => { const wait = Math.min(30000, 1000 * 2 ** Math.min(tries++, 5)) + Math.random() * 500; console.log(`disconnected, retry in ${Math.round(wait / 1000)}s`); clearTimeout(timer); timer = setTimeout(connect, wait); };
     ws.onerror = () => {};

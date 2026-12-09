@@ -66,12 +66,13 @@ let persistT = null;
 function persistSoon() {
   clearTimeout(persistT);
   persistT = setTimeout(() => {
-    let keep = S.recs.slice(-700).map(({ agent, file, at, ...rec }) => ({ agent, file, rec: { ...rec, body: rec.body?.slice(0, 6000) } }));
-    while (keep.length && !save(K.recs, keep)) keep = keep.slice(Math.floor(keep.length / 2));
+    // sent messages first, so the record cache below can never crowd them out of the storage quota
     S.mine = S.mine.slice(-200);
     // keep picture thumbnails only on the newest 30 messages so local storage stays small
     S.mine.slice(0, -30).forEach((m) => m.files?.forEach((f) => delete f.thumb));
     if (!save(K.mine, S.mine)) { S.mine.forEach((m) => m.files?.forEach((f) => delete f.thumb)); save(K.mine, S.mine); }
+    let keep = S.recs.slice(-400).map(({ agent, file, at, ...rec }) => ({ agent, file, rec: { ...rec, body: rec.body?.slice(0, 4000) } }));
+    while (keep.length && !save(K.recs, keep)) keep = keep.slice(Math.floor(keep.length / 2));
   }, 400);
 }
 addRecs(load(K.recs, []));
@@ -567,7 +568,7 @@ async function send(target, raw, files) {
       fids.push(await upload(files[i].f, (p) => { m.status = `올리는 중 ${files.length > 1 ? `${i + 1}/${files.length} ` : ""}${Math.round(p * 100)}%`; render(); }));
     }
     m.status = "보내는 중"; render();
-    const res = await request({ t: "reply", id: m.id, ...(target.hub ? { hub: target.hub } : { agent: target.agent }), text: t, files: fids }, "ack", m.id, 30000);
+    const res = await request({ t: "reply", id: m.id, ...(target.hub ? { hub: target.hub } : { agent: target.agent }), text: t, files: fids }, "ack", m.id, 300000); // the desk may try hc up to 3 times (90 s each)
     m.status = res.ok ? "전달됨" : `실패: ${res.msg}`; m.failed = !res.ok;
   } catch (e) { m.status = `실패: ${e.message}`; m.failed = true; }
   finally { for (const x of files) if (x.url) URL.revokeObjectURL(x.url); }
@@ -614,8 +615,8 @@ async function upload(f, progress) {
       await post({ t: "file", fid, name, mime, i, n, data: b64(buf.subarray(i * CHUNK, (i + 1) * CHUNK)) });
       progress((i + 1) / n);
     }
-  } catch (e) { done.catch(() => {}); throw e; }
-  const res = await done;
+  } catch (e) { done.catch(() => {}); post({ t: "filedrop", fid }).catch(() => {}); throw e; }
+  const res = await done.catch((e) => { post({ t: "filedrop", fid }).catch(() => {}); throw e; });
   if (!res.ok) throw new Error(`${name}: ${res.msg}`);
   return fid;
 }
