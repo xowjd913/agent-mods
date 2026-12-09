@@ -224,19 +224,20 @@ function derive(d = A) {
   // the card itself keeps its buttons (L.ask) until the leader closes it or asks again: a chat line ends the 답 기다림 only
   for (const L of leaders.values()) { L.ask = L.open; if (L.open && (toAt.get(L.name) ?? 0) > L.open.at) L.open = null; }
   for (const c of channels.values()) for (const n of c.leaders) { const r = leaders.get(n)?.last; if (r && (!c.last || r.at > c.last.at)) c.last = r; }
-  const ans = new Map(), hcSays = new Map(), placed = new Set();
+  const ans = new Map(), hcSays = new Map(), placed = new Set(), hcPlaced = new Set(); // hcPlaced: says shown in a leader's thread
   for (const hub of hubs.values()) {
     const p = pairSays(hub);
     for (const [say, me] of p.ans) { (ans.get(me) ?? ans.set(me, []).get(me)).push(say); placed.add(say); }
     // a reply to a leader's <hc> goes to that leader's thread when it is a leader of this desktop (a bare terminal id stays in the channel)
-    for (const [say, from] of p.hcFrom) if (leaders.get(from)?.recs.length) { (hcSays.get(from) ?? hcSays.set(from, []).get(from)).push(say); placed.add(say); }
+    for (const [say, from] of p.hcFrom) if (leaders.get(from)?.recs.length) { (hcSays.get(from) ?? hcSays.set(from, []).get(from)).push(say); placed.add(say); hcPlaced.add(say); }
   }
+  // #324 every 중재자 bubble in the channel (not one shown in a leader's thread) can start a thread, answers to the person's lines too.
   // #324 the 중재자 bubble threads: which `me` lines are replies in a bubble's thread (by their context line), per hub
   const pthOf = new Map(), pthBy = new Map();
-  for (const hub of hubs.values()) { const t = poThreads(hub, placed); for (const [k, v] of t.of) pthOf.set(k, v); for (const [k, v] of t.byRoot) pthBy.set(k, v); }
+  for (const hub of hubs.values()) { const t = poThreads(hub, hcPlaced); for (const [k, v] of t.of) pthOf.set(k, v); for (const [k, v] of t.byRoot) pthBy.set(k, v); }
   const lastFwd = new Map(); // #329 per hub and leader, the newest hand-over: the desk shows one thread row per leader, so the chip sits there only
   for (const [po, hub] of hubs) for (const r of hub) if (r.kind === "fwd") lastFwd.set(`${po}|${r.to}`, r);
-  const D = { channels, leaders, hubs, ans, hcSays, placed, lastFwd, pthOf, pthBy };
+  const D = { channels, leaders, hubs, ans, hcSays, placed, hcPlaced, lastFwd, pthOf, pthBy };
   D.rx = reactions(d, D, reacts);
   return D;
 }
@@ -1224,7 +1225,7 @@ function chanView(D, id) {
         const row = mineRow({ text: r.body, at: r.at, rx: r.rx }, hd, rxRow(D, r)), ex = threadChips(att, D);
         if (!ex && !rep.length) return row;
         // the 중재자's answer right under the line it answers, before any later message (the desk puts it in that line's thread)
-        return h("div", "grp", row, ...rep.map((s, i) => msgRow({ who: "중재자", label: "중재자", at: s.at, body: s.body, rk: rxKeyOf(s), rxEl: rxRow(D, s, rxKeyOf(s), true) }, i === 0)), ex);
+        return h("div", "grp", row, ...rep.flatMap((s, i) => [msgRow({ who: "중재자", label: "중재자", at: s.at, body: s.body, rk: rxKeyOf(s), rxEl: rxRow(D, s, rxKeyOf(s), true) }, i === 0), poThreadChip(D, id, s)]), ex);
       } });
     } else if (r.kind === "say" && !D.placed.has(r)) items.push({ at: r.at, by: "po", node: (hd) => h("div", "grp", msgRow({ who: "중재자", label: "중재자", at: r.at, body: r.body, rk: rxKeyOf(r), rxEl: rxRow(D, r, rxKeyOf(r), true) }, hd), poThreadChip(D, id, r)) });
   }
@@ -1256,7 +1257,7 @@ function poThreadChip(D, id, r) {
 // that the hub has not written back yet. The composer under it sends thread replies (the bridge adds the context line).
 function poRootOf(D, v) {
   const c = D.channels.get(v.id);
-  return (D.hubs.get(c?.hub) ?? []).find((r) => r.kind === "say" && !D.placed.has(r) && poRootId(r) === v.root) ?? null;
+  return (D.hubs.get(c?.hub) ?? []).find((r) => r.kind === "say" && !D.hcPlaced.has(r) && poRootId(r) === v.root) ?? null;
 }
 function pthreadView(D, v) {
   const root = poRootOf(D, v), items = [];
