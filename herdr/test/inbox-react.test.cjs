@@ -288,3 +288,76 @@ test("reactModel·reactWork·reactToggle·reactMine·rxKey: main.js의 chat 블�
   };
   assert.equal(grab("main.js"), grab("inbox.cjs"));
 });
+
+// ---- #289: reactions set on the phone (remote/react.jsonl, SET ops) applied to the desk's own list
+const rop = (ms, k, e, on, o = {}) => ({ v: 1, id: `x-${ms}-1`, ms, k, e, on, src: "phone", ...o });
+const reactDir = (lines) => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "inbox-rx-phone-"));
+  if (lines) {
+    fs.mkdirSync(path.join(dir, I.REMOTE_SENT_DIR));
+    fs.writeFileSync(path.join(dir, I.REMOTE_SENT_DIR, I.REMOTE_REACT_FILE), lines.join("\n") + "\n");
+  }
+  return dir;
+};
+
+test("readRemoteReact: 올바른 줄만, 같은 id는 처음 것, ms 순으로 읽고 파일이 없으면 빈 목록", () => {
+  const dir = reactDir([
+    JSON.stringify(rop(30, "m:1", "👍", true)),
+    JSON.stringify(rop(10, "m:2", "❤️", false)),
+    JSON.stringify(rop(30, "m:9", "🎉", true)), // same id x-30-1: the first one stays
+    JSON.stringify(rop(40, "m:1", "🔥", true)), // emoji outside REACT_SET
+    JSON.stringify(rop(41, "", "👍", true)),
+    JSON.stringify(rop(42, "k".repeat(81), "👍", true)),
+    JSON.stringify(rop(43, "m:1", "👍", "yes")),
+    JSON.stringify(rop(0, "m:1", "👍", true)),
+    JSON.stringify(rop(44, "m:1", "👍", true, { ms: "44" })),
+    JSON.stringify(rop(45, "m:1", "👍", true, { v: 2 })),
+    JSON.stringify(rop(46, "m:1", "👍", true, { id: "" })),
+    "{broken",
+    JSON.stringify(rop(50, "k".repeat(80), "🙏", true)),
+  ]);
+  assert.deepEqual(I.readRemoteReact(dir).map((o) => [o.ms, o.k.length, o.e, o.on]), [[10, 3, "❤️", false], [30, 3, "👍", true], [50, 80, "🙏", true]]);
+  assert.deepEqual(I.readRemoteReact(reactDir()), []);
+  assert.deepEqual(I.collect(dir).remoteReact.length, 3);
+  assert.deepEqual(I.collect(reactDir()).remoteReact, []);
+});
+
+test("readRemoteReact: 마지막 REMOTE_REACT_MAX개만", () => {
+  const n = I.REMOTE_REACT_MAX + 20;
+  const out = I.readRemoteReact(reactDir(Array.from({ length: n }, (_, i) => JSON.stringify(rop(i + 1, `m:${i}`, "👍", true)))));
+  assert.equal(out.length, I.REMOTE_REACT_MAX);
+  assert.equal(out[0].ms, 21);
+  assert.equal(out.at(-1).ms, n);
+});
+
+test("reactApplyPhone: on은 붙이고 off는 떼며, 이미 그 상태면 그대로, mark는 본 것 중 가장 새 ms", () => {
+  const ops = [rop(20, "m:1", "👍", true), rop(10, "m:1", "❤️", true), rop(30, "m:2", "✅", true), rop(40, "m:1", "❤️", false)];
+  const r = I.reactApplyPhone([], ops, 0);
+  assert.deepEqual(I.reactMine(r.list), { "m:1": ["👍"], "m:2": ["✅"] });
+  assert.equal(r.mark, 40);
+  // the same ops again past the mark: nothing (same list, same mark)
+  const again = I.reactApplyPhone(r.list, ops, r.mark);
+  assert.equal(again.list, r.list);
+  assert.equal(again.mark, 40);
+  // re-applied with no mark: SET ops are idempotent
+  assert.deepEqual(I.reactMine(I.reactApplyPhone(r.list, ops, 0).list), I.reactMine(r.list));
+  // an op whose state already holds changes nothing but moves the mark
+  const held = I.reactApplyPhone(r.list, [rop(50, "m:1", "👍", true), rop(60, "m:3", "🙏", false)], 40);
+  assert.equal(held.list, r.list);
+  assert.equal(held.mark, 60);
+});
+
+test("reactApplyPhone: mark 이하의 op는 건너뛰고, 잘못된 op는 무시하며, 데스크에서 붙인 반응과 섞인다", () => {
+  const desk = I.reactToggle([], "m:1", "🎉", 5);
+  const r = I.reactApplyPhone(desk, [rop(10, "m:1", "🎉", false), rop(20, "m:1", "👍", true), null, rop(30, "m:1", "🔥", true), rop(31, "", "👍", true), rop(32, "m:1", "✅", 1), { k: "m:1", e: "✅", on: true }], 10);
+  assert.deepEqual(I.reactMine(r.list), { "m:1": ["🎉", "👍"] }, "the op at the mark is old: 🎉 stays");
+  assert.equal(r.mark, 20);
+  assert.deepEqual(I.reactApplyPhone(null, undefined, undefined), { list: [], mark: 0 });
+});
+
+test("main.js: 휴대폰 반응은 load에서 적용하고 view 안에서는 쓰지 않는다", () => {
+  const s = fs.readFileSync(path.join(__dirname, "../mods/inbox/main.js"), "utf8");
+  const load = s.slice(s.indexOf("\n  load(cx) {"), s.indexOf("\n  dataSig(d, shown) {"));
+  assert.ok(load.indexOf("this.data = d;") > 0 && load.indexOf("this.phoneReacts();") > load.indexOf("this.data = d;"));
+  assert.match(s, /const REACT_PHONE_KEY = "inbox\.reactPhone";/);
+});
