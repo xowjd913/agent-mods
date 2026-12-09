@@ -3453,6 +3453,9 @@ function msgThreads(entries, chatLines = [], seen = {}) {
         continue;
       }
       if (["answer", "verify", "choice"].includes(e.kind) && e.to && byKey.get(lastRoot.get(e.to))) { byKey.get(lastRoot.get(e.to)).items.push(e); homeOf.set(e.key, lastRoot.get(e.to)); continue; }
+      // #289: a line the person sent from the phone's leader screen (phone, to) names no thread (the phone has no thread keys): it is a reply in the thread
+      // that leader answers in now, else the one it last spoke in; only a leader with no thread yet makes it a new message.
+      if (e.phone && e.to) { const h = byKey.get(openBy.get(e.to)) ?? byKey.get(lastRoot.get(e.to)); if (h) { h.items.push(e); homeOf.set(e.key, h.key); bind(e.to, h.key); continue; } }
       const th = make(rootKeyOf(e), "m", e, "", e.ms);
       th.items.push(e);
       homeOf.set(e.key, th.key);

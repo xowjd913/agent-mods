@@ -168,3 +168,13 @@ test("main.js and inbox.cjs define remoteMine the same", () => {
   assert.ok(take(MAIN).length > 100);
   assert.equal(take(MAIN), take(cjs));
 });
+
+test("#289 a phone line to a leader joins that leader's open thread; a leader with no thread yet starts one", () => {
+  const me = (ms, text, to, over = {}) => ({ key: `me|${ms}|${text}`, who: "me", id: `d-${ms}`, at: ms, ms, ts: new Date(ms).toISOString(), text, to, kind: "chat", status: "sent", ...over });
+  const ths = I.msgThreads([
+    me(1000, "@lead-x 조사해 줘", "lead-x"),
+    me(2000, "어디를 확인하면 돼?", "lead-x", { phone: true, direct: true, id: "r-2000-1" }),
+    me(3000, "처음 보내는 글", "lead-y", { phone: true, direct: true, id: "r-3000-2" }),
+  ]).filter((t) => t.kind === "m");
+  assert.deepEqual(ths.map((t) => t.items.map((e) => e.text)), [["@lead-x 조사해 줘", "어디를 확인하면 돼?"], ["처음 보내는 글"]]);
+});
