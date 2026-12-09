@@ -51,9 +51,9 @@ const PLAIN_TITLE = /^(결정 필요|확인 요청|최종 확인 요청|완료|�
 // Several desktops (one Mac each) can be paired. Each has its own relay room, key and connection; the screen shows one at a time (A).
 // Global keys: the pairing list and the active room. Per-desktop data lives under "<key>:<room>".
 const K = { pairs: "herdr-remote-pairs", active: "herdr-remote-active", hide: "herdr-remote-install-hidden",
-  recs: "herdr-remote-recs", mine: "herdr-remote-mine", seen: "herdr-remote-seen", meta: "herdr-remote-meta", first: "herdr-remote-first", myrx: "herdr-remote-myrx" };
+  recs: "herdr-remote-recs", mine: "herdr-remote-mine", seen: "herdr-remote-seen", meta: "herdr-remote-meta", first: "herdr-remote-first", myrx: "herdr-remote-myrx", rxsync: "herdr-remote-rxsync" };
 const OLD_PAIR = "herdr-remote"; // the single pairing of earlier versions
-const PER = ["recs", "mine", "seen", "meta", "first", "myrx"];
+const PER = ["recs", "mine", "seen", "meta", "first", "myrx", "rxsync"];
 // The person's own emoji (the desk's REACT_SET, inbox main.js): set from a long press on a bubble or a card, kept on the desk.
 const REACT_SET = ["👍", "✅", "❌", "👀", "❤️", "🎉", "🙏"];
 const RX_K = /^[\x21-\x7e]{1,80}$/;
@@ -114,7 +114,8 @@ function makeDesk(p) {
   return d;
 }
 
-const recKey = (r) => `${r.agent}|${r.ts}|${r.kind}|${r.pid ?? ""}|${r.to ?? ""}|${(r.title ?? "").length}|${(r.body ?? "").length}|${r.op ?? ""}${r.emoji ?? ""}`;
+// the body length is capped at what persistSoon keeps, so a long record read back from storage matches the same record sent again
+const recKey = (r) => `${r.agent}|${r.ts}|${r.kind}|${r.pid ?? ""}|${r.to ?? ""}|${(r.title ?? "").length}|${Math.min((r.body ?? "").length, 4000)}|${r.op ?? ""}${r.emoji ?? ""}`;
 function addRecs(d, list) {
   let added = 0;
   for (const m of list) {
@@ -1076,7 +1077,12 @@ function post(d, m) {
   d.chain = p.catch(() => {});
   return p;
 }
-function requestSync(d, since) { if (d.linked && d.desk) post(d, { t: "sync", since }).catch(() => {}); }
+// Once per desktop the whole backlog again: records cached before the bridge sent emoji keys (rx) get them (addRecs updates a record seen before).
+function requestSync(d, since) {
+  if (!(d.linked && d.desk)) return;
+  const full = !load(dk(d, "rxsync"), 0);
+  post(d, { t: "sync", since: full ? 0 : since }).then(() => { if (full) save(dk(d, "rxsync"), 1); }).catch(() => {});
+}
 const lastTs = (d) => (d.recs.length ? d.recs.at(-1).at - 60e3 : 0);
 // A change on a desktop: the screen is rebuilt when it shows that desktop or the home switcher; otherwise only the badge moves
 // (rebuilding a conversation for another desktop's news would drop the person's picks in it).
