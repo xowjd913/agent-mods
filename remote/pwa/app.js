@@ -1,7 +1,7 @@
 // Phone side of Herdr 원격: the same channels → conversation → leader threads as the desk's conversation mode, over the encrypted relay.
 // Text from reports is never parsed as HTML: everything is built with DOM nodes and textContent.
 import { Channel, importKey, randomId, ROOM_RE, KEY_RE } from "./crypto.js";
-import { pairSays, reactModel, workLabel, stepLine } from "./chat.js";
+import { pairSays, reactModel, workLabel, stepLine, untag } from "./chat.js";
 
 // ---- small helpers ----------------------------------------------------------------------------------------------------------
 const $ = (id) => document.getElementById(id);
@@ -382,7 +382,8 @@ function decisionBox(L, r, again = false) {
 
 // Desk side: Slack-like rows (avatar, name, time). My own words: quiet gray bubbles on the right.
 // A report is a bordered card (its title as the heading, a long body folded), like the desk's chat; a plain line (the hub's own words) has no card.
-function msgRow({ who, label, at, kind, title, body, extra }, head = true) {
+function msgRow({ who, label, at, kind, title, body: raw, extra }, head = true) {
+  const body = untag(raw);
   const ask = kind === "decision" || kind === "verify";
   const content = h("div", "mc", head ? h("div", "mh", h("b", "", label), h("time", "", hm(at))) : null);
   const tt = String(title ?? "").replace(/^\[[^\]]+\]\s*/, "").trim();

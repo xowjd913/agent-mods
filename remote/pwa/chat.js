@@ -24,6 +24,8 @@ export function pairSays(hub) {
 
 // ---- who is working, and the emoji under the person's messages (desk chat mode: #226 status, #237 reactions) -------------------------------
 // live = the bridge's {t:"live"} map: {"po:<hub>" | <leader>: {s, crew?, p?, e?, m?}} (bridge.cjs liveState).
+// A leader starts its report and reply text with its English tag "[lead-...]"; the row already shows its name, so the tag goes (a Markdown link "[text](url)" stays).
+export const untag = (body) => String(body ?? "").replace(/^\s*\[[^\]\n]+\](?!\()[ \t]*\n?/, "");
 export const isBusy = (s) => s === "working" || s === "blocked";
 // The words of a working row, like the desk's typingLabel: 승인 대기 (blocked anywhere) > 작업 중 (itself) > 팀원 작업 중 (a terminal under it). "" = not working.
 export function workLabel(t) {

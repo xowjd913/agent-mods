@@ -537,3 +537,12 @@ test("pwa: reaction chips, automatic 👀 / ✅, work labels and step lines", as
   o = reactModel(msgs, [{ actor: "po:main", at: 5100, emoji: "👍", op: "add", pid: "p2" }, { actor: "lead-a", at: 5100, emoji: "👍", op: "add" }], {}, {});
   assert.deepEqual(o.chips.get(m2), [{ emoji: "👍", count: 2 }]);
 });
+
+test("pwa: untag drops a leader's leading [tag] but keeps Markdown links and other text", async () => {
+  const { untag } = await import(pathToFileURL(path.join(__dirname, "../pwa/chat.js")).href);
+  assert.equal(untag("[lead-x] 네, 됩니다\n- 하나"), "네, 됩니다\n- 하나");
+  assert.equal(untag("[lead-x]\n본문"), "본문");
+  assert.equal(untag("[링크](https://a.b) 보기"), "[링크](https://a.b) 보기");
+  assert.equal(untag("평문 [lead-x]"), "평문 [lead-x]");
+  assert.equal(untag(undefined), "");
+});
