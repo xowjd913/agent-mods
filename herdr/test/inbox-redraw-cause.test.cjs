@@ -24,7 +24,7 @@ const helpers = (setShared) => {
   const b = SRC.indexOf("  q.clear();\n  return done;\n}\n", a);
   assert.ok(a > 0 && b > a);
   const body = SRC.slice(a, b + "  q.clear();\n  return done;\n}\n".length);
-  return new Function("setShared", `${body}\nreturn { WHY_MS, whyCount, whySummary, SHARED_LOG, putShared, sharedSince, lateSet, lateRead, lateFlush, openToggled };`)(setShared);
+  return new Function("setShared", `${body}\nreturn { WHY_MS, whyCount, whySummary, SHARED_LOG, putShared, sharedSince, lateSet, lateRead, lateFlush, openToggled, lateSame };`)(setShared);
 };
 
 test("whySummary: one line, most first, total in front; empty when nothing was counted", () => {
@@ -301,4 +301,32 @@ test("#312: the 펼치기 click queues the open map for pinTick instead of writi
   const body = SRC.slice(a, SRC.indexOf("\n  }\n", a));
   assert.match(body, /this\.lateWant\(OPEN_KEY, openToggled\(this\.lateGet\(OPEN_KEY\)/);
   assert.ok(!/putShared|setShared/.test(body));
+});
+
+test("#320: a set over an object key holds when every shared read is a new copy (the app copies values out of the host)", () => {
+  const H = helpers(() => {});
+  let stored = { "lead-a|1": 1 };
+  const read = () => JSON.parse(JSON.stringify(stored)); // a new object on each read, as in the app
+  const q = new Map();
+  // the 펼치기 click: read, toggle, queue with the base read again
+  H.lateSet(q, "inbox.expanded", H.openToggled(H.lateRead(q, "inbox.expanded", read()), "lead-b|2", 60), "set", read());
+  assert.deepEqual(H.lateRead(q, "inbox.expanded", read()), { "lead-a|1": 1, "lead-b|2": 1 }); // the draw right after shows it open
+  // a second click before pinTick writes it closes it again
+  H.lateSet(q, "inbox.expanded", H.openToggled(H.lateRead(q, "inbox.expanded", read()), "lead-a|1", 60), "set", read());
+  assert.deepEqual(H.lateRead(q, "inbox.expanded", read()), { "lead-b|2": 1 });
+  const done = H.lateFlush(q, read, (k, v) => { stored = v; });
+  assert.deepEqual(done, ["inbox.expanded"]);
+  assert.deepEqual(stored, { "lead-b|2": 1 });
+});
+
+test("#320: lateSame compares objects by content, scalars by value, and a write made since still wins", () => {
+  const H = helpers(() => {});
+  assert.ok(H.lateSame({ a: 1 }, { a: 1 }));
+  assert.ok(!H.lateSame({ a: 1 }, { a: 1, b: 1 }));
+  assert.ok(H.lateSame(undefined, undefined) && H.lateSame("x", "x"));
+  assert.ok(!H.lateSame(undefined, {}) && !H.lateSame("x", "y"));
+  const q = new Map();
+  H.lateSet(q, "k", { a: 1, b: 1 }, "set", { a: 1 });
+  assert.deepEqual(H.lateRead(q, "k", { c: 1 }), { c: 1 }); // another window wrote since: its value is kept
+  assert.deepEqual(H.lateFlush(q, () => ({ c: 1 }), () => assert.fail("no write")), []);
 });

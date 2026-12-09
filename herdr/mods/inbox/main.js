@@ -2883,6 +2883,13 @@ function openToggled(cur, k, max) {
 // q: Map key -> {v, mode, base} | {mode: "obj", seed, patch}. "set" (a scalar): the last value wins, and only while the key still holds `base`, its shared
 // value when queued (a write made since, a click picking a room, wins); "seed": an object patch merged per subkey that only fills subkeys the shared
 // value lacks; "patch": an object patch whose subkeys win over the shared value's (a thread marked read, "now").
+// #320: is the shared value `a` still `b`? By content for objects: in the app every shared read is a new copy, so `===` called an object key (inbox.expanded)
+// changed after its first write, and each 펼치기 click after it was dropped. Small values only (the open-card map, scalars). Pure.
+function lateSame(a, b) {
+  if (a === b) return true;
+  if (!a || !b || typeof a !== "object" || typeof b !== "object") return false;
+  try { return JSON.stringify(a) === JSON.stringify(b); } catch { return false; }
+}
 function lateSet(q, key, v, mode = "set", base = undefined) {
   if (mode !== "seed" && mode !== "patch") { q.set(key, { v, mode, base }); return q; }
   const cur = q.get(key)?.mode === "obj" ? q.get(key) : { mode: "obj", seed: {}, patch: {} };
@@ -2895,7 +2902,7 @@ function lateSet(q, key, v, mode = "set", base = undefined) {
 function lateRead(q, key, cur) {
   const p = q?.get(key);
   if (!p) return cur;
-  return p.mode === "obj" ? { ...p.seed, ...(cur ?? {}), ...p.patch } : cur === p.base ? p.v : cur;
+  return p.mode === "obj" ? { ...p.seed, ...(cur ?? {}), ...p.patch } : lateSame(cur, p.base) ? p.v : cur;
 }
 // Writes each queued value whose shared value differs (a seed: only when it adds a subkey; a patch: only when a subkey changes; a set: only while
 // the key still holds its base) and empties the queue. -> the keys written.
@@ -2905,7 +2912,7 @@ function lateFlush(q, read, write) {
     const cur = read(key);
     const skip = p.mode === "obj"
       ? Object.keys(p.seed).every((k) => cur?.[k] !== undefined) && Object.keys(p.patch).every((k) => cur?.[k] === p.patch[k])
-      : cur !== p.base || cur === p.v;
+      : !lateSame(cur, p.base) || lateSame(cur, p.v);
     if (!skip) { try { write(key, lateRead(q, key, cur)); done.push(key); } catch {} }
   }
   q.clear();
