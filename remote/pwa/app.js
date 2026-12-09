@@ -897,7 +897,7 @@ $("menu").onclick = () => {
   // DOM append turns null into the text "null": the items that do not apply are dropped first
   sh.append(...[
     item("🔄 대화 다시 받기", () => { A.recs = []; A.keys.clear(); save(dk(A, "recs"), []); requestSync(A, 0); render(); }),
-    pushable() || (isIOS && !standalone()) ? (S.pushOn ? item("🔕 알림 끄기", pushOff) : item("🔔 알림 켜기", pushOn)) : null,
+    pushable() || (isIOS && !standalone()) ? (S.pushOn ? item("🔕 알림 끄기", pushOff) : blocked() ? item("🚫 알림 차단됨 — 푸는 법 보기", () => alert(BLOCKED_HELP)) : item("🔔 알림 켜기", pushOn)) : null,
     item(multi ? "🔗 이 데스크톱 연결 링크 복사" : "🔗 연결 링크 복사 (다른 기기·홈 화면 앱용)", () => copyLink(h("button"))),
     multi ? item("✏️ 데스크톱 이름 바꾸기", renameDesk) : null,
     item("➕ 다른 데스크톱(맥) 추가", addSheet),
@@ -1354,6 +1354,10 @@ function nudgeCheck() {
 // The relay pushes an empty message when a leader posts a decision, verify or stop report; sw.js shows a fixed notification.
 const b64u = (s) => Uint8Array.from(atob(s.replace(/-/g, "+").replace(/_/g, "/") + "=".repeat((4 - (s.length % 4)) % 4)), (c) => c.charCodeAt(0));
 const granted = () => typeof Notification !== "undefined" && Notification.permission === "granted";
+const blocked = () => typeof Notification !== "undefined" && Notification.permission === "denied";
+const BLOCKED_HELP = "알림이 막혀 있습니다.\n\n폰 설정 > 애플리케이션 > Herdr > 알림 > 허용\n(목록에 Herdr가 없으면: Chrome > 설정 > 사이트 설정 > 알림 > 이 앱 주소 허용)\n\n그다음 앱을 껐다 켜고 메뉴에서 \"알림 켜기\"를 눌러 주세요.";
+// A failed "알림 켜기" says why in a box that stays until it is read (a toast behind the closing menu was easy to miss).
+const pushFail = (m) => { toast(m); setTimeout(() => alert(m), 50); };
 async function pushSub() {
   if (!pushable()) return null;
   const reg = await navigator.serviceWorker.getRegistration();
@@ -1373,11 +1377,11 @@ async function pushOn() {
   if (!pushable() || typeof Notification === "undefined") { toast("이 브라우저는 알림을 지원하지 않습니다"); return; }
   // asked first, still inside the tap: iOS allows the permission prompt only from a user gesture
   const perm = await Promise.resolve(Notification.requestPermission()).catch(() => Notification.permission);
-  if (perm !== "granted") { toast(perm === "denied" ? "알림이 막혀 있습니다. 설정에서 이 앱의 알림을 허용해 주세요" : "알림을 허용하지 않았습니다"); return; }
+  if (perm !== "granted") { pushFail(perm === "denied" ? BLOCKED_HELP : "알림을 허용하지 않았습니다"); return; }
   try {
     const res = await fetch("/vapid", { cache: "no-store" });
     const key = res.ok ? (await res.json().catch(() => null))?.key : null;
-    if (typeof key !== "string" || !key) { toast("이 중계 서버는 알림이 설정되지 않았습니다"); return; }
+    if (typeof key !== "string" || !key) { pushFail("이 중계 서버는 알림이 설정되지 않았습니다"); return; }
     const reg = await Promise.race([navigator.serviceWorker.ready, new Promise((_, no) => setTimeout(() => no(new Error("앱 준비가 끝나지 않았습니다")), 10000))]);
     const app = b64u(key);
     let sub = await reg.pushManager.getSubscription();
@@ -1387,7 +1391,7 @@ async function pushOn() {
     S.pushOn = true;
     for (const d of S.desks) plain(d, { type: "push-sub", sub: sub.toJSON() }); // every desktop's room, so each Mac can notify
     toast(S.desks.every((d) => d.ws?.readyState === 1) ? "알림을 켰습니다. 결정·확인 요청이 오면 알려 드립니다" : "알림을 켰습니다. 다시 연결되면 중계 서버에 등록합니다");
-  } catch (e) { toast(`알림을 켜지 못했습니다: ${e.message}`); }
+  } catch (e) { pushFail(`알림을 켜지 못했습니다: ${e.name || ""} ${e.message}`); }
 }
 async function pushOff() {
   try {
