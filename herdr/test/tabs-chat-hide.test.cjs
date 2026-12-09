@@ -12,6 +12,9 @@ test("대화 화면(#290): 탭 목록과 + 단추는 chat일 때 빠지고, 빈 
   // the tab list is only built outside chat; chat gets a flex_1 spacer so the right-hand buttons stay right-aligned
   assert.match(tabs, /\.child\(chat \? div\(\)\.id\("tab-spacer"\)\.flex_1\(\)[^\n]*\n\s*: h_flex\(\)\.id\("tab-scroll"\)/);
   assert.match(tabs, /\.when\(!chat, el => el\.child\(button\("tab-new", "\+"/);
+  // scrolling over the bar must not switch tabs while none are visible
+  assert.match(tabs, /\.when\(!chat, el => el\.on_scroll_wheel\(e => this\.wheel\(e\)\)\)/);
+  assert.doesNotMatch(tabs, /\n\s*\.on_scroll_wheel\(e => this\.wheel\(e\)\)/);
   // other buttons are not gated on chat
   assert.match(tabs, /"mode-switch"/);
   assert.match(tabs, /"settings-open"/);
