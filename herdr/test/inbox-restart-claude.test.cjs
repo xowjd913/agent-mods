@@ -79,10 +79,10 @@ test("restartClaudeConfirm: 새 대화로 시작·유지되는 것·바쁨·원�
 
 test("restartClaudeLine #206: 계정 폴더가 있으면 CLAUDE_CONFIG_DIR를 따옴표로 감싸 claude 앞에 붙이고, 없거나 쓸 수 없으면 그냥 claude", () => {
   const d = "/Users/me/.claude-accounts/work";
-  assert.equal(I.restartClaudeLine({ cwd: "/work/app", dir: d }), "cd '/work/app' && CLAUDE_CONFIG_DIR='/Users/me/.claude-accounts/work' claude");
-  assert.equal(I.restartClaudeLine({ cwd: "/work/app", remote: true, dir: d }), "cd '/work/app' && CLAUDE_CONFIG_DIR='/Users/me/.claude-accounts/work' claude --remote-control PO");
-  assert.equal(I.restartClaudeLine({ cwd: "/work/app", dir: "/Users/it's me/.claude-accounts/a" }), "cd '/work/app' && CLAUDE_CONFIG_DIR='/Users/it'\\''s me/.claude-accounts/a' claude", "quote escaped like cwd");
-  for (const bad of [null, "", "rel/dir", "/a\nb", 5]) assert.equal(I.restartClaudeLine({ cwd: "/work/app", dir: bad }), "cd '/work/app' && claude", String(bad));
+  assert.equal(I.restartClaudeLine({ cwd: "/work/app", dir: d }), "cd '/work/app' && CLAUDE_CONFIG_DIR='/Users/me/.claude-accounts/work' claude --model claude-sonnet-5-5 --effort medium");
+  assert.equal(I.restartClaudeLine({ cwd: "/work/app", remote: true, dir: d }), "cd '/work/app' && CLAUDE_CONFIG_DIR='/Users/me/.claude-accounts/work' claude --model claude-sonnet-5-5 --effort medium --remote-control PO");
+  assert.equal(I.restartClaudeLine({ cwd: "/work/app", dir: "/Users/it's me/.claude-accounts/a" }), "cd '/work/app' && CLAUDE_CONFIG_DIR='/Users/it'\\''s me/.claude-accounts/a' claude --model claude-sonnet-5-5 --effort medium", "quote escaped like cwd");
+  for (const bad of [null, "", "rel/dir", "/a\nb", 5]) assert.equal(I.restartClaudeLine({ cwd: "/work/app", dir: bad }), "cd '/work/app' && claude --model claude-sonnet-5-5 --effort medium", String(bad));
   assert.equal(I.restartClaudeLine({ cwd: "", dir: d }), "", "no folder: no line, even with an account");
 });
 
@@ -114,13 +114,22 @@ test("Claude 새로 시작 #206: 줄을 만들기 바로 전에 PO 폴더의 계
   assert.match(ACC, new RegExp(`const ID_RE = /${I.CLAUDE_ACCT_ID.source.replace(/[\\[\]{}()^$.*+?|-]/g, "\\$&")}/;`), "ID rule matches claude-account.cjs");
 });
 
+test("restartClaudeLine #294: the mediator model and effort flags come before --remote-control, and match newspace.js", async () => {
+  assert.equal(I.MEDIATOR_MODEL, "claude-sonnet-5-5");
+  assert.equal(I.MEDIATOR_EFFORT, "medium");
+  const { MEDIATOR_CLAUDE } = await import("../mods/inbox/newspace.js");
+  assert.deepEqual(MEDIATOR_CLAUDE, { model: I.MEDIATOR_MODEL, effort: I.MEDIATOR_EFFORT });
+  assert.match(MAIN, /const MEDIATOR_MODEL = "claude-sonnet-5-5", MEDIATOR_EFFORT = "medium";/);
+  assert.equal(I.restartClaudeLine({ cwd: "/w", remote: true }), "cd '/w' && claude --model claude-sonnet-5-5 --effort medium --remote-control PO");
+});
+
 test("restartClaudeLine: cd + claude(새 대화), --remote-control PO는 마지막, 따옴표·공백 경로는 안전하게 감싼다", () => {
-  assert.equal(I.restartClaudeLine({ cwd: "/work/app" }), "cd '/work/app' && claude");
-  assert.equal(I.restartClaudeLine({ cwd: "/work/app", remote: true }), "cd '/work/app' && claude --remote-control PO");
-  assert.equal(I.restartClaudeLine({ cwd: "/work/my app" }), "cd '/work/my app' && claude", "space");
-  assert.equal(I.restartClaudeLine({ cwd: "/work/it's" }), "cd '/work/it'\\''s' && claude", "single quote");
-  assert.equal(I.restartClaudeLine({ cwd: "/w/$(rm -rf x);`y`" }), "cd '/w/$(rm -rf x);`y`' && claude", "metacharacters stay inside the quotes");
-  assert.equal(I.restartClaudeLine({ cwd: "C:\\work\\app" }), "cd 'C:\\work\\app' && claude", "drive path");
+  assert.equal(I.restartClaudeLine({ cwd: "/work/app" }), "cd '/work/app' && claude --model claude-sonnet-5-5 --effort medium");
+  assert.equal(I.restartClaudeLine({ cwd: "/work/app", remote: true }), "cd '/work/app' && claude --model claude-sonnet-5-5 --effort medium --remote-control PO");
+  assert.equal(I.restartClaudeLine({ cwd: "/work/my app" }), "cd '/work/my app' && claude --model claude-sonnet-5-5 --effort medium", "space");
+  assert.equal(I.restartClaudeLine({ cwd: "/work/it's" }), "cd '/work/it'\\''s' && claude --model claude-sonnet-5-5 --effort medium", "single quote");
+  assert.equal(I.restartClaudeLine({ cwd: "/w/$(rm -rf x);`y`" }), "cd '/w/$(rm -rf x);`y`' && claude --model claude-sonnet-5-5 --effort medium", "metacharacters stay inside the quotes");
+  assert.equal(I.restartClaudeLine({ cwd: "C:\\work\\app" }), "cd 'C:\\work\\app' && claude --model claude-sonnet-5-5 --effort medium", "drive path");
   assert.equal(I.restartClaudeLine({ cwd: "work/app" }), "", "relative cwd");
   assert.equal(I.restartClaudeLine({ cwd: "" }), "");
   assert.equal(I.restartClaudeLine({ cwd: "/work/a\nb" }), "", "newline would end the line early");
