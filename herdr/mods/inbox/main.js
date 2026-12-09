@@ -2439,9 +2439,11 @@ const overBudget = (open, now, ms = DRAW_BUDGET_MS) => Number(open) > 0 && now -
 // #291: may another channel timeline be built in this draw? The first one always (the lists progress frame by frame); the rest only while the draw is within DRAW_BUDGET_MS
 // (a channel left out keeps its last rows and the next frame goes on). `built` = how many this draw has built so far.
 const roomBuildOk = (built, open, now, ms = DRAW_BUDGET_MS) => !(Number(built) >= 1) || !overBudget(open, now, ms);
-// #305: the same rule for a message's Markdown conversion that is not memoized yet (the first draws after a restart): the first one of a draw always runs (the memo fills frame by
-// frame), the rest only while the draw is within DRAW_BUDGET_MS; a bubble left out is drawn as plain text (mdColdHtml) and the next draw converts it. `built` = conversions so far this draw.
-const mdBuildOk = (built, open, now, ms = DRAW_BUDGET_MS) => !(Number(built) >= 1) || !overBudget(open, now, ms);
+// #305: a message's Markdown conversion that is not memoized yet (the first draws after a restart or a reload) runs inside a draw only while the draw is young.
+// #309: not even the first one once the draw is past MD_COLD_MS: a load-triggered draw that had already spent ~24ms on the shell still converted one bubble and the host
+// cut it off at ~50ms. A bubble left out is drawn as plain text (mdColdHtml), queued (MD_WARM_MAX at most) and converted after the draw in MD_WARM_SLICE_MS slices (mdWarm).
+const MD_COLD_MS = 20, MD_WARM_MAX = 40, MD_WARM_SLICE_MS = 8;
+const mdBuildOk = (open, now, ms = MD_COLD_MS) => !overBudget(open, now, ms);
 // hist = the times of the recent cuts. -> {hist (pruned + now), n (cuts inside CUT_WINDOW_MS), redrawMs (wait before the retry draw: now, then 100ms doubling up to 2s), liteMs (how long draws stay lite: 1.5s doubling up to 30s)}
 const cutPlan = (hist, now, liteMax = LITE_MAX_MS) => {
   const h = [...(Array.isArray(hist) ? hist : []).filter((x) => Number(x) <= now && now - Number(x) < CUT_WINDOW_MS), now];
@@ -4523,7 +4525,7 @@ export default class Inbox extends View {
   // #280: the draw opened at this.rOpen never came back: log it (true age, the last checkpoint), go lite for a while (backed off when cuts repeat, see cutPlan) and redraw. `by` = what noticed it.
   onCut(cx, now, by) {
     const open = this.rOpen, last = this.rStep;
-    this.diag(`render cut off: started ${now - open}ms ago, cap=${this.lastCap ?? MAX_ENTRIES}, text views so far=${this.tvN ?? 0}, why=${this.rWhy || "?"}, shared=[${sharedSince(SHARED_LOG, open).join(",")}], reads=${SH.n}x/${SH.ms}ms, last step=${last ? stepText([last]) : "none"}, by=${by}`); // #255: what asked for the cut draw, and the shared keys written around it
+    this.diag(`render cut off: started ${now - open}ms ago, cap=${this.lastCap ?? MAX_ENTRIES}, text views so far=${this.tvN ?? 0}, why=${this.rWhy || "?"}, shared=[${sharedSince(SHARED_LOG, open).join(",")}], reads=${SH.n}x/${SH.ms}ms, md=${this.mdN ?? 0} lag=${this.mdLag ?? 0}, last step=${last ? stepText([last]) : "none"}, by=${by}`); // #255: what asked for the cut draw, and the shared keys written around it
     this.rOpen = 0; shEnd(); // #267: the cut draw's shared copies are not served any more
     const plan = this.degrade(cx, "cut", now);
     if (window()?.visible === false) return; // a hidden window draws nothing; the next draw after it shows again is lite or normal by the clock
@@ -5484,19 +5486,27 @@ export default class Inbox extends View {
   // The signature of a load (what changed redraws and bumps dataGen): the data without its clock, the cost as drawn. #219: each leader summary and each PO's line list
   // is compared as its own string and keeps a version while its content stays the same (this.vers), so a room's timeline memo keys on the versions of what that
   // room reads, not on a change anywhere. Equal signatures = equal data (a part's version changes exactly when its string does).
+  // #309: a part whose string is the same as last load's keeps last load's OBJECT too (d is changed in place: d.leaders[i] / d.po[k] become the kept ones, and an unchanged
+  // leader list keeps the old array). Every load used to hand over ~200 new leader objects, so the caches kept on them (restates, hcForms, reaction keys, the pill names
+  // kept per list) all missed in the draw right after it, which the host cut off. The kept object was filled by fillWire already (fillWire runs again: it only fills what is missing).
   dataSig(d, shown) {
     const next = new Map(), vers = [];
     const part = (key, obj, str) => {
       const old = this.partVer.get(key);
-      const ver = old && old.str === str ? old.ver : ++this.verSeq;
-      next.set(key, { str, ver });
+      const same = old && old.str === str;
+      if (same && old.obj && typeof old.obj === "object" && obj && typeof obj === "object") obj = old.obj;
+      const ver = same ? old.ver : ++this.verSeq;
+      next.set(key, { str, ver, obj });
       if (obj && typeof obj === "object") this.vers.set(obj, ver);
       vers.push(ver);
+      return obj;
     };
     const lead = Array.isArray(d?.leaders) ? d.leaders : [], n = new Map();
-    for (const s of lead) { const nm = String(s?.leader ?? ""), i = n.get(nm) ?? 0; n.set(nm, i + 1); part(`l|${nm}#${i}`, s, JSON.stringify(s)); }
+    for (let j = 0; j < lead.length; j++) { const s = lead[j], nm = String(s?.leader ?? ""), i = n.get(nm) ?? 0; n.set(nm, i + 1); lead[j] = part(`l|${nm}#${i}`, s, JSON.stringify(s)); }
+    const prev = this.data?.leaders;
+    if (Array.isArray(d?.leaders) && Array.isArray(prev) && prev !== lead && prev.length === lead.length && lead.every((s, j) => s === prev[j])) d.leaders = prev;
     const po = d?.po && typeof d.po === "object" ? d.po : {};
-    for (const k of Object.keys(po)) part(`p|${k}`, po[k], JSON.stringify(po[k]) ?? "");
+    for (const k of Object.keys(po)) po[k] = part(`p|${k}`, po[k], JSON.stringify(po[k]) ?? "");
     part("names", null, JSON.stringify(d?.names ?? null));
     this.partVer = next;
     const rest = JSON.stringify({ ...d, ...(Array.isArray(d?.leaders) ? { leaders: lead.length } : {}), po: Object.keys(po), cost: shown, at: 0 });
@@ -9307,13 +9317,15 @@ export default class Inbox extends View {
     const plain = src; // the text before the pills (a cheap draw below shows no code-span marks)
     if (this.pillV) { src = this.pills(src, this.pillV); this.pillV = null; } // consumed either way: the next md() call is not a pill row
     // #305: right after a restart the Markdown memo is empty, so the first draws would convert every visible bubble at once, on top of the cold room build (the host cut that off).
-    // A conversion not memoized yet is paid for by the first one of a draw, and by the rest only while the draw is within budget (mdBuildOk); a bubble left out is drawn as
-    // plain text this frame (same TextView, same id, so the row keeps its place) and a redraw is asked for. Outside a draw (rOpen 0) every conversion runs.
+    // A conversion not memoized yet runs only while the draw is within MD_COLD_MS (mdBuildOk, #309: the first one too); a bubble left out is drawn as plain text this
+    // frame (same TextView, same id, so the row keeps its place), queued for mdWarm after the draw, and a redraw is asked for. Outside a draw (rOpen 0) every conversion runs.
     if (!tlMemoHas("m", src)) {
-      if (mdBuildOk(this.mdN ?? 0, this.rOpen, Date.now())) this.mdN = (this.mdN ?? 0) + 1;
+      if (mdBuildOk(this.rOpen, Date.now())) this.mdN = (this.mdN ?? 0) + 1;
       else {
         this.mdLag = (this.mdLag ?? 0) + 1;
-        this.dirty = true; this.dirtyWhy ||= "md-lag"; // pinTick draws again shortly: the bubbles left out are converted then
+        const q = (this.mdWarmQ ??= new Set());
+        if (q.size < MD_WARM_MAX) q.add(src); // #309: converted after this draw (mdWarm), so the next draw finds it memoized
+        this.dirty = true; this.dirtyWhy ||= "md-lag"; // pinTick draws again shortly: the bubbles left out are converted then (fallback when the warm-up did not run)
         return this.text(id, mdColdHtml(plain)); // text() keeps the wellFormed guard (#113)
       }
     }
@@ -10312,7 +10324,23 @@ export default class Inbox extends View {
     const ph = this.ph; // #195: numbers only (never message text): view() with the timeline inside it, the entry rows, the rest of the draw
     if (ms >= SLOW_DRAW_MS && ph) this.diag(`draw phases: view=${ph.view}ms (timeline=${ph.tl}ms) entries=${ph.entries}ms tail=${Math.max(0, ms - ph.view - ph.entries)}ms shared=${SH.n}x/${SH.ms}ms`); // #267: host reads of shared keys
     if (ms >= SLOW_DRAW_MS && this.rSteps?.length) this.diag(`draw steps: ${stepSpans(this.rSteps, ms)}${this.mdLag > 0 ? ` md-lag=${this.mdLag}` : ""}${this.lite ? " (lite)" : ""}`); // #280: where the tail went, one line, numbers and fixed names only
+    if (this.mdWarmQ?.size) this.mdWarm(cx);
     return out;
+  }
+
+  // #309: convert the bubbles md() left as plain text, outside any draw, MD_WARM_SLICE_MS at a time (one timer tick each), then ask for one redraw that finds them memoized.
+  mdWarm(cx) {
+    if (this.mdWarmOn) return;
+    this.mdWarmOn = true;
+    const tick = (c) => {
+      const q = this.mdWarmQ, t0 = Date.now();
+      if (this.rOpen) { this.mdWarmOn = false; return; } // a draw is running: the next render() starts the warm-up again
+      for (const src of q ?? []) { q.delete(src); try { mdText(src); } catch {} if (Date.now() - t0 >= MD_WARM_SLICE_MS) break; }
+      if (q?.size) { try { (c ?? cx).timer.after(0, tick); return; } catch {} }
+      this.mdWarmOn = false;
+      if (window()?.visible !== false) this.ask(c ?? cx, "md-warm");
+    };
+    try { cx.timer.after(0, tick); } catch { this.mdWarmOn = false; }
   }
 
   // The messenger view: rooms (one per PO) beside one room's timeline, and the chat box under it. Narrow: the rooms are a strip on top.
