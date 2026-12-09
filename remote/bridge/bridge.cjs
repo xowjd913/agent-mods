@@ -684,7 +684,8 @@ function readShared(home = appHome()) {
 // The desk keeps what the person read in shared.json: SEEN_KEY {<room>: ms} (a channel's room is its po) and THREAD_SEEN_KEY
 // {"<room>|<leader>": ms, "<room>|m:<key>": ms}. Only the desk writes that file, so the bridge reads it and never writes it. What the phone
 // read goes to the bridge's own <inbox>/remote/seen.json ({"ch:<id>" | "ag:<leader>": ms}), which only the bridge writes (tmp + rename, 0600);
-// another phone of the same desk gets both merged (max per key). The desk does not read seen.json (phone -> desk would need a desk change).
+// another phone of the same desk gets both merged (max per key). #324: the desk reads seen.json too (inbox.cjs readRemoteSeen) and lays it over its
+// own marks at render time (the newer wins); it never writes it.
 const SEEN_KEY = "inbox.seen", THREAD_SEEN_KEY = "inbox.threadseen";
 const SEEN_K = /^(ch|ag):[A-Za-z0-9._-]{1,64}$/, SEEN_FILE_MAX = 500;
 const obj = (v) => (v && typeof v === "object" && !Array.isArray(v) ? v : {});

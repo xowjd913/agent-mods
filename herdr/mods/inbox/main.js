@@ -1065,7 +1065,7 @@ function timeline(room, leaders, says, mine, waits = [], now = 0) {
     turns.push({ pid: x.pid, ms: po.ms, ent: po });
   }
   const recEnt = new Map(); // desk record -> the entry drawn for it
-  for (const x of mine ?? []) if (x.po === room) { const ent = { key: `me|${x.ms}|${x.text}`, who: "me", id: x.id || "", at: Number(x.at ?? x.ms) || 0, ms: Number(x.ms) || 0, ts: x.ts, text: x.text, to: x.to || "", ...(x.tos?.length ? { tos: x.tos } : {}), kind: x.kind || "chat", ...(x.direct ? { direct: true } : {}), ...(x.re ? { re: String(x.re) } : {}), status: proven.has(x) ? "sent" : liveStatus(x.status || "sent", x.at ?? x.ms, now), ...(x.imgs?.length ? { imgs: x.imgs } : {}), ...(x.files?.length ? { files: x.files } : {}), ...(fwdOf.get(x)?.length ? { fwd: fwdOf.get(x) } : {}), ...(pidOf.get(x) ? { pid: pidOf.get(x) } : {}), ...(x.phone ? { phone: true } : {}) }; out.push(ent); recEnt.set(x, ent); }
+  for (const x of mine ?? []) if (x.po === room) { const ent = { key: `me|${x.ms}|${x.text}`, who: "me", id: x.id || "", at: Number(x.at ?? x.ms) || 0, ms: Number(x.ms) || 0, ts: x.ts, text: x.text, to: x.to || "", ...(x.tos?.length ? { tos: x.tos } : {}), kind: x.kind || "chat", ...(x.direct ? { direct: true } : {}), ...(x.re ? { re: String(x.re) } : {}), status: proven.has(x) ? "sent" : liveStatus(x.status || "sent", x.at ?? x.ms, now), ...(x.imgs?.length ? { imgs: x.imgs } : {}), ...(x.files?.length ? { files: x.files } : {}), ...(fwdOf.get(x)?.length ? { fwd: fwdOf.get(x) } : {}), ...(pidOf.get(x) ? { pid: pidOf.get(x) } : {}), ...(x.phone ? { phone: true } : {}), ...(x.rq ? { rq: String(x.rq) } : {}) }; out.push(ent); recEnt.set(x, ent); }
   // #260: a card the person already answered is no longer waiting, though the leader's wait label is still set (waitAnswered).
   const lines = out.filter((e) => e.who === "me");
   for (const e of out) if (e.waiting && !e.wait && waitAnswered(e.leader, e.ms, lines)) delete e.waiting;
@@ -1271,6 +1271,27 @@ function remoteMine(list, leaders) {
     const po = String(owner || r.po || "");
     if (po) out.push({ ...r, status: "sent", phone: true, at: Number(r.ms) || 0, po });
   }
+  return out;
+}
+// #324: what the person read on the phone (inbox.cjs readRemoteSeen: remote/seen.json, {"ch:<channel id>" | "ag:<leader>": ms}) as the desk's marks:
+// {rooms: {<room>: ms}, leads: {<leader>: ms}}. A channel's mark is its room's (the channel's po, a merged room's target; a key no channel has is taken as a
+// room id, as the bridge also sends a room's mark as "ch:<room>"); a leader's covers its thread in any room. Never written to the desk's own marks.
+function phoneSeen(map, channels = [], alias = {}) {
+  const rooms = {}, leads = {}, al = alias ?? {};
+  const list = Array.isArray(channels) ? channels : Array.isArray(channels?.channels) ? channels.channels : [];
+  for (const [k, v0] of Object.entries(map && typeof map === "object" && !Array.isArray(map) ? map : {})) {
+    const v = Number(v0), m = /^(ch|ag):([A-Za-z0-9._-]{1,64})$/.exec(k);
+    if (!m || !Number.isFinite(v) || v <= 0) continue;
+    let o = leads, id = m[2];
+    if (m[1] === "ch") { o = rooms; id = String(list.find((c) => c?.id === id)?.po || id); if (Object.hasOwn(al, id)) id = al[id]; }
+    if (id && v > (o[id] ?? 0)) o[id] = v;
+  }
+  return { rooms, leads };
+}
+// A mark map with the phone's laid on: the newer of the two per key (the desk's map is not changed).
+function seenMax(desk, phone) {
+  const out = { ...(desk && typeof desk === "object" ? desk : {}) };
+  for (const [k, v] of Object.entries(phone ?? {})) if (Number(v) > (Number(out[k]) || 0)) out[k] = Number(v);
   return out;
 }
 // The small dim note under a bubble that is not (fully) sent: "" when it was sent. `blocked`: the PO still waits on a prompt; `age`: ms since
@@ -3435,7 +3456,7 @@ function msgThreads(entries, chatLines = [], seen = {}) {
   const ids = new Set(list.filter((e) => e?.who === "me" && e.id).map((e) => e.id));
   for (const x of chatLines ?? []) {
     if (!x || (x.id && ids.has(x.id))) continue;
-    list.push({ key: `me|${x.ms}|${x.text}`, who: "me", id: x.id || "", at: Number(x.at ?? x.ms) || 0, ms: Number(x.ms) || 0, ts: x.ts, text: x.text, to: x.to || "", ...(x.tos?.length ? { tos: x.tos } : {}), kind: x.kind || "chat", ...(x.re ? { re: x.re } : {}), status: x.status || "sent" });
+    list.push({ key: `me|${x.ms}|${x.text}`, who: "me", id: x.id || "", at: Number(x.at ?? x.ms) || 0, ms: Number(x.ms) || 0, ts: x.ts, text: x.text, to: x.to || "", ...(x.tos?.length ? { tos: x.tos } : {}), kind: x.kind || "chat", ...(x.re ? { re: x.re } : {}), ...(x.rq ? { rq: String(x.rq) } : {}), status: x.status || "sent" });
   }
   const sorted = list.map((e, i) => ({ e, i })).sort((a, b) => (Number(a.e.ms) || 0) - (Number(b.e.ms) || 0) || a.i - b.i).map((x) => x.e);
   const leads = new Set(roomLeaders(sorted).map((x) => x.id));
@@ -3443,6 +3464,7 @@ function msgThreads(entries, chatLines = [], seen = {}) {
   const openBy = new Map(); // agent ("po" = the 중재자) -> the thread it answers in now
   const lastRoot = new Map(); // leader -> the thread it last spoke in
   const homeOf = new Map(); // #259: entry key of the person's line -> the thread it was placed in (a 중재자 reply with `ans` follows it)
+  const poAt = []; // #324: [{e, th}] each 중재자 line so far and the thread it went to (a phone reply quoting one goes there)
   const spoke = new Map(); // leader -> ms of its newest line
   const make = (key, kind, root, lead, ms) => { const th = { key, kind, root, lead, ms: Number(ms) || 0, items: [], targets: [] }; byKey.set(key, th); order.push(th); return th; };
   // #270: the thread a leader was handed on purpose (a fwd, an @leader, a reply in its thread) -> a 중재자 line that only names the leader elsewhere
@@ -3494,6 +3516,17 @@ function msgThreads(entries, chatLines = [], seen = {}) {
         else if (toHub(e)) openBy.set("po", re.key);
         continue;
       }
+      // #324: a reply typed in a 중재자 bubble's thread on the phone has no thread key, only its context line's quote (rq): it goes to the thread of the
+      // newest 중재자 line at or before it that the quote stands for (its own thread, or the message thread an answer is in), like a desk reply with `re`.
+      let qp = null;
+      if (e.rq) for (let i = poAt.length - 1; i >= 0 && !qp; i--) if ((Number(poAt[i].e.ms) || 0) <= (Number(e.ms) || 0) && poQuoteFits(e.rq, poAt[i].e.text)) qp = poAt[i];
+      if (qp) {
+        qp.th.items.push(e);
+        homeOf.set(e.key, qp.th.key);
+        for (const x of tg) bind(x, qp.th.key);
+        if (toHub(e)) openBy.set("po", qp.th.key);
+        continue;
+      }
       if (["answer", "verify", "choice"].includes(e.kind) && e.to && byKey.get(lastRoot.get(e.to))) { byKey.get(lastRoot.get(e.to)).items.push(e); homeOf.set(e.key, lastRoot.get(e.to)); continue; }
       // #289: a line the person sent from the phone's leader screen (phone, to) names no thread (the phone has no thread keys): it is a reply in the thread
       // that leader answers in now, else the one it last spoke in; only a leader with no thread yet makes it a new message.
@@ -3512,13 +3545,14 @@ function msgThreads(entries, chatLines = [], seen = {}) {
       // #264: a reply to another agent's <hc> (hcFrom) answers no line of the person: a leader of this room -> the thread that leader answers in, an
       // unnamed sender (hcAnon: another room's 중재자) -> a thread of its own (#322: a channel line, but the person can answer it in its thread).
       // #322: a 중재자 line with no home starts its own thread; openBy "po" is not moved there (a later line of the 중재자 with no home starts its own too).
-      const own0 = (x) => { const r = make(rootKeyOf(x), "m", x, "", x.ms); r.items.push(x); homeOf.set(x.key, r.key); };
-      if (e.hcFrom && !e.ans) { const h = !e.hcAnon && leads.has(e.hcFrom) ? byKey.get(openBy.get(e.hcFrom)) ?? byKey.get(lastRoot.get(e.hcFrom)) : null; if (h) h.items.push(e); else own0(e); continue; }
+      const own0 = (x) => { const r = make(rootKeyOf(x), "m", x, "", x.ms); r.items.push(x); homeOf.set(x.key, r.key); poAt.push({ e: x, th: r }); };
+      if (e.hcFrom && !e.ans) { const h = !e.hcAnon && leads.has(e.hcFrom) ? byKey.get(openBy.get(e.hcFrom)) ?? byKey.get(lastRoot.get(e.hcFrom)) : null; if (h) { h.items.push(e); poAt.push({ e, th: h }); } else own0(e); continue; }
       const own = e.ans ? byKey.get(homeOf.get(String(e.ans))) : null;
       const ob = e.about ? byKey.get(openBy.get(e.about)) : null, lr = e.about ? byKey.get(lastRoot.get(e.about)) : null;
       const th = own ?? (lr && ob && lr !== ob && (spoke.get(e.about) ?? -1) >= ob.ms ? lr : ob) ?? byKey.get(openBy.get("po"));
       if (!th) { own0(e); continue; }
       th.items.push(e);
+      poAt.push({ e, th });
       if (e.to && leads.has(e.to)) openBy.set(e.to, th.key);
       const text = String(e.text ?? "");
       for (const l of leads) if (l !== e.to && text.includes(l)) point(l, th);
@@ -3630,6 +3664,14 @@ const threadCommand = (text) => /^[!/]/.test(String(text ?? "").trim());
 // first line in English, then the reply; the bubble and the record keep the reply alone (only the delivered text changes). The text unchanged for any
 // other thread, a reply to a leader (to), a "!" / "/" command line, or no text.
 const PO_REPLY_CUT = 160;
+// #324: the context line poReplyLine puts first (the phone's chat.js PO_CTX_RE), and does its quote stand for a 중재자 line: the whole text, or its first
+// PO_REPLY_CUT characters and "…" (whitespace folded on both sides).
+const PO_CTX_RE = /^\[Reply in the thread of your earlier message: "([^\n]*)"\]\n/;
+function poQuoteFits(quote, text) {
+  const fold = (x) => String(x ?? "").replace(/\s+/g, " ").trim();
+  const q = fold(quote), k = fold(text);
+  return Boolean(q) && (k === q || (q.endsWith("…") && q.length > 1 && k.startsWith(q.slice(0, -1))));
+}
 function poReplyLine(th, text, to = "") {
   const s = String(text ?? "");
   if (th?.root?.who !== "po" || to || !s.trim() || threadCommand(s)) return s;
@@ -5803,6 +5845,8 @@ export default class Inbox extends View {
     const phone = remoteMine(this.data?.remoteSent, leaders); // the person's sends from the phone (remote/sent.jsonl): read-only "me" records, never written to CHAT_KEY
     if (phone.length) mine = [...(Array.isArray(mine) ? mine : []), ...phone];
     try { seen = sharedNow(SEEN_KEY) ?? {}; } catch {}
+    const ph = phoneSeen(this.data?.remoteSeen, this.data?.channels, alias); // #324: what the person read on the phone (remote/seen.json): the newer of the two marks counts
+    seen = seenMax(seen, ph.rooms);
     let rstore = [];
     try { rstore = sharedNow(REACT_KEY) ?? []; } catch {}
     const waits = (id) => asks.filter((a) => a.owner === id).map((a) => ({ leader: a.s.leader, ts: a.item?.ts ?? "", kind: a.kind }));
@@ -5841,7 +5885,7 @@ export default class Inbox extends View {
     const scope = leaderEntries(raw, who); // the 1:1 view of one leader (all of the room when none): the chips work on this
     let snaps = {};
     try { snaps = sharedNow(SNAP_KEY) ?? {}; } catch {}
-    const base = snapBase(snaps, pick, seen, now); // opening a room moves `seen` to now: filter by the marker from before (the same one in every copy)
+    const base = Math.max(snapBase(snaps, pick, seen, now), ph.rooms[pick] ?? 0); // opening a room moves `seen` to now: filter by the marker from before (the same one in every copy); #324: a later read on the phone moves it
     const shown = filterEntries(scope, filter, base);
     let keep = keepWaiting(scope, shown); // a leader still waiting on the person stays visible under any chip
     // #219: UI mode, whole channel: each leader's reports become ONE thread row (a card still waiting stays as it is); `threads` also feeds the thread view
@@ -5853,7 +5897,7 @@ export default class Inbox extends View {
       for (const x of roomLeaders(raw)) {
         const k = `${pick}|${x.id}`;
         if (tseen[k] === undefined) seeds[k] = Number(base) || 0;
-        sn[x.id] = Number(tseen[k] ?? seeds[k]) || 0;
+        sn[x.id] = Math.max(Number(tseen[k] ?? seeds[k]) || 0, ph.rooms[pick] ?? 0, ph.leads[x.id] ?? 0); // #324: the phone's channel or leader read too
       }
       if (Object.keys(seeds).length) this.lateWant(THREAD_SEEN_KEY, seeds, "seed"); // #255: queued, written by pinTick after the draw (lateTick)
       this.thMemo = this.roomThreads(pick, this.tlMemo?.key, raw, mineIn, sn); // the room timeline's memo key plus the read markers (shared with the Inbox)
@@ -5861,7 +5905,7 @@ export default class Inbox extends View {
       this.step("v-threads"); // #305
       // #226 (the thread model): the channel shows the person's messages; the agents' lines are replies in each message's thread (msgThreads)
       const mk = `${pick}|m:`, snM = { "*": Number(base) || 0 };
-      for (const k of Object.keys(tseen)) if (k.startsWith(mk)) snM[k.slice(mk.length)] = Number(tseen[k]) || 0;
+      for (const k of Object.keys(tseen)) if (k.startsWith(mk)) snM[k.slice(mk.length)] = Math.max(Number(tseen[k]) || 0, ph.rooms[pick] ?? 0); // #324: a channel read on the phone covers its threads
       this.rtMemo = this.roomRoots(pick, this.tlMemo?.key, raw, mineIn, snM);
       roots = threadsRetime(this.rtMemo.out, now);
       this.step("v-roots"); // #305
@@ -5882,7 +5926,7 @@ export default class Inbox extends View {
     const { rx, work: rxWork } = this.reactView(pick, raw, rstore, terms); // #251: rxWork = the sessions working on a message now (entry key -> [{actor, addr}])
     this.step("v-rx"); // #305
     return { terms, solo, tabs, pick, raw, shown, filter, who, choices, counts: filterCounts(scope, base), entries, threads, roots, msgModel, asks: asks.filter((a) => a.owner === pick), reports: reps.filter((r) => r.owner === pick),
-      rx, rxWork, inb: solo ? null : { leaders, all: asks, alias, mineIn, poData } }; // #219: what the Inbox reads too (made once per frame here)
+      rx, rxWork, inb: solo ? null : { leaders, all: asks, alias, mineIn, poData, ph } }; // #219: what the Inbox reads too (made once per frame here)
   }
 
   // Remembers that the person has the picked room's newest message on screen. Both the window and the dock show a room, so both
@@ -8842,7 +8886,7 @@ export default class Inbox extends View {
     let tseen = {}, rseen = {};
     try { tseen = this.lateGet(THREAD_SEEN_KEY) ?? {}; } catch {} // #255: with the seeds view() queued
     try { rseen = sharedNow(SEEN_KEY) ?? {}; } catch {}
-    const { leaders, all, alias, mineIn, poData } = v.inb; // made by view() for this frame (no second asks() / leaderOwner pass)
+    const { leaders, all, alias, mineIn, poData, ph } = v.inb; // made by view() for this frame (no second asks() / leaderOwner pass)
     const aliasOf = (id) => (Object.hasOwn(alias, id) ? alias[id] : id);
     const waitsBy = {};
     for (const a of all) (waitsBy[aliasOf(a.owner)] ??= []).push({ leader: a.s.leader, ts: a.item?.ts ?? "", kind: a.kind });
@@ -8865,7 +8909,7 @@ export default class Inbox extends View {
       const memo = this.roomTl(id, leaders, poData[id] ?? [], mineIn, wl, now, alias, false);
       if (memo !== n0 && this.tlCache.get(id)?.[0] === memo) { budget--; built++; } // built just now (a hit is an entry that was already there)
       const sn = {};
-      for (const l of (memo.leads ??= roomLeaders(memo.out))) sn[l.id] = Number(tseen?.[`${id}|${l.id}`] ?? rseen?.[id]) || 0;
+      for (const l of (memo.leads ??= roomLeaders(memo.out))) sn[l.id] = Math.max(Number(tseen?.[`${id}|${l.id}`] ?? rseen?.[id]) || 0, ph?.rooms[id] ?? 0, ph?.leads[l.id] ?? 0); // #324: and the phone's reads
       const th = this.roomThreads(id, memo.key, () => tlRetime(memo.out, now), mineIn, sn); // retimed only when the threads are rebuilt
       const rowsOf = (th.rowsOf ??= new Map()); // per channel: two channels on one PO room (should dedupeChannels ever let one through) never swap them every frame
       if (!rowsOf.has(c.id)) rowsOf.set(c.id, inboxRowsOf(c, th.out));
