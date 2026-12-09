@@ -2839,7 +2839,11 @@ function whySummary(m, secs = WHY_MS / 1000) {
 }
 // #255: the shared keys this mod wrote lately ({key, at}, newest last): a setShared re-renders every mod, so the "render cut off" line names them.
 const SHARED_LOG = [];
+// #313: counts every shared write this mod makes or queues (putShared, lateWant): a view() kept from before a write is not reused (viewFresh).
+let SHARED_EPOCH = 0;
+const VIEW_REUSE_MS = 2000; // #313: the oldest view() viewFresh hands out again (a held "ghost" pick and age-based archiving move with the clock)
 function putShared(key, value) {
+  SHARED_EPOCH++;
   SH.m.delete(key); // #267: the draw's copy of this key is old now
   SHARED_LOG.push({ key, at: Date.now() });
   if (SHARED_LOG.length > 40) SHARED_LOG.splice(0, SHARED_LOG.length - 40);
@@ -4575,6 +4579,7 @@ export default class Inbox extends View {
     const nowCut = Date.now();
     if (renderCut(this.rOpen, nowCut)) this.onCut(cx, nowCut, "tick");
     this.lateTick(nowCut);
+    if (this.spGitDue?.length && !this.rOpen) this.spGitRun(cx); // #313: fallback when the after-draw timer did not run
     if (!this.scroll || !this.drawnAt) return;
     try {
       const o = this.scroll.offset(), vp = this.scroll.viewport_size(), ct = this.scroll.content_size();
@@ -5000,7 +5005,7 @@ export default class Inbox extends View {
   // #255: a shared value as this view's draws see it: the shared one with the writes a draw queued (lateQ) over it.
   lateGet(key) { let cur; try { cur = sharedNow(key); } catch {} return lateRead(this.lateQ, key, cur); }
   // #255: a shared write wanted inside a draw: queued for pinTick (lateTick), seen at once through lateGet.
-  lateWant(key, v, mode = "set") { let base; try { base = sharedNow(key); } catch {} lateSet(this.lateQ ??= new Map(), key, v, mode, base); }
+  lateWant(key, v, mode = "set") { SHARED_EPOCH++; let base; try { base = sharedNow(key); } catch {} lateSet(this.lateQ ??= new Map(), key, v, mode, base); }
 
   // #255: a redraw this view asks for: the first reason since the last draw is the one render() counts.
   noteReq(why) { this.whyQ ||= String(why || "?"); }
@@ -5697,6 +5702,24 @@ export default class Inbox extends View {
     out.sort((a, b) => b.it.ms - a.it.ms);
     this.repMemo = { leaders, key, out };
     return out;
+  }
+
+  // #313: the last view() with what it read, for handlers that only need the picked room (the "@" menu per keystroke, the template rows, the terminal preview tick): view()
+  // rebuilds everything, ~3-11 ms. Reused only while nothing view() reads for the pick has changed: the same data object (leaders, channels, solo), the same host
+  // terminal copy (hTerms stays one object while what a draw shows of it is the same), the same nav, no shared write of this mod since (SHARED_EPOCH: the pick, the
+  // archive, the chat), and at most VIEW_REUSE_MS old. Another mod's write redraws every mod, and that draw replaces it. Else a plain view() (its side effects run as before).
+  viewFresh() {
+    const c = this.vLast, n = this.nav ?? {};
+    if (c && c.hT && c.hT === this.hTerms && c.data === this.data && c.ep === SHARED_EPOCH && Date.now() - c.at < VIEW_REUSE_MS
+      && c.sec === n.section && c.ch === n.channel && c.th === n.thread && c.tk === n.threadKind && c.tr === n.threadRoom && c.tl === n.threadLead) return c.v;
+    const v = this.view();
+    this.viewNote(v);
+    return v;
+  }
+  // #313: remembers `v` (just returned by view()) with the inputs viewFresh compares. Taken after view(): it may queue a write or close a thread.
+  viewNote(v) {
+    const n = this.nav ?? {};
+    this.vLast = { v, at: Date.now(), hT: this.hTerms ?? null, data: this.data, ep: SHARED_EPOCH, sec: n.section, ch: n.channel, th: n.thread, tk: n.threadKind, tr: n.threadRoom, tl: n.threadLead };
   }
 
   // What the window shows: the rooms (the live POs, plus "중재자 모름" while a leader or report belongs to none), the picked one with its
@@ -7057,7 +7080,7 @@ export default class Inbox extends View {
         if (items.length) next = { ...slash, kind: "slash", items, sel: Math.min(this.menu?.sel ?? 0, items.length - 1) };
       } else {
         const q = mentionQuery(content.text, cursor, content.tokens);
-        const live = q && !soloMode(this.liveTerms()) ? leaderMenu(this.liveTerms(), namesMemo(), q.query, 8, this.view().pick) : null; // #90: no "@" menu in solo mode (no leaders)
+        const live = q && !soloMode(this.liveTerms()) ? leaderMenu(this.liveTerms(), namesMemo(), q.query, 8, this.viewFresh().pick) : null; // #90: no "@" menu in solo mode (no leaders)
         const items = live ? this.tplItems?.(live, q, content.text, c) ?? live : []; // #224: the templates after the leaders
         if (q && items.length) next = { ...q, kind: "mention", items, sel: Math.min(this.menu?.sel ?? 0, items.length - 1) };
       }
@@ -7317,7 +7340,7 @@ export default class Inbox extends View {
     const tp = this.tp;
     if (!tp || gen !== this.tpGen) return;
     const again = (cx) => { try { cx.timer.after(TERM_PREVIEW_MS, (c2) => this.tpTick(gen, c2)); } catch {} };
-    let shown = false; try { const v = this.view(); shown = this.drawing() && v.pick === tp.room && (tp.where === v.pick || tp.where === this.tpThreadWhere(v)); } catch {}
+    let shown = false; try { const v = this.viewFresh(); shown = this.drawing() && v.pick === tp.room && (tp.where === v.pick || tp.where === this.tpThreadWhere(v)); } catch {}
     if (!shown) { again(c); return; }
     try {
       c.spawn(async (cx) => {
@@ -7941,17 +7964,28 @@ export default class Inbox extends View {
   channelBody(t, v, cx) {
     if (this.nav.thread && typeof this.threadView === "function") {
       const sel0 = this.chCur(v).sel;
+      this.step("b-sel"); // #313: finer checkpoints in the shell span (names only)
       if (this.threadBeside() && sel0?.po && !this.roomless(v, sel0) && this.roomCol) {
+        const rp = this.shellPanel(t, "room-panel", this.roomCol);
+        this.step("b-rpanel");
+        const grip = this.threadGrip(t); // #226: drag the pane's left edge to resize it (the grip is also the gap between the two panels)
+        const tv = this.threadView(t, v, cx);
+        this.step("b-thread");
         return h_flex().id("nav-body").flex_1().min_w(0).min_h(0).h_full()
-          .child(this.shellPanel(t, "room-panel", this.roomCol))
-          .child(this.threadGrip(t)) // #226: drag the pane's left edge to resize it (the grip is also the gap between the two panels)
-          .child(this.shellPanel(t, "thread-pane", this.threadView(t, v, cx), this.threadWidthNow()));
+          .child(rp)
+          .child(grip)
+          .child(this.shellPanel(t, "thread-pane", tv, this.threadWidthNow()));
       }
-      return this.shellPanel(t, "channel-panel", this.threadView(t, v, cx));
+      const tv = this.threadView(t, v, cx);
+      this.step("b-thread");
+      return this.shellPanel(t, "channel-panel", tv);
     }
     const sel = this.chCur(v).sel;
+    this.step("b-sel");
     if (sel && (!sel.po || this.roomless(v, sel))) return this.shellPanel(t, "channel-panel", this.channelEmpty(t, sel, v));
-    return this.shellPanel(t, "channel-panel", this.roomCol ?? this.channelEmpty(t, sel, v));
+    const out = this.shellPanel(t, "channel-panel", this.roomCol ?? this.channelEmpty(t, sel, v));
+    this.step("b-panel");
+    return out;
   }
   // #226: a rounded panel of the UI mode (sidebar, channel, thread pane) over the tinted window (t.shell). `inner` is handed over last, so the
   // panel is complete before it takes its child (gpui elements are single-use). `w`: a fixed width (the thread pane), else it fills the row.
@@ -8176,14 +8210,32 @@ export default class Inbox extends View {
   // A git failure (no upstream, not a repo) leaves no counts. #255: the cache is keyed by folder AND branch (spGitKey): keyed by folder alone, two
   // spaces on one folder with different branches replaced each other's entry on every draw, re-read git and redrew about once a second (why=git),
   // cutting long draws off. A read redraws (softNotify) only when the row text it gives (gitTail) differs from what the rows last showed.
-  spGit(cx) {
+  // #313: the draw (spGit) only prunes the cache and notes which keys are due (this.spGitDue); the process start is spGitRun, after the draw (render's end, pinTick).
+  spGit() {
     const rows = spaceRows(this.spList(), null).filter((r) => r.folder && r.branch && !r.machine);
     const m = (this.spGitM ??= new Map()), now = Date.now();
     const want = new Set(rows.map((r) => spGitKey(r.folder, r.branch)));
     for (const k of [...m.keys()]) if (!want.has(k)) m.delete(k);
     const stuck = (e) => e.busy && now - e.at > 20000; // a read that never came back does not block the folder forever
     let busy = [...m.values()].filter((e) => e.busy && !stuck(e)).length;
+    const due = [];
     for (const key of want) {
+      if (busy >= 4) break;
+      const e = m.get(key);
+      if (e && !stuck(e) && (e.busy || now - e.at < SP_GIT_MS)) continue;
+      due.push(key); busy++;
+    }
+    this.spGitDue = due;
+  }
+  // #313: after the draw: starts the reads spGit found due (re-checked now: the limits are the same as in the draw). Never called while a draw is open.
+  spGitRun(cx) {
+    const due = this.spGitDue;
+    this.spGitDue = null;
+    if (!due?.length) return;
+    const m = (this.spGitM ??= new Map()), now = Date.now();
+    const stuck = (e) => e.busy && now - e.at > 20000;
+    let busy = [...m.values()].filter((e) => e.busy && !stuck(e)).length;
+    for (const key of due) {
       if (busy >= 4) break;
       const e = m.get(key);
       if (e && !stuck(e) && (e.busy || now - e.at < SP_GIT_MS)) continue;
@@ -8201,6 +8253,12 @@ export default class Inbox extends View {
       };
       try { cx.spawn(async (c2) => { fin(await read(), c2); }); } catch { read().then((ab) => fin(ab, cx)); }
     }
+  }
+  // #313: asks for spGitRun once the draw that found reads due is over (one short timer, like mdWarm); a draw that is open when it fires leaves the keys for the next one.
+  spGitSoon(cx) {
+    if (!this.spGitDue?.length || this.spGitOn) return;
+    this.spGitOn = true;
+    try { cx.timer.after(0, (c) => { this.spGitOn = false; if (!this.rOpen) this.spGitRun(c ?? cx); }); } catch { this.spGitOn = false; }
   }
   // A click on a space: make it Herdr's active space, then open its channel when that channel has a PO (the channel rows' own click).
   // #243: a remote machine's space is only selected.
@@ -8611,7 +8669,7 @@ export default class Inbox extends View {
   // The "@" menu rows with the templates added (none in "중재자 모름", in an open leader thread, or when the "@" is not at the start of the line: only a line that
   // starts with "@<template>" launches).
   tplItems(items, q, text, c) {
-    if (this.view().pick === PO_OTHER || this.nav?.thread || String(text ?? "").slice(0, q.start).trim()) return items;
+    if (this.viewFresh().pick === PO_OTHER || this.nav?.thread || String(text ?? "").slice(0, q.start).trim()) return items;
     return tplMenu(items, this.tplList(c), q.query);
   }
   // The send hook: a box line "@<template> <task>" whose name no live leader of the room has (`known`) starts a leader of that template in this room's channel.
@@ -8843,7 +8901,7 @@ export default class Inbox extends View {
     const sec = this.nav.section;
     this.shellOn = true; // #233
     this.kbScan();
-    this.spGit(cx); // #241: the 스페이스 rows' ahead/behind counts, read in the background (never awaited here)
+    this.spGit(); // #241: the 스페이스 rows' ahead/behind counts: #313 only noted here, read after the draw (spGitRun)
     this.step("shell"); this.budget();
     // #226: each body is a rounded panel (channelBody makes its own panels) on the tinted window background
     const body = sec === "inbox" ? this.shellPanel(t, "inbox-panel", this.inboxView(t, v, cx)) : sec === "agents" ? this.shellPanel(t, "agents-panel", this.agentsPanel(t, v)) : this.channelBody(t, v, cx);
@@ -10370,6 +10428,7 @@ export default class Inbox extends View {
     if (ms >= SLOW_DRAW_MS && ph) this.diag(`draw phases: view=${ph.view}ms (timeline=${ph.tl}ms) entries=${ph.entries}ms tail=${Math.max(0, ms - ph.view - ph.entries)}ms shared=${SH.n}x/${SH.ms}ms`); // #267: host reads of shared keys
     if (ms >= SLOW_DRAW_MS && this.rSteps?.length) this.diag(`draw steps: ${stepSpans(this.rSteps, ms)}${this.mdLag > 0 ? ` md-lag=${this.mdLag}` : ""}${this.lite ? " (lite)" : ""}`); // #280: where the tail went, one line, numbers and fixed names only
     if (this.mdWarmQ?.size) this.mdWarm(cx);
+    this.spGitSoon(cx); // #313: the git reads the draw found due start now that it is over
     return out;
   }
 
@@ -10409,6 +10468,7 @@ export default class Inbox extends View {
     const tv0 = Date.now();
     this.phTl = 0;
     const v = this.view();
+    this.viewNote(v); // #313
     this.syncRoom(v.pick); // the room can move by itself (a closed PO, the first pick): the box follows it
     this.drawN = (this.drawN ?? 0) + 1; // #255: counted for hoverDiag
     this.step("view"); this.drawnAt = Date.now(); // a draw happened (also the shell below): drawing() stays true, so markSeen / markThread keep running
