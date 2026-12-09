@@ -32,6 +32,7 @@ const make = new Function(...names, `return class Desk { ownSet(st, v) { return 
   wipe(_k, box) { box.set_value(""); }
   heldTick() {}
   view() { return { pick: "po-a", tabs: [{ id: "po-a" }] }; }
+  viewFresh() { return this.view(); }
   liveTerms() { return []; }
   slashList() { return [{ name: "compact", desc: "x" }, { name: "clear", desc: "y" }]; }
   diag(m) { this.logs.push(m); }

@@ -33,7 +33,7 @@ test("the helper block is identical in main.js and inbox.cjs", () => {
 
 test("wiring: a grip before the pane, the pane and the bubble cap use the dragged width, drag in the window mouse move, saved on release, read in init", () => {
   assert.match(MAIN, /this\.threadW = \(\(\) => \{ try \{ return shared\(THREAD_W_KEY\) \?\? null; \}/);
-  assert.match(MAIN, /\.child\(this\.threadGrip\(t\)\)[^\n]*\n\s*\.child\(this\.shellPanel\(t, "thread-pane", this\.threadView\(t, v, cx\), this\.threadWidthNow\(\)\)\)/);
+  assert.match(MAIN, /const grip = this\.threadGrip\(t\);[^\n]*\n\s*const tv = this\.threadView\(t, v, cx\);[\s\S]*?\.child\(grip\)\n\s*\.child\(this\.shellPanel\(t, "thread-pane", tv, this\.threadWidthNow\(\)\)\)/); // #313: built in the same order, each once
   assert.match(MAIN, /id\("thread-grip"\)[^\n]*cursor_col_resize\(\)/);
   assert.match(MAIN, /pointer\(e, cx\) \{\n    if \(this\.rdrag\) \{ this\.roomDrag\(e, cx\); return; \}\n    if \(this\.tdrag\) \{ this\.threadDrag\(e, cx\); return; \}/);
   assert.match(MAIN, /pointerUp\(cx, e\) \{\n(?:    [^\n]*pressOut[^\n]*\n)*    if \(this\.rdrag\) \{ this\.roomDragEnd\(cx\); return; \}\n    if \(this\.tdrag\) \{ this\.threadDragEnd\(cx\); return; \}/);
