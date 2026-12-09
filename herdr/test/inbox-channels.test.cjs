@@ -197,6 +197,7 @@ test("#219 main.js: the sidebar rows, the missing-space badge and the create dia
   assert.match(rail, /스페이스 연결 안 됨/);
   assert.match(rail, /this\.navRemote\(t, st\)/); assert.match(rail, /st\.remote \? " · 원격 연결 켜짐"/); // #257
   assert.match(body("navSlim"), /this\.navRemote\(t, st\)/);
+  for (const [name, src] of [["navRail", rail], ["navSlim", body("navSlim")]]) assert.ok(src.indexOf("this.navBadges(t, st)") >= 0 && src.indexOf("this.navBadges(t, st)") < src.indexOf("this.navRemote(t, st)"), name + ": the remote chip comes after the badges (rightmost, #268)");
   assert.match(rail, /openChDlg/);
   assert.match(body("openChannel"), /this\.pickPo\(ch\.po, c\)/);
   assert.match(body("openInboxItem"), /section: "inbox", channel: r\.channel, thread: r\.lead/); // #219: the Inbox row opens that leader's thread in the Inbox section
