@@ -57,6 +57,7 @@ const THREAD_SEEN_KEY = "inbox.threadseen"; // #219: {"<room id>|<leader>": ms}:
 const WIDE_MIN = 520; // two columns (rooms | room) from this width; narrower: the window shows the rooms as a strip on top, the dock and a pane as the slim column
 const THREAD_W = 380; // #225: the width of the thread side pane beside the channel timeline
 const PANEL_R = 10, SHELL_PAD = 6; // #226: the corner radius of the main screen's panels and the tinted window margin around them
+const TL_BUILD_LOG_MS = 15; // #291: a channel timeline that takes this long to build is named in diag.log
 const INBOX_LAZY_ROOMS = 1; // #219: with the Inbox not shown, the channels whose timeline a frame may build for the 받은함 pill (the rest follow on the next frames)
 const INBOX_LIST_W = 280, INBOX_SPLIT_W = 680; // #219: the Inbox list column / the least width (beside the sidebar) that shows the list and an open thread side by side
 const ROOM_W = 168, SLIM_W = 58; // the window's room list / the dock's slim room column (initial circle + badges, the project as the tooltip)
@@ -914,19 +915,38 @@ const restateSq = (v) => String(v ?? "").replace(/\s+/g, " ").trim().toLowerCase
 const restateCard = (r) => { const it = r?.it ?? {}; return restateSq(`${leadNames(r?.leader).join(" ")} ${it.title ?? ""} ${it.head ?? ""} ${it.lead ?? ""} ${it.body ?? ""} ${it.link ?? ""} ${reportWord(it)}`); };
 // a hub line's words, kept by its text (read only)
 const restateWords = (text) => tlMemoGet("w", text, (s) => restateSq(unwrapTags(s)).split(/[\s.,:;!?()[\]{}"'`*_~>#|/\\<=·…—]+/).filter((w) => w.length >= 2));
+// a word with its trailing particle cut off (kept by the word: the regex ran for every word of every hub line on every call)
+const restateStem = (w) => tlMemoGet("st", w, (s) => s.replace(/(으로|에서|에게|께서|은|는|이|가|을|를|의|에|도|로|과|와|요)$/, ""));
+// the decision per (line text, card), kept on the report's item while its card is the same string (a redraw of a room asks the same pairs again)
+const restateMemo = new WeakMap(), RESTATE_MEMO_MAX = 400;
 function restates(text, r, card = restateCard(r)) {
+  const it = r?.it, keep = it && typeof it === "object";
+  let m = null;
+  if (keep) {
+    let e = restateMemo.get(it);
+    if (!e || e.card !== card) restateMemo.set(it, (e = { card, m: new Map() }));
+    m = e.m;
+    const hit = m.get(text);
+    if (hit !== undefined) return hit;
+  }
   const words = restateWords(text);
-  if (!words.length) return false;
-  const stem = (w) => w.replace(/(으로|에서|에게|께서|은|는|이|가|을|를|의|에|도|로|과|와|요)$/, "");
-  const extra = words.filter((w) => !RESTATE_FILL.has(w) && !card.includes(w) && !(stem(w).length >= 2 && card.includes(stem(w))));
-  return extra.length <= RESTATE_EXTRA && extra.length * 4 <= words.length;
+  let res = false;
+  if (words.length) {
+    const extra = words.filter((w) => !RESTATE_FILL.has(w) && !card.includes(w) && !(restateStem(w).length >= 2 && card.includes(restateStem(w))));
+    res = extra.length <= RESTATE_EXTRA && extra.length * 4 <= words.length;
+  }
+  if (m) { if (m.size >= RESTATE_MEMO_MAX) m.clear(); m.set(text, res); }
+  return res;
 }
 // -> the indexes of `says` (hub lines, not me) that restate a report of `reps` (see above). `copy` = hcCopyOf(reps, says).
 function restatedSays(reps, says, copy) {
   const formal = (r) => r?.it && r.it.kind !== "auto"; // raw traffic (자동 전달) is no key: the 중재자's summary of it stays
   const pidRep = new Map(), drop = new Set();
   // a report's names, kind word and card are made once per call, not once per hub line (one call sees one names profile)
-  const cands = (reps ?? []).filter(formal).map((c) => ({ c, ms: Number(c.ms) || 0, names: null, word: null })), cards = new Map();
+  const cands = (reps ?? []).filter(formal).map((c, i) => ({ c, i, ms: Number(c.ms) || 0, names: null, word: null })), cards = new Map();
+  const sorted = [...cands].sort((a, b) => a.ms - b.ms || a.i - b.i);
+  const lowerMs = (t) => { let lo = 0, hi = sorted.length; while (lo < hi) { const mid = (lo + hi) >> 1; if (sorted[mid].ms < t) lo = mid + 1; else hi = mid; } return lo; };
+  const plain = !cands.every((k) => Number.isFinite(k.ms)) || !(says ?? []).every((x) => !x || Number.isFinite(Number(x.ms) || 0)); // an odd time (Infinity): scan every report, as before
   const cardOf = (r) => { let k = cards.get(r); if (k === undefined) cards.set(r, (k = restateCard(r))); return k; };
   for (const [i, r] of copy) { const x = says[i]; if (x?.pid && formal(r)) pidRep.set(x.pid, r); }
   for (const [i, x] of (says ?? []).entries()) {
@@ -935,9 +955,23 @@ function restatedSays(reps, says, copy) {
     let r = x.pid ? pidRep.get(x.pid) : null;
     if (!r) {
       const text = String(x.text ?? "");
-      for (const k of cands) {
+      // only the reports from RESTATE_MS before the line up to it can match (`sorted` by time, binary search; 1ms of slack, the exact test below decides); the
+      // matches are folded in the reports' own order, so the newest one wins and a tie keeps the first, as a plain scan of every report did
+      const hit = [];
+      if (plain) { for (const k of cands) hit.push(k); }
+      else { for (let j = lowerMs(ms - RESTATE_MS - 1); j < sorted.length && sorted[j].ms <= ms + 1; j++) hit.push(sorted[j]); hit.sort((a, b) => a.i - b.i); }
+      const named = new Map(), worded = new Map(); // leader -> does the line name it, kind word -> is it in the line (reports share the answers)
+      for (const k of hit) {
         const d = ms - k.ms;
-        if (d < 0 || d > RESTATE_MS || !(k.names ??= leadNames(k.c.leader)).some((n) => text.includes(n)) || !text.includes(k.word ??= reportWord(k.c.it))) continue;
+        if (d < 0 || d > RESTATE_MS) continue;
+        const who = k.c.leader;
+        let nm = named.get(who);
+        if (nm === undefined) named.set(who, (nm = (k.names ??= leadNames(who)).some((n) => text.includes(n))));
+        if (!nm) continue;
+        const w = (k.word ??= reportWord(k.c.it));
+        let wh = worded.get(w);
+        if (wh === undefined) worded.set(w, (wh = text.includes(w)));
+        if (!wh) continue;
         if (!r || k.c.ms > r.ms) r = k.c;
       }
     }
@@ -2391,6 +2425,9 @@ const DRAW_BUDGET_MS = 30; // a draw this far in (script side) drops the optiona
 const CUT_WINDOW_MS = 20000, LITE_MIN_MS = 1500, LITE_MAX_MS = 30000, BUDGET_LITE_MAX_MS = 3000; // a run of slow (not cut) draws keeps the view lite for 3s at most
 const drawCut = (open, id) => Number(id) > 0 && Number(open) === Number(id); // is the breadcrumb still the one of draw `id` (opened at id, never cleared)?
 const overBudget = (open, now, ms = DRAW_BUDGET_MS) => Number(open) > 0 && now - Number(open) >= ms;
+// #291: may another channel timeline be built in this draw? The first one always (the lists progress frame by frame); the rest only while the draw is within DRAW_BUDGET_MS
+// (a channel left out keeps its last rows and the next frame goes on). `built` = how many this draw has built so far.
+const roomBuildOk = (built, open, now, ms = DRAW_BUDGET_MS) => !(Number(built) >= 1) || !overBudget(open, now, ms);
 // hist = the times of the recent cuts. -> {hist (pruned + now), n (cuts inside CUT_WINDOW_MS), redrawMs (wait before the retry draw: now, then 100ms doubling up to 2s), liteMs (how long draws stay lite: 1.5s doubling up to 30s)}
 const cutPlan = (hist, now, liteMax = LITE_MAX_MS) => {
   const h = [...(Array.isArray(hist) ? hist : []).filter((x) => Number(x) <= now && now - Number(x) < CUT_WINDOW_MS), now];
@@ -5469,7 +5506,12 @@ export default class Inbox extends View {
     if (hit) return hit;
     const tl0 = Date.now();
     const memo = { key, out: timeline(id, leaders, says, mineIn, wl, now) };
-    this.phTl = Date.now() - tl0;
+    const took = Date.now() - tl0;
+    this.phTl = took;
+    if (took >= TL_BUILD_LOG_MS && tl0 - (this.tlBuildLogAt?.[id] ?? 0) >= 5000) { // #291: one room's timeline took long to build (counts and the room id only, never the text)
+      (this.tlBuildLogAt ??= {})[id] = tl0;
+      this.diag(`timeline build: room=${id} says=${says?.length ?? 0} reps=${memo.out.filter((e) => e.it).length} ${took}ms`);
+    }
     this.tlCache.set(id, [memo, ...list].slice(0, 2));
     return memo;
   }
@@ -8620,18 +8662,20 @@ export default class Inbox extends View {
     const now = Date.now();
     // Not shown (only the pill reads it): a frame builds at most INBOX_LAZY_ROOMS channels' timelines; a channel left for later keeps its last rows and the
     // next frame (pinTick's redraw) goes on, so the first frame does not build every channel's history.
-    let budget = this.mained && this.nav?.section === "inbox" ? Infinity : INBOX_LAZY_ROOMS, lag = false;
+    // #291: and, in either case, no new channel timeline once the draw is past DRAW_BUDGET_MS (after the first one: it always goes on) - the body and the sidebar share one
+    // draw, and every channel's history rebuilt at once (new data for all of them) is what the host cut off.
+    let budget = this.mained && this.nav?.section === "inbox" ? Infinity : INBOX_LAZY_ROOMS, lag = false, built = 0;
     const parts = [];
     for (const c of chans) {
       const id = c.po, wl = waitsBy[id] ?? [];
-      if (!(budget > 0) && !(this.tlCache.get(id) ?? []).some((x) => x.key === this.roomTlKey(id, leaders, mineIn, wl, now, alias, false))) {
+      if ((!(budget > 0) || !roomBuildOk(built, this.rOpen, Date.now())) && !(this.tlCache.get(id) ?? []).some((x) => x.key === this.roomTlKey(id, leaders, mineIn, wl, now, alias, false))) {
         lag = true;
         parts.push(this.inRows.get(c.id) ?? []);
         continue;
       }
       const n0 = this.tlCache.get(id)?.[0];
       const memo = this.roomTl(id, leaders, poData[id] ?? [], mineIn, wl, now, alias, false);
-      if (memo !== n0 && this.tlCache.get(id)?.[0] === memo) budget--; // built just now (a hit is an entry that was already there)
+      if (memo !== n0 && this.tlCache.get(id)?.[0] === memo) { budget--; built++; } // built just now (a hit is an entry that was already there)
       const sn = {};
       for (const l of (memo.leads ??= roomLeaders(memo.out))) sn[l.id] = Number(tseen?.[`${id}|${l.id}`] ?? rseen?.[id]) || 0;
       const th = this.roomThreads(id, memo.key, () => tlRetime(memo.out, now), mineIn, sn); // retimed only when the threads are rebuilt
