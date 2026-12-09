@@ -680,6 +680,13 @@ function swapDraft(map, from, to, cur) {
   while (out.size > ROOM_DRAFTS_MAX) out.delete(out.keys().next().value);
   return { map: out, load };
 }
+// #277: does a place hold an unsent draft that is not on screen? `drafts` = roomDrafts (the places NOT shown), `shown` = draftRoom (the box on screen never counts).
+// A draft counts when its text is not blank or it has a picture. A place's key: its room id (the channel's main box) or `${room}\u0001t:${thread}` (an open thread).
+const draftHeld = (d) => Boolean(d) && (String(d.text ?? "").trim() !== "" || (d.pics ?? []).length > 0);
+const draftThreadKey = (room, th) => `${room}\u0001t:${th}`;
+const draftKept = (drafts, shown, key) => key != null && key !== shown && draftHeld(drafts?.get?.(key));
+const threadDraftKept = (drafts, shown, room, ...ths) => room != null && ths.some((th) => th != null && th !== "" && draftKept(drafts, shown, draftThreadKey(room, th)));
+const roomDraftKept = (drafts, shown, room) => room != null && [...(drafts?.keys?.() ?? [])].some((k) => (k === room || String(k).startsWith(`${room}\u0001t:`)) && draftKept(drafts, shown, k));
 // The "@" menu: "@here" first, then the live leaders of the picked PO (`pick`, a PO id; none for PO_OTHER), by shown name. `query`
 // filters by hc name or shown name.
 function leaderMenu(terms, memo, query = "", limit = 8, pick = "") {
@@ -7722,7 +7729,7 @@ export default class Inbox extends View {
     const chanRow = (c, st, gone, extra = {}) => {
       const on = sec === "channel" && f.sel?.id === c.id;
       return this.navRow(t, {
-        id: `ch-${c.id}`, on, faded: st.off, icon: OWN("hash"), title: c.name, click: (cx) => this.openChannel(c, cx), badges: [...this.navBadges(t, st), ...this.navRemote(t, st)], ...extra,
+        id: `ch-${c.id}`, on, faded: st.off, icon: OWN("hash"), title: c.name, click: (cx) => this.openChannel(c, cx), badges: [...this.navDraft(t, c), ...this.navBadges(t, st), ...this.navRemote(t, st)], ...extra,
         sub: gone ? this.tag(t, "스페이스 연결 안 됨", "dim") : null, menu: (cx) => this.openChMenu(c, cx),
         tip: `# ${c.name}${c.desc ? `\n${c.desc}` : ""}${c.po ? ` · po=${c.po}` : " · 중재자 없음"}${st.remote ? " · 원격 연결 켜짐" : ""}${gone ? " · 스페이스가 열려 있지 않습니다(기록은 그대로 있습니다)" : ""}`,
       });
@@ -7788,7 +7795,7 @@ export default class Inbox extends View {
       .children(f.chans.map(({ c, st, gone }) => this.navCell(t, {
         id: `ch-${c.id}`, on: sec === "channel" && f.sel?.id === c.id, faded: st.off, title: c.name, letter: initial(c.name), color: st.off ? t.dim : tint(t, c.id),
         tip: `# ${c.name}${c.desc ? `\n${c.desc}` : ""}${c.po ? ` · po=${c.po}` : " · 중재자 없음"}${st.remote ? " · 원격 연결 켜짐" : ""}${gone ? " · 스페이스 연결 안 됨" : ""}\n우클릭: 편집`, click: (cx) => this.openChannel(c, cx), menu: (cx) => this.openChEdit(c, cx),
-        badges: [...(gone ? [div().flex_none().text_size(fz(10)).text_color(t.dim).child("!")] : []), ...this.navBadges(t, st), ...this.navRemote(t, st)] })))
+        badges: [...(gone ? [div().flex_none().text_size(fz(10)).text_color(t.dim).child("!")] : []), ...this.navDraft(t, c), ...this.navBadges(t, st), ...this.navRemote(t, st)] })))
       .when(f.nKept > 0, (el) => el.child(this.archiveBar(t, { n: f.nKept, open: f.archOpen }, "slim")))
       .when(f.archOpen, (el) => el.children(f.keptCh.map((c) => this.navCell(t, { id: `archch-${c.id}`, on: sec === "channel" && f.sel?.id === c.id, faded: true, title: c.name, letter: initial(c.name), color: t.dim,
         tip: `보관한 채널 · ${c.name}${c.desc ? `\n${c.desc}` : ""}\n우클릭: 편집`, click: (cx) => this.openChannel(c, cx), menu: (cx) => this.openChEdit(c, cx) }))))
@@ -8431,6 +8438,7 @@ export default class Inbox extends View {
     const rows = inboxFilter(all.rows, fk), past = inboxFilter(all.past, fk); // #226: 전체 / 기다림 / 안 읽음
     const counts = inboxCounts(all.rows);
     const names = new Map(this.chCur(v).rows.map((c) => [c.id, c.name]));
+    const pos = new Map(this.chCur(v).rows.map((c) => [c.id, c.po]));
     const open = Boolean(this.nav.thread), wide = this.inboxWide();
     const on = open ? `${this.nav.channel}|${this.nav.thread}` : "";
     const item = (r, faded = false) => {
@@ -8448,6 +8456,7 @@ export default class Inbox extends View {
           .child(h_flex().min_w(0).gap(6).items_center()
             .child(div().flex_1().min_w(0).truncate().text_size(fz(11.5)).text_color(t.muted).child(r.preview || "(내용 없음)"))
             .when(Boolean(kind), (el) => el.child(this.tag(t, `${kind} 기다림`, "blocked")))
+            .when(threadDraftKept(this.roomDrafts, this.draftRoom, pos.get(r.channel), r.lead, `lead:${r.lead}`), (el) => el.child(this.draftTag(t))) // #277: openInboxItem keys it by the name
             .when(!faded && r.unread > 0, (el) => el.child(this.navPill(t, String(r.unread), t.working))))); // a finished thread's unread is not a to-do
     };
     if (on && this.inPastAuto !== on && past.some((r) => r.key === on)) { this.inPast = true; this.inPastAuto = on; } // the opened thread shows in its fold once; the toggle still closes it
@@ -8789,6 +8798,13 @@ export default class Inbox extends View {
 
   tag(t, text, color) {
     return div().flex_none().px(6).h(fz(17)).rounded(4).bg((t[color] ?? t.dim) + "26").text_size(fz(10.5)).text_color(t[color] ?? t.dim).flex().items_center().child(text);
+  }
+
+  // #277: "✏️ 작성 중": an unsent draft waits in a thread or a channel's box that is not on screen (the click that opens the place brings the draft back).
+  draftTag(t) { return this.tag(t, "✏️ 작성 중", "working"); }
+  // #277: the sidebar row's mark for a channel whose main box or any thread holds such a draft (its PO room is the draft key's room).
+  navDraft(t, c) {
+    return c?.po && roomDraftKept(this.roomDrafts, this.draftRoom, c.po) ? [div().flex_none().text_size(fz(10)).text_color(t.working).tooltip("✏️ 작성 중: 보내지 않은 글이 남아 있습니다").child("✏️")] : [];
   }
 
   // The kind tag of a report. Red (the kind's own color) only while the leader is still waiting on it; a decision/verify line that is not
@@ -9296,6 +9312,7 @@ export default class Inbox extends View {
       .child(h_flex().min_w(0).gap(6).items_center()
         .child(div().min_w(0).truncate().text_size(fz(12)).font_semibold().text_color(tint(t, lead)).child(shortName(lead)))
         .when(Boolean(kind), (el) => el.child(this.tag(t, `${kind} 기다림`, "blocked")))
+        .when(threadDraftKept(this.roomDrafts, this.draftRoom, v?.pick, th.key, lead), (el) => el.child(this.draftTag(t))) // #277: jumpToCard keys it "lead:<name>", openThread by the name
         .child(div().flex_1())
         .when(th.unread > 0, (el) => el.child(div().flex_none().px(5).h(fz(15)).rounded(8).bg(t.working).flex().items_center().text_size(fz(10)).font_semibold().text_color(t.chrome).child(String(th.unread)))))
       .child(div().min_w(0).truncate().text_size(fz(12)).text_color(t.muted).child(title || "보고 기록 없음"))
@@ -9477,7 +9494,8 @@ export default class Inbox extends View {
     const act = typers.length ? `작업 중… ${typers.map((x) => this.activityOf(x)).find(Boolean) ?? ""}`.trim() : "";
     if (shown && st === "work") chip = null;
     const actEl = () => div().id(`rm-act-${id}`).min_w(0).truncate().text_size(fz(11)).text_color(t.dim).tooltip(act).on_hover(this.hoverDiag("act")).child(act); // #255: the whole line on hover (it is cut to the width)
-    if (!chip && !n && !act) return div().id(`rm-${id}`).flex_none();
+    const drafted = threadDraftKept(this.roomDrafts, this.draftRoom, v?.pick, th?.key); // #277: an unsent reply waits in this thread
+    if (!chip && !n && !act && !drafted) return div().id(`rm-${id}`).flex_none();
     const line = h_flex().id(`rm-${id}`).min_w(0).px(6).py(3).gap(6).items_center().rounded(6).cursor_pointer().on_mouse_down("left", stop)
       .hover((x) => x.bg(t.hover)).on_click((_e, c) => this.jumpToCard(th, c)).tooltip("눌러서 이 메시지의 스레드 열기")
       .children((n ? th.repliers ?? [] : []).slice(0, 3).map(mini))
@@ -9486,6 +9504,7 @@ export default class Inbox extends View {
       .when(Boolean(when), (el) => el.child(div().flex_none().text_size(fz(11)).text_color(t.dim).child(`마지막 답 ${when}`)))
       .when(Boolean(chip), (el) => el.child(this.tag(t, `${chip[0]} ${chip[1]}`, chip[2])))
       .when(Boolean(act) && !n, (el) => el.child(actEl())) // no reply yet: next to the chip
+      .when(drafted, (el) => el.child(this.draftTag(t)))
       .when((th?.unread ?? 0) > 0, (el) => el.child(div().flex_none().px(5).h(fz(15)).rounded(8).bg(t.working).flex().items_center().text_size(fz(10)).font_semibold().text_color(t.chrome).child(String(th.unread))));
     return v_flex().flex_none().pl((this.compact ? 8 : 14) + this.gutW() + (this.compact ? 8 : 10) - 6).pr(14).pt(2).gap(2)
       .child(line)
