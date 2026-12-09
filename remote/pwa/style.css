@@ -453,3 +453,16 @@ body.termopen #toast { bottom: auto; top: calc(env(safe-area-inset-top) + 64px);
   #fab:active { transform: none; }
 }
 /* ===== end #289 main screen ===== */
+
+/* #327 draft mark and the usage box on home */
+.dtag { flex: none; font-size: 12px; font-weight: 600; color: var(--warn); white-space: nowrap; }
+.usage { display: block; width: calc(100% - 32px); margin: 10px 16px 0; padding: 8px 12px; border: 1px solid var(--line); border-radius: 10px; text-align: left; color: var(--mut); font-size: 13px; }
+.usage.old { opacity: .6; }
+.uline { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; min-height: 22px; }
+.uline b { color: var(--fg); font-weight: 600; }
+.usel { font-size: 11px; color: var(--dim); }
+.urow { display: inline-flex; align-items: center; gap: 5px; }
+.ubar { display: inline-block; width: 40px; height: 4px; border-radius: 2px; background: var(--hover); overflow: hidden; }
+.ubar i { display: block; height: 100%; background: var(--blue); }
+.ubar.warn i { background: var(--warn); }
+.uold { margin-top: 2px; font-size: 11px; color: var(--dim); }

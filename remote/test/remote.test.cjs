@@ -960,3 +960,17 @@ test("pwa: main screen helpers (tabs, shortcuts, new-message line, activity, sea
   assert.deepEqual(parts.filter((p) => p[1]).map((p) => p[0]), ["world", "bar"]);
   assert.ok(c.hitParts("x".repeat(300) + " needle", "needle")[0][0].startsWith("…"));
 });
+
+test("#327 usageInfo: the desk's usage file as rows, stale or missing as none", () => {
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), "usage-"));
+  try {
+    assert.deepEqual(bridge.usageInfo(home), [{ name: "Claude", selected: true, state: "none", rows: null }]);
+    fs.mkdirSync(path.join(home, ".claude"));
+    const now = Date.parse("2026-12-09T03:00:00Z"), reset = "2026-12-09T05:00:00Z";
+    fs.writeFileSync(path.join(home, ".claude", "usage-limits.json"), JSON.stringify({ updatedAt: "2026-12-09T02:58:00Z",
+      limits: [{ kind: "five_hour", percentUsed: 54.4, resetsAt: reset }, { kind: "seven_day", percentUsed: 34 }] }));
+    assert.deepEqual(bridge.usageInfo(home, now), [{ name: "Claude", selected: true, state: "ok",
+      rows: [{ label: "5h", percent: 54, resetsAt: Date.parse(reset) }, { label: "7d", percent: 34, resetsAt: 0 }] }]);
+    assert.equal(bridge.usageInfo(home, now + 11 * 60000)[0].state, "none");
+  } finally { fs.rmSync(home, { recursive: true, force: true }); }
+});

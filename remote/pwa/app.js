@@ -872,6 +872,49 @@ function header(D) {
 // #289 home, laid out like a team-chat app's mobile home: shortcut cards, then folding one-line sections (답 기다림, 채널, 개별 리더).
 const CARD_ICON = { wait: "⏳", unread: "●", draft: "✎" };
 const draftKeys = (d = A) => Object.keys(d.draft).filter((k) => String(d.draft[k] ?? "").trim());
+// #327 "✏️ 작성 중" like the desk: unsent text waits in that leader's thread or channel box (a channel also counts its leaders' threads)
+const hasDraft = (k) => Boolean(String(A.draft[k] ?? "").trim());
+const chanDraft = (c) => hasDraft(`ch:${c.id}`) || [...c.leaders].some((n) => hasDraft(`ag:${n}`));
+const draftTag = (small = false) => { const t = h("span", "dtag", small ? "✏️" : "✏️ 작성 중"); t.title = "보내지 않은 글이 남아 있습니다"; return t; };
+// #327 the desk's Claude usage (sent by the bridge; kept in memory only): one segment per logged-in account
+const USE_STATE = { login: "로그인 필요", none: "사용률 없음" };
+function cleanUsage(list) {
+  if (!Array.isArray(list)) return null;
+  return list.slice(0, 8).filter((g) => g && typeof g.name === "string").map((g) => ({
+    name: g.name.replace(/[\u0000-\u001f\u007f]/g, "").slice(0, 40), selected: g.selected === true, state: USE_STATE[g.state] ? g.state : "ok",
+    rows: Array.isArray(g.rows) ? g.rows.slice(0, 4).filter((r) => r && /^(5h|7d)$/.test(r.label) && Number.isFinite(r.percent))
+      .map((r) => ({ label: r.label, percent: Math.max(0, Math.min(999, Math.round(r.percent))), resetsAt: Number.isFinite(r.resetsAt) ? r.resetsAt : 0 })) : [],
+  }));
+}
+function usageLeft(ms, now = Date.now()) {
+  const mins = Math.floor((ms - now) / 60000);
+  if (!ms || !Number.isFinite(mins) || mins < 0) return "";
+  if (mins === 0) return "1분 미만";
+  return [[Math.floor(mins / 1440), "일"], [Math.floor(mins / 60) % 24, "시간"], [mins % 60, "분"]].filter(([n]) => n > 0).map(([n, u]) => n + u).join(" ");
+}
+function usageBox() {
+  const list = A.usage;
+  if (!list?.length) return null;
+  const old = !A.desk;
+  const bar = (r) => h("span", "ubar" + (r.percent >= 80 ? " warn" : ""), h("i", "", ""));
+  const box = h("button", "usage" + (old ? " old" : ""));
+  box.type = "button";
+  for (const g of list) {
+    const line = h("div", "uline", h("b", "", g.name), g.selected && list.length > 1 ? h("span", "usel", "사용 중") : null);
+    if (g.rows.length) for (const r of g.rows) { const b = bar(r); b.firstChild.style.width = `${Math.min(100, r.percent)}%`; line.append(h("span", "urow", r.label, b, `${r.percent}%`)); }
+    else line.append(h("span", "ust", USE_STATE[g.state] ?? USE_STATE.none));
+    box.append(line);
+  }
+  if (old) box.append(h("div", "uold", `데스크톱 꺼짐 · ${ago(A.usageAt)} 값`));
+  box.onclick = () => {
+    const { sh } = sheet();
+    sh.append(h("div", "shead", "Claude 남은 사용량"));
+    for (const g of list) sh.append(h("div", "cinfo", h("b", "", g.name + (g.selected && list.length > 1 ? " (새 세션에 사용)" : "")),
+      ...(g.rows.length ? g.rows.map((r) => { const left = usageLeft(r.resetsAt); return h("p", "", `${r.label} ${r.percent}% 사용 · 남은 양 ${Math.max(0, 100 - r.percent)}%${left ? ` · 초기화까지 ${left}` : ""}`); })
+        : [h("p", "", g.state === "login" ? "로그인되지 않은 계정입니다" : "사용률을 알 수 없습니다 (이 계정 세션이 아직 기록하지 않았거나 10분 넘게 갱신되지 않음)")])));
+  };
+  return box;
+}
 function homeView(D) {
   const box = h("div", "home");
   const ib = installBanner(); if (ib) box.append(ib);
@@ -880,12 +923,16 @@ function homeView(D) {
     return box;
   }
   const waiting = waitingOf(D);
+  const ub = usageBox(); if (ub) box.append(ub);
   box.append(h("div", "cards", ...shortcuts({ wait: waiting.length, unread: unreadAll(A, D), drafts: draftKeys().length }).map((c) => {
     const b = h("button", `scard ${c.k}${c.n ? " on" : ""}`, h("span", "sic", CARD_ICON[c.k]), h("b", "", c.label), h("span", "sn", c.sub));
     b.type = "button";
     b.onclick = () => (c.k === "draft" ? draftSheet(D) : tab("activity", c.k));
     return b;
   })));
+  // #327 채널 first, then 답 기다림 (the person's order)
+  const chans = [...D.channels.values()].filter((c) => !c.guess || c.last).sort((a, b) => (b.last?.at ?? 0) - (a.last?.at ?? 0));
+  if (chans.length) box.append(...section("chan", "채널", chans.map((c) => chanRow(c, D))));
   if (waiting.length) box.append(...section("wait", "답 기다림", waiting.map((L) => {
     const c = D.channels.get(L.chan);
     const row = h("button", "wait-card", avatar(L.name), h("div", "col",
@@ -895,8 +942,6 @@ function homeView(D) {
     row.onclick = () => go({ type: "lead", name: L.name });
     return { node: row, hot: true }; // what waits stays in sight even when its section is folded
   }), waiting.length, "warn"));
-  const chans = [...D.channels.values()].filter((c) => !c.guess || c.last).sort((a, b) => (b.last?.at ?? 0) - (a.last?.at ?? 0));
-  if (chans.length) box.append(...section("chan", "채널", chans.map((c) => chanRow(c, D))));
   const { now: loose, past } = pastSplit([...D.leaders.values()].filter((L) => !L.chan));
   if (loose.length || past.length) {
     const [hd, list] = section("lead", "개별 리더", loose.map(miniLeader));
@@ -918,18 +963,19 @@ function section(key, title, rows, cnt = 0, cls = "") {
 }
 const countBadge = (n) => (n ? h("span", "badge", n > 99 ? "99+" : String(n)) : null);
 function chanRow(c, D) {
-  const n = unreadChan(c, D), working = [...c.leaders].filter((x) => statusOf(x) === "working").length;
-  const row = h("button", "crow" + (n ? " unread" : ""), h("span", "ch", "#"), h("span", "nm", c.name),
+  const n = unreadChan(c, D), working = [...c.leaders].filter((x) => statusOf(x) === "working").length, dr = chanDraft(c);
+  const row = h("button", "crow" + (n ? " unread" : ""), h("span", "ch", "#"), h("span", "nm", c.name), dr ? draftTag() : null,
     working ? h("span", "work", dot("working"), String(working)) : null, countBadge(n));
   row.onclick = () => go({ type: "chan", id: c.id });
-  return { node: row, hot: n > 0 };
+  return { node: row, hot: n > 0 || dr };
 }
 function miniLeader(L) {
   const n = unreadLeader(L);
+  const dr = hasDraft(`ag:${L.name}`);
   const row = h("button", "crow" + (n ? " unread" : ""), h("span", "avw", avatar(L.name, "xs"), dot(statusOf(L.name))), h("span", "nm", short(L.name)),
-    L.open ? pill(L.open.kind) : null, countBadge(n));
+    dr ? draftTag() : null, L.open ? pill(L.open.kind) : null, countBadge(n));
   row.onclick = () => go({ type: "lead", name: L.name });
-  return { node: row, hot: n > 0 || Boolean(L.open) };
+  return { node: row, hot: n > 0 || Boolean(L.open) || dr };
 }
 // The desk's "지난 스레드" (#219): leaders that wait on the person or have a live terminal stay in sight, the others (closed after their
 // report) fold under one toggle, newest first, at most PAST_MAX.
@@ -1123,7 +1169,7 @@ function draftSheet(D) {
 function leaderRow(L) {
   const n = unreadLeader(L);
   const row = h("button", "row" + (n ? " unread" : ""), h("span", "avw", avatar(L.name), dot(statusOf(L.name))), h("div", "col",
-    h("div", "top", h("b", "", short(L.name)), L.open ? pill(L.open.kind) : null, h("time", "", ago(L.last?.at))),
+    h("div", "top", h("b", "", short(L.name)), hasDraft(`ag:${L.name}`) ? draftTag() : null, L.open ? pill(L.open.kind) : null, h("time", "", ago(L.last?.at))),
     h("div", "pre", L.last ? oneLine(stripAttach(L.last.body) || L.last.title) : STATUS[statusOf(L.name)] ?? "")),
     n ? h("span", "badge", n > 99 ? "99+" : String(n)) : null);
   row.onclick = () => go({ type: "lead", name: L.name });
@@ -1138,7 +1184,7 @@ function chanView(D, id) {
   const { now: ls, past } = pastSplit([...(c?.leaders ?? [])].map((n) => D.leaders.get(n)).filter(Boolean));
   const chip = (L, cls = "") => {
     const n = unreadLeader(L);
-    const b = h("button", "lchip" + (L.open ? " ask" : "") + cls, h("span", "avw", avatar(L.name, "sm"), dot(statusOf(L.name))), h("span", "nm", short(L.name)), n ? h("span", "badge sm", String(n)) : null);
+    const b = h("button", "lchip" + (L.open ? " ask" : "") + cls, h("span", "avw", avatar(L.name, "sm"), dot(statusOf(L.name))), h("span", "nm", short(L.name)), hasDraft(`ag:${L.name}`) ? draftTag(true) : null, n ? h("span", "badge sm", String(n)) : null);
     b.onclick = () => go({ type: "lead", name: L.name });
     return b;
   };
@@ -1749,7 +1795,8 @@ function onDesk(d, m) {
       if (v > (d.seen[k] ?? 0)) { d.seen[k] = v; moved = true; }
     }
     if (moved) { save(dk(d, "seen"), d.seen); touch(d); }
-  } else if (m?.t === "deskmine") {
+  } else if (m?.t === "usage") { d.usage = cleanUsage(m.list); d.usageAt = Date.now(); touch(d); }
+  else if (m?.t === "deskmine") {
     const list = cleanDeskMine(m.list);
     if (JSON.stringify(list) !== JSON.stringify(d.deskmine)) { d.deskmine = list; save(dk(d, "deskmine"), list); touch(d); }
   }
