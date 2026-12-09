@@ -49,7 +49,7 @@ test("swapDraft와 함께: 떠난 자리는 표가 생기고 돌아오면 사라
   assert.equal(I.roomDraftKept(r.map, "po1", "po1"), false);
 });
 test("main.js와 inbox.cjs의 도우미가 같다", () => {
-  const pick = (s) => grab(s, "const draftHeld", "const roomDraftKept") + s.slice(s.indexOf("const roomDraftKept"), s.indexOf("\n", s.indexOf("const roomDraftKept")));
+  const pick = (s) => grab(s, "const draftTyped", "const roomDraftKept") + s.slice(s.indexOf("const roomDraftKept"), s.indexOf("\n", s.indexOf("const roomDraftKept")));
   assert.equal(pick(MAIN), pick(CJS));
 });
 test("배선: 내 글 아래 줄·스레드 줄·받은함 줄·사이드바가 표를 그린다", () => {
@@ -69,4 +69,28 @@ test("배선: 표는 roomDrafts와 draftRoom만 읽는다 (보내기·지우기�
   const tag = grab(MAIN, "  draftTag(t)", "  // #277: the sidebar row's mark");
   assert.match(tag, /✏️ 작성 중/);
   assert.match(MAIN, /this\.syncRoom\(v\.pick\); \/\/ the room can move by itself/); // the swap runs at the start of every draw, before any row is drawn
+});
+test("#281 draftHeld: 자동 멘션 칩과 공백만 있는 초안은 작성 중이 아니다", () => {
+  const chip = "@보고 한 번만 규칙";
+  const tok = (s, e) => ({ range: { start: s, end: e }, token: { text: chip } });
+  assert.equal(I.draftHeld({ text: `${chip} `, content: { text: `${chip} `, tokens: [tok(0, chip.length)] } }), false);
+  assert.equal(I.draftHeld({ text: `${chip} 안녕`, content: { text: `${chip} 안녕`, tokens: [tok(0, chip.length)] } }), true);
+  assert.equal(I.draftHeld({ text: `${chip} `, content: { text: `${chip} `, tokens: [tok(0, chip.length)] }, pics: [{ path: "p.png" }] }), true);
+  assert.equal(I.draftHeld({ text: "글", content: { text: "글", tokens: [] } }), true);
+  assert.equal(I.draftHeld({ text: "글" }), true); // a saved draft without content still counts by its text
+  const m = new Map([[T("po1", "m:1"), { text: `${chip} `, content: { text: `${chip} `, tokens: [tok(0, chip.length)] } }]]);
+  assert.equal(I.threadDraftKept(m, "z", "po1", "m:1"), false);
+  assert.equal(I.roomDraftKept(m, "z", "po1"), false);
+});
+test("#281 draftThreadKey: 리더 스레드는 카드(lead:이름)로 열든 목록(이름)으로 열든 같은 초안 자리다", () => {
+  assert.equal(I.draftThreadKey("po1", "lead:lead-a"), I.draftThreadKey("po1", "lead-a"));
+  assert.equal(I.draftThreadKey("po1", "m:1"), T("po1", "m:1"));
+  const m = new Map([[T("po1", "lead-a"), { text: "쓰던 글" }]]);
+  assert.equal(I.threadDraftKept(m, "z", "po1", "lead:lead-a"), true);
+  assert.equal(I.threadDraftKept(m, T("po1", "lead-a"), "po1", "lead:lead-a"), false); // on screen: not marked
+});
+test("#281 syncRoom: 스레드 초안 키를 draftThreadKey로 만들고 예전 lead: 자리를 옮긴다", () => {
+  const s = grab(MAIN, "  syncRoom(pick) {", "    if (pick === this.draftRoom) return;");
+  assert.match(s, /pick = draftThreadKey\(pick, th\)/);
+  assert.match(s, /m\.set\(pick, m\.get\(old\)\); m\.delete\(old\)/);
 });
