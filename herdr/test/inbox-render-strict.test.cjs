@@ -703,7 +703,7 @@ test("#226 D: the root's chip reads ❓ 결정 필요 / ✅ 확인 필요; a cli
   d.tag = (...a) => { tags.push(a[1]); return ot(...a); };
   d.render(cx);
   assert.ok(tags.includes(want), `the root's meta chip: ${tags}`);
-  // the meta row's click (jumpToCard) opens the thread at the card, not at its end
+  // the meta row's click (jumpToCard) opens the thread at its end, not at the card (#273)
   const jumps = [];
   d.tscroll = { offset: () => ({ x: 0, y: 0 }), viewport_size: () => ({ width: 400, height: 300 }), content_size: () => ({ width: 400, height: 1000 }), scroll_to_item: (i) => jumps.push(i) };
   const later = [];
@@ -712,6 +712,7 @@ test("#226 D: the root's chip reads ❓ 결정 필요 / ✅ 확인 필요; a cli
   const oe = d.entryRow.bind(d);
   d.entryRow = (...a) => { keys.push(a[1].key); return oe(...a); };
   d.jumpToCard(th, cx);
+  assert.equal(d.tCard, null, "#273: jumpToCard does not set tCard to a card key");
   assert.equal(d.nav.thread, th.key);
   assert.equal(d.nav.threadKind, "m");
   tags.length = 0;
@@ -720,15 +721,12 @@ test("#226 D: the root's chip reads ❓ 결정 필요 / ✅ 확인 필요; a cli
   assert.ok(n.v >= 1, "the card is drawn in the thread");
   const card = th.open[th.open.length - 1].key;
   assert.ok(keys.includes(card), "the card's row is in the thread");
-  assert.equal(jumps.length, 1);
-  assert.ok(jumps[0] < d.tLast, `scrolled to the card's row (${jumps[0]}), not the end sentinel (${d.tLast})`);
+  assert.ok(jumps.length >= 1 && jumps.every((j) => j === d.tLast), `#273: scrolled to the end sentinel (${d.tLast}), not a card row: ${jumps}`);
   for (const f of later.splice(0)) f();
-  assert.equal(jumps[1], jumps[0], "the retry after the layout goes to the card too");
-  assert.equal(d.tCard, null, "used once");
+  assert.equal(d.tCard, null, "#273: still no card");
   jumps.length = 0;
-  d.render(cx); // #255: the first draw was the short one (threadFirst): this one builds the rest and goes to the card again
-  assert.equal(jumps.length, 1, "the rest of the thread lands: to the card once more");
-  assert.ok(jumps[0] < d.tLast, `the card's row (${jumps[0]}), not the end sentinel (${d.tLast})`);
+  d.render(cx); // #255: the first draw was the short one (threadFirst): this one builds the rest and goes to the end again
+  assert.ok(jumps.length >= 1 && jumps.every((j) => j === d.tLast), `the rest of the thread lands: at the end again: ${jumps}`);
   later.splice(0);
   jumps.length = 0;
   d.render(cx);

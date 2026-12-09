@@ -3319,8 +3319,7 @@ const MSG_ERR_HINT = "다시 보내기 또는 터미널 확인";
 const msgErr = (th, live = {}) => th?.err || (th?.holds ?? []).map((n) => live?.err?.get?.(n)).find(Boolean) || "";
 // #226: the channel's rows in the thread model: each of the person's messages, then a "root-meta" row under it (the reply count, the repliers, the status);
 // a "lead" thread's lines collapse into one thread row (threadRows' shape) after its newest line; anything in no thread is drawn as before.
-// #226 (D): a card that waits on the person (결정 필요 / 최종 확인 요청) is no channel row: it lives in its thread (the root's chip says so and opens it at
-// the card); a card in no thread (none can be: every leader line has one) would still be drawn here. `threads` = msgThreads().
+// #226 (D): a card that waits on the person (결정 필요 / 최종 확인 요청) is no channel row: it lives in its thread (the root's chip says so and opens its thread); a card in no thread (none can be: every leader line has one) would still be drawn here. `threads` = msgThreads().
 function rootRows(entries, threads) {
   const at = new Map();
   for (const th of threads ?? []) for (const e of th.items) at.set(e.key, th);
@@ -3548,7 +3547,7 @@ const THREAD_OPEN_MS = [80, 250, 600, 1200]; // #250: when a just-opened thread 
 // follows on the next draw. A long thread (40 replies, pictures) drew every row at once, and a redraw landing on that long draw cut it off.
 const THREAD_FIRST_N = 4;
 // The rows of that first draw: the newest `n`, a waiting card, and the root `rootKey` when the full draw has it. Pure.
-// cardKey: the card jumpToCard opens the thread at, kept too, so the first draw already lands on it (not at the end, then on the card).
+// cardKey: a card the thread would open at, kept too (nothing passes one since #273: jumpToCard opens at the end).
 const firstRows = (rows, n = THREAD_FIRST_N, rootKey = null, cardKey = null) => (rows ?? []).filter((e, i, a) => i >= a.length - n || e.waiting || (rootKey != null && e.key === rootKey) || (cardKey != null && e.key === cardKey));
 const MSG_MS = 5000; // how long a floating notice stays before it hides itself (a click hides it sooner)
 const MSG_TICK_MS = 500; // how often the notice is checked for expiry
@@ -4099,7 +4098,7 @@ export default class Inbox extends View {
     try { this.tscroll = ScrollHandle.new(); } catch {}
     this.tLast = 0; // index of the last child of the thread's list
     this.tSeen = ""; // #226: the thread list's last key (tlKey), as tlSeen is the room's: a new row follows only while the list is at its end
-    this.tCard = null; // #226 (D): the card key jumpToCard wants the next thread draw to scroll to (threadFollow takes it once)
+    this.tCard = null; // #226 (D): a card key the next thread draw would scroll to (threadFollow takes it once); nothing sets it since #273 (threads open at the end)
     this.tSentAt = 0; // #226: when the person last sent from an open thread (sendFollow: the draw that shows the new row goes to the end once)
     this.tJump = false; // #226: a send from an open thread goes to its end on the next draw, even before the new row lands
     this.at = new Map(); // spot key -> index of that child in the window's list, rebuilt on every frame
@@ -9314,11 +9313,11 @@ export default class Inbox extends View {
     try { this.markThread(null, true); } catch {} // #255: queued, no setShared during the open
     cx?.notify?.();
   }
-  // #226 (D): open a message's thread (msgThreads) at the card that waits on the person (its newest open one); with no card, at its end as usual.
+  // #226 (D): open a message's thread (msgThreads). (#273): always at its end: the user wants the newest always visible, so no card is jumped to
+  // (tCard stays null; nothing sets it since #273).
   jumpToCard(th, cx) {
     if (!th?.key) return;
-    const open = th.open ?? [];
-    this.tCard = open.length ? open[open.length - 1].key : null;
+    this.tCard = null;
     this.openThread(th.key, cx, "m");
   }
   closeThread(cx) {
@@ -9330,7 +9329,7 @@ export default class Inbox extends View {
 
   // #255: true on the first draw of the thread `id` just opened (openThread): that draw builds firstRows with no picture and asks for one more
   // draw (dirty: after the redraw gap), which builds the rest and goes to the end again (tJump: the rows above the newest moved it), or to the
-  // card jumpToCard opened it at (tCard again).
+  // card tCard names (tCard again; nothing sets it since #273).
   threadFirst(id) {
     if (this.tPart === id) { if (this.tPartCard) this.tCard = this.tPartCard; else this.tJump = true; }
     if (this.tPart) { this.tPart = null; this.tPartCard = null; }
@@ -9413,7 +9412,7 @@ export default class Inbox extends View {
     this.inPane = true;
     this.noPics = first; // #255: no picture on the first draw (its box keeps the size)
     const trows = [];
-    let cardAt = null; // #226 (D): the row of the card jumpToCard asked for
+    let cardAt = null; // #226 (D): the row of the card tCard names (unused since #273)
     try {
       let put = false;
       for (const e of items) {
@@ -9467,7 +9466,7 @@ export default class Inbox extends View {
     const actEl = () => div().id(`rm-act-${id}`).min_w(0).truncate().text_size(fz(11)).text_color(t.dim).tooltip(act).on_hover(this.hoverDiag("act")).child(act); // #255: the whole line on hover (it is cut to the width)
     if (!chip && !n && !act) return div().id(`rm-${id}`).flex_none();
     const line = h_flex().id(`rm-${id}`).min_w(0).px(6).py(3).gap(6).items_center().rounded(6).cursor_pointer().on_mouse_down("left", stop)
-      .hover((x) => x.bg(t.hover)).on_click((_e, c) => this.jumpToCard(th, c)).tooltip(th?.open?.length ? "눌러서 스레드의 카드로 가기" : "눌러서 이 메시지의 스레드 열기")
+      .hover((x) => x.bg(t.hover)).on_click((_e, c) => this.jumpToCard(th, c)).tooltip("눌러서 이 메시지의 스레드 열기")
       .children((n ? th.repliers ?? [] : []).slice(0, 3).map(mini))
       .when(n > 0, (el) => el.child(div().flex_none().text_size(fz(11)).font_semibold().text_color(t.working).child(`답 ${n}개`)))
       .when(Boolean(act) && n > 0, (el) => el.child(actEl())) // next to "답 N개"
@@ -9530,7 +9529,7 @@ export default class Inbox extends View {
   // #226: an open thread's list follows its newest like the room's list (tlFollow / sendFollow, #221): a thread just opened and a new row while the
   // list is at its end go to the end; a send from the thread goes there at once (tJump) and once more when its row lands (tSentAt); one who
   // scrolled up keeps the place. The handle's numbers are those of the last layout; the retry lands after the new layout.
-  // #226 (D): `cardAt` = the row of the card jumpToCard asked for: the list goes there once (not to its end), then follows as before.
+  // #226 (D): `cardAt` = the row of the card tCard names (nothing sets it since #273): the list goes there once (not to its end), then follows as before.
   threadFollow(key, cx, cardAt = null) {
     const h = this.tscroll;
     const card = cardAt != null;
@@ -9545,8 +9544,9 @@ export default class Inbox extends View {
     this.tJump = false;
     this.tSeen = key;
     if (!go) return;
-    const to = card && !mine ? cardAt : this.tLast ?? 0;
-    const end = () => { try { h.scroll_to_item(to); } catch {} };
+    // #273: the end's index is read when each scroll happens, not once here: the first draw of a just-opened thread has only its newest rows
+    // (tLast small), the rest lands ~120ms later (tLast grows), and the timers below must follow it instead of pulling the view to a middle row.
+    const end = () => { try { h.scroll_to_item(card && !mine ? cardAt : this.tLast ?? 0); } catch {} };
     end();
     if (!fresh || card) { try { cx.timer.after(80, () => { if (!quietNow(this.ui, Date.now())) end(); }); } catch {} return; }
     // #250: a thread just opened lays out over several frames (pictures, long bubbles), so one try at 80ms could land above its end.

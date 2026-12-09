@@ -4645,8 +4645,7 @@ const MSG_ERR_HINT = "다시 보내기 또는 터미널 확인";
 const msgErr = (th, live = {}) => th?.err || (th?.holds ?? []).map((n) => live?.err?.get?.(n)).find(Boolean) || "";
 // #226: the channel's rows in the thread model: each of the person's messages, then a "root-meta" row under it (the reply count, the repliers, the status);
 // a "lead" thread's lines collapse into one thread row (threadRows' shape) after its newest line; anything in no thread is drawn as before.
-// #226 (D): a card that waits on the person (결정 필요 / 최종 확인 요청) is no channel row: it lives in its thread (the root's chip says so and opens it at
-// the card); a card in no thread (none can be: every leader line has one) would still be drawn here. `threads` = msgThreads().
+// #226 (D): a card that waits on the person (결정 필요 / 최종 확인 요청) is no channel row: it lives in its thread (the root's chip says so and opens its thread); a card in no thread (none can be: every leader line has one) would still be drawn here. `threads` = msgThreads().
 function rootRows(entries, threads) {
   const at = new Map();
   for (const th of threads ?? []) for (const e of th.items) at.set(e.key, th);

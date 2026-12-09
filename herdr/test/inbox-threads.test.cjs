@@ -120,8 +120,10 @@ test("스레드 UI: entryRow 머리줄은 그대로이고 thread 줄은 threadRo
   assert.match(row, /답글 \$\{th\.replies\}개/);
   assert.match(row, /th\.replies > 0/);
   assert.match(row, /this\.openThread\(lead, c\)/);
-  assert.match(row, /this\.jumpToCard\(th, c\)/); // #226: a lead-only thread (no message of the person before it) opens as a message thread, at its card (D)
+  assert.match(row, /this\.jumpToCard\(th, c\)/); // #226: a lead-only thread (no message of the person before it) opens as a message thread, at its end (#273)
   assert.match(grabM("  jumpToCard(th, cx) {", "  closeThread("), /this\.openThread\(th\.key, cx, "m"\)/);
+  assert.doesNotMatch(grabM("  jumpToCard(th, cx) {", "  closeThread("), /this\.tCard = (?!null)/); // #273: no card to jump to
+  assert.doesNotMatch(row, /스레드의 카드로 가기/);
   assert.doesNotMatch(row, /#[0-9a-fA-F]{3,8}["'`]/); // no hard-coded colors
 });
 
