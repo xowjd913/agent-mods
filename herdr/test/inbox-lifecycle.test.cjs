@@ -165,8 +165,8 @@ test("roomFolder: the transcript's cwd only when it is an existing directory; {}
 
 test("main.js wiring: closed off room gets the 새 세션 시작 row; a gone room gets only Claude 새로 시작", () => {
   assert.match(MAIN, /import \{ newSpaceArgs, reopenSpaceArgs, withAccount, PICK_FOLDER \} from "\.\/newspace\.js"/);
-  assert.match(MAIN, /if \(!po && k\.offRoom\) return this\.reopenRow\(t, room\)/);
-  const row = MAIN.slice(MAIN.indexOf("  reopenRow(t, room) {"), MAIN.indexOf("  restartRow(t, v, cx) {"));
+  assert.match(MAIN, /if \(!po && k\.offRoom\) return this\.reopenRow\(t, room, v\)/);
+  const row = MAIN.slice(MAIN.indexOf("  reopenRow(t, room, v) {"), MAIN.indexOf("  restartRow(t, v, cx) {"));
   assert.match(row, /"po-reopen", "새 세션 시작", \(\) => \{ this\.reopenSpace\(room\); \}, \{ primary: true/);
   assert.match(row, /폴더: \$\{name\}에서 새로 엽니다/);
   const reopen = MAIN.slice(MAIN.indexOf("  async reopenSpace(room) {"), MAIN.indexOf("  // The button at the top of the room list"));

@@ -78,6 +78,26 @@ test("mediatorBlock: offered only for a live channel with no PO, not running, wi
   assert.ok(I.mediatorBlock({ ch: ch({ po: "p" }), cwd: "/w" }));
   assert.ok(I.mediatorBlock({ ch: ch(), running: true, cwd: "/w" }));
   assert.ok(I.mediatorBlock({ ch: ch(), cwd: "" }));
+  // a channel with a po whose mediator is not running gets the button too
+  assert.equal(I.mediatorBlock({ ch: ch({ po: "p" }), cwd: "/w", live: false }), "");
+  assert.ok(I.mediatorBlock({ ch: ch({ po: "p" }), cwd: "/w", live: true }));
+  assert.ok(I.mediatorBlock({ ch: ch({ po: "p", archived: true }), cwd: "/w", live: false }));
+  assert.ok(I.mediatorBlock({ ch: ch({ po: "p" }), running: true, cwd: "/w", live: false }));
+});
+
+test("mediatorPlan: a channel with a po keeps it; its terminal (Claude gone) or one labelled with the channel is continued", () => {
+  const c = ch({ po: "mine" });
+  const other = { id: "o", name: "o", po: "herdr-mods" };
+  assert.deepEqual(I.mediatorPlan({ ch: c, channels: [c, other], terms: [] }), { id: "mine", reuse: "" });
+  // the renamed-away terminal of this channel carries another channel's po: not continued (that is the other channel's mediator now)
+  const stray = term("t1", "po-x", { role: "po", po: "herdr-mods", channel: "ch-abc123" });
+  assert.deepEqual(I.mediatorPlan({ ch: c, channels: [c, other], terms: [stray] }), { id: "mine", reuse: "" });
+  // a terminal of this channel under a po nobody uses: continued (its labels are put back to po=mine)
+  const free = term("t2", "po-y", { role: "po", po: "renamed", channel: "ch-abc123" });
+  assert.deepEqual(I.mediatorPlan({ ch: c, channels: [c, other], terms: [free] }), { id: "mine", reuse: "t2" });
+  // a terminal under the channel's own po wins
+  const own = term("t3", "po-mine", { role: "po", po: "mine" });
+  assert.deepEqual(I.mediatorPlan({ ch: c, channels: [c, other], terms: [free, own] }), { id: "mine", reuse: "t3" });
 });
 
 test("updateChannel po: binds a started mediator once, idempotent, never over another PO, never to an id another channel uses", () => {
@@ -94,6 +114,12 @@ test("updateChannel po: binds a started mediator once, idempotent, never over an
   assert.ok(I.updateChannel([ch({ archived: true })], "ch-abc123", { po: "x" }).error);
   assert.ok(I.updateChannel([ch({ deleted: true, po: "x" })], "ch-abc123", { po: "x" }).error);
   assert.equal(I.updateChannel(list, "nope", { po: "x" }).error, "채널을 찾지 못했습니다.");
+  // the same po again is a no-op success even where a new bind would be refused (another channel lists that id too)
+  const dup = [ch({ po: "shared" }), ch({ id: "shared", name: "s" })];
+  assert.ok(I.updateChannel([ch(), dup[1]], "ch-abc123", { po: "shared" }).error); // a new bind to that id is refused
+  const same = I.updateChannel(dup, "ch-abc123", { po: "shared" });
+  assert.ok(!same.error, same.error);
+  assert.equal(same.channel.po, "shared");
   // other fields untouched
   assert.deepEqual({ ...r.channel, po: null }, list[0]);
 });
@@ -121,4 +147,75 @@ test("main.js: the button is wired (mediatorBlock, medRun), the po is bound thro
   assert.ok(!/hc\(\["(run|label)"/.test(MAIN.replace(/hc\(mediatorRunArgs/g, "")));
   const mig = MAIN.slice(MAIN.indexOf("  chMigrate(cx) {"), MAIN.indexOf("// ---- parts"));
   assert.match(mig, /starting\.has\(x\.id\)/);
+});
+
+test("mediatorLabels / mediatorLabelFix / mediatorLabelArgs: the labels of hc get, and the ones to set back", () => {
+  assert.deepEqual(I.mediatorLabels({ code: 0, stdout: JSON.stringify({ state: "live", labels: { role: "po", po: "x" } }) }), { role: "po", po: "x" });
+  assert.equal(I.mediatorLabels({ code: 1, stdout: "" }), null);
+  assert.equal(I.mediatorLabels({ code: 0, stdout: "nope" }), null);
+  assert.equal(I.mediatorLabels({ code: 0, stdout: "{}" }), null);
+  const good = { role: "po", po: "mine", channel: "c1" };
+  assert.deepEqual(I.mediatorLabelFix({ id: "mine", channelId: "c1", labels: good }), []);
+  assert.deepEqual(I.mediatorLabelFix({ id: "mine", channelId: "c1", labels: { ...good, po: "herdr-mods" } }), ["po=mine"]);
+  assert.deepEqual(I.mediatorLabelFix({ id: "mine", channelId: "c1", labels: { po: "mine" } }), ["role=po", "channel=c1"]);
+  assert.deepEqual(I.mediatorLabelFix({ id: "mine", channelId: "c1", labels: null }), []); // unreadable: nothing is set blind
+  assert.deepEqual(I.mediatorLabelFix({ id: "Bad Id", channelId: "c1", labels: {} }), []);
+  assert.deepEqual(I.mediatorLabelArgs("w1:t2", ["po=mine"]), ["label", "w1:t2", "po=mine"]);
+  const line = I.mediatorKeepLine({ id: "mine", name: "herdr\nrust 앱" });
+  assert.ok(!/\n/.test(line) && line.includes("po=mine") && line.includes('"herdr rust 앱"') && /No reply needed/.test(line));
+});
+
+test("mediatorWatchStep: a renamed po is put back at once, the line waits for an idle Claude, and the watch ends quiet, gone or on time", () => {
+  const T = 1000000;
+  const idle = { live: true, pid: 9, status: "idle" }, busy = { live: true, pid: 9, status: "working" };
+  const good = { role: "po", po: "mine", channel: "c1" }, bad = { ...good, po: "herdr-mods" };
+  const at = (st, term, labels, dt) => I.mediatorWatchStep(st, { term, labels, id: "mine", channelId: "c1", now: T + dt });
+  let s = at(null, busy, good, 0);
+  assert.deepEqual([s.fix, s.note, s.done], [[], false, ""]);
+  s = at(s.st, busy, bad, 500); // renamed while working: fixed now, the line waits
+  assert.deepEqual([s.fix, s.note], [["po=mine"], false]);
+  s = at(s.st, busy, good, 1000);
+  assert.equal(s.note, false);
+  s = at(s.st, idle, good, 1500); // idle and right again: the line goes out
+  assert.equal(s.note, true);
+  let st = I.mediatorNoteAfter(s.st, true, T + 1600);
+  assert.equal(st.sent, true);
+  s = at(st, busy, bad, 2000); // renamed again after the line: fixed, no second line
+  assert.deepEqual([s.fix, s.note], [["po=mine"], false]);
+  st = s.st;
+  for (let i = 0; i < I.MED_WATCH_QUIET - 1; i++) { s = at(st, idle, good, 2500 + i * 500); st = s.st; assert.equal(s.done, ""); }
+  s = at(st, idle, good, 2500 + I.MED_WATCH_QUIET * 500); // quiet long enough, Claude was seen working
+  assert.equal(s.done, "quiet");
+  // never seen working: not before MED_WATCH_MIN_MS
+  st = null;
+  for (let i = 0; i < I.MED_WATCH_QUIET + 2; i++) { s = at(st, idle, good, i * 500); st = s.st; }
+  assert.equal(s.done, "");
+  assert.equal(at(st, idle, good, I.MED_WATCH_MIN_MS).done, "quiet");
+  // the terminal went away, or the time is up
+  assert.equal(at(null, { live: false }, null, 0).done, "gone");
+  assert.equal(at(at(null, busy, good, 0).st, busy, bad, I.MED_WATCH_MS).done, "time");
+  // unreadable reads change nothing and never end it early
+  s = at(null, null, null, 0);
+  assert.deepEqual([s.fix, s.note, s.done, s.st.quiet], [[], false, "", 0]);
+  // a line that cannot be sent is tried again, then dropped
+  st = at(null, idle, bad, 0).st;
+  for (let i = 1; i <= I.MED_NOTE_TRIES; i++) { assert.equal(at(st, idle, good, i * 500).note, true); st = I.mediatorNoteAfter(st, false, T + i * 500); }
+  assert.equal(at(st, idle, good, 5000).note, false);
+});
+
+test("main.js: after the binding the label watch runs in the flow (hc get, hc label through mediatorLabelArgs, the line through sendLine); a po channel with no room gets the button", () => {
+  const flow = MAIN.slice(MAIN.indexOf("async medFlow("), MAIN.indexOf("// On load (the UI mode only)"));
+  assert.ok(flow.indexOf("this.medWatch(ch, id, po, cx)") > flow.indexOf('"channel-edit", ch.id, JSON.stringify({ po: id })'));
+  const watch = flow.slice(flow.indexOf("async medWatch("));
+  assert.match(watch, /mediatorWatchStep\(/);
+  assert.match(watch, /hc\(mediatorLabelArgs\(po, step\.fix\)\)/);
+  assert.match(watch, /this\.sendLine\(po, mediatorKeepLine\(/);
+  assert.match(watch, /this\.sleepOn\(cx, CLAUDE_POLL_MS\)/);
+  assert.match(MAIN, /this\.med\.set\(ch\.id, \{ po: plan\.id, addr: plan\.reuse \}\)/);
+  const mig = MAIN.slice(MAIN.indexOf("  chMigrate(cx) {"), MAIN.indexOf("// ---- parts"));
+  assert.match(mig, /watched\.has\(/);
+  assert.match(MAIN, /roomless\(v, ch\) \{/);
+  assert.match(MAIN, /if \(sel && \(!sel\.po \|\| this\.roomless\(v, sel\)\)\) return this\.shellPanel\(t, "channel-panel", this\.channelEmpty\(t, sel, v\)\)/);
+  assert.match(MAIN, /mediatorBlock\(\{ ch, running, cwd: this\.medCwd\(ch\), live: !off \}\)/);
+  assert.match(MAIN, /"po-reopen-med"/);
 });

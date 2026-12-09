@@ -4299,7 +4299,8 @@ function updateChannel(channels, id, patch = {}, seed = null, now = Date.now()) 
     if (!po) return { error: "중재자 이름이 올바르지 않습니다." };
     if (next.deleted || next.archived) return { error: "지웠거나 보관한 채널에는 중재자를 연결할 수 없습니다." };
     if (next.po && next.po !== po) return { error: "이 채널에는 이미 다른 중재자가 연결돼 있습니다." };
-    if (list.some((c, j) => j !== i && (c.id === po || c.po === po))) return { error: "다른 채널이 쓰는 중재자 이름입니다." };
+    // #287: the same po again (a mediator started again for its channel) changes nothing and is not checked against the others
+    if (next.po !== po && list.some((c, j) => j !== i && (c.id === po || c.po === po))) return { error: "다른 채널이 쓰는 중재자 이름입니다." };
     next.po = po;
   }
   if (patch.deleted === true) {
@@ -4325,7 +4326,8 @@ function channelMenuItems(channel, o = {}) {
 const channelTitle = (channels, po, fallback = "") => (po && (channels ?? []).find((c) => c?.po === po)?.name) || fallback;
 // #287: start a mediator (PO) for a channel that has none. The pure parts: which PO id it gets, the name and `hc run` arguments of its terminal, the answer of `hc run`, and why the
 // button is not offered. The id is the channel's own id when that is a valid PO id nobody else uses, else a safe unique one; a live terminal of the same channel (label `channel`)
-// is continued instead of started twice (a retry after a failed start), so orphan terminals do not pile up.
+// is continued instead of started twice (a retry after a failed start), so orphan terminals do not pile up. A channel that already has a po whose mediator is not running
+// (never came up, or its terminal was renamed away) keeps that id: the button starts it again under the same po, and the binding is a no-op.
 const MED_NAME_MAX = 32; // hc run --name: 1-32 chars of a-z0-9-_
 const MED_ID_MAX = 40; // the default PO id pattern (hubId); cleanPoId has the last word
 const medCut = (s, n) => String(s).slice(0, n).replace(/-+$/, "");
@@ -4336,6 +4338,10 @@ function mediatorPlan({ ch, channels = [], terms = [] } = {}) {
   const used = (id) => others.some((c) => c.id === id || c.po === id);
   const live = [];
   for (const t of terms ?? []) { const po = poId(t); if (po) live.push({ po, address: String(t.address ?? ""), channel: String(t?.labels?.channel ?? "").trim() }); }
+  if (cleanPoId(ch?.po)) { // a terminal under that po (its Claude gone), else one labelled with this channel whose po no other channel uses (the label watch renames it back)
+    const own = live.find((x) => x.po === ch.po) ?? live.find((x) => x.channel === ch.id && !used(x.po));
+    return { id: ch.po, reuse: own?.address ?? "" };
+  }
   const mine = live.find((x) => x.channel === ch?.id && !used(x.po)) ?? live.find((x) => !x.channel && x.po === ch?.id && !used(x.po));
   if (mine) return { id: mine.po, reuse: mine.address };
   const taken = (id) => used(id) || live.some((x) => x.po === id);
@@ -4363,15 +4369,65 @@ function mediatorRunResult(stdout) {
   if (typeof j.address !== "string" || !j.address) return { error: "hc의 결과에 터미널 주소가 없습니다" };
   return { address: j.address };
 }
-// Why the 중재자 켜기 button is not offered ("" = it is): `running` = a start of this channel is under way, `cwd` = the folder of the channel's space ("" = unknown).
-function mediatorBlock({ ch, running = false, cwd = "" } = {}) {
+// Why the 중재자 켜기 button is not offered ("" = it is): `running` = a start of this channel is under way, `cwd` = the folder of the channel's space ("" = unknown),
+// `live` = the channel's po has a running mediator (a channel with a po and none running gets the button too).
+function mediatorBlock({ ch, running = false, cwd = "", live = true } = {}) {
   if (!ch) return "채널을 고르세요.";
   if (ch.deleted) return "지운 채널입니다.";
   if (ch.archived) return "보관함에 있는 채널입니다. 꺼낸 뒤에 켜세요.";
-  if (ch.po) return "이미 중재자가 연결돼 있습니다.";
+  if (ch.po && live) return "이미 중재자가 연결돼 있습니다.";
   if (running) return "중재자를 켜는 중입니다.";
   if (!cwd) return "이 채널의 공간 폴더를 찾지 못했습니다. 채널을 공간에 연결한 뒤에 켜세요.";
   return "";
+}
+// #287: after /PO the new mediator's labels are watched for a while: the /PO skill may rename the terminal's po (e.g. to the folder name), which cuts it off from its
+// channel (and can look like another channel's mediator). Each read puts the planned labels back at once; one plain line then tells the mediator its id.
+const MED_WATCH_MS = 90000; // the longest watch after /PO
+const MED_WATCH_MIN_MS = 15000; // the shortest one when Claude was not seen working (its status may lag)
+const MED_WATCH_QUIET = 6; // reads in a row with the right labels and Claude idle that end the watch early
+const MED_NOTE_TRIES = 3; // sends of the line that may fail before it is dropped
+// The labels of an `hc get <t> --json` result ({code, stdout}), or null when unreadable.
+function mediatorLabels(r) {
+  if (!r || Number(r.code) !== 0) return null;
+  let j = null;
+  try { j = JSON.parse(String(r.stdout ?? "")); } catch { return null; }
+  const l = j?.labels;
+  return l && typeof l === "object" && !Array.isArray(l) ? l : null;
+}
+// The "key=value" labels to set again so the terminal is the mediator `id` of channel `channelId` (role, po, channel); [] when they are right or could not be read.
+function mediatorLabelFix({ id, channelId, labels } = {}) {
+  if (!labels || typeof labels !== "object" || !cleanPoId(id)) return [];
+  const want = [[NAMES.labelRole, NAMES.hubRole], [NAMES.hubIdLabel, id], ["channel", String(channelId ?? "")]];
+  return want.filter(([k, v]) => v && String(labels[k] ?? "").trim() !== v).map(([k, v]) => `${k}=${v}`);
+}
+// The `hc label` arguments that set them.
+const mediatorLabelArgs = (address, set) => ["label", String(address ?? ""), ...(set ?? [])];
+// The one line the mediator gets after its label was put back (plain text, no reply asked).
+const mediatorKeepLine = ({ id, name }) => `Inbox note: your mediator id is po=${id} for the inbox channel "${String(name ?? "").replace(/\s+/g, " ").trim()}". `
+  + `Your po label was changed and has been put back to po=${id}. Keep it and do not relabel this terminal. No reply needed.`;
+// One read of the watch. `st` = the state so far (null at the start), `term` = restartClaudeTerm of the read (null = unreadable), `labels` = mediatorLabels of it.
+// -> {st, fix (labels to set now), note (send the line now), done ("" | "time" | "gone" | "quiet")}. The line waits until the labels are right and Claude is idle.
+function mediatorWatchStep(st, { term = null, labels = null, id, channelId, now = Date.now() } = {}) {
+  const s = { t0: now, since: now, saw: false, quiet: 0, pending: false, sent: false, fixes: 0, noteFails: 0, ...(st ?? {}) };
+  const out = (o) => ({ st: s, fix: [], note: false, done: "", ...o });
+  if (now - s.t0 >= MED_WATCH_MS) return out({ done: "time" });
+  if (term && !term.live) return out({ done: "gone" });
+  if (term?.status === "working") s.saw = true;
+  const fix = mediatorLabelFix({ id, channelId, labels });
+  if (fix.length) { s.fixes++; s.quiet = 0; if (!s.sent) s.pending = true; return out({ fix }); }
+  const busy = !term || !term.pid || term.status === "working" || term.status === "blocked";
+  if (!labels || busy) { s.quiet = 0; return out({}); }
+  if (s.pending) return out({ note: true });
+  s.quiet++;
+  if (s.quiet >= MED_WATCH_QUIET && (s.saw || now - s.since >= MED_WATCH_MIN_MS)) return out({ done: "quiet" });
+  return out({});
+}
+// The state after a send of the line: sent -> the quiet count starts again (Claude answers it); failed -> tried again, dropped after MED_NOTE_TRIES.
+function mediatorNoteAfter(st, ok, now = Date.now()) {
+  const s = { ...(st ?? {}), quiet: 0 };
+  if (ok) return { ...s, pending: false, sent: true, since: now, saw: false };
+  const noteFails = (s.noteFails ?? 0) + 1;
+  return { ...s, noteFails, pending: noteFails < MED_NOTE_TRIES };
 }
 // #219-nav:end
 
@@ -5233,7 +5289,7 @@ module.exports = { REACT_SET, REACT_MAX, rxKey, reactToggle, reactMine, reactMod
   // #219: edit, delete and archive of a channel
   CHANNEL_DESC_MAX, channelDesc, liveChannels, deletedRooms, updateChannel, channelMenuItems, updateChannelFile,
   // #287: a mediator for a channel with none
-  mediatorPlan, mediatorName, mediatorRunArgs, mediatorRunResult, mediatorBlock,
+  mediatorPlan, mediatorName, mediatorRunArgs, mediatorRunResult, mediatorBlock, MED_WATCH_MS, MED_WATCH_MIN_MS, MED_WATCH_QUIET, MED_NOTE_TRIES, mediatorLabels, mediatorLabelFix, mediatorLabelArgs, mediatorKeepLine, mediatorWatchStep, mediatorNoteAfter,
   // #219: leader threads in a channel
   threadsOf, threadRows, threadSendText, threadCommand, threadsRetime, msgThreads, msgStatus, msgErr, msgReplyTo, rootRows, rootKeyOf, isAuto, isRaw, rawFold, agentError, setAutoWaits, leaderWait, HUB_ROUTE_MS, RESTATE_MS, restatedSays, hcCopyOf, MSG_CHIP, MSG_ERR_HINT, inboxThreads, inboxRowsOf, inboxOrder, inboxSplit, INBOX_PAST_MAX, inboxLive, threadSource, threadSourceLine, threadPreview,
   // #219: the opened 완료 card without the repeated 핵심 line
