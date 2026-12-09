@@ -215,6 +215,13 @@ function derive(d = A) {
     if (r.kind === "decision" || r.kind === "verify") L.open = r; else if (r.kind === "answered") L.open = null;
   }
   for (const name of Object.keys(d.meta.roster ?? {})) leader(name);
+  // #329 like the desk (waitAnswered): a later line of the person to that leader closes its wait (확인 완료, a choice, any chat line;
+  // from this phone, the desk, or handed over by the 중재자). A failed send is no answer. A newer report waits again.
+  const toAt = new Map(), mark = (n, at) => { if (n && at > (toAt.get(n) ?? 0)) toAt.set(n, at); };
+  for (const m of d.mine) if (!m.failed && m.status?.startsWith("전달")) mark(m.key.startsWith("ag:") ? m.key.slice(3) : m.to?.direct ? m.to.agent : "", m.at);
+  for (const x of d.deskmine ?? []) if (x.status === "sent") mark(x.to, x.ms);
+  for (const r of d.recs) if (r.file === "po" && r.kind === "fwd") mark(r.to, r.at);
+  for (const L of leaders.values()) if (L.open && (toAt.get(L.name) ?? 0) > L.open.at) L.open = null;
   for (const c of channels.values()) for (const n of c.leaders) { const r = leaders.get(n)?.last; if (r && (!c.last || r.at > c.last.at)) c.last = r; }
   const ans = new Map(), hcSays = new Map(), placed = new Set();
   for (const hub of hubs.values()) {
@@ -223,7 +230,9 @@ function derive(d = A) {
     // a reply to a leader's <hc> goes to that leader's thread when it is a leader of this desktop (a bare terminal id stays in the channel)
     for (const [say, from] of p.hcFrom) if (leaders.get(from)?.recs.length) { (hcSays.get(from) ?? hcSays.set(from, []).get(from)).push(say); placed.add(say); }
   }
-  const D = { channels, leaders, hubs, ans, hcSays, placed };
+  const lastFwd = new Map(); // #329 per hub and leader, the newest hand-over: the desk shows one thread row per leader, so the chip sits there only
+  for (const [po, hub] of hubs) for (const r of hub) if (r.kind === "fwd") lastFwd.set(`${po}|${r.to}`, r);
+  const D = { channels, leaders, hubs, ans, hcSays, placed, lastFwd };
   D.rx = reactions(d, D, reacts);
   return D;
 }
@@ -940,7 +949,7 @@ function homeView(D) {
       h("div", "pre", oneLine(stripAttach(L.open.body) || L.open.title, 120)),
       c ? h("div", "where", `# ${c.name}`) : null));
     row.onclick = () => go({ type: "lead", name: L.name });
-    return { node: row, hot: true }; // what waits stays in sight even when its section is folded
+    return { node: row, hot: false }; // #329 folding 답기다림 hides it (the 답 기다림 card above still counts it)
   }), waiting.length, "warn"));
   const { now: loose, past } = pastSplit([...D.leaders.values()].filter((L) => !L.chan));
   if (loose.length || past.length) {
@@ -1179,7 +1188,7 @@ function leaderRow(L) {
 function chanView(D, id) {
   const c = D.channels.get(id);
   const hub = c ? D.hubs.get(c.hub) ?? [] : [];
-  const box = h("div", "conv", c ? ctlBar({ hub: c.hub }, "중재자 터미널") : null);
+  const ctl = c ? ctlBar({ hub: c.hub }, "중재자 터미널") : null, box = h("div", "conv");
   // this channel's leaders, like the desk's member strip
   const { now: ls, past } = pastSplit([...(c?.leaders ?? [])].map((n) => D.leaders.get(n)).filter(Boolean));
   const chip = (L, cls = "") => {
@@ -1190,9 +1199,10 @@ function chanView(D, id) {
   };
   if (ls.length || past.length) {
     const pk = `ch:${id}`;
-    box.append(h("div", "strip", ...ls.map((L) => chip(L)), past.length ? pastToggle(pk, past.length, "lchip pastchip") : null,
-      ...(PAST.has(pk) ? past.map((L) => chip(L, " past")) : [])));
-  }
+    // #329 one sticky block: the 터미널 보기 bar no longer covers the leader chips under it
+    box.append(h("div", "stick", ctl, h("div", "strip", ...ls.map((L) => chip(L)), past.length ? pastToggle(pk, past.length, "lchip pastchip") : null,
+      ...(PAST.has(pk) ? past.map((L) => chip(L, " past")) : []))));
+  } else if (ctl) box.append(ctl);
   const byPid = new Map();
   for (const r of hub) if (r.pid && (r.kind === "fwd" || r.kind === "img")) (byPid.get(r.pid) ?? byPid.set(r.pid, []).get(r.pid)).push(r);
   const items = [], usedPid = new Set();
@@ -1318,8 +1328,10 @@ function threadChips(att, D) {
   const seen = new Set();
   for (const r of att.filter((x) => x.kind === "fwd")) {
     if (seen.has(r.to)) continue; seen.add(r.to);
+    const newest = D.lastFwd.get(`${r.agent.slice(3)}|${r.to}`);
+    if (newest && newest !== r) { out.push(h("span", "att", `→ ${short(r.to)}`)); continue; } // the thread itself is under the newer message
     const L = D.leaders.get(r.to);
-    const replies = L ? L.recs.filter((x) => x.at >= r.at && !isNote(x)) : [];
+    const replies = L ? L.recs.filter((x) => !isNote(x)) : [];
     const last = replies.at(-1);
     const b = h("button", "thread", h("span", "avw", avatar(r.to, "xs"), dot(statusOf(r.to))), h("b", "", short(r.to)),
       h("span", "n", replies.length ? `답글 ${replies.length}개 · ${ago(last.at)}` : "전달됨"), last ? pill(last.kind) : null, h("span", "go", "›"));

@@ -282,8 +282,15 @@ function answerLine(tpl, kind, agent, text, link) {
   const v = { kind, agent, text: text.replace(/\s*\n\s*/g, " ").trim(), link: link || "" };
   return tpl.replace(/\{([^{}]*)\{link\}([^{}]*)\}/g, (_, a, b) => (v.link ? `${a}{link}${b}` : "")).replace(/\{(kind|agent|text|link)\}/g, (_, k) => v[k]);
 }
+// #329 the bridge speaks as the person, never as the terminal it was started from: an hc send carrying that terminal's id
+// arrives as an <hc from=…> agent line (wrong sender, hidden from the desk's own-message rows)
+function hcEnv() {
+  const env = { ...process.env };
+  for (const k of ["HC_TERMINAL_ID", "HC_TERMINAL_SOCKET", "HC_SCOPE"]) delete env[k];
+  return env;
+}
 const hcRun = (args) => new Promise((resolve) => {
-  execFile(process.env.HERDR_HC || "hc", args, { timeout: 90000, maxBuffer: 4 << 20, windowsHide: true }, (err, stdout, stderr) =>
+  execFile(process.env.HERDR_HC || "hc", args, { env: hcEnv(), timeout: 90000, maxBuffer: 4 << 20, windowsHide: true }, (err, stdout, stderr) =>
     resolve({ code: err ? (typeof err.code === "number" ? err.code : -1) : 0, stdout: String(stdout ?? ""), stderr: String(stderr ?? err?.message ?? "") }));
 });
 const parseJson = (s) => { try { return JSON.parse(s); } catch { return null; } };
@@ -1167,7 +1174,7 @@ async function status(opts) {
   return 0;
 }
 
-module.exports = { appendRemoteReact, myReacts, rxOf, hubMeRx, readShared, Tail, State, Uploads, toRecord, liveState, stepOf, deliver, appendRemoteSent, configMoved, answerLine, loadNames, readChannels, readRoster, readLeaderNames, batches, cleanText, SAFE_TERM, SAFE_AGENT, CHUNK_MAX,
+module.exports = { hcEnv, appendRemoteReact, myReacts, rxOf, hubMeRx, readShared, Tail, State, Uploads, toRecord, liveState, stepOf, deliver, appendRemoteSent, configMoved, answerLine, loadNames, readChannels, readRoster, readLeaderNames, batches, cleanText, SAFE_TERM, SAFE_AGENT, CHUNK_MAX,
   stripAnsi, screenLines, findTerm, phoneStop, phoneScreen, phonePrompt, phonePkey, phoneEnter, phoneTwrite, twriteAck, TWRITE_KEYS, readOlder, olderOf, searchInbox, searchSnip, writeSeen, readSeenFile, seenMap, deskDirect, usageInfo, readImage, imageFrames, rememberEnter,
   shouldNotify, deskUrl, takeLock, releaseLock, lockHolder, plistXml, launchEnv, launchPaths, install, uninstall, status, LABEL };
 
