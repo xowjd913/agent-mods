@@ -3,6 +3,7 @@
 import { Channel, importKey, randomId, ROOM_RE, KEY_RE } from "./crypto.js";
 import { pairSays, reactModel, workLabel, stepLine, subLine, untag, mentionOf, mentionAt, decisionHints, poRecommend, noticeText, foldRuns, foldLabel,
   mentionPills, chatPills, pillRepo, pillRepos, PILL_BOT, cleanScreen, cleanPrompt, optionText, imgNameOf, imgPart, enterable, ENTER_TTL_MS,
+  TWRITE_MAX, TWRITE_KEYBAR, twriteLen, twriteMsg, cleanTwriteAck,
   isTab, shortcuts, firstUnread, ACT_FILTERS, activityPick, searchHits, hitParts } from "./chat.js";
 
 // ---- small helpers ----------------------------------------------------------------------------------------------------------
@@ -418,10 +419,16 @@ function openImage(name) {
   timer = setTimeout(() => done({ ok: false, msg: "데스크톱이 답하지 않았습니다" }), 60000);
   post(d, { t: "img", id, name }).catch(() => done({ ok: false, msg: "연결이 끊겼습니다" }));
 }
-// #289 터미널 보기: the last lines of the 중재자's or a leader's terminal, read only; 다시 읽기 reads again.
+// #289 터미널 보기: the last lines of the 중재자's or a leader's terminal; 다시 읽기 reads again.
+// 터미널 쓰기 under it: text sent with Enter (hc cannot type without it) and a key bar. The bridge answers with the screen read again.
+const TWRITE_WAIT_MS = 70000; // a text send waits while the person drafts at the desk (up to about 60 s)
 function openScreen(target, title) {
   const d = A, body = h("div", "rbody term"), sub = h("span", "", "읽는 중…");
   const again = h("button", "linkish", "다시 읽기");
+  let who = title, status = "";
+  const stamp = () => { sub.textContent = `${who}${status ? ` · ${STATUS[status] ?? status}` : ""} · ${hm(Date.now())} 기준`; };
+  // the newest answer wins (a read or a write's fresh read), and the output stays scrolled to its end
+  const show = (lines) => { body.replaceChildren(h("pre", "", lines.join("\n") || "(빈 화면)")); body.scrollTop = body.scrollHeight; };
   const read = async () => {
     if (!(d.linked && d.desk)) { body.replaceChildren(h("div", "empty", "데스크톱이 연결돼 있지 않습니다")); return; }
     again.disabled = true; sub.textContent = "읽는 중…";
@@ -430,13 +437,68 @@ function openScreen(target, title) {
     try { r = cleanScreen(await request(d, { t: "screen", id, ...target }, "screen", id, 20000)); } catch (e) { r = { ok: false, msg: e.message, lines: [] }; }
     again.disabled = false;
     if (!body.isConnected) return;
-    sub.textContent = `${r.who || title}${r.status ? ` · ${STATUS[r.status] ?? r.status}` : ""} · ${hm(Date.now())} 기준 (보기만 합니다)`;
+    who = r.who || title; status = r.status; stamp();
     if (!r.ok) { body.replaceChildren(h("div", "empty", r.msg || "화면을 읽지 못했습니다")); return; }
-    body.replaceChildren(h("pre", "", r.lines.join("\n") || "(빈 화면)"));
-    body.scrollTop = body.scrollHeight;
+    show(r.lines);
   };
   again.onclick = read;
-  overlay(title, sub, body, [again], null, "termview");
+
+  // one write: {text} or {key}. Resolves to the cleaned ack, or null when nothing was sent or no answer came.
+  const write = async (what) => {
+    if (!(d.linked && d.desk)) { toast("데스크톱이 연결돼 있지 않습니다"); return null; }
+    const id = randomId(6), { m, error } = twriteMsg(target, id, what);
+    if (error) { toast(error); return null; }
+    let r;
+    try { r = cleanTwriteAck(await request(d, m, "twriteack", id, TWRITE_WAIT_MS)); } catch { if (body.isConnected) toast("데스크톱이 답하지 않았습니다. 다시 읽기로 화면을 확인하세요"); return null; }
+    if (!body.isConnected) return r;
+    if (r.ok && r.lines) { show(r.lines); stamp(); }
+    if (!r.ok || !r.lines) toast(r.msg || (r.ok ? "보냈지만 화면은 읽지 못했습니다" : "보내지 못했습니다")); // a failed write, nosubmit, or ok with no screen read
+    return r;
+  };
+
+  const field = h("textarea", "tw-text"); field.rows = 1; field.placeholder = "터미널에 보낼 글 (보내면 Enter까지 누릅니다)";
+  field.setAttribute("aria-label", "터미널에 보낼 글"); field.autocapitalize = "off"; field.autocomplete = "off"; field.spellcheck = false;
+  const count = h("div", "tw-count"); count.hidden = true;
+  const send = h("button", "tw-btn go", "보내기"); send.type = "button";
+  let sending = false;
+  const sync = () => {
+    field.style.height = "auto"; field.style.height = Math.min(field.scrollHeight + 2, 120) + "px";
+    const n = twriteLen(field.value);
+    count.hidden = n < TWRITE_MAX - 200; count.textContent = `${n} / ${TWRITE_MAX}`; count.classList.toggle("over", n > TWRITE_MAX);
+    send.disabled = sending || !field.value;
+  };
+  field.addEventListener("input", sync);
+  send.onclick = async () => {
+    if (sending) return;
+    const text = field.value;
+    sending = true; send.textContent = "보내는 중…"; sync();
+    const r = await write({ text });
+    sending = false; send.textContent = "보내기";
+    if (r?.ok && field.value === text) field.value = ""; // what was typed meanwhile stays
+    sync();
+  };
+  // each key waits for its own answer (the bridge refuses more than about 10 a second); Ctrl+C / Ctrl+D are asked first
+  const keys = h("div", "tw-keys", ...TWRITE_KEYBAR.map((k) => {
+    const b = h("button", `tw-key${k.confirm ? " warn" : ""}`, k.label); b.type = "button";
+    if (k.aria) b.setAttribute("aria-label", k.aria);
+    b.onclick = async () => {
+      if (b.disabled || (k.confirm && !confirm(`정말 ${k.label}를 보낼까요?`))) return;
+      b.disabled = true;
+      try { await write({ key: k.key }); } finally { b.disabled = false; }
+    };
+    return b;
+  }));
+  // a tap on a button keeps the keyboard up (the field keeps focus)
+  for (const b of [send, ...keys.children]) b.addEventListener("mousedown", (e) => e.preventDefault());
+  const comp = h("div", "tw", count, h("div", "tw-row", field, send), keys);
+
+  // the on-screen keyboard: the view is sized to the visual viewport (--vh, see fit) and the output keeps its end in sight
+  const vv = window.visualViewport, onVv = () => { if (document.activeElement === field) body.scrollTop = body.scrollHeight; };
+  vv?.addEventListener("resize", onVv);
+  const el = overlay(title, sub, body, [again], () => { vv?.removeEventListener("resize", onVv); document.body.classList.remove("termopen"); }, "termview");
+  document.body.classList.add("termopen"); // after overlay: closing an earlier reader runs its cleanup
+  el.append(comp);
+  sync();
   read();
 }
 
@@ -1589,7 +1651,7 @@ function onDesk(d, m) {
   else if (m?.t === "reactack") { if (m.ok) d.rxPend.delete(m.id); else rxFail(d, m.id, typeof m.msg === "string" ? m.msg.slice(0, 80) : "거부됨"); }
   else if (m?.t === "ack" || m?.t === "fileack") d.waiters.get(`${m.t}:${m.t === "ack" ? m.id : m.fid}`)?.(m);
   // #289: the answers to the conversation-mode controls, matched by the request id this phone gave
-  else if (["stopack", "screen", "prompt", "pkeyack", "enterack", "older"].includes(m?.t) && typeof m.id === "string") d.waiters.get(`${m.t}:${m.id}`)?.(m);
+  else if (["stopack", "screen", "twriteack", "prompt", "pkeyack", "enterack", "older"].includes(m?.t) && typeof m.id === "string") d.waiters.get(`${m.t}:${m.id}`)?.(m);
   else if (m?.t === "oldrecs") {
     // older records above what is on screen: keep the person's place (its distance from the bottom) in the next render
     const mn = $("main"), from = mn.scrollHeight - mn.scrollTop;

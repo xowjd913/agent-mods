@@ -334,6 +334,44 @@ export function imgPart(acc, m) {
 // The desk's 'Enter 누르기' on a bubble: a line this phone sent that the desk pasted but did not start, while it is fresh (ENTER_TTL_MS).
 export const ENTER_TTL_MS = 10 * 60 * 1000;
 export const enterable = (m, now = Date.now()) => Boolean(m && m.noenter && !m.failed && typeof m.id === "string" && m.id && now - Number(m.at) >= 0 && now - Number(m.at) < ENTER_TTL_MS);
+// #289 터미널 쓰기: text (always followed by Enter: hc cannot type without it) or one key into the terminal 터미널 보기 shows.
+// {t:"twrite", id, hub|agent, text, submit:true} or {t:"twrite", id, hub|agent, key}; the bridge checks the same rules again.
+export const TWRITE_MAX = 2000;
+export const TWRITE_KEYBAR = [
+  { key: "enter", label: "Enter" }, { key: "esc", label: "Esc" }, { key: "tab", label: "Tab" }, { key: "backspace", label: "⌫", aria: "Backspace" },
+  { key: "left", label: "←", aria: "왼쪽" }, { key: "up", label: "↑", aria: "위" }, { key: "down", label: "↓", aria: "아래" }, { key: "right", label: "→", aria: "오른쪽" },
+  { key: "ctrl-c", label: "Ctrl+C", confirm: true }, { key: "ctrl-d", label: "Ctrl+D", confirm: true },
+  ...[1, 2, 3, 4, 5, 6, 7, 8, 9].map((n) => ({ key: String(n), label: String(n) })),
+];
+export const TWRITE_KEYS = new Set(TWRITE_KEYBAR.map((k) => k.key));
+const TWRITE_BAD = /[\u0000-\u0009\u000b-\u001f\u007f-\u009f]/; // control characters (C0, DEL, C1) except \n, like the bridge
+export const twriteLen = (s) => [...String(s ?? "")].length; // code points, as the bridge counts
+// The field's text as sent: line breaks made \n (a pasted \r\n or \r would be refused).
+export const twriteText = (s) => String(s ?? "").replace(/\r\n?/g, "\n");
+// "" when the text can go, else the reason (Korean, for a toast).
+export function twriteCheck(text) {
+  if (typeof text !== "string" || !text) return "보낼 글이 없습니다";
+  const n = twriteLen(text);
+  if (n > TWRITE_MAX) return `글은 ${TWRITE_MAX}자까지입니다 (지금 ${n}자)`;
+  if (TWRITE_BAD.test(text)) return "글에 보낼 수 없는 제어 문자(탭 등)가 있습니다";
+  return "";
+}
+// target {hub} or {agent} (as 터미널 보기 got it), what {text} or {key} -> {m} (the frame) or {error}.
+export function twriteMsg(target, id, what) {
+  const own = (k) => Boolean(target) && typeof target === "object" && Object.prototype.hasOwnProperty.call(target, k);
+  const hub = own("hub"), agent = own("agent");
+  if (hub === agent || typeof id !== "string" || !id) return { error: "보낼 터미널을 모릅니다" };
+  const to = hub ? { hub: target.hub } : { agent: target.agent };
+  const hasText = what?.text !== undefined, hasKey = what?.key !== undefined;
+  if (hasText === hasKey) return { error: "글이나 키 중 하나만 보내세요" };
+  if (hasKey) return TWRITE_KEYS.has(what.key) ? { m: { t: "twrite", id, ...to, key: what.key } } : { error: "알 수 없는 키" };
+  const text = twriteText(what.text), bad = twriteCheck(text);
+  return bad ? { error: bad } : { m: { t: "twrite", id, ...to, text, submit: true } };
+}
+// {t:"twriteack"} -> {ok, msg, lines (null when absent), nosubmit}
+export function cleanTwriteAck(m) {
+  return { ok: m?.ok === true, msg: str(m?.msg, 200), lines: Array.isArray(m?.lines) ? lines(m.lines) : null, nosubmit: m?.nosubmit === true };
+}
 
 // ---- #289 main screen (tab bar, shortcut cards, activity, search, unread divider) ------------------------------------------------
 // The bottom tabs; any other view type is a conversation (back button, composer, no tab bar).

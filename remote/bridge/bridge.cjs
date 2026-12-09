@@ -449,6 +449,52 @@ async function phoneEnter(ref, run = hcRun, now = Date.now()) {
   const k = await run(["keys", ref.addr, "enter"]);
   return k.code === 0 ? { ok: true, msg: `${who}에 Enter를 눌렀습니다.` } : { ok: false, msg: `${who}에 Enter를 누르지 못했습니다.` };
 }
+// 터미널 쓰기: text or one key into the same terminal 터미널 보기 reads (findTerm: a hub by its label, a leader by its report or hc name; never an
+// address from the phone). A blocked terminal is written to on purpose (answering its question). hc 0.1.23 cannot type text without Enter: `send`
+// always pastes then presses Enter, and `keys` takes only key names (a-z, 0-9 and a few marks, letters typed lower case, no Korean), so text is
+// accepted only with submit: true and goes as `hc send --force -- <addr> <text>`; a key goes as `hc keys -- <addr> <name>` from TWRITE_KEYS.
+// `--` ends hc's options, so phone text that looks like a flag ("--force", "-h") is typed as is; the address passed SAFE_TERM (starts with a letter
+// or digit). The text itself never goes into a log or a reply. -> {ok, msg, lines? (the screen read again after TWRITE_READ_MS), what (for the log)}.
+const TWRITE_MAX = 2000, TWRITE_RATE = 10, TWRITE_WINDOW_MS = 1000, TWRITE_READ_MS = 500;
+const TWRITE_KEYS = new Map([["enter", "enter"], ["esc", "esc"], ["tab", "tab"], ["backspace", "backspace"], ["up", "up"], ["down", "down"], ["left", "left"],
+  ["right", "right"], ["ctrl-c", "ctrl+c"], ["ctrl-d", "ctrl+d"], ...[1, 2, 3, 4, 5, 6, 7, 8, 9].map((n) => [String(n), String(n)])]); // phone name -> hc key name
+// eslint-disable-next-line no-control-regex
+const TWRITE_BAD = /[\u0000-\u0009\u000b-\u001f\u007f-\u009f]/; // control characters (C0, DEL, C1) except \n
+const twriteRates = new Map(); // address -> ms of the writes in the last TWRITE_WINDOW_MS
+const hcErr = (r) => { const k = parseJson(r.stdout)?.error?.kind ?? parseJson(r.stderr)?.error?.kind; return /^[a-z_]{1,30}$/.test(String(k ?? "")) ? ` (${k})` : ""; };
+async function phoneTwrite(target, state, names, run = hcRun, { now = Date.now(), rates = twriteRates, wait = TWRITE_READ_MS } = {}) {
+  const has = (v) => v !== undefined && v !== null;
+  const { text, key, submit } = target;
+  if (has(text) === has(key)) return { ok: false, msg: "글이나 키 중 하나만 보내세요", what: "invalid" };
+  let args, what;
+  if (has(key)) {
+    const hk = typeof key === "string" ? TWRITE_KEYS.get(key) : undefined;
+    if (!hk) return { ok: false, msg: "알 수 없는 키", what: "invalid key" };
+    what = `key ${key}`; args = (addr) => ["keys", "--", addr, hk];
+  } else {
+    if (typeof text !== "string" || !text) return { ok: false, msg: "빈 글", what: "invalid text" };
+    const n = [...text].length;
+    if (n > TWRITE_MAX) return { ok: false, msg: `글은 ${TWRITE_MAX}자까지입니다`, what: `text ${n} chars, too long` };
+    if (TWRITE_BAD.test(text)) return { ok: false, msg: "글에 제어 문자가 있어 보내지 않았습니다", what: `text ${n} chars, control characters` };
+    if (has(submit) && typeof submit !== "boolean") return { ok: false, msg: "알 수 없는 submit", what: "invalid submit" };
+    if (submit !== true) return { ok: false, nosubmit: true, msg: "Enter 없이 글만 넣기는 아직 안 됩니다. Enter와 함께 보내세요", what: `text ${n} chars, no submit` };
+    what = `text ${n} chars + enter`; args = (addr) => ["send", "--json", "--force", "--", addr, text];
+  }
+  const f = await findTerm(target, state, names, run);
+  if (!f.addr) return { ok: false, msg: f.msg, what };
+  const recent = (rates.get(f.addr) ?? []).filter((t) => now - t < TWRITE_WINDOW_MS && t <= now);
+  if (recent.length >= TWRITE_RATE) return { ok: false, msg: "너무 빨리 보내고 있습니다. 잠시 뒤에 다시 보내세요", what: `${what}, rate limited` };
+  rates.delete(f.addr); rates.set(f.addr, [...recent, now]); // re-inserted, so the map's first entry is the least recently written terminal
+  if (rates.size > 50) rates.delete(rates.keys().next().value);
+  const w = await run(args(f.addr));
+  if (w.code !== 0) return { ok: false, msg: `${f.who}에 ${has(key) ? `${key}를 누르지` : "글을 보내지"} 못했습니다${hcErr(w)}`, what };
+  if (wait > 0) await new Promise((r) => setTimeout(r, wait));
+  const rd = await run(["read", f.addr, "--lines", String(SCREEN_LINES)]);
+  const msg = has(key) ? `${f.who}에 ${key}를 눌렀습니다.` : `${f.who}에 글을 보냈습니다.`;
+  return rd.code === 0 ? { ok: true, msg, lines: screenLines(rd.stdout), what } : { ok: true, msg: `${msg} 화면은 읽지 못했습니다`, what };
+}
+// The phone's answer to {t:"twrite"}: {t:"twriteack", id, ok, msg, lines?, nosubmit?}.
+const twriteAck = (id, r) => ({ t: "twriteack", id, ok: Boolean(r.ok), msg: String(r.msg ?? ""), ...(Array.isArray(r.lines) ? { lines: r.lines } : {}), ...(r.nosubmit ? { nosubmit: true } : {}) });
 // 이전 기록 더 보기: records of one inbox file further back than the phone has, read backward from byte `off` (the file's end when absent) in
 // OLDER_WIN windows, never more than `scan` bytes or `max` bytes of lines per call. A line longer than OLDER_LINE_MAX is skipped.
 // -> {list (oldest first), next: the byte offset to go on from (0: the file's start was reached)}, or null when the file is not a regular file.
@@ -809,7 +855,7 @@ async function run() {
       const rec = res.ok ? appendRemoteSent(dir, res.sent) : null;
       rememberEnter(enterRefs, m.id, res); // its 'Enter 누르기' (the bubble of a pasted line that did not start, or the long-press menu)
       send({ t: "ack", id: String(m.id ?? ""), ok: res.ok, msg: res.msg, ...(rec ? { sid: rec.id } : {}), ...(res.noenter ? { noenter: true } : {}) }, false); // sid: the desk keys this message's reactions m:<sid>
-    } else if (["stop", "screen", "prompt", "pkey", "enter", "older", "img"].includes(m?.t)) {
+    } else if (["stop", "screen", "twrite", "prompt", "pkey", "enter", "older", "img"].includes(m?.t)) {
       // The desk's conversation-mode controls (#289). id: the phone's request id, echoed so it can match the answer.
       const id = String(m.id ?? "").slice(0, 40);
       const who = m.hub !== undefined ? { hub: m.hub } : { agent: m.agent };
@@ -819,6 +865,11 @@ async function run() {
         log(`stop ${m.hub !== undefined ? `channel ${m.hub}` : m.agent}: ${r.ok ? "ok" : "no"} (${r.msg})`);
         send({ t: "stopack", id, ok: r.ok, msg: r.msg }, false);
       } else if (m.t === "screen") send({ t: "screen", id, ...(await phoneScreen(who, state, names).catch(fail)) }, false);
+      else if (m.t === "twrite") { // 터미널 쓰기: the log names the terminal and the text's length or the key, never the text
+        const r = await phoneTwrite({ ...who, text: m.text, key: m.key, submit: m.submit }, state, names).catch(fail);
+        log(`twrite ${m.hub !== undefined ? `channel ${SAFE_HUB.test(String(m.hub)) ? m.hub : "?"}` : SAFE_AGENT.test(String(m.agent ?? "")) ? m.agent : "?"}: ${r.what ?? "?"}: ${r.ok ? "ok" : "no"} (${r.msg})`);
+        send(twriteAck(id, r), false);
+      }
       else if (m.t === "prompt") send({ t: "prompt", id, ...(await phonePrompt(who, state, names).catch(fail)) }, false);
       else if (m.t === "pkey") {
         const r = await phonePkey({ hub: m.hub, key: m.key, sig: m.sig }, state, names).catch(fail);
@@ -977,7 +1028,7 @@ async function status(opts) {
 }
 
 module.exports = { appendRemoteReact, myReacts, rxOf, hubMeRx, readShared, Tail, State, Uploads, toRecord, liveState, stepOf, deliver, appendRemoteSent, configMoved, answerLine, loadNames, readChannels, readRoster, readLeaderNames, batches, cleanText, SAFE_TERM, SAFE_AGENT, CHUNK_MAX,
-  stripAnsi, screenLines, findTerm, phoneStop, phoneScreen, phonePrompt, phonePkey, phoneEnter, readOlder, olderOf, readImage, imageFrames, rememberEnter,
+  stripAnsi, screenLines, findTerm, phoneStop, phoneScreen, phonePrompt, phonePkey, phoneEnter, phoneTwrite, twriteAck, TWRITE_KEYS, readOlder, olderOf, readImage, imageFrames, rememberEnter,
   shouldNotify, deskUrl, takeLock, releaseLock, lockHolder, plistXml, launchEnv, launchPaths, install, uninstall, status, LABEL };
 
 if (require.main === module) {

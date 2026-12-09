@@ -895,6 +895,44 @@ test("pwa: the controls keep only checked fields (screen, question panel, pictur
   assert.equal(c.enterable({ id: "m1", at: now }, now), false);
 });
 
+test("pwa: 터미널 쓰기 helpers (check, frame, key bar, ack)", async () => {
+  const c = await import(pathToFileURL(path.join(__dirname, "../pwa/chat.js")).href);
+  // text: always with Enter, line breaks made \n, at most 2000 code points, no control characters but \n
+  assert.deepEqual(c.twriteMsg({ hub: "main" }, "i1", { text: "ls\r\n-la\rx" }), { m: { t: "twrite", id: "i1", hub: "main", text: "ls\n-la\nx", submit: true } });
+  assert.deepEqual(c.twriteMsg({ agent: "lead-a" }, "i2", { text: "안녕" }).m, { t: "twrite", id: "i2", agent: "lead-a", text: "안녕", submit: true });
+  assert.equal(c.twriteCheck(""), "보낼 글이 없습니다");
+  assert.equal(c.twriteCheck(null), "보낼 글이 없습니다");
+  assert.equal(c.twriteCheck("a\nb"), "");
+  assert.equal(c.twriteCheck("😀".repeat(2000)), ""); // code points, not UTF-16 units
+  assert.match(c.twriteCheck("a".repeat(2001)), /2000자까지/);
+  for (const bad of ["a\tb", "a\x1bb", "a\x00", "a\x7f", "a\u0085"]) assert.match(c.twriteCheck(bad), /제어 문자/, JSON.stringify(bad));
+  assert.match(c.twriteMsg({ hub: "main" }, "i3", { text: "a\tb" }).error, /제어 문자/);
+  assert.equal(c.twriteMsg({ hub: "main" }, "i3", { text: "" }).error, "보낼 글이 없습니다");
+  // keys: only the bar's names, no submit
+  assert.deepEqual(c.twriteMsg({ hub: "main" }, "k1", { key: "ctrl-c" }), { m: { t: "twrite", id: "k1", hub: "main", key: "ctrl-c" } });
+  assert.equal(c.twriteMsg({ agent: "lead-a" }, "k2", { key: "ctrl+c" }).error, "알 수 없는 키");
+  assert.equal(c.twriteMsg({ agent: "lead-a" }, "k3", { key: "0" }).error, "알 수 없는 키");
+  // exactly one of text / key, exactly one of hub / agent, an id
+  assert.ok(c.twriteMsg({ hub: "main" }, "x", { text: "a", key: "esc" }).error);
+  assert.ok(c.twriteMsg({ hub: "main" }, "x", {}).error);
+  assert.ok(c.twriteMsg({ hub: "main", agent: "lead-a" }, "x", { key: "esc" }).error);
+  assert.ok(c.twriteMsg({}, "x", { key: "esc" }).error);
+  assert.ok(c.twriteMsg(null, "x", { key: "esc" }).error);
+  assert.ok(c.twriteMsg({ hub: "main" }, "", { key: "esc" }).error);
+  assert.deepEqual([...c.TWRITE_KEYS], ["enter", "esc", "tab", "backspace", "left", "up", "down", "right", "ctrl-c", "ctrl-d", "1", "2", "3", "4", "5", "6", "7", "8", "9"]);
+  assert.deepEqual(c.TWRITE_KEYBAR.filter((k) => k.confirm).map((k) => k.label), ["Ctrl+C", "Ctrl+D"]);
+  assert.deepEqual(c.TWRITE_KEYBAR.slice(0, 8).map((k) => k.label), ["Enter", "Esc", "Tab", "⌫", "←", "↑", "↓", "→"]);
+  // ack: lines only when an array, cut like a screen read; msg cut; nosubmit kept
+  const a = c.cleanTwriteAck({ ok: true, msg: "보냈습니다", lines: [1, "a".repeat(500), ...Array(100).fill("x")] });
+  assert.equal(a.ok, true); assert.equal(a.lines.length, 60); assert.equal(a.lines.at(-1), "x");
+  assert.equal(c.cleanTwriteAck({ ok: true, msg: "화면은 읽지 못했습니다" }).lines, null);
+  const n = c.cleanTwriteAck({ ok: false, nosubmit: true, msg: "m".repeat(300), lines: "x" });
+  assert.deepEqual([n.ok, n.nosubmit, n.msg.length, n.lines], [false, true, 200, null]);
+  assert.equal(c.cleanTwriteAck(null).ok, false);
+  // the bridge accepts every key the bar sends (its own list)
+  if (bridge.TWRITE_KEYS) for (const k of c.TWRITE_KEYS) assert.ok(bridge.TWRITE_KEYS.has(k), k);
+});
+
 test("pwa: main screen helpers (tabs, shortcuts, new-message line, activity, search)", async () => {
   const c = await import(pathToFileURL(path.join(__dirname, "../pwa/chat.js")).href);
   assert.ok(c.isTab("home") && c.isTab("search") && !c.isTab("chan") && !c.isTab("lead"));
