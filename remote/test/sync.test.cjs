@@ -69,7 +69,7 @@ test("writeSeen / readSeenFile: atomic own file, newer wins, bad input refused, 
   assert.deepEqual(bridge.readSeenFile(dir), {});
   assert.deepEqual(bridge.writeSeen(dir, "ch:main", now - 10, now), { "ch:main": now - 10 });
   const f = path.join(dir, "remote", "seen.json");
-  assert.equal(fs.statSync(f).mode & 0o777, 0o600);
+  if (process.platform !== "win32") assert.equal(fs.statSync(f).mode & 0o777, 0o600); // Windows has no POSIX modes
   assert.equal(bridge.writeSeen(dir, "ch:main", now - 20, now)["ch:main"], now - 10); // older kept out
   assert.equal(bridge.writeSeen(dir, "ag:lead-a", now, now)["ag:lead-a"], now);
   for (const [k, at] of [["xx:main", now], ["ch:../a", now], ["ch:", now], [5, now], ["ch:main", 0], ["ch:main", NaN], ["ch:main", now + 120000]]) assert.equal(bridge.writeSeen(dir, k, at, now), null);
