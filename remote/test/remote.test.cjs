@@ -638,3 +638,61 @@ test("reactions of the person: phone ops go to react.jsonl the desk reads; myRea
   assert.ok(got === "" || got === "m:r-9");
   assert.equal(bridge.hubMeRx({ ts, hub: "main", body: "다른 말" }, recs), "");
 });
+
+// #289: the desk conversation-mode helpers ported to the phone (chat.js) give the same answers as the desk's (inbox.cjs)
+test("chat: desk parity for pills, 답 buttons, 중재자 추천, notices and run folds", async () => {
+  const c = await import(pathToFileURL(path.join(__dirname, "../pwa/chat.js")).href);
+  const d = require("../../herdr/mods/inbox/inbox.cjs");
+  const label = (n) => ({ "lead-mobile": "모바일", "lead-ui": "화면" })[n] ?? n;
+  const names = ["lead-mobile", "lead-ui"];
+  const links = ["https://github.com/acme/app/issues/3", "https://github.com/acme/app/pull/9", "https://github.com/acme/lib/issues/1"];
+  assert.equal(c.pillRepo(links), d.pillRepo(links));
+  assert.equal(c.pillRepo(links), "acme/app");
+  assert.deepEqual(c.pillRepos(links), d.pillRepos(links));
+  assert.equal(c.PILL_BOT, d.PILL_BOT);
+  const ctx = { names, repo: "acme/app", repos: ["acme/app", "acme/lib"], label };
+  const lines = [
+    "@lead-mobile 확인해 줘, @here 도", "#123 고쳤고 커밋 a1b2c3d4 에 넣었습니다", "브랜치 feature/289-mobile-remote-2 로 v1.2.3 배포",
+    "lead-ui 가 t1ab 에서 작업", "`이미 코드` 와 [#5](https://github.com/acme/app/issues/5) 는 그대로", "acme/lib#7 그리고 https://x.y/#12 링크",
+    "deadbeef 는 숫자가 없어 그대로, 1234567 도", "", "@lead-unknown 은 모름",
+  ];
+  for (const l of lines) {
+    assert.equal(c.mentionPills(l, names, label), d.mentionPills(l, names, label), l);
+    assert.deepEqual(c.chatPills(l, ctx), d.chatPills(l, ctx), l);
+    assert.deepEqual(c.chatPills(c.mentionPills(l, names, label), ctx), d.chatPills(d.mentionPills(l, names, label), ctx), l);
+  }
+  assert.match(c.chatPills("#123 고침", ctx).s, /\[#123\]\(https:\/\/github\.com\/acme\/app\/issues\/123\)/);
+  assert.match(c.mentionPills("@lead-mobile 봐 줘", names, label), /모바일/);
+
+  const bodies = [
+    "어떻게 할까요?\n답: \"1안 선택\" 또는 \"보류\"\n추천: 1안 선택", "결정 필요\n- \"예\" / \"아니오\"\n추천: 아니오 (안전)", "그냥 질문입니다", "",
+    "1안: 빠르게\n2안: 안전하게\n추천: 2안",
+  ];
+  for (const b of bodies) assert.deepEqual(c.decisionHints(b), d.decisionHints(b), b);
+
+  const ents = [
+    { who: "po", ms: 20, text: "2안 추천합니다", to: "lead-mobile" },
+    { who: "po", ms: 30, text: "1안은 추천하지 않습니다", about: "lead-mobile" },
+    { who: "po", ms: 25, text: "3안 추천", about: "lead-ui" },
+    { who: "po", ms: 5, text: "1안 추천 (예전)" },
+    { who: "po", ms: 40, text: "1안이 좋겠어요 추천" },
+  ];
+  for (const only of [false, true]) for (const lead of ["lead-mobile", "lead-ui"]) for (const ms of [0, 10, 26])
+    assert.equal(c.poRecommend(ents, lead, ms, [1, 2, 3], only), d.poRecommend(ents, lead, ms, [1, 2, 3], only), `${lead} ${ms} ${only}`);
+
+  const its = [{ title: "[t1ab] 작업 시작: 모바일 앱", body: "x" }, { title: "시작", body: "## 계획\n- **첫째** `a`\n둘째" }, { title: "", body: "```\ncode\n```\n본문" }, {}];
+  for (const it of its) for (const w of ["시작", "재개", "중단"]) assert.equal(c.noticeText("모바일", w, it), d.noticeText("모바일", w, it));
+  assert.equal(c.noticeText("모바일", "시작", { title: "시작", body: "## 계획\n둘째" }), "모바일 · 시작 · 계획");
+
+  const L = (k, kind, ms, extra = {}) => ({ key: k, who: "l:lead-mobile", leader: "lead-mobile", ms, it: { kind }, ...extra });
+  const rows = [L("a", "start", 1), L("b", "resume", 2), L("c", "done", 3), L("d", "stop", 4), { key: "m", who: "me", ms: 5 },
+    L("e", "start", 6), L("f", "decision", 7, { waiting: "decision" }), L("g", "done", 8), L("h", "resume", 9)];
+  for (const open of [() => false, (k) => k === "fold|lead-mobile|a"]) {
+    const a = c.foldRuns(rows, open), b = d.foldRuns(rows, open);
+    assert.deepEqual(a.map((e) => e.key), b.map((e) => e.key));
+    assert.deepEqual(a.filter((e) => e.who === "fold"), b.filter((e) => e.who === "fold"));
+  }
+  const f = c.foldRuns(rows).find((e) => e.who === "fold");
+  assert.equal(c.foldLabel(f.n, f.m), "작업 1개 · 중간 메시지 3개");
+  for (const [n, m] of [[0, 0], [2, 0], [0, 3], [1, 1]]) assert.equal(c.foldLabel(n, m), d.foldLabel(n, m));
+});

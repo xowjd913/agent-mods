@@ -99,3 +99,201 @@ export function reactModel(msgs, reacts, lastReply = {}, live = {}) {
   }
   return { chips, work };
 }
+
+// ---- desk conversation-mode display helpers, ported from herdr/mods/inbox/inbox.cjs (the parity tests in remote/test keep them identical) ----
+
+// Never cut between the two halves of a surrogate pair (inbox.cjs cutPoint / cutHead).
+const cutPoint = (s, n) => {
+  const a = s.charCodeAt(n - 1), b = s.charCodeAt(n);
+  return n > 0 && n < s.length && a >= 0xd800 && a <= 0xdbff && b >= 0xdc00 && b <= 0xdfff ? n - 1 : n;
+};
+const cutHead = (v, n) => { const s = String(v ?? ""); return s.slice(0, cutPoint(s, Math.max(0, n))); };
+
+// 중재자 추천 (#157): "추천"/"권장"/"recommend" mark a pick unless negated; an "N안: ..." line is an offered option.
+export const REC_MARK = /추천|권장|recommend/i;
+export const REC_NEG = /비\s*추천|비\s*권장|(?:추천|권장)\s*(?:하지\s*(?:않|말)|안\s*함|드리지\s*않|할\s*수\s*없)|(?:not|n['’]t|never)\s+(?:be\s+)?recommend|un-?recommend/i;
+export const OPT_LINE = /^\s*(?:[-*]\s*)?(?:\*\*)?([1-3])안(?:\*\*)?\s*(?:[(（\[［]([^)）\]］\n]{0,24})[)）\]］])?\s*(?:\*\*)?\s*[:：)]\s*(\S.*)$/;
+export const recMarked = (txt) => REC_MARK.test(String(txt ?? "")) && !REC_NEG.test(String(txt ?? ""));
+// The option the mediator recommends, read from its own lines after the report (entries: {who: "po", ms, text, to?, about?}). -> 1..3 | 0
+export function poRecommend(entries, leader, ms, options, only = false) {
+  const offered = new Set(options ?? []);
+  const rows = (entries ?? []).filter((e) => e?.who === "po" && Number(e.ms) > Number(ms) && (e.to ? e.to === leader : e.about ? e.about === leader : only));
+  for (const e of rows.sort((x, y) => y.ms - x.ms)) {
+    const text = String(e.text ?? "");
+    if (text.split(/\r?\n/).filter((l) => OPT_LINE.test(l)).length > 1) continue; // the mediator passing the leader's options on, not its own pick
+    const hits = [];
+    let neg = false;
+    for (const seg of text.match(/[^\n.。!?！？]+[.。!?！？]*/g) ?? []) {
+      const ns = new Set([...seg.matchAll(/([1-3])\s*안/g)].map((m) => Number(m[1])));
+      if (ns.size !== 1 || !REC_MARK.test(seg) || /리더|보고/.test(seg) || /[?？]\s*$/.test(seg)) continue;
+      if (!recMarked(seg) || /추천\s*(?:이|은|는)?\s*아[니닙]|취소|철회/.test(seg)) neg = true;
+      else hits.push([...ns][0]);
+    }
+    const n = hits.filter((x) => offered.has(x)).pop();
+    if (n) return n;
+    if (neg) return 0; // the newest word is a retraction
+  }
+  return 0;
+}
+
+// 답 buttons (#62): a decision report without "N안:" lines offers its "추천: ..." / "답: ..." lines, and the quoted answers after "답:" as buttons.
+// -> { lines: ["추천: ...", "답: ..."], answers: ["둘 다 진행", ...], recommended: "<answer the 추천 text names>" | "" }
+export function decisionHints(body) {
+  const lines = [];
+  let answers = [];
+  let rec = "";
+  const cut = (s) => (s.length > 160 ? `${cutHead(s, 159)}…` : s);
+  for (const raw of String(body ?? "").split(/\r?\n/)) {
+    const line = raw.replace(/^\s*(?:[-*]\s*)?/, "").trim();
+    const r = line.match(/^추천\s*[:：]\s*(.*?)(?:\s*[.。]?\s+답\s*[:：].*)?$/);
+    if (r && r[1] && !rec) { rec = r[1].trim(); lines.push(cut(`추천: ${rec}`)); }
+    const a = line.match(/(?:^|[\s.。,)])답\s*[:：]\s*(\S.*)$/);
+    if (a && !answers.length && !lines.some((x) => x.startsWith("답:"))) {
+      const got = [];
+      for (const m of a[1].matchAll(/"([^"\n]{1,40})"|“([^”\n]{1,40})”|「([^」\n]{1,40})」/g)) {
+        const w = (m[1] ?? m[2] ?? m[3]).trim();
+        if (w && !got.includes(w)) got.push(w);
+      }
+      answers = got.length >= 2 && got.length <= 6 ? got : [];
+      lines.push(cut(`답: ${a[1].trim()}`));
+    }
+  }
+  return { lines, answers, recommended: rec ? (answers.find((w) => rec.includes(w)) ?? "") : "" };
+}
+
+// One-line notices (#87): start / done / resume / stop reports that wait for nothing are drawn as "<name> · <kind> · <headline>".
+export const NOTICE_KINDS = new Set(["start", "done", "resume", "stop"]);
+export const isNotice = (e) => String(e?.who ?? "").startsWith("l:") && Boolean(e.it) && NOTICE_KINDS.has(e.it.kind) && !e.waiting && !e.wait;
+const noticeLine = (s) => String(s ?? "").replace(/^\s*\[[^\]]*\]\s*/, "").replace(/\s+/g, " ").trim();
+const noticePlain = (l) => {
+  let s = String(l ?? "").replace(/\s+/g, " ").trim();
+  if (s.startsWith("```")) return "";
+  for (let p = null; p !== s;) { p = s; s = s.replace(/^(?:#{1,6}(?=\s|$)|>+(?=\s|$)|[-*+](?=\s|$)|\d{1,3}[.)](?=\s|$)|-{3,}$|\*{3,}$|_{3,}$)\s*/, ""); }
+  return s.replace(/\*\*(\S|\S.*?\S)\*\*/g, "$1").replace(/`(\S|\S[^`]*?\S)`/g, "$1").replace(/\s+/g, " ").trim();
+};
+export const noticeText = (name, kind, it) => {
+  let head = noticeLine(it?.head || it?.lead || it?.title);
+  if (!head || head === kind) head = String(it?.body ?? "").replace(/\r/g, "").split("\n").map(noticePlain).find(Boolean) ?? "";
+  return [name, kind, head].filter(Boolean).join(" · ");
+};
+
+// Run folds: 2+ neighbouring notices become one {who: "fold", key, n (완료), m (others), open, count} row; a leader's newest row and newest 완료 stay.
+// entries: [{key, who: "l:<name>" | ..., leader, ms, it: {kind}, waiting?, wait?}]
+export const isDoneCard = (e) => isNotice(e) && e.it.kind === "done";
+export function foldRuns(entries, open = () => false, keep = () => false) {
+  const list = entries ?? [];
+  const newest = new Map(), newestDone = new Map();
+  list.forEach((e, i) => {
+    if (!e?.leader || !String(e.who ?? "").startsWith("l:")) return;
+    newest.set(e.leader, i);
+    if (isDoneCard(e)) newestDone.set(e.leader, i);
+  });
+  const foldable = (e, i) => isNotice(e) && newest.get(e.leader) !== i && newestDone.get(e.leader) !== i && !keep(e);
+  const out = [];
+  for (let i = 0; i < list.length;) {
+    let j = i;
+    while (j < list.length && foldable(list[j], j)) j++;
+    if (j - i >= 2) {
+      const hidden = list.slice(i, j);
+      const n = hidden.filter(isDoneCard).length;
+      const key = `fold|${hidden[0].leader}|${hidden[0].key}`;
+      const isOpen = Boolean(open(key));
+      out.push({ key, who: "fold", ms: hidden[0].ms, leader: hidden[0].leader, n, m: hidden.length - n, open: isOpen, count: hidden.length });
+      if (isOpen) out.push(...hidden);
+      i = j;
+    } else { out.push(list[i]); i += 1; }
+  }
+  return out;
+}
+export const foldLabel = (n, m) => [n > 0 ? `작업 ${n}개` : "", m > 0 ? `중간 메시지 ${m}개` : ""].filter(Boolean).join(" · ");
+
+// Pills (#226 / #304): "@lead-x" -> "`🤖 <shown name>`" (known names only), #123 -> its issue link, a commit sha -> code (linked when the repo is known),
+// branches / paths / versions / terminal ids -> code. Pure Markdown in, Markdown out, like the desk.
+const AGENT_AT = /(^|\s)@(here|(?:[A-Za-z0-9_-]+))(?=$|[\s.,!?:;)])/g;
+export const PILL_BOT = "🤖";
+export const pillLabel = (label, name) => { let t = ""; try { t = typeof label === "function" ? String(label(name) ?? "") : ""; } catch {} t = t.replace(/[`\r\n]+/g, " ").replace(/\s+/g, " ").trim(); return t || name; };
+export function mentionPills(src, names = [], label) {
+  const s = String(src ?? "");
+  const known = new Set([...(names ?? [])].map((n) => String(n ?? "")).filter(Boolean));
+  if (!known.size || !s.includes("@")) return s;
+  let fence = false;
+  return s.split("\n").map((line) => {
+    if (/^\s*(?:```|~~~)/.test(line)) { fence = !fence; return line; }
+    if (fence || !line.includes("@")) return line;
+    const parts = line.split(/(`+[^`]*`+)/);
+    if (parts.some((p, i) => i % 2 === 0 && p.includes("`"))) return line;
+    return parts.map((p, i) => (i % 2 ? p : p.replace(new RegExp(AGENT_AT.source, "g"), (m, pre, name) => (known.has(name) ? `${pre}\`${PILL_BOT} ${pillLabel(label, name)}\`` : m)))).join("");
+  }).join("\n");
+}
+export const PILL_KEEP = /(`+[^`\n]*?`+|\[[^\]\n]*\]\([^)\n]*\)|<https?:\/\/[^>\s]*>|https?:\/\/[^\s<>()]*[^\s<>().,;:!?'"])/;
+export const PILL_SHA = /^(?=[0-9a-f]*[a-f])(?=[0-9a-f]*\d)[0-9a-f]{7,40}$/;
+export const PILL_BRANCH = /^(?:feature|feat|fix|hotfix|bugfix|release|chore|docs|refactor)\/[A-Za-z0-9._/-]*[A-Za-z0-9_]$/;
+export const PILL_VERSION = /^v\d+\.\d+(?:\.\d+)?(?:-[0-9A-Za-z]+(?:\.[0-9A-Za-z]+)*)?$/;
+export const PILL_TERM = /^t\d[a-z]{2}$/;
+export function pillRepo(links) {
+  const n = new Map();
+  for (const l of links ?? []) { const m = /^https?:\/\/(?:www\.)?github\.com\/([\w.-]+\/[\w.-]+)\//i.exec(String(l ?? "")); if (m) n.set(m[1], (n.get(m[1]) ?? 0) + 1); }
+  let best = "", hi = 0;
+  for (const [k, c] of n) if (c > hi) { best = k; hi = c; }
+  return best;
+}
+export function pillRepos(links) {
+  const out = [];
+  for (const l of links ?? []) { const m = /^https?:\/\/(?:www\.)?github\.com\/([\w.-]+\/[\w.-]+)\//i.exec(String(l ?? "")); if (m && !out.includes(m[1])) out.push(m[1]); }
+  return out;
+}
+let pillWord = null; // the word regex for the last `known` list (it only changes with the roster)
+export function chatPills(md, { names = [], repo = "", repos = [], label } = {}) {
+  const src = String(md ?? "");
+  const known = [...new Set((names ?? []).map((x) => String(x ?? "")).filter((x) => /^[\w.-]{2,}$/.test(x)))].sort((a, b) => b.length - a.length);
+  const rp = /^[\w.-]+\/[\w.-]+$/.test(String(repo ?? "")) ? String(repo) : "";
+  const byName = new Map([...(repos ?? []), rp].map((x) => String(x ?? "")).filter((x) => /^[\w.-]+\/[\w.-]+$/.test(x)).map((x) => [x.split("/")[1].toLowerCase(), x]));
+  const kindOf = (w) => (PILL_SHA.test(w) ? "sha" : PILL_BRANCH.test(w) ? "branch" : PILL_VERSION.test(w) ? "version" : PILL_TERM.test(w) ? "term" : "");
+  const esc = (x) => x.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  const sig = known.join("|");
+  if (!pillWord || pillWord.sig !== sig) pillWord = { sig, re: new RegExp(`(?<![\\w#&/@.~-])(?:(?<ref>(?:[\\w.-]+\\/)?[\\w.-]*[A-Za-z][\\w.-]*)#(?<refn>\\d{1,6})(?!\\w)|#(?<issue>\\d{1,6})(?!\\w)|(?<path>(?:[\\w.-]+\\/)+[\\w-][\\w.-]*\\.[A-Za-z]{1,6}(?::\\d{1,7}){0,2})(?![\\w/-])|(?<branch>(?:feature|feat|fix|hotfix|bugfix|release|chore|docs|refactor)\\/[A-Za-z0-9._/-]*[A-Za-z0-9_])(?![\\w/-])|(?<version>v\\d+\\.\\d+(?:\\.\\d+)?(?:-[0-9A-Za-z]+(?:\\.[0-9A-Za-z]+)*)?)(?![\\w.-]*\\w)|(?<sha>[0-9a-f]{7,40})(?![\\w-])|(?<term>t\\d[a-z]{2})(?![\\w-])${known.length ? `|(?<mention>${known.map(esc).join("|")})(?![\\w-])` : ""})`, "g") };
+  const word = pillWord.re;
+  const spans = [];
+  let out = "", fence = false;
+  const put = (text, kind, from = 0, len = text.length) => { if (kind) spans.push({ start: out.length + from, end: out.length + from + len, kind }); out += text; };
+  src.split("\n").forEach((line, li) => {
+    if (li) out += "\n";
+    if (/^\s*(?:```|~~~)/.test(line)) { fence = !fence; out += line; return; }
+    if (fence) { out += line; return; }
+    const segs = line.split(PILL_KEEP);
+    if (segs.some((p, i) => i % 2 === 0 && p.includes("`"))) { out += line; return; }
+    segs.forEach((seg, i) => {
+      if (!seg) return;
+      if (i % 2) {
+        const code = /^(`+)([^`]*)\1$/.exec(seg);
+        if (code) {
+          const c = code[2], tk = code[1].length;
+          if (c.startsWith(`${PILL_BOT} `)) return put(seg, "mention", tk, c.length);
+          const k = kindOf(c.trim());
+          if (k === "sha" && rp) return put(`[${seg}](https://github.com/${rp}/commit/${c.trim()})`, "sha", 1 + tk, c.length);
+          return put(seg, k, tk, c.length);
+        }
+        const link = /^\[([^\]]*)\]\(([^)]*)\)$/.exec(seg);
+        if (link && /^file:\/\/\//i.test(link[2]) && link[1]) {
+          const lab = link[1], coded = /^(`+)[^`]*\1$/.test(lab);
+          return put(coded ? seg : `[\`${lab}\`](${link[2]})`, "path", coded ? 1 + lab.match(/^`+/)[0].length : 2, coded ? lab.replace(/^`+|`+$/g, "").length : lab.length);
+        }
+        return put(seg, "");
+      }
+      let at = 0;
+      word.lastIndex = 0;
+      for (const m of seg.matchAll(word)) {
+        out += seg.slice(at, m.index);
+        at = m.index + m[0].length;
+        const g = m.groups;
+        if (g.ref) { const full = g.ref.includes("/") ? g.ref : byName.get(g.ref.toLowerCase()); if (full) put(`[${m[0]}](https://github.com/${full}/issues/${g.refn})`, "issue", 1, m[0].length); else out += m[0]; }
+        else if (g.issue) { if (rp) put(`[${m[0]}](https://github.com/${rp}/issues/${g.issue})`, "issue", 1, m[0].length); else put(m[0], "issue"); }
+        else if (g.sha) { if (PILL_SHA.test(g.sha)) put(rp ? `[\`${g.sha}\`](https://github.com/${rp}/commit/${g.sha})` : `\`${g.sha}\``, "sha", rp ? 2 : 1, g.sha.length); else out += m[0]; }
+        else if (g.mention) { const lb = pillLabel(label, m[0]); put(`\`${PILL_BOT} ${lb}\``, "mention", 1 + PILL_BOT.length + 1, lb.length); }
+        else put(`\`${m[0]}\``, g.path ? "path" : g.branch ? "branch" : g.version ? "version" : "term", 1, m[0].length);
+      }
+      out += seg.slice(at);
+    });
+  });
+  return { s: out, spans };
+}

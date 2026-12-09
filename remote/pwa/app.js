@@ -1,7 +1,8 @@
 // Phone side of Herdr 원격: the same channels → conversation → leader threads as the desk's conversation mode, over the encrypted relay.
 // Text from reports is never parsed as HTML: everything is built with DOM nodes and textContent.
 import { Channel, importKey, randomId, ROOM_RE, KEY_RE } from "./crypto.js";
-import { pairSays, reactModel, workLabel, stepLine, subLine, untag, mentionOf, mentionAt } from "./chat.js";
+import { pairSays, reactModel, workLabel, stepLine, subLine, untag, mentionOf, mentionAt, decisionHints, poRecommend, noticeText, foldRuns, foldLabel,
+  mentionPills, chatPills, pillRepo, pillRepos, PILL_BOT } from "./chat.js";
 
 // ---- small helpers ----------------------------------------------------------------------------------------------------------
 const $ = (id) => document.getElementById(id);
@@ -45,6 +46,7 @@ const KIND = { start: "시작", done: "완료", decision: "결정 필요", verif
 const KIND_CLS = { start: "blue", done: "green", decision: "orange", verify: "orange", stop: "red", resume: "blue", answered: "gray", other: "gray" };
 const STATUS = { working: "작업 중", idle: "대기", blocked: "질문에 답 기다림", done: "끝남" };
 const ATTACH_RE = /^\[(image|file): (.+?) — open it with the Read tool\]$/;
+const NOTICE_WORD = { start: "시작", resume: "재개", stop: "중단" }; // the desk's words (KIND in inbox/main.js)
 const PLAIN_TITLE = /^(결정 필요|확인 요청|최종 확인 요청|완료|시작|멈춤|재개|자동 전달|알림)$/;
 
 // ---- state ------------------------------------------------------------------------------------------------------------------
@@ -258,35 +260,74 @@ function avatar(name, cls = "") {
 const dot = (status) => h("span", `dot ${status || "off"}`);
 const pill = (kind) => (KIND[kind] ? h("span", `pill ${KIND_CLS[kind] ?? "gray"}`, KIND[kind]) : null);
 
-// Inline: **bold**, `code`, links.
+// Inline: **bold**, `code`, [label](url) and bare links. A "`🤖 name`" code span is a leader pill (chat.js mentionPills / chatPills, like the desk).
+// Only http(s) targets become links; any other target (a desk file:/// path) shows its label only.
+const INLINE_RE = /(\[[^\]\n]*\]\([^)\s]*\)|\*\*[^*\n]+\*\*|`[^`\n]+`|https?:\/\/[^\s<>()"']+[^\s<>()"'.,;:!?])/g;
+const codeOrPill = (c) => (c.startsWith(`${PILL_BOT} `) ? h("span", "mention", c) : h("code", "", c));
 function inline(el, text) {
-  const re = /(\*\*[^*\n]+\*\*|`[^`\n]+`|https?:\/\/[^\s<>()"']+[^\s<>()"'.,;:!?])/g;
+  text = String(text ?? "");
   let i = 0;
-  for (const m of text.matchAll(re)) {
+  for (const m of text.matchAll(INLINE_RE)) {
     if (m.index > i) el.append(text.slice(i, m.index));
     const t = m[0];
-    if (t.startsWith("**")) el.append(h("b", "", t.slice(2, -2)));
-    else if (t.startsWith("`")) el.append(h("code", "", t.slice(1, -1)));
+    if (t.startsWith("[")) {
+      const [, lab, url] = /^\[([^\]]*)\]\(([^)]*)\)$/.exec(t);
+      const code = /^`([^`]+)`$/.exec(lab), kid = code ? codeOrPill(code[1]) : lab;
+      if (/^https?:\/\//i.test(url)) { const a = h("a", /^#\d+$/.test(lab) ? "issue" : "", kid); a.href = url; a.target = "_blank"; a.rel = "noopener noreferrer"; el.append(a); }
+      else el.append(kid);
+    } else if (t.startsWith("**")) el.append(inline(h("b", ""), t.slice(2, -2)));
+    else if (t.startsWith("`")) el.append(codeOrPill(t.slice(1, -1)));
     else { const a = h("a", "", t); a.href = t; a.target = "_blank"; a.rel = "noopener noreferrer"; el.append(a); }
     i = m.index + t.length;
   }
   if (i < text.length) el.append(text.slice(i));
   return el;
 }
-// Blocks: ``` fences, # headings, - / 1. bullets, paragraphs. The desk's attachment lines become chips.
-function md(text) {
+// Pills (the desk's #226 / #304): set once per render from the desktop's leaders and the GitHub links of its reports (pillCtx).
+// mentionPills only runs on chat lines (`at`), like the desk; chatPills on every line. Converted lines are cached per context.
+let PX = { names: [], repo: "", repos: [], label: (n) => n, sig: "", cache: new Map() };
+function pillCtx(D) {
+  const names = [...D.leaders.keys()].filter((n) => /^lead-[a-z0-9_-]+$/.test(n));
+  const links = A.recs.map((r) => r.link).filter((l) => typeof l === "string");
+  const repo = pillRepo(links), repos = pillRepos(links), labels = names.map((n) => short(n));
+  const sig = `${repo}\u0001${repos.join(",")}\u0001${names.join(",")}\u0001${labels.join(",")}`;
+  if (sig !== PX.sig) PX = { names, repo, repos, label: (n) => short(n), sig, cache: new Map() };
+}
+function pillLine(line, at) {
+  const k = `${at ? 1 : 0}${line}`, c = PX.cache;
+  let r = c.get(k);
+  if (r === undefined) {
+    // an older Safari (before 16.4) cannot build the pill regex (lookbehind): the line stays plain rather than the screen failing
+    try { r = chatPills(at ? mentionPills(line, PX.names, PX.label) : line, PX).s; } catch { r = line; }
+    if (c.size > 3000) c.clear();
+    c.set(k, r);
+  }
+  return r;
+}
+async function copyText(t, btn) {
+  try {
+    await navigator.clipboard.writeText(t);
+    if (btn) { btn.textContent = "복사됨"; setTimeout(() => (btn.textContent = "복사"), 1500); } else toast("복사했습니다");
+  } catch { toast("복사하지 못했습니다"); }
+}
+// Blocks: ``` fences (with a 복사 button), # headings, - / 1. bullets, paragraphs. The desk's attachment lines become chips.
+// at: a chat line (the 중재자's or the person's words), where "@lead-x" becomes a pill.
+function md(text, { at = false } = {}) {
   const box = h("div", "md"), chips = [];
   const lines = String(text ?? "").split("\n");
   let para = null, list = null;
   for (let i = 0; i < lines.length; i++) {
-    const line = lines[i];
-    const att = line.trim().match(ATTACH_RE);
+    const raw = lines[i];
+    const att = raw.trim().match(ATTACH_RE);
     if (att) { chips.push(attachChip(att[1], att[2])); continue; }
-    if (/^\s*```/.test(line)) {
-      const code = [];
-      for (i++; i < lines.length && !/^\s*```/.test(lines[i]); i++) code.push(lines[i]);
-      box.append(h("pre", "", h("code", "", code.join("\n")))); para = list = null; continue;
+    if (/^\s*(?:```|~~~)/.test(raw)) {
+      const code = [], end = raw.trim().slice(0, 3);
+      for (i++; i < lines.length && !lines[i].trim().startsWith(end); i++) code.push(lines[i]);
+      const src = code.join("\n"), cp = h("button", "copy", "복사");
+      cp.onclick = (e) => { e.stopPropagation(); copyText(src, cp); };
+      box.append(h("div", "codebox", h("pre", "", h("code", "", src)), cp)); para = list = null; continue;
     }
+    const line = raw.trim() ? pillLine(raw, at) : raw;
     if (!line.trim()) { para = list = null; continue; }
     const hd = line.match(/^\s*(#{1,4})\s+(.*)/);
     if (hd) { box.append(inline(h("div", `hd h${hd[1].length}`), hd[2])); para = list = null; continue; }
@@ -352,12 +393,27 @@ function options(body) {
   return groups.filter((x) => x.opts.length >= 2);
 }
 const PICKS = new WeakMap(); // decision record -> Map(group index -> picked option)
-function decisionBox(L, r, again = false) {
+// 중재자 추천 (#157): the option the mediator recommends in its own lines after the report, like the desk. Its lines are the says of the leader's
+// channel hub (one the person's message in that turn was handed to this leader is "about" it) and its replies to this leader's <hc> lines.
+// A line about no leader counts only when this is the channel's only open decision. -> 1..3 | 0
+function mediatorPick(D, L, r, nums) {
+  const c = L.chan ? D.channels.get(L.chan) : null, hub = c ? D.hubs.get(c.hub) ?? [] : [];
+  const fw = new Map();
+  for (const x of hub) if (x.kind === "fwd" && x.pid) (fw.get(x.pid) ?? fw.set(x.pid, new Set()).get(x.pid)).add(x.to);
+  const about = (pid) => { const t = fw.get(pid); return !t ? "" : t.has(L.name) ? L.name : [...t][0]; };
+  const hcOf = new Map();
+  for (const [name, says] of D.hcSays) for (const x of says) hcOf.set(x, name);
+  const entries = hub.filter((x) => x.kind === "say").map((x) => ({ who: "po", ms: x.at, text: untag(x.body), about: hcOf.get(x) ?? about(x.pid) }));
+  for (const x of D.hcSays.get(L.name) ?? []) if (!hub.includes(x)) entries.push({ who: "po", ms: x.at, text: untag(x.body), about: L.name });
+  const only = c ? [...c.leaders].filter((n) => D.leaders.get(n)?.open?.kind === "decision").length === 1 : true;
+  return poRecommend(entries, L.name, r.at, nums, only);
+}
+function decisionBox(L, r, again = false, D = derive()) {
   const box = h("div", "choose");
   const sent = !again && A.mine.find((m) => m.key === `ag:${L.name}` && !m.failed && m.at > r.at);
   if (sent) {
     const re = h("button", "linkish", "다시 답하기");
-    re.onclick = () => box.replaceWith(decisionBox(L, r, true));
+    re.onclick = () => box.replaceWith(decisionBox(L, r, true, D));
     box.classList.add("done");
     box.append(h("div", "hint", `답을 보냈습니다: “${oneLine(sent.text || "첨부", 40)}” · 리더가 받으면 닫힙니다`), re);
     return box;
@@ -369,7 +425,21 @@ function decisionBox(L, r, again = false) {
     return box;
   }
   const groups = options(r.body);
-  if (!groups.length) { box.append(h("div", "hint", "아래 입력창에 답을 적어 보내세요")); return box; }
+  if (!groups.length) {
+    // #62: no "N안:" lines: the quoted answers after "답:" are buttons (the one "추천:" names is marked), like the desk
+    const hint = decisionHints(r.body);
+    if (hint.answers.length) {
+      box.append(h("div", "opts", ...hint.answers.map((w) => {
+        const b = h("button", "opt" + (w === hint.recommended ? " rec" : ""), h("span", "", w));
+        b.onclick = () => sendText({ agent: L.name }, w);
+        return b;
+      })), h("div", "hint", "다르게 하고 싶으면 아래 입력창에 직접 적어도 됩니다"));
+    } else box.append(h("div", "hint", "아래 입력창에 답을 적어 보내세요"));
+    return box;
+  }
+  // 중재자 추천: only for one group of "N안" options (1..3), the desk's decisionOptions shape
+  const nums = groups.length === 1 && groups[0].opts.every((o) => /^[1-3]안$/.test(o.id)) ? groups[0].opts.map((o) => Number(o.id[0])) : [];
+  const poPick = nums.length >= 2 ? mediatorPick(D, L, r, nums) : 0;
   // the picks live outside the box: the screen is rebuilt when something new comes in (live status every few seconds)
   const kept = PICKS.get(r) ?? PICKS.set(r, new Map()).get(r), pick = new Map();
   const send = h("button", "send-choice", "선택 보내기");
@@ -379,7 +449,8 @@ function decisionBox(L, r, again = false) {
     const row = h("div", "opts");
     if (g.mark) row.append(h("span", "mark", g.mark));
     for (const o of g.opts) {
-      const b = h("button", "opt" + (o.rec ? " rec" : "") + (pick.get(g) === o.id ? " on" : ""), h("b", "", o.id), h("span", "", o.text));
+      const po = poPick && o.id === `${poPick}안` ? h("span", "potag", "중재자 추천") : null;
+      const b = h("button", "opt" + (o.rec ? " rec" : "") + (pick.get(g) === o.id ? " on" : ""), h("b", "", o.id), h("span", "", o.text), po);
       b.onclick = () => {
         pick.set(g, o.id); kept.set(gi, o.id);
         for (const x of row.querySelectorAll(".opt")) x.classList.toggle("on", x === b);
@@ -409,7 +480,7 @@ function msgRow({ who, label, at, kind, title, body: raw, extra, rk = "", rxEl =
     content.append(card);
     pressable(card, rk, [tt && !PLAIN_TITLE.test(tt) ? tt : "", body].filter(Boolean).join("\n\n"));
   } else {
-    if (body) { const b = foldable(md(body), body); pressable(b, rk, body); content.append(b); }
+    if (body) { const b = foldable(md(body, { at: true }), body); pressable(b, rk, body); content.append(b); }
     if (extra) content.append(extra);
   }
   if (rxEl) content.append(rxEl);
@@ -419,7 +490,7 @@ function mineRow(m, head = true, rx = null) {
   const { text, at, status, failed, files, from } = m;
   const bub = h("div", "bub");
   if (from) bub.append(h("div", "from", from));
-  const body = md(text);
+  const body = md(text, { at: true });
   const pics = (files ?? []).filter((f) => f.thumb), rest = (files ?? []).filter((f) => !f.thumb);
   if (pics.length) bub.append(h("div", "pics", ...pics.map((f) => { const i = h("img", ""); i.alt = f.name;
     i.onload = () => { const mn = $("main"); if (mn.scrollHeight - mn.scrollTop - mn.clientHeight < i.height + 160) mn.scrollTop = mn.scrollHeight; };
@@ -600,9 +671,28 @@ function homeView(D) {
     }
     box.append(list);
   }
-  const loose = [...D.leaders.values()].filter((L) => !L.chan && (statusOf(L.name) || (L.last && Date.now() - L.last.at < 3 * 86400e3))).sort((a, b) => (b.last?.at ?? 0) - (a.last?.at ?? 0));
-  if (loose.length) { box.append(h("div", "sec", "개별 리더")); box.append(h("div", "list", ...loose.map(leaderRow))); }
+  const { now: loose, past } = pastSplit([...D.leaders.values()].filter((L) => !L.chan));
+  if (loose.length || past.length) box.append(h("div", "sec", "개별 리더"));
+  if (loose.length) box.append(h("div", "list", ...loose.map(leaderRow)));
+  if (past.length) {
+    box.append(pastToggle("home", past.length));
+    if (PAST.has("home")) box.append(h("div", "list past", ...past.map(leaderRow)));
+  }
   return box;
+}
+// The desk's "지난 스레드" (#219): leaders that wait on the person or have a live terminal stay in sight, the others (closed after their
+// report) fold under one toggle, newest first, at most PAST_MAX.
+const PAST_MAX = 20, PAST = new Set();
+function pastSplit(ls) {
+  const now = [], past = [];
+  for (const L of ls) (L.open || statusOf(L.name) ? now : L.last ? past : null)?.push(L);
+  const by = (a, b) => (b.last?.at ?? 0) - (a.last?.at ?? 0);
+  return { now: now.sort(by), past: past.sort(by).slice(0, PAST_MAX) };
+}
+function pastToggle(key, n, cls = "pastbtn") {
+  const b = h("button", cls, `${PAST.has(key) ? "▾" : "▸"} 지난 스레드 ${n}개`);
+  b.onclick = () => { if (PAST.has(key)) PAST.delete(key); else PAST.add(key); render(); };
+  return b;
 }
 // Two or more desktops: a chip each (status dot, name, how many wait for an answer, a dot for unread). Tapping one shows it.
 function switcher(D) {
@@ -634,14 +724,17 @@ function chanView(D, id) {
   const hub = c ? D.hubs.get(c.hub) ?? [] : [];
   const box = h("div", "conv");
   // this channel's leaders, like the desk's member strip
-  const ls = [...(c?.leaders ?? [])].map((n) => D.leaders.get(n)).filter(Boolean).sort((a, b) => (b.last?.at ?? 0) - (a.last?.at ?? 0));
-  if (ls.length) {
-    box.append(h("div", "strip", ...ls.map((L) => {
-      const n = unreadLeader(L);
-      const b = h("button", "lchip" + (L.open ? " ask" : ""), h("span", "avw", avatar(L.name, "sm"), dot(statusOf(L.name))), h("span", "nm", short(L.name)), n ? h("span", "badge sm", String(n)) : null);
-      b.onclick = () => go({ type: "lead", name: L.name });
-      return b;
-    })));
+  const { now: ls, past } = pastSplit([...(c?.leaders ?? [])].map((n) => D.leaders.get(n)).filter(Boolean));
+  const chip = (L, cls = "") => {
+    const n = unreadLeader(L);
+    const b = h("button", "lchip" + (L.open ? " ask" : "") + cls, h("span", "avw", avatar(L.name, "sm"), dot(statusOf(L.name))), h("span", "nm", short(L.name)), n ? h("span", "badge sm", String(n)) : null);
+    b.onclick = () => go({ type: "lead", name: L.name });
+    return b;
+  };
+  if (ls.length || past.length) {
+    const pk = `ch:${id}`;
+    box.append(h("div", "strip", ...ls.map((L) => chip(L)), past.length ? pastToggle(pk, past.length, "lchip pastchip") : null,
+      ...(PAST.has(pk) ? past.map((L) => chip(L, " past")) : [])));
   }
   const byPid = new Map();
   for (const r of hub) if (r.pid && (r.kind === "fwd" || r.kind === "img")) (byPid.get(r.pid) ?? byPid.set(r.pid, []).get(r.pid)).push(r);
@@ -700,9 +793,17 @@ function leadView(D, name) {
         b.onclick = () => openReader({ label: short(name), at: r.at, title: "자동 전달", body }); return b; } });
       continue;
     }
-    const isOpen = L.open === r;
-    items.push({ at: r.at, by: name, node: (hd) => msgRow({ who: name, label: short(name), at: r.at, kind: r.kind, title: r.title, body: r.body,
-      extra: h("div", "", r.link && !String(r.body ?? "").includes(r.link) ? inline(h("div", "link"), r.link) : null, isOpen ? decisionBox(L, r) : null),
+    const isOpen = L.open === r, fe = { key: `${r.at}:${r.kind}`, who: `l:${name}`, leader: name, ms: r.at, it: { kind: r.kind }, waiting: isOpen };
+    // 시작 · 재개 · 중단: one centered line like the desk's notice (a 완료 stays a card); a tap opens the whole report
+    const word = NOTICE_WORD[r.kind];
+    if (word && !isOpen) {
+      const tt = String(r.title ?? "").replace(/^\[[^\]]+\]\s*/, "").trim(), title = PLAIN_TITLE.test(tt) ? "" : tt, body = untag(r.body);
+      items.push({ at: r.at, fe, node: () => { const b = h("button", "notice", h("span", "", noticeText(short(name), word, { title, body })));
+        b.onclick = () => openReader({ label: short(name), at: r.at, kind: r.kind, title, body }); return b; } });
+      continue;
+    }
+    items.push({ at: r.at, by: name, fe, node: (hd) => msgRow({ who: name, label: short(name), at: r.at, kind: r.kind, title: r.title, body: r.body,
+      extra: h("div", "", r.link && !String(r.body ?? "").includes(r.link) ? inline(h("div", "link"), r.link) : null, isOpen ? decisionBox(L, r, false, D) : null),
       rk: rxKeyOf(r), rxEl: rxRow(D, r, rxKeyOf(r), true) }, hd) });
   }
   // the person's channel messages that were handed to this leader
@@ -713,9 +814,23 @@ function leadView(D, name) {
   for (const m of A.mine.filter((x) => x.key === `ag:${name}`)) items.push({ at: m.at, by: "me", node: (hd) => mineRow(m, hd, rxRow(D, m)) });
   // what the 중재자 answered to this leader's messages (kept out of the channel, like the desk)
   for (const s of D.hcSays.get(name) ?? []) items.push({ at: s.at, by: "po", node: (hd) => msgRow({ who: "중재자", label: "중재자", at: s.at, body: s.body, rk: rxKeyOf(s), rxEl: rxRow(D, s, rxKeyOf(s), true) }, hd) });
-  const tl = h("div", "tl", ...timeline(items));
+  const tl = h("div", "tl", ...timeline(foldItems(items)));
   if (!items.length) tl.append(h("div", "empty", "아직 보고가 없습니다"));
   return h("div", "conv", tl, workRows(D, [name]));
+}
+// Run folds (the desk's #171): 2+ older notices of a leader in a row become one "▸ 작업 N개 · 중간 메시지 M개" line; a tap opens them in place.
+const FOLDS = new Set();
+function foldItems(items) {
+  const list = [...items].sort((a, b) => a.at - b.at);
+  const ents = list.map((it, i) => it.fe ? { ...it.fe, i } : { key: `x${i}`, who: it.by ?? "sys", ms: it.at, i });
+  const out = [];
+  for (const e of foldRuns(ents, (k) => FOLDS.has(k))) {
+    if (e.who !== "fold") { out.push(list[e.i]); continue; }
+    out.push({ at: e.ms, node: () => { const b = h("button", "foldrow", `${e.open ? "▾" : "▸"} ${foldLabel(e.n, e.m)}`);
+      b.title = e.open ? "눌러서 접기" : "눌러서 이전 알림 펼치기";
+      b.onclick = () => { if (FOLDS.has(e.key)) FOLDS.delete(e.key); else FOLDS.add(e.key); render(); }; return b; } });
+  }
+  return out;
 }
 
 // ---- install (Add to Home Screen) -------------------------------------------------------------------------------------------
@@ -883,7 +998,7 @@ function render(jump = false) {
     const j = jumpNext; jumpNext = false;
     if (!A || nudgeCheck()) return; // a switch renders again
     const D = derive(), v = S.view, main = $("main");
-    header(D); appBadge();
+    pillCtx(D); header(D); appBadge();
     const stick = j || nearBottom(main), prevTop = main.scrollTop;
     main.replaceChildren(v.type === "home" ? homeView(D) : v.type === "chan" ? chanView(D, v.id) : leadView(D, v.name));
     $("composer").hidden = v.type === "home";
