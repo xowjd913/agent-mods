@@ -1,7 +1,7 @@
 // Phone side of Herdr 원격: the same channels → conversation → leader threads as the desk's conversation mode, over the encrypted relay.
 // Text from reports is never parsed as HTML: everything is built with DOM nodes and textContent.
 import { Channel, importKey, randomId, ROOM_RE, KEY_RE } from "./crypto.js";
-import { pairSays, reactModel, workLabel, stepLine, subLine, untag } from "./chat.js";
+import { pairSays, reactModel, workLabel, stepLine, subLine, untag, mentionOf, mentionAt } from "./chat.js";
 
 // ---- small helpers ----------------------------------------------------------------------------------------------------------
 const $ = (id) => document.getElementById(id);
@@ -197,6 +197,7 @@ function reactions(d, D, reacts) {
   for (const m of d.mine) {
     if (m.failed || !m.status?.startsWith("전달")) continue;
     if (m.key.startsWith("ag:")) msgs.push({ id: m, at: m.at, actor: m.key.slice(3) });
+    else if (m.to?.direct && m.to.agent) msgs.push({ id: m, at: m.at, actor: m.to.agent });
     else if (m.key.startsWith("ch:") && !mineMatched(D, m)) { const c = D.channels.get(m.key.slice(3)); if (c) msgs.push({ id: m, at: m.at, actor: `po:${c.hub}` }); }
   }
   return reactModel(msgs, reacts, lastReply, d.live ?? {});
@@ -793,7 +794,8 @@ function render(jump = false) {
     main.replaceChildren(v.type === "home" ? homeView(D) : v.type === "chan" ? chanView(D, v.id) : leadView(D, v.name));
     $("composer").hidden = v.type === "home";
     if (v.type === "home") { if (j) main.scrollTop = 0; else main.scrollTop = prevTop; return; }
-    text.placeholder = v.type === "chan" ? `#${D.channels.get(v.id)?.name ?? v.id}에 메시지` : "답장 보내기";
+    text.placeholder = v.type === "chan" ? `#${D.channels.get(v.id)?.name ?? v.id}에 메시지 · @로 리더에게` : "답장 보내기";
+    if (v.type !== "chan") hideMention();
     grow(); renderTray(); updateSend();
     main.scrollTop = stick ? main.scrollHeight : prevTop;
     const n = main.querySelector(".tl")?.childElementCount ?? 0, vk = viewKey(v);
@@ -808,7 +810,33 @@ function markSeenSoon() { clearTimeout(seenT); seenT = setTimeout(() => { if (S.
 // ---- composer and attachments -----------------------------------------------------------------------------------------------
 const text = $("text");
 function grow() { if ($("composer").hidden) return; text.style.height = "auto"; text.style.height = Math.min(text.scrollHeight + 2, 140) + "px"; }
-text.addEventListener("input", () => { grow(); updateSend(); });
+text.addEventListener("input", () => { grow(); updateSend(); mentionMenu(); });
+// #289: in a channel, "@" opens a row of leaders above the composer; a tap puts "@<hc name> " in the text (the desk's @ menu).
+function knownLeaders(D = derive()) {
+  const c = S.view.type === "chan" ? D.channels.get(S.view.id) : null;
+  return [...new Set([...(c?.leaders ?? []), ...Object.keys(A.meta.roster ?? {})])];
+}
+function hideMention() { const el = $("mention"); el.hidden = true; el.replaceChildren(); }
+function mentionMenu() {
+  const at = S.view.type === "chan" ? mentionAt(text.value, text.selectionStart ?? text.value.length) : null;
+  if (!at) { hideMention(); return; }
+  const q = at.q.toLowerCase(), list = knownLeaders().filter((n) => !q || n.toLowerCase().includes(q) || short(n).toLowerCase().includes(q)).slice(0, 8);
+  if (!list.length) { hideMention(); return; }
+  const el = $("mention");
+  el.replaceChildren(...list.map((n) => {
+    const b = h("button", "mchip", h("span", "avw", avatar(n, "sm"), dot(statusOf(n))), h("span", "nm", short(n)), h("small", "", n));
+    b.type = "button";
+    b.onpointerdown = (e) => e.preventDefault(); // keep the keyboard up
+    b.onclick = () => {
+      const end = text.selectionStart ?? text.value.length, ins = `@${n} `;
+      text.value = text.value.slice(0, at.at) + ins + text.value.slice(end);
+      const pos = at.at + ins.length; text.setSelectionRange(pos, pos); text.focus();
+      hideMention(); grow(); updateSend();
+    };
+    return b;
+  }));
+  el.hidden = false;
+}
 function updateSend() { $("send").disabled = !(A.linked && A.desk) || (!text.value.trim() && !S.files.length); }
 $("attach").onclick = () => $("file").click();
 $("file").onchange = () => {
@@ -833,7 +861,13 @@ function renderTray() {
 $("form").onsubmit = (e) => {
   e.preventDefault();
   const v = S.view; if (v.type === "home") return;
-  const target = v.type === "chan" ? { hub: derive().channels.get(v.id)?.hub ?? v.id, key: `ch:${v.id}` } : { agent: v.name, key: `ag:${v.name}` };
+  let target = { agent: v.name, key: `ag:${v.name}` };
+  if (v.type === "chan") {
+    const hub = derive().channels.get(v.id)?.hub ?? v.id, at = mentionOf(text.value, knownLeaders());
+    if (at?.many) { toast("한 번에 한 리더에게만 보낼 수 있습니다. 리더를 하나만 부르세요."); return; }
+    target = at ? { agent: at.agent, chan: hub, direct: true, key: `ch:${v.id}` } : { hub, key: `ch:${v.id}` };
+  }
+  hideMention();
   send(target, text.value, S.files.splice(0));
 };
 text.addEventListener("keydown", (e) => { if (e.key === "Enter" && (e.metaKey || e.ctrlKey)) $("form").requestSubmit(); });
@@ -845,7 +879,7 @@ async function send(target, raw, files) {
   const d = A; // the message belongs to the desktop on screen now, even if the person switches while it uploads
   if (!(d.linked && d.desk)) { toast("데스크톱이 연결돼 있지 않습니다"); S.files = files; renderTray(); return; }
   const thumbs = await Promise.all(files.map((x) => (x.url ? thumbOf(x.url) : null)));
-  const m = { id: randomId(6), key: target.key, to: target.hub ? { hub: target.hub } : { agent: target.agent }, text: t, at: Date.now(), status: files.length ? "올리는 중" : "보내는 중",
+  const m = { id: randomId(6), key: target.key, to: target.hub ? { hub: target.hub } : { agent: target.agent, ...(target.direct ? { direct: true, chan: target.chan } : {}) }, text: t, at: Date.now(), status: files.length ? "올리는 중" : "보내는 중",
     files: files.map((x, i) => ({ name: x.f.name, image: Boolean(x.url), ...(thumbs[i] ? { thumb: thumbs[i] } : {}) })) };
   d.mine.push(m);
   if (d === A && target.key === viewKey(S.view)) { text.value = ""; grow(); }

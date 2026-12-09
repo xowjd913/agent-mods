@@ -295,8 +295,9 @@ class State { // the newest record per agent, and whether its latest decision/ve
   }
 }
 
-// msg = {agent, text, lines?} or {hub, text, lines?}; run(args) -> {code, stdout, stderr} (injectable for tests). -> {ok, msg}
-async function deliver({ agent, hub, text, lines = [] }, state, names, run = hcRun) {
+// msg = {agent, text, lines?, direct?, chan?} or {hub, text, lines?}; direct: an "@<leader>" line of a channel (chan = its hub), sent to the
+// leader's own terminal even when it has an open card, like the desk's chatTarget. run(args) -> {code, stdout, stderr} (injectable for tests). -> {ok, msg}
+async function deliver({ agent, hub, text, lines = [], direct = false, chan = "" }, state, names, run = hcRun) {
   text = cleanText(text).trim().slice(0, TEXT_MAX);
   if (!text && !lines.length) return { ok: false, msg: "빈 답" };
   const tail = lines.length ? `${text ? "\n" : ""}${lines.join("\n")}` : "";
@@ -308,14 +309,20 @@ async function deliver({ agent, hub, text, lines = [] }, state, names, run = hcR
   } else {
     if (!SAFE_AGENT.test(String(agent ?? ""))) return { ok: false, msg: "알 수 없는 에이전트" };
     const st = state.last.get(agent);
-    if (!st) return { ok: false, msg: "이 에이전트의 보고가 없어 보낼 곳을 모릅니다" };
-    if (st.open && st.po && SAFE_HUB.test(st.po)) { target = await hubTerm(st.po); line = answerLine(names.answerLine, st.open.kind, agent, text, st.open.link) + tail; via = "hub"; sent = { to: agent, po: st.po, kind: st.open.kind === "verify" ? "verify" : "answer" }; }
+    if (direct) {
+      const named = new RegExp(`(^|\\s)@${agent.replace(/\./g, "\\.")}(?=$|[^A-Za-z0-9_-])`).test(text);
+      target = st?.terminal ?? ""; line = (named ? text : `@${agent} ${text}`) + tail; via = "agent";
+      sent = { to: agent, po: SAFE_HUB.test(String(chan)) ? String(chan) : SAFE_HUB.test(st?.po ?? "") ? st.po : "", kind: "chat", direct: true };
+    } else if (!st) return { ok: false, msg: "이 에이전트의 보고가 없어 보낼 곳을 모릅니다" };
+    else if (st.open && st.po && SAFE_HUB.test(st.po)) { target = await hubTerm(st.po); line = answerLine(names.answerLine, st.open.kind, agent, text, st.open.link) + tail; via = "hub"; sent = { to: agent, po: st.po, kind: st.open.kind === "verify" ? "verify" : "answer" }; }
     else { target = st.terminal; line = `@${agent} ${text}${tail}`; via = "agent"; sent = { to: agent, po: SAFE_HUB.test(st.po ?? "") ? st.po : "", kind: "chat", direct: true }; }
   }
-  if (!SAFE_TERM.test(String(target))) return { ok: false, msg: via === "hub" ? "중재자 터미널을 찾지 못했습니다" : "에이전트 터미널을 알 수 없습니다" };
-  const ls = parseJson((await run(["ls", "--json"])).stdout);
-  const t = (Array.isArray(ls?.terminals) ? ls.terminals : []).find((x) => x.address === target);
-  if (!t) return { ok: false, msg: "터미널이 지금 없습니다" };
+  if (!direct && !SAFE_TERM.test(String(target))) return { ok: false, msg: via === "hub" ? "중재자 터미널을 찾지 못했습니다" : "에이전트 터미널을 알 수 없습니다" };
+  const ls = parseJson((await run(["ls", "--json"])).stdout), all = Array.isArray(ls?.terminals) ? ls.terminals : [];
+  // a direct line finds the leader by name when its reported terminal is gone (or it has not reported yet)
+  const t = all.find((x) => target && x.address === target) ?? (direct ? all.find((x) => x?.name === agent && SAFE_TERM.test(String(x.address ?? ""))) : null);
+  if (!t) return { ok: false, msg: direct ? "그 리더의 터미널이 지금 열려 있지 않습니다" : "터미널이 지금 없습니다" };
+  target = t.address;
   if (String(t.status ?? "").toLowerCase() === "blocked") return { ok: false, msg: "그 터미널이 질문에 답을 기다리는 중이라 보내지 않았습니다" }; // desk: isBlocked()
   const r = await run(["send", "--json", "--", target, line]);
   if (r.code !== 0) return { ok: false, msg: `보내지 못했습니다: ${r.stderr.trim().slice(0, 120)}` };
@@ -515,7 +522,7 @@ async function run() {
       else {
         const lines = uploads.lines(fids);
         if (!lines) res = { ok: false, msg: "첨부 파일이 아직 데스크톱에 없습니다. 다시 보내 주세요" };
-        else res = await deliver({ ...(m.hub !== undefined ? { hub: m.hub } : { agent: m.agent }), text: m.text, lines }, state, names).catch((e) => ({ ok: false, msg: String(e.message) }));
+        else res = await deliver({ ...(m.hub !== undefined ? { hub: m.hub } : { agent: m.agent, direct: m.direct === true, chan: String(m.chan ?? "") }), text: m.text, lines }, state, names).catch((e) => ({ ok: false, msg: String(e.message) }));
       }
       log(`reply to ${m.hub !== undefined ? `channel ${m.hub}` : m.agent}: ${res.ok ? "ok" : "failed"} (${res.msg})`);
       if (res.ok) appendRemoteSent(dir, res.sent);

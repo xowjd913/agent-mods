@@ -41,6 +41,19 @@ export function stepLine(m) {
   return /[가-힣]/.test(l) ? (l.length > 40 ? `${l.slice(0, 40)}…` : l) : "";
 }
 // The grey line about a working terminal's running subagents, like the desk's subSummary: "서브 3개: 가 · 나 외 1개"; "" when none runs.
+// #289: an "@<leader>" in a channel line sends it straight to that leader's terminal, like the desk's parseMention + chatTarget (one leader
+// per line). `known`: the hc names the phone knows. -> null (no known leader named), {agent}, or {many: [names]}.
+export const MENTION_RE = /(^|\s)@([A-Za-z0-9_-]+)(?=$|[^A-Za-z0-9_-])/g;
+export function mentionOf(text, known) {
+  const set = new Set(known ?? []), names = [];
+  for (const m of String(text ?? "").matchAll(MENTION_RE)) if (set.has(m[2]) && !names.includes(m[2])) names.push(m[2]);
+  return !names.length ? null : names.length > 1 ? { many: names } : { agent: names[0] };
+}
+// The "@word" being typed just before the caret, for the leader menu: {q, at} (at = index of "@") or null.
+export function mentionAt(text, caret) {
+  const m = /(^|\s)@([A-Za-z0-9_-]*)$/.exec(String(text ?? "").slice(0, caret));
+  return m ? { q: m[2], at: m.index + m[1].length } : null;
+}
 export function subLine(t) {
   const names = Array.isArray(t?.u) ? t.u.map(String).filter(Boolean) : [], n = Math.max(Number(t?.uc) || 0, names.length);
   return n ? `서브 ${n}개: ${names.join(" · ")}${n > names.length ? ` 외 ${n - names.length}개` : ""}` : "";

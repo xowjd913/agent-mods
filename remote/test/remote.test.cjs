@@ -97,6 +97,27 @@ test("deliver: open decision with hub -> hub terminal answer line; otherwise @ag
   assert.match((await bridge.deliver({ agent: "lead-blk", text: "a" }, st, names, run)).msg, /질문/);
 });
 
+test("deliver: a direct @leader line from a channel goes to the leader's own terminal, even with an open card, and is kept in that channel", async () => {
+  const names = bridge.loadNames("/nonexistent");
+  const st = new bridge.State();
+  st.add({ agent: "lead-demo", file: "agent", rec: { kind: "decision", link: "https://x/y/pull/2", terminal: "t12", po: "main" } });
+  const calls = [];
+  const run = async (args) => {
+    calls.push(args);
+    if (args[0] === "ls") return { code: 0, stdout: JSON.stringify({ terminals: [{ address: "t12", name: "lead-demo", status: "idle" }, { address: "t20", name: "lead-new", status: "idle" }] }), stderr: "" };
+    return { code: 0, stdout: "{}", stderr: "" };
+  };
+  let r = await bridge.deliver({ agent: "lead-demo", text: "@lead-demo 이거 먼저 봐줘", direct: true, chan: "dev" }, st, names, run);
+  assert.equal(r.ok, true);
+  assert.deepEqual(calls.at(-1), ["send", "--json", "--", "t12", "@lead-demo 이거 먼저 봐줘"]);
+  assert.deepEqual({ to: r.sent.to, po: r.sent.po, kind: r.sent.kind, direct: r.sent.direct }, { to: "lead-demo", po: "dev", kind: "chat", direct: true });
+  // a leader with no report yet is found by its terminal name; the @ is added when the text lost it
+  r = await bridge.deliver({ agent: "lead-new", text: "안녕", direct: true, chan: "dev" }, st, names, run);
+  assert.equal(r.ok, true);
+  assert.deepEqual(calls.at(-1), ["send", "--json", "--", "t20", "@lead-new 안녕"]);
+  assert.match((await bridge.deliver({ agent: "lead-gone", text: "a", direct: true, chan: "dev" }, st, names, run)).msg, /열려 있지 않습니다/);
+});
+
 test("relay core: forwards by role, buffers only desk b:1 frames (last N), ignores junk", async () => {
   const { Room, presence } = await relay_();
   const storage = memStorage();
@@ -563,4 +584,19 @@ test("pwa: untag drops a leader's leading [tag] but keeps Markdown links and oth
   assert.equal(untag("[링크](https://a.b) 보기"), "[링크](https://a.b) 보기");
   assert.equal(untag("평문 [lead-x]"), "평문 [lead-x]");
   assert.equal(untag(undefined), "");
+});
+
+test("pwa: mentionOf picks one known leader, refuses two, ignores unknown names and mail addresses; mentionAt finds the @ being typed", async () => {
+  const { mentionOf, mentionAt } = await import(pathToFileURL(path.join(__dirname, "../pwa/chat.js")).href);
+  const known = ["lead-a", "lead-b"];
+  assert.deepEqual(mentionOf("@lead-a 이거 봐줘", known), { agent: "lead-a" });
+  assert.deepEqual(mentionOf("이거 @lead-a, 봐줘 @lead-a", known), { agent: "lead-a" });
+  assert.deepEqual(mentionOf("@lead-a @lead-b 둘 다", known), { many: ["lead-a", "lead-b"] });
+  assert.equal(mentionOf("@lead-zz 누구", known), null);
+  assert.equal(mentionOf("x@lead-a", known), null);
+  assert.equal(mentionOf("@lead-ab", known), null);
+  assert.deepEqual(mentionAt("hi @le", 6), { q: "le", at: 3 });
+  assert.deepEqual(mentionAt("@", 1), { q: "", at: 0 });
+  assert.equal(mentionAt("a@b", 3), null);
+  assert.equal(mentionAt("@lead-a 다음", 10), null);
 });
