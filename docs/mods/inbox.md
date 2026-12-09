@@ -42,7 +42,7 @@ hc label <PO 터미널> role=po po=devnotes
 
 **2. 리더 이름은 `lead-`로 시작합니다**(예: `lead-po-inbox`). 이 이름의 터미널만 리더로 읽습니다. 터미널을 띄울 때 `hc run --name lead-po-inbox …`로 붙입니다(이름은 살아 있는 터미널 중 유일해야 합니다).
 
-**3. 리더가 보고를 남깁니다.** 저장소의 쓰기 도구 [`herdr/tools/inbox-write.cjs`](../../herdr/tools/inbox-write.cjs)가 한 줄을 쓰고 터미널 라벨까지 붙여 줍니다(설치기는 이 도구를 복사하지 않으니 저장소를 내려받아 경로로 부릅니다).
+**3. 리더가 보고를 남깁니다.** 저장소의 쓰기 도구 [`herdr/tools/inbox-write.cjs`](../../herdr/tools/inbox-write.cjs)가 한 줄을 쓰고 터미널 라벨까지 붙여 줍니다(설치기가 받은편지함 모드 폴더에 `inbox-write.cjs`로 함께 복사합니다(#297). 저장소에서 바로 불러도 됩니다).
 
 ```sh
 # 결과 보고

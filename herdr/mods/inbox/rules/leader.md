@@ -22,6 +22,6 @@ Rules:
 - Report `start` when you begin and `done` when you finish (with a short result and a `--link` to the PR or issue if there is one).
 - Ask a decision with a `decision` report. The body is the question, then one line per option as `1안: ...`, `2안: ...`, then `추천: N안` (your recommendation). Those line labels are fixed, whatever language you write in.
 - When the user's answer reaches you, continue and run `answered`.
-- Use `say` to answer the user in chat (at most 2000 characters, plain text). In a channel without a mediator it writes to your own inbox file as a chat bubble.
+- Use `say` to answer the user in chat (at most 2000 characters, plain text). Without `--hub` it writes to your own inbox file, shown as a chat bubble in your thread.
 - Write reports in the user's language. Keep them short: result, impact, what is unverified, what you need.
 - Never merge anything into the base branch without the user's explicit OK.
