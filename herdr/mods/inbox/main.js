@@ -184,6 +184,7 @@ const toLead = (r) => Boolean(r?.to && (r.kind === "chat" || r.direct));
 const whoGets = (r, po) => (toLead(r) ? `${shortName(r.to)} 리더` : `중재자(${po})`);
 
 
+const ARCHIVE_EVERY_MS = 86400e3, ARCHIVE_FIRST_MS = 120000; // #308: old leader logs are moved to the archive once a day, the first time 2 minutes after the desk starts (the terminal list has settled)
 const SEED_EVERY_MS = 60000; // #200: the session records of already-open sessions are looked for at most this often
 // chat:begin
 // Cutting and passing on text (#113): JS strings are UTF-16, so a plain slice(0, n) can split an emoji (a surrogate pair) and leave a lone
@@ -4224,6 +4225,7 @@ export default class Inbox extends View {
     this.roomFolders = new Map(); // #192: po id -> the folder of its last session (see loadRoomFolders); rooms of one folder are merged (see roomAlias)
     this.folderAt = 0; this.folderBusy = false;
     this.seedAt = 0; this.seedBusy = false; // #200: see loadSeeds
+    this.archAt = Date.now() - ARCHIVE_EVERY_MS + ARCHIVE_FIRST_MS; this.archBusy = false; // #308: see loadArchive
     this.aliasMemo = null; this.poMemo = null;
     this.roomLabels = new Map(); // #192: room id -> its label while the PO was live (an off room keeps its name)
     this.archOpen = false; // #192: the 보관함 of the room list is open
@@ -5135,7 +5137,7 @@ export default class Inbox extends View {
     try {
       const terms = this.liveTerms(), now = Date.now();
       this.syncTyping(terms, now);
-      try { this.loadSteps?.(cx, terms); this.loadGone?.(cx, terms); this.loadRoomFolders?.(cx, terms); this.loadSeeds?.(cx, terms); if (++this.subTick % SUB_EVERY === 1) this.loadSubs?.(cx); } catch {} // #171: the step lines and subagents never break the poll
+      try { this.loadSteps?.(cx, terms); this.loadGone?.(cx, terms); this.loadRoomFolders?.(cx, terms); this.loadSeeds?.(cx, terms); this.loadArchive?.(cx, terms); if (++this.subTick % SUB_EVERY === 1) this.loadSubs?.(cx); } catch {} // #171: the step lines and subagents never break the poll
       sig = `${statusSig(terms, remoteRooms(this.rc))}\n~${graceKey(this.typingAt, now)}`; // the grace running out changes this, so the dots are redrawn away
     } catch { return; }
     if (sig === this.sig) return;
@@ -5236,6 +5238,23 @@ export default class Inbox extends View {
         if (j && Number(j.seeded) > 0) this.load(cx);
       } catch {}
       finally { this.seedBusy = false; }
+    });
+  }
+  // #308: once a day (off the render path) the helper moves leader logs quiet for 14 days into the archive folder; the open leader terminals are passed
+  // so a live leader is never moved. When it moved any, the data is read again: their replies and @ pills go away with them.
+  loadArchive(cx, terms) {
+    const now = Date.now();
+    if (this.archBusy || !this.data || now - this.archAt < ARCHIVE_EVERY_MS) return;
+    this.archBusy = true;
+    this.archAt = now;
+    const live = [...new Set((terms ?? []).map((t) => t?.name).filter((n) => isAgentName(n)))];
+    cx.spawn(async (cx) => {
+      try {
+        const r = await exec("node", [HELPER(), "leader-archive", JSON.stringify(live)], { timeout: 30000 });
+        const j = r?.code === 0 ? JSON.parse(String(r.stdout ?? "")) : null;
+        if (Array.isArray(j?.moved) && j.moved.length) this.load(cx);
+      } catch {}
+      finally { this.archBusy = false; }
     });
   }
   // #192: {off id: target id} for the rooms of one project folder (mergeRooms). A room whose PO terminal is open (even with Claude gone) counts as live, so only closed rooms merge. Cached per data/folders/live set.
