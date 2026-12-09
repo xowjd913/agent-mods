@@ -22,6 +22,41 @@ export function pairSays(hub) {
   return { ans, hcFrom };
 }
 
+// ---- #324 the 중재자 bubble threads (the desk's #322) ---------------------------------------------------------------------------------
+// A reply in a 중재자 bubble's thread reaches the hub with the desk's English context line (inbox.cjs poReplyLine) in front of the person's words:
+// `[Reply in the thread of your earlier message: "<the bubble's first 160 characters, whitespace folded>…"]`. The line tells which bubble it answers.
+export const PO_CTX_RE = /^\[Reply in the thread of your earlier message: "([^\n]*)"\]\n/;
+export const foldWs = (s) => String(s ?? "").replace(/\s+/g, " ").trim();
+export function poCtx(body) {
+  const s = String(body ?? ""), m = s.match(PO_CTX_RE);
+  return m ? { quote: m[1], text: s.slice(m[0].length) } : null;
+}
+export const stripPoCtx = (body) => poCtx(body)?.text ?? String(body ?? "");
+// Does a context line's quote stand for this bubble? The whole text, or its first 160 characters and "…".
+export function quoteFits(quote, body) {
+  const q = foldWs(quote), k = foldWs(body);
+  if (!q) return false;
+  return k === q || (q.endsWith("…") && q.length > 1 && k.startsWith(q.slice(0, -1)));
+}
+// A thread's id: the root bubble's time and turn (stable across renders and reloads).
+export const poRootId = (r) => `${r.at}|${r.pid ?? ""}`;
+// Like the desk: every 중재자 line that answers none of the person's lines (not in placed) starts its own thread. A `me` line (not a leader's <hc>)
+// whose context line quotes such a bubble belongs to the newest one at or before it. -> { of: Map(me -> root say), byRoot: Map(root say -> [me]) }
+export function poThreads(hub, placed = new Set()) {
+  const roots = hub.filter((r) => r.kind === "say" && !placed.has(r)), of = new Map(), byRoot = new Map();
+  for (const r of hub) {
+    if (r.kind !== "me" || r.hc) continue;
+    const c = poCtx(r.body);
+    if (!c) continue;
+    let root = null;
+    for (const s of roots) if (s.at <= r.at && quoteFits(c.quote, s.body) && (!root || s.at >= root.at)) root = s;
+    if (!root) continue;
+    of.set(r, root);
+    (byRoot.get(root) ?? byRoot.set(root, []).get(root)).push(r);
+  }
+  return { of, byRoot };
+}
+
 // ---- who is working, and the emoji under the person's messages (desk chat mode: #226 status, #237 reactions) -------------------------------
 // live = the bridge's {t:"live"} map: {"po:<hub>" | <leader>: {s, crew?, p?, e?, m?}} (bridge.cjs liveState).
 // A leader starts its report and reply text with its English tag "[lead-...]"; the row already shows its name, so the tag goes (a Markdown link "[text](url)" stays).

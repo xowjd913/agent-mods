@@ -4,7 +4,7 @@ import { Channel, importKey, randomId, ROOM_RE, KEY_RE } from "./crypto.js";
 import { pairSays, reactModel, workLabel, stepLine, subLine, untag, mentionOf, mentionAt, decisionHints, poRecommend, noticeText, foldRuns, foldLabel,
   mentionPills, chatPills, pillRepo, pillRepos, PILL_BOT, cleanScreen, cleanPrompt, optionText, imgNameOf, imgPart, enterable, ENTER_TTL_MS,
   TWRITE_MAX, TWRITE_KEYBAR, twriteLen, twriteMsg, cleanTwriteAck,
-  isTab, shortcuts, firstUnread, ACT_FILTERS, activityPick, searchHits, hitParts, cleanSearch, mergeHits } from "./chat.js";
+  isTab, shortcuts, firstUnread, ACT_FILTERS, activityPick, searchHits, hitParts, cleanSearch, mergeHits, stripPoCtx, poRootId, poThreads } from "./chat.js";
 
 // ---- small helpers ----------------------------------------------------------------------------------------------------------
 const $ = (id) => document.getElementById(id);
@@ -224,16 +224,20 @@ function derive(d = A) {
   // the card itself keeps its buttons (L.ask) until the leader closes it or asks again: a chat line ends the 답 기다림 only
   for (const L of leaders.values()) { L.ask = L.open; if (L.open && (toAt.get(L.name) ?? 0) > L.open.at) L.open = null; }
   for (const c of channels.values()) for (const n of c.leaders) { const r = leaders.get(n)?.last; if (r && (!c.last || r.at > c.last.at)) c.last = r; }
-  const ans = new Map(), hcSays = new Map(), placed = new Set();
+  const ans = new Map(), hcSays = new Map(), placed = new Set(), hcPlaced = new Set(); // hcPlaced: says shown in a leader's thread
   for (const hub of hubs.values()) {
     const p = pairSays(hub);
     for (const [say, me] of p.ans) { (ans.get(me) ?? ans.set(me, []).get(me)).push(say); placed.add(say); }
     // a reply to a leader's <hc> goes to that leader's thread when it is a leader of this desktop (a bare terminal id stays in the channel)
-    for (const [say, from] of p.hcFrom) if (leaders.get(from)?.recs.length) { (hcSays.get(from) ?? hcSays.set(from, []).get(from)).push(say); placed.add(say); }
+    for (const [say, from] of p.hcFrom) if (leaders.get(from)?.recs.length) { (hcSays.get(from) ?? hcSays.set(from, []).get(from)).push(say); placed.add(say); hcPlaced.add(say); }
   }
+  // #324 every 중재자 bubble in the channel (not one shown in a leader's thread) can start a thread, answers to the person's lines too.
+  // #324 the 중재자 bubble threads: which `me` lines are replies in a bubble's thread (by their context line), per hub
+  const pthOf = new Map(), pthBy = new Map();
+  for (const hub of hubs.values()) { const t = poThreads(hub, hcPlaced); for (const [k, v] of t.of) pthOf.set(k, v); for (const [k, v] of t.byRoot) pthBy.set(k, v); }
   const lastFwd = new Map(); // #329 per hub and leader, the newest hand-over: the desk shows one thread row per leader, so the chip sits there only
   for (const [po, hub] of hubs) for (const r of hub) if (r.kind === "fwd") lastFwd.set(`${po}|${r.to}`, r);
-  const D = { channels, leaders, hubs, ans, hcSays, placed, lastFwd };
+  const D = { channels, leaders, hubs, ans, hcSays, placed, hcPlaced, lastFwd, pthOf, pthBy };
   D.rx = reactions(d, D, reacts);
   return D;
 }
@@ -720,7 +724,8 @@ function timeline(items) {
   }
   return out;
 }
-const stripAttach = (t) => String(t ?? "").split("\n").filter((l) => !ATTACH_RE.test(l.trim())).join("\n").trim();
+// the words of a line without its attachment lines (and #324 without a thread reply's context line)
+const stripAttach = (t) => stripPoCtx(t).split("\n").filter((l) => !ATTACH_RE.test(l.trim())).join("\n").trim();
 // The emoji under one of the person's bubbles (👀 / ✅ automatic, others from the reply), like the desk's chat.
 // The person's own emoji join them (a chip of the same emoji counts one more); tapping one of those takes it off again. left: under a desk-side row.
 function rxRow(D, id, key = rxKeyOf(id), left = false) {
@@ -872,6 +877,9 @@ function header(D) {
     t.textContent = `# ${c?.name ?? v.id}`;
     const n = [...(c?.leaders ?? [])].filter((x) => statusOf(x) === "working").length, hubW = c ? workLabel(A.live?.[`po:${c.hub}`]) : "";
     sub.append(`리더 ${c?.leaders.size ?? 0}명${n ? ` · ${n}명 작업 중` : ""}${hubW ? ` · 중재자 ${hubW}` : ""}`);
+  } else if (v.type === "pthread") { // #324
+    t.textContent = "스레드";
+    sub.append(`# ${D.channels.get(v.id)?.name ?? v.id} · 중재자`);
   } else {
     t.textContent = short(v.name);
     const st = statusOf(v.name);
@@ -1209,6 +1217,7 @@ function chanView(D, id) {
   for (const r of hub) if (r.pid && (r.kind === "fwd" || r.kind === "img")) (byPid.get(r.pid) ?? byPid.set(r.pid, []).get(r.pid)).push(r);
   const items = [], usedPid = new Set();
   for (const r of hub) {
+    if (r.kind === "me" && !r.hc && D.pthOf.has(r)) { usedPid.add(r.pid); continue; } // #324 a reply in a 중재자 bubble's thread shows in that thread
     if (r.kind === "me" && !r.hc) {
       const att = byPid.get(r.pid) ?? []; usedPid.add(r.pid);
       const rep = D.ans.get(r) ?? [];
@@ -1216,13 +1225,13 @@ function chanView(D, id) {
         const row = mineRow({ text: r.body, at: r.at, rx: r.rx }, hd, rxRow(D, r)), ex = threadChips(att, D);
         if (!ex && !rep.length) return row;
         // the 중재자's answer right under the line it answers, before any later message (the desk puts it in that line's thread)
-        return h("div", "grp", row, ...rep.map((s, i) => msgRow({ who: "중재자", label: "중재자", at: s.at, body: s.body, rk: rxKeyOf(s), rxEl: rxRow(D, s, rxKeyOf(s), true) }, i === 0)), ex);
+        return h("div", "grp", row, ...rep.flatMap((s, i) => [msgRow({ who: "중재자", label: "중재자", at: s.at, body: s.body, rk: rxKeyOf(s), rxEl: rxRow(D, s, rxKeyOf(s), true) }, i === 0), poThreadChip(D, id, s)]), ex);
       } });
-    } else if (r.kind === "say" && !D.placed.has(r)) items.push({ at: r.at, by: "po", node: (hd) => msgRow({ who: "중재자", label: "중재자", at: r.at, body: r.body, rk: rxKeyOf(r), rxEl: rxRow(D, r, rxKeyOf(r), true) }, hd) });
+    } else if (r.kind === "say" && !D.placed.has(r)) items.push({ at: r.at, by: "po", node: (hd) => h("div", "grp", msgRow({ who: "중재자", label: "중재자", at: r.at, body: r.body, rk: rxKeyOf(r), rxEl: rxRow(D, r, rxKeyOf(r), true) }, hd), poThreadChip(D, id, r)) });
   }
   for (const [pid, att] of byPid) if (!usedPid.has(pid)) items.push({ at: att[0].at, node: () => threadChips(att, D) ?? h("span") });
   // what this phone sent that the hub has not written back yet
-  for (const m of A.mine.filter((x) => x.key === `ch:${id}`)) {
+  for (const m of A.mine.filter((x) => x.key === `ch:${id}` && !x.thread)) { // #324 a thread reply waits in its thread
     if (!mineMatched(D, m)) items.push({ at: m.at, by: "me", node: (hd) => mineRow(m, hd, rxRow(D, m)) });
   }
   const tl = h("div", "tl", ...timeline(items));
@@ -1235,6 +1244,37 @@ function chanView(D, id) {
   const wk = workRows(D, c ? [`po:${c.hub}`, ...c.leaders] : []);
   if (wk) box.append(wk);
   return box;
+}
+// #324 under a 중재자 bubble that answers none of the person's lines: 스레드로 답하기, or how many replies its thread has (the desk's #322)
+function poThreadChip(D, id, r) {
+  const rid = poRootId(r), mine = A.mine.filter((m) => m.key === `ch:${id}` && m.thread === rid && !mineMatched(D, m));
+  const n = (D.pthBy.get(r)?.length ?? 0) + mine.length;
+  const b = h("button", "thread", h("span", "n", n ? `답글 ${n}개` : "스레드로 답하기"), h("span", "go", "›"));
+  b.onclick = () => go({ type: "pthread", id, root: rid });
+  return h("div", "threads", b);
+}
+// #324 one 중재자 bubble's thread: the bubble, the person's replies in it (context line hidden) with the 중재자's answers, and what this phone sent
+// that the hub has not written back yet. The composer under it sends thread replies (the bridge adds the context line).
+function poRootOf(D, v) {
+  const c = D.channels.get(v.id);
+  return (D.hubs.get(c?.hub) ?? []).find((r) => r.kind === "say" && !D.hcPlaced.has(r) && poRootId(r) === v.root) ?? null;
+}
+function pthreadView(D, v) {
+  const root = poRootOf(D, v), items = [];
+  const say = (s, hd) => msgRow({ who: "중재자", label: "중재자", at: s.at, body: s.body, rk: rxKeyOf(s), rxEl: rxRow(D, s, rxKeyOf(s), true) }, hd);
+  if (root) items.push({ at: root.at, by: "po", node: (hd) => say(root, hd) });
+  const hub = D.hubs.get(D.channels.get(v.id)?.hub) ?? [];
+  for (const r of (root && D.pthBy.get(root)) ?? []) {
+    const ex = threadChips(hub.filter((x) => x.pid && x.pid === r.pid && (x.kind === "fwd" || x.kind === "img")), D); // its pictures and hand-overs
+    items.push({ at: r.at, by: "me", node: (hd) => { const row = mineRow({ text: stripPoCtx(r.body), at: r.at, rx: r.rx }, hd, rxRow(D, r)); return ex ? h("div", "grp", row, ex) : row; } });
+    for (const s of D.ans.get(r) ?? []) items.push({ at: s.at, by: "po", node: (hd) => say(s, hd) });
+  }
+  for (const m of A.mine.filter((x) => x.key === `ch:${v.id}` && x.thread === v.root)) {
+    if (!mineMatched(D, m)) items.push({ at: m.at, by: "me", node: (hd) => mineRow(m, hd, rxRow(D, m)) });
+  }
+  const tl = h("div", "tl", ...timeline(items));
+  if (!root) tl.prepend(h("div", "empty", "이 스레드의 원래 메시지가 이 폰에 없습니다"));
+  return h("div", "conv", tl);
 }
 const IMG_FILE = /^[A-Za-z0-9_-][A-Za-z0-9._-]{0,119}$/;
 // #289: the bar on top of a conversation: 터미널 보기 (read only). It stays at the top while the timeline scrolls.
@@ -1371,7 +1411,7 @@ function leadView(D, name) {
   // the person's channel messages that were handed to this leader
   for (const hub of D.hubs.values()) {
     const fw = new Set(hub.filter((r) => r.kind === "fwd" && r.to === name).map((r) => r.pid));
-    if (fw.size) for (const r of hub) if (r.kind === "me" && !r.hc && fw.has(r.pid)) items.push({ at: r.at, by: "me", node: (hd) => mineRow({ text: r.body, at: r.at, rx: r.rx, from: "채널에서" }, hd, rxRow(D, r)) });
+    if (fw.size) for (const r of hub) if (r.kind === "me" && !r.hc && fw.has(r.pid)) items.push({ at: r.at, by: "me", node: (hd) => mineRow({ text: stripPoCtx(r.body), at: r.at, rx: r.rx, from: "채널에서" }, hd, rxRow(D, r)) });
   }
   for (const m of A.mine.filter((x) => x.key === `ag:${name}`)) items.push({ at: m.at, by: "me", node: (hd) => mineRow(m, hd, rxRow(D, m)) });
   for (const x of A.deskmine.filter((y) => y.to === name)) { const m = deskMsgOf(A, x); items.push({ at: m.at, by: "me", node: (hd) => mineRow(m, hd, rxRow(D, m)) }); }
@@ -1580,9 +1620,9 @@ function render(jump = false, sent = false) {
     // the search tab keeps its box (and the keyboard) while records arrive: only its results are drawn again
     if (v.type === "search" && !j && main.firstElementChild?.dataset.view === "search") { fillSearch(main.querySelector(".results"), D); return; }
     main.replaceChildren(v.type === "home" ? homeView(D) : v.type === "leaders" ? leadersView(D) : v.type === "activity" ? activityView(D)
-      : v.type === "search" ? searchView(D) : v.type === "chan" ? chanView(D, v.id) : leadView(D, v.name));
+      : v.type === "search" ? searchView(D) : v.type === "chan" ? chanView(D, v.id) : v.type === "pthread" ? pthreadView(D, v) : leadView(D, v.name));
     if (tabV) { if (j) main.scrollTop = 0; else main.scrollTop = prevTop; return; }
-    text.placeholder = v.type === "chan" ? `#${D.channels.get(v.id)?.name ?? v.id}에 메시지 · @로 리더에게` : "답장 보내기";
+    text.placeholder = v.type === "chan" ? `#${D.channels.get(v.id)?.name ?? v.id}에 메시지 · @로 리더에게` : v.type === "pthread" ? "스레드에 답하기" : "답장 보내기";
     if (v.type !== "chan") hideMention();
     grow(); renderTray(); updateSend();
     if (anchorNext !== null) { main.scrollTop = main.scrollHeight - anchorNext; anchorNext = null; } // 이전 기록 더 보기 (#289)
@@ -1600,7 +1640,7 @@ function render(jump = false, sent = false) {
   });
 }
 let seenT = null;
-function markSeenSoon() { clearTimeout(seenT); seenT = setTimeout(() => { if (!isTab(S.view.type) && document.visibilityState === "visible") markSeen(viewKey(S.view)); }, 800); }
+function markSeenSoon() { clearTimeout(seenT); seenT = setTimeout(() => { const k = viewKey(S.view); if (k && !isTab(S.view.type) && document.visibilityState === "visible") markSeen(k); }, 800); } // #324 a thread view has no key
 
 // ---- composer and attachments -----------------------------------------------------------------------------------------------
 const text = $("text");
@@ -1661,6 +1701,10 @@ $("form").onsubmit = (e) => {
     const hub = derive().channels.get(v.id)?.hub ?? v.id, at = mentionOf(text.value, knownLeaders());
     if (at?.many) { toast("한 번에 한 리더에게만 보낼 수 있습니다. 리더를 하나만 부르세요."); return; }
     target = at ? { agent: at.agent, chan: hub, direct: true, key: `ch:${v.id}` } : { hub, key: `ch:${v.id}` };
+  } else if (v.type === "pthread") { // #324 a reply in a 중재자 bubble's thread: to the hub, with the bubble's text for the context line
+    const D = derive(), root = poRootOf(D, v);
+    if (!root) { toast("이 스레드의 원래 메시지를 찾지 못해 보낼 수 없습니다"); return; }
+    target = { hub: D.channels.get(v.id)?.hub ?? v.id, key: `ch:${v.id}`, thread: v.root, quote: String(root.body ?? "").slice(0, QUOTE_MAX) };
   }
   hideMention();
   send(target, text.value, S.files.splice(0));
@@ -1674,11 +1718,12 @@ async function send(target, raw, files) {
   const d = A; // the message belongs to the desktop on screen now, even if the person switches while it uploads
   if (!(d.linked && d.desk)) { toast("데스크톱이 연결돼 있지 않습니다"); S.files = files; renderTray(); return; }
   const thumbs = await Promise.all(files.map((x) => (x.url ? thumbOf(x.url) : null)));
-  const m = { id: randomId(6), key: target.key, to: target.hub ? { hub: target.hub } : { agent: target.agent, ...(target.direct ? { direct: true, chan: target.chan } : {}) }, text: t, at: Date.now(), status: files.length ? "올리는 중" : "보내는 중",
+  const m = { id: randomId(6), key: target.key, ...(target.thread ? { thread: target.thread } : {}), to: target.hub ? { hub: target.hub, ...(target.quote ? { quote: target.quote } : {}) } : { agent: target.agent, ...(target.direct ? { direct: true, chan: target.chan } : {}) }, text: t, at: Date.now(), status: files.length ? "올리는 중" : "보내는 중",
     files: files.map((x, i) => ({ name: x.f.name, image: Boolean(x.url), ...(thumbs[i] ? { thumb: thumbs[i] } : {}) })) };
   d.mine.push(m);
-  if (d === A && target.key === viewKey(S.view)) { text.value = ""; grow(); }
-  setDraft(d, target.key, "");
+  const here = target.thread ? S.view.type === "pthread" && S.view.root === target.thread : target.key === viewKey(S.view);
+  if (d === A && here) { text.value = ""; grow(); }
+  if (!target.thread) setDraft(d, target.key, ""); // #324 a thread reply leaves the channel's draft alone
   render(true, true);
   try { await deliver(d, m, files.map((x) => x.f)); } finally { for (const x of files) if (x.url) URL.revokeObjectURL(x.url); }
 }
@@ -1700,6 +1745,8 @@ async function deliver(d, m, raw) {
   if (!m.failed) FILES.delete(m);
   persistSoon(d); touch(d);
 }
+// #324 the bridge takes at most this much of the bubble's text (it needs only the first 160 characters)
+const QUOTE_MAX = 2000;
 const targetOf = (key, d) => (key.startsWith("ch:") ? { hub: derive(d).channels.get(key.slice(3))?.hub ?? key.slice(3) } : { agent: key.slice(3) });
 // A failed message goes again to the same place as the newest message. After a reload its files are gone: then only the text goes.
 function resend(m) {
