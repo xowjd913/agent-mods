@@ -1,7 +1,7 @@
 // Phone side of Herdr 원격: the same channels → conversation → leader threads as the desk's conversation mode, over the encrypted relay.
 // Text from reports is never parsed as HTML: everything is built with DOM nodes and textContent.
 import { Channel, importKey, randomId, ROOM_RE, KEY_RE } from "./crypto.js";
-import { pairSays, reactModel, workLabel, stepLine, untag } from "./chat.js";
+import { pairSays, reactModel, workLabel, stepLine, subLine, untag } from "./chat.js";
 
 // ---- small helpers ----------------------------------------------------------------------------------------------------------
 const $ = (id) => document.getElementById(id);
@@ -436,13 +436,14 @@ function rxRow(D, id) {
   if (!cs?.length) return null;
   return h("div", "rx", ...cs.map((c) => h("span", `rxc${c.auto ? " auto" : ""}`, c.emoji, c.count > 1 ? h("b", "", String(c.count)) : null)));
 }
-// Who is working right now at the bottom of a conversation, like the desk's typing rows: name, 작업 중 / 팀원 작업 중 / 승인 대기, and what it says it does.
+// Who is working right now at the bottom of a conversation, like the desk's typing rows: name, 작업 중 / 팀원 작업 중 / 승인 대기, and what it says it does
+// (else its running subagents, like the desk's workStep || subSummary).
 function workRows(D, actors) {
   const live = A.live ?? {}, rows = [];
   for (const a of actors) {
     const t = live[a], what = workLabel(t);
     if (!what) continue;
-    const who = a.startsWith("po:") ? "중재자" : a, step = t.s === "working" || t.s === "blocked" ? stepLine(t.m) : "";
+    const who = a.startsWith("po:") ? "중재자" : a, step = t.s === "working" || t.s === "blocked" ? stepLine(t.m) || subLine(t) : "";
     rows.push(h("div", `working${what === "승인 대기" ? " ask" : ""}`, avatar(who, "sm"), h("div", "col",
       h("div", "wl", h("b", "", who === "중재자" ? who : short(who)), h("span", "", what), h("span", "dots", h("i"), h("i"), h("i"))),
       step ? h("div", "step", step) : null)));

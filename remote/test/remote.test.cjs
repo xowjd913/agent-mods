@@ -538,6 +538,24 @@ test("pwa: reaction chips, automatic 👀 / ✅, work labels and step lines", as
   assert.deepEqual(o.chips.get(m2), [{ emoji: "👍", count: 2 }]);
 });
 
+test("live: a busy terminal carries its running subagents (newest first, 2 names, count); done or idle ones none", () => {
+  const terms = [{ address: "t1", name: "lead-a", status: "working" }, { address: "t2", name: "lead-b", status: "idle" }];
+  const subs = { t1: [
+    { id: "a", desc: "오래된 조사", state: "running", started: 1 }, { id: "b", type: "Explore", state: "running", started: 3 },
+    { id: "c", desc: "끝난 일", state: "done", started: 4 }, { id: "d", state: "running", started: 2 },
+  ], t2: [{ id: "e", desc: "쉬는 중", state: "running", started: 1 }] };
+  const out = bridge.liveState(terms, { leaders: ["lead-a", "lead-b"], subs });
+  assert.deepEqual(out["lead-a"], { s: "working", u: ["Explore", "서브에이전트"], uc: 3 });
+  assert.deepEqual(out["lead-b"], { s: "idle" });
+});
+
+test("pwa: subLine names running subagents like the desk's subSummary", async () => {
+  const { subLine } = await import(pathToFileURL(path.join(__dirname, "../pwa/chat.js")).href);
+  assert.equal(subLine({ u: ["가", "나"], uc: 3 }), "서브 3개: 가 · 나 외 1개");
+  assert.equal(subLine({ u: ["가"], uc: 1 }), "서브 1개: 가");
+  assert.equal(subLine({ s: "working" }), "");
+});
+
 test("pwa: untag drops a leader's leading [tag] but keeps Markdown links and other text", async () => {
   const { untag } = await import(pathToFileURL(path.join(__dirname, "../pwa/chat.js")).href);
   assert.equal(untag("[lead-x] 네, 됩니다\n- 하나"), "네, 됩니다\n- 하나");

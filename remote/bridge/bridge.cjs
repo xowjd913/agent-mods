@@ -140,9 +140,16 @@ async function readRoster(names, run = hcRun) {
 }
 // Who is working right now, like the desk's chat mode (#226 status, #237 automatic 👀 / ✅): for each channel's hub ("po:<id>") and each leader,
 // {s: terminal status, crew: "working" | "blocked" when a terminal under it (its team) is, p / e: when its session last began / ended a turn
-// (session.cjs turn files), m: what it says it is doing (hc get status.msg) while busy}. terms = `hc ls --json` terminals; hubs = {id: address}.
+// (session.cjs turn files), m: what it says it is doing (hc get status.msg) while busy, u / uc: the names of its running subagents (newest first, at most
+// SUB_NAMES) and how many run, like the desk's subSummary (subagents.cjs files)}. terms = `hc ls --json` terminals; hubs = {id: address}.
 const BUSY = new Set(["working", "blocked"]);
-function liveState(terms, { leaders = [], hubs = {}, turns = {}, steps = {} } = {}) {
+const SUB_NAMES = 2;
+// The running subagents of one terminal from subagents.cjs readAll ({address: [{id, type, desc, state, started}]}), newest first: [name], like the desk's
+// subRunning: its task (desc) or type cut at 40, else "서브에이전트".
+const subNames = (subs, addr) => (Array.isArray(subs?.[addr]) ? subs[addr] : []).filter((r) => r && typeof r.id === "string" && r.state !== "done")
+  .sort((a, b) => (Number(b.started) || 0) - (Number(a.started) || 0))
+  .map((r) => { const n = String(r.desc || r.type || "").replace(/\s+/g, " ").trim(); return n ? (n.length > 40 ? `${n.slice(0, 40)}…` : n) : "서브에이전트"; });
+function liveState(terms, { leaders = [], hubs = {}, turns = {}, steps = {}, subs = {} } = {}) {
   const by = new Map(), kids = new Map(), st = (t) => String(t?.status ?? "").toLowerCase().slice(0, 20);
   for (const t of Array.isArray(terms) ? terms : []) {
     if (!SAFE_TERM.test(String(t?.address ?? ""))) continue;
@@ -163,6 +170,8 @@ function liveState(terms, { leaders = [], hubs = {}, turns = {}, steps = {} } = 
     if (crew) o.crew = crew;
     if (tu && (tu.prompt || tu.stop)) { o.p = Number(tu.prompt) || 0; o.e = Number(tu.stop) || 0; }
     if (BUSY.has(o.s) && typeof steps[addr] === "string" && steps[addr]) o.m = steps[addr].slice(0, 200);
+    const u = BUSY.has(o.s) ? subNames(subs, addr) : [];
+    if (u.length) { o.u = u.slice(0, SUB_NAMES); o.uc = u.length; }
     return o;
   };
   const out = {};
@@ -176,6 +185,8 @@ const hubAddress = async (names, id, run = hcRun) => parseJson((await run(["ls",
 // `hc get <addr> --json` -> its status line while it works ("" otherwise), like the desk's stepFromGet.
 const stepOf = (g) => (BUSY.has(String(g?.status?.state ?? "")) && typeof g.status.msg === "string" ? g.status.msg.trim().slice(0, 200) : "");
 let turns_ = null;
+let subs_ = null;
+const readSubs = (dir) => { try { return (subs_ ??= require(path.join(__dirname, "..", "..", "herdr", "mods", "inbox", "subagents.cjs")).readAll)(dir); } catch { return {}; } };
 const readTurns = (dir) => { try { return (turns_ ??= require(path.join(__dirname, "..", "..", "herdr", "mods", "inbox", "session.cjs")).readTurns)(dir); } catch { return {}; } };
 
 // The leaders' readable names, as the desk shows them and tags them ({<name>: "모바일 앱 연결 방식 조사"}): the session names the desk
@@ -479,7 +490,7 @@ async function run() {
         steps.set(a, { m: stepOf(g), at: now });
       }
       for (const a of steps.keys()) if (!busyNow.includes(a)) steps.delete(a);
-      const next = liveState(terms, { leaders: lead, hubs: hubAddr, turns: readTurns(dir), steps: Object.fromEntries([...steps].map(([a, v]) => [a, v.m])) });
+      const next = liveState(terms, { leaders: lead, hubs: hubAddr, turns: readTurns(dir), subs: readSubs(dir), steps: Object.fromEntries([...steps].map(([a, v]) => [a, v.m])) });
       const sig = JSON.stringify(next);
       if (force || sig !== liveSig) { live = next; liveSig = sig; send({ t: "live", live }, false); }
     } catch (e) { logErr("live:", e.message); } finally { liveBusy = false; }

@@ -40,6 +40,11 @@ export function stepLine(m) {
   const l = String(m ?? "").split("\n")[0].trim();
   return /[가-힣]/.test(l) ? (l.length > 40 ? `${l.slice(0, 40)}…` : l) : "";
 }
+// The grey line about a working terminal's running subagents, like the desk's subSummary: "서브 3개: 가 · 나 외 1개"; "" when none runs.
+export function subLine(t) {
+  const names = Array.isArray(t?.u) ? t.u.map(String).filter(Boolean) : [], n = Math.max(Number(t?.uc) || 0, names.length);
+  return n ? `서브 ${n}개: ${names.join(" · ")}${n > names.length ? ` 외 ${n - names.length}개` : ""}` : "";
+}
 // msgs: the person's delivered messages, one entry per (message, who it went to): {id, at, actor, pid?} (id: any object; one id may go to several actors).
 // reacts: [{actor, at, emoji, op: "add"|"clear", pid?}]. A reaction with a pid (the mediator's) lands on the message with that pid; a leader's on its newest
 // message sent at most 1 s after it. "clear" takes that actor's emoji off the message. lastReply: {actor: ms of its newest line}.
