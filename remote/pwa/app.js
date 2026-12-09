@@ -2,7 +2,8 @@
 // Text from reports is never parsed as HTML: everything is built with DOM nodes and textContent.
 import { Channel, importKey, randomId, ROOM_RE, KEY_RE } from "./crypto.js";
 import { pairSays, reactModel, workLabel, stepLine, subLine, untag, mentionOf, mentionAt, decisionHints, poRecommend, noticeText, foldRuns, foldLabel,
-  mentionPills, chatPills, pillRepo, pillRepos, PILL_BOT, cleanScreen, cleanPrompt, optionText, imgNameOf, imgPart, enterable, ENTER_TTL_MS } from "./chat.js";
+  mentionPills, chatPills, pillRepo, pillRepos, PILL_BOT, cleanScreen, cleanPrompt, optionText, imgNameOf, imgPart, enterable, ENTER_TTL_MS,
+  isTab, shortcuts, firstUnread, ACT_FILTERS, activityPick, searchHits, hitParts } from "./chat.js";
 
 // ---- small helpers ----------------------------------------------------------------------------------------------------------
 const $ = (id) => document.getElementById(id);
@@ -53,14 +54,16 @@ const PLAIN_TITLE = /^(결정 필요|확인 요청|최종 확인 요청|완료|�
 // Several desktops (one Mac each) can be paired. Each has its own relay room, key and connection; the screen shows one at a time (A).
 // Global keys: the pairing list and the active room. Per-desktop data lives under "<key>:<room>".
 const K = { pairs: "herdr-remote-pairs", active: "herdr-remote-active", hide: "herdr-remote-install-hidden",
-  recs: "herdr-remote-recs", mine: "herdr-remote-mine", seen: "herdr-remote-seen", meta: "herdr-remote-meta", first: "herdr-remote-first", myrx: "herdr-remote-myrx", rxsync: "herdr-remote-rxsync" };
+  recs: "herdr-remote-recs", mine: "herdr-remote-mine", seen: "herdr-remote-seen", meta: "herdr-remote-meta", first: "herdr-remote-first", myrx: "herdr-remote-myrx", rxsync: "herdr-remote-rxsync",
+  fold: "herdr-remote-fold" }; // #289 home sections the person folded {key: 1}
 const OLD_PAIR = "herdr-remote"; // the single pairing of earlier versions
-const PER = ["recs", "mine", "seen", "meta", "first", "myrx", "rxsync"];
+const PER = ["recs", "mine", "seen", "meta", "first", "myrx", "rxsync", "fold"];
 // The person's own emoji (the desk's REACT_SET, inbox main.js): set from a long press on a bubble or a card, kept on the desk.
 const REACT_SET = ["👍", "✅", "❌", "👀", "❤️", "🎉", "🙏"];
 const RX_K = /^[\x21-\x7e]{1,80}$/;
 const dk = (d, name) => `${K[name]}:${d.r}`;
-const S = { view: { type: "home" }, files: [], pushOn: false, desks: [] };
+// act: the 활동 tab's filter chip; q: the 검색 tab's words; since: {k, at} the open conversation's last-read time, taken when it opened (새 메시지 line)
+const S = { view: { type: "home" }, files: [], pushOn: false, desks: [], act: "all", q: "", since: null };
 let A = null; // the desktop on screen
 // The files of a sent message stay in memory (never in storage) so a failed message can upload them again.
 const FILES = new WeakMap();
@@ -101,7 +104,7 @@ function makeDesk(p) {
     p, r: p.r, recs: [], keys: new Map(), draft: {},
     meta: load(`${K.meta}:${p.r}`, { channels: [], roster: {} }), mine: load(`${K.mine}:${p.r}`, []), seen: load(`${K.seen}:${p.r}`, {}), first: load(`${K.first}:${p.r}`, 0),
     // the person's own emoji {rx key: [emoji]} as the desk last said, and the taps it has not acknowledged yet (id -> {k, e, on})
-    myrx: cleanRx(load(`${K.myrx}:${p.r}`, {})), rxPend: new Map(),
+    myrx: cleanRx(load(`${K.myrx}:${p.r}`, {})), rxPend: new Map(), fold: load(`${K.fold}:${p.r}`, {}),
     linked: false, desk: false,
     // relay presence details: seenDesk = last time the desk was alive (undefined: an older relay that does not say), why = "stop" | "lost" | "moved" | null
     seenDesk: undefined, why: null,
@@ -251,7 +254,7 @@ function unreadChan(c, D, d = A) {
   for (const name of c.leaders) { const L = D.leaders.get(name); if (L) n += L.recs.filter((r) => r.at > Math.max(since, seenAt(`ag:${name}`, d)) && !isNote(r)).length; }
   return n;
 }
-// Everything unread on a desktop: its channels plus the leaders outside any channel (the switcher's dot).
+// Everything unread on a desktop: its channels plus the leaders outside any channel (the desktop sheet's dot).
 function unreadAll(d, D) {
   let n = 0;
   for (const c of D.channels.values()) n += unreadChan(c, D, d);
@@ -579,10 +582,16 @@ function mineRow(m, head = true, rx = null) {
   return h("div", "grp", row, rx, h("div", "retry", again, del));
 }
 // Like the desk's chat: a run of messages from the same sender within 5 minutes draws its avatar and name once (`head`).
+// #289: a "새 메시지" line above the first message that came after the conversation was last read (not the person's own, no notes).
+let divN = 0;
 function timeline(items) {
   const out = []; let day = "", prev = null;
-  for (const it of items.sort((a, b) => a.at - b.at)) {
+  const list = items.sort((a, b) => a.at - b.at), vk = viewKey(S.view);
+  const fu = firstUnread(list.map((it) => ({ at: it.at, mine: it.by === "me" || Boolean(it.note) })), S.since?.k === vk ? S.since.at : Infinity);
+  divN = fu.n;
+  for (const [i, it] of list.entries()) {
     if (dayKey(it.at) !== day) { day = dayKey(it.at); prev = null; out.push(h("div", "day", h("span", "", dayLabel(it.at)))); }
+    if (i === fu.at) { out.push(h("div", "newline", h("span", "", "새 메시지"))); prev = null; }
     const head = !it.by || !prev || prev.by !== it.by || it.at - prev.at > 5 * 60e3;
     out.push(it.node(head));
     prev = it;
@@ -714,15 +723,28 @@ async function stopHub(hub) {
 // ---- views ------------------------------------------------------------------------------------------------------------------
 const connCls = (d) => (!d.linked ? "wait" : d.desk ? "on" : "off");
 function header(D) {
-  const v = S.view;
-  $("back").hidden = v.type === "home";
-  $("menu").hidden = v.type !== "home";
+  const v = S.view, tab = isTab(v.type);
+  $("back").hidden = tab;
+  $("menu").hidden = !tab;
+  $("tabs").hidden = !tab;
+  $("fab").hidden = !(v.type === "home" || v.type === "leaders");
+  for (const b of $("tabs").querySelectorAll("button[data-tab]")) {
+    const on = b.dataset.tab === v.type;
+    b.classList.toggle("on", on);
+    if (on) b.setAttribute("aria-current", "page"); else b.removeAttribute("aria-current");
+  }
+  const ad = $("tabs").querySelector(".tdot"); if (ad && tab) ad.hidden = !unreadAll(A, D);
   $("conn").className = "conn " + connCls(A);
   $("connText").textContent = !A.linked ? "연결 중" : A.desk ? "연결됨" : A.why === "moved" ? "새 링크로 옮겨짐" : `데스크톱 꺼짐${typeof A.seenDesk === "number" ? ` · ${since(A.seenDesk)}` : ""}`;
   const t = $("title"), sub = $("sub");
   sub.replaceChildren();
-  // with several desktops, home is titled with the one on screen
-  if (v.type === "home") t.textContent = S.desks.length > 1 ? label(A) : "Herdr";
+  // #289: every tab is titled with the desktop on screen; a tap on it opens the desktop sheet (switch or add one)
+  t.classList.toggle("desk", tab);
+  for (const a of ["role", "tabindex", "aria-label"]) t.removeAttribute(a);
+  if (tab) {
+    t.replaceChildren(h("span", "dn", label(A)), h("span", "caret", "▾"));
+    t.setAttribute("role", "button"); t.tabIndex = 0; t.setAttribute("aria-label", `${label(A)} · 데스크톱 바꾸기`);
+  }
   else if (v.type === "chan") {
     const c = D.channels.get(v.id);
     t.textContent = `# ${c?.name ?? v.id}`;
@@ -733,54 +755,70 @@ function header(D) {
     const st = statusOf(v.name);
     sub.append(dot(st), " ", STATUS[st] ?? (st || "터미널 없음"));
   }
-  sub.hidden = v.type === "home";
+  sub.hidden = tab;
 }
 
+// #289 home, laid out like a team-chat app's mobile home: shortcut cards, then folding one-line sections (답 기다림, 채널, 개별 리더).
+const CARD_ICON = { wait: "⏳", unread: "●", draft: "✎" };
+const draftKeys = (d = A) => Object.keys(d.draft).filter((k) => String(d.draft[k] ?? "").trim());
 function homeView(D) {
   const box = h("div", "home");
-  const sw = switcher(D); if (sw) box.append(sw);
   const ib = installBanner(); if (ib) box.append(ib);
   if (!A.recs.length && !(A.meta.channels ?? []).length) {
     box.append(h("div", "empty", h("div", "big", "💬"), A.desk ? "아직 받은 대화가 없습니다" : "데스크톱이 켜지면 대화가 여기에 나타납니다"));
     return box;
   }
   const waiting = waitingOf(D);
-  if (waiting.length) {
-    box.append(h("div", "sec", "답 기다림", h("span", "cnt", String(waiting.length))));
-    for (const L of waiting) {
-      const c = D.channels.get(L.chan);
-      const row = h("button", "wait-card", avatar(L.name), h("div", "col",
-        h("div", "top", h("b", "", short(L.name)), pill(L.open.kind), h("time", "", ago(L.open.at))),
-        h("div", "pre", oneLine(stripAttach(L.open.body) || L.open.title, 120)),
-        c ? h("div", "where", `# ${c.name}`) : null));
-      row.onclick = () => go({ type: "lead", name: L.name });
-      box.append(row);
-    }
-  }
+  box.append(h("div", "cards", ...shortcuts({ wait: waiting.length, unread: unreadAll(A, D), drafts: draftKeys().length }).map((c) => {
+    const b = h("button", `scard ${c.k}${c.n ? " on" : ""}`, h("span", "sic", CARD_ICON[c.k]), h("b", "", c.label), h("span", "sn", c.sub));
+    b.type = "button";
+    b.onclick = () => (c.k === "draft" ? draftSheet(D) : tab("activity", c.k));
+    return b;
+  })));
+  if (waiting.length) box.append(...section("wait", "답 기다림", waiting.map((L) => {
+    const c = D.channels.get(L.chan);
+    const row = h("button", "wait-card", avatar(L.name), h("div", "col",
+      h("div", "top", h("b", "", short(L.name)), pill(L.open.kind), h("time", "", ago(L.open.at))),
+      h("div", "pre", oneLine(stripAttach(L.open.body) || L.open.title, 120)),
+      c ? h("div", "where", `# ${c.name}`) : null));
+    row.onclick = () => go({ type: "lead", name: L.name });
+    return { node: row, hot: true }; // what waits stays in sight even when its section is folded
+  }), waiting.length, "warn"));
   const chans = [...D.channels.values()].filter((c) => !c.guess || c.last).sort((a, b) => (b.last?.at ?? 0) - (a.last?.at ?? 0));
-  if (chans.length) {
-    box.append(h("div", "sec", "채널"));
-    const list = h("div", "list");
-    for (const c of chans) {
-      const n = unreadChan(c, D), working = [...c.leaders].filter((x) => statusOf(x) === "working").length, last = c.last;
-      const who = !last ? "" : last.file === "po" ? (last.kind === "me" ? "나: " : "중재자: ") : `${short(last.agent)}: `;
-      const row = h("button", "row" + (n ? " unread" : ""), h("span", "hash", "#"), h("div", "col",
-        h("div", "top", h("b", "", c.name), working ? h("span", "work", dot("working"), String(working)) : null, h("time", "", ago(last?.at))),
-        h("div", "pre", last ? who + oneLine(stripAttach(last.body) || last.title) : "아직 대화 없음")),
-        n ? h("span", "badge", n > 99 ? "99+" : String(n)) : null);
-      row.onclick = () => go({ type: "chan", id: c.id });
-      list.append(row);
-    }
-    box.append(list);
-  }
+  if (chans.length) box.append(...section("chan", "채널", chans.map((c) => chanRow(c, D))));
   const { now: loose, past } = pastSplit([...D.leaders.values()].filter((L) => !L.chan));
-  if (loose.length || past.length) box.append(h("div", "sec", "개별 리더"));
-  if (loose.length) box.append(h("div", "list", ...loose.map(leaderRow)));
-  if (past.length) {
-    box.append(pastToggle("home", past.length));
-    if (PAST.has("home")) box.append(h("div", "list past", ...past.map(leaderRow)));
+  if (loose.length || past.length) {
+    const [hd, list] = section("lead", "개별 리더", loose.map(miniLeader));
+    box.append(hd, list);
+    if (past.length && !A.fold.lead) {
+      box.append(pastToggle("home", past.length));
+      if (PAST.has("home")) box.append(h("div", "list past", ...past.map((L) => miniLeader(L).node)));
+    }
   }
   return box;
+}
+// A section header that folds its rows (kept per desktop); a folded section still shows its rows marked hot (unread).
+function section(key, title, rows, cnt = 0, cls = "") {
+  const shut = Boolean(A.fold[key]);
+  const hd = h("button", "sec fold" + (shut ? " shut" : ""), h("span", "caret", "▾"), h("span", "", title), cnt ? h("span", `cnt ${cls}`, String(cnt)) : null);
+  hd.type = "button"; hd.setAttribute("aria-expanded", String(!shut));
+  hd.onclick = () => { if (A.fold[key]) delete A.fold[key]; else A.fold[key] = 1; save(dk(A, "fold"), A.fold); render(); };
+  return [hd, h("div", "list", ...(shut ? rows.filter((r) => r.hot) : rows).map((r) => r.node))];
+}
+const countBadge = (n) => (n ? h("span", "badge", n > 99 ? "99+" : String(n)) : null);
+function chanRow(c, D) {
+  const n = unreadChan(c, D), working = [...c.leaders].filter((x) => statusOf(x) === "working").length;
+  const row = h("button", "crow" + (n ? " unread" : ""), h("span", "ch", "#"), h("span", "nm", c.name),
+    working ? h("span", "work", dot("working"), String(working)) : null, countBadge(n));
+  row.onclick = () => go({ type: "chan", id: c.id });
+  return { node: row, hot: n > 0 };
+}
+function miniLeader(L) {
+  const n = unreadLeader(L);
+  const row = h("button", "crow" + (n ? " unread" : ""), h("span", "avw", avatar(L.name, "xs"), dot(statusOf(L.name))), h("span", "nm", short(L.name)),
+    L.open ? pill(L.open.kind) : null, countBadge(n));
+  row.onclick = () => go({ type: "lead", name: L.name });
+  return { node: row, hot: n > 0 || Boolean(L.open) };
 }
 // The desk's "지난 스레드" (#219): leaders that wait on the person or have a live terminal stay in sight, the others (closed after their
 // report) fold under one toggle, newest first, at most PAST_MAX.
@@ -796,20 +834,136 @@ function pastToggle(key, n, cls = "pastbtn") {
   b.onclick = () => { if (PAST.has(key)) PAST.delete(key); else PAST.add(key); render(); };
   return b;
 }
-// Two or more desktops: a chip each (status dot, name, how many wait for an answer, a dot for unread). Tapping one shows it.
-function switcher(D) {
-  if (S.desks.length < 2) return null;
+// #289 the desktop sheet (from the title): every paired desktop with its state, the one on screen checked, then 데스크톱 추가.
+function deskSheet() {
+  const { sh, item } = sheet();
   const DOT_T = { on: "연결됨", off: "꺼짐", wait: "연결 중" };
-  return h("div", "desks", ...S.desks.map((d) => {
-    const Dd = d === A ? D : derive(d), w = waitingOf(Dd).length, u = w ? 0 : unreadAll(d, Dd), st = connCls(d);
-    const b = h("button", "dchip" + (d === A ? " cur" : ""), h("i", `cdot ${st}`), h("span", "nm", label(d)),
-      w ? h("span", "badge wait", w > 99 ? "99+" : String(w)) : u ? h("span", "udot") : null);
-    b.title = DOT_T[st];
+  sh.append(h("div", "shead", "데스크톱"));
+  for (const d of S.desks) {
+    const Dd = derive(d), w = waitingOf(Dd).length, u = w ? 0 : unreadAll(d, Dd), st = connCls(d);
+    const b = item(h("span", "drow", h("i", `cdot ${st}`), h("span", "nm", label(d)), h("span", "st", DOT_T[st]),
+      w ? h("span", "badge wait", w > 99 ? "99+" : String(w)) : u ? h("span", "udot") : null,
+      h("span", "chk", d === A ? "✓" : "")), () => switchTo(d), d === A ? "cur" : "");
     b.setAttribute("aria-label", `${label(d)}: ${DOT_T[st]}${w ? `, 답 기다림 ${w}` : ""}${u ? ", 새 메시지" : ""}`);
     if (d === A) b.setAttribute("aria-current", "true");
-    b.onclick = () => switchTo(d);
+    sh.append(b);
+  }
+  sh.append(item(h("span", "drow add", h("span", "plus", "＋"), h("span", "nm", "데스크톱 추가")), addSheet));
+}
+// 리더 tab: every leader of this desktop, newest first; the closed ones under 지난 스레드.
+function leadersView(D) {
+  const box = h("div", "home");
+  const { now, past } = pastSplit([...D.leaders.values()]);
+  if (!now.length && !past.length) { box.append(h("div", "empty", h("div", "big", "🧑‍💻"), "아직 리더가 없습니다")); return box; }
+  box.append(h("div", "sec", `리더 ${now.length}명`), h("div", "list", ...now.map(leaderRow)));
+  if (past.length) {
+    box.append(pastToggle("leaders", past.length));
+    if (PAST.has("leaders")) box.append(h("div", "list past", ...past.map(leaderRow)));
+  }
+  return box;
+}
+// 활동 tab: the leaders' reports and the 중재자's lines, newest first, under filter chips.
+const ACT_MAX = 100;
+function activityItems(D) {
+  const out = [];
+  for (const L of D.leaders.values()) {
+    const since = seenAt(`ag:${L.name}`), live = L.open && Date.now() - L.open.at < 7 * 86400e3;
+    for (const r of L.recs) if (!isNote(r)) out.push({ at: r.at, kind: r.kind, r, name: L.name, chan: L.chan, open: live && L.open === r, unread: r.at > since });
+  }
+  for (const c of D.channels.values()) {
+    const since = seenAt(`ch:${c.id}`);
+    for (const r of D.hubs.get(c.hub) ?? []) if (r.kind === "say") out.push({ at: r.at, kind: "say", r, c, po: true, unread: r.at > since });
+  }
+  return out.sort((a, b) => b.at - a.at);
+}
+function activityView(D) {
+  const box = h("div", "home act");
+  box.append(h("div", "chips", ...ACT_FILTERS.map(([k, t]) => {
+    const b = h("button", "chip" + (S.act === k ? " on" : ""), t); b.type = "button";
+    b.setAttribute("aria-pressed", String(S.act === k));
+    b.onclick = () => { S.act = k; render(); };
     return b;
-  }));
+  })));
+  const list = activityPick(activityItems(D), S.act).slice(0, ACT_MAX);
+  if (!list.length) { box.append(h("div", "empty", S.act === "all" ? "아직 활동이 없습니다" : "이 조건에 맞는 활동이 없습니다")); return box; }
+  box.append(h("div", "list", ...list.map((x) => {
+    const where = x.po ? x.c.name : D.channels.get(x.chan)?.name;
+    const row = h("button", "arow" + (x.unread ? " unread" : ""), x.po ? avatar("중재자", "sm") : h("span", "avw", avatar(x.name, "sm"), dot(statusOf(x.name))),
+      h("div", "col",
+        h("div", "top", h("b", "", x.po ? "중재자" : short(x.name)), pill(x.kind), x.open ? h("span", "pill orange", "답 기다림") : null, h("time", "", ago(x.at))),
+        h("div", "pre", oneLine(stripAttach(x.r.body) || x.r.title, 140)),
+        where ? h("div", "where", `# ${where}`) : null),
+      x.unread ? h("span", "udot") : null);
+    row.onclick = () => go(x.po ? { type: "chan", id: x.c.id } : { type: "lead", name: x.name });
+    return row;
+  })));
+  return box;
+}
+// 검색 tab: the records this phone holds (leaders' reports, channel lines, what it sent). The desk's older history is not searched.
+function searchItems(D) {
+  const out = [];
+  for (const L of D.leaders.values()) for (const r of L.recs) if (!isNote(r)) {
+    out.push({ at: r.at, text: `${r.title ?? ""}\n${stripAttach(r.body)}`, who: short(L.name), av: L.name, kind: r.kind, v: { type: "lead", name: L.name } });
+  }
+  for (const c of D.channels.values()) for (const r of D.hubs.get(c.hub) ?? []) if ((r.kind === "me" && !r.hc) || r.kind === "say") {
+    out.push({ at: r.at, text: stripAttach(r.body), who: r.kind === "me" ? "나" : "중재자", av: r.kind === "me" ? "" : "중재자", where: c.name, v: { type: "chan", id: c.id } });
+  }
+  for (const m of A.mine) {
+    if (m.key.startsWith("ch:") && mineMatched(D, m)) continue;
+    const ch = m.key.startsWith("ch:");
+    out.push({ at: m.at, text: m.text, who: "나", av: "", where: ch ? D.channels.get(m.key.slice(3))?.name : short(m.key.slice(3)),
+      v: ch ? { type: "chan", id: m.key.slice(3) } : { type: "lead", name: m.key.slice(3) } });
+  }
+  return out;
+}
+const SEARCH_MAX = 50;
+function searchView(D) {
+  const input = h("input", "search"); input.type = "search"; input.placeholder = "메시지 검색"; input.value = S.q;
+  input.autocomplete = "off"; input.enterKeyHint = "search"; input.setAttribute("aria-label", "이 폰에 받은 메시지 검색");
+  const res = h("div", "results");
+  input.oninput = () => { S.q = input.value; fillSearch(res, derive()); };
+  input.onkeydown = (e) => { if (e.key === "Enter") input.blur(); };
+  fillSearch(res, D);
+  const box = h("div", "home srch", h("div", "sbox", input), res);
+  box.dataset.view = "search";
+  return box;
+}
+function fillSearch(res, D) {
+  const q = S.q.trim();
+  if (!q) { res.replaceChildren(h("div", "empty", "리더 보고와 채널 대화에서 찾습니다", h("div", "hint", "이 폰에 받아 둔 기록만 검색됩니다"))); return; }
+  const hits = searchHits(searchItems(D), q, SEARCH_MAX);
+  if (!hits.length) { res.replaceChildren(h("div", "empty", `‘${q.slice(0, 40)}’에 맞는 메시지가 없습니다`)); return; }
+  res.replaceChildren(h("div", "sec", `결과 ${hits.length}${hits.length === SEARCH_MAX ? "+" : ""}개`), h("div", "list", ...hits.map((x) => {
+    const row = h("button", "arow", x.av ? avatar(x.av, "sm") : h("span", "av sm me", "나"), h("div", "col",
+      h("div", "top", h("b", "", x.who), x.kind ? pill(x.kind) : null, h("time", "", ago(x.at))),
+      h("div", "pre hit", ...hitParts(x.text, q).map(([t, on]) => (on ? h("mark", "", t) : t))),
+      x.where ? h("div", "where", x.v.type === "chan" ? `# ${x.where}` : x.where) : null));
+    row.onclick = () => go(x.v);
+    return row;
+  })));
+}
+// The + button: pick where to write, then the conversation opens with the keyboard up (focus inside the tap, for iOS).
+function composeSheet() {
+  const D = derive(), { sh, item } = sheet();
+  const open = (v) => { go(v); $("composer").hidden = false; text.focus(); };
+  sh.append(h("div", "shead", "어디에 보낼까요?"));
+  const chans = [...D.channels.values()].filter((c) => !c.guess || c.last).sort((a, b) => (b.last?.at ?? 0) - (a.last?.at ?? 0));
+  for (const c of chans) sh.append(item(h("span", "drow", h("span", "ch", "#"), h("span", "nm", c.name)), () => open({ type: "chan", id: c.id })));
+  const { now } = pastSplit([...D.leaders.values()]);
+  if (now.length) sh.append(h("div", "shead", "리더에게 직접"));
+  for (const L of now) sh.append(item(h("span", "drow", avatar(L.name, "xs"), h("span", "nm", short(L.name)),
+    L.chan ? h("span", "st", `# ${D.channels.get(L.chan)?.name ?? L.chan}`) : null), () => open({ type: "lead", name: L.name })));
+  if (!chans.length && !now.length) sh.append(h("div", "cinfo", h("p", "", "아직 보낼 곳이 없습니다. 데스크톱에서 채널이나 리더가 생기면 여기에 나타납니다.")));
+}
+// 초안 card: the conversations with unsent text (kept in memory only while the app is open).
+function draftSheet(D) {
+  const { sh, item } = sheet();
+  sh.append(h("div", "shead", "보내지 않은 초안"));
+  for (const k of draftKeys()) {
+    const ch = k.startsWith("ch:"), name = ch ? `# ${D.channels.get(k.slice(3))?.name ?? k.slice(3)}` : short(k.slice(3));
+    sh.append(item(h("span", "drow col2", h("b", "nm", name), h("span", "st", oneLine(A.draft[k], 80))),
+      () => go(ch ? { type: "chan", id: k.slice(3) } : { type: "lead", name: k.slice(3) })));
+  }
 }
 function leaderRow(L) {
   const n = unreadLeader(L);
@@ -967,7 +1121,7 @@ function threadChips(att, D) {
     const replies = L ? L.recs.filter((x) => x.at >= r.at && !isNote(x)) : [];
     const last = replies.at(-1);
     const b = h("button", "thread", h("span", "avw", avatar(r.to, "xs"), dot(statusOf(r.to))), h("b", "", short(r.to)),
-      h("span", "n", replies.length ? `답 ${replies.length}` : "전달됨"), last ? pill(last.kind) : null, h("span", "go", "›"));
+      h("span", "n", replies.length ? `답글 ${replies.length}개 · ${ago(last.at)}` : "전달됨"), last ? pill(last.kind) : null, h("span", "go", "›"));
     b.onclick = () => go({ type: "lead", name: r.to });
     out.push(b);
   }
@@ -978,11 +1132,11 @@ function leadView(D, name) {
   const L = D.leaders.get(name) ?? { name, recs: [], open: null };
   const items = [];
   for (const r of L.recs) {
-    if (r.kind === "answered") { items.push({ at: r.at, node: () => h("div", "sys", "✓ 답을 받았습니다") }); continue; }
+    if (r.kind === "answered") { items.push({ at: r.at, note: true, node: () => h("div", "sys", "✓ 답을 받았습니다") }); continue; }
     // a hook's raw 자동 전달: a quiet status line, never a card (the desk's autoRow); its words open in the reader
     if (r.kind === "auto") {
       const body = untag(r.body);
-      items.push({ at: r.at, node: () => { const b = h("button", "sys auto", "↪ 자동 전달", body ? h("span", "", ` · ${oneLine(body)}`) : null);
+      items.push({ at: r.at, note: true, node: () => { const b = h("button", "sys auto", "↪ 자동 전달", body ? h("span", "", ` · ${oneLine(body)}`) : null);
         b.onclick = () => openReader({ label: short(name), at: r.at, title: "자동 전달", body }); return b; } });
       continue;
     }
@@ -1114,7 +1268,7 @@ function addSheet() {
   const { sh } = sheet();
   sh.append(h("div", "cinfo", h("b", "", "다른 데스크톱(맥) 추가"),
     h("p", "", "그 맥에서 ", h("code", "", PAIR_CMD), "로 만든 연결 링크를 이 폰에서 열면 추가됩니다. 맥마다 링크가 따로 있습니다."),
-    h("p", "mut", "홈 화면 앱에서는 링크를 복사한 뒤 아래에 붙여넣으세요. 기존 데스크톱은 그대로 남고, 홈 위쪽에서 바꿔 볼 수 있습니다."),
+    h("p", "mut", "홈 화면 앱에서는 링크를 복사한 뒤 아래에 붙여넣으세요. 기존 데스크톱은 그대로 남고, 위쪽 이름(▾)을 눌러 바꿔 볼 수 있습니다."),
     h("div", "addp", ...pasteBox())));
 }
 // Removes one desktop: its connection, its pairing and its data on this phone. The relay stops pushing for it.
@@ -1157,15 +1311,27 @@ $("conn").onclick = () => {
 // ---- navigation -------------------------------------------------------------------------------------------------------------
 const viewKey = (v) => (v.type === "chan" ? `ch:${v.id}` : v.type === "lead" ? `ag:${v.name}` : "");
 function go(v, push = true) {
-  const k = viewKey(S.view);
+  const k = viewKey(S.view), nk = viewKey(v);
   if (k) { A.draft[k] = text.value; markSeen(k); }
+  if (nk !== k) S.since = nk ? { k: nk, at: seenAt(nk) } : null; // taken before this visit marks it read
   S.view = v;
   if (push) history.pushState({ ...v, room: A.r }, "");
   S.files = [];
-  text.value = A.draft[viewKey(v)] ?? ""; grow();
+  text.value = A.draft[nk] ?? ""; grow();
   render(true);
-  if (v.type !== "home") markSeen(viewKey(v));
+  if (nk) markSeen(nk);
 }
+// #289 the bottom tabs: a tab replaces the history entry it stands on, so 뒤로 from a conversation comes back to that tab.
+function tab(t, act) {
+  if (act) S.act = act;
+  if (S.view.type === t) { $("main").scrollTo({ top: 0, behavior: matchMedia("(prefers-reduced-motion: reduce)").matches ? "auto" : "smooth" }); render(); return; }
+  go({ type: t }, false);
+  history.replaceState({ type: t, room: A.r }, "");
+}
+for (const b of $("tabs").querySelectorAll("button[data-tab]")) b.onclick = () => tab(b.dataset.tab);
+$("title").onclick = () => { if (A && isTab(S.view.type)) deskSheet(); };
+$("title").onkeydown = (e) => { if ((e.key === "Enter" || e.key === " ") && A && isTab(S.view.type)) { e.preventDefault(); deskSheet(); } };
+$("fab").onclick = () => composeSheet();
 // A history entry of another desktop (left from before a switch) leads to home.
 addEventListener("popstate", (e) => {
   if (readerEl) { closeReader(); return; }
@@ -1173,12 +1339,12 @@ addEventListener("popstate", (e) => {
   const st = e.state;
   go(st?.type && (!st.room || st.room === A.r) ? st : { type: "home" }, false);
 });
-$("back").onclick = () => (history.state?.type && history.state.type !== "home" ? history.back() : go({ type: "home" }, false));
+$("back").onclick = () => (history.state?.type && !isTab(history.state.type) ? history.back() : go({ type: "home" }, false));
 
 // "새 메시지 ↓": new timeline rows arrived while the person was reading further up.
 const pillEl = $("newpill"), nearBottom = (el, px = 120) => el.scrollHeight - el.scrollTop - el.clientHeight < px;
 let tlCount = 0, tlView = "";
-pillEl.onclick = () => { pillEl.hidden = true; const mn = $("main"); mn.scrollTo({ top: mn.scrollHeight, behavior: "smooth" }); };
+pillEl.onclick = () => { pillEl.hidden = true; pillEl.textContent = "새 메시지 ↓"; const mn = $("main"); mn.scrollTo({ top: mn.scrollHeight, behavior: "smooth" }); };
 $("main").addEventListener("scroll", () => { if (!pillEl.hidden && nearBottom($("main"), 40)) pillEl.hidden = true; }, { passive: true });
 
 let raf = 0, jumpNext = false;
@@ -1192,24 +1358,32 @@ function render(jump = false) {
     if (!A || nudgeCheck()) return; // a switch renders again
     const D = derive(), v = S.view, main = $("main");
     pillCtx(D); header(D); appBadge();
-    const stick = j || nearBottom(main), prevTop = main.scrollTop;
-    main.replaceChildren(v.type === "home" ? homeView(D) : v.type === "chan" ? chanView(D, v.id) : leadView(D, v.name));
-    $("composer").hidden = v.type === "home";
-    if (v.type === "home") { if (j) main.scrollTop = 0; else main.scrollTop = prevTop; return; }
+    const stick = j || nearBottom(main), prevTop = main.scrollTop, tabV = isTab(v.type);
+    $("composer").hidden = tabV;
+    // the search tab keeps its box (and the keyboard) while records arrive: only its results are drawn again
+    if (v.type === "search" && !j && main.firstElementChild?.dataset.view === "search") { fillSearch(main.querySelector(".results"), D); return; }
+    main.replaceChildren(v.type === "home" ? homeView(D) : v.type === "leaders" ? leadersView(D) : v.type === "activity" ? activityView(D)
+      : v.type === "search" ? searchView(D) : v.type === "chan" ? chanView(D, v.id) : leadView(D, v.name));
+    if (tabV) { if (j) main.scrollTop = 0; else main.scrollTop = prevTop; return; }
     text.placeholder = v.type === "chan" ? `#${D.channels.get(v.id)?.name ?? v.id}에 메시지 · @로 리더에게` : "답장 보내기";
     if (v.type !== "chan") hideMention();
     grow(); renderTray(); updateSend();
     if (anchorNext !== null) { main.scrollTop = main.scrollHeight - anchorNext; anchorNext = null; } // 이전 기록 더 보기 (#289)
     else main.scrollTop = stick ? main.scrollHeight : prevTop;
+    // #289: on opening, the 새 메시지 line is brought into sight when it is above the screen
+    const nl = j ? main.querySelector(".newline") : null;
+    if (nl) { const off = nl.getBoundingClientRect().top - main.getBoundingClientRect().top - 56; if (off < 0) main.scrollTop += off; }
     const pl = main.querySelector(".pp-l"); if (pl) pl.scrollTop = pl.scrollHeight; // the question panel shows the screen's end
     const n = main.querySelector(".tl")?.childElementCount ?? 0, vk = viewKey(v);
-    if (stick || vk !== tlView) pillEl.hidden = true; else if (n > tlCount) pillEl.hidden = false;
+    if (nl && !nearBottom(main, 40)) { pillEl.textContent = `↓ 새 메시지 ${divN}`; pillEl.hidden = false; }
+    else if (stick || vk !== tlView) pillEl.hidden = true;
+    else if (n > tlCount) { pillEl.textContent = "새 메시지 ↓"; pillEl.hidden = false; }
     tlCount = n; tlView = vk;
     markSeenSoon();
   });
 }
 let seenT = null;
-function markSeenSoon() { clearTimeout(seenT); seenT = setTimeout(() => { if (S.view.type !== "home" && document.visibilityState === "visible") markSeen(viewKey(S.view)); }, 800); }
+function markSeenSoon() { clearTimeout(seenT); seenT = setTimeout(() => { if (!isTab(S.view.type) && document.visibilityState === "visible") markSeen(viewKey(S.view)); }, 800); }
 
 // ---- composer and attachments -----------------------------------------------------------------------------------------------
 const text = $("text");
@@ -1264,7 +1438,7 @@ function renderTray() {
 }
 $("form").onsubmit = (e) => {
   e.preventDefault();
-  const v = S.view; if (v.type === "home") return;
+  const v = S.view; if (isTab(v.type)) return;
   let target = { agent: v.name, key: `ag:${v.name}` };
   if (v.type === "chan") {
     const hub = derive().channels.get(v.id)?.hub ?? v.id, at = mentionOf(text.value, knownLeaders());
@@ -1374,7 +1548,7 @@ async function upload(d, f, progress) {
 
 // ---- connection -------------------------------------------------------------------------------------------------------------
 // Every paired desktop keeps its own socket, channel, keepalive and awaited replies, and all stay connected at once,
-// so the switcher, the badge and push subscriptions cover every Mac while the screen shows one.
+// so the desktop sheet, the badge and push subscriptions cover every Mac while the screen shows one.
 function waitFor(d, t, id, ms_) {
   return new Promise((resolve, reject) => {
     const k = `${t}:${id}`;
@@ -1396,9 +1570,9 @@ function requestSync(d, since) {
   post(d, { t: "sync", since: full ? 0 : since }).then(() => { if (full) save(dk(d, "rxsync"), 1); }).catch(() => {});
 }
 const lastTs = (d) => (d.recs.length ? d.recs.at(-1).at - 60e3 : 0);
-// A change on a desktop: the screen is rebuilt when it shows that desktop or the home switcher; otherwise only the badge moves
+// A change on a desktop: the screen is rebuilt when it shows that desktop; otherwise only the badge moves
 // (rebuilding a conversation for another desktop's news would drop the person's picks in it).
-function touch(d) { if (d === A || S.view.type === "home") render(); else appBadge(); }
+function touch(d) { if (d === A) render(); else appBadge(); }
 
 function onDesk(d, m) {
   if (m?.t === "rec") { if (addRecs(d, [m])) touch(d); }
@@ -1419,7 +1593,7 @@ function onDesk(d, m) {
   else if (m?.t === "oldrecs") {
     // older records above what is on screen: keep the person's place (its distance from the bottom) in the next render
     const mn = $("main"), from = mn.scrollHeight - mn.scrollTop;
-    if (addRecs(d, Array.isArray(m.list) ? m.list.slice(0, 2000) : [], true)) { if (d === A && S.view.type !== "home" && anchorNext === null) anchorNext = from; touch(d); }
+    if (addRecs(d, Array.isArray(m.list) ? m.list.slice(0, 2000) : [], true)) { if (d === A && !isTab(S.view.type) && anchorNext === null) anchorNext = from; touch(d); }
   } else if (m?.t === "imgpart" && typeof m.id === "string") { const w = d.imgWait.get(m.id); const r = w ? imgPart(w.acc, m) : null; if (r) w.done(r); }
 }
 // The desk's live state ({"po:<id>" | leader: {s, crew, p, e, m}}): only known fields of the expected types; kept in memory only (stale after a restart).
@@ -1546,7 +1720,7 @@ const armNudge = () => { nudgeUntil = Date.now() + 15000; };
 function nudgeCheck() {
   if (!nudgeUntil) return false;
   if (Date.now() > nudgeUntil) { nudgeUntil = 0; return false; }
-  if (S.desks.length < 2 || S.view.type !== "home" || readerEl || waitN(A)) return false;
+  if (S.desks.length < 2 || !isTab(S.view.type) || readerEl || waitN(A)) return false;
   const d = S.desks.find((x) => x !== A && waitN(x) > (x.waitBase ?? 0));
   if (!d) return false;
   switchTo(d);
@@ -1616,7 +1790,7 @@ function toast(msg) { const t = $("toast"); t.textContent = msg; t.hidden = fals
 
 // The on-screen keyboard shrinks the visual viewport: size the page to it so the composer stays above the keyboard.
 if (window.visualViewport) {
-  const fit = () => { document.documentElement.style.setProperty("--vh", `${visualViewport.height}px`); window.scrollTo(0, 0); if (S.view.type !== "home" && document.activeElement === text) $("main").scrollTop = $("main").scrollHeight; };
+  const fit = () => { document.documentElement.style.setProperty("--vh", `${visualViewport.height}px`); window.scrollTo(0, 0); if (!isTab(S.view.type) && document.activeElement === text) $("main").scrollTop = $("main").scrollHeight; };
   visualViewport.addEventListener("resize", fit); fit();
 }
 
@@ -1638,13 +1812,13 @@ function pasteBox() {
   return [clip, h("div", "or", "또는"), input, ok];
 }
 function unpaired() {
-  $("composer").hidden = true; $("conn").hidden = true; $("menu").hidden = true;
+  $("composer").hidden = true; $("conn").hidden = true; $("menu").hidden = true; $("tabs").hidden = true; $("fab").hidden = true;
   const logo = h("img", "logo"); logo.src = "icon-192.png"; logo.alt = "";
   $("main").replaceChildren(h("div", "pair", logo, h("h2", "", "데스크톱과 연결하기"),
     h("p", "", "데스크톱에서 만든 연결 링크를 이 폰에서 열거나, 복사한 뒤 아래에 붙여넣으세요."),
     ...pasteBox(),
     h("p", "mut", "링크에는 암호 키가 들어 있습니다. 다른 사람에게 보내지 마세요."),
-    h("p", "mut", "맥이 여러 대면 맥마다 연결 링크를 열면 됩니다. 홈 위쪽에서 바꿔 볼 수 있습니다.")));
+    h("p", "mut", "맥이 여러 대면 맥마다 연결 링크를 열면 됩니다. 위쪽 이름(▾)을 눌러 바꿔 볼 수 있습니다.")));
 }
 // A pairing link opened while the app is already open (typed into the same tab): add it, or show its desktop.
 addEventListener("hashchange", () => {

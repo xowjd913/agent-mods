@@ -334,3 +334,47 @@ export function imgPart(acc, m) {
 // The desk's 'Enter 누르기' on a bubble: a line this phone sent that the desk pasted but did not start, while it is fresh (ENTER_TTL_MS).
 export const ENTER_TTL_MS = 10 * 60 * 1000;
 export const enterable = (m, now = Date.now()) => Boolean(m && m.noenter && !m.failed && typeof m.id === "string" && m.id && now - Number(m.at) >= 0 && now - Number(m.at) < ENTER_TTL_MS);
+
+// ---- #289 main screen (tab bar, shortcut cards, activity, search, unread divider) ------------------------------------------------
+// The bottom tabs; any other view type is a conversation (back button, composer, no tab bar).
+export const TABS = ["home", "leaders", "activity", "search"];
+export const isTab = (t) => TABS.includes(t);
+// Home's shortcut cards from data the phone has: what waits for an answer, what is unread, and the unsent drafts (in memory only;
+// the card is left out when there is none, since nothing else backs it).
+export function shortcuts({ wait = 0, unread = 0, drafts = 0 } = {}) {
+  const sub = (n) => (n > 0 ? `${n > 99 ? "99+" : n}개` : "없음");
+  const out = [{ k: "wait", label: "답 기다림", n: wait, sub: sub(wait) }, { k: "unread", label: "안 읽음", n: unread, sub: sub(unread) }];
+  if (drafts > 0) out.push({ k: "draft", label: "초안", n: drafts, sub: sub(drafts) });
+  return out;
+}
+// The 새 메시지 line of a conversation: the first item after the time it was last read that is not the person's own, and how many such items.
+export function firstUnread(items, since) {
+  let at = -1, n = 0;
+  items.forEach((it, i) => { if (it.at > since && !it.mine) { if (at < 0) at = i; n++; } });
+  return { at, n };
+}
+// The activity feed's filter chips. Items: {kind, po (a 중재자 line), open (still waits), unread}.
+export const ACT_FILTERS = [["all", "전체"], ["wait", "답 기다림"], ["report", "보고"], ["po", "중재자"], ["unread", "안 읽음"]];
+const REPORT_KINDS = new Set(["done", "decision", "verify", "stop"]);
+export function activityPick(items, f = "all") {
+  const ok = { all: () => true, wait: (x) => x.open, report: (x) => !x.po && REPORT_KINDS.has(x.kind), po: (x) => x.po, unread: (x) => x.unread }[f] ?? (() => true);
+  return items.filter(ok);
+}
+// Search over the messages this phone holds: every word must appear (case ignored); newest first, at most max.
+export const searchWords = (q) => String(q ?? "").toLowerCase().split(/\s+/).filter(Boolean).slice(0, 8);
+export function searchHits(items, q, max = 50) {
+  const ws = searchWords(q);
+  if (!ws.length) return [];
+  return items.filter((x) => { const t = String(x.text ?? "").toLowerCase(); return ws.every((w) => t.includes(w)); }).sort((a, b) => b.at - a.at).slice(0, max);
+}
+// A one-line window of text around the first hit, cut to about n characters, split into [piece, isHit] for bolding (no HTML).
+export function hitParts(text, q, n = 120) {
+  let t = String(text ?? "").replace(/\s+/g, " ").trim();
+  const ws = searchWords(q), low = t.toLowerCase();
+  const first = ws.reduce((m, w) => { const i = low.indexOf(w); return i >= 0 && (m < 0 || i < m) ? i : m; }, -1);
+  if (first > n / 3) t = `…${t.slice(first - Math.floor(n / 4))}`;
+  if (t.length > n) t = `${t.slice(0, n - 1)}…`;
+  if (!ws.length) return [[t, false]];
+  const re = new RegExp(`(${ws.map((w) => w.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")).join("|")})`, "gi");
+  return t.split(re).filter(Boolean).map((p) => [p, ws.includes(p.toLowerCase())]);
+}

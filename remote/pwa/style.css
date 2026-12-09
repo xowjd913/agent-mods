@@ -228,19 +228,11 @@ svg { fill: none; stroke: currentColor; stroke-width: 2; stroke-linecap: round; 
 .shead { padding: 6px 20px 8px; font-size: 13px; color: var(--mut); }
 .shead b { color: var(--fg); }
 
-/* ---- desktop switcher (two or more Macs) ---- */
-.desks { display: flex; gap: 8px; overflow-x: auto; padding: 10px 12px 2px; scrollbar-width: none; -webkit-overflow-scrolling: touch; }
-.desks::-webkit-scrollbar { display: none; }
-.dchip { flex: none; display: inline-flex; align-items: center; gap: 6px; max-width: 45%; padding: 6px 11px; border-radius: 99px;
-  border: 1px solid var(--line); background: var(--bg2); font-size: 13.5px; color: var(--mut); }
-.dchip:active { background: var(--hover); }
-.dchip.cur { background: var(--acc); border-color: var(--acc); color: var(--acc-fg); font-weight: 650; }
-.dchip .nm { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+/* ---- desktop state dots and badges (the desktop sheet) ---- */
 .cdot { flex: none; width: 7px; height: 7px; border-radius: 50%; background: var(--warn); }
 .cdot.on { background: var(--ok); } .cdot.off { background: var(--bad); } .cdot.wait { animation: blink 1.2s infinite; }
 .badge.wait { background: var(--warn); min-width: 18px; height: 18px; font-size: 10.5px; }
 .udot { flex: none; width: 7px; height: 7px; border-radius: 50%; background: var(--blue); }
-.dchip.cur .udot { background: var(--acc-fg); }
 /* failed message actions */
 .retry { display: flex; justify-content: flex-end; gap: 14px; padding: 2px 14px 0 60px; }
 .linkish.bad { color: var(--bad); }
@@ -350,3 +342,89 @@ svg { fill: none; stroke: currentColor; stroke-width: 2; stroke-linecap: round; 
 .imgview .imgbox { display: flex; align-items: center; justify-content: center; }
 .imgview .imgbox img { max-width: 100%; max-height: 100%; object-fit: contain; touch-action: pinch-zoom; }
 /* ===== end #289 controls ===== */
+
+/* ===== #289 main screen: team-chat mobile layout (bottom tabs, desktop title, shortcut cards, folding sections, activity, search) ===== */
+/* title on the tabs: the desktop's name and ▾, a button that opens the desktop sheet */
+#title.desk { display: inline-flex; align-items: center; gap: 4px; max-width: 100%; cursor: pointer; border-radius: 8px; padding: 2px 6px; margin-left: -6px; }
+#title.desk:active { background: var(--hover); }
+#title.desk .dn { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+#title.desk .caret { flex: none; font-size: 13px; color: var(--mut); }
+/* bottom tab bar: 56px plus the home indicator; the active tab's icon sits in a pill */
+#tabs { flex: none; display: flex; background: var(--bg); border-top: 1px solid var(--line);
+  padding: 0 env(safe-area-inset-right) env(safe-area-inset-bottom) env(safe-area-inset-left); }
+#tabs button { flex: 1; height: 56px; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 2px; color: var(--mut); text-align: center; }
+#tabs .ti { position: relative; width: 56px; height: 32px; border-radius: 16px; display: grid; place-items: center; transition: background .15s; }
+#tabs .ti svg { width: 24px; height: 24px; }
+#tabs .tlb { font-size: 11px; font-weight: 600; line-height: 1; }
+#tabs button.on { color: var(--fg); }
+#tabs button.on .ti { background: var(--hover); }
+#tabs button.on svg { stroke-width: 2.3; }
+#tabs .tdot { position: absolute; top: 4px; right: 14px; width: 8px; height: 8px; border-radius: 50%; background: var(--bad); border: 2px solid var(--bg); box-sizing: content-box; }
+/* + button: above the tab bar on 홈 and 리더 */
+#fab { position: fixed; z-index: 6; right: calc(env(safe-area-inset-right) + 16px); bottom: calc(env(safe-area-inset-bottom) + 56px + 16px);
+  width: 54px; height: 54px; border-radius: 16px; display: grid; place-items: center; background: var(--acc); color: var(--acc-fg); box-shadow: var(--shadow), 0 6px 16px rgb(0 0 0 / .18); }
+#fab svg { width: 26px; height: 26px; stroke-width: 2.4; }
+#fab:active { transform: scale(.96); }
+.home { padding-bottom: 96px; } /* room under the last row for the + button (the tab bar carries the safe area) */
+/* shortcut cards: one row that scrolls sideways */
+.cards { display: flex; gap: 8px; overflow-x: auto; padding: 12px 16px 4px; scroll-snap-type: x mandatory; scrollbar-width: none; -webkit-overflow-scrolling: touch; }
+.cards::-webkit-scrollbar { display: none; }
+.scard { flex: none; width: 104px; min-height: 76px; scroll-snap-align: start; display: flex; flex-direction: column; align-items: flex-start; gap: 2px;
+  padding: 10px 12px; border-radius: 12px; background: var(--card); border: 1px solid var(--line); }
+.scard:active { background: var(--hover); }
+.scard .sic { font-size: 15px; line-height: 1; color: var(--mut); margin-bottom: 4px; }
+.scard b { font-size: 13.5px; font-weight: 700; }
+.scard .sn { font-size: 12px; color: var(--mut); }
+.scard.wait.on { border-color: color-mix(in srgb, var(--warn) 60%, var(--line)); } .scard.wait.on .sic, .scard.wait.on .sn { color: var(--warn); }
+.scard.unread.on .sic { color: var(--bad); } .scard.unread.on .sn { color: var(--fg); font-weight: 600; }
+/* folding section headers (40px) */
+.sec.fold { width: 100%; min-height: 40px; padding: 12px 16px 4px; }
+.sec.fold:active { color: var(--fg); }
+.sec .caret { display: inline-block; width: 14px; font-size: 11px; transition: transform .15s; }
+.sec.shut .caret { transform: rotate(-90deg); }
+.sec .cnt.warn { background: var(--warn); }
+/* one-line rows of channels and leaders (44px) */
+.crow { display: flex; align-items: center; gap: 10px; width: 100%; min-height: 44px; padding: 6px 16px; color: var(--mut); }
+.crow:active { background: var(--hover); }
+.crow .ch { flex: none; width: 20px; text-align: center; font-size: 17px; font-weight: 600; color: var(--dim); }
+.crow .avw { width: 20px; justify-content: center; }
+.crow .avw .dot { width: 9px; height: 9px; right: -3px; bottom: -3px; border-width: 1.5px; }
+.crow .nm { flex: 1; min-width: 0; font-size: 15px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.crow.unread { color: var(--fg); } .crow.unread .nm { font-weight: 750; } .crow.unread .ch { color: var(--fg); }
+/* desktop, compose and draft sheets */
+.drow { display: flex; align-items: center; gap: 10px; min-width: 0; }
+.drow .nm { flex: 0 1 auto; min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.drow .st { flex: none; font-size: 12px; color: var(--mut); }
+.drow .chk { flex: none; margin-left: auto; width: 20px; text-align: right; font-weight: 800; color: var(--acc); }
+.drow .ch, .drow .plus { flex: none; width: 20px; text-align: center; font-weight: 700; color: var(--mut); }
+.drow.col2 { flex-direction: column; align-items: flex-start; gap: 0; } .drow.col2 .st { max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.item.cur { font-weight: 700; }
+/* 활동: filter chips and 72px rows; unread rows are tinted with a dot */
+.chips { display: flex; gap: 8px; overflow-x: auto; padding: 10px 16px 6px; scrollbar-width: none; }
+.chips::-webkit-scrollbar { display: none; }
+.chip { flex: none; height: 34px; padding: 0 14px; border-radius: 17px; border: 1px solid var(--line); background: var(--bg); font-size: 13.5px; color: var(--mut); }
+.chip.on { background: var(--acc); border-color: var(--acc); color: var(--acc-fg); font-weight: 650; }
+.arow { display: flex; align-items: flex-start; gap: 12px; width: 100%; min-height: 72px; padding: 10px 16px; }
+.arow:active { background: var(--hover); }
+.arow .col { flex: 1; min-width: 0; }
+.arow .avw, .arow > .av { margin-top: 2px; }
+.arow.unread { background: color-mix(in srgb, var(--blue) 6%, transparent); } .arow.unread b { font-weight: 800; } .arow.unread .pre { color: var(--fg); }
+.arow .udot { margin-top: 8px; }
+.av.me { --h: 220; }
+/* 검색 */
+.sbox { position: sticky; top: 0; z-index: 2; padding: 10px 16px 8px; background: var(--bg); }
+.search { width: 100%; height: 40px; border-radius: 12px; border: 1px solid var(--line); background: var(--bg2); color: var(--fg); font: inherit; font-size: 16px; padding: 0 14px; outline: none; }
+.search:focus { border-color: color-mix(in srgb, var(--acc) 50%, var(--line)); }
+.pre.hit mark { background: color-mix(in srgb, var(--warn) 30%, transparent); color: var(--fg); border-radius: 3px; padding: 0 1px; }
+.empty .hint { margin-top: 6px; }
+/* 새 메시지 line in a conversation */
+.newline { display: flex; align-items: center; gap: 8px; margin: 8px 14px; color: var(--bad); }
+.newline::before, .newline::after { content: ""; flex: 1; height: 1px; background: var(--bad); }
+.newline::before { flex: 0 0 12px; }
+.newline span { font-size: 11px; font-weight: 700; }
+#newpill { height: 32px; padding: 0 14px; }
+@media (prefers-reduced-motion: reduce) {
+  #tabs .ti, .sec .caret { transition: none; }
+  #fab:active { transform: none; }
+}
+/* ===== end #289 main screen ===== */

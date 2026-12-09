@@ -74,6 +74,15 @@
     </button>
   </form>
 </footer>
+<button id="fab" type="button" hidden aria-label="새 메시지 쓰기">
+  <svg viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></svg>
+</button>
+<nav id="tabs" hidden aria-label="화면">
+  <button type="button" data-tab="home"><span class="ti"><svg viewBox="0 0 24 24"><path d="M4 11l8-7 8 7v8a1 1 0 0 1-1 1h-4v-6H9v6H5a1 1 0 0 1-1-1z"/></svg></span><span class="tlb">홈</span></button>
+  <button type="button" data-tab="leaders"><span class="ti"><svg viewBox="0 0 24 24"><circle cx="9" cy="8" r="3.2"/><path d="M3.5 19c.6-3.2 2.8-5 5.5-5s4.9 1.8 5.5 5M16 5.2a3 3 0 0 1 0 5.6M17.5 14.2c1.6.6 2.7 2.2 3 4.8"/></svg></span><span class="tlb">리더</span></button>
+  <button type="button" data-tab="activity"><span class="ti"><svg viewBox="0 0 24 24"><path d="M6 16V11a6 6 0 0 1 12 0v5l1.5 2h-15zM10 20.5a2 2 0 0 0 4 0"/></svg><i class="tdot" hidden></i></span><span class="tlb">활동</span></button>
+  <button type="button" data-tab="search"><span class="ti"><svg viewBox="0 0 24 24"><circle cx="11" cy="11" r="6"/><path d="M20 20l-4.5-4.5"/></svg></span><span class="tlb">검색</span></button>
+</nav>
 <div id="toast" role="status" hidden></div>
 <script type="module" src="app.js"></script>
 </body>

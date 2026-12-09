@@ -894,3 +894,31 @@ test("pwa: the controls keep only checked fields (screen, question panel, pictur
   assert.equal(c.enterable({ id: "m1", noenter: true, failed: true, at: now }, now), false);
   assert.equal(c.enterable({ id: "m1", at: now }, now), false);
 });
+
+test("pwa: main screen helpers (tabs, shortcuts, new-message line, activity, search)", async () => {
+  const c = await import(pathToFileURL(path.join(__dirname, "../pwa/chat.js")).href);
+  assert.ok(c.isTab("home") && c.isTab("search") && !c.isTab("chan") && !c.isTab("lead"));
+  const sc = c.shortcuts({ wait: 2, unread: 120, drafts: 0 });
+  assert.deepEqual(sc.map((x) => x.k), ["wait", "unread"]);
+  assert.equal(sc[1].sub, "99+개");
+  assert.equal(c.shortcuts({ wait: 0, unread: 0, drafts: 1 }).find((x) => x.k === "wait").sub, "없음");
+  assert.ok(c.shortcuts({ wait: 0, unread: 0, drafts: 1 }).some((x) => x.k === "draft"));
+  const items = [{ at: 1 }, { at: 2, mine: true }, { at: 3 }, { at: 4 }];
+  assert.deepEqual(c.firstUnread(items, 1), { at: 2, n: 2 }); // at is the row index
+  assert.deepEqual(c.firstUnread(items, 9), { at: -1, n: 0 });
+  const act = [{ open: true, kind: "decision" }, { kind: "done" }, { po: true, kind: "done" }, { unread: true, kind: "note" }];
+  assert.equal(c.activityPick(act, "all").length, 4);
+  assert.equal(c.activityPick(act, "wait").length, 1);
+  assert.equal(c.activityPick(act, "report").length, 2);
+  assert.equal(c.activityPick(act, "po").length, 1);
+  assert.equal(c.activityPick(act, "unread").length, 1);
+  assert.equal(c.searchWords("  A b c d e f g h i j ").length, 8);
+  const docs = [{ text: "Build failed on CI", at: 1 }, { text: "ci build ok", at: 5 }, { text: "other", at: 9 }];
+  assert.deepEqual(c.searchHits(docs, "build CI").map((x) => x.at), [5, 1]);
+  assert.equal(c.searchHits(docs, "").length, 0);
+  assert.equal(c.searchHits(docs, "build", 1).length, 1);
+  const parts = c.hitParts("Hello world foo bar", "WORLD bar");
+  assert.equal(parts.map((p) => p[0]).join(""), "Hello world foo bar");
+  assert.deepEqual(parts.filter((p) => p[1]).map((p) => p[0]), ["world", "bar"]);
+  assert.ok(c.hitParts("x".repeat(300) + " needle", "needle")[0][0].startsWith("…"));
+});
