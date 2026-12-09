@@ -51,9 +51,12 @@ const PLAIN_TITLE = /^(결정 필요|확인 요청|최종 확인 요청|완료|�
 // Several desktops (one Mac each) can be paired. Each has its own relay room, key and connection; the screen shows one at a time (A).
 // Global keys: the pairing list and the active room. Per-desktop data lives under "<key>:<room>".
 const K = { pairs: "herdr-remote-pairs", active: "herdr-remote-active", hide: "herdr-remote-install-hidden",
-  recs: "herdr-remote-recs", mine: "herdr-remote-mine", seen: "herdr-remote-seen", meta: "herdr-remote-meta", first: "herdr-remote-first" };
+  recs: "herdr-remote-recs", mine: "herdr-remote-mine", seen: "herdr-remote-seen", meta: "herdr-remote-meta", first: "herdr-remote-first", myrx: "herdr-remote-myrx" };
 const OLD_PAIR = "herdr-remote"; // the single pairing of earlier versions
-const PER = ["recs", "mine", "seen", "meta", "first"];
+const PER = ["recs", "mine", "seen", "meta", "first", "myrx"];
+// The person's own emoji (the desk's REACT_SET, inbox main.js): set from a long press on a bubble or a card, kept on the desk.
+const REACT_SET = ["👍", "✅", "❌", "👀", "❤️", "🎉", "🙏"];
+const RX_K = /^[\x21-\x7e]{1,80}$/;
 const dk = (d, name) => `${K[name]}:${d.r}`;
 const S = { view: { type: "home" }, files: [], pushOn: false, desks: [] };
 let A = null; // the desktop on screen
@@ -93,8 +96,10 @@ function label(d) {
 
 function makeDesk(p) {
   const d = {
-    p, r: p.r, recs: [], keys: new Set(), draft: {},
+    p, r: p.r, recs: [], keys: new Map(), draft: {},
     meta: load(`${K.meta}:${p.r}`, { channels: [], roster: {} }), mine: load(`${K.mine}:${p.r}`, []), seen: load(`${K.seen}:${p.r}`, {}), first: load(`${K.first}:${p.r}`, 0),
+    // the person's own emoji {rx key: [emoji]} as the desk last said, and the taps it has not acknowledged yet (id -> {k, e, on})
+    myrx: cleanRx(load(`${K.myrx}:${p.r}`, {})), rxPend: new Map(),
     linked: false, desk: false,
     // relay presence details: seenDesk = last time the desk was alive (undefined: an older relay that does not say), why = "stop" | "lost" | "moved" | null
     seenDesk: undefined, why: null,
@@ -115,11 +120,16 @@ function addRecs(d, list) {
   for (const m of list) {
     if (!m || typeof m.agent !== "string" || !m.rec || typeof m.rec !== "object" || (m.file !== "po" && m.file !== "agent")) continue;
     const r = { ...m.rec, agent: m.agent, file: m.file, at: ms(m.rec.ts) };
-    const k = recKey(r);
-    if (d.keys.has(k)) continue;
-    d.keys.add(k); d.recs.push(r); added++;
+    const k = recKey(r), had = d.keys.get(k);
+    // a record seen before: a newer bridge may now say which key the desk keeps its emoji under
+    if (had) { if (typeof r.rx === "string" && had.rx !== r.rx) { had.rx = r.rx; added++; } continue; }
+    d.keys.set(k, r); d.recs.push(r); added++;
   }
-  if (added) { d.recs.sort((a, b) => a.at - b.at); if (d.recs.length > 1500) d.recs.splice(0, d.recs.length - 1500); persistSoon(d); }
+  if (added) {
+    d.recs.sort((a, b) => a.at - b.at);
+    if (d.recs.length > 1500) d.recs.splice(0, d.recs.length - 1500); // their keys stay, so a later sync does not bring them back
+    persistSoon(d);
+  }
   return added;
 }
 function persistSoon(d) {
@@ -159,7 +169,7 @@ function derive(d = A) {
     }
     const L = leader(r.agent);
     L.recs.push(r);
-    if (r.kind !== "answered") L.last = r;
+    if (!isNote(r)) L.last = r;
     const c = (r.channel && channels.get(r.channel)) || (r.po && hubChan(r.po)) || null;
     if (c) { L.chan = c.id; c.leaders.add(r.agent); }
     if (r.kind === "decision" || r.kind === "verify") L.open = r; else if (r.kind === "answered") L.open = null;
@@ -221,11 +231,13 @@ function appBadge() {
 const statusOf = (name) => A.meta.roster?.[name] ?? "";
 const seenAt = (key, d = A) => Math.max(d.seen[key] ?? 0, d.first);
 function markSeen(key) { A.seen[key] = Date.now(); save(dk(A, "seen"), A.seen); }
-const unreadLeader = (L, d = A) => L.recs.filter((r) => r.at > seenAt(`ag:${L.name}`, d) && r.kind !== "answered").length;
+// an answered mark or a raw 자동 전달 is no reply: never unread, never a leader's last word (the desk's isAuto)
+const isNote = (r) => r.kind === "answered" || r.kind === "auto";
+const unreadLeader = (L, d = A) => L.recs.filter((r) => r.at > seenAt(`ag:${L.name}`, d) && !isNote(r)).length;
 function unreadChan(c, D, d = A) {
   const since = seenAt(`ch:${c.id}`, d);
   let n = (D.hubs.get(c.hub) ?? []).filter((r) => r.kind === "say" && r.at > since).length;
-  for (const name of c.leaders) { const L = D.leaders.get(name); if (L) n += L.recs.filter((r) => r.at > Math.max(since, seenAt(`ag:${name}`, d)) && r.kind !== "answered").length; }
+  for (const name of c.leaders) { const L = D.leaders.get(name); if (L) n += L.recs.filter((r) => r.at > Math.max(since, seenAt(`ag:${name}`, d)) && !isNote(r)).length; }
   return n;
 }
 // Everything unread on a desktop: its channels plus the leaders outside any channel (the switcher's dot).
@@ -383,7 +395,7 @@ function decisionBox(L, r, again = false) {
 
 // Desk side: Slack-like rows (avatar, name, time). My own words: quiet gray bubbles on the right.
 // A report is a bordered card (its title as the heading, a long body folded), like the desk's chat; a plain line (the hub's own words) has no card.
-function msgRow({ who, label, at, kind, title, body: raw, extra }, head = true) {
+function msgRow({ who, label, at, kind, title, body: raw, extra, rk = "", rxEl = null }, head = true) {
   const body = untag(raw);
   const ask = kind === "decision" || kind === "verify";
   const content = h("div", "mc", head ? h("div", "mh", h("b", "", label), h("time", "", hm(at))) : null);
@@ -394,10 +406,12 @@ function msgRow({ who, label, at, kind, title, body: raw, extra }, head = true) 
     if (body) card.append(foldable(md(body), body, () => openReader({ label, at, kind, title: PLAIN_TITLE.test(tt) ? "" : tt, body })));
     if (extra) card.append(extra);
     content.append(card);
+    pressable(card, rk, [tt && !PLAIN_TITLE.test(tt) ? tt : "", body].filter(Boolean).join("\n\n"));
   } else {
-    if (body) content.append(foldable(md(body), body));
+    if (body) { const b = foldable(md(body), body); pressable(b, rk, body); content.append(b); }
     if (extra) content.append(extra);
   }
+  if (rxEl) content.append(rxEl);
   return h("div", `msg${head ? "" : " cont"}`, head ? avatar(who) : h("span", "gut"), content);
 }
 function mineRow(m, head = true, rx = null) {
@@ -411,6 +425,7 @@ function mineRow(m, head = true, rx = null) {
     i.src = f.thumb; return i; })));
   if (rest.length) body.append(h("div", "chips", ...rest.map((f) => h("span", "att", f.image ? "📷 " : "📎 ", f.name))));
   if (text || rest.length) bub.append(body); else bub.classList.add("only-pics");
+  pressable(bub, rxKeyOf(m), stripAttach(text));
   const row = h("div", `mine${head ? "" : " cont"}`, h("div", "side", status ? h("span", failed ? "st bad" : "st", status) : null, h("time", "", hm(at))), bub);
   if (!failed || !A.mine.includes(m)) return rx ? h("div", "grp", row, rx) : row;
   // a failed message of this phone: send it again, or take it away
@@ -432,10 +447,80 @@ function timeline(items) {
 }
 const stripAttach = (t) => String(t ?? "").split("\n").filter((l) => !ATTACH_RE.test(l.trim())).join("\n").trim();
 // The emoji under one of the person's bubbles (👀 / ✅ automatic, others from the reply), like the desk's chat.
-function rxRow(D, id) {
-  const cs = D.rx?.chips.get(id);
-  if (!cs?.length) return null;
-  return h("div", "rx", ...cs.map((c) => h("span", `rxc${c.auto ? " auto" : ""}`, c.emoji, c.count > 1 ? h("b", "", String(c.count)) : null)));
+// The person's own emoji join them (a chip of the same emoji counts one more); tapping one of those takes it off again. left: under a desk-side row.
+function rxRow(D, id, key = rxKeyOf(id), left = false) {
+  const cs = (D.rx?.chips.get(id) ?? []).map((c) => ({ ...c }));
+  for (const e of (key && A.myrx[key]) || []) {
+    const c = cs.find((x) => !x.auto && x.emoji === e);
+    if (c) { c.count++; c.mine = true; } else cs.push({ emoji: e, count: 1, mine: true });
+  }
+  if (!cs.length) return null;
+  return h("div", `rx${left ? " left" : ""}`, ...cs.map((c) => {
+    const el = h(c.mine ? "button" : "span", `rxc${c.auto ? " auto" : ""}${c.mine ? " mine" : ""}`, c.emoji, c.count > 1 ? h("b", "", String(c.count)) : null);
+    if (c.mine) { el.setAttribute("aria-label", `${c.emoji} 지우기`); el.onclick = () => react(A, key, c.emoji); }
+    return el;
+  }));
+}
+// The key the desk keeps the person's emoji on a line under (inbox.cjs rxKey): a record's rx from the bridge, or "m:<id>" for a message this phone sent
+// (the id the desk gave it in its sent list). "" when unknown (an older bridge, a message not delivered): then the line takes no emoji.
+const rxKeyOf = (x) => (typeof x?.rx === "string" && RX_K.test(x.rx) ? x.rx : typeof x?.sid === "string" && x.sid ? `m:${x.sid}` : "");
+function cleanRx(o) {
+  const out = {};
+  if (!o || typeof o !== "object" || Array.isArray(o)) return out;
+  for (const [k, v] of Object.entries(o).slice(0, 5000)) {
+    if (k === "__proto__" || !RX_K.test(k) || !Array.isArray(v)) continue;
+    const es = [...new Set(v.filter((e) => REACT_SET.includes(e)))];
+    if (es.length) out[k] = es;
+  }
+  return out;
+}
+function rxApply(map, { k, e, on }) {
+  const cur = (map[k] ?? []).filter((x) => x !== e);
+  if (on) cur.push(e);
+  if (cur.length) map[k] = cur; else delete map[k];
+}
+// A tap shows at once; the desk's next list replaces it (with the taps it has not acknowledged laid on top). No answer in 20 s: taken back.
+function react(d, k, e) {
+  if (!k || k === "__proto__" || !REACT_SET.includes(e)) return;
+  if (!(d.linked && d.desk)) { toast("데스크톱이 연결돼 있지 않습니다"); return; }
+  const id = randomId(6), op = { k, e, on: !(d.myrx[k] ?? []).includes(e) };
+  rxApply(d.myrx, op); d.rxPend.set(id, op); save(dk(d, "myrx"), d.myrx); touch(d);
+  post(d, { t: "react", id, k, e, on: op.on }).catch(() => rxFail(d, id, "연결이 끊겼습니다"));
+  setTimeout(() => rxFail(d, id, "데스크톱이 답하지 않았습니다"), 20000);
+}
+function rxFail(d, id, msg) {
+  const op = d.rxPend.get(id);
+  if (!op) return;
+  d.rxPend.delete(id);
+  rxApply(d.myrx, { ...op, on: !op.on });
+  save(dk(d, "myrx"), d.myrx); toast(`이모지를 남기지 못했습니다: ${msg}`); touch(d);
+}
+// A long press (or a right click) on a bubble or a card: the emoji to set on it and 복사, like the desk's hover bar.
+function pressable(el, key, text) {
+  let t = null, x0 = 0, y0 = 0, fired = false;
+  const cancel = () => { clearTimeout(t); t = null; };
+  const fire = () => { cancel(); fired = true; navigator.vibrate?.(10); pickSheet(key, text); };
+  el.classList.add("press");
+  el.addEventListener("pointerdown", (e) => { if (e.button > 0) return; fired = false; x0 = e.clientX; y0 = e.clientY; cancel(); t = setTimeout(fire, 450); });
+  el.addEventListener("pointermove", (e) => { if (t && Math.hypot(e.clientX - x0, e.clientY - y0) > 10) cancel(); });
+  for (const ev of ["pointerup", "pointercancel", "pointerleave"]) el.addEventListener(ev, cancel);
+  el.addEventListener("contextmenu", (e) => { e.preventDefault(); if (!fired) fire(); });
+  // the click that ends a long press must not also open the reader or a link
+  el.addEventListener("click", (e) => { if (fired) { e.preventDefault(); e.stopPropagation(); fired = false; } }, true);
+}
+function pickSheet(key, text) {
+  const d = A, { sh, item } = sheet();
+  if (key) {
+    const on = d.myrx[key] ?? [];
+    sh.append(h("div", "rxpick", ...REACT_SET.map((e) => {
+      const b = h("button", on.includes(e) ? "on" : "", e);
+      b.onclick = () => { sh.parentElement?.remove(); react(d, key, e); };
+      return b;
+    })));
+  }
+  if (text) sh.append(item("📋 복사", async () => {
+    try { await navigator.clipboard.writeText(text); toast("복사했습니다"); } catch { toast("복사하지 못했습니다"); }
+  }));
 }
 // Who is working right now at the bottom of a conversation, like the desk's typing rows: name, 작업 중 / 팀원 작업 중 / 승인 대기, and what it says it does
 // (else its running subagents, like the desk's workStep || subSummary).
@@ -565,12 +650,12 @@ function chanView(D, id) {
       const att = byPid.get(r.pid) ?? []; usedPid.add(r.pid);
       const rep = D.ans.get(r) ?? [];
       items.push({ at: r.at, by: rep.length ? "po" : "me", node: (hd) => {
-        const row = mineRow({ text: r.body, at: r.at }, hd, rxRow(D, r)), ex = threadChips(att, D);
+        const row = mineRow({ text: r.body, at: r.at, rx: r.rx }, hd, rxRow(D, r)), ex = threadChips(att, D);
         if (!ex && !rep.length) return row;
         // the 중재자's answer right under the line it answers, before any later message (the desk puts it in that line's thread)
-        return h("div", "grp", row, ...rep.map((s, i) => msgRow({ who: "중재자", label: "중재자", at: s.at, body: s.body }, i === 0)), ex);
+        return h("div", "grp", row, ...rep.map((s, i) => msgRow({ who: "중재자", label: "중재자", at: s.at, body: s.body, rk: rxKeyOf(s), rxEl: rxRow(D, s, rxKeyOf(s), true) }, i === 0)), ex);
       } });
-    } else if (r.kind === "say" && !D.placed.has(r)) items.push({ at: r.at, by: "po", node: (hd) => msgRow({ who: "중재자", label: "중재자", at: r.at, body: r.body }, hd) });
+    } else if (r.kind === "say" && !D.placed.has(r)) items.push({ at: r.at, by: "po", node: (hd) => msgRow({ who: "중재자", label: "중재자", at: r.at, body: r.body, rk: rxKeyOf(r), rxEl: rxRow(D, r, rxKeyOf(r), true) }, hd) });
   }
   for (const [pid, att] of byPid) if (!usedPid.has(pid)) items.push({ at: att[0].at, node: () => threadChips(att, D) ?? h("span") });
   // what this phone sent that the hub has not written back yet
@@ -592,7 +677,7 @@ function threadChips(att, D) {
   for (const r of att.filter((x) => x.kind === "fwd")) {
     if (seen.has(r.to)) continue; seen.add(r.to);
     const L = D.leaders.get(r.to);
-    const replies = L ? L.recs.filter((x) => x.at >= r.at && x.kind !== "answered") : [];
+    const replies = L ? L.recs.filter((x) => x.at >= r.at && !isNote(x)) : [];
     const last = replies.at(-1);
     const b = h("button", "thread", h("span", "avw", avatar(r.to, "xs"), dot(statusOf(r.to))), h("b", "", short(r.to)),
       h("span", "n", replies.length ? `답 ${replies.length}` : "전달됨"), last ? pill(last.kind) : null, h("span", "go", "›"));
@@ -607,18 +692,26 @@ function leadView(D, name) {
   const items = [];
   for (const r of L.recs) {
     if (r.kind === "answered") { items.push({ at: r.at, node: () => h("div", "sys", "✓ 답을 받았습니다") }); continue; }
+    // a hook's raw 자동 전달: a quiet status line, never a card (the desk's autoRow); its words open in the reader
+    if (r.kind === "auto") {
+      const body = untag(r.body);
+      items.push({ at: r.at, node: () => { const b = h("button", "sys auto", "↪ 자동 전달", body ? h("span", "", ` · ${oneLine(body)}`) : null);
+        b.onclick = () => openReader({ label: short(name), at: r.at, title: "자동 전달", body }); return b; } });
+      continue;
+    }
     const isOpen = L.open === r;
     items.push({ at: r.at, by: name, node: (hd) => msgRow({ who: name, label: short(name), at: r.at, kind: r.kind, title: r.title, body: r.body,
-      extra: h("div", "", r.link && !String(r.body ?? "").includes(r.link) ? inline(h("div", "link"), r.link) : null, isOpen ? decisionBox(L, r) : null) }, hd) });
+      extra: h("div", "", r.link && !String(r.body ?? "").includes(r.link) ? inline(h("div", "link"), r.link) : null, isOpen ? decisionBox(L, r) : null),
+      rk: rxKeyOf(r), rxEl: rxRow(D, r, rxKeyOf(r), true) }, hd) });
   }
   // the person's channel messages that were handed to this leader
   for (const hub of D.hubs.values()) {
     const fw = new Set(hub.filter((r) => r.kind === "fwd" && r.to === name).map((r) => r.pid));
-    if (fw.size) for (const r of hub) if (r.kind === "me" && !r.hc && fw.has(r.pid)) items.push({ at: r.at, by: "me", node: (hd) => mineRow({ text: r.body, at: r.at, from: "채널에서" }, hd, rxRow(D, r)) });
+    if (fw.size) for (const r of hub) if (r.kind === "me" && !r.hc && fw.has(r.pid)) items.push({ at: r.at, by: "me", node: (hd) => mineRow({ text: r.body, at: r.at, rx: r.rx, from: "채널에서" }, hd, rxRow(D, r)) });
   }
   for (const m of A.mine.filter((x) => x.key === `ag:${name}`)) items.push({ at: m.at, by: "me", node: (hd) => mineRow(m, hd, rxRow(D, m)) });
   // what the 중재자 answered to this leader's messages (kept out of the channel, like the desk)
-  for (const s of D.hcSays.get(name) ?? []) items.push({ at: s.at, by: "po", node: (hd) => msgRow({ who: "중재자", label: "중재자", at: s.at, body: s.body }, hd) });
+  for (const s of D.hcSays.get(name) ?? []) items.push({ at: s.at, by: "po", node: (hd) => msgRow({ who: "중재자", label: "중재자", at: s.at, body: s.body, rk: rxKeyOf(s), rxEl: rxRow(D, s, rxKeyOf(s), true) }, hd) });
   const tl = h("div", "tl", ...timeline(items));
   if (!items.length) tl.append(h("div", "empty", "아직 보고가 없습니다"));
   return h("div", "conv", tl, workRows(D, [name]));
@@ -898,6 +991,7 @@ async function deliver(d, m, raw) {
     m.status = "보내는 중"; touch(d);
     const res = await request(d, { t: "reply", id: m.id, ...m.to, text: m.text, files: fids }, "ack", m.id, 300000); // the desk may try hc up to 3 times (90 s each)
     m.status = res.ok ? "전달됨" : `실패: ${res.msg}`; m.failed = !res.ok;
+    if (res.ok && typeof res.sid === "string" && RX_K.test(`m:${res.sid}`)) m.sid = res.sid; // the desk's id for it: the key its emoji go under
   } catch (e) { m.status = `실패: ${e.message}`; m.failed = true; }
   if (!m.failed) FILES.delete(m);
   persistSoon(d); touch(d);
@@ -999,6 +1093,8 @@ function onDesk(d, m) {
     if (host) d.meta.host = host;
     save(dk(d, "meta"), d.meta); touch(d);
   } else if (m?.t === "live") { d.live = cleanLive(m.live); touch(d); }
+  else if (m?.t === "myreact") { d.myrx = cleanRx(m.map); for (const op of d.rxPend.values()) rxApply(d.myrx, op); save(dk(d, "myrx"), d.myrx); touch(d); }
+  else if (m?.t === "reactack") { if (m.ok) d.rxPend.delete(m.id); else rxFail(d, m.id, typeof m.msg === "string" ? m.msg.slice(0, 80) : "거부됨"); }
   else if (m?.t === "ack" || m?.t === "fileack") d.waiters.get(`${m.t}:${m.t === "ack" ? m.id : m.fid}`)?.(m);
 }
 // The desk's live state ({"po:<id>" | leader: {s, crew, p, e, m}}): only known fields of the expected types; kept in memory only (stale after a restart).
@@ -1012,6 +1108,8 @@ function cleanLive(o) {
     if (Number.isFinite(v.p)) e.p = v.p;
     if (Number.isFinite(v.e)) e.e = v.e;
     if (typeof v.m === "string") e.m = v.m.slice(0, 200);
+    if (Array.isArray(v.u)) { const u = v.u.filter((x) => typeof x === "string" && x).slice(0, 5).map((x) => x.slice(0, 40)); if (u.length) e.u = u; }
+    if (Number.isFinite(v.uc) && v.uc > 0) e.uc = Math.min(999, Math.floor(v.uc));
     out[k] = e;
   }
   return out;

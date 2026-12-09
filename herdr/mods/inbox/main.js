@@ -39,6 +39,7 @@ const SENT_KEY = "inbox.sent";
 const SOLO_PICK_KEY = "inbox.solo"; // #90: the room picked in solo mode (kept apart, so a PO appearing for a moment does not lose the PO pick)
 const PICK_KEY = "inbox.po"; // the PO id the person picked last (shared, so it also holds across window reopens)
 const REACT_KEY = "inbox.react"; // #237: the person's own reactions [{k: message id (rxKey), e: [emoji], at}] (the desk's own record; never sent to a session)
+const REACT_PHONE_KEY = "inbox.reactPhone"; // #289: the ms of the newest phone reaction op (remote/react.jsonl) already applied to REACT_KEY; missing = 0
 const CHAT_KEY = "inbox.chat"; // the lines the person sent through the chat box [{ts, ms, text, to, po}] (po: the PO id they went to)
 const MAX_CHAT = 100, MAX_ENTRIES = 12, MORE_STEP = 12; // MAX_ENTRIES: the newest timeline entries drawn per redraw (a waiting one is always drawn); "이전 보기" adds MORE_STEP. Every drawn bubble is rebuilt on each redraw (a keystroke, a click), and 80+ of them made the host cut the render off ("interrupted")
 const SOFT_GAP_MS = 700; // a background redraw waits until the last draw is this old, so it never lands on top of a draw still being laid out (the host drops a superseded draw: "interrupted")
@@ -1126,6 +1127,17 @@ function reactMine(list) {
   const out = {};
   for (const x of Array.isArray(list) ? list : []) if (x && typeof x.k === "string" && Array.isArray(x.e)) { const e = x.e.filter((m) => REACT_SET.includes(m)); if (e.length) out[x.k] = e; }
   return out;
+}
+// #289: the phone's SET ops [{ms, k, e, on}] (inbox.cjs readRemoteReact) applied to the stored list: only ops newer than `mark` (the newest ms already
+// applied), in ms order; an op whose state already holds changes nothing. -> {list (the same array when nothing changed), mark (the newest ms seen, else mark)}.
+function reactApplyPhone(list, ops, mark = 0) {
+  let out = Array.isArray(list) ? list : [], m = Number(mark) || 0;
+  const todo = (Array.isArray(ops) ? ops : []).filter((o) => o && typeof o.ms === "number" && o.ms > m && typeof o.k === "string" && o.k && REACT_SET.includes(o.e) && typeof o.on === "boolean");
+  for (const o of todo.sort((a, b) => a.ms - b.ms)) {
+    if ((reactMine(out)[o.k] ?? []).includes(o.e) !== o.on) out = reactToggle(out, o.k, o.e, o.ms);
+    m = o.ms;
+  }
+  return { list: out, mark: m };
 }
 // entries: the room's timeline. ctx: {lr: [{leader, ms, emoji, op}] (leader files), pr: [{ms, emoji, op, pid}] (PO files), mine: reactMine(...),
 //   turnOf(actor): the session of actor "po" | "l:<leader>" as {prompt, stop (ms), live ("working" | "blocked" | "idle" | "" when unknown)} or null}.
@@ -5480,6 +5492,7 @@ export default class Inbox extends View {
         this.loadAccounts(cx);
         this.tplList(cx); // #224: reads agents.json again once the cached list is stale
         this.markSeen();
+        this.phoneReacts();
         this.chMigrate(cx);
         this.remoteRestore(cx);
         this.remoteRecheck(cx);
@@ -6815,6 +6828,19 @@ export default class Inbox extends View {
     if (!n) return null;
     return h_flex().id(`rc-note-${room}`).flex_none().min_w(0).px(14).py(4).gap(6).justify_center().items_center()
       .child(div().min_w(0).text_size(fz(11)).text_color(n.bad ? t.blocked : t.dim).child(this.text(`rc-note-t-${room}`, chatHtml(`원격 연결 · ${new Date(n.ms).toTimeString().slice(0, 5)} · ${n.text}`))));
+  }
+
+  // #289: the reactions the person set on the phone (this.data.remoteReact: remote/react.jsonl) applied to REACT_KEY after a load (never inside view():
+  // a setShared there re-renders every mod mid-draw). The watermark REACT_PHONE_KEY keeps an op from applying twice; written only when something moved.
+  phoneReacts() {
+    try {
+      const ops = this.data?.remoteReact;
+      if (!Array.isArray(ops) || !ops.length) return;
+      const cur = shared(REACT_KEY) ?? [], mark = Number(shared(REACT_PHONE_KEY)) || 0;
+      const r = reactApplyPhone(cur, ops, mark);
+      if (r.list !== cur) putShared(REACT_KEY, r.list);
+      if (r.mark !== mark) putShared(REACT_PHONE_KEY, r.mark);
+    } catch {}
   }
 
   // After a start or a reload of the desk the in-memory state is gone, so every PO terminal is checked ONCE (read only, nothing is sent or pressed). Two sources, the screen first:

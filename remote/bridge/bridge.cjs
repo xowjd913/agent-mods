@@ -23,7 +23,7 @@ const SAFE_FID = /^[A-Za-z0-9_-]{8,24}$/;
 const TEXT_MAX = 4000, BODY_MAX = 20000, BACKLOG_FILE = 40, BACKLOG_TOTAL = 800, RELAY_BACKLOG = 100, TAIL_BYTES = 1 << 20;
 const BATCH_BYTES = 120 * 1024; // plaintext per frame; sealed + base64 it stays under the relay's 256 KB frame limit
 const CHUNK_MAX = 96 * 1024, FILE_MAX = 20 * 1024 * 1024, UPLOAD_TTL_MS = 10 * 60 * 1000, MAX_FILES_PER_REPLY = 4;
-const REPORT_KINDS = new Set(["start", "done", "decision", "verify", "stop", "resume", "answered", "other", "say"]);
+const REPORT_KINDS = new Set(["start", "done", "decision", "verify", "stop", "resume", "answered", "other", "say", "auto"]); // auto: a hook's raw 자동 전달
 const HUB_KINDS = new Set(["say", "me", "fwd", "img", "react"]);
 const REACT_OPS = new Set(["add", "clear"]);
 // A reaction line (contract §2, #237): one emoji (a short string, no letters) added to, or "clear" of every reaction on, the message it answers.
@@ -58,11 +58,13 @@ function toRecord(file, line) {
       if (!Array.isArray(o.imgs) || !o.imgs.length || !rec.pid) return null;
       rec.n = Math.min(o.imgs.length, 20);
     }
+    if (o.kind === "say" || o.kind === "me") { const rx = rxOf(file, line, o); if (rx) rec.rx = rx; }
     return { agent: `po:${file.hub}`, file: "po", rec };
   }
   if (o.kind === "react") { const x = reactOf(o); return x ? { agent: file.agent, file: "agent", rec: { ts: s(o.ts, 40), kind: "react", ...x } } : null; } // herdr-team.sh react
   if (!REPORT_KINDS.has(o.kind)) return null;
-  return { agent: file.agent, file: "agent", rec: { ts: s(o.ts, 40), kind: o.kind, title: s(o.title, 300), body: s(o.body, BODY_MAX), link: s(o.link, 500), terminal: s(o.terminal, 64), po: s(o.po, 40), channel: s(o.channel, 40) } };
+  const rx = rxOf(file, line, o);
+  return { agent: file.agent, file: "agent", rec: { ts: s(o.ts, 40), kind: o.kind, title: s(o.title, 300), body: s(o.body, BODY_MAX), link: s(o.link, 500), terminal: s(o.terminal, 64), po: s(o.po, 40), channel: s(o.channel, 40), ...(rx ? { rx } : {}) } };
 }
 
 class Tail {
@@ -334,11 +336,9 @@ async function deliver({ agent, hub, text, lines = [], direct = false, chan = ""
 // `hc send` succeeded. The file is cut to its newer half past SENT_MAX_BYTES (the desk keeps the last 100 records anyway).
 const SENT_MAX_BYTES = 256 * 1024;
 let sentSeq = 0;
-function appendRemoteSent(dir, s, now = Date.now()) {
-  if (!s || (!s.to && !s.po)) return null;
-  const rec = { v: 1, id: `r-${now}-${++sentSeq}`, ts: new Date(now).toISOString(), ms: now, text: s.text, line: s.line, to: s.to || "", po: s.po || "", kind: s.kind, ...(s.direct ? { direct: true } : {}), src: "phone" };
+function appendCapped(dir, name, rec) {
   try {
-    const d = path.join(dir, "remote"), f = path.join(d, "sent.jsonl");
+    const d = path.join(dir, "remote"), f = path.join(d, name);
     fs.mkdirSync(d, { recursive: true, mode: 0o700 });
     fs.appendFileSync(f, JSON.stringify(rec) + "\n", { mode: 0o600 });
     if (fs.statSync(f).size > SENT_MAX_BYTES) {
@@ -347,8 +347,67 @@ function appendRemoteSent(dir, s, now = Date.now()) {
       fs.writeFileSync(tmp, lines.slice(Math.floor(lines.length / 2)).join("\n") + "\n", { mode: 0o600 });
       fs.renameSync(tmp, f);
     }
-  } catch (e) { logErr("sent.jsonl:", e.message); return null; }
-  return rec;
+    return rec;
+  } catch (e) { logErr(`${name}:`, e.message); return null; }
+}
+function appendRemoteSent(dir, s, now = Date.now()) {
+  if (!s || (!s.to && !s.po)) return null;
+  return appendCapped(dir, "sent.jsonl", { v: 1, id: `r-${now}-${++sentSeq}`, ts: new Date(now).toISOString(), ms: now, text: s.text, line: s.line, to: s.to || "", po: s.po || "", kind: s.kind, ...(s.direct ? { direct: true } : {}), src: "phone" });
+}
+
+// ---- the person's own emoji reactions (#289, docs/inbox-contract.md §2) ---------------------------------------------------------
+// The desk keeps them in its shared store (REACT_KEY, a list of {k, e: [emoji], at}); nothing outside the desk can write there, so a reaction set on the
+// phone becomes one SET line in <inbox>/remote/react.jsonl ({ms strictly increasing, k, e, on}) and the desk applies the lines newer than its mark
+// (REACT_PHONE_KEY) on its next load. The phone is shown the desk's list (read-only from shared.json) with the lines the desk has not applied yet on top.
+const REACT_KEY = "inbox.react", REACT_PHONE_KEY = "inbox.reactPhone", CHAT_KEY = "inbox.chat";
+const RX_K = /^[\x21-\x7e]{1,80}$/;
+let reactLast = -1, reactSeq = 0;
+function appendRemoteReact(dir, x, now = Date.now()) {
+  if (!x || typeof x.k !== "string" || !RX_K.test(x.k) || !desk().REACT_SET.includes(x.e) || typeof x.on !== "boolean") return null;
+  if (reactLast < 0) { // after a restart: past the newest line already written (the desk skips a line at or below its mark)
+    reactLast = 0;
+    try { const ls = fs.readFileSync(path.join(dir, "remote", "react.jsonl"), "utf8").trim().split("\n"); for (const l of ls.slice(-20)) { const m = Number(parseJson(l)?.ms); if (m > reactLast) reactLast = m; } } catch {}
+  }
+  const ms = Math.max(Math.floor(now), reactLast + 1);
+  reactLast = ms;
+  return appendCapped(dir, "react.jsonl", { v: 1, id: `x-${ms}-${++reactSeq}`, ms, k: x.k, e: x.e, on: x.on, src: "phone" });
+}
+// The keys shared.json holds that the bridge reads (only these; the file is the desk's whole store). Re-read only when its mtime moved.
+let shared_ = { at: -1, v: {} };
+function readShared(home = appHome()) {
+  const f = path.join(home, "shared.json");
+  let at = 0; try { at = fs.statSync(f).mtimeMs; } catch { return (shared_ = { at: 0, v: {} }).v; }
+  if (at !== shared_.at) {
+    const o = parseJson((() => { try { return fs.readFileSync(f, "utf8"); } catch { return ""; } })()) ?? {};
+    shared_ = { at, v: { [REACT_KEY]: o[REACT_KEY], [REACT_PHONE_KEY]: o[REACT_PHONE_KEY], [CHAT_KEY]: o[CHAT_KEY] } };
+  }
+  return shared_.v;
+}
+// {k: [emoji]}: the desk's list with the phone's ops it has not applied yet (ms above its mark) laid on top, in ms order.
+function myReacts(sh, ops = []) {
+  const out = desk().reactMine(sh?.[REACT_KEY]), mark = Number(sh?.[REACT_PHONE_KEY]) || 0;
+  for (const o of [...ops].filter((x) => x.ms > mark).sort((a, b) => a.ms - b.ms)) {
+    const cur = (out[o.k] ?? []).filter((e) => e !== o.e);
+    if (o.on) cur.push(o.e);
+    if (cur.length) out[o.k] = cur; else delete out[o.k];
+  }
+  return out;
+}
+// The id the desk stores the person's reactions on a record under (inbox.cjs rxKey of the timeline entry), or "" when the phone cannot know it:
+// a report `l|<leader>|<ts>|<kind>`; a hub reply `po|<ms>|<text>`; a line typed into the hub terminal `me|<ms>|<text>` (text and ms as parsePoLines makes them).
+function rxOf(file, line, o) {
+  const rx = (key) => desk().rxKey({ key });
+  if (!file.hub) return Number.isFinite(Date.parse(o.ts)) ? rx(`l|${file.agent}|${o.ts}|${o.kind}`) : "";
+  const x = desk().parsePoLines(line)[0];
+  if (!x) return "";
+  if (!x.me) return rx(`po|${x.ms}|${x.text}`);
+  return x.from ? "" : rx(`me|${x.ms}|${x.text}`);
+}
+// A typed hub line that the desk drew as one of its own records (a desk send, or a phone send in sent.jsonl) has that record's id instead (inbox.cjs timeline).
+function hubMeRx(rec, recs) {
+  const x = { ms: tsMs(rec.ts), text: desk().unwrapTags(String(rec.body ?? "")).trim() };
+  const m = (recs ?? []).find((r) => r && typeof r.id === "string" && r.id && r.po === rec.hub && desk().hookProved([x], r));
+  return m ? `m:${m.id}` : "";
 }
 
 // ---- pairing / running ----------------------------------------------------------------------------------------------------------
@@ -449,11 +508,14 @@ async function run() {
   const recent = []; // the newest records, for a phone that asks with {t:"sync", since}
   const remember = (r) => { recent.push(r); if (recent.length > BACKLOG_TOTAL) recent.splice(0, recent.length - BACKLOG_TOTAL); };
   const pending = []; // {r, live} records seen while the relay is unreachable (live: written after start, so it may still notify)
+  // A typed hub line drawn by the desk as one of its records takes that record's id (hubMeRx); the records are read once per batch.
+  const ownRecs = () => { const sh = readShared(); return [...(Array.isArray(sh[CHAT_KEY]) ? sh[CHAT_KEY] : []), ...desk().readRemoteSent(dir)]; };
+  const withRx = (list) => { let recs = null; for (const r of list) if (r.file === "po" && r.rec.kind === "me" && !r.rec.hc) { const id = hubMeRx(r.rec, (recs ??= ownRecs())); if (id) r.rec.rx = id; } return list; };
   const push = (r) => { state.add(r); remember(r); if (ws?.readyState === 1) send({ t: "rec", ...r }, true, shouldNotify(r)); else if (pending.push({ r, live: true }) > RELAY_BACKLOG) pending.shift(); };
-  const backlog = tail.init();
+  const backlog = withRx(tail.init());
   for (const r of backlog) { state.add(r); remember(r); }
   pending.push(...backlog.slice(-RELAY_BACKLOG).map((r) => ({ r, live: false }))); // sent on the first connect, so the relay can show them while this desk is off
-  const poll = () => { try { for (const r of tail.poll()) push(r); } catch (e) { logErr("poll:", e.message); } };
+  const poll = () => { try { for (const r of withRx(tail.poll())) push(r); } catch (e) { logErr("poll:", e.message); } };
   let deb = null; const kick = () => { clearTimeout(deb); deb = setTimeout(poll, 100); };
   try { fs.watch(dir, kick); } catch {}
   try { fs.watch(path.join(dir, "po"), kick); } catch {}
@@ -504,12 +566,32 @@ async function run() {
   };
   setInterval(() => liveTick(false), 3000).unref?.();
 
+  // The person's own reactions: sent on connect / sync and whenever the desk's list (or an op of the phone) changes it ({t:"myreact", map}).
+  const phoneOps = []; // the ops this bridge wrote, until the desk applied them (its mark passed them)
+  let rxSig = "";
+  const reactTick = (force) => {
+    if (ws?.readyState !== 1) return;
+    try {
+      const sh = readShared(), mark = Number(sh[REACT_PHONE_KEY]) || 0;
+      while (phoneOps.length && (phoneOps[0].ms <= mark || phoneOps.length > 200)) phoneOps.shift();
+      const map = myReacts(sh, phoneOps), sig = JSON.stringify(map);
+      if (force || sig !== rxSig) { rxSig = sig; send({ t: "myreact", map }, false); }
+    } catch (e) { logErr("react:", e.message); }
+  };
+  setInterval(() => reactTick(false), 2000).unref?.();
+
   const onPhone = async (m) => {
     if (m?.t === "sync") {
       const since = Number(m.since) || 0;
       await refresh(true);
       liveTick(true);
+      reactTick(true);
       for (const f of batches(recent.filter((r) => tsMs(r.rec.ts) > since))) send(f, false);
+    } else if (m?.t === "react") {
+      const op = appendRemoteReact(dir, { k: m.k, e: m.e, on: m.on });
+      if (op) phoneOps.push(op);
+      send({ t: "reactack", id: String(m.id ?? ""), ok: Boolean(op), ...(op ? {} : { msg: "반응을 저장하지 못했습니다" }) }, false);
+      reactTick(false);
     } else if (m?.t === "file") {
       const res = uploads.add(m);
       if (res) { if (!res.ok) log(`file ${res.fid}: ${res.msg}`); send({ t: "fileack", ...res }, false); }
@@ -525,8 +607,8 @@ async function run() {
         else res = await deliver({ ...(m.hub !== undefined ? { hub: m.hub } : { agent: m.agent, direct: m.direct === true, chan: String(m.chan ?? "") }), text: m.text, lines }, state, names).catch((e) => ({ ok: false, msg: String(e.message) }));
       }
       log(`reply to ${m.hub !== undefined ? `channel ${m.hub}` : m.agent}: ${res.ok ? "ok" : "failed"} (${res.msg})`);
-      if (res.ok) appendRemoteSent(dir, res.sent);
-      send({ t: "ack", id: String(m.id ?? ""), ok: res.ok, msg: res.msg }, false);
+      const rec = res.ok ? appendRemoteSent(dir, res.sent) : null;
+      send({ t: "ack", id: String(m.id ?? ""), ok: res.ok, msg: res.msg, ...(rec ? { sid: rec.id } : {}) }, false); // sid: the desk keys this message's reactions m:<sid>
     }
   };
 
@@ -550,6 +632,7 @@ async function run() {
       send({ t: "hello", at: Date.now() });
       for (const { r, live } of pending.splice(0)) send({ t: "rec", ...r }, true, live && shouldNotify(r)); // a phone that connects later gets these from the relay's buffer
       refresh(true);
+      reactTick(true); // the phone gets the person's emoji again after a reconnect
     };
     // Frames are opened one at a time in arrival order: decrypts run on a thread pool and may finish out of order, and the
     // channel's replay check (monotonic) would then drop the earlier frame. Handling is not awaited, so a slow reply does not hold up file chunks.
@@ -662,7 +745,7 @@ async function status(opts) {
   return 0;
 }
 
-module.exports = { Tail, State, Uploads, toRecord, liveState, stepOf, deliver, appendRemoteSent, configMoved, answerLine, loadNames, readChannels, readRoster, readLeaderNames, batches, cleanText, SAFE_TERM, SAFE_AGENT, CHUNK_MAX,
+module.exports = { appendRemoteReact, myReacts, rxOf, hubMeRx, readShared, Tail, State, Uploads, toRecord, liveState, stepOf, deliver, appendRemoteSent, configMoved, answerLine, loadNames, readChannels, readRoster, readLeaderNames, batches, cleanText, SAFE_TERM, SAFE_AGENT, CHUNK_MAX,
   shouldNotify, deskUrl, takeLock, releaseLock, lockHolder, plistXml, launchEnv, launchPaths, install, uninstall, status, LABEL };
 
 if (require.main === module) {

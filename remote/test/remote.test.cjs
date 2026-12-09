@@ -600,3 +600,41 @@ test("pwa: mentionOf picks one known leader, refuses two, ignores unknown names 
   assert.equal(mentionAt("a@b", 3), null);
   assert.equal(mentionAt("@lead-a 다음", 10), null);
 });
+
+test("reactions of the person: phone ops go to react.jsonl the desk reads; myReacts lays unapplied ops on the desk's list; rx keys", () => {
+  const desk = require("../../herdr/mods/inbox/inbox.cjs");
+  const dir = tmpDir();
+  const a = bridge.appendRemoteReact(dir, { k: "m:r-1", e: "👍", on: true }, 1000);
+  const b = bridge.appendRemoteReact(dir, { k: "m:r-1", e: "🎉", on: true }, 900); // an older clock still lands after a
+  assert.ok(a && b);
+  for (const bad of [{ k: "m:r-1", e: "🤖", on: true }, { k: "", e: "👍", on: true }, { k: "한글", e: "👍", on: true }, { k: "m:r-1", e: "👍", on: "yes" }, null]) assert.equal(bridge.appendRemoteReact(dir, bad), null);
+  const ops = desk.readRemoteReact(dir);
+  assert.deepEqual(ops.map((o) => [o.k, o.e, o.on]), [["m:r-1", "👍", true], ["m:r-1", "🎉", true]]);
+  assert.ok(ops[1].ms > ops[0].ms);
+  if (process.platform !== "win32") assert.equal(fs.statSync(path.join(dir, "remote", "react.jsonl")).mode & 0o777, 0o600);
+
+  // the desk applied up to the first op; the second is laid on top; an op at or below the mark is the desk's already
+  const sh = { "inbox.react": [{ k: "m:r-1", e: ["👍"], at: 1 }, { k: "abc", e: ["❤️", "🤖"], at: 1 }], "inbox.reactPhone": ops[0].ms };
+  assert.deepEqual(bridge.myReacts(sh, ops), { "m:r-1": ["👍", "🎉"], abc: ["❤️"] });
+  assert.deepEqual(bridge.myReacts(sh, [...ops, { ms: ops[1].ms + 1, k: "abc", e: "❤️", on: false }]), { "m:r-1": ["👍", "🎉"] });
+  assert.deepEqual(bridge.myReacts(null, []), {});
+  const { list, mark } = desk.reactApplyPhone(sh["inbox.react"], ops, sh["inbox.reactPhone"]);
+  assert.deepEqual(desk.reactMine(list)["m:r-1"].sort(), ["👍", "🎉"].sort());
+  assert.equal(mark, ops[1].ms);
+
+  // rx keys: what the desk's rxKey gives the same timeline entry; printable and short; unknown when the line cannot be placed
+  const RX = /^[\x21-\x7e]{1,80}$/, ts = "2026-12-01T10:00:00.000Z";
+  const rep = bridge.rxOf({ agent: "lead-a" }, "", { ts, kind: "verify" });
+  assert.equal(rep, desk.rxKey({ key: `l|lead-a|${ts}|verify` })); assert.ok(RX.test(rep));
+  assert.equal(bridge.rxOf({ agent: "lead-a" }, "", { ts: "x", kind: "verify" }), "");
+  const say = JSON.stringify({ ts, kind: "say", text: "네 알겠습니다" }), me = JSON.stringify({ ts, kind: "me", text: "이거 해줘" });
+  const ms = Date.parse(ts);
+  assert.equal(bridge.rxOf({ hub: "main" }, say, {}), desk.rxKey({ key: `po|${ms}|네 알겠습니다` }));
+  assert.equal(bridge.rxOf({ hub: "main" }, me, {}), desk.rxKey({ key: `me|${ms}|이거 해줘` }));
+  assert.equal(bridge.rxOf({ hub: "main" }, JSON.stringify({ ts, kind: "me", text: '<hc from="t1 lead-a">hi</hc>' }), {}), "");
+  // a typed hub line that is a phone send of the desk's list takes that record's id
+  const recs = [{ id: "r-9", po: "main", text: "이거 해줘", line: "이거 해줘", ms: ms - 500 }, { id: "r-8", po: "other", text: "이거 해줘", line: "이거 해줘", ms: ms - 500 }];
+  const got = bridge.hubMeRx({ ts, hub: "main", body: "이거 해줘" }, recs);
+  assert.ok(got === "" || got === "m:r-9");
+  assert.equal(bridge.hubMeRx({ ts, hub: "main", body: "다른 말" }, recs), "");
+});
