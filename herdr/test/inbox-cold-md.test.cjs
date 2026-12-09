@@ -15,15 +15,15 @@ const method = (name) => {
 };
 const NOW = 1_000_000_000_000;
 
-test("mdBuildOk: the first conversion of a draw always runs, the rest only within the draw budget", () => {
-  assert.equal(I.mdBuildOk(0, NOW - 500, NOW), true); // nothing converted yet: always, even far past the budget
-  assert.equal(I.mdBuildOk(1, NOW - 10, NOW), true);
-  assert.equal(I.mdBuildOk(1, NOW - I.DRAW_BUDGET_MS, NOW), false);
-  assert.equal(I.mdBuildOk(5, NOW - 500, NOW), false);
-  assert.equal(I.mdBuildOk(1, 0, NOW), true); // no draw open (a call outside render): no limit
-  assert.equal(I.mdBuildOk(undefined, NOW - 500, NOW), true);
-  assert.equal(I.mdBuildOk(2, NOW - 40, NOW, 50), true); // a different budget
-  for (const [b, o, n] of [[0, NOW - 99, NOW], [1, NOW - 5, NOW], [3, NOW - 31, NOW], [2, 0, NOW]]) assert.equal(I.mdBuildOk(b, o, n), I.roomBuildOk(b, o, n));
+test("mdBuildOk (#309): a conversion runs only while the draw is within MD_COLD_MS, the first one too", () => {
+  assert.equal(I.MD_COLD_MS < I.DRAW_BUDGET_MS, true, "cold conversions stop before the draw budget turns the view lite");
+  assert.equal(I.mdBuildOk(NOW - 5, NOW), true);
+  assert.equal(I.mdBuildOk(NOW - (I.MD_COLD_MS - 1), NOW), true);
+  assert.equal(I.mdBuildOk(NOW - I.MD_COLD_MS, NOW), false);
+  assert.equal(I.mdBuildOk(NOW - 500, NOW), false, "#309: a late draw converts nothing, not even its first bubble");
+  assert.equal(I.mdBuildOk(0, NOW), true); // no draw open (a call outside render, the warm-up): no limit
+  assert.equal(I.mdBuildOk(NOW - 40, NOW, 50), true); // a different limit
+  assert.equal(I.MD_WARM_MAX > 0 && I.MD_WARM_SLICE_MS > 0 && I.MD_WARM_SLICE_MS < I.RECOVER_MS, true, "one warm-up slice stays well under the host's time");
 });
 
 test("tlMemoHas: asks the memo without building anything", () => {
@@ -53,13 +53,14 @@ test("main.js (#305): md() falls back to plain text past the budget, asks for a 
   const md = method("md");
   assert.match(md, /const pv = this\.pillV;/);
   assert.match(md, /if \(this\.pillV\) \{ src = this\.pills\(src, this\.pillV\); this\.pillV = null; \}/, "the flag is consumed before the fallback decision");
-  assert.match(md, /if \(!tlMemoHas\("m", src\)\) \{\n\s+if \(mdBuildOk\(this\.mdN \?\? 0, this\.rOpen, Date\.now\(\)\)\) this\.mdN = \(this\.mdN \?\? 0\) \+ 1;/);
+  assert.match(md, /if \(!tlMemoHas\("m", src\)\) \{\n\s+if \(mdBuildOk\(this\.rOpen, Date\.now\(\)\)\) this\.mdN = \(this\.mdN \?\? 0\) \+ 1;/);
+  assert.match(md, /const q = \(this\.mdWarmQ \?\?= new Set\(\)\);\n\s+if \(q\.size < MD_WARM_MAX\) q\.add\(src\);/, "#309: the bubble left out is queued for the warm-up (bounded)");
   assert.match(md, /this\.mdLag = \(this\.mdLag \?\? 0\) \+ 1;/);
   assert.match(md, /this\.dirty = true; this\.dirtyWhy \|\|= "md-lag";/);
   assert.match(md, /return this\.text\(id, mdColdHtml\(plain\)\);/);
   assert.ok(md.indexOf("mdColdHtml") < md.indexOf("mdBlocks(mdText(src))"), "the fallback returns before any conversion");
   assert.match(method("text"), /html = wellFormed\(html\)/, "the fallback goes through text(), which keeps the lone-surrogate guard");
-  assert.match(src, /const mdBuildOk = \(built, open, now, ms = DRAW_BUDGET_MS\) => !\(Number\(built\) >= 1\) \|\| !overBudget\(open, now, ms\);/);
+  assert.match(src, /const MD_COLD_MS = 20, MD_WARM_MAX = 40, MD_WARM_SLICE_MS = 8;\nconst mdBuildOk = \(open, now, ms = MD_COLD_MS\) => !overBudget\(open, now, ms\);/);
   assert.match(src, /const tlMemoHas = \(kind, v\) => tlMemo\.get\(kind\)\?\.has\(String\(v \?\? ""\)\) === true;/);
 });
 
@@ -88,4 +89,15 @@ test("#305 pill options: made once per name list, not per message or draw (#304 
   assert.match(opt, /sigs\.get\(sig\)/); // same names and labels in a new list: the converted pills stay
   const pn = method("pillNames");
   assert.match(pn, /terms \? "pillMemo" : "pillMemo0"/); // with and without the view: one memo each
+});
+
+test("main.js (#309): after a draw the queued bubbles are converted in short slices outside any draw, then one redraw is asked for", () => {
+  assert.match(method("render"), /if \(this\.mdWarmQ\?\.size\) this\.mdWarm\(cx\);\n\s+return out;/);
+  const w = method("mdWarm");
+  assert.match(w, /if \(this\.mdWarmOn\) return;/, "one warm-up at a time");
+  assert.match(w, /if \(this\.rOpen\) \{ this\.mdWarmOn = false; return; \}/, "never inside a draw");
+  assert.match(w, /q\.delete\(src\); try \{ mdText\(src\); \} catch \{\} if \(Date\.now\(\) - t0 >= MD_WARM_SLICE_MS\) break;/);
+  assert.match(w, /\(c \?\? cx\)\.timer\.after\(0, tick\)/, "the rest goes on in the next tick");
+  assert.match(w, /this\.ask\(c \?\? cx, "md-warm"\)/);
+  assert.match(src, /render cut off: .*md=\$\{this\.mdN \?\? 0\} lag=\$\{this\.mdLag \?\? 0\}, last step=/, "the cut line says how many conversions the cut draw ran");
 });
