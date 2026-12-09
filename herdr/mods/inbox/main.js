@@ -7675,7 +7675,7 @@ export default class Inbox extends View {
     return { rows, sel, chans, total, inbox, agents, kept, keptCh, nKept, archOpen: nKept > 0 && (this.archOpen || kept.some((x) => x.id === v.pick) || keptCh.some((c) => c.id === sel?.id)) };
   }
   navBadges(t, st) { return this.roomBadges(t, st); }
-  // #257: the channel row's remote mark: the same accent text as a room's "원격" (roomRemote), in front of the badges; none unless its PO has remote on.
+  // #257: the channel row's remote mark: the same accent text as a room's "원격" (roomRemote), after the badges, at the row's right end (#268); none unless its PO has remote on.
   navRemote(t, st) { return st.remote ? [div().flex_none().text_size(fz(10)).text_color(t.working).tooltip("원격 연결 켜짐").child("원격")] : []; }
   // The sidebar's title row (the main screen has no top bar: its title, the waiting count, refresh and "터미널 모드" live here). `slim` = icons only.
   navTitle(t, v, slim) {
@@ -7696,7 +7696,7 @@ export default class Inbox extends View {
     const chanRow = (c, st, gone, extra = {}) => {
       const on = sec === "channel" && f.sel?.id === c.id;
       return this.navRow(t, {
-        id: `ch-${c.id}`, on, faded: st.off, icon: OWN("hash"), title: c.name, click: (cx) => this.openChannel(c, cx), badges: [...this.navRemote(t, st), ...this.navBadges(t, st)], ...extra,
+        id: `ch-${c.id}`, on, faded: st.off, icon: OWN("hash"), title: c.name, click: (cx) => this.openChannel(c, cx), badges: [...this.navBadges(t, st), ...this.navRemote(t, st)], ...extra,
         sub: gone ? this.tag(t, "스페이스 연결 안 됨", "dim") : null, menu: (cx) => this.openChMenu(c, cx),
         tip: `# ${c.name}${c.desc ? `\n${c.desc}` : ""}${c.po ? ` · po=${c.po}` : " · 중재자 없음"}${st.remote ? " · 원격 연결 켜짐" : ""}${gone ? " · 스페이스가 열려 있지 않습니다(기록은 그대로 있습니다)" : ""}`,
       });
@@ -7762,7 +7762,7 @@ export default class Inbox extends View {
       .children(f.chans.map(({ c, st, gone }) => this.navCell(t, {
         id: `ch-${c.id}`, on: sec === "channel" && f.sel?.id === c.id, faded: st.off, title: c.name, letter: initial(c.name), color: st.off ? t.dim : tint(t, c.id),
         tip: `# ${c.name}${c.desc ? `\n${c.desc}` : ""}${c.po ? ` · po=${c.po}` : " · 중재자 없음"}${st.remote ? " · 원격 연결 켜짐" : ""}${gone ? " · 스페이스 연결 안 됨" : ""}\n우클릭: 편집`, click: (cx) => this.openChannel(c, cx), menu: (cx) => this.openChEdit(c, cx),
-        badges: [...(gone ? [div().flex_none().text_size(fz(10)).text_color(t.dim).child("!")] : []), ...this.navRemote(t, st), ...this.navBadges(t, st)] })))
+        badges: [...(gone ? [div().flex_none().text_size(fz(10)).text_color(t.dim).child("!")] : []), ...this.navBadges(t, st), ...this.navRemote(t, st)] })))
       .when(f.nKept > 0, (el) => el.child(this.archiveBar(t, { n: f.nKept, open: f.archOpen }, "slim")))
       .when(f.archOpen, (el) => el.children(f.keptCh.map((c) => this.navCell(t, { id: `archch-${c.id}`, on: sec === "channel" && f.sel?.id === c.id, faded: true, title: c.name, letter: initial(c.name), color: t.dim,
         tip: `보관한 채널 · ${c.name}${c.desc ? `\n${c.desc}` : ""}\n우클릭: 편집`, click: (cx) => this.openChannel(c, cx), menu: (cx) => this.openChEdit(c, cx) }))))
