@@ -88,3 +88,24 @@ test("#235 pillRepos: every linked repo once, first seen first", () => {
   assert.deepEqual(I.pillRepos(["https://github.com/o/r/pull/1", "https://github.com/a/b/issues/2", "https://github.com/o/r/issues/3", null, "x"]), ["o/r", "a/b"]);
   assert.deepEqual(I.pillRepos(undefined), []);
 });
+
+test("#304 chatPills: label shows the display name for a bare name; the mention span covers the label (UTF-16)", () => {
+  const label = (n) => (n === "lead-x" ? "엑스 🤖" : "");
+  const src = "lead-x 가 t1kt 에서";
+  const r = I.chatPills(src, { names: ["lead-x"], label });
+  assert.equal(r.s, "`🤖 엑스 🤖` 가 `t1kt` 에서");
+  const m = r.spans.find((x) => x.kind === "mention");
+  assert.equal(r.s.slice(m.start, m.end), "엑스 🤖");
+  const t = r.spans.find((x) => x.kind === "term");
+  assert.equal(r.s.slice(t.start, t.end), "t1kt");
+});
+
+test("#304 chatPills: empty label falls back to the hc name, backticks are stripped, no label is unchanged; mentionPills output stays a pill", () => {
+  assert.equal(I.chatPills("lead-x", { names: ["lead-x"], label: () => "" }).s, "`🤖 lead-x`");
+  assert.equal(I.chatPills("lead-x", { names: ["lead-x"], label: () => "a`b" }).s, "`🤖 a b`");
+  assert.deepEqual(I.chatPills("lead-x", { names: ["lead-x"] }), I.chatPills("lead-x", { names: ["lead-x"], label: undefined }));
+  const md = I.mentionPills("@lead-x t1kt", ["lead-x"], () => "엑스");
+  const r = I.chatPills(md, { names: ["lead-x"], label: () => "엑스" });
+  assert.equal(r.s, "`🤖 엑스` `t1kt`");
+  assert.deepEqual(r.spans.map((x) => x.kind), ["mention", "term"]);
+});
