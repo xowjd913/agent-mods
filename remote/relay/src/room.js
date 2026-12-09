@@ -98,9 +98,10 @@ export class Room {
   async dropSub(endpoint) { if (typeof endpoint !== "string" || endpoint.length > 500) return false; await this.storage.delete(await subKey(endpoint)); return true; }
 }
 
-// seen: ms of the last time the desk was known alive (or null); why: null | "stop" (the bridge said bye) | "lost" (gone silent or dropped).
+// seen: ms of the last time the desk was known alive (or null); why: null | "stop" (the bridge said bye) | "lost" (gone silent or dropped)
+// | "moved" (the Mac was paired again with a new link: this room will not come back).
 export const presence = (desk, seen = null, why = null) =>
-  JSON.stringify({ type: "presence", desk: Boolean(desk), seen: Number.isFinite(seen) ? seen : null, why: !desk && (why === "stop" || why === "lost") ? why : null });
+  JSON.stringify({ type: "presence", desk: Boolean(desk), seen: Number.isFinite(seen) ? seen : null, why: !desk && (why === "stop" || why === "lost" || why === "moved") ? why : null });
 
 // ---- Web Push (RFC 8030 + VAPID RFC 8292), empty payload: the push only wakes the phone; it learns nothing from the relay ----
 export async function importVapidKey(jwk) {

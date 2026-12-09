@@ -211,3 +211,50 @@ svg { fill: none; stroke: currentColor; stroke-width: 2; stroke-linecap: round; 
 .lchip { max-width: 70vw; min-width: 0; } .lchip .nm { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; min-width: 0; }
 .thread { max-width: 100%; min-width: 0; } .thread b { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; min-width: 0; }
 .mh b { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; min-width: 0; } .mh time { flex: none; }
+/* connection pill: tappable, and its text may carry "· 3분 전", so it is cut with an ellipsis */
+.conn { flex: 0 1 auto; min-width: 0; max-width: 48%; } .conn i { flex: none; } .conn:active { background: var(--hover); }
+#connText { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.cinfo { padding: 2px 20px 10px; font-size: 14.5px; }
+.cinfo .conn { display: inline-flex; max-width: 100%; font-size: 13px; margin-bottom: 6px; }
+.cinfo p { margin: 6px 0; } .cinfo p.mut { color: var(--mut); font-size: 13px; }
+.cinfo code { font-family: var(--mono); font-size: .87em; background: var(--code); padding: 1px 5px; border-radius: 5px; overflow-wrap: anywhere; }
+.cinfo > b { display: block; font-size: 16px; margin: 4px 0 2px; }
+.addp { display: flex; flex-direction: column; gap: 10px; margin-top: 12px; text-align: center; }
+.addp .or { font-size: 12px; color: var(--mut); }
+.shead { padding: 6px 20px 8px; font-size: 13px; color: var(--mut); }
+.shead b { color: var(--fg); }
+
+/* ---- desktop switcher (two or more Macs) ---- */
+.desks { display: flex; gap: 8px; overflow-x: auto; padding: 10px 12px 2px; scrollbar-width: none; -webkit-overflow-scrolling: touch; }
+.desks::-webkit-scrollbar { display: none; }
+.dchip { flex: none; display: inline-flex; align-items: center; gap: 6px; max-width: 45%; padding: 6px 11px; border-radius: 99px;
+  border: 1px solid var(--line); background: var(--bg2); font-size: 13.5px; color: var(--mut); }
+.dchip:active { background: var(--hover); }
+.dchip.cur { background: var(--acc); border-color: var(--acc); color: var(--acc-fg); font-weight: 650; }
+.dchip .nm { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.cdot { flex: none; width: 7px; height: 7px; border-radius: 50%; background: var(--warn); }
+.cdot.on { background: var(--ok); } .cdot.off { background: var(--bad); } .cdot.wait { animation: blink 1.2s infinite; }
+.badge.wait { background: var(--warn); min-width: 18px; height: 18px; font-size: 10.5px; }
+.udot { flex: none; width: 7px; height: 7px; border-radius: 50%; background: var(--blue); }
+.dchip.cur .udot { background: var(--acc-fg); }
+/* failed message actions */
+.retry { display: flex; justify-content: flex-end; gap: 14px; padding: 2px 14px 0 60px; }
+.linkish.bad { color: var(--bad); }
+/* "새 메시지 ↓" floats just above the composer */
+#composer { position: relative; }
+#newpill { position: absolute; left: 50%; bottom: calc(100% + 10px); transform: translateX(-50%); z-index: 3; white-space: nowrap;
+  padding: 6px 14px; border-radius: 99px; background: var(--acc); color: var(--acc-fg); font-size: 13px; font-weight: 700; box-shadow: var(--shadow); }
+/* long reports: fold actions and the full-screen reader */
+.fold-acts { display: flex; gap: 16px; }
+.reader { position: fixed; inset: 0; z-index: 25; background: var(--bg); display: flex; flex-direction: column; animation: fade .15s; }
+.rbar { flex: none; display: flex; align-items: center; gap: 8px; min-height: 52px; border-bottom: 1px solid var(--line);
+  padding: calc(env(safe-area-inset-top) + 6px) calc(env(safe-area-inset-right) + 8px) 6px calc(env(safe-area-inset-left) + 16px); }
+.rbar .ttl { padding-left: 0; } .rbar .ttl > b { display: block; font-size: 16.5px; font-weight: 750; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.rsub { display: flex; align-items: center; gap: 6px; font-size: 12px; color: var(--mut); white-space: nowrap; overflow: hidden; }
+.rsub span:last-child { overflow: hidden; text-overflow: ellipsis; min-width: 0; }
+.rbar .icon-btn { font-size: 18px; color: var(--mut); }
+.rbody { flex: 1; min-height: 0; overflow-y: auto; overscroll-behavior: contain; -webkit-overflow-scrolling: touch; font-size: 15px;
+  padding: 14px calc(env(safe-area-inset-right) + 16px) calc(env(safe-area-inset-bottom) + 28px) calc(env(safe-area-inset-left) + 16px); }
+/* code blocks keep their lines and scroll sideways, in cards and in the reader */
+.md pre { white-space: pre; overflow-x: auto; overflow-wrap: normal; word-break: normal; max-width: 100%; -webkit-overflow-scrolling: touch; }
+.md pre code { white-space: pre; overflow-wrap: normal; }

@@ -288,6 +288,8 @@ function appendRemoteSent(dir, s, now = Date.now()) {
 
 // ---- pairing / running ----------------------------------------------------------------------------------------------------------
 async function loadCrypto() { return import(pathToFileURL(path.join(__dirname, "..", "pwa", "crypto.js")).href); }
+// true when the config on disk now names another relay, room or key than the one this process runs with (a missing or broken file is not a move).
+const configMoved = (a, b) => Boolean(b?.host && b.room && b.key) && (a.host !== b.host || a.room !== b.room || a.key !== b.key);
 const readConfig = (file = CONFIG) => { try { return JSON.parse(fs.readFileSync(file, "utf8")); } catch { return null; } };
 const writeConfig = (cfg, file = CONFIG) => { fs.writeFileSync(file, JSON.stringify(cfg, null, 2) + "\n", { mode: 0o600 }); try { fs.chmodSync(file, 0o600); } catch {} };
 const cleanHost = (h) => String(h ?? "").replace(/^[a-z]+:\/\//i, "").replace(/\/.*$/, "");
@@ -357,7 +359,7 @@ async function run() {
   if (!cfg?.host || !cfg.room || !cfg.key) { console.error("페어링이 안 되어 있습니다. 먼저: node bridge.cjs pair --host <host>"); process.exit(2); }
   const c = await loadCrypto();
   const lockFile = `${CONFIG}.lock`;
-  let ws = null, tries = 0, timer = null, beat = null, stopping = false;
+  let ws = null, tries = 0, timer = null, beat = null, stopping = false, unopened = 0, hinted = false;
   const stop = (sig) => {
     if (stopping) process.exit(0);
     stopping = true; clearTimeout(timer); clearInterval(beat); log(`${sig}: stopping`);
@@ -437,7 +439,7 @@ async function run() {
     if (stopping) return;
     const sock = new WebSocket(url);
     ws = sock;
-    let heard = Date.now(), pinged = Date.now();
+    let heard = Date.now(), pinged = Date.now(), opened = false;
     clearInterval(beat);
     beat = setInterval(() => {
       const now = Date.now();
@@ -445,7 +447,7 @@ async function run() {
       if (sock.readyState === 1 && now - pinged >= PING_MS) { pinged = now; try { sock.send("ping"); } catch {} }
     }, 5000);
     sock.onopen = () => {
-      heard = Date.now(); tries = 0; log("connected");
+      heard = Date.now(); tries = 0; unopened = 0; opened = true; log("connected");
       send({ t: "hello", at: Date.now() });
       for (const { r, live } of pending.splice(0)) send({ t: "rec", ...r }, true, live && shouldNotify(r)); // a phone that connects later gets these from the relay's buffer
       refresh(true);
@@ -462,6 +464,10 @@ async function run() {
     sock.onclose = (ev) => {
       clearInterval(beat); if (ws === sock) ws = null;
       if (stopping) return;
+      // `pair` ran on this Mac (new room or key): this process still holds the old ones. Exit so launchd (KeepAlive) starts it again with the new config.
+      if (configMoved(cfg, readConfig())) { log("paired again with a new link: stopping so the bridge restarts with it (run `node bridge.cjs run` again if it is not installed)"); stopping = true; process.exit(0); }
+      // A refused desk token (HTTP 403) only shows up as a close before open (1006), like a network failure: say it once after a few in a row.
+      if (!opened && ++unopened >= 3 && !hinted) { hinted = true; log("the relay keeps refusing the connection before it opens. If the network is fine, the desk token may have been refused: run `node bridge.cjs pair --host <host>` again"); }
       const replaced = ev?.reason === "replaced"; // another desk took the room: do not fight over it
       const wait = replaced ? REPLACED_WAIT_MS : Math.min(30000, 1000 * 2 ** Math.min(tries++, 5)) + Math.random() * 500;
       log(`${replaced ? "replaced by another desk" : `disconnected${ev?.code ? ` (${ev.code}${ev.reason ? ` ${ev.reason}` : ""})` : ""}`}, retry in ${Math.round(wait / 1000)}s`);
@@ -557,7 +563,7 @@ async function status(opts) {
   return 0;
 }
 
-module.exports = { Tail, State, Uploads, toRecord, deliver, appendRemoteSent, answerLine, loadNames, readChannels, readRoster, readLeaderNames, batches, cleanText, SAFE_TERM, SAFE_AGENT, CHUNK_MAX,
+module.exports = { Tail, State, Uploads, toRecord, deliver, appendRemoteSent, configMoved, answerLine, loadNames, readChannels, readRoster, readLeaderNames, batches, cleanText, SAFE_TERM, SAFE_AGENT, CHUNK_MAX,
   shouldNotify, deskUrl, takeLock, releaseLock, lockHolder, plistXml, launchEnv, launchPaths, install, uninstall, status, LABEL };
 
 if (require.main === module) {

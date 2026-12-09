@@ -1,6 +1,7 @@
 // Phone side of Herdr 원격: the same channels → conversation → leader threads as the desk's conversation mode, over the encrypted relay.
 // Text from reports is never parsed as HTML: everything is built with DOM nodes and textContent.
 import { Channel, importKey, randomId, ROOM_RE, KEY_RE } from "./crypto.js";
+import { pairSays } from "./chat.js";
 
 // ---- small helpers ----------------------------------------------------------------------------------------------------------
 const $ = (id) => document.getElementById(id);
@@ -28,10 +29,15 @@ const ago = (t) => {
   if (s < 86400 * 2) return "어제";
   return new Date(t).toLocaleDateString("ko-KR", { month: "numeric", day: "numeric" });
 };
+// "3분 전" style, for how long the desk has been away.
+const since = (t) => {
+  const s = Math.max(0, (Date.now() - t) / 1000);
+  return s < 60 ? "방금" : s < 3600 ? `${Math.floor(s / 60)}분 전` : s < 86400 ? `${Math.floor(s / 3600)}시간 전` : `${Math.floor(s / 86400)}일 전`;
+};
 const load = (k, d) => { try { const v = JSON.parse(localStorage.getItem(k)); return v ?? d; } catch { return d; } };
 const save = (k, v) => { try { localStorage.setItem(k, JSON.stringify(v)); return true; } catch { return false; } };
 // A leader's shown name: the desk's session name (the one its @ menu tags, sent in meta.names), else the hc name without "lead-".
-const short = (name) => S.meta?.names?.[name] || String(name).replace(/^lead-/, "");
+const short = (name) => A.meta?.names?.[name] || String(name).replace(/^lead-/, "");
 const hue = (s) => { let x = 0; for (const c of String(s)) x = (x * 31 + c.charCodeAt(0)) >>> 0; return x % 360; };
 const oneLine = (s, n = 90) => String(s ?? "").replace(/\[(image|file): [^\]]*\]/g, (_, k) => (k === "image" ? "📷 사진" : "📎 파일")).replace(/[#*`>]/g, "").replace(/\s+/g, " ").trim().slice(0, n);
 
@@ -42,46 +48,98 @@ const ATTACH_RE = /^\[(image|file): (.+?) — open it with the Read tool\]$/;
 const PLAIN_TITLE = /^(결정 필요|확인 요청|최종 확인 요청|완료|시작|멈춤|재개|자동 전달|알림)$/;
 
 // ---- state ------------------------------------------------------------------------------------------------------------------
-const K = { pair: "herdr-remote", recs: "herdr-remote-recs", mine: "herdr-remote-mine", seen: "herdr-remote-seen", meta: "herdr-remote-meta", hide: "herdr-remote-install-hidden", first: "herdr-remote-first" };
-const S = {
-  recs: [], keys: new Set(), meta: load(K.meta, { channels: [], roster: {} }), mine: load(K.mine, []), seen: load(K.seen, {}),
-  first: load(K.first, 0), linked: false, desk: false, view: { type: "home" }, draft: {}, files: [],
-};
-if (!S.first) { S.first = Date.now(); save(K.first, S.first); }
-for (const m of S.mine) if (/중$/.test(m.status ?? "")) { m.status = "응답 없음"; m.failed = true; } // the page was closed while sending
+// Several desktops (one Mac each) can be paired. Each has its own relay room, key and connection; the screen shows one at a time (A).
+// Global keys: the pairing list and the active room. Per-desktop data lives under "<key>:<room>".
+const K = { pairs: "herdr-remote-pairs", active: "herdr-remote-active", hide: "herdr-remote-install-hidden",
+  recs: "herdr-remote-recs", mine: "herdr-remote-mine", seen: "herdr-remote-seen", meta: "herdr-remote-meta", first: "herdr-remote-first" };
+const OLD_PAIR = "herdr-remote"; // the single pairing of earlier versions
+const PER = ["recs", "mine", "seen", "meta", "first"];
+const dk = (d, name) => `${K[name]}:${d.r}`;
+const S = { view: { type: "home" }, files: [], pushOn: false, desks: [] };
+let A = null; // the desktop on screen
+// The files of a sent message stay in memory (never in storage) so a failed message can upload them again.
+const FILES = new WeakMap();
+
+// Earlier versions kept one pairing and unsuffixed data keys: move them under the room once, without losing history.
+// Safe to run again after an interruption: a key already moved is simply absent.
+function migrate() {
+  if (localStorage.getItem(K.pairs) !== null) return;
+  const old = load(OLD_PAIR, null);
+  if (!old || !ROOM_RE.test(old.r) || !KEY_RE.test(old.k)) return;
+  for (const name of PER) {
+    const v = localStorage.getItem(K[name]);
+    if (v === null) continue;
+    localStorage.removeItem(K[name]); // removed first so a full quota still has room for the copy
+    try { localStorage.setItem(`${K[name]}:${old.r}`, v); } catch { try { localStorage.setItem(K[name], v); } catch {} }
+  }
+  if (save(K.pairs, [{ r: old.r, k: old.k, name: "", n: 1 }])) { save(K.active, old.r); localStorage.removeItem(OLD_PAIR); }
+}
+const loadPairs = () => { const a = load(K.pairs, []); return Array.isArray(a) ? a.filter((p) => p && ROOM_RE.test(p.r) && KEY_RE.test(p.k)) : []; };
+// A link opened again updates the key of its room; a new room gets the lowest free number for its default name.
+function addPair(p) {
+  const list = loadPairs(), x = list.find((q) => q.r === p.r);
+  if (x) x.k = p.k;
+  else { let n = 1; while (list.some((q) => q.n === n)) n++; list.push({ r: p.r, k: p.k, name: "", n }); }
+  save(K.pairs, list); save(K.active, p.r);
+}
+const savePairs = () => save(K.pairs, S.desks.map((d) => d.p));
+// Shown name: the one the person gave, else the Mac's host name from the bridge (newer bridges), else "데스크톱 N".
+// Two Macs with the same host name (or name) get " 2", " 3" after the first, in list order, so the chips stay apart.
+const baseLabel = (d) => d.p.name || d.meta.host || `데스크톱 ${d.p.n || S.desks.indexOf(d) + 1}`;
+function label(d) {
+  const b = baseLabel(d), same = S.desks.filter((x) => baseLabel(x) === b);
+  return same.length > 1 && same.indexOf(d) > 0 ? `${b} ${same.indexOf(d) + 1}` : b;
+}
+
+function makeDesk(p) {
+  const d = {
+    p, r: p.r, recs: [], keys: new Set(), draft: {},
+    meta: load(`${K.meta}:${p.r}`, { channels: [], roster: {} }), mine: load(`${K.mine}:${p.r}`, []), seen: load(`${K.seen}:${p.r}`, {}), first: load(`${K.first}:${p.r}`, 0),
+    linked: false, desk: false,
+    // relay presence details: seenDesk = last time the desk was alive (undefined: an older relay that does not say), why = "stop" | "lost" | "moved" | null
+    seenDesk: undefined, why: null,
+    // connection: socket, encrypted channel (one per desktop, frames sealed and opened in order), replies awaited by "<t>:<id>"
+    ws: null, ch: null, chain: Promise.resolve(), waiters: new Map(), tries: 0, pongs: false, closed: false, persistT: null,
+    reconnect: null, wake: null, stop: null,
+  };
+  if (!d.first) { d.first = Date.now(); save(dk(d, "first"), d.first); }
+  if (!Array.isArray(d.mine)) d.mine = [];
+  for (const m of d.mine) if (/중$/.test(m.status ?? "")) { m.status = "응답 없음"; m.failed = true; } // the page was closed while sending
+  addRecs(d, load(dk(d, "recs"), []));
+  return d;
+}
 
 const recKey = (r) => `${r.agent}|${r.ts}|${r.kind}|${r.pid ?? ""}|${r.to ?? ""}|${(r.title ?? "").length}|${(r.body ?? "").length}`;
-function addRecs(list) {
+function addRecs(d, list) {
   let added = 0;
   for (const m of list) {
     if (!m || typeof m.agent !== "string" || !m.rec || typeof m.rec !== "object" || (m.file !== "po" && m.file !== "agent")) continue;
     const r = { ...m.rec, agent: m.agent, file: m.file, at: ms(m.rec.ts) };
     const k = recKey(r);
-    if (S.keys.has(k)) continue;
-    S.keys.add(k); S.recs.push(r); added++;
+    if (d.keys.has(k)) continue;
+    d.keys.add(k); d.recs.push(r); added++;
   }
-  if (added) { S.recs.sort((a, b) => a.at - b.at); if (S.recs.length > 1500) S.recs.splice(0, S.recs.length - 1500); persistSoon(); }
+  if (added) { d.recs.sort((a, b) => a.at - b.at); if (d.recs.length > 1500) d.recs.splice(0, d.recs.length - 1500); persistSoon(d); }
   return added;
 }
-let persistT = null;
-function persistSoon() {
-  clearTimeout(persistT);
-  persistT = setTimeout(() => {
+function persistSoon(d) {
+  if (d.closed) return; // a removed desktop must not write its data back
+  clearTimeout(d.persistT);
+  d.persistT = setTimeout(() => {
     // sent messages first, so the record cache below can never crowd them out of the storage quota
-    S.mine = S.mine.slice(-200);
+    d.mine = d.mine.slice(-200);
     // keep picture thumbnails only on the newest 30 messages so local storage stays small
-    S.mine.slice(0, -30).forEach((m) => m.files?.forEach((f) => delete f.thumb));
-    if (!save(K.mine, S.mine)) { S.mine.forEach((m) => m.files?.forEach((f) => delete f.thumb)); save(K.mine, S.mine); }
-    let keep = S.recs.slice(-400).map(({ agent, file, at, ...rec }) => ({ agent, file, rec: { ...rec, body: rec.body?.slice(0, 4000) } }));
-    while (keep.length && !save(K.recs, keep)) keep = keep.slice(Math.floor(keep.length / 2));
+    d.mine.slice(0, -30).forEach((m) => m.files?.forEach((f) => delete f.thumb));
+    if (!save(dk(d, "mine"), d.mine)) { d.mine.forEach((m) => m.files?.forEach((f) => delete f.thumb)); save(dk(d, "mine"), d.mine); }
+    let keep = d.recs.slice(-400).map(({ agent, file, at, ...rec }) => ({ agent, file, rec: { ...rec, body: rec.body?.slice(0, 4000) } }));
+    while (keep.length && !save(dk(d, "recs"), keep)) keep = keep.slice(Math.floor(keep.length / 2));
   }, 400);
 }
-addRecs(load(K.recs, []));
 
-// Channels, leaders and who is waiting, derived from the records on each render (a few hundred records: cheap).
-function derive() {
+// Channels, leaders and who is waiting, derived from a desktop's records on each render (a few hundred records: cheap).
+function derive(d = A) {
   const channels = new Map(), byPo = new Map();
-  for (const c of S.meta.channels ?? []) { const x = { ...c, hub: c.po, leaders: new Set(), last: null }; channels.set(c.id, x); byPo.set(c.po, x); }
+  for (const c of d.meta.channels ?? []) { const x = { ...c, hub: c.po, leaders: new Set(), last: null }; channels.set(c.id, x); byPo.set(c.po, x); }
   const hubChan = (po) => {
     let c = byPo.get(po);
     if (!c) { c = { id: po, name: po, hub: po, po, leaders: new Set(), last: null, guess: true }; channels.set(po, c); byPo.set(po, c); }
@@ -89,7 +147,7 @@ function derive() {
   };
   const leaders = new Map(), hubs = new Map();
   const leader = (name) => { let L = leaders.get(name); if (!L) leaders.set(name, (L = { name, recs: [], chan: null, open: null, last: null })); return L; };
-  for (const r of S.recs) {
+  for (const r of d.recs) {
     if (r.file === "po") {
       const po = r.agent.slice(3), c = hubChan(po);
       (hubs.get(po) ?? hubs.set(po, []).get(po)).push(r);
@@ -104,18 +162,43 @@ function derive() {
     if (c) { L.chan = c.id; c.leaders.add(r.agent); }
     if (r.kind === "decision" || r.kind === "verify") L.open = r; else if (r.kind === "answered") L.open = null;
   }
-  for (const name of Object.keys(S.meta.roster ?? {})) leader(name);
+  for (const name of Object.keys(d.meta.roster ?? {})) leader(name);
   for (const c of channels.values()) for (const n of c.leaders) { const r = leaders.get(n)?.last; if (r && (!c.last || r.at > c.last.at)) c.last = r; }
-  return { channels, leaders, hubs };
+  const ans = new Map(), hcSays = new Map(), placed = new Set();
+  for (const hub of hubs.values()) {
+    const p = pairSays(hub);
+    for (const [say, me] of p.ans) { (ans.get(me) ?? ans.set(me, []).get(me)).push(say); placed.add(say); }
+    // a reply to a leader's <hc> goes to that leader's thread when it is a leader of this desktop (a bare terminal id stays in the channel)
+    for (const [say, from] of p.hcFrom) if (leaders.get(from)?.recs.length) { (hcSays.get(from) ?? hcSays.set(from, []).get(from)).push(say); placed.add(say); }
+  }
+  return { channels, leaders, hubs, ans, hcSays, placed };
 }
-const statusOf = (name) => S.meta.roster?.[name] ?? "";
-const seenAt = (key) => Math.max(S.seen[key] ?? 0, S.first);
-function markSeen(key) { S.seen[key] = Date.now(); save(K.seen, S.seen); }
-const unreadLeader = (L) => L.recs.filter((r) => r.at > seenAt(`ag:${L.name}`) && r.kind !== "answered").length;
-function unreadChan(c, D) {
-  const since = seenAt(`ch:${c.id}`);
+// Leaders with an open decision or verify from the last 7 days: the home "답 기다림" list and the app badge.
+const waitingOf = (D) => [...D.leaders.values()].filter((L) => L.open && Date.now() - L.open.at < 7 * 86400e3).sort((a, b) => b.open.at - a.open.at);
+const waitN = (d) => waitingOf(derive(d)).length;
+let badgeN = -1;
+// The app badge counts what waits on every desktop.
+function appBadge() {
+  const n = S.desks.reduce((s, d) => s + waitN(d), 0);
+  if (n === badgeN || !("setAppBadge" in navigator)) return;
+  badgeN = n;
+  try { (n ? navigator.setAppBadge(n) : navigator.clearAppBadge()).catch(() => {}); } catch {}
+}
+const statusOf = (name) => A.meta.roster?.[name] ?? "";
+const seenAt = (key, d = A) => Math.max(d.seen[key] ?? 0, d.first);
+function markSeen(key) { A.seen[key] = Date.now(); save(dk(A, "seen"), A.seen); }
+const unreadLeader = (L, d = A) => L.recs.filter((r) => r.at > seenAt(`ag:${L.name}`, d) && r.kind !== "answered").length;
+function unreadChan(c, D, d = A) {
+  const since = seenAt(`ch:${c.id}`, d);
   let n = (D.hubs.get(c.hub) ?? []).filter((r) => r.kind === "say" && r.at > since).length;
-  for (const name of c.leaders) { const L = D.leaders.get(name); if (L) n += L.recs.filter((r) => r.at > Math.max(since, seenAt(`ag:${name}`)) && r.kind !== "answered").length; }
+  for (const name of c.leaders) { const L = D.leaders.get(name); if (L) n += L.recs.filter((r) => r.at > Math.max(since, seenAt(`ag:${name}`, d)) && r.kind !== "answered").length; }
+  return n;
+}
+// Everything unread on a desktop: its channels plus the leaders outside any channel (the switcher's dot).
+function unreadAll(d, D) {
+  let n = 0;
+  for (const c of D.channels.values()) n += unreadChan(c, D, d);
+  for (const L of D.leaders.values()) if (!L.chan) n += unreadLeader(L, d);
   return n;
 }
 
@@ -178,13 +261,28 @@ function attachChip(kind, p) {
   const name = kind === "image" ? "사진" : String(p).split("/").pop().replace(/^[0-9a-f]{8}-/, "");
   return h("span", "att", kind === "image" ? "📷 " : "📎 ", name);
 }
-function foldable(node, text) {
+function foldable(node, text, full) {
   const s = String(text ?? "");
   if (s.length <= 420 && s.split("\n").length <= 9) return node;
   node.classList.add("fold");
   const more = h("button", "more", "더 보기");
   more.onclick = () => { const open = node.classList.toggle("open"); more.textContent = open ? "접기" : "더 보기"; };
-  return h("div", "", node, more);
+  const acts = h("div", "fold-acts", more);
+  if (full) { const b = h("button", "more", "전체 보기"); b.onclick = full; acts.append(b); }
+  return h("div", "", node, acts);
+}
+// Full-screen reader for a long report. It takes a history entry, so the back gesture closes it.
+let readerEl = null;
+const closeReader = () => { readerEl?.remove(); readerEl = null; };
+function openReader({ label, at, kind, title, body }) {
+  closeReader();
+  const x = h("button", "icon-btn", "✕"); x.setAttribute("aria-label", "닫기");
+  x.onclick = () => (history.state?.reader ? history.back() : closeReader());
+  readerEl = h("div", "reader",
+    h("div", "rbar", h("div", "ttl", h("b", "", title || KIND[kind] || "보고"), h("div", "rsub", pill(kind), h("span", "", `${label} · ${dayLabel(at)} ${hm(at)}`))), x),
+    h("div", "rbody", md(body)));
+  document.body.append(readerEl);
+  history.pushState({ ...S.view, room: A?.r, reader: true }, "");
 }
 
 // Decision options: "1안: …" lines (optionally under ①–⑩ groups) or "A. …" lines.
@@ -208,7 +306,7 @@ function options(body) {
 }
 function decisionBox(L, r, again = false) {
   const box = h("div", "choose");
-  const sent = !again && S.mine.find((m) => m.key === `ag:${L.name}` && !m.failed && m.at > r.at);
+  const sent = !again && A.mine.find((m) => m.key === `ag:${L.name}` && !m.failed && m.at > r.at);
   if (sent) {
     const re = h("button", "linkish", "다시 답하기");
     re.onclick = () => box.replaceWith(decisionBox(L, r, true));
@@ -254,7 +352,7 @@ function msgRow({ who, label, at, kind, title, body, extra }, head = true) {
   if (KIND[kind]) {
     const card = h("div", `card${ask ? " ask" : ""}`, h("div", "ch", pill(kind), head ? null : h("time", "", hm(at))));
     if (tt && !PLAIN_TITLE.test(tt)) card.append(h("div", "mt", tt));
-    if (body) card.append(foldable(md(body), body));
+    if (body) card.append(foldable(md(body), body, () => openReader({ label, at, kind, title: PLAIN_TITLE.test(tt) ? "" : tt, body })));
     if (extra) card.append(extra);
     content.append(card);
   } else {
@@ -263,7 +361,8 @@ function msgRow({ who, label, at, kind, title, body, extra }, head = true) {
   }
   return h("div", `msg${head ? "" : " cont"}`, head ? avatar(who) : h("span", "gut"), content);
 }
-function mineRow({ text, at, status, failed, files, from }, head = true) {
+function mineRow(m, head = true) {
+  const { text, at, status, failed, files, from } = m;
   const bub = h("div", "bub");
   if (from) bub.append(h("div", "from", from));
   const body = md(text);
@@ -273,7 +372,13 @@ function mineRow({ text, at, status, failed, files, from }, head = true) {
     i.src = f.thumb; return i; })));
   if (rest.length) body.append(h("div", "chips", ...rest.map((f) => h("span", "att", f.image ? "📷 " : "📎 ", f.name))));
   if (text || rest.length) bub.append(body); else bub.classList.add("only-pics");
-  return h("div", `mine${head ? "" : " cont"}`, h("div", "side", status ? h("span", failed ? "st bad" : "st", status) : null, h("time", "", hm(at))), bub);
+  const row = h("div", `mine${head ? "" : " cont"}`, h("div", "side", status ? h("span", failed ? "st bad" : "st", status) : null, h("time", "", hm(at))), bub);
+  if (!failed || !A.mine.includes(m)) return row;
+  // a failed message of this phone: send it again, or take it away
+  const again = h("button", "linkish", "다시 보내기"), del = h("button", "linkish bad", "삭제");
+  again.onclick = () => resend(m);
+  del.onclick = () => { A.mine = A.mine.filter((x) => x !== m); FILES.delete(m); persistSoon(A); render(); };
+  return h("div", "grp", row, h("div", "retry", again, del));
 }
 // Like the desk's chat: a run of messages from the same sender within 5 minutes draws its avatar and name once (`head`).
 function timeline(items) {
@@ -289,15 +394,17 @@ function timeline(items) {
 const stripAttach = (t) => String(t ?? "").split("\n").filter((l) => !ATTACH_RE.test(l.trim())).join("\n").trim();
 
 // ---- views ------------------------------------------------------------------------------------------------------------------
+const connCls = (d) => (!d.linked ? "wait" : d.desk ? "on" : "off");
 function header(D) {
   const v = S.view;
   $("back").hidden = v.type === "home";
   $("menu").hidden = v.type !== "home";
-  $("conn").className = "conn " + (!S.linked ? "wait" : S.desk ? "on" : "off");
-  $("connText").textContent = !S.linked ? "연결 중" : S.desk ? "연결됨" : "데스크톱 꺼짐";
+  $("conn").className = "conn " + connCls(A);
+  $("connText").textContent = !A.linked ? "연결 중" : A.desk ? "연결됨" : A.why === "moved" ? "새 링크로 옮겨짐" : `데스크톱 꺼짐${typeof A.seenDesk === "number" ? ` · ${since(A.seenDesk)}` : ""}`;
   const t = $("title"), sub = $("sub");
   sub.replaceChildren();
-  if (v.type === "home") t.textContent = "Herdr";
+  // with several desktops, home is titled with the one on screen
+  if (v.type === "home") t.textContent = S.desks.length > 1 ? label(A) : "Herdr";
   else if (v.type === "chan") {
     const c = D.channels.get(v.id);
     t.textContent = `# ${c?.name ?? v.id}`;
@@ -313,12 +420,13 @@ function header(D) {
 
 function homeView(D) {
   const box = h("div", "home");
+  const sw = switcher(D); if (sw) box.append(sw);
   const ib = installBanner(); if (ib) box.append(ib);
-  if (!S.recs.length && !(S.meta.channels ?? []).length) {
-    box.append(h("div", "empty", h("div", "big", "💬"), S.desk ? "아직 받은 대화가 없습니다" : "데스크톱이 켜지면 대화가 여기에 나타납니다"));
+  if (!A.recs.length && !(A.meta.channels ?? []).length) {
+    box.append(h("div", "empty", h("div", "big", "💬"), A.desk ? "아직 받은 대화가 없습니다" : "데스크톱이 켜지면 대화가 여기에 나타납니다"));
     return box;
   }
-  const waiting = [...D.leaders.values()].filter((L) => L.open && Date.now() - L.open.at < 7 * 86400e3).sort((a, b) => b.open.at - a.open.at);
+  const waiting = waitingOf(D);
   if (waiting.length) {
     box.append(h("div", "sec", "답 기다림", h("span", "cnt", String(waiting.length))));
     for (const L of waiting) {
@@ -351,6 +459,21 @@ function homeView(D) {
   if (loose.length) { box.append(h("div", "sec", "개별 리더")); box.append(h("div", "list", ...loose.map(leaderRow))); }
   return box;
 }
+// Two or more desktops: a chip each (status dot, name, how many wait for an answer, a dot for unread). Tapping one shows it.
+function switcher(D) {
+  if (S.desks.length < 2) return null;
+  const DOT_T = { on: "연결됨", off: "꺼짐", wait: "연결 중" };
+  return h("div", "desks", ...S.desks.map((d) => {
+    const Dd = d === A ? D : derive(d), w = waitingOf(Dd).length, u = w ? 0 : unreadAll(d, Dd), st = connCls(d);
+    const b = h("button", "dchip" + (d === A ? " cur" : ""), h("i", `cdot ${st}`), h("span", "nm", label(d)),
+      w ? h("span", "badge wait", w > 99 ? "99+" : String(w)) : u ? h("span", "udot") : null);
+    b.title = DOT_T[st];
+    b.setAttribute("aria-label", `${label(d)}: ${DOT_T[st]}${w ? `, 답 기다림 ${w}` : ""}${u ? ", 새 메시지" : ""}`);
+    if (d === A) b.setAttribute("aria-current", "true");
+    b.onclick = () => switchTo(d);
+    return b;
+  }));
+}
 function leaderRow(L) {
   const n = unreadLeader(L);
   const row = h("button", "row" + (n ? " unread" : ""), h("span", "avw", avatar(L.name), dot(statusOf(L.name))), h("div", "col",
@@ -382,12 +505,18 @@ function chanView(D, id) {
   for (const r of hub) {
     if (r.kind === "me" && !r.hc) {
       const att = byPid.get(r.pid) ?? []; usedPid.add(r.pid);
-      items.push({ at: r.at, by: "me", node: (hd) => { const row = mineRow({ text: r.body, at: r.at }, hd), ex = threadChips(att, D); return ex ? h("div", "grp", row, ex) : row; } });
-    } else if (r.kind === "say") items.push({ at: r.at, by: "po", node: (hd) => msgRow({ who: "중재자", label: "중재자", at: r.at, body: r.body }, hd) });
+      const rep = D.ans.get(r) ?? [];
+      items.push({ at: r.at, by: rep.length ? "po" : "me", node: (hd) => {
+        const row = mineRow({ text: r.body, at: r.at }, hd), ex = threadChips(att, D);
+        if (!ex && !rep.length) return row;
+        // the 중재자's answer right under the line it answers, before any later message (the desk puts it in that line's thread)
+        return h("div", "grp", row, ...rep.map((s, i) => msgRow({ who: "중재자", label: "중재자", at: s.at, body: s.body }, i === 0)), ex);
+      } });
+    } else if (r.kind === "say" && !D.placed.has(r)) items.push({ at: r.at, by: "po", node: (hd) => msgRow({ who: "중재자", label: "중재자", at: r.at, body: r.body }, hd) });
   }
   for (const [pid, att] of byPid) if (!usedPid.has(pid)) items.push({ at: att[0].at, node: () => threadChips(att, D) ?? h("span") });
   // what this phone sent that the hub has not written back yet
-  for (const m of S.mine.filter((x) => x.key === `ch:${id}`)) {
+  for (const m of A.mine.filter((x) => x.key === `ch:${id}`)) {
     if (!mes.some((r) => r.at >= m.at - 60e3 && stripAttach(r.body) === m.text.trim())) items.push({ at: m.at, by: "me", node: (hd) => mineRow(m, hd) });
   }
   const tl = h("div", "tl", ...timeline(items));
@@ -427,7 +556,9 @@ function leadView(D, name) {
     const fw = new Set(hub.filter((r) => r.kind === "fwd" && r.to === name).map((r) => r.pid));
     if (fw.size) for (const r of hub) if (r.kind === "me" && !r.hc && fw.has(r.pid)) items.push({ at: r.at, by: "me", node: (hd) => mineRow({ text: r.body, at: r.at, from: "채널에서" }, hd) });
   }
-  for (const m of S.mine.filter((x) => x.key === `ag:${name}`)) items.push({ at: m.at, by: "me", node: (hd) => mineRow(m, hd) });
+  for (const m of A.mine.filter((x) => x.key === `ag:${name}`)) items.push({ at: m.at, by: "me", node: (hd) => mineRow(m, hd) });
+  // what the 중재자 answered to this leader's messages (kept out of the channel, like the desk)
+  for (const s of D.hcSays.get(name) ?? []) items.push({ at: s.at, by: "po", node: (hd) => msgRow({ who: "중재자", label: "중재자", at: s.at, body: s.body }, hd) });
   const tl = h("div", "tl", ...timeline(items));
   if (!items.length) tl.append(h("div", "empty", "아직 보고가 없습니다"));
   return h("div", "conv", tl);
@@ -472,58 +603,143 @@ function installCard(full) {
   return card;
 }
 const installBanner = () => (standalone() || load(K.hide, false) ? null : installCard(false));
+// The link of the desktop on screen.
 async function copyLink(btn) {
-  const p = load(K.pair, null); if (!p) return;
+  const p = A?.p; if (!p) return;
   const link = `${location.origin}${location.pathname}#r=${p.r}&k=${p.k}`;
   try { await navigator.clipboard.writeText(link); btn.textContent = "복사됨 ✓"; toast("복사했습니다. 다른 사람에게 보내지 마세요"); }
   catch { prompt("이 링크를 복사하세요 (다른 사람에게 보내지 마세요)", link); }
 }
 
 // ---- menu sheet -------------------------------------------------------------------------------------------------------------
-$("menu").onclick = () => {
+function sheet() {
   const sh = h("div", "sheet", h("div", "grab")), bg = h("div", "sheet-bg", sh);
   bg.onclick = (e) => { if (e.target === bg) bg.remove(); };
   const item = (label, fn, cls = "") => { const b = h("button", "item " + cls, label); b.onclick = () => { bg.remove(); fn(); }; return b; };
-  if (!standalone()) sh.append(installCard(true));
-  sh.append(
-    item("🔄 대화 다시 받기", () => { S.recs = []; S.keys.clear(); save(K.recs, []); requestSync(0); render(); }),
-    item("🔗 연결 링크 복사 (다른 기기·홈 화면 앱용)", () => copyLink(h("button"))),
-    item("🧹 이 기기에서 연결 지우기", () => { if (confirm("이 폰에 저장된 연결 정보와 대화를 지웁니다")) { for (const k of Object.values(K)) localStorage.removeItem(k); location.replace(location.pathname); } }, "bad"),
-  );
   document.body.append(bg);
+  return { sh, item };
+}
+const pushable = () => "serviceWorker" in navigator && "PushManager" in window;
+$("menu").onclick = () => {
+  const { sh, item } = sheet();
+  if (!standalone()) sh.append(installCard(true));
+  const multi = S.desks.length > 1;
+  if (multi) sh.append(h("div", "shead", "지금 보는 데스크톱: ", h("b", "", label(A))));
+  // DOM append turns null into the text "null": the items that do not apply are dropped first
+  sh.append(...[
+    item("🔄 대화 다시 받기", () => { A.recs = []; A.keys.clear(); save(dk(A, "recs"), []); requestSync(A, 0); render(); }),
+    pushable() || (isIOS && !standalone()) ? (S.pushOn ? item("🔕 알림 끄기", pushOff) : item("🔔 알림 켜기", pushOn)) : null,
+    item(multi ? "🔗 이 데스크톱 연결 링크 복사" : "🔗 연결 링크 복사 (다른 기기·홈 화면 앱용)", () => copyLink(h("button"))),
+    multi ? item("✏️ 데스크톱 이름 바꾸기", renameDesk) : null,
+    item("➕ 다른 데스크톱(맥) 추가", addSheet),
+    multi ? item("🗑 이 데스크톱 연결 지우기", () => { if (confirm(`‘${label(A)}’ 연결과 이 폰에 저장된 대화를 지웁니다. 다른 데스크톱은 그대로입니다`)) removeDesk(A); }, "bad") : null,
+    item(multi ? "🧹 이 기기에서 모든 연결 지우기" : "🧹 이 기기에서 연결 지우기", () => {
+      if (!confirm(multi ? "이 폰에 저장된 모든 데스크톱의 연결 정보와 대화를 지웁니다" : "이 폰에 저장된 연결 정보와 대화를 지웁니다")) return;
+      for (const d of S.desks) d.stop?.();
+      for (const k of Object.keys(localStorage)) if (k === OLD_PAIR || k.startsWith(OLD_PAIR + "-")) localStorage.removeItem(k);
+      location.replace(location.pathname);
+    }, "bad"),
+  ].filter(Boolean));
+};
+function renameDesk() {
+  const d = A, v = prompt("데스크톱 이름 (비우면 기본 이름으로 돌아갑니다)", label(d));
+  if (v === null) return;
+  d.p.name = v.replace(/\s+/g, " ").trim().slice(0, 30);
+  savePairs(); render();
+}
+// Another Mac: its own pairing link (its bridge's `pair`). Opening it here adds it; the home-screen app needs it pasted.
+function addSheet() {
+  const { sh } = sheet();
+  sh.append(h("div", "cinfo", h("b", "", "다른 데스크톱(맥) 추가"),
+    h("p", "", "그 맥에서 ", h("code", "", PAIR_CMD), "로 만든 연결 링크를 이 폰에서 열면 추가됩니다. 맥마다 링크가 따로 있습니다."),
+    h("p", "mut", "홈 화면 앱에서는 링크를 복사한 뒤 아래에 붙여넣으세요. 기존 데스크톱은 그대로 남고, 홈 위쪽에서 바꿔 볼 수 있습니다."),
+    h("div", "addp", ...pasteBox())));
+}
+// Removes one desktop: its connection, its pairing and its data on this phone. The relay stops pushing for it.
+function removeDesk(d) {
+  d.closed = true; clearTimeout(d.persistT);
+  pushSub().then((sub) => { if (sub) plain(d, { type: "push-unsub", endpoint: sub.endpoint }); }).catch(() => {}).finally(() => d.stop?.());
+  for (const n of PER) localStorage.removeItem(dk(d, n));
+  S.desks = S.desks.filter((x) => x !== d); savePairs();
+  if (location.hash && parsePair(location.hash)?.r === d.r) history.replaceState(null, "", location.pathname + location.search);
+  toast(`‘${label(d)}’ 연결을 지웠습니다`);
+  if (S.desks.length) { if (d === A) switchTo(S.desks[0]); else render(); return; }
+  localStorage.removeItem(K.active); A = null; S.view = { type: "home" };
+  badgeN = -1; appBadge();
+  unpaired();
+}
+
+// ---- connection status sheet ------------------------------------------------------------------------------------------------
+const RUN_CMD = "node remote/bridge/bridge.cjs run", PAIR_CMD = "node remote/bridge/bridge.cjs pair";
+$("conn").onclick = () => {
+  const { sh, item } = sheet();
+  const cmd = () => h("code", "", RUN_CMD);
+  let head, lines;
+  if (!A.linked) { head = "연결 중"; lines = [h("p", "", "중계 서버에 연결하고 있습니다. 오래 걸리면 휴대폰의 인터넷 연결을 확인해 주세요.")]; }
+  else if (A.desk) { head = "연결됨"; lines = [h("p", "", "데스크톱과 연결돼 있습니다. 보고가 오면 바로 보입니다.")]; }
+  else {
+    head = A.why === "moved" ? "새 링크로 옮겨짐" : "데스크톱 꺼짐";
+    if (A.why === "moved") lines = [h("p", "", "이 맥은 새 링크로 다시 연결되었습니다. 이 연결로는 더 이상 보고가 오지 않습니다."),
+      h("p", "", "맥에서 받은 새 링크를 휴대폰에서 열고, 메뉴에서 이 데스크톱 연결을 지워 주세요.")];
+    else if (A.why === "stop") lines = [h("p", "", "맥의 연결 프로그램이 꺼졌습니다."), h("p", "", "설치했다면 맥에 로그인하면 다시 켜집니다. 아니면 맥에서 ", cmd(), "를 실행해 주세요.")];
+    else if (A.why === "lost") lines = [h("p", "", "맥이 잠자기 중이거나 인터넷이 끊겼습니다."), h("p", "", "맥을 깨우거나 맥의 인터넷을 확인해 주세요. 다시 연결되면 저절로 이어집니다.")];
+    else if (A.seenDesk === null) lines = [h("p", "", "연결 프로그램이 아직 실행된 적이 없습니다."), h("p", "", "맥에서 ", cmd(), "를 실행해 주세요.")];
+    else lines = [h("p", "", "데스크톱이 연결돼 있지 않습니다."), h("p", "", "맥이 켜져 있는지, 연결 프로그램이 실행 중인지 확인해 주세요.")];
+    if (typeof A.seenDesk === "number" && A.why !== "moved") lines.push(h("p", "mut", `마지막 연결: ${since(A.seenDesk)} (${dayLabel(A.seenDesk)} ${hm(A.seenDesk)})`));
+  }
+  if (S.desks.length > 1) head = `${label(A)} · ${head}`;
+  sh.append(h("div", "cinfo", h("div", `conn ${connCls(A)}`, h("i"), h("span", "", head)), ...lines));
+  if (!A.linked) { const d = A; sh.append(item("🔄 지금 다시 연결", () => d.reconnect?.())); }
 };
 
 // ---- navigation -------------------------------------------------------------------------------------------------------------
 const viewKey = (v) => (v.type === "chan" ? `ch:${v.id}` : v.type === "lead" ? `ag:${v.name}` : "");
 function go(v, push = true) {
   const k = viewKey(S.view);
-  if (k) { S.draft[k] = text.value; markSeen(k); }
+  if (k) { A.draft[k] = text.value; markSeen(k); }
   S.view = v;
-  if (push) history.pushState(v, "");
+  if (push) history.pushState({ ...v, room: A.r }, "");
   S.files = [];
-  text.value = S.draft[viewKey(v)] ?? ""; grow();
+  text.value = A.draft[viewKey(v)] ?? ""; grow();
   render(true);
   if (v.type !== "home") markSeen(viewKey(v));
 }
-addEventListener("popstate", (e) => go(e.state?.type ? e.state : { type: "home" }, false));
+// A history entry of another desktop (left from before a switch) leads to home.
+addEventListener("popstate", (e) => {
+  if (readerEl) { closeReader(); return; }
+  if (!A) return;
+  const st = e.state;
+  go(st?.type && (!st.room || st.room === A.r) ? st : { type: "home" }, false);
+});
 $("back").onclick = () => (history.state?.type && history.state.type !== "home" ? history.back() : go({ type: "home" }, false));
+
+// "새 메시지 ↓": new timeline rows arrived while the person was reading further up.
+const pillEl = $("newpill"), nearBottom = (el, px = 120) => el.scrollHeight - el.scrollTop - el.clientHeight < px;
+let tlCount = 0, tlView = "";
+pillEl.onclick = () => { pillEl.hidden = true; const mn = $("main"); mn.scrollTo({ top: mn.scrollHeight, behavior: "smooth" }); };
+$("main").addEventListener("scroll", () => { if (!pillEl.hidden && nearBottom($("main"), 40)) pillEl.hidden = true; }, { passive: true });
 
 let raf = 0, jumpNext = false;
 function render(jump = false) {
+  if (!A) return; // not paired: the pairing screen stays
   jumpNext ||= jump;
   if (raf) return;
   raf = requestAnimationFrame(() => {
     raf = 0;
     const j = jumpNext; jumpNext = false;
+    if (!A || nudgeCheck()) return; // a switch renders again
     const D = derive(), v = S.view, main = $("main");
-    header(D);
-    const stick = j || main.scrollHeight - main.scrollTop - main.clientHeight < 120, prevTop = main.scrollTop;
+    header(D); appBadge();
+    const stick = j || nearBottom(main), prevTop = main.scrollTop;
     main.replaceChildren(v.type === "home" ? homeView(D) : v.type === "chan" ? chanView(D, v.id) : leadView(D, v.name));
     $("composer").hidden = v.type === "home";
     if (v.type === "home") { if (j) main.scrollTop = 0; else main.scrollTop = prevTop; return; }
     text.placeholder = v.type === "chan" ? `#${D.channels.get(v.id)?.name ?? v.id}에 메시지` : "답장 보내기";
     grow(); renderTray(); updateSend();
     main.scrollTop = stick ? main.scrollHeight : prevTop;
+    const n = main.querySelector(".tl")?.childElementCount ?? 0, vk = viewKey(v);
+    if (stick || vk !== tlView) pillEl.hidden = true; else if (n > tlCount) pillEl.hidden = false;
+    tlCount = n; tlView = vk;
     markSeenSoon();
   });
 }
@@ -534,7 +750,7 @@ function markSeenSoon() { clearTimeout(seenT); seenT = setTimeout(() => { if (S.
 const text = $("text");
 function grow() { if ($("composer").hidden) return; text.style.height = "auto"; text.style.height = Math.min(text.scrollHeight + 2, 140) + "px"; }
 text.addEventListener("input", () => { grow(); updateSend(); });
-function updateSend() { $("send").disabled = !(S.linked && S.desk) || (!text.value.trim() && !S.files.length); }
+function updateSend() { $("send").disabled = !(A.linked && A.desk) || (!text.value.trim() && !S.files.length); }
 $("attach").onclick = () => $("file").click();
 $("file").onchange = () => {
   for (const f of $("file").files) {
@@ -567,24 +783,47 @@ const sendText = (target, t) => send({ ...target, key: `ag:${target.agent}` }, t
 async function send(target, raw, files) {
   const t = String(raw ?? "").trim();
   if (!t && !files.length) return;
-  if (!(S.linked && S.desk)) { toast("데스크톱이 연결돼 있지 않습니다"); S.files = files; renderTray(); return; }
+  const d = A; // the message belongs to the desktop on screen now, even if the person switches while it uploads
+  if (!(d.linked && d.desk)) { toast("데스크톱이 연결돼 있지 않습니다"); S.files = files; renderTray(); return; }
   const thumbs = await Promise.all(files.map((x) => (x.url ? thumbOf(x.url) : null)));
-  const m = { id: randomId(6), key: target.key, text: t, at: Date.now(), status: files.length ? "올리는 중" : "보내는 중", files: files.map((x, i) => ({ name: x.f.name, image: Boolean(x.url), ...(thumbs[i] ? { thumb: thumbs[i] } : {}) })) };
-  S.mine.push(m);
-  if (target.key === viewKey(S.view)) { text.value = ""; grow(); }
-  delete S.draft[target.key];
+  const m = { id: randomId(6), key: target.key, to: target.hub ? { hub: target.hub } : { agent: target.agent }, text: t, at: Date.now(), status: files.length ? "올리는 중" : "보내는 중",
+    files: files.map((x, i) => ({ name: x.f.name, image: Boolean(x.url), ...(thumbs[i] ? { thumb: thumbs[i] } : {}) })) };
+  d.mine.push(m);
+  if (d === A && target.key === viewKey(S.view)) { text.value = ""; grow(); }
+  delete d.draft[target.key];
   render(true);
+  try { await deliver(d, m, files.map((x) => x.f)); } finally { for (const x of files) if (x.url) URL.revokeObjectURL(x.url); }
+}
+// Uploads the files, then hands the text to the desk. Shared by send and resend; the files stay in memory until the desk takes the message.
+async function deliver(d, m, raw) {
+  FILES.set(m, raw);
   try {
     const fids = [];
-    for (let i = 0; i < files.length; i++) {
-      fids.push(await upload(files[i].f, (p) => { m.status = `올리는 중 ${files.length > 1 ? `${i + 1}/${files.length} ` : ""}${Math.round(p * 100)}%`; render(); }));
+    for (let i = 0; i < raw.length; i++) {
+      fids.push(await upload(d, raw[i], (p) => { m.status = `올리는 중 ${raw.length > 1 ? `${i + 1}/${raw.length} ` : ""}${Math.round(p * 100)}%`; touch(d); }));
     }
-    m.status = "보내는 중"; render();
-    const res = await request({ t: "reply", id: m.id, ...(target.hub ? { hub: target.hub } : { agent: target.agent }), text: t, files: fids }, "ack", m.id, 300000); // the desk may try hc up to 3 times (90 s each)
+    m.status = "보내는 중"; touch(d);
+    const res = await request(d, { t: "reply", id: m.id, ...m.to, text: m.text, files: fids }, "ack", m.id, 300000); // the desk may try hc up to 3 times (90 s each)
     m.status = res.ok ? "전달됨" : `실패: ${res.msg}`; m.failed = !res.ok;
   } catch (e) { m.status = `실패: ${e.message}`; m.failed = true; }
-  finally { for (const x of files) if (x.url) URL.revokeObjectURL(x.url); }
-  persistSoon(); render();
+  if (!m.failed) FILES.delete(m);
+  persistSoon(d); touch(d);
+}
+const targetOf = (key, d) => (key.startsWith("ch:") ? { hub: derive(d).channels.get(key.slice(3))?.hub ?? key.slice(3) } : { agent: key.slice(3) });
+// A failed message goes again to the same place as the newest message. After a reload its files are gone: then only the text goes.
+function resend(m) {
+  const d = A;
+  if (!(d.linked && d.desk)) { toast("데스크톱이 연결돼 있지 않습니다"); return; }
+  const raw = FILES.get(m) ?? [];
+  if (m.files?.length && !raw.length) {
+    if (!m.text) { toast("첨부 파일이 이 기기에 남아 있지 않습니다. 다시 첨부해 보내 주세요"); return; }
+    m.files = []; toast("첨부 파일이 남아 있지 않아 글만 다시 보냅니다");
+  }
+  m.to ??= targetOf(m.key, d);
+  Object.assign(m, { id: randomId(6), at: Date.now(), failed: false, status: raw.length ? "올리는 중" : "보내는 중" });
+  d.mine = [...d.mine.filter((x) => x !== m), m];
+  render(true);
+  deliver(d, m, raw);
 }
 
 // A small JPEG kept with the sent message (stored locally) so the bubble can show the picture.
@@ -616,77 +855,217 @@ async function prepare(f) {
 }
 const CHUNK = 96 * 1024;
 const b64 = (u8) => { let s = ""; for (let i = 0; i < u8.length; i += 0x8000) s += String.fromCharCode.apply(null, u8.subarray(i, i + 0x8000)); return btoa(s); };
-async function upload(f, progress) {
+async function upload(d, f, progress) {
   const { name, mime, buf } = await prepare(f);
   if (buf.length > 20 * 1024 * 1024) throw new Error(`${name}: 20MB보다 큽니다`);
   const fid = randomId(9), n = Math.max(1, Math.ceil(buf.length / CHUNK));
-  const done = waitFor("fileack", fid, 120000);
+  const done = waitFor(d, "fileack", fid, 120000);
   try {
     for (let i = 0; i < n; i++) {
-      while (ws?.readyState === 1 && ws.bufferedAmount > 512 * 1024) await new Promise((r) => setTimeout(r, 60));
-      await post({ t: "file", fid, name, mime, i, n, data: b64(buf.subarray(i * CHUNK, (i + 1) * CHUNK)) });
+      while (d.ws?.readyState === 1 && d.ws.bufferedAmount > 512 * 1024) await new Promise((r) => setTimeout(r, 60));
+      await post(d, { t: "file", fid, name, mime, i, n, data: b64(buf.subarray(i * CHUNK, (i + 1) * CHUNK)) });
       progress((i + 1) / n);
     }
-  } catch (e) { done.catch(() => {}); post({ t: "filedrop", fid }).catch(() => {}); throw e; }
-  const res = await done.catch((e) => { post({ t: "filedrop", fid }).catch(() => {}); throw e; });
+  } catch (e) { done.catch(() => {}); post(d, { t: "filedrop", fid }).catch(() => {}); throw e; }
+  const res = await done.catch((e) => { post(d, { t: "filedrop", fid }).catch(() => {}); throw e; });
   if (!res.ok) throw new Error(`${name}: ${res.msg}`);
   return fid;
 }
 
 // ---- connection -------------------------------------------------------------------------------------------------------------
-let ch = null, ws = null, tries = 0, chain = Promise.resolve();
-const waiters = new Map(); // "<t>:<id>" -> resolve
-function waitFor(t, id, ms_) {
+// Every paired desktop keeps its own socket, channel, keepalive and awaited replies, and all stay connected at once,
+// so the switcher, the badge and push subscriptions cover every Mac while the screen shows one.
+function waitFor(d, t, id, ms_) {
   return new Promise((resolve, reject) => {
     const k = `${t}:${id}`;
-    const timer = setTimeout(() => { waiters.delete(k); reject(new Error("응답 없음")); }, ms_);
-    waiters.set(k, (m) => { clearTimeout(timer); waiters.delete(k); resolve(m); });
+    const timer = setTimeout(() => { d.waiters.delete(k); reject(new Error("응답 없음")); }, ms_);
+    d.waiters.set(k, (m) => { clearTimeout(timer); d.waiters.delete(k); resolve(m); });
   });
 }
-function request(m, t, id, ms_) { const p = waitFor(t, id, ms_); post(m).catch(() => {}); return p; }
+function request(d, m, t, id, ms_) { const p = waitFor(d, t, id, ms_); post(d, m).catch(() => {}); return p; }
 // One frame at a time, in order: the desk refuses a frame whose counter is not higher than the last one it saw.
-function post(m) {
-  const p = chain.then(async () => { if (ws?.readyState !== 1) throw new Error("연결이 끊겼습니다"); const f = await ch.seal(m); ws.send(f); });
-  chain = p.catch(() => {});
+function post(d, m) {
+  const p = d.chain.then(async () => { if (d.ws?.readyState !== 1 || !d.ch) throw new Error("연결이 끊겼습니다"); const f = await d.ch.seal(m); d.ws.send(f); });
+  d.chain = p.catch(() => {});
   return p;
 }
-function requestSync(since) { if (S.linked && S.desk) post({ t: "sync", since }).catch(() => {}); }
-const lastTs = () => (S.recs.length ? S.recs.at(-1).at - 60e3 : 0);
+function requestSync(d, since) { if (d.linked && d.desk) post(d, { t: "sync", since }).catch(() => {}); }
+const lastTs = (d) => (d.recs.length ? d.recs.at(-1).at - 60e3 : 0);
+// A change on a desktop: the screen is rebuilt when it shows that desktop or the home switcher; otherwise only the badge moves
+// (rebuilding a conversation for another desktop's news would drop the person's picks in it).
+function touch(d) { if (d === A || S.view.type === "home") render(); else appBadge(); }
 
-function onDesk(m) {
-  if (m?.t === "rec") { if (addRecs([m])) render(); }
-  else if (m?.t === "recs") { if (addRecs(Array.isArray(m.list) ? m.list : [])) render(); }
+function onDesk(d, m) {
+  if (m?.t === "rec") { if (addRecs(d, [m])) touch(d); }
+  else if (m?.t === "recs") { if (addRecs(d, Array.isArray(m.list) ? m.list : [])) touch(d); }
   else if (m?.t === "meta") {
-    S.meta = { channels: Array.isArray(m.channels) ? m.channels : [], roster: m.roster && typeof m.roster === "object" ? m.roster : {},
+    d.meta = { channels: Array.isArray(m.channels) ? m.channels : [], roster: m.roster && typeof m.roster === "object" ? m.roster : {},
       names: m.names && typeof m.names === "object" ? Object.fromEntries(Object.entries(m.names).filter(([, v]) => typeof v === "string").map(([k, v]) => [k, v.slice(0, 40)])) : {} };
-    save(K.meta, S.meta); render();
-  } else if (m?.t === "ack" || m?.t === "fileack") waiters.get(`${m.t}:${m.t === "ack" ? m.id : m.fid}`)?.(m);
+    // newer bridges may send the Mac's name; older ones do not, and the default "데스크톱 N" is used
+    const host = typeof m.host === "string" ? m.host.trim().replace(/\.local$/i, "").slice(0, 40) : "";
+    if (host) d.meta.host = host;
+    save(dk(d, "meta"), d.meta); touch(d);
+  } else if (m?.t === "ack" || m?.t === "fileack") d.waiters.get(`${m.t}:${m.t === "ack" ? m.id : m.fid}`)?.(m);
 }
-async function start(p) {
-  ch = new Channel(await importKey(p.k), "phone");
+const plain = (d, o) => { if (d.ws?.readyState === 1) d.ws.send(JSON.stringify(o)); }; // relay controls: not encrypted, never reach the desk
+function onPresence(d, c) {
+  const was = d.desk;
+  d.desk = Boolean(c.desk);
+  d.seenDesk = !("seen" in c) ? undefined : typeof c.seen === "number" ? c.seen : null;
+  d.why = c.why === "stop" || c.why === "lost" || c.why === "moved" ? c.why : null;
+  if (d.desk && !was) requestSync(d, lastTs(d));
+  touch(d);
+}
+// Keepalive: "ping" every 25 s, answered "pong" by the relay. Once a pong has been seen (an older relay sends none), 60 s with nothing
+// at all coming in means the socket died without the browser noticing (phone slept, network switched): drop it and reconnect.
+async function start(d) {
+  let beat = null, probe = null, lastIn = 0, lastPing = 0;
+  const ping = (sock) => { lastPing = Date.now(); try { sock.send("ping"); } catch {} };
+  const down = (sock) => {
+    if (d.ws !== sock) return;
+    d.ws = null; clearInterval(beat); clearTimeout(probe);
+    d.linked = false; d.desk = false; touch(d);
+    try { sock.close(); } catch {}
+    if (!d.closed) setTimeout(connect, Math.min(15000, 1000 * 2 ** Math.min(d.tries++, 4)));
+  };
   const connect = () => {
-    if (ws && ws.readyState <= 1) return;
-    ws = new WebSocket(`${location.protocol === "https:" ? "wss" : "ws"}://${location.host}/ws/${p.r}?role=phone`);
-    const me = ws;
-    ws.onopen = () => { tries = 0; S.linked = true; render(); };
-    ws.onclose = () => { if (ws !== me) return; S.linked = false; S.desk = false; render(); setTimeout(connect, Math.min(15000, 1000 * 2 ** Math.min(tries++, 4))); };
-    ws.onerror = () => {};
-    ws.onmessage = async (ev) => {
+    if (d.closed || !d.ch || (d.ws && d.ws.readyState <= 1)) return;
+    const me = (d.ws = new WebSocket(`${location.protocol === "https:" ? "wss" : "ws"}://${location.host}/ws/${d.r}?role=phone`));
+    me.onopen = () => {
+      if (d.ws !== me) return;
+      d.tries = 0; lastIn = Date.now(); d.linked = true; touch(d); ping(me); resubscribe(d);
+      clearInterval(beat);
+      let lastTick = Date.now();
+      beat = setInterval(() => {
+        const now = Date.now();
+        // a long gap between ticks: timers were frozen in the background, so ask for a reply within about 10 s instead of trusting the socket
+        if (now - lastTick > 15000) { lastIn = Math.min(lastIn, now - 52000); ping(me); }
+        lastTick = now;
+        if (d.pongs && now - lastIn > 60000) down(me); else if (now - lastPing >= 25000) ping(me);
+      }, 5000);
+    };
+    me.onclose = () => down(me);
+    me.onerror = () => {};
+    me.onmessage = async (ev) => {
+      if (d.ws !== me) return;
+      lastIn = Date.now(); clearTimeout(probe);
       if (typeof ev.data !== "string") return;
+      if (ev.data === "pong") { d.pongs = true; return; }
       try {
         const c = JSON.parse(ev.data);
-        if (c.type === "presence") { const was = S.desk; S.desk = Boolean(c.desk); if (S.desk && !was) requestSync(lastTs()); render(); return; }
+        if (c.type === "presence") { onPresence(d, c); return; }
       } catch { return; }
-      let m; try { m = await ch.open(ev.data); } catch { return; } // wrong key, wrong direction or duplicate: ignored
-      onDesk(m);
+      let m; try { m = await d.ch.open(ev.data); } catch { return; } // wrong key, wrong direction or duplicate: ignored
+      if (!d.closed) onDesk(d, m);
     };
   };
+  // now, without waiting for the backoff; a socket stuck while opening is given up
+  d.reconnect = () => { d.tries = 0; if (d.ws?.readyState === 0) { const s = d.ws; d.ws = null; try { s.close(); } catch {} } connect(); };
+  // back from the background: the socket may be dead without knowing it; a pong (or anything) within 8 s proves it is not
+  d.wake = () => {
+    if (!d.ws || d.ws.readyState > 1) { d.tries = 0; connect(); }
+    else if (d.ws.readyState === 1) {
+      const me = d.ws;
+      ping(me); requestSync(d, lastTs(d));
+      if (d.pongs) { clearTimeout(probe); probe = setTimeout(() => down(me), 8000); }
+    }
+  };
+  // for good: the desktop was removed (or everything is being cleared)
+  d.stop = () => {
+    d.closed = true; clearInterval(beat); clearTimeout(probe);
+    const s = d.ws; d.ws = null; d.linked = false; d.desk = false;
+    try { s?.close(); } catch {}
+  };
+  try { d.ch = new Channel(await importKey(d.p.k), "phone"); }
+  catch { toast(`${label(d)}: 연결 키를 읽지 못했습니다. 연결 링크를 다시 열어 주세요`); return; }
   connect();
-  document.addEventListener("visibilitychange", () => {
-    if (document.visibilityState !== "visible") return;
-    if (!ws || ws.readyState > 1) { tries = 0; connect(); } else requestSync(lastTs());
-    render();
-  });
+}
+document.addEventListener("visibilitychange", () => {
+  if (document.visibilityState !== "visible") { noteAway(); return; }
+  badgeN = -1; armNudge();
+  for (const d of S.desks) d.wake?.();
+  render();
+});
+// keep "데스크톱 꺼짐 · 3분 전" current without rebuilding the page
+setInterval(() => { if (A?.linked && !A.desk && typeof A.seenDesk === "number") header(derive()); }, 30000);
+
+// ---- switching desktops -----------------------------------------------------------------------------------------------------
+// Shows another desktop: home, from the top. Unsent text stays with the desktop and its conversation.
+function switchTo(d) {
+  nudgeUntil = 0;
+  if (!d || d === A || d.closed) return;
+  const k = A && !A.closed ? viewKey(S.view) : "";
+  if (k) { A.draft[k] = text.value; markSeen(k); }
+  closeReader();
+  A = d; save(K.active, d.r);
+  S.view = { type: "home" }; S.files = []; text.value = "";
+  // iPhone Safari keeps the pairing link in the address bar for "홈 화면에 추가": it follows the desktop on screen
+  const url = location.hash && parsePair(location.hash) ? `${location.pathname}${location.search}#r=${d.r}&k=${d.p.k}` : location.href;
+  history.replaceState({ type: "home", room: d.r }, "", url);
+  render(true);
+}
+// Web Push carries no payload and sw.js opens the app without saying why, so a tapped notification cannot name its Mac.
+// Best guess: within 15 s of the app coming back (or starting), if the desktop on screen has nothing waiting and another one
+// gained a request waiting for an answer since the app was last in front, switch to that one once.
+let nudgeUntil = 0;
+function noteAway() { for (const d of S.desks) d.waitBase = waitN(d); }
+const armNudge = () => { nudgeUntil = Date.now() + 15000; };
+function nudgeCheck() {
+  if (!nudgeUntil) return false;
+  if (Date.now() > nudgeUntil) { nudgeUntil = 0; return false; }
+  if (S.desks.length < 2 || S.view.type !== "home" || readerEl || waitN(A)) return false;
+  const d = S.desks.find((x) => x !== A && waitN(x) > (x.waitBase ?? 0));
+  if (!d) return false;
+  switchTo(d);
+  toast(`${label(d)}에 답을 기다리는 요청이 있어 바꿨습니다`);
+  return true;
+}
+
+// ---- push notifications -----------------------------------------------------------------------------------------------------
+// The relay pushes an empty message when a leader posts a decision, verify or stop report; sw.js shows a fixed notification.
+const b64u = (s) => Uint8Array.from(atob(s.replace(/-/g, "+").replace(/_/g, "/") + "=".repeat((4 - (s.length % 4)) % 4)), (c) => c.charCodeAt(0));
+const granted = () => typeof Notification !== "undefined" && Notification.permission === "granted";
+async function pushSub() {
+  if (!pushable()) return null;
+  const reg = await navigator.serviceWorker.getRegistration();
+  return reg ? reg.pushManager.getSubscription() : null;
+}
+async function refreshPush() { try { const sub = await pushSub(); S.pushOn = Boolean(sub) && granted(); } catch {} }
+// On every (re)connect of a desktop: tell its relay room the subscription again, so it stays fresh there.
+async function resubscribe(d) {
+  try {
+    const sub = await pushSub();
+    S.pushOn = Boolean(sub) && granted();
+    if (S.pushOn) plain(d, { type: "push-sub", sub: sub.toJSON() });
+  } catch {}
+}
+async function pushOn() {
+  if (isIOS && !standalone()) { toast("홈 화면에 추가한 앱에서만 알림을 켤 수 있습니다 (iOS 16.4 이상)"); return; }
+  if (!pushable() || typeof Notification === "undefined") { toast("이 브라우저는 알림을 지원하지 않습니다"); return; }
+  // asked first, still inside the tap: iOS allows the permission prompt only from a user gesture
+  const perm = await Promise.resolve(Notification.requestPermission()).catch(() => Notification.permission);
+  if (perm !== "granted") { toast(perm === "denied" ? "알림이 막혀 있습니다. 설정에서 이 앱의 알림을 허용해 주세요" : "알림을 허용하지 않았습니다"); return; }
+  try {
+    const res = await fetch("/vapid", { cache: "no-store" });
+    const key = res.ok ? (await res.json().catch(() => null))?.key : null;
+    if (typeof key !== "string" || !key) { toast("이 중계 서버는 알림이 설정되지 않았습니다"); return; }
+    const reg = await Promise.race([navigator.serviceWorker.ready, new Promise((_, no) => setTimeout(() => no(new Error("앱 준비가 끝나지 않았습니다")), 10000))]);
+    const app = b64u(key);
+    let sub = await reg.pushManager.getSubscription();
+    const same = (buf) => !buf || buf.byteLength === app.length && new Uint8Array(buf).every((x, i) => x === app[i]);
+    if (sub && !same(sub.options?.applicationServerKey)) { await sub.unsubscribe().catch(() => {}); sub = null; } // the relay's key changed (unknown when the browser does not say: kept)
+    sub ??= await reg.pushManager.subscribe({ userVisibleOnly: true, applicationServerKey: app });
+    S.pushOn = true;
+    for (const d of S.desks) plain(d, { type: "push-sub", sub: sub.toJSON() }); // every desktop's room, so each Mac can notify
+    toast(S.desks.every((d) => d.ws?.readyState === 1) ? "알림을 켰습니다. 결정·확인 요청이 오면 알려 드립니다" : "알림을 켰습니다. 다시 연결되면 중계 서버에 등록합니다");
+  } catch (e) { toast(`알림을 켜지 못했습니다: ${e.message}`); }
+}
+async function pushOff() {
+  try {
+    const sub = await pushSub();
+    if (sub) { for (const d of S.desks) plain(d, { type: "push-unsub", endpoint: sub.endpoint }); await sub.unsubscribe(); }
+    S.pushOn = false; toast("알림을 껐습니다");
+  } catch (e) { toast(`알림을 끄지 못했습니다: ${e.message}`); }
 }
 
 let toastT = null;
@@ -706,30 +1085,49 @@ function parsePair(s) {
   const r = q.get("r") ?? "", k = q.get("k") ?? "";
   return ROOM_RE.test(r) && KEY_RE.test(k) ? { r, k } : null;
 }
-function pairing() {
-  const fromHash = location.hash ? parsePair(location.hash) : null;
-  if (fromHash) {
-    save(K.pair, fromHash);
-    if (!isIOS || standalone()) history.replaceState(null, "", location.pathname + location.search);
-  }
-  const o = load(K.pair, null);
-  return o && ROOM_RE.test(o.r) && KEY_RE.test(o.k) ? o : null;
-}
-function unpaired() {
-  $("composer").hidden = true; $("conn").hidden = true; $("menu").hidden = true;
+// The paste box of the pairing screen and of "다른 데스크톱(맥) 추가": a link adds its desktop (or renews its key) and shows it.
+function pasteBox() {
   const input = h("input", "paste"); input.placeholder = "https://…/#r=…&k=…"; input.autocomplete = "off";
-  const tryIt = (s) => { const p = parsePair(s); if (!p) { toast("올바른 연결 링크가 아닙니다"); return; } save(K.pair, p); location.replace(location.pathname); };
+  const tryIt = (s) => { const p = parsePair(s); if (!p) { toast("올바른 연결 링크가 아닙니다"); return; } addPair(p); location.replace(location.pathname); };
   const ok = h("button", "primary", "연결"); ok.onclick = () => tryIt(input.value);
   const clip = h("button", "primary", "📋 클립보드에서 붙여넣기");
   clip.onclick = async () => { try { tryIt(await navigator.clipboard.readText()); } catch { toast("붙여넣기가 막혔습니다. 아래 칸에 직접 붙여넣어 주세요"); } };
+  return [clip, h("div", "or", "또는"), input, ok];
+}
+function unpaired() {
+  $("composer").hidden = true; $("conn").hidden = true; $("menu").hidden = true;
   const logo = h("img", "logo"); logo.src = "icon-192.png"; logo.alt = "";
   $("main").replaceChildren(h("div", "pair", logo, h("h2", "", "데스크톱과 연결하기"),
     h("p", "", "데스크톱에서 만든 연결 링크를 이 폰에서 열거나, 복사한 뒤 아래에 붙여넣으세요."),
-    clip, h("div", "or", "또는"), input, ok,
-    h("p", "mut", "링크에는 암호 키가 들어 있습니다. 다른 사람에게 보내지 마세요.")));
+    ...pasteBox(),
+    h("p", "mut", "링크에는 암호 키가 들어 있습니다. 다른 사람에게 보내지 마세요."),
+    h("p", "mut", "맥이 여러 대면 맥마다 연결 링크를 열면 됩니다. 홈 위쪽에서 바꿔 볼 수 있습니다.")));
 }
+// A pairing link opened while the app is already open (typed into the same tab): add it, or show its desktop.
+addEventListener("hashchange", () => {
+  const p = parsePair(location.hash); if (!p) return;
+  const d = S.desks.find((x) => x.r === p.r && x.p.k === p.k);
+  if (d) switchTo(d); else location.reload();
+});
 
-const P = pairing();
-if (!P) unpaired();
-else { history.replaceState({ type: "home" }, "", location.href); render(true); start(P); }
+migrate();
+const fromHash = location.hash ? parsePair(location.hash) : null;
+// a link that brings a new desktop (or a new key, or another desktop to the front) is the person's choice: no guessing after it
+const fresh = Boolean(fromHash) && (load(K.active, null) !== fromHash.r || !loadPairs().some((p) => p.r === fromHash.r && p.k === fromHash.k));
+if (fromHash) {
+  addPair(fromHash);
+  if (!isIOS || standalone()) history.replaceState(null, "", location.pathname + location.search);
+}
+S.desks = loadPairs().map(makeDesk);
+A = S.desks.find((d) => d.r === load(K.active, null)) ?? S.desks[0] ?? null;
+if (!A) unpaired();
+else {
+  save(K.active, A.r);
+  noteAway();
+  if (!fresh) armNudge();
+  history.replaceState({ type: "home", room: A.r }, "", location.href);
+  render(true);
+  for (const d of S.desks) start(d);
+  refreshPush();
+}
 if ("serviceWorker" in navigator) navigator.serviceWorker.register("sw.js").catch(() => {});

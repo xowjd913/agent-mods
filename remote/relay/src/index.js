@@ -57,6 +57,7 @@ export class RoomDO {
     const role = this.state.getTags(ws)[0];
     if (role === "desk") { const a = att(ws), now = Date.now(); if (!a.done && now - (a.at ?? 0) > 20000) try { ws.serializeAttachment({ ...a, at: now }); } catch {} } // any desk frame shows it is alive (not a storage write)
     const r = await this.room.route(role, msg);
+    if (r.ctl === "wipe") { try { ws.serializeAttachment({ ...att(ws), moving: true }); } catch {} return; } // pair on the Mac: this room is being left for a new one
     if (r.ctl === "bye") { await this.lose(ws, "stop"); try { ws.close(1000, "bye"); } catch {} return; }
     if (r.to) this.tell(r.to, msg);
     if (r.notify) this.notify(att(ws).host); // after forwarding, not awaited
@@ -68,8 +69,9 @@ export class RoomDO {
     if (this.lost.has(ws) || att(ws).done) return;
     this.lost.add(ws);
     try { ws.serializeAttachment({ ...att(ws), done: true }); } catch {}
+    if (att(ws).moving) why = "moved";
     if (this.desks().length) return;
-    this.pres = { seen: why === "stop" ? Date.now() : this.seen(ws), why };
+    this.pres = { seen: why !== "lost" ? Date.now() : this.seen(ws), why };
     this.tell("phone", presence(false, this.pres.seen, why));
     await this.state.storage.put("pres", this.pres);
   }

@@ -244,6 +244,8 @@ test("relay: presence shape", async () => {
   assert.deepEqual(JSON.parse(presence(false, 7, "lost")), { type: "presence", desk: false, seen: 7, why: "lost" });
   assert.deepEqual(JSON.parse(presence(false, NaN, "junk")), { type: "presence", desk: false, seen: null, why: null });
   assert.deepEqual(JSON.parse(presence(true, 1, "stop")), { type: "presence", desk: true, seen: 1, why: null });
+  assert.deepEqual(JSON.parse(presence(false, 9, "moved")), { type: "presence", desk: false, seen: 9, why: "moved" });
+  assert.deepEqual(JSON.parse(presence(true, 9, "moved")), { type: "presence", desk: true, seen: 9, why: null });
 });
 
 test("relay: desk token is trusted on first use, then required", async () => {
@@ -446,4 +448,28 @@ test("phone sends: deliver says what went where; appendRemoteSent writes records
   assert.ok(fs.statSync(f).size <= 256 * 1024 + 20000);
   assert.ok(desk.readRemoteSent(dir).length > 0);
   fs.rmSync(dir, { recursive: true, force: true });
+});
+
+test("bridge: configMoved only on a new relay, room or key", () => {
+  const a = { v: 1, host: "h", room: "r1", key: "k1", deskToken: "t" };
+  assert.equal(bridge.configMoved(a, { ...a }), false);
+  assert.equal(bridge.configMoved(a, { ...a, deskToken: "u" }), false);
+  assert.equal(bridge.configMoved(a, null), false);
+  assert.equal(bridge.configMoved(a, { v: 1 }), false);
+  assert.equal(bridge.configMoved(a, { ...a, room: "r2" }), true);
+  assert.equal(bridge.configMoved(a, { ...a, key: "k2" }), true);
+  assert.equal(bridge.configMoved(a, { ...a, host: "h2" }), true);
+});
+
+test("pwa: a 중재자 reply pairs with the line it answers (queued lines, <hc> turns)", async () => {
+  const { pairSays } = await import(pathToFileURL(path.join(__dirname, "../pwa/chat.js")).href);
+  const r = (kind, pid, at, body, hc) => ({ kind, pid, at, body, ...(hc ? { hc } : {}) });
+  const a = r("me", "p1", 1, "A"), b = r("me", "p1", 2, "B queued"), sa = r("say", "p1", 3, "ansA"), sb = r("say", "p2", 4, "ansB");
+  const hc = r("me", "p3", 5, "<hc>", "lead-x"), sh = r("say", "p3", 6, "toLeader"), c = r("me", "p4", 7, "C"), np = r("say", "", 8, "no pid");
+  const o = pairSays([a, b, sa, sb, hc, sh, c, np]);
+  assert.deepEqual([...o.ans].map(([s, m]) => [s.body, m.body]), [["ansA", "A"], ["ansB", "B queued"]]);
+  assert.deepEqual([...o.hcFrom].map(([s, f]) => [s.body, f]), [["toLeader", "lead-x"]]);
+  // an interrupted turn (no say) leaves its line unanswered; a later direct answer drops older leftovers of other pids
+  const o2 = pairSays([r("me", "q1", 1, "old"), r("me", "q2", 2, "new"), r("say", "q2", 3, "ansNew"), r("say", "q9", 4, "stray")]);
+  assert.deepEqual([...o2.ans].map(([s, m]) => [s.body, m.body]), [["ansNew", "new"]]);
 });

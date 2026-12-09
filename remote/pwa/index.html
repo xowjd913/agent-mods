@@ -26,13 +26,14 @@
     <h1 id="title">Herdr</h1>
     <div id="sub" hidden></div>
   </div>
-  <span id="conn" class="conn wait"><i></i><span id="connText">연결 중</span></span>
+  <button id="conn" type="button" class="conn wait" aria-label="연결 상태 보기"><i></i><span id="connText">연결 중</span></button>
   <button id="menu" class="icon-btn" aria-label="메뉴">
     <svg viewBox="0 0 24 24"><circle cx="5" cy="12" r="1.6"/><circle cx="12" cy="12" r="1.6"/><circle cx="19" cy="12" r="1.6"/></svg>
   </button>
 </header>
 <main id="main"></main>
 <footer id="composer" hidden>
+  <button id="newpill" type="button" hidden>새 메시지 ↓</button>
   <div id="tray" hidden></div>
   <form id="form">
     <button id="attach" type="button" class="icon-btn" aria-label="사진·파일 첨부">
