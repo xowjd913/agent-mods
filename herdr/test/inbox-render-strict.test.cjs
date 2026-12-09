@@ -260,7 +260,7 @@ test("#226 pills: '@lead-x' of a known leader in a 나 / 중재자 / say row dra
   const orig = d.pills.bind(d);
   d.pills = (src, vv) => { const out = orig(src, vv); srcs.push(out); return out; }; // what md() is handed after the pills
   const text = "@lead-agent-templates 확인 부탁, @lead-nobody 는 모르는 이름";
-  const want = "`🤖 lead-agent-templates` 확인 부탁, @lead-nobody 는 모르는 이름";
+  const want = "`🤖 agent templates` 확인 부탁, @lead-nobody 는 모르는 이름"; // #304: the pill shows the leaderName display name, not the hc name
   const t = {};
   d.entryRow(t, { key: "pill-po", who: "po", head: true, ms: 1, ts: "", text, to: "" }, v, cx);
   d.entryRow(t, { key: "pill-me", who: "me", head: true, ms: 1, ts: "", text, status: "sent" }, v, cx);

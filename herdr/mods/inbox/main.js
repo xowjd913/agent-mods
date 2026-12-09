@@ -233,7 +233,9 @@ function parseMention(raw, known = []) {
 // leaders known to the mod) change; "@here", an unknown name and text inside a code span or a fenced block stay as written, and a line with a
 // stray backtick is left alone (a pill there could pair with it). Pure.
 const PILL_BOT = "🤖";
-function mentionPills(src, names = []) {
+// #304: the optional `label` (hc name -> shown name, e.g. the leader's Korean name like the @ menu) is what the pill shows; a missing or empty label keeps the hc name.
+const pillLabel = (label, name) => { let t = ""; try { t = typeof label === "function" ? String(label(name) ?? "") : ""; } catch {} t = t.replace(/[`\r\n]+/g, " ").replace(/\s+/g, " ").trim(); return t || name; };
+function mentionPills(src, names = [], label) {
   const s = String(src ?? "");
   const known = new Set([...(names ?? [])].map((n) => String(n ?? "")).filter(Boolean));
   if (!known.size || !s.includes("@")) return s;
@@ -243,7 +245,7 @@ function mentionPills(src, names = []) {
     if (fence || !line.includes("@")) return line;
     const parts = line.split(/(`+[^`]*`+)/);
     if (parts.some((p, i) => i % 2 === 0 && p.includes("`"))) return line;
-    return parts.map((p, i) => (i % 2 ? p : p.replace(mentionRe(), (m, pre, name) => (known.has(name) ? `${pre}\`${PILL_BOT} ${name}\`` : m)))).join("");
+    return parts.map((p, i) => (i % 2 ? p : p.replace(mentionRe(), (m, pre, name) => (known.has(name) ? `${pre}\`${PILL_BOT} ${pillLabel(label, name)}\`` : m)))).join("");
   }).join("\n");
 }
 // #226: neutral inline pills in a chat message's Markdown (one block of mdBlocks). A TextView takes no inline element and no CSS, so a pill is a
@@ -273,7 +275,7 @@ function pillRepos(links) {
   for (const l of links ?? []) { const m = /^https?:\/\/(?:www\.)?github\.com\/([\w.-]+\/[\w.-]+)\//i.exec(String(l ?? "")); if (m && !out.includes(m[1])) out.push(m[1]); }
   return out;
 }
-function chatPills(md, { names = [], repo = "", repos = [] } = {}) {
+function chatPills(md, { names = [], repo = "", repos = [], label } = {}) {
   const src = String(md ?? "");
   const known = [...new Set((names ?? []).map((x) => String(x ?? "")).filter((x) => /^[\w.-]{2,}$/.test(x)))].sort((a, b) => b.length - a.length);
   const rp = /^[\w.-]+\/[\w.-]+$/.test(String(repo ?? "")) ? String(repo) : "";
@@ -317,7 +319,7 @@ function chatPills(md, { names = [], repo = "", repos = [] } = {}) {
         if (g.ref) { const full = g.ref.includes("/") ? g.ref : byName.get(g.ref.toLowerCase()); if (full) put(`[${m[0]}](https://github.com/${full}/issues/${g.refn})`, "issue", 1, m[0].length); else out += m[0]; }
         else if (g.issue) { if (rp) put(`[${m[0]}](https://github.com/${rp}/issues/${g.issue})`, "issue", 1, m[0].length); else put(m[0], "issue"); }
         else if (g.sha) { if (PILL_SHA.test(g.sha)) put(rp ? `[\`${g.sha}\`](https://github.com/${rp}/commit/${g.sha})` : `\`${g.sha}\``, "sha", rp ? 2 : 1, g.sha.length); else out += m[0]; }
-        else if (g.mention) put(`\`${PILL_BOT} ${m[0]}\``, "mention", 1 + PILL_BOT.length + 1, m[0].length);
+        else if (g.mention) { const lb = pillLabel(label, m[0]); put(`\`${PILL_BOT} ${lb}\``, "mention", 1 + PILL_BOT.length + 1, lb.length); } // #304: the span covers the shown label
         else put(`\`${m[0]}\``, g.path ? "path" : g.branch ? "branch" : g.version ? "version" : "term", 1, m[0].length);
       }
       out += seg.slice(at);
@@ -9288,7 +9290,8 @@ export default class Inbox extends View {
     // #226: the 중재자 row and a leader's say line set pillV right before their one md() call: that text gets its @leader pills (once, then cleared).
     const pv = this.pillV;
     if (this.pillV) { src = this.pills(src, this.pillV); this.pillV = null; }
-    const pillOpt = { names: this.pillNames(pv), repo: this.pillRepoNow(), repos: this.repoMemo?.repos ?? [] };
+    const pillNm = this.pillNames(pv);
+    const pillOpt = { names: pillNm, label: shortName, labelKey: pillNm.map((n) => pillLabel(shortName, n)).join(","), repo: this.pillRepoNow(), repos: this.repoMemo?.repos ?? [] }; // #304: labels resolved once per message, not per block
     const view = (vid0, s0, bold) => {
       this.tvN = (this.tvN ?? 0) + 1;
       const p = this.pillsOf(wellFormed(s0), pillOpt); // #226: leader names, shas, branches, paths, terminal ids and versions become code spans
@@ -9323,7 +9326,7 @@ export default class Inbox extends View {
     this.pillMemo = { lead, terms, names };
     return names;
   }
-  pills(src, v) { return mentionPills(src, this.pillNames(v)); }
+  pills(src, v) { return mentionPills(src, this.pillNames(v), shortName); } // #304: the pill shows the leader's Korean name, like the @ menu
   // #226: the repo the leaders' links point at (pillRepo), kept while the data stays the same object; chatPills results are kept per text.
   pillRepoNow() {
     const lead = this.data?.leaders;
@@ -9331,7 +9334,7 @@ export default class Inbox extends View {
     return this.repoMemo.repo;
   }
   pillsOf(s, o) {
-    const key = `${o.repo}\u0001${(o.repos ?? []).join(",")}\u0001${o.names.join(",")}\u0001${s}`;
+    const key = `${o.repo}\u0001${(o.repos ?? []).join(",")}\u0001${o.names.join(",")}\u0001${o.labelKey ?? ""}\u0001${s}`; // #304: a renamed leader must not reuse an old pill
     this.pillCache ??= new Map();
     let r = this.pillCache.get(key);
     if (!r) { if (this.pillCache.size > 600) this.pillCache.clear(); r = chatPills(s, o); this.pillCache.set(key, r); }
