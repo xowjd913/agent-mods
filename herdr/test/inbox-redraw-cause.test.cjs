@@ -24,7 +24,7 @@ const helpers = (setShared) => {
   const b = SRC.indexOf("  q.clear();\n  return done;\n}\n", a);
   assert.ok(a > 0 && b > a);
   const body = SRC.slice(a, b + "  q.clear();\n  return done;\n}\n".length);
-  return new Function("setShared", `${body}\nreturn { WHY_MS, whyCount, whySummary, SHARED_LOG, putShared, sharedSince, lateSet, lateRead, lateFlush };`)(setShared);
+  return new Function("setShared", `${body}\nreturn { WHY_MS, whyCount, whySummary, SHARED_LOG, putShared, sharedSince, lateSet, lateRead, lateFlush, openToggled };`)(setShared);
 };
 
 test("whySummary: one line, most first, total in front; empty when nothing was counted", () => {
@@ -281,4 +281,22 @@ test("작업 중 옆 회색 글씨에 전체 문구 툴팁과 호버 진단이 �
   h(true); now = 100; h(false); assert.deepEqual(lines, [], "a pass-over is not logged");
   now = 1000; h(true); v.drawN = 3; now = 1800; h(false);
   assert.deepEqual(lines, ["hover act: 800ms, draws meanwhile=3"]);
+});
+
+test("#312: openToggled flips one card, keeps the newest max, and leaves the input alone", () => {
+  const H = helpers(() => {});
+  const cur = { a: 1, b: 1 };
+  assert.deepEqual(H.openToggled(cur, "c", 5), { a: 1, b: 1, c: 1 });
+  assert.deepEqual(H.openToggled(cur, "a", 5), { b: 1 });
+  assert.deepEqual(cur, { a: 1, b: 1 });
+  assert.deepEqual(H.openToggled(cur, "c", 2), { b: 1, c: 1 });
+  assert.deepEqual(H.openToggled(undefined, "x", 2), { x: 1 });
+});
+
+test("#312: the 펼치기 click queues the open map for pinTick instead of writing the shared value at once", () => {
+  assert.match(oneLine("isOpen"), /this\.lateGet\(OPEN_KEY\)/);
+  const a = SRC.indexOf("\n  toggleOpen(");
+  const body = SRC.slice(a, SRC.indexOf("\n  }\n", a));
+  assert.match(body, /this\.lateWant\(OPEN_KEY, openToggled\(this\.lateGet\(OPEN_KEY\)/);
+  assert.ok(!/putShared|setShared/.test(body));
 });

@@ -2868,6 +2868,14 @@ const sharedSince = (log, from, ms = SHARED_NOTE_MS) => [...new Set((log ?? []).
 // #255: the ahead/behind cache key: one entry per folder and branch, so two spaces on one folder never evict each other.
 const spGitKey = (folder, branch) => `${folder}\n${branch}`;
 // #255: a shared write a draw wants is queued, never done inside view(): a setShared there re-renders every mod while this draw is still laid out.
+// #312: the open-card map with `k` flipped, newest `max` kept. A new object; the input is not changed. Pure.
+function openToggled(cur, k, max) {
+  const out = { ...(cur ?? {}) };
+  if (out[k]) delete out[k]; else out[k] = 1;
+  const keys = Object.keys(out);
+  for (const old of keys.slice(0, Math.max(0, keys.length - max))) delete out[old];
+  return out;
+}
 // q: Map key -> {v, mode, base} | {mode: "obj", seed, patch}. "set" (a scalar): the last value wins, and only while the key still holds `base`, its shared
 // value when queued (a write made since, a click picking a room, wins); "seed": an object patch merged per subkey that only fills subkeys the shared
 // value lacks; "patch": an object patch whose subkeys win over the shared value's (a thread marked read, "now").
@@ -5397,16 +5405,11 @@ export default class Inbox extends View {
 
   // Which cards are open ("자세히"): shared state keyed by leader|report time, newest MAX_OPEN kept.
   cardKey(s, it) { return `${s.leader}|${it?.ts ?? ""}`; }
-  isOpen(s, it) { try { return Boolean(sharedNow(OPEN_KEY)?.[this.cardKey(s, it)]); } catch { return false; } }
+  // #312: read through lateGet and written through lateWant: a click wrote the shared value at once, so the host redrew every view on top of the click's
+  // own redraw and cut one off (render cut off … why=shared:inbox.expanded). The card opens in this view at once; pinTick writes the shared value after the draw gap.
+  isOpen(s, it) { try { return Boolean(this.lateGet(OPEN_KEY)?.[this.cardKey(s, it)]); } catch { return false; } }
   toggleOpen(s, it) {
-    try {
-      const cur = { ...(shared(OPEN_KEY) ?? {}) };
-      const k = this.cardKey(s, it);
-      if (cur[k]) delete cur[k]; else cur[k] = 1;
-      const keys = Object.keys(cur);
-      for (const old of keys.slice(0, Math.max(0, keys.length - MAX_OPEN))) delete cur[old];
-      putShared(OPEN_KEY, cur);
-    } catch {}
+    try { this.lateWant(OPEN_KEY, openToggled(this.lateGet(OPEN_KEY), this.cardKey(s, it), MAX_OPEN)); } catch {}
   }
 
   // Keeps the spot a press changed (a card that opened or closed, a section that folded, an answer box) in view: scroll_to_item moves
