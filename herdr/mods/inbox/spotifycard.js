@@ -96,8 +96,8 @@ export class SpotifyCard extends View {
     if (!info || !t) return div().flex_none().h(0);
     const side = fz(42);
     const art = this.art?.ready ? image(`${IMG_SUB}${this.art.file}`).w(side).h(side) : div().size_full().bg(t.chrome);
-    return v_flex().id("sp-card").flex_none().child(div().flex_none().h(1).mx(8).mt(8).mb(2).bg(t.border))
-      .child(v_flex().flex_none().mx(8).mt(6).p(8).gap(6).rounded(8).bg(t.raised)
+    return v_flex().id("sp-card").flex_none().m(6)
+      .child(v_flex().flex_none().p(8).gap(6).rounded(10).bg(t.raised).border(1).border_color(t.border).shadow_md()
         .child(h_flex().flex_none().gap(8).items_center().min_w(0)
           .child(div().flex_none().w(side).h(side).rounded(6).overflow_hidden().child(art))
           .child(v_flex().flex_1().min_w(0).gap(1)

@@ -64,5 +64,7 @@ test("Inbox: 카드는 init에서 한 번 만들고 render에서는 만들지 �
   assert.equal((main.match(/cx\.new\(SpotifyCard\)/g) || []).length, 1);
   const head = main.slice(0, main.indexOf("cx.new(SpotifyCard)"));
   assert.equal([...head.matchAll(/\n  ([A-Za-z]+)\([^)\n]*\) \{\n/g)].pop()[1], "init");
-  assert.match(main, /\.children\(this\.agSection\(t\)\)[^\n]*\n\s*\.when\(Boolean\(this\.spotify\)[^\n]*el\.child\(this\.spotify\)/);
+  // the card is a footer of the non-scrolling nav-rail, below the scrolling list (not inside it)
+  assert.match(main, /id\("nav-rail"\)[^\n]*\n\s*\.child\(list\)\n\s*\.when\(Boolean\(this\.spotify\)[^\n]*el\.child\(this\.spotify\)/);
+  assert.doesNotMatch(main, /\.children\(this\.agSection\(t\)\)[^\n]*\n\s*\.when\(Boolean\(this\.spotify\)/);
 });
