@@ -110,6 +110,8 @@ node agent-launch.cjs launch '<json>'
 5. hc 템플릿 파일 `<hc 템플릿 폴더>/agent-<이름>.md`를 `hcTemplateText`로 씁니다(임시 파일 + 이름 바꾸기, 0600). hc 템플릿 폴더는 `HC_TEMPLATES_DIR`, 없으면 `$XDG_CONFIG_HOME/herdr-core/templates`, 없으면 `~/.config/herdr-core/templates`. 같은 때에 `agent-<이름>.md` 꼴이고 `description`에 표식(`agent-mods template @`)이 있으며 이름이 저장소에 더는 없는 파일만 지웁니다. 다른 파일은 건드리지 않습니다.
 6. `hc run --bg --json --no-parent --name lead-<이름> --cwd <cwd> --label role=leader [--label herdr.space=<space>] --label channel=<채널 id> --label template=<템플릿 id> agent-<이름> "<taskText>"`. hc 실행 파일은 `HC_BIN`, 없으면 `hc`. 셸을 거치지 않고(인자 배열) 제한 시간은 약 120초. 실패하면 종료 코드와 잘라 낸 stderr를 담은 한국어 오류를 돌려줍니다.
 
+리더가 어떤 규칙으로 보고하는지는 **리더 규칙**이 정합니다(#297): `~/.claude/skills/leader/leader-start.sh`가 있으면 기존 문구, 없으면 기본 `leader.md`(`<앱 폴더>/mods/inbox/rules/leader.md`)를 읽으라는 줄이 첫 메시지에 실립니다. 설정 창의 `리더 규칙`(프로필 `prompts.leader`)으로 내 규칙 파일이나 슬래시 명령을 줄 수도 있습니다([인박스 계약 §9](inbox-contract.md#규칙-줄-고르기-prompts-297)).
+
 리더는 부모가 없으므로(`--no-parent`) hc가 보내는 알림도 없습니다. hc를 부를 때 환경 변수 `HC_TERMINAL_ID`를 지워서, 첫 메시지에 `<hc from=...>` 보낸 이 표시가 붙지 않게 합니다. 첫 메시지는 템플릿 본문과 `taskText`만 그대로 입력되며, `taskText`의 마지막 줄이 직접 모드(`Mode: direct (no PO). ...`)를 알려 줍니다.
 
 **미확인**
