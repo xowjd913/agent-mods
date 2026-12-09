@@ -682,8 +682,18 @@ function swapDraft(map, from, to, cur) {
 }
 // #277: does a place hold an unsent draft that is not on screen? `drafts` = roomDrafts (the places NOT shown), `shown` = draftRoom (the box on screen never counts).
 // A draft counts when its text is not blank or it has a picture. A place's key: its room id (the channel's main box) or `${room}\u0001t:${thread}` (an open thread).
-const draftHeld = (d) => Boolean(d) && (String(d.text ?? "").trim() !== "" || (d.pics ?? []).length > 0);
-const draftThreadKey = (room, th) => `${room}\u0001t:${th}`;
+// #281: the box's chips (an auto-filled "@leader" mention) are not typed text: a draft of chips and spaces alone is not "작성 중".
+const draftTyped = (d) => {
+  const c = d?.content, toks = Array.isArray(c?.tokens) ? c.tokens.filter((x) => x?.range && x.range.end > x.range.start) : null;
+  if (!toks || typeof c.text !== "string") return String(d?.text ?? "").trim() !== "";
+  let s = c.text;
+  for (const x of [...toks].sort((a, b) => b.range.start - a.range.start)) s = s.slice(0, x.range.start) + s.slice(x.range.end);
+  return s.trim() !== "";
+};
+const draftHeld = (d) => Boolean(d) && ((d.pics ?? []).length > 0 || draftTyped(d));
+// #281: one leader thread opens as "lead:<name>" (its card in the main chat) and as "<name>" (the thread list, 받은함): both are the same draft slot.
+const draftThreadId = (th) => { const s = String(th ?? ""); return s.startsWith("lead:") ? s.slice(5) : s; };
+const draftThreadKey = (room, th) => `${room}\u0001t:${draftThreadId(th)}`;
 const draftKept = (drafts, shown, key) => key != null && key !== shown && draftHeld(drafts?.get?.(key));
 const threadDraftKept = (drafts, shown, room, ...ths) => room != null && ths.some((th) => th != null && th !== "" && draftKept(drafts, shown, draftThreadKey(room, th)));
 const roomDraftKept = (drafts, shown, room) => room != null && [...(drafts?.keys?.() ?? [])].some((k) => (k === room || String(k).startsWith(`${room}\u0001t:`)) && draftKept(drafts, shown, k));
@@ -4446,7 +4456,13 @@ export default class Inbox extends View {
   syncRoom(pick) {
     if (pick == null) return;
     const th = this.nav?.thread; // #219: an open leader thread has its own draft slot (room + leader)
-    if (th) pick = `${pick}\u0001t:${th}`;
+    if (th) {
+      const old = `${pick}\u0001t:${th}`; // #281: a slot kept under the card's "lead:<name>" before the two opens shared one
+      pick = draftThreadKey(pick, th);
+      if (old !== pick && this.roomDrafts.has(old) && !this.roomDrafts.has(pick) && this.draftRoom !== old) {
+        const m = new Map(this.roomDrafts); m.set(pick, m.get(old)); m.delete(old); this.roomDrafts = m;
+      }
+    }
     if (pick === this.draftRoom) return;
     const from = this.draftRoom;
     this.draftRoom = pick;
