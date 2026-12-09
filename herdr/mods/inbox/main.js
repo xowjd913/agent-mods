@@ -22,6 +22,7 @@ import { v_flex, h_flex, InputState, Input, TextareaState, Textarea, TextView, S
 import { newSpaceArgs, reopenSpaceArgs, withAccount, PICK_FOLDER } from "./newspace.js";
 import { spaceRows, spaceGroups, spaceMove, spaceDropSide, anySpace, spaceBadge, gitTail, parseAheadBehind, spaceColor, spaceStatus, SP_GIT_MS, AHEAD_BEHIND } from "./spacelist.js";
 import { agentRows, agentGroups, agStamps, agAge, AG_STATUS_LABEL } from "./agenttree.js";
+import { SpotifyCard, spotifyStyle } from "./spotifycard.js";
 import { settings, theme, exec, appHome, checking, window, run, hc, layout, terminals, panes, focused, setBadge, shared, layouts, setShared, props, openOverlay, closeOverlay, watchFolder, pickFiles, home, readTextFile, spaces, agents, machines } from "herdr";
 
 const HELPER = () => `${appHome()}/mods/inbox/inbox.cjs`;
@@ -4310,6 +4311,8 @@ export default class Inbox extends View {
     this.tJump = false; // #226: a send from an open thread goes to its end on the next draw, even before the new row lands
     this.at = new Map(); // spot key -> index of that child in the window's list, rebuilt on every frame
     if (checking()) return;
+    this.spotify = null; // #299: the Spotify now-playing card under the agents list: a retained view that polls and redraws itself (macOS only)
+    if (NEW_SPACE_OK()) { try { this.spotify = cx.new(SpotifyCard); } catch (e) { this.diag(`spotify card: ${cutHead(String(e?.message ?? e), 120)}`); } }
     this.watch = null; // the pending watchFolder call on the inbox folder (null: not watching)
     this.watchGen = 0;
     this.debounced = false;
@@ -8010,7 +8013,7 @@ export default class Inbox extends View {
       const row = chanRow(c, st, gone, extra);
       return this.chMenu?.id === c.id ? v_flex().id(`chw-${c.id}`).flex_none().gap(2).child(row).child(this.chMenuView(t, v, c, st)) : row;
     };
-    return v_flex().id("nav-rail").flex_none().w(this.roomWidthNow()).h_full().min_h(0).p(6).gap(3).rounded(PANEL_R).bg(t.chrome).overflow_y_scrollbar()
+    const list = v_flex().id("nav-scroll").flex_1().min_h(0).p(6).gap(3).overflow_y_scrollbar() // #299: the list scrolls by itself; the Spotify card below it stays put
       .child(this.navTitle(t, v, false))
       .child(this.navRow(t, { id: "nav-inbox", on: sec === "inbox", icon: OWN("inbox"), title: "받은함", tip: "나를 기다리거나 지금 일하는 리더의 스레드를 봅니다", click: (c) => this.navSection("inbox", c),
         badges: [f.inbox.unread > 0 ? this.navPill(t, String(f.inbox.unread), t.working) : null, f.total.n > 0 ? this.navPill(t, String(f.total.n), t.blocked) : null].filter(Boolean) }))
@@ -8032,6 +8035,10 @@ export default class Inbox extends View {
       .children(this.agSection(t)) // #242: the 실행 중인 에이전트 section (the Herdr sidebar's agents list)
       .child(div().flex_1().min_h(0))
       .children([this.navPo(t, v)].filter(Boolean)); // #225: built once; nothing when no channel is selected
+    spotifyStyle.t = t; spotifyStyle.fz = fz;
+    return v_flex().id("nav-rail").flex_none().w(this.roomWidthNow()).h_full().min_h(0).rounded(PANEL_R).bg(t.chrome).overflow_hidden()
+      .child(list)
+      .when(Boolean(this.spotify), (el) => el.child(this.spotify)); // #299: floating footer; zero height unless Spotify plays
   }
   // #225/#226: the bottom row of the wide sidebar: the selected channel's 중재자 (avatar, name, status). A click opens that channel's 중재자 room; a channel with no
   // 중재자 gets the NO_MEDIATOR notice instead. Nothing when no channel is selected. (Internally the room is still the channel's `po`.)
