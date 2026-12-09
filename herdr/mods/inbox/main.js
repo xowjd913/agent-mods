@@ -697,6 +697,8 @@ const draftThreadKey = (room, th) => `${room}\u0001t:${draftThreadId(th)}`;
 const draftKept = (drafts, shown, key) => key != null && key !== shown && draftHeld(drafts?.get?.(key));
 const threadDraftKept = (drafts, shown, room, ...ths) => room != null && ths.some((th) => th != null && th !== "" && draftKept(drafts, shown, draftThreadKey(room, th)));
 const roomDraftKept = (drafts, shown, room) => room != null && [...(drafts?.keys?.() ?? [])].some((k) => (k === room || String(k).startsWith(`${room}\u0001t:`)) && draftKept(drafts, shown, k));
+// #285: where in a room the drafts not on screen wait: "" = the channel's main box, else the thread id (a message's key or a leader's name).
+const draftSpots = (drafts, shown, room) => room == null ? [] : [...(drafts?.keys?.() ?? [])].filter((k) => (k === room || String(k).startsWith(`${room}\u0001t:`)) && draftKept(drafts, shown, k)).map((k) => (k === room ? "" : String(k).slice(String(room).length + 3)));
 // The "@" menu: "@here" first, then the live leaders of the picked PO (`pick`, a PO id; none for PO_OTHER), by shown name. `query`
 // filters by hc name or shown name.
 function leaderMenu(terms, memo, query = "", limit = 8, pick = "") {
@@ -7450,11 +7452,13 @@ export default class Inbox extends View {
     const acts = to ? [] : this.roomActs(t, v);
     const optional = acts.length > 0;
     const stopEl = this.stopIcon(t, v);
+    const dbar = none ? null : this.draftBar(t, v);
     return v_flex().id("chat-box").flex_none().px(14).pb(12).pt(6).gap(6)
       .on_key_down((e, c) => this.inputKey(e, c))
       .when(Boolean(this.menu?.items?.length), (el) => el.key_context(MENU_CTX).on_action("inbox_menu_up", (_e, c) => this.menuMove(false, c, "action")).on_action("inbox_menu_down", (_e, c) => this.menuMove(true, c, "action")))
       .when(Boolean(tpanel), (el) => el.child(tpanel))
       .when(Boolean(menu), (el) => el.child(menu))
+      .when(Boolean(dbar), (el) => el.child(dbar)) // #285
       .when(holdShown(this.changedAt, this.heldAt), (el) => el.child(div().text_size(fz(11)).text_color(t.working).child("한 번 더 Enter로 보냅니다")))
       .when(optional, (el) => el.child(h_flex().id("chat-head").min_w(0).gap(8).items_center().justify_end().children(acts)))
       .when(this.pics.length > 0 || this.picBusy > 0, (el) => el.child(this.picRow(t, null)))
@@ -8888,6 +8892,33 @@ export default class Inbox extends View {
 
   // #277: "✏️ 작성 중": an unsent draft waits in a thread or a channel's box that is not on screen (the click that opens the place brings the draft back).
   draftTag(t) { return this.tag(t, "✏️ 작성 중", "working"); }
+  // #285: the line above the composer naming every place of this channel where an unsent draft waits off screen (the sidebar's ✏️): one click
+  // opens it (its thread, or the channel's main box). A thread that is no longer listed cannot be opened: its draft can be thrown away there.
+  draftBar(t, v) {
+    const spots = draftSpots(this.roomDrafts, this.draftRoom, v?.pick);
+    if (!spots.length) return null;
+    const items = spots.map((th) => {
+      if (th === "") return { id: "main", label: "채널 입력창", tip: "눌러서 채널 입력창의 쓰던 글로 가기", open: (c) => this.closeThread(c) };
+      const root = (v.roots ?? []).find((x) => x.key === th);
+      if (root) return { id: th, label: String(root.root?.text ?? "").split("\n").find((x) => x.trim())?.trim() || "메시지 스레드", tip: "눌러서 쓰던 답이 있는 스레드 열기", open: (c) => this.jumpToCard(root, c) };
+      if ((v.threads ?? []).some((x) => x.lead === th)) return { id: th, label: `${shortName(th)} 스레드`, tip: "눌러서 쓰던 글이 있는 스레드 열기", open: (c) => this.openThread(th, c) };
+      return { id: th, label: "닫힌 스레드", tip: "이 스레드는 더 이상 목록에 없습니다. 버리기로 표시를 지웁니다", gone: true };
+    });
+    return h_flex().id("draft-bar").min_w(0).gap(6).items_center().flex_wrap().text_size(fz(11))
+      .child(div().flex_none().text_color(t.working).font_semibold().child("✏️ 작성 중"))
+      .children(items.map((it) => h_flex().id(`draft-${tlId(it.id)}`).max_w(fz(260)).min_w(0).h(fz(20)).px(7).gap(5).items_center().rounded(10).border(1).border_color(t.working + "55")
+        .on_mouse_down("left", stop).tooltip(it.tip)
+        .when(!it.gone, (el) => el.cursor_pointer().hover((x) => x.bg(t.hover)).on_click((_e, c) => it.open(c)))
+        .child(div().min_w(0).truncate().text_color(it.gone ? t.dim : t.foreground).child(it.label))
+        .when(Boolean(it.gone), (el) => el.child(div().id(`draft-drop-${tlId(it.id)}`).flex_none().cursor_pointer().text_color(t.dim).hover((x) => x.text_color(t.foreground))
+          .on_mouse_down("left", stop).on_click((_e, c) => this.dropDraft(draftThreadKey(v.pick, it.id), c)).child("버리기")))));
+  }
+  dropDraft(key, cx) {
+    if (!this.roomDrafts.has(key) || key === this.draftRoom) return;
+    const m = new Map(this.roomDrafts); m.delete(key); this.roomDrafts = m;
+    try { this.draftDirty(); } catch {}
+    cx?.notify?.();
+  }
   // #277: the sidebar row's mark for a channel whose main box or any thread holds such a draft (its PO room is the draft key's room).
   navDraft(t, c) {
     return c?.po && roomDraftKept(this.roomDrafts, this.draftRoom, c.po) ? [div().flex_none().text_size(fz(10)).text_color(t.working).tooltip("✏️ 작성 중: 보내지 않은 글이 남아 있습니다").child("✏️")] : [];
