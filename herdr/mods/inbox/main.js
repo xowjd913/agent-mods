@@ -276,6 +276,13 @@ function pillRepos(links) {
   for (const l of links ?? []) { const m = /^https?:\/\/(?:www\.)?github\.com\/([\w.-]+\/[\w.-]+)\//i.exec(String(l ?? "")); if (m && !out.includes(m[1])) out.push(m[1]); }
   return out;
 }
+// #312: the leader ids of a room's entries as one string (equal strings = same leaders, so pillRepoNow's memo holds across draws). Pure.
+function roomLeadKey(entries) { return roomLeaders(entries).map((x) => x.id).sort().join("\n"); }
+// #312: the report logs of the leaders named in roomLeadKey's string. Pure.
+function roomRepoLeaders(leaders, key) {
+  const ids = new Set(String(key ?? "").split("\n").filter(Boolean));
+  return (leaders ?? []).filter((l) => ids.has(l?.leader));
+}
 function chatPills(md, { names = [], repo = "", repos = [], label } = {}) {
   const src = String(md ?? "");
   const known = [...new Set((names ?? []).map((x) => String(x ?? "")).filter((x) => /^[\w.-]{2,}$/.test(x)))].sort((a, b) => b.length - a.length);
@@ -2861,6 +2868,14 @@ const sharedSince = (log, from, ms = SHARED_NOTE_MS) => [...new Set((log ?? []).
 // #255: the ahead/behind cache key: one entry per folder and branch, so two spaces on one folder never evict each other.
 const spGitKey = (folder, branch) => `${folder}\n${branch}`;
 // #255: a shared write a draw wants is queued, never done inside view(): a setShared there re-renders every mod while this draw is still laid out.
+// #312: the open-card map with `k` flipped, newest `max` kept. A new object; the input is not changed. Pure.
+function openToggled(cur, k, max) {
+  const out = { ...(cur ?? {}) };
+  if (out[k]) delete out[k]; else out[k] = 1;
+  const keys = Object.keys(out);
+  for (const old of keys.slice(0, Math.max(0, keys.length - max))) delete out[old];
+  return out;
+}
 // q: Map key -> {v, mode, base} | {mode: "obj", seed, patch}. "set" (a scalar): the last value wins, and only while the key still holds `base`, its shared
 // value when queued (a write made since, a click picking a room, wins); "seed": an object patch merged per subkey that only fills subkeys the shared
 // value lacks; "patch": an object patch whose subkeys win over the shared value's (a thread marked read, "now").
@@ -5390,16 +5405,11 @@ export default class Inbox extends View {
 
   // Which cards are open ("자세히"): shared state keyed by leader|report time, newest MAX_OPEN kept.
   cardKey(s, it) { return `${s.leader}|${it?.ts ?? ""}`; }
-  isOpen(s, it) { try { return Boolean(sharedNow(OPEN_KEY)?.[this.cardKey(s, it)]); } catch { return false; } }
+  // #312: read through lateGet and written through lateWant: a click wrote the shared value at once, so the host redrew every view on top of the click's
+  // own redraw and cut one off (render cut off … why=shared:inbox.expanded). The card opens in this view at once; pinTick writes the shared value after the draw gap.
+  isOpen(s, it) { try { return Boolean(this.lateGet(OPEN_KEY)?.[this.cardKey(s, it)]); } catch { return false; } }
   toggleOpen(s, it) {
-    try {
-      const cur = { ...(shared(OPEN_KEY) ?? {}) };
-      const k = this.cardKey(s, it);
-      if (cur[k]) delete cur[k]; else cur[k] = 1;
-      const keys = Object.keys(cur);
-      for (const old of keys.slice(0, Math.max(0, keys.length - MAX_OPEN))) delete cur[old];
-      putShared(OPEN_KEY, cur);
-    } catch {}
+    try { this.lateWant(OPEN_KEY, openToggled(this.lateGet(OPEN_KEY), this.cardKey(s, it), MAX_OPEN)); } catch {}
   }
 
   // Keeps the spot a press changed (a card that opened or closed, a section that folded, an answer box) in view: scroll_to_item moves
@@ -5752,6 +5762,7 @@ export default class Inbox extends View {
     // #226: the kind chips and the leader row above the timeline are gone (the 받은함 list keeps its own filter row): every room shows all of it
     const filter = "all", who = "";
     const choices = aliveLeaders(roomLeaders(raw, (n) => shortName(n)), terms, this.data?.leaders); // #58: the live leaders of the picked room (the header's avatars and count)
+    this.roomLeadIds = pick ? roomLeadKey(raw) : null; // #312: the "#N" links of this room point at its leaders' repo (pillRepoNow)
     const scope = leaderEntries(raw, who); // the 1:1 view of one leader (all of the room when none): the chips work on this
     let snaps = {};
     try { snaps = sharedNow(SNAP_KEY) ?? {}; } catch {}
@@ -9337,7 +9348,9 @@ export default class Inbox extends View {
     if (this.pillV) { src = this.pills(src, this.pillV); this.pillV = null; } // consumed either way: the next md() call is not a pill row
     // #305: right after a restart the Markdown memo is empty, so the first draws would convert every visible bubble at once, on top of the cold room build (the host cut that off).
     // A conversion not memoized yet runs only while the draw is within MD_COLD_MS (mdBuildOk, #309: the first one too); a bubble left out is drawn as plain text this
-    // frame (same TextView, same id, so the row keeps its place), queued for mdWarm after the draw, and a redraw is asked for. Outside a draw (rOpen 0) every conversion runs.
+    // frame, queued for mdWarm after the draw, and a redraw is asked for. Outside a draw (rOpen 0) every conversion runs.
+    // #312: the stand-in has its own id (`<id>~cold`): with the same id the host kept the first view's HTML mode and showed the later Markdown source as raw text
+    // (** marks, list lines run together) until the thread was opened again.
     if (!tlMemoHas("m", src)) {
       if (mdBuildOk(this.rOpen, Date.now())) this.mdN = (this.mdN ?? 0) + 1;
       else {
@@ -9345,7 +9358,7 @@ export default class Inbox extends View {
         const q = (this.mdWarmQ ??= new Set());
         if (q.size < MD_WARM_MAX) q.add(src); // #309: converted after this draw (mdWarm), so the next draw finds it memoized
         this.dirty = true; this.dirtyWhy ||= "md-lag"; // pinTick draws again shortly: the bubbles left out are converted then (fallback when the warm-up did not run)
-        return this.text(id, mdColdHtml(plain)); // text() keeps the wellFormed guard (#113)
+        return this.text(`${id}~cold`, mdColdHtml(plain)); // text() keeps the wellFormed guard (#113); #312: its own id, see above
       }
     }
     const pillOpt = this.pillOptNow(pv); // #305: the names, their labels (#304) and the converted-pill cache, made once per change of the name list, not per message
@@ -9386,9 +9399,15 @@ export default class Inbox extends View {
   }
   pills(src, v) { return mentionPills(src, this.pillNames(v), shortName); } // #304: the pill shows the leader's Korean name, like the @ menu
   // #226: the repo the leaders' links point at (pillRepo), kept while the data stays the same object; chatPills results are kept per text.
+  // #312: a bare "#N" links to the repo of the picked room's leaders (roomLeadIds, set by view()), not the most common one of all leaders: a room of herdr-mods
+  // leaders linked #309 to OverTheHand/Mascoz. A room whose leaders have no GitHub link gets no link. Outside a room view (no ids) all leaders count, as before.
   pillRepoNow() {
-    const lead = this.data?.leaders;
-    if (!this.repoMemo || this.repoMemo.lead !== lead) { const links = (lead ?? []).flatMap((l) => (l?.items ?? []).map((x) => x?.link)); this.repoMemo = { lead, repo: pillRepo(links), repos: pillRepos(links) }; }
+    const lead = this.data?.leaders, ids = this.roomLeadIds ?? null;
+    if (!this.repoMemo || this.repoMemo.lead !== lead || this.repoMemo.ids !== ids) {
+      const linksOf = (ls) => (ls ?? []).flatMap((l) => (l?.items ?? []).map((x) => x?.link));
+      const all = linksOf(lead), mine = ids === null ? all : linksOf(roomRepoLeaders(lead, ids));
+      this.repoMemo = { lead, ids, repo: pillRepo(mine), repos: pillRepos([...mine, ...all]) }; // "name#N" may still name any known repo
+    }
     return this.repoMemo.repo;
   }
   // #305: the pill options of md() (names, #304 labels, repo links) and their converted-pill cache, rebuilt only when the name list or the repos change. #304 resolved
@@ -10368,6 +10387,7 @@ export default class Inbox extends View {
     this.tvN = 0;
     this.noteRedraw(cx);
     this.guardAll();
+    this.roomLeadIds = null; // #312: set again by view() for the picked room
     this.mdN = 0; this.mdLag = 0; // #305: Markdown conversions this draw ran / bubbles drawn as plain text instead (md)
     this.rSteps = []; this.rStep = null; this.budgetHit = false; this.lite = liteNow(this.liteUntil, Date.now()); // #280: this draw's checkpoints; lite while a cut / slow draw is still backing off
     this.armCut(cx);
