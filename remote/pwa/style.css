@@ -329,3 +329,24 @@ svg { fill: none; stroke: currentColor; stroke-width: 2; stroke-linecap: round; 
 @keyframes sp-dot { 0%, 70%, 100% { opacity: .8; transform: scale(.88); } 35% { opacity: 1; transform: scale(1.1); } }
 @media (prefers-reduced-motion: reduce) { #splash { display: none; } }
 /* ===== end launch splash ===== */
+
+/* ===== #289 conversation-mode controls ported from the desk ===== */
+.ctl { position: sticky; top: 0; z-index: 3; display: flex; justify-content: flex-end; gap: 14px; padding: 2px 14px; background: var(--bg); border-bottom: 1px solid var(--line); }
+.older { display: flex; justify-content: center; padding: 6px 14px; font-size: 12.5px; color: var(--mut); }
+.att.tap { cursor: pointer; font: inherit; font-size: 12.5px; color: var(--blue); }
+.att.tap:active { background: var(--hover); }
+.stopbtn { flex: none; margin-left: auto; align-self: center; padding: 3px 10px; border-radius: 99px; border: 1px solid var(--bad); background: none; color: var(--bad); font: inherit; font-size: 12px; font-weight: 600; }
+.stopbtn:active { background: var(--hover); }
+.retry.note { align-items: center; font-size: 12px; color: var(--warn); }
+.pp { margin: 8px 14px; padding: 10px 12px; border-radius: 12px; background: var(--card); border: 1px solid var(--line); border-left: 4px solid var(--warn); display: flex; flex-direction: column; gap: 8px; }
+.pp-t { font-size: 13.5px; font-weight: 700; color: var(--warn); }
+.pp-n { font-size: 12.5px; color: var(--mut); }
+.pp-l { margin: 0; max-height: 40vh; overflow: auto; font-size: 11.5px; line-height: 1.35; white-space: pre; background: var(--code); padding: 8px; border-radius: 8px; }
+.pp-k { display: flex; flex-wrap: wrap; gap: 6px; }
+.pk { padding: 6px 12px; border-radius: 99px; border: 1px solid var(--line); background: var(--bg); color: var(--fg); font: inherit; font-size: 13px; max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.pk.on { border-color: var(--acc); font-weight: 700; }
+.pk:disabled { opacity: .5; }
+.termview .rbody pre { margin: 0; font-size: 11.5px; line-height: 1.35; white-space: pre; overflow-x: auto; background: none; }
+.imgview .imgbox { display: flex; align-items: center; justify-content: center; }
+.imgview .imgbox img { max-width: 100%; max-height: 100%; object-fit: contain; touch-action: pinch-zoom; }
+/* ===== end #289 controls ===== */

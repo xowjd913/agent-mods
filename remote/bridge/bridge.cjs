@@ -20,6 +20,8 @@ const SAFE_TERM = /^[A-Za-z0-9][A-Za-z0-9/_-]{0,63}$/; // hc address: t7, <machi
 const SAFE_HUB = /^[a-z0-9-]{1,40}$/;
 const SAFE_LABEL = /^[A-Za-z0-9_.-]{1,40}$/;
 const SAFE_FID = /^[A-Za-z0-9_-]{8,24}$/;
+const SAFE_ID = /^[A-Za-z0-9_-]{1,40}$/; // a phone request id (randomId)
+const IMG_NAME = /^[A-Za-z0-9_-][A-Za-z0-9._-]{0,119}$/; // a picture's file name in the desk's picture folder
 const TEXT_MAX = 4000, BODY_MAX = 20000, BACKLOG_FILE = 40, BACKLOG_TOTAL = 800, RELAY_BACKLOG = 100, TAIL_BYTES = 1 << 20;
 const BATCH_BYTES = 120 * 1024; // plaintext per frame; sealed + base64 it stays under the relay's 256 KB frame limit
 const CHUNK_MAX = 96 * 1024, FILE_MAX = 20 * 1024 * 1024, UPLOAD_TTL_MS = 10 * 60 * 1000, MAX_FILES_PER_REPLY = 4;
@@ -54,9 +56,12 @@ function toRecord(file, line) {
     } else if (o.kind === "fwd") {
       if (!SAFE_AGENT.test(String(o.to ?? "")) || !rec.pid) return null;
       rec.to = o.to;
-    } else { // img: only how many; the files stay on the desk
+    } else { // img: how many, and the names (up to 4) of the ones in the desk's picture folder; the phone asks for one with {t:"img", name}
       if (!Array.isArray(o.imgs) || !o.imgs.length || !rec.pid) return null;
       rec.n = Math.min(o.imgs.length, 20);
+      const root = appHome();
+      const imgs = o.imgs.filter((x) => typeof x === "string" && desk().imgOk(root, x)).slice(0, 4).map((x) => path.basename(x)).filter((x) => IMG_NAME.test(x));
+      if (imgs.length) rec.imgs = imgs;
     }
     if (o.kind === "say" || o.kind === "me") { const rx = rxOf(file, line, o); if (rx) rec.rx = rx; }
     return { agent: `po:${file.hub}`, file: "po", rec };
@@ -328,7 +333,200 @@ async function deliver({ agent, hub, text, lines = [], direct = false, chan = ""
   if (String(t.status ?? "").toLowerCase() === "blocked") return { ok: false, msg: "그 터미널이 질문에 답을 기다리는 중이라 보내지 않았습니다" }; // desk: isBlocked()
   const r = await run(["send", "--json", "--", target, line]);
   if (r.code !== 0) return { ok: false, msg: `보내지 못했습니다: ${r.stderr.trim().slice(0, 120)}` };
-  return { ok: true, msg: via === "hub" ? "중재자에게 보냈습니다" : "에이전트에게 보냈습니다", sent: { ...sent, text: text + tail, line } };
+  const who = via === "hub" ? "중재자" : `${agent} 리더`, out = { ok: true, msg: via === "hub" ? "중재자에게 보냈습니다" : "에이전트에게 보냈습니다", sent: { ...sent, text: text + tail, line }, addr: target, who };
+  // Like the desk (restartSendResult + its screen read): exit 0 and started:false with no error means no turn started. When the line is still in the
+  // input box it only needs Enter (the phone offers 'Enter 누르기'); else it may be queued behind a running turn, so it still counts as sent.
+  const j = parseJson(r.stdout);
+  if (j && j.started === false && !j.error) {
+    const rd = await run(["read", target, "--lines", String(SCREEN_LINES)]);
+    if (rd.code === 0 && desk().inputHas(stripAnsi(rd.stdout), line)) Object.assign(out, { noenter: true, msg: `${who}의 입력창에 글은 들어갔지만 시작되지 않았습니다. 'Enter 누르기'를 누르세요.` });
+  }
+  return out;
+}
+
+// ---- phone controls (#289): the desk's conversation-mode buttons, with the desk's checks ----------------------------------------
+// Every one acts only on a terminal the desk knows (a channel's hub terminal by its label, a leader's reported terminal or its hc name), never on
+// an address the phone sends, and re-checks the terminal right before a key. All `hc` calls go through run(args) (execFile, an argument array).
+const SCREEN_LINES = 40, SCREEN_LINE_MAX = 300, SCREEN_BYTES = 16 * 1024;
+// eslint-disable-next-line no-control-regex
+const ANSI = /\x1b\[[0-?]*[ -/]*[@-~]|\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)|\x1b[@-Z\\-_]/g;
+const stripAnsi = (s) => String(s ?? "").replace(ANSI, "");
+// A terminal read for the phone: escapes and control characters out, the last SCREEN_LINES lines, each cut to SCREEN_LINE_MAX, SCREEN_BYTES in all.
+function screenLines(text, max = SCREEN_LINES) {
+  const lines = desk().termTail(stripAnsi(text), max).map((l) => (l.length > SCREEN_LINE_MAX ? `${l.slice(0, SCREEN_LINE_MAX - 1)}…` : l));
+  const out = []; let bytes = 0;
+  for (let i = lines.length - 1; i >= 0; i--) { bytes += Buffer.byteLength(lines[i]) + 1; if (bytes > SCREEN_BYTES) break; out.unshift(lines[i]); }
+  return out;
+}
+const isBlocked = (t) => String(t?.status ?? "").toLowerCase() === "blocked";
+const termsOf = async (run) => { const ls = parseJson((await run(["ls", "--json"])).stdout); return Array.isArray(ls?.terminals) ? ls.terminals : []; };
+// {hub} or {agent} -> {addr, who, status} of a terminal that is open now, or {msg} why not.
+async function findTerm({ agent, hub }, state, names, run = hcRun) {
+  let addr = "", who = "", byName = "";
+  if (hub !== undefined) {
+    if (!SAFE_HUB.test(String(hub))) return { msg: "알 수 없는 채널" };
+    addr = await hubAddress(names, String(hub), run).catch(() => ""); who = "중재자";
+  } else {
+    if (!SAFE_AGENT.test(String(agent ?? ""))) return { msg: "알 수 없는 에이전트" };
+    addr = state.last.get(agent)?.terminal ?? ""; who = `${agent} 리더`; byName = agent;
+  }
+  const all = await termsOf(run);
+  const t = (SAFE_TERM.test(String(addr)) ? all.find((x) => x?.address === addr) : null) ?? (byName ? all.find((x) => x?.name === byName && SAFE_TERM.test(String(x.address ?? ""))) : null);
+  if (!t) return { msg: `${who} 터미널이 지금 열려 있지 않습니다` };
+  return { addr: String(t.address), who, status: String(t.status ?? "").toLowerCase() };
+}
+// 멈추기 (the desk's stopPo): ONE Esc to a channel's 중재자, only when its status, read again right before, is "working" (a second Esc in a row opens
+// Claude Code's rewind menu, so a terminal is locked for STOP_LOCK_MS after a press; the lock is given back on a refusal). Like the desk: 중재자 only.
+const stopLocks = new Map(); // address -> ms of the last press
+async function phoneStop(target, state, names, run = hcRun, now = Date.now(), locks = stopLocks) {
+  if (target.hub === undefined) return { ok: false, msg: "멈추기는 채널의 중재자에만 보냅니다" };
+  const f = await findTerm({ hub: target.hub }, state, names, run);
+  if (!f.addr) return { ok: false, msg: f.msg };
+  if (desk().stopLocked(locks.get(f.addr), now)) return { ok: false, msg: "방금 Esc를 보냈습니다. 잠시 뒤에 다시 누르세요" };
+  locks.set(f.addr, now); // taken before the status read, so two quick presses send one Esc
+  if (locks.size > 50) locks.delete(locks.keys().next().value);
+  const no = desk().stopBlock(desk().restartTerm(await run(["get", f.addr, "--json"])));
+  if (no) { locks.delete(f.addr); return { ok: false, msg: no }; }
+  const k = await run(["keys", f.addr, "esc"]);
+  if (k.code !== 0) locks.delete(f.addr);
+  return k.code === 0 ? { ok: true, msg: "중재자에 Esc를 보냈습니다. 멈추는 데 잠시 걸릴 수 있습니다." } : { ok: false, msg: "중재자에 Esc를 보내지 못했습니다." };
+}
+// 터미널 보기: the last lines of the screen, read only.
+async function phoneScreen(target, state, names, run = hcRun) {
+  const f = await findTerm(target, state, names, run);
+  if (!f.addr) return { ok: false, msg: f.msg };
+  const r = await run(["read", f.addr, "--lines", String(SCREEN_LINES)]);
+  if (r.code !== 0) return { ok: false, msg: `${f.who}의 화면을 읽지 못했습니다`, who: f.who, status: f.status };
+  return { ok: true, lines: screenLines(r.stdout), who: f.who, status: f.status };
+}
+// The question panel of a blocked 중재자 (the desk's promptPanel): the screen's end, its numbered choices and the signature of the question the
+// buttons are built from. Hubs only, like the desk.
+const SIG_MAX = 4000;
+async function phonePrompt(target, state, names, run = hcRun) {
+  if (target.hub === undefined) return { ok: false, msg: "알 수 없는 채널" };
+  const f = await findTerm({ hub: target.hub }, state, names, run);
+  if (!f.addr) return { ok: false, msg: f.msg };
+  if (f.status !== "blocked") return { ok: false, off: true, msg: "중재자가 지금 질문 중이 아닙니다" };
+  const r = await run(["read", f.addr, "--lines", String(SCREEN_LINES)]);
+  if (r.code !== 0) return { ok: false, msg: "화면을 읽지 못했습니다. '다시 읽기'를 누르세요" };
+  const text = stripAnsi(r.stdout), p = desk().promptParse(text);
+  return { ok: true, lines: screenLines(desk().promptTail(text, SCREEN_LINES).join("\n")), options: p.options.map((o) => ({ key: o.key, label: o.label, on: o.on })),
+    head: p.head, tabs: p.tabs, sig: desk().promptSig(text).slice(0, SIG_MAX) };
+}
+// A key from the question panel (the desk's pressPrompt): never on a stale panel. The 중재자 must still be blocked, its screen is read again right
+// before the key and must show the question the phone's buttons were built from (sig), and it must still be blocked after that read.
+const PROMPT_KEY = /^([1-8]|enter|esc|left|right)$/;
+async function phonePkey(target, state, names, run = hcRun) {
+  const key = String(target.key ?? ""), want = typeof target.sig === "string" ? target.sig.slice(0, SIG_MAX) : "";
+  if (target.hub === undefined || !PROMPT_KEY.test(key)) return { ok: false, msg: "알 수 없는 키" };
+  if (!want) return { ok: false, msg: `중재자의 화면을 읽지 못해 처음 본 질문이 없어 ${key}를 누르지 않았습니다. 다시 읽기를 누르세요.` };
+  const f = await findTerm({ hub: target.hub }, state, names, run);
+  if (!f.addr) return { ok: false, msg: f.msg };
+  const off = { ok: false, off: true, msg: `중재자가 이제 질문 중이 아니라 ${key}를 누르지 않았습니다.` };
+  if (f.status !== "blocked") return off;
+  const r = await run(["read", f.addr, "--lines", String(SCREEN_LINES)]);
+  if (r.code !== 0) return { ok: false, msg: `중재자의 화면을 다시 읽지 못해 ${key}를 누르지 않았습니다.` };
+  if (desk().promptSig(stripAnsi(r.stdout)).slice(0, SIG_MAX) !== want) return { ok: false, changed: true, msg: "질문이 바뀌었습니다, 다시 확인하세요" };
+  const again = (await termsOf(run)).find((x) => x?.address === f.addr);
+  if (!isBlocked(again)) return off;
+  const k = await run(["keys", f.addr, key]);
+  return k.code === 0 ? { ok: true, msg: `중재자에 ${key}를 눌렀습니다.` } : { ok: false, msg: `중재자에 ${key}를 누르지 못했습니다.` };
+}
+// Enter 누르기 (the desk's enterNow) for a line this bridge pasted: ref = {addr, line, who, at} kept per phone message for ENTER_TTL_MS. Only when
+// the terminal is not on a question, before and after the screen read, and the pasted line is still in its input box.
+async function phoneEnter(ref, run = hcRun, now = Date.now()) {
+  if (!ref || !SAFE_TERM.test(String(ref.addr ?? ""))) return { ok: false, msg: "이 메시지는 데스크톱이 Enter를 누를 수 없습니다 — 다시 보내세요" };
+  if (!(now - Number(ref.at) <= desk().ENTER_TTL_MS)) return { ok: false, msg: "오래되어 입력창에 없을 수 있습니다 — 다시 보내세요" };
+  const who = ref.who, term = async () => (await termsOf(run)).find((x) => x?.address === ref.addr) ?? null;
+  const t = await term();
+  if (!t) return { ok: false, msg: `${who} 터미널이 지금 열려 있지 않습니다` };
+  if (isBlocked(t)) return { ok: false, msg: `${who}가 지금 질문 중이라 Enter를 누르지 않았습니다. 질문에 먼저 답하세요.` };
+  const rd = await run(["read", ref.addr, "--lines", String(SCREEN_LINES)]);
+  if (rd.code !== 0) return { ok: false, msg: `${who}의 화면을 읽지 못해 Enter를 누르지 않았습니다.` };
+  if (!desk().inputHas(stripAnsi(rd.stdout), ref.line)) return { ok: false, gone: true, msg: `${who}의 입력창에 보낸 글이 없어 Enter를 누르지 않았습니다. '다시 보내기'를 누르세요.` };
+  const t2 = await term();
+  if (!t2 || isBlocked(t2)) return { ok: false, msg: `${who}가 질문 중이 되어 Enter를 누르지 않았습니다. 질문에 먼저 답하세요.` };
+  const k = await run(["keys", ref.addr, "enter"]);
+  return k.code === 0 ? { ok: true, msg: `${who}에 Enter를 눌렀습니다.` } : { ok: false, msg: `${who}에 Enter를 누르지 못했습니다.` };
+}
+// 이전 기록 더 보기: records of one inbox file further back than the phone has, read backward from byte `off` (the file's end when absent) in
+// OLDER_WIN windows, never more than `scan` bytes or `max` bytes of lines per call. A line longer than OLDER_LINE_MAX is skipped.
+// -> {list (oldest first), next: the byte offset to go on from (0: the file's start was reached)}, or null when the file is not a regular file.
+const OLDER_WIN = 256 * 1024, OLDER_SCAN = 4 << 20, OLDER_OUT = 400 * 1024, OLDER_LINE_MAX = 1 << 20;
+function readOlder(p, meta, { before = 0, off = 0, limit = 40, scan = OLDER_SCAN, max = OLDER_OUT } = {}) {
+  let size;
+  try { const st = fs.lstatSync(p); if (!st.isFile()) return null; size = st.size; } catch { return null; }
+  const read = (from, to) => { const fd = fs.openSync(p, "r"); try { const b = Buffer.alloc(to - from); fs.readSync(fd, b, 0, b.length, from); return b; } finally { fs.closeSync(fd); } };
+  let stop = Number.isInteger(off) && off > 0 && off <= size ? off : size; // everything from `stop` on has been read (a line start, or the end)
+  const found = []; let scanned = 0, bytes = 0;
+  while (stop > 0 && scanned < scan && found.length < limit && bytes < max) {
+    let from = Math.max(0, stop - OLDER_WIN), buf = read(from, stop), cut = from > 0 ? buf.indexOf(0x0a) : -1;
+    while (from > 0 && cut < 0 && stop - from < OLDER_LINE_MAX) { from = Math.max(0, stop - Math.min(OLDER_LINE_MAX, (stop - from) * 2)); buf = read(from, stop); cut = from > 0 ? buf.indexOf(0x0a) : -1; }
+    scanned += buf.length;
+    if (from > 0 && cut < 0) { stop = from; continue; } // one huge line: skipped
+    const start = from > 0 ? from + cut + 1 : 0, body = buf.subarray(start - from);
+    // lines of [start, stop), newest first, each with its start offset
+    const lines = []; let pos = 0;
+    while (pos < body.length) { const nl = body.indexOf(0x0a, pos); const e = nl < 0 ? body.length : nl; lines.push([start + pos, body.subarray(pos, e)]); pos = e + 1; }
+    let next = start;
+    for (let i = lines.length - 1; i >= 0; i--) {
+      const [at, b] = lines[i];
+      if (found.length >= limit || bytes >= max) { next = lines[i + 1][0]; break; }
+      const r = b.length ? toRecord(meta, b.toString("utf8")) : null;
+      if (r && (!(before > 0) || tsMs(r.rec.ts) <= before)) { found.push(r); bytes += b.length; }
+      if (i === 0) next = at;
+    }
+    stop = next;
+  }
+  return { list: found.reverse(), next: stop };
+}
+// {agent} or {hub} of the phone -> that inbox file's older records (OLDER_LIMIT, a channel's own conversation is denser).
+const OLDER_LIMIT = 40;
+function olderOf(dir, m) {
+  const hub = m?.hub !== undefined;
+  const name = String(hub ? m.hub : m?.agent ?? "");
+  if (hub ? !SAFE_HUB.test(name) : !SAFE_AGENT.test(name)) return { ok: false, msg: hub ? "알 수 없는 채널" : "알 수 없는 에이전트", list: [], next: 0 };
+  const p = hub ? path.join(dir, "po", `${name}.jsonl`) : path.join(dir, `${name}.jsonl`);
+  const r = readOlder(p, hub ? { hub: name } : { agent: name }, { before: Number(m.before) || 0, off: Number(m.off) || 0, limit: hub ? OLDER_LIMIT * 4 : OLDER_LIMIT });
+  return r ? { ok: true, ...r } : { ok: false, msg: "기록 파일이 없습니다", list: [], next: 0 };
+}
+// 보고 속 사진 보기: one picture of the desk's picture folder by its file name (never a path): the name must be a plain file name, the file a regular
+// file right in that folder (after links are resolved), at most MAX_IMG_BYTES, and its first bytes a PNG / JPEG / GIF / WebP.
+const IMG_MIME = { ".png": "image/png", ".jpg": "image/jpeg", ".gif": "image/gif", ".webp": "image/webp" };
+function readImage(name, root = appHome()) {
+  const bad = { ok: false, msg: "보낼 수 없는 사진입니다" };
+  name = String(name ?? "");
+  if (!IMG_NAME.test(name)) return bad;
+  const folder = desk().imgDir(root), p = path.join(folder, name);
+  if (path.dirname(p) !== folder || !desk().imgOk(root, p)) return bad;
+  let real;
+  try { real = fs.realpathSync(p); if (path.dirname(real) !== fs.realpathSync(folder)) return bad; } catch { return { ok: false, msg: "사진이 데스크톱에 없습니다" }; }
+  let buf;
+  try {
+    const st = fs.statSync(real);
+    if (!st.isFile()) return bad;
+    if (st.size > desk().MAX_IMG_BYTES) return { ok: false, msg: "사진이 5MB보다 커서 보내지 않았습니다" };
+    buf = fs.readFileSync(real);
+  } catch { return { ok: false, msg: "사진을 읽지 못했습니다" }; }
+  if (buf.length > desk().MAX_IMG_BYTES) return { ok: false, msg: "사진이 5MB보다 커서 보내지 않았습니다" };
+  const mime = IMG_MIME[desk().sniffExt(buf)];
+  return mime ? { ok: true, mime, buf } : { ok: false, msg: "사진 파일이 아닙니다" };
+}
+// The frames of one picture for the phone: IMG_CHUNK bytes each, base64 (96 KB, under BATCH_BYTES of plaintext per frame)
+// ({t:"imgpart", id, ok, i, n, mime, data}); one frame {ok:false, msg} when it cannot go.
+const IMG_CHUNK = 72 * 1024;
+function imageFrames(id, name, root = appHome()) {
+  const r = readImage(name, root);
+  if (!r.ok) return [{ t: "imgpart", id, ok: false, msg: r.msg }];
+  const n = Math.max(1, Math.ceil(r.buf.length / IMG_CHUNK));
+  return Array.from({ length: n }, (_, i) => ({ t: "imgpart", id, ok: true, i, n, mime: r.mime, data: r.buf.subarray(i * IMG_CHUNK, (i + 1) * IMG_CHUNK).toString("base64") }));
+}
+// The lines this bridge pasted, per phone message id, for its 'Enter 누르기' (ENTER_TTL_MS, at most ENTER_REFS).
+const ENTER_REFS = 50;
+function rememberEnter(refs, id, res, now = Date.now()) {
+  if (!SAFE_ID.test(String(id ?? "")) || !res?.ok || !SAFE_TERM.test(String(res.addr ?? "")) || !res.sent?.line) return;
+  refs.delete(id); refs.set(id, { addr: res.addr, line: res.sent.line, who: res.who, at: now });
+  for (const [k, v] of refs) if (refs.size > ENTER_REFS || !(now - v.at <= desk().ENTER_TTL_MS)) refs.delete(k); else break;
 }
 
 // ---- what the phone sent, for the desk (docs/inbox-contract.md §2) ---------------------------------------------------------------
@@ -567,6 +765,7 @@ async function run() {
   setInterval(() => liveTick(false), 3000).unref?.();
 
   // The person's own reactions: sent on connect / sync and whenever the desk's list (or an op of the phone) changes it ({t:"myreact", map}).
+  const enterRefs = new Map(); // phone message id -> {addr, line, who, at} of a line this bridge pasted (rememberEnter)
   const phoneOps = []; // the ops this bridge wrote, until the desk applied them (its mark passed them)
   let rxSig = "";
   const reactTick = (force) => {
@@ -608,7 +807,39 @@ async function run() {
       }
       log(`reply to ${m.hub !== undefined ? `channel ${m.hub}` : m.agent}: ${res.ok ? "ok" : "failed"} (${res.msg})`);
       const rec = res.ok ? appendRemoteSent(dir, res.sent) : null;
-      send({ t: "ack", id: String(m.id ?? ""), ok: res.ok, msg: res.msg, ...(rec ? { sid: rec.id } : {}) }, false); // sid: the desk keys this message's reactions m:<sid>
+      rememberEnter(enterRefs, m.id, res); // its 'Enter 누르기' (the bubble of a pasted line that did not start, or the long-press menu)
+      send({ t: "ack", id: String(m.id ?? ""), ok: res.ok, msg: res.msg, ...(rec ? { sid: rec.id } : {}), ...(res.noenter ? { noenter: true } : {}) }, false); // sid: the desk keys this message's reactions m:<sid>
+    } else if (["stop", "screen", "prompt", "pkey", "enter", "older", "img"].includes(m?.t)) {
+      // The desk's conversation-mode controls (#289). id: the phone's request id, echoed so it can match the answer.
+      const id = String(m.id ?? "").slice(0, 40);
+      const who = m.hub !== undefined ? { hub: m.hub } : { agent: m.agent };
+      const fail = (e) => ({ ok: false, msg: String(e?.message ?? e).slice(0, 160) });
+      if (m.t === "stop") {
+        const r = await phoneStop({ hub: m.hub }, state, names).catch(fail);
+        log(`stop ${m.hub !== undefined ? `channel ${m.hub}` : m.agent}: ${r.ok ? "ok" : "no"} (${r.msg})`);
+        send({ t: "stopack", id, ok: r.ok, msg: r.msg }, false);
+      } else if (m.t === "screen") send({ t: "screen", id, ...(await phoneScreen(who, state, names).catch(fail)) }, false);
+      else if (m.t === "prompt") send({ t: "prompt", id, ...(await phonePrompt(who, state, names).catch(fail)) }, false);
+      else if (m.t === "pkey") {
+        const r = await phonePkey({ hub: m.hub, key: m.key, sig: m.sig }, state, names).catch(fail);
+        log(`key ${String(m.key ?? "").slice(0, 8)} to channel ${m.hub}: ${r.ok ? "ok" : "no"} (${r.msg})`);
+        send({ t: "pkeyack", id, ...r }, false);
+      } else if (m.t === "enter") {
+        const ref = SAFE_ID.test(String(m.ref ?? "")) ? enterRefs.get(String(m.ref)) : null;
+        const r = await phoneEnter(ref).catch(fail);
+        if (r.ok || r.gone) enterRefs.delete(String(m.ref));
+        log(`enter for ${String(m.ref ?? "").slice(0, 40)}: ${r.ok ? "ok" : "no"} (${r.msg})`);
+        send({ t: "enterack", id, ok: r.ok, msg: r.msg, ...(r.gone ? { gone: true } : {}) }, false);
+      } else if (m.t === "older") {
+        let r;
+        try { r = olderOf(dir, m); } catch (e) { r = { ...fail(e), list: [], next: 0 }; }
+        for (const f of batches(withRx(r.list))) send({ ...f, t: "oldrecs", id }, false);
+        send({ t: "older", id, ok: r.ok, n: r.list.length, next: r.next, ...(r.msg ? { msg: r.msg } : {}) }, false);
+      } else if (m.t === "img") {
+        let frames;
+        try { frames = imageFrames(id, m.name); } catch (e) { frames = [{ t: "imgpart", id, ...fail(e) }]; }
+        for (const f of frames) send(f, false);
+      }
     }
   };
 
@@ -746,6 +977,7 @@ async function status(opts) {
 }
 
 module.exports = { appendRemoteReact, myReacts, rxOf, hubMeRx, readShared, Tail, State, Uploads, toRecord, liveState, stepOf, deliver, appendRemoteSent, configMoved, answerLine, loadNames, readChannels, readRoster, readLeaderNames, batches, cleanText, SAFE_TERM, SAFE_AGENT, CHUNK_MAX,
+  stripAnsi, screenLines, findTerm, phoneStop, phoneScreen, phonePrompt, phonePkey, phoneEnter, readOlder, olderOf, readImage, imageFrames, rememberEnter,
   shouldNotify, deskUrl, takeLock, releaseLock, lockHolder, plistXml, launchEnv, launchPaths, install, uninstall, status, LABEL };
 
 if (require.main === module) {

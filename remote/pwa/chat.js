@@ -297,3 +297,40 @@ export function chatPills(md, { names = [], repo = "", repos = [], label } = {})
   });
   return { s: out, spans };
 }
+
+// ---- the desk's conversation-mode controls (#289): what the phone keeps of the bridge's answers ------------------------------
+// Every field is checked here (type, length, count) before the UI draws it with textContent.
+const str = (s, n) => (typeof s === "string" ? s.slice(0, n) : "");
+export const SCREEN_MAX = 60, SCREEN_LINE_MAX = 300;
+const lines = (a, n = SCREEN_MAX, w = SCREEN_LINE_MAX) => (Array.isArray(a) ? a.slice(-n).map((l) => str(l, w)) : []);
+// {t:"screen"} -> {ok, msg, lines, who, status}
+export function cleanScreen(m) {
+  return { ok: m?.ok === true, msg: str(m?.msg, 200), lines: lines(m?.lines), who: str(m?.who, 60), status: str(m?.status, 20) };
+}
+// {t:"prompt"} -> {ok, off, msg, lines, options [{key "1".."8", label, on}], head, tabs, sig}: the desk's question panel
+export const PROMPT_KEYS = /^([1-8]|enter|esc|left|right)$/;
+export function cleanPrompt(m) {
+  const options = (Array.isArray(m?.options) ? m.options : []).filter((o) => o && /^[1-8]$/.test(String(o.key))).slice(0, 8)
+    .map((o) => ({ key: String(o.key), label: str(o.label, 80), on: o.on === true }));
+  return { ok: m?.ok === true, off: m?.off === true, msg: str(m?.msg, 200), lines: lines(m?.lines), options, head: lines(m?.head, 2, 140), tabs: str(m?.tabs, 200), sig: str(m?.sig, 4000) };
+}
+// The desk's option button: "1. label" with a long label cut at 32 characters.
+export const optionText = (o) => `${o.key}. ${o.label.length > 32 ? `${o.label.slice(0, 31)}…` : o.label}`;
+// A picture of the desk's picture folder (<app>/data/inbox/img/<name>): the file name the phone may ask for ("" for any other path).
+export const IMG_NAME = /^[A-Za-z0-9_-][A-Za-z0-9._-]{0,119}$/;
+const IMG_PATH = /\/data\/inbox\/img\/([^/]+\.(?:png|jpe?g|gif|webp))$/i;
+export const imgNameOf = (p) => { const m = String(p ?? "").match(IMG_PATH); return m && IMG_NAME.test(m[1]) && !m[1].includes("..") ? m[1] : ""; };
+// {t:"imgpart"} frames of one picture -> {done, url-ready parts} kept until all n arrived. Returns null while waiting, {ok:false,msg} or {ok:true,mime,parts}.
+export const IMG_MIMES = new Set(["image/png", "image/jpeg", "image/gif", "image/webp"]);
+export const IMG_PARTS_MAX = 80; // 5 MB in 72 KB parts
+export function imgPart(acc, m) {
+  if (m?.ok !== true) return { ok: false, msg: str(m?.msg, 200) || "사진을 받지 못했습니다" };
+  const n = Number(m.n), i = Number(m.i);
+  if (!Number.isInteger(n) || n < 1 || n > IMG_PARTS_MAX || !Number.isInteger(i) || i < 0 || i >= n || !IMG_MIMES.has(m.mime) || typeof m.data !== "string") return { ok: false, msg: "사진을 받지 못했습니다" };
+  if (!acc.parts || acc.n !== n || acc.mime !== m.mime) Object.assign(acc, { n, mime: m.mime, parts: new Array(n), got: 0 });
+  if (acc.parts[i] === undefined) { acc.parts[i] = m.data; acc.got++; }
+  return acc.got === n ? { ok: true, mime: acc.mime, parts: acc.parts } : null;
+}
+// The desk's 'Enter 누르기' on a bubble: a line this phone sent that the desk pasted but did not start, while it is fresh (ENTER_TTL_MS).
+export const ENTER_TTL_MS = 10 * 60 * 1000;
+export const enterable = (m, now = Date.now()) => Boolean(m && m.noenter && !m.failed && typeof m.id === "string" && m.id && now - Number(m.at) >= 0 && now - Number(m.at) < ENTER_TTL_MS);

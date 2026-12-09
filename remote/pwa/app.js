@@ -2,7 +2,7 @@
 // Text from reports is never parsed as HTML: everything is built with DOM nodes and textContent.
 import { Channel, importKey, randomId, ROOM_RE, KEY_RE } from "./crypto.js";
 import { pairSays, reactModel, workLabel, stepLine, subLine, untag, mentionOf, mentionAt, decisionHints, poRecommend, noticeText, foldRuns, foldLabel,
-  mentionPills, chatPills, pillRepo, pillRepos, PILL_BOT } from "./chat.js";
+  mentionPills, chatPills, pillRepo, pillRepos, PILL_BOT, cleanScreen, cleanPrompt, optionText, imgNameOf, imgPart, enterable, ENTER_TTL_MS } from "./chat.js";
 
 // ---- small helpers ----------------------------------------------------------------------------------------------------------
 const $ = (id) => document.getElementById(id);
@@ -108,6 +108,8 @@ function makeDesk(p) {
     // connection: socket, encrypted channel (one per desktop, frames sealed and opened in order), replies awaited by "<t>:<id>"
     ws: null, ch: null, chain: Promise.resolve(), waiters: new Map(), tries: 0, pongs: false, closed: false, persistT: null,
     reconnect: null, wake: null, stop: null,
+    // #289: pictures being received ("imgpart" frames by request id), the cap on kept records (raised by 이전 기록 더 보기)
+    imgWait: new Map(), recCap: 1500,
   };
   if (!d.first) { d.first = Date.now(); save(dk(d, "first"), d.first); }
   if (!Array.isArray(d.mine)) d.mine = [];
@@ -118,19 +120,25 @@ function makeDesk(p) {
 
 // the body length is capped at what persistSoon keeps, so a long record read back from storage matches the same record sent again
 const recKey = (r) => `${r.agent}|${r.ts}|${r.kind}|${r.pid ?? ""}|${r.to ?? ""}|${(r.title ?? "").length}|${Math.min((r.body ?? "").length, 4000)}|${r.op ?? ""}${r.emoji ?? ""}`;
-function addRecs(d, list) {
+// older: records the person asked for with 이전 기록 더 보기 (#289): the cap grows for them (at most REC_CAP_MAX) and a record trimmed before comes back.
+const REC_CAP_MAX = 4000;
+function addRecs(d, list, older = false) {
   let added = 0;
+  if (older) d.recCap = Math.min(REC_CAP_MAX, Math.max(d.recCap ?? 1500, d.recs.length + list.length));
   for (const m of list) {
     if (!m || typeof m.agent !== "string" || !m.rec || typeof m.rec !== "object" || (m.file !== "po" && m.file !== "agent")) continue;
     const r = { ...m.rec, agent: m.agent, file: m.file, at: ms(m.rec.ts) };
     const k = recKey(r), had = d.keys.get(k);
+    if (had && older && had.out) { had.out = false; d.recs.push(had); added++; continue; }
     // a record seen before: a newer bridge may now say which key the desk keeps its emoji under
     if (had) { if (typeof r.rx === "string" && had.rx !== r.rx) { had.rx = r.rx; added++; } continue; }
     d.keys.set(k, r); d.recs.push(r); added++;
   }
   if (added) {
     d.recs.sort((a, b) => a.at - b.at);
-    if (d.recs.length > 1500) d.recs.splice(0, d.recs.length - 1500); // their keys stay, so a later sync does not bring them back
+    const cap = d.recCap ?? 1500;
+    // their keys stay (marked out), so a later sync does not bring them back; only 이전 기록 더 보기 does
+    if (d.recs.length > cap) for (const x of d.recs.splice(0, d.recs.length - cap)) x.out = true;
     persistSoon(d);
   }
   return added;
@@ -347,7 +355,16 @@ function md(text, { at = false } = {}) {
 }
 function attachChip(kind, p) {
   const name = kind === "image" ? "사진" : String(p).split("/").pop().replace(/^[0-9a-f]{8}-/, "");
-  return h("span", "att", kind === "image" ? "📷 " : "📎 ", name);
+  const img = kind === "image" ? imgNameOf(p) : "";
+  if (!img) return h("span", "att", kind === "image" ? "📷 " : "📎 ", name);
+  // #289: a picture of the desk's picture folder opens full screen (the bridge sends only files of that folder)
+  return imgChip(img, "사진");
+}
+function imgChip(name, label) {
+  const b = h("button", "att tap", "📷 ", label);
+  b.type = "button"; b.setAttribute("aria-label", `${label} 크게 보기`);
+  b.onclick = (e) => { e.stopPropagation(); openImage(name); };
+  return b;
 }
 function foldable(node, text, full) {
   const s = String(text ?? "");
@@ -359,18 +376,65 @@ function foldable(node, text, full) {
   if (full) { const b = h("button", "more", "전체 보기"); b.onclick = full; acts.append(b); }
   return h("div", "", node, acts);
 }
-// Full-screen reader for a long report. It takes a history entry, so the back gesture closes it.
+// Full-screen reader for a long report (and the picture viewer, the terminal view). It takes a history entry, so the back gesture closes it.
 let readerEl = null;
-const closeReader = () => { readerEl?.remove(); readerEl = null; };
-function openReader({ label, at, kind, title, body }) {
+const closeReader = () => { const el = readerEl; readerEl = null; el?.remove(); el?.cleanup?.(); };
+function overlay(title, sub, body, acts = [], cleanup = null, cls = "") {
   closeReader();
   const x = h("button", "icon-btn", "✕"); x.setAttribute("aria-label", "닫기");
   x.onclick = () => (history.state?.reader ? history.back() : closeReader());
-  readerEl = h("div", "reader",
-    h("div", "rbar", h("div", "ttl", h("b", "", title || KIND[kind] || "보고"), h("div", "rsub", pill(kind), h("span", "", `${label} · ${dayLabel(at)} ${hm(at)}`))), x),
-    h("div", "rbody", md(body)));
+  readerEl = h("div", `reader${cls ? ` ${cls}` : ""}`, h("div", "rbar", h("div", "ttl", h("b", "", title), sub ? h("div", "rsub", ...[].concat(sub)) : null), ...acts, x), body);
+  readerEl.cleanup = cleanup;
   document.body.append(readerEl);
   history.pushState({ ...S.view, room: A?.r, reader: true }, "");
+  return readerEl;
+}
+function openReader({ label, at, kind, title, body }) {
+  overlay(title || KIND[kind] || "보고", [pill(kind), h("span", "", `${label} · ${dayLabel(at)} ${hm(at)}`)], h("div", "rbody", md(body)));
+}
+// #289 보고 속 사진 보기: one picture of the desk's picture folder, by its file name, in parts ("imgpart"), shown full screen. Nothing is kept.
+function openImage(name) {
+  const d = A;
+  if (!(d.linked && d.desk)) { toast("데스크톱이 연결돼 있지 않습니다"); return; }
+  const id = randomId(6), body = h("div", "rbody imgbox", h("div", "empty", "사진을 받는 중…"));
+  let url = "", timer = null;
+  const done = (r) => {
+    clearTimeout(timer); d.imgWait.delete(id);
+    if (!body.isConnected) return;
+    if (!r.ok) { body.replaceChildren(h("div", "empty", r.msg)); return; }
+    try {
+      const parts = r.parts.map((p) => { const s = atob(p), u = new Uint8Array(s.length); for (let i = 0; i < s.length; i++) u[i] = s.charCodeAt(i); return u; });
+      url = URL.createObjectURL(new Blob(parts, { type: r.mime }));
+      const img = h("img", ""); img.alt = name; img.src = url;
+      img.onerror = () => body.replaceChildren(h("div", "empty", "사진을 열지 못했습니다"));
+      body.replaceChildren(img);
+    } catch { body.replaceChildren(h("div", "empty", "사진을 열지 못했습니다")); }
+  };
+  d.imgWait.set(id, { acc: {}, done });
+  overlay("사진", h("span", "", name), body, [], () => { clearTimeout(timer); d.imgWait.delete(id); if (url) URL.revokeObjectURL(url); }, "imgview");
+  timer = setTimeout(() => done({ ok: false, msg: "데스크톱이 답하지 않았습니다" }), 60000);
+  post(d, { t: "img", id, name }).catch(() => done({ ok: false, msg: "연결이 끊겼습니다" }));
+}
+// #289 터미널 보기: the last lines of the 중재자's or a leader's terminal, read only; 다시 읽기 reads again.
+function openScreen(target, title) {
+  const d = A, body = h("div", "rbody term"), sub = h("span", "", "읽는 중…");
+  const again = h("button", "linkish", "다시 읽기");
+  const read = async () => {
+    if (!(d.linked && d.desk)) { body.replaceChildren(h("div", "empty", "데스크톱이 연결돼 있지 않습니다")); return; }
+    again.disabled = true; sub.textContent = "읽는 중…";
+    const id = randomId(6);
+    let r;
+    try { r = cleanScreen(await request(d, { t: "screen", id, ...target }, "screen", id, 20000)); } catch (e) { r = { ok: false, msg: e.message, lines: [] }; }
+    again.disabled = false;
+    if (!body.isConnected) return;
+    sub.textContent = `${r.who || title}${r.status ? ` · ${STATUS[r.status] ?? r.status}` : ""} · ${hm(Date.now())} 기준 (보기만 합니다)`;
+    if (!r.ok) { body.replaceChildren(h("div", "empty", r.msg || "화면을 읽지 못했습니다")); return; }
+    body.replaceChildren(h("pre", "", r.lines.join("\n") || "(빈 화면)"));
+    body.scrollTop = body.scrollHeight;
+  };
+  again.onclick = read;
+  overlay(title, sub, body, [again], null, "termview");
+  read();
 }
 
 // Decision options: "1안: …" lines (optionally under ①–⑩ groups) or "A. …" lines.
@@ -497,9 +561,17 @@ function mineRow(m, head = true, rx = null) {
     i.src = f.thumb; return i; })));
   if (rest.length) body.append(h("div", "chips", ...rest.map((f) => h("span", "att", f.image ? "📷 " : "📎 ", f.name))));
   if (text || rest.length) bub.append(body); else bub.classList.add("only-pics");
-  pressable(bub, rxKeyOf(m), stripAttach(text));
+  const own = A.mine.includes(m);
+  // #289: the desk's 'Enter 누르기' in the long-press menu, for a message of this phone the desk took in the last 10 minutes
+  const enterItem = own && !failed && m.sid && Date.now() - at < ENTER_TTL_MS ? [["⏎ Enter 누르기", () => pressEnter(m)]] : [];
+  pressable(bub, rxKeyOf(m), stripAttach(text), enterItem);
   const row = h("div", `mine${head ? "" : " cont"}`, h("div", "side", status ? h("span", failed ? "st bad" : "st", status) : null, h("time", "", hm(at))), bub);
-  if (!failed || !A.mine.includes(m)) return rx ? h("div", "grp", row, rx) : row;
+  if (own && enterable(m)) {
+    // pasted into the terminal's input box but no turn started (the desk's noenter note and button)
+    const b = h("button", "linkish", "Enter 누르기"); b.onclick = () => pressEnter(m);
+    return h("div", "grp", row, rx, h("div", "retry note", h("span", "", "붙여 넣었지만 Enter가 눌리지 않았습니다"), b));
+  }
+  if (!failed || !own) return rx ? h("div", "grp", row, rx) : row;
   // a failed message of this phone: send it again, or take it away
   const again = h("button", "linkish", "다시 보내기"), del = h("button", "linkish bad", "삭제");
   again.onclick = () => resend(m);
@@ -568,10 +640,10 @@ function rxFail(d, id, msg) {
   save(dk(d, "myrx"), d.myrx); toast(`이모지를 남기지 못했습니다: ${msg}`); touch(d);
 }
 // A long press (or a right click) on a bubble or a card: the emoji to set on it and 복사, like the desk's hover bar.
-function pressable(el, key, text) {
+function pressable(el, key, text, more = []) {
   let t = null, x0 = 0, y0 = 0, fired = false;
   const cancel = () => { clearTimeout(t); t = null; };
-  const fire = () => { cancel(); fired = true; navigator.vibrate?.(10); pickSheet(key, text); };
+  const fire = () => { cancel(); fired = true; navigator.vibrate?.(10); pickSheet(key, text, more); };
   el.classList.add("press");
   el.addEventListener("pointerdown", (e) => { if (e.button > 0) return; fired = false; x0 = e.clientX; y0 = e.clientY; cancel(); t = setTimeout(fire, 450); });
   el.addEventListener("pointermove", (e) => { if (t && Math.hypot(e.clientX - x0, e.clientY - y0) > 10) cancel(); });
@@ -580,7 +652,7 @@ function pressable(el, key, text) {
   // the click that ends a long press must not also open the reader or a link
   el.addEventListener("click", (e) => { if (fired) { e.preventDefault(); e.stopPropagation(); fired = false; } }, true);
 }
-function pickSheet(key, text) {
+function pickSheet(key, text, more = []) {
   const d = A, { sh, item } = sheet();
   if (key) {
     const on = d.myrx[key] ?? [];
@@ -593,6 +665,22 @@ function pickSheet(key, text) {
   if (text) sh.append(item("📋 복사", async () => {
     try { await navigator.clipboard.writeText(text); toast("복사했습니다"); } catch { toast("복사하지 못했습니다"); }
   }));
+  for (const [label, fn] of more) sh.append(item(label, fn));
+}
+// #289 Enter 누르기 (the desk's enterNow): the desk checks the line it pasted is still in the terminal's input box and that no question is open,
+// then presses Enter only. Asked first, since a key reaches a real terminal.
+async function pressEnter(m) {
+  const d = A;
+  if (!(d.linked && d.desk)) { toast("데스크톱이 연결돼 있지 않습니다"); return; }
+  const dst = m.to?.hub !== undefined || m.key?.startsWith("ch:") ? "중재자" : "리더";
+  if (!confirm(`${dst}의 입력창에 보낸 글이 아직 있는지 확인한 뒤 Enter만 누릅니다(질문 중이면 누르지 않습니다). 누를까요?`)) return;
+  const id = randomId(6);
+  try {
+    const r = await request(d, { t: "enter", id, ref: m.id }, "enterack", id, 30000);
+    const msg = typeof r.msg === "string" ? r.msg.slice(0, 200) : "";
+    if (r.ok === true || r.gone === true) { m.noenter = false; persistSoon(d); touch(d); }
+    toast(msg || (r.ok ? "Enter를 눌렀습니다" : "Enter를 누르지 못했습니다"));
+  } catch (e) { toast(`Enter를 누르지 못했습니다: ${e.message}`); }
 }
 // Who is working right now at the bottom of a conversation, like the desk's typing rows: name, 작업 중 / 팀원 작업 중 / 승인 대기, and what it says it does
 // (else its running subagents, like the desk's workStep || subSummary).
@@ -602,11 +690,25 @@ function workRows(D, actors) {
     const t = live[a], what = workLabel(t);
     if (!what) continue;
     const who = a.startsWith("po:") ? "중재자" : a, step = t.s === "working" || t.s === "blocked" ? stepLine(t.m) || subLine(t) : "";
+    // #289 멈추기: like the desk, only for a channel's 중재자 while it works
+    let stop = null;
+    if (a.startsWith("po:") && t.s === "working") { stop = h("button", "stopbtn", "■ 멈추기"); stop.type = "button"; stop.onclick = () => stopHub(a.slice(3)); }
     rows.push(h("div", `working${what === "승인 대기" ? " ask" : ""}`, avatar(who, "sm"), h("div", "col",
       h("div", "wl", h("b", "", who === "중재자" ? who : short(who)), h("span", "", what), h("span", "dots", h("i"), h("i"), h("i"))),
-      step ? h("div", "step", step) : null)));
+      step ? h("div", "step", step) : null), stop));
   }
   return rows.length ? h("div", "workbox", ...rows) : null;
+}
+// #289 멈추기 (the desk's stopPo): one Esc to the channel's 중재자, which the desk sends only while it still works. Asked first.
+async function stopHub(hub) {
+  const d = A;
+  if (!(d.linked && d.desk)) { toast("데스크톱이 연결돼 있지 않습니다"); return; }
+  if (!confirm("중재자의 지금 작업을 멈출까요? (터미널에서 Esc를 누르는 것과 같습니다)")) return;
+  const id = randomId(6);
+  try {
+    const r = await request(d, { t: "stop", id, hub }, "stopack", id, 20000);
+    toast(typeof r.msg === "string" && r.msg ? r.msg.slice(0, 200) : r.ok ? "Esc를 보냈습니다" : "멈추지 못했습니다");
+  } catch (e) { toast(`멈추지 못했습니다: ${e.message}`); }
 }
 
 // ---- views ------------------------------------------------------------------------------------------------------------------
@@ -722,7 +824,7 @@ function leaderRow(L) {
 function chanView(D, id) {
   const c = D.channels.get(id);
   const hub = c ? D.hubs.get(c.hub) ?? [] : [];
-  const box = h("div", "conv");
+  const box = h("div", "conv", c ? ctlBar({ hub: c.hub }, "중재자 터미널") : null);
   // this channel's leaders, like the desk's member strip
   const { now: ls, past } = pastSplit([...(c?.leaders ?? [])].map((n) => D.leaders.get(n)).filter(Boolean));
   const chip = (L, cls = "") => {
@@ -758,15 +860,106 @@ function chanView(D, id) {
   }
   const tl = h("div", "tl", ...timeline(items));
   if (!items.length) tl.append(h("div", "empty", "이 채널의 대화가 아직 없습니다"));
+  if (c) box.append(olderRow(`ch:${id}`, { hub: c.hub }, hub[0]?.at));
   box.append(tl);
+  // #289: the blocked 중재자's question, answered from here (the desk's promptPanel)
+  if (c && A.live?.[`po:${c.hub}`]?.s === "blocked") box.append(promptPanel(c.hub));
+  else if (c && PROMPT?.hub === c.hub) PROMPT = null; // the next question is read afresh
   const wk = workRows(D, c ? [`po:${c.hub}`, ...c.leaders] : []);
   if (wk) box.append(wk);
   return box;
 }
+const IMG_FILE = /^[A-Za-z0-9_-][A-Za-z0-9._-]{0,119}$/;
+// #289: the bar on top of a conversation: 터미널 보기 (read only). It stays at the top while the timeline scrolls.
+function ctlBar(target, title) {
+  const b = h("button", "linkish", "🖥 터미널 보기"); b.type = "button";
+  b.onclick = () => openScreen(target, title);
+  return h("div", "ctl", b);
+}
+// #289 이전 기록 더 보기: older records of this conversation's inbox file, a page at a time, merged like any other (addRecs).
+// Per desktop and view: where the desk's file read stopped (next) and whether its start was reached (done). In memory only.
+const OLDER = new Map();
+let anchorNext = null; // the distance from the bottom to keep in the next render, so records added above do not move what is on screen
+function olderRow(vk, target, oldest) {
+  const st = OLDER.get(`${A.r}|${vk}`) ?? {};
+  if (st.done) return h("div", "older", h("span", "", "처음 기록까지 모두 받았습니다"));
+  const b = h("button", "linkish", st.busy ? "불러오는 중…" : "이전 기록 더 보기"); b.type = "button"; b.disabled = Boolean(st.busy);
+  b.onclick = () => loadOlder(A, vk, target, oldest);
+  return h("div", "older", b);
+}
+async function loadOlder(d, vk, target, oldest) {
+  if (!(d.linked && d.desk)) { toast("데스크톱이 연결돼 있지 않습니다"); return; }
+  const k = `${d.r}|${vk}`, st = OLDER.get(k) ?? {};
+  if (st.busy) return;
+  st.busy = true; OLDER.set(k, st); touch(d);
+  let got = 0;
+  try {
+    // a window of the file can hold only records the phone has: up to 3 reads further back before saying so
+    for (let n = 0; n < 3 && !got && !st.done; n++) {
+      const id = randomId(6);
+      const r = await request(d, { t: "older", id, ...target, before: Number.isFinite(oldest) ? oldest : 0, off: st.next || 0 }, "older", id, 30000);
+      if (r.ok !== true) { toast(typeof r.msg === "string" && r.msg ? r.msg.slice(0, 120) : "이전 기록을 받지 못했습니다"); break; }
+      got += Number.isInteger(r.n) ? r.n : 0;
+      st.next = Number.isInteger(r.next) && r.next > 0 ? r.next : 0;
+      if (!st.next) st.done = true;
+    }
+    if (!got && st.done) toast("더 이전 기록이 없습니다");
+  } catch (e) { toast(`이전 기록을 받지 못했습니다: ${e.message}`); }
+  st.busy = false; touch(d);
+}
+// #289: the blocked 중재자's question panel. PROMPT = {d, hub, busy, p (cleanPrompt)}: read once when the 중재자 becomes blocked, again on 다시 읽기
+// and after a key. The keys are sent with the signature of the question they were built from; the desk refuses them on any other screen.
+let PROMPT = null;
+function loadPrompt(hub) {
+  const d = A;
+  const mine = { d, hub, busy: true, p: PROMPT?.d === d && PROMPT.hub === hub ? PROMPT.p : null };
+  PROMPT = mine;
+  if (!(d.linked && d.desk)) { mine.busy = false; mine.p = { ok: false, msg: "데스크톱이 연결돼 있지 않습니다", lines: [], options: [] }; return; }
+  const id = randomId(6);
+  request(d, { t: "prompt", id, hub }, "prompt", id, 20000).then(cleanPrompt, (e) => ({ ok: false, msg: e.message, lines: [], options: [] }))
+    .then((p) => { if (PROMPT !== mine) return; mine.busy = false; mine.p = p; touch(d); });
+}
+async function pressPrompt(hub, key) {
+  const d = A, P = PROMPT;
+  if (!P || P.hub !== hub || P.busy) return;
+  if (!P.p?.ok || !P.p.sig) { toast(`중재자의 화면을 읽지 못해 처음 본 질문이 없어 ${key}를 누르지 않았습니다. 다시 읽기를 누르세요.`); return; }
+  P.busy = true; touch(d);
+  const id = randomId(6);
+  let r;
+  try { r = await request(d, { t: "pkey", id, hub, key, sig: P.p.sig }, "pkeyack", id, 20000); } catch (e) { r = { ok: false, msg: `${key}를 누르지 못했습니다: ${e.message}` }; }
+  P.busy = false;
+  toast(typeof r.msg === "string" && r.msg ? r.msg.slice(0, 200) : r.ok ? `${key}를 눌렀습니다` : `${key}를 누르지 못했습니다`);
+  if (PROMPT !== P) return;
+  if (r.changed) loadPrompt(hub); // a new question: the person reads it before any key
+  else if (r.ok) setTimeout(() => { if (PROMPT === P) { loadPrompt(hub); touch(d); } }, 700);
+  touch(d);
+}
+function promptPanel(hub) {
+  if (!PROMPT || PROMPT.d !== A || PROMPT.hub !== hub) loadPrompt(hub);
+  const P = PROMPT, p = P.p, lines = p?.ok ? p.lines : [], opts = p?.ok ? p.options : [];
+  const note = !p ? "화면을 읽는 중…"
+    : !p.ok ? p.msg || "화면을 읽지 못했습니다. '다시 읽기'를 누르세요."
+    : !lines.length ? "화면을 읽지 못했습니다. '다시 읽기'를 누르거나 데스크톱에서 직접 답하세요."
+    : !opts.length ? "선택지를 찾지 못했습니다. 아래 화면 그대로를 보고 Enter / Esc로 답하거나 데스크톱에서 직접 답하세요." : "";
+  const off = !p?.ok || P.busy;
+  const key = (k, label, cls = "") => { const b = h("button", `pk${cls}`, label); b.type = "button"; b.disabled = off; b.onclick = () => pressPrompt(hub, k); return b; };
+  const again = h("button", "pk", P.busy ? "읽는 중…" : "다시 읽기"); again.type = "button"; again.disabled = P.busy;
+  again.onclick = () => { loadPrompt(hub); touch(A); };
+  return h("div", "pp",
+    h("div", "pp-t", "중재자가 질문 중입니다 — 화면 끝"),
+    note ? h("div", "pp-n", note) : null,
+    lines.length ? h("pre", "pp-l", lines.join("\n")) : null,
+    h("div", "pp-k", ...opts.map((o) => { const b = key(o.key, optionText(o), o.on ? " on" : ""); b.title = o.label; return b; }),
+      ...(p?.tabs ? [key("left", "← 이전 질문"), key("right", "다음 질문 →")] : []),
+      key("enter", "Enter"), key("esc", "Esc"), again));
+}
 function threadChips(att, D) {
   const out = [];
   const imgs = att.filter((r) => r.kind === "img").reduce((n, r) => n + (r.n ?? 0), 0);
-  if (imgs) out.push(h("span", "att", `📷 사진 ${imgs}장`));
+  // #289: the pictures a newer bridge names open full screen; the rest stay one count chip
+  const named = att.filter((r) => r.kind === "img").flatMap((r) => (Array.isArray(r.imgs) ? r.imgs : [])).filter((x) => typeof x === "string" && IMG_FILE.test(x)).slice(0, 8);
+  named.forEach((x, i) => out.push(imgChip(x, named.length > 1 ? `사진 ${i + 1}` : "사진")));
+  if (imgs > named.length) out.push(h("span", "att", `📷 사진 ${named.length ? `${imgs - named.length}장 더` : `${imgs}장`}`));
   const seen = new Set();
   for (const r of att.filter((x) => x.kind === "fwd")) {
     if (seen.has(r.to)) continue; seen.add(r.to);
@@ -816,7 +1009,7 @@ function leadView(D, name) {
   for (const s of D.hcSays.get(name) ?? []) items.push({ at: s.at, by: "po", node: (hd) => msgRow({ who: "중재자", label: "중재자", at: s.at, body: s.body, rk: rxKeyOf(s), rxEl: rxRow(D, s, rxKeyOf(s), true) }, hd) });
   const tl = h("div", "tl", ...timeline(foldItems(items)));
   if (!items.length) tl.append(h("div", "empty", "아직 보고가 없습니다"));
-  return h("div", "conv", tl, workRows(D, [name]));
+  return h("div", "conv", ctlBar({ agent: name }, `${short(name)} 터미널`), olderRow(`ag:${name}`, { agent: name }, L.recs[0]?.at), tl, workRows(D, [name]));
 }
 // Run folds (the desk's #171): 2+ older notices of a leader in a row become one "▸ 작업 N개 · 중간 메시지 M개" line; a tap opens them in place.
 const FOLDS = new Set();
@@ -1006,7 +1199,9 @@ function render(jump = false) {
     text.placeholder = v.type === "chan" ? `#${D.channels.get(v.id)?.name ?? v.id}에 메시지 · @로 리더에게` : "답장 보내기";
     if (v.type !== "chan") hideMention();
     grow(); renderTray(); updateSend();
-    main.scrollTop = stick ? main.scrollHeight : prevTop;
+    if (anchorNext !== null) { main.scrollTop = main.scrollHeight - anchorNext; anchorNext = null; } // 이전 기록 더 보기 (#289)
+    else main.scrollTop = stick ? main.scrollHeight : prevTop;
+    const pl = main.querySelector(".pp-l"); if (pl) pl.scrollTop = pl.scrollHeight; // the question panel shows the screen's end
     const n = main.querySelector(".tl")?.childElementCount ?? 0, vk = viewKey(v);
     if (stick || vk !== tlView) pillEl.hidden = true; else if (n > tlCount) pillEl.hidden = false;
     tlCount = n; tlView = vk;
@@ -1107,6 +1302,8 @@ async function deliver(d, m, raw) {
     m.status = "보내는 중"; touch(d);
     const res = await request(d, { t: "reply", id: m.id, ...m.to, text: m.text, files: fids }, "ack", m.id, 300000); // the desk may try hc up to 3 times (90 s each)
     m.status = res.ok ? "전달됨" : `실패: ${res.msg}`; m.failed = !res.ok;
+    m.noenter = res.ok === true && res.noenter === true; // pasted, no turn started: the bubble offers 'Enter 누르기' (#289)
+    if (m.noenter) toast(typeof res.msg === "string" ? res.msg.slice(0, 200) : "붙여 넣었지만 Enter가 눌리지 않았습니다");
     if (res.ok && typeof res.sid === "string" && RX_K.test(`m:${res.sid}`)) m.sid = res.sid; // the desk's id for it: the key its emoji go under
   } catch (e) { m.status = `실패: ${e.message}`; m.failed = true; }
   if (!m.failed) FILES.delete(m);
@@ -1217,6 +1414,13 @@ function onDesk(d, m) {
   else if (m?.t === "myreact") { d.myrx = cleanRx(m.map); for (const op of d.rxPend.values()) rxApply(d.myrx, op); save(dk(d, "myrx"), d.myrx); touch(d); }
   else if (m?.t === "reactack") { if (m.ok) d.rxPend.delete(m.id); else rxFail(d, m.id, typeof m.msg === "string" ? m.msg.slice(0, 80) : "거부됨"); }
   else if (m?.t === "ack" || m?.t === "fileack") d.waiters.get(`${m.t}:${m.t === "ack" ? m.id : m.fid}`)?.(m);
+  // #289: the answers to the conversation-mode controls, matched by the request id this phone gave
+  else if (["stopack", "screen", "prompt", "pkeyack", "enterack", "older"].includes(m?.t) && typeof m.id === "string") d.waiters.get(`${m.t}:${m.id}`)?.(m);
+  else if (m?.t === "oldrecs") {
+    // older records above what is on screen: keep the person's place (its distance from the bottom) in the next render
+    const mn = $("main"), from = mn.scrollHeight - mn.scrollTop;
+    if (addRecs(d, Array.isArray(m.list) ? m.list.slice(0, 2000) : [], true)) { if (d === A && S.view.type !== "home" && anchorNext === null) anchorNext = from; touch(d); }
+  } else if (m?.t === "imgpart" && typeof m.id === "string") { const w = d.imgWait.get(m.id); const r = w ? imgPart(w.acc, m) : null; if (r) w.done(r); }
 }
 // The desk's live state ({"po:<id>" | leader: {s, crew, p, e, m}}): only known fields of the expected types; kept in memory only (stale after a restart).
 function cleanLive(o) {

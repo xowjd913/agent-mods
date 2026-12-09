@@ -696,3 +696,201 @@ test("chat: desk parity for pills, 답 buttons, 중재자 추천, notices and ru
   assert.equal(c.foldLabel(f.n, f.m), "작업 1개 · 중간 메시지 3개");
   for (const [n, m] of [[0, 0], [2, 0], [0, 3], [1, 1]]) assert.equal(c.foldLabel(n, m), d.foldLabel(n, m));
 });
+
+// ---- #289: the desk's conversation-mode controls on the phone ----
+// A fake `hc`: the hub "main" is t3, the leader lead-a reported t12; statuses / screen / get answers are set per test. Every call is kept.
+const fakeHc = (o = {}) => {
+  const calls = [];
+  const run = async (args) => {
+    calls.push(args);
+    if (args[0] === "ls" && args.includes("--label")) return { code: 0, stdout: JSON.stringify({ terminals: args.some((a) => a.endsWith("=main")) ? [{ address: "t3" }] : [] }), stderr: "" };
+    if (args[0] === "ls") { const s = typeof o.status === "function" ? o.status(calls) : o.status ?? {}; return { code: 0, stdout: JSON.stringify({ terminals: [{ address: "t3", status: s.t3 ?? "idle" }, { address: "t12", name: "lead-a", status: s.t12 ?? "idle" }] }), stderr: "" }; }
+    if (args[0] === "read") return { code: o.readCode ?? 0, stdout: typeof o.screen === "function" ? o.screen(calls) : o.screen ?? "", stderr: "" };
+    if (args[0] === "get") return { code: 0, stdout: JSON.stringify(o.get ?? { state: "live", exit_code: null, status: { state: "working" } }), stderr: "" };
+    if (args[0] === "send") return { code: 0, stdout: JSON.stringify(o.sent ?? {}), stderr: "" };
+    return { code: o.keysCode ?? 0, stdout: "{}", stderr: "" };
+  };
+  return { run, calls, keys: () => calls.filter((a) => a[0] === "keys") };
+};
+const leadState = () => { const st = new bridge.State(); st.add({ agent: "lead-a", file: "agent", rec: { kind: "start", terminal: "t12" } }); return st; };
+const QUESTION = "\x1b[1mBash command\x1b[0m\n  rm x\n Do you want to proceed?\n ❯ 1. Yes\n   2. No, and tell Claude what to do differently (esc)\n\n Esc to cancel\n";
+
+test("phone controls: screen reads are ANSI-free and capped; terminals only by hub label or a leader's report", async () => {
+  assert.equal(bridge.stripAnsi("a\x1b[31mred\x1b[0m\x1b]0;title\x07!"), "ared!");
+  assert.deepEqual(bridge.screenLines("x\x1b[1my\n\x07z\n\n\n"), ["xy", "z"]);
+  const long = bridge.screenLines(Array.from({ length: 100 }, (_, i) => `${i} ${"가".repeat(400)}`).join("\n"));
+  assert.ok(long.length <= 40 && long.every((l) => l.length <= 300) && Buffer.byteLength(long.join("\n")) <= 16 * 1024);
+  const names = bridge.loadNames("/nonexistent"), st = leadState(), hc = fakeHc({ screen: "hello\x1b[0m\nworld\n" });
+  assert.deepEqual(await bridge.phoneScreen({ hub: "main" }, st, names, hc.run), { ok: true, lines: ["hello", "world"], who: "중재자", status: "idle" });
+  assert.equal((await bridge.phoneScreen({ agent: "lead-a" }, st, names, hc.run)).who, "lead-a 리더");
+  assert.deepEqual(hc.calls.filter((a) => a[0] === "read").map((a) => a[1]), ["t3", "t12"]);
+  assert.equal((await bridge.phoneScreen({ hub: "other" }, st, names, hc.run)).ok, false); // no hub terminal with that label
+  assert.equal((await bridge.phoneScreen({ hub: "../x" }, st, names, hc.run)).msg, "알 수 없는 채널");
+  assert.equal((await bridge.phoneScreen({ agent: "lead-none" }, st, names, hc.run)).ok, false);
+  assert.equal((await bridge.phoneScreen({ agent: "t3" }, st, names, hc.run)).ok, false); // an address is never taken from the phone
+  assert.equal(hc.keys().length, 0);
+});
+
+test("phone controls: 멈추기 is one Esc to a working 중재자, locked against a double press, refused otherwise", async () => {
+  const names = bridge.loadNames("/nonexistent"), st = leadState(), locks = new Map();
+  let hc = fakeHc();
+  assert.equal((await bridge.phoneStop({ agent: "lead-a" }, st, names, hc.run, 1000, locks)).ok, false);
+  let r = await bridge.phoneStop({ hub: "main" }, st, names, hc.run, 1000, locks);
+  assert.equal(r.ok, true);
+  assert.deepEqual(hc.keys(), [["keys", "t3", "esc"]]);
+  assert.match((await bridge.phoneStop({ hub: "main" }, st, names, hc.run, 2000, locks)).msg, /방금 Esc/);
+  assert.equal(hc.keys().length, 1);
+  hc = fakeHc({ get: { state: "live", exit_code: null, status: { state: "blocked" } } });
+  r = await bridge.phoneStop({ hub: "main" }, st, names, hc.run, 10000, locks);
+  assert.match(r.msg, /질문 중/);
+  assert.equal(locks.has("t3"), false); // a refusal gives the lock back
+  hc = fakeHc({ get: { state: "live", exit_code: null, status: { state: "idle" } } });
+  assert.match((await bridge.phoneStop({ hub: "main" }, st, names, hc.run, 20000, locks)).msg, /일하는 중이 아니라/);
+  assert.equal(hc.keys().length, 0);
+});
+
+test("phone controls: question panel and its keys -- blocked 중재자 only, same question (sig) before the key", async () => {
+  const names = bridge.loadNames("/nonexistent"), st = leadState();
+  let hc = fakeHc({ status: { t3: "idle" }, screen: QUESTION });
+  assert.equal((await bridge.phonePrompt({ hub: "main" }, st, names, hc.run)).off, true);
+  hc = fakeHc({ status: { t3: "blocked" }, screen: QUESTION });
+  const p = await bridge.phonePrompt({ hub: "main" }, st, names, hc.run);
+  assert.equal(p.ok, true);
+  assert.deepEqual(p.options.map((o) => [o.key, o.on]), [["1", true], ["2", false]]);
+  assert.ok(p.sig.includes("1. Yes") && p.lines.every((l) => !l.includes("\x1b")));
+  assert.equal((await bridge.phonePrompt({ agent: "lead-a" }, st, names, hc.run)).ok, false); // hubs only, like the desk
+  // bad key / no sig / other hub: nothing pressed
+  assert.equal((await bridge.phonePkey({ hub: "main", key: "9", sig: p.sig }, st, names, hc.run)).ok, false);
+  assert.equal((await bridge.phonePkey({ hub: "main", key: "ctrl+c", sig: p.sig }, st, names, hc.run)).ok, false);
+  assert.equal((await bridge.phonePkey({ hub: "main", key: "1" }, st, names, hc.run)).ok, false);
+  assert.equal(hc.keys().length, 0);
+  let r = await bridge.phonePkey({ hub: "main", key: "1", sig: p.sig }, st, names, hc.run);
+  assert.equal(r.ok, true);
+  assert.deepEqual(hc.keys(), [["keys", "t3", "1"]]);
+  // the question changed since the panel was read
+  hc = fakeHc({ status: { t3: "blocked" }, screen: QUESTION.replace("rm x", "rm y") });
+  r = await bridge.phonePkey({ hub: "main", key: "enter", sig: p.sig }, st, names, hc.run);
+  assert.equal(r.changed, true);
+  // no longer blocked, before or right after the screen read
+  hc = fakeHc({ status: { t3: "working" }, screen: QUESTION });
+  assert.equal((await bridge.phonePkey({ hub: "main", key: "esc", sig: p.sig }, st, names, hc.run)).off, true);
+  hc = fakeHc({ status: (calls) => ({ t3: calls.some((a) => a[0] === "read") ? "working" : "blocked" }), screen: QUESTION });
+  assert.equal((await bridge.phonePkey({ hub: "main", key: "esc", sig: p.sig }, st, names, hc.run)).off, true);
+  assert.equal(hc.keys().length, 0);
+});
+
+test("phone controls: Enter 누르기 -- deliver flags a pasted line that did not start; Enter only while it is still in the input box", async () => {
+  const names = bridge.loadNames("/nonexistent"), st = leadState();
+  let hc = fakeHc({ sent: { started: false }, screen: "│ > @lead-a 다음 단계 진행해 │\n" });
+  const res = await bridge.deliver({ agent: "lead-a", text: "다음 단계 진행해" }, st, names, hc.run);
+  assert.equal(res.noenter, true);
+  assert.equal(res.addr, "t12");
+  hc = fakeHc({ sent: { started: false }, screen: "" });
+  assert.equal((await bridge.deliver({ agent: "lead-a", text: "다음 단계 진행해" }, st, names, hc.run)).noenter, undefined); // queued: counts as sent
+  const refs = new Map();
+  bridge.rememberEnter(refs, "m1", res, 1000);
+  bridge.rememberEnter(refs, "../x", res, 1000);
+  bridge.rememberEnter(refs, "m2", { ok: false }, 1000);
+  assert.deepEqual([...refs.keys()], ["m1"]);
+  const ref = refs.get("m1");
+  hc = fakeHc({ screen: "│ > @lead-a 다음 단계 진행해 │\n" });
+  assert.match((await bridge.phoneEnter(ref, hc.run, 1000 + 11 * 60 * 1000)).msg, /오래되어/);
+  assert.equal((await bridge.phoneEnter(null, hc.run, 1000)).ok, false);
+  assert.equal(hc.keys().length, 0);
+  let r = await bridge.phoneEnter(ref, hc.run, 2000);
+  assert.equal(r.ok, true);
+  assert.deepEqual(hc.keys(), [["keys", "t12", "enter"]]);
+  hc = fakeHc({ screen: "> \n" });
+  r = await bridge.phoneEnter(ref, hc.run, 2000);
+  assert.equal(r.gone, true);
+  hc = fakeHc({ status: { t12: "blocked" }, screen: "│ > @lead-a 다음 단계 진행해 │\n" });
+  assert.match((await bridge.phoneEnter(ref, hc.run, 2000)).msg, /질문 중/);
+  hc = fakeHc({ status: (calls) => ({ t12: calls.some((a) => a[0] === "read") ? "blocked" : "idle" }), screen: "│ > @lead-a 다음 단계 진행해 │\n" });
+  assert.match((await bridge.phoneEnter(ref, hc.run, 2000)).msg, /질문 중/);
+  assert.equal(hc.keys().length, 0);
+});
+
+test("phone controls: 이전 기록 더 보기 pages backward through one inbox file, bounded, by name only", () => {
+  const dir = tmpDir();
+  const lines = Array.from({ length: 100 }, (_, i) => JSON.stringify({ v: 1, ts: new Date(Date.UTC(2026, 0, 1, 0, i)).toISOString(), leader: "lead-a", terminal: "t12", kind: "decision", title: `t${i}`, body: `b${i}` }));
+  fs.writeFileSync(path.join(dir, "lead-a.jsonl"), lines.join("\n") + "\nnot json\n");
+  let r = bridge.olderOf(dir, { agent: "lead-a" });
+  assert.equal(r.ok, true);
+  assert.equal(r.list.length, 40);
+  assert.deepEqual([r.list[0].rec.title, r.list.at(-1).rec.title], ["t60", "t99"]);
+  assert.ok(r.next > 0);
+  const r2 = bridge.olderOf(dir, { agent: "lead-a", off: r.next });
+  assert.deepEqual([r2.list[0].rec.title, r2.list.at(-1).rec.title], ["t20", "t59"]);
+  const r3 = bridge.olderOf(dir, { agent: "lead-a", off: r2.next });
+  assert.equal(r3.list.length, 20);
+  assert.equal(r3.next, 0);
+  // before: only records at or before that time
+  r = bridge.olderOf(dir, { agent: "lead-a", before: Date.UTC(2026, 0, 1, 0, 9) });
+  assert.deepEqual(r.list.map((x) => x.rec.title), Array.from({ length: 10 }, (_, i) => `t${i}`));
+  assert.equal(bridge.olderOf(dir, { agent: "../lead-a" }).ok, false);
+  assert.equal(bridge.olderOf(dir, { hub: "../x" }).ok, false);
+  assert.equal(bridge.olderOf(dir, { agent: "lead-none" }).ok, false);
+  fs.mkdirSync(path.join(dir, "po"));
+  fs.writeFileSync(path.join(dir, "po", "main.jsonl"), JSON.stringify({ ts: "2026-01-01T00:00:00Z", kind: "say", text: "안녕" }) + "\n");
+  assert.equal(bridge.olderOf(dir, { hub: "main" }).list[0].rec.body, "안녕");
+  // a byte cap per call
+  r = bridge.readOlder(path.join(dir, "lead-a.jsonl"), { agent: "lead-a" }, { max: 300 });
+  assert.ok(r.list.length >= 1 && r.list.length < 5 && r.next > 0);
+});
+
+test("phone controls: 사진 보기 sends one picture of the desk's picture folder only, sniffed and capped, in parts", () => {
+  const root = tmpDir(), img = path.join(root, "data", "inbox", "img");
+  fs.mkdirSync(img, { recursive: true });
+  const png = Buffer.concat([Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]), Buffer.alloc(200 * 1024, 7)]);
+  fs.writeFileSync(path.join(img, "a.png"), png);
+  fs.writeFileSync(path.join(img, "fake.png"), "not a picture at all");
+  fs.writeFileSync(path.join(root, "secret.png"), png);
+  fs.symlinkSync(path.join(root, "secret.png"), path.join(img, "link.png"));
+  const r = bridge.readImage("a.png", root);
+  assert.equal(r.ok, true);
+  assert.equal(r.mime, "image/png");
+  for (const bad of ["../secret.png", "x/a.png", ".hidden.png", "a.txt", "", "link.png", "fake.png", "none.png"]) assert.equal(bridge.readImage(bad, root).ok, false, bad);
+  const frames = bridge.imageFrames("q1", "a.png", root);
+  assert.equal(frames.length, Math.ceil(png.length / (72 * 1024)));
+  assert.ok(frames.every((f, i) => f.t === "imgpart" && f.id === "q1" && f.ok && f.i === i && f.n === frames.length));
+  assert.ok(frames.every((f) => f.data.length <= 100 * 1024));
+  assert.deepEqual(Buffer.concat(frames.map((f) => Buffer.from(f.data, "base64"))), png);
+  assert.deepEqual(bridge.imageFrames("q2", "../secret.png", root), [{ t: "imgpart", id: "q2", ok: false, msg: "보낼 수 없는 사진입니다" }]);
+  fs.writeFileSync(path.join(img, "big.png"), Buffer.concat([png.subarray(0, 8), Buffer.alloc(5 * 1024 * 1024 + 1)]));
+  assert.match(bridge.readImage("big.png", root).msg, /5MB/);
+  // a hub img record names only pictures of that folder
+  const prev = process.env.HERDR_APP_HOME; process.env.HERDR_APP_HOME = root;
+  try {
+    const rec = bridge.toRecord({ hub: "main" }, JSON.stringify({ kind: "img", pid: "p1", imgs: [path.join(img, "a.png"), "/etc/x.png", path.join(img, "b.jpg")] })).rec;
+    assert.equal(rec.n, 3);
+    assert.deepEqual(rec.imgs, ["a.png", "b.jpg"]);
+  } finally { if (prev === undefined) delete process.env.HERDR_APP_HOME; else process.env.HERDR_APP_HOME = prev; }
+});
+
+test("pwa: the controls keep only checked fields (screen, question panel, picture parts, Enter 누르기)", async () => {
+  const c = await import(pathToFileURL(path.join(__dirname, "../pwa/chat.js")).href);
+  const s = c.cleanScreen({ ok: true, lines: [1, "a".repeat(500), ...Array(100).fill("x")], who: { x: 1 }, status: "idle" });
+  assert.equal(s.lines.length, 60);
+  assert.equal(s.who, "");
+  assert.equal(c.cleanScreen(null).ok, false);
+  const p = c.cleanPrompt({ ok: true, options: [{ key: "1", label: "Yes", on: true }, { key: "9", label: "x" }, { key: "<b>", label: "y" }, null, { key: 2, label: "L".repeat(200) }], sig: "s", tabs: 5 });
+  assert.deepEqual(p.options.map((o) => o.key), ["1", "2"]);
+  assert.equal(p.options[1].label.length, 80);
+  assert.equal(p.tabs, "");
+  assert.equal(c.optionText({ key: "2", label: "L".repeat(40) }), `2. ${"L".repeat(31)}…`);
+  assert.ok(c.PROMPT_KEYS.test("esc") && !c.PROMPT_KEYS.test("9") && !c.PROMPT_KEYS.test("ctrl+c"));
+  assert.equal(c.imgNameOf("/Users/x/.config/herdr-app/data/inbox/img/20260101-a.png"), "20260101-a.png");
+  for (const bad of ["/tmp/a.png", "/x/data/inbox/img/sub/a.png", "/x/data/inbox/img/a.txt", "/x/data/inbox/img/..a.png", "/x/data/inbox/img/a b.png"]) assert.equal(c.imgNameOf(bad), "", bad);
+  const acc = {};
+  assert.equal(c.imgPart(acc, { ok: true, i: 0, n: 2, mime: "image/png", data: "AA" }), null);
+  assert.equal(c.imgPart(acc, { ok: true, i: 0, n: 2, mime: "image/png", data: "BB" }), null); // a repeat part changes nothing
+  assert.deepEqual(c.imgPart(acc, { ok: true, i: 1, n: 2, mime: "image/png", data: "CC" }), { ok: true, mime: "image/png", parts: ["AA", "CC"] });
+  assert.equal(c.imgPart({}, { ok: true, i: 0, n: 1, mime: "text/html", data: "x" }).ok, false);
+  assert.equal(c.imgPart({}, { ok: true, i: 0, n: 500, mime: "image/png", data: "x" }).ok, false);
+  assert.equal(c.imgPart({}, { ok: false, msg: "없음" }).msg, "없음");
+  const now = 1e6;
+  assert.equal(c.enterable({ id: "m1", noenter: true, at: now - 1000 }, now), true);
+  assert.equal(c.enterable({ id: "m1", noenter: true, at: now - c.ENTER_TTL_MS }, now), false);
+  assert.equal(c.enterable({ id: "m1", noenter: true, failed: true, at: now }, now), false);
+  assert.equal(c.enterable({ id: "m1", at: now }, now), false);
+});
