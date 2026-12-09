@@ -92,7 +92,7 @@ test("#305 pill options: made once per name list, not per message or draw (#304 
 });
 
 test("main.js (#309): after a draw the queued bubbles are converted in short slices outside any draw, then one redraw is asked for", () => {
-  assert.match(method("render"), /if \(this\.mdWarmQ\?\.size\) this\.mdWarm\(cx\);\n\s+return out;/);
+  assert.match(method("render"), /if \(this\.mdWarmQ\?\.size\) this\.mdWarm\(cx\);\n\s+this\.spGitSoon\(cx\);[^\n]*\n\s+return out;/);
   const w = method("mdWarm");
   assert.match(w, /if \(this\.mdWarmOn\) return;/, "one warm-up at a time");
   assert.match(w, /if \(this\.rOpen\) \{ this\.mdWarmOn = false; return; \}/, "never inside a draw");

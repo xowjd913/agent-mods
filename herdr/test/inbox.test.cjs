@@ -1067,7 +1067,7 @@ test("main.js: 창은 고른 PO 하나만 보이고(카드·보고·@ 목록·�
   const src = fs.readFileSync(path.join(__dirname, "../mods/inbox/main.js"), "utf8").replace(/\r\n/g, "\n");
   assert.match(src, /const PICK_KEY = "inbox\.po"/);
   assert.match(src, /choosePick\(pos, last, hasOther\)/);
-  assert.match(src, /leaderMenu\(this\.liveTerms\(\), namesMemo\(\), q\.query, 8, this\.view\(\)\.pick\)/);
+  assert.match(src, /leaderMenu\(this\.liveTerms\(\), namesMemo\(\), q\.query, 8, this\.viewFresh\(\)\.pick\)/);
   assert.match(src, /chatTarget\(terms, p\.to, v\.pick\)/);
   assert.match(src, /for \(const x of mine \?\? \[\]\) if \(x\.po === room\)/); // 내 글은 그 방의 것만
   assert.match(src, /poData\[id\]/); // PO 답글도 그 방의 것만

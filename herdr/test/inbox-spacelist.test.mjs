@@ -87,7 +87,7 @@ test("main.js: 스페이스 구역이 사이드바에 이어져 있다 (#241)", 
   assert.match(mj, /child\("스페이스"\)/);
   assert.match(mj, /\.children\(this\.spSection\(t, f\)\)/); // wide sidebar
   assert.match(mj, /\.children\(this\.spSlim\(t, f\)\)/); // narrow sidebar
-  assert.match(mj, /this\.spGit\(cx\)/); // the counts are read from mainShell, in the background
+  assert.match(mj, /this\.spGit\(\);/); // the counts are noted from mainShell and read in the background after the draw (#313: spGitRun)
   assert.doesNotMatch(mj, /await[^;\n]*spGit/);
 });
 
