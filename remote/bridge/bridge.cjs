@@ -24,7 +24,10 @@ const TEXT_MAX = 4000, BODY_MAX = 20000, BACKLOG_FILE = 40, BACKLOG_TOTAL = 800,
 const BATCH_BYTES = 120 * 1024; // plaintext per frame; sealed + base64 it stays under the relay's 256 KB frame limit
 const CHUNK_MAX = 96 * 1024, FILE_MAX = 20 * 1024 * 1024, UPLOAD_TTL_MS = 10 * 60 * 1000, MAX_FILES_PER_REPLY = 4;
 const REPORT_KINDS = new Set(["start", "done", "decision", "verify", "stop", "resume", "answered", "other", "say"]);
-const HUB_KINDS = new Set(["say", "me", "fwd", "img"]);
+const HUB_KINDS = new Set(["say", "me", "fwd", "img", "react"]);
+const REACT_OPS = new Set(["add", "clear"]);
+// A reaction line (contract §2, #237): one emoji (a short string, no letters) added to, or "clear" of every reaction on, the message it answers.
+const reactOf = (o) => (REACT_OPS.has(o.op) && (o.op === "clear" || (typeof o.emoji === "string" && o.emoji.length > 0 && o.emoji.length <= 16 && !/[\p{L}\p{N}\s]/u.test(o.emoji))) ? { op: o.op, emoji: o.op === "clear" ? "" : o.emoji } : null);
 // eslint-disable-next-line no-control-regex
 const cleanText = (s) => String(s ?? "").replace(/\r\n?/g, "\n").replace(/[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f]/g, "");
 const tsMs = (ts) => { const t = Date.parse(ts); return Number.isNaN(t) ? 0 : t; };
@@ -45,6 +48,9 @@ function toRecord(file, line) {
       if (typeof o.text !== "string" || !o.text.trim()) return null;
       rec.body = o.text.slice(0, BODY_MAX);
       if (o.kind === "me") { const hc = desk().hcSender(o.text); if (hc) rec.hc = hc.slice(0, 64); } // a leader's report pasted into the hub, not the person's words
+    } else if (o.kind === "react") { // the mediator's one-emoji answer (po-hook), on the `me` line with the same pid
+      const x = reactOf(o); if (!x || !rec.pid) return null;
+      Object.assign(rec, x);
     } else if (o.kind === "fwd") {
       if (!SAFE_AGENT.test(String(o.to ?? "")) || !rec.pid) return null;
       rec.to = o.to;
@@ -54,6 +60,7 @@ function toRecord(file, line) {
     }
     return { agent: `po:${file.hub}`, file: "po", rec };
   }
+  if (o.kind === "react") { const x = reactOf(o); return x ? { agent: file.agent, file: "agent", rec: { ts: s(o.ts, 40), kind: "react", ...x } } : null; } // herdr-team.sh react
   if (!REPORT_KINDS.has(o.kind)) return null;
   return { agent: file.agent, file: "agent", rec: { ts: s(o.ts, 40), kind: o.kind, title: s(o.title, 300), body: s(o.body, BODY_MAX), link: s(o.link, 500), terminal: s(o.terminal, 64), po: s(o.po, 40), channel: s(o.channel, 40) } };
 }
@@ -131,6 +138,46 @@ async function readRoster(names, run = hcRun) {
   for (const t of Array.isArray(ls?.terminals) ? ls.terminals : []) if (SAFE_AGENT.test(String(t.name ?? ""))) out[t.name] = String(t.status ?? "").slice(0, 20);
   return out;
 }
+// Who is working right now, like the desk's chat mode (#226 status, #237 automatic 👀 / ✅): for each channel's hub ("po:<id>") and each leader,
+// {s: terminal status, crew: "working" | "blocked" when a terminal under it (its team) is, p / e: when its session last began / ended a turn
+// (session.cjs turn files), m: what it says it is doing (hc get status.msg) while busy}. terms = `hc ls --json` terminals; hubs = {id: address}.
+const BUSY = new Set(["working", "blocked"]);
+function liveState(terms, { leaders = [], hubs = {}, turns = {}, steps = {} } = {}) {
+  const by = new Map(), kids = new Map(), st = (t) => String(t?.status ?? "").toLowerCase().slice(0, 20);
+  for (const t of Array.isArray(terms) ? terms : []) {
+    if (!SAFE_TERM.test(String(t?.address ?? ""))) continue;
+    by.set(t.address, t);
+    if (t.parent) (kids.get(t.parent) ?? kids.set(t.parent, []).get(t.parent)).push(t.address);
+  }
+  const crewOf = (addr) => {
+    let out = ""; const seen = new Set([addr]), todo = [addr];
+    while (todo.length) for (const k of kids.get(todo.pop()) ?? []) {
+      if (seen.has(k)) continue; seen.add(k); todo.push(k);
+      const s = st(by.get(k)); if (s === "blocked") out = "blocked"; else if (s === "working" && !out) out = "working";
+    }
+    return out;
+  };
+  const entry = (addr) => {
+    const t = by.get(addr); if (!t) return null;
+    const o = { s: st(t) }, crew = crewOf(addr), tu = turns[addr];
+    if (crew) o.crew = crew;
+    if (tu && (tu.prompt || tu.stop)) { o.p = Number(tu.prompt) || 0; o.e = Number(tu.stop) || 0; }
+    if (BUSY.has(o.s) && typeof steps[addr] === "string" && steps[addr]) o.m = steps[addr].slice(0, 200);
+    return o;
+  };
+  const out = {};
+  for (const [id, addr] of Object.entries(hubs)) { const e = SAFE_HUB.test(id) && entry(addr); if (e) out[`po:${id}`] = e; }
+  const want = new Set(leaders);
+  for (const t of by.values()) if (want.has(t.name) && SAFE_AGENT.test(String(t.name))) { const e = entry(t.address); if (e) out[t.name] = e; }
+  return out;
+}
+// A hub's terminal address: the terminal labeled role=<hubRole>, <hubIdLabel>=<id>.
+const hubAddress = async (names, id, run = hcRun) => parseJson((await run(["ls", "--json", "--label", `${names.labelRole}=${names.hubRole}`, "--label", `${names.hubIdLabel}=${id}`])).stdout)?.terminals?.[0]?.address ?? "";
+// `hc get <addr> --json` -> its status line while it works ("" otherwise), like the desk's stepFromGet.
+const stepOf = (g) => (BUSY.has(String(g?.status?.state ?? "")) && typeof g.status.msg === "string" ? g.status.msg.trim().slice(0, 200) : "");
+let turns_ = null;
+const readTurns = (dir) => { try { return (turns_ ??= require(path.join(__dirname, "..", "..", "herdr", "mods", "inbox", "session.cjs")).readTurns)(dir); } catch { return {}; } };
+
 // The leaders' readable names, as the desk shows them and tags them ({<name>: "모바일 앱 연결 방식 조사"}): the session names the desk
 // remembers in its shared store (main.js NAMES_KEY "leader.names"), cut like main.js sessionName (leading marks, "리더 · ") plus a leading
 // status word ("대기 · ", "완료 · ") so the phone shows the task, not its state. A missing or unreadable store gives {} (the phone falls back).
@@ -242,7 +289,7 @@ async function deliver({ agent, hub, text, lines = [] }, state, names, run = hcR
   text = cleanText(text).trim().slice(0, TEXT_MAX);
   if (!text && !lines.length) return { ok: false, msg: "빈 답" };
   const tail = lines.length ? `${text ? "\n" : ""}${lines.join("\n")}` : "";
-  const hubTerm = async (id) => parseJson((await run(["ls", "--json", "--label", `${names.labelRole}=${names.hubRole}`, "--label", `${names.hubIdLabel}=${id}`])).stdout)?.terminals?.[0]?.address ?? "";
+  const hubTerm = (id) => hubAddress(names, id, run);
   let target = "", line = "", via = "", sent = null;
   if (hub !== undefined) {
     if (!SAFE_HUB.test(String(hub))) return { ok: false, msg: "알 수 없는 채널" };
@@ -406,10 +453,44 @@ async function run() {
   };
   setInterval(() => refresh(false), 10000).unref?.();
 
+  // Every 3 s while connected: who works, sent only when it changed ({t:"live"}; not kept by the relay, a phone that connects later asks with sync).
+  let live = {}, liveSig = "", liveBusy = false, liveForce = false, hubAddr = {}, hubAt = 0;
+  const steps = new Map(); // address -> {m, at}
+  const liveTick = async (force) => {
+    if (liveBusy) { liveForce ||= force; return; } // a sync during a tick: send the next one even if unchanged
+    if (ws?.readyState !== 1) return;
+    liveBusy = true; force ||= liveForce; liveForce = false;
+    try {
+      const now = Date.now();
+      if (now - hubAt > 30000) { // hub terminals rarely move
+        const ids = new Set(channels.map((c) => c.po));
+        for (const r of recent) if (r.file === "po") ids.add(r.rec.hub);
+        const m = {};
+        for (const id of [...ids].filter((x) => SAFE_HUB.test(String(x))).slice(0, 20)) { const a = await hubAddress(names, id).catch(() => ""); if (SAFE_TERM.test(a)) m[id] = a; }
+        hubAddr = m; hubAt = now;
+      }
+      const terms = parseJson((await hcRun(["ls", "--json"])).stdout)?.terminals;
+      if (!Array.isArray(terms)) return;
+      const lead = new Set(Object.keys(roster)), watch = new Set(Object.values(hubAddr));
+      for (const t of terms) if (lead.has(t.name)) watch.add(t.address);
+      const busyNow = terms.filter((t) => watch.has(t.address) && BUSY.has(String(t.status ?? "").toLowerCase())).map((t) => t.address);
+      for (const a of busyNow.filter((x) => now - (steps.get(x)?.at ?? 0) > 4000).slice(0, 8)) {
+        const g = parseJson((await hcRun(["get", a, "--json"])).stdout);
+        steps.set(a, { m: stepOf(g), at: now });
+      }
+      for (const a of steps.keys()) if (!busyNow.includes(a)) steps.delete(a);
+      const next = liveState(terms, { leaders: lead, hubs: hubAddr, turns: readTurns(dir), steps: Object.fromEntries([...steps].map(([a, v]) => [a, v.m])) });
+      const sig = JSON.stringify(next);
+      if (force || sig !== liveSig) { live = next; liveSig = sig; send({ t: "live", live }, false); }
+    } catch (e) { logErr("live:", e.message); } finally { liveBusy = false; }
+  };
+  setInterval(() => liveTick(false), 3000).unref?.();
+
   const onPhone = async (m) => {
     if (m?.t === "sync") {
       const since = Number(m.since) || 0;
       await refresh(true);
+      liveTick(true);
       for (const f of batches(recent.filter((r) => tsMs(r.rec.ts) > since))) send(f, false);
     } else if (m?.t === "file") {
       const res = uploads.add(m);
@@ -563,7 +644,7 @@ async function status(opts) {
   return 0;
 }
 
-module.exports = { Tail, State, Uploads, toRecord, deliver, appendRemoteSent, configMoved, answerLine, loadNames, readChannels, readRoster, readLeaderNames, batches, cleanText, SAFE_TERM, SAFE_AGENT, CHUNK_MAX,
+module.exports = { Tail, State, Uploads, toRecord, liveState, stepOf, deliver, appendRemoteSent, configMoved, answerLine, loadNames, readChannels, readRoster, readLeaderNames, batches, cleanText, SAFE_TERM, SAFE_AGENT, CHUNK_MAX,
   shouldNotify, deskUrl, takeLock, releaseLock, lockHolder, plistXml, launchEnv, launchPaths, install, uninstall, status, LABEL };
 
 if (require.main === module) {

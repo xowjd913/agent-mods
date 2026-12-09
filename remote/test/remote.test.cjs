@@ -473,3 +473,67 @@ test("pwa: a 중재자 reply pairs with the line it answers (queued lines, <hc> 
   const o2 = pairSays([r("me", "q1", 1, "old"), r("me", "q2", 2, "new"), r("say", "q2", 3, "ansNew"), r("say", "q9", 4, "stray")]);
   assert.deepEqual([...o2.ans].map(([s, m]) => [s.body, m.body]), [["ansNew", "new"]]);
 });
+
+test("reactions: hub and leader react lines become react records; bad emoji / op dropped", () => {
+  const f = { hub: "main" };
+  assert.deepEqual(bridge.toRecord(f, JSON.stringify({ ts: "t", kind: "react", pid: "p1", emoji: "👍", op: "add" })),
+    { agent: "po:main", file: "po", rec: { ts: "t", kind: "react", hub: "main", pid: "p1", op: "add", emoji: "👍" } });
+  assert.equal(bridge.toRecord(f, JSON.stringify({ kind: "react", emoji: "👍", op: "add" })), null); // no pid
+  assert.equal(bridge.toRecord(f, JSON.stringify({ kind: "react", pid: "p1", emoji: "ok", op: "add" })), null); // letters are not an emoji
+  const a = bridge.toRecord({ agent: "lead-a" }, line({ kind: "react", emoji: "✅", op: "add" }));
+  assert.deepEqual(a, { agent: "lead-a", file: "agent", rec: { ts: "2026-01-01T09:00:00Z", kind: "react", op: "add", emoji: "✅" } });
+  assert.equal(bridge.toRecord({ agent: "lead-a" }, line({ kind: "react", emoji: "✅", op: "boom" })), null);
+});
+
+test("live: liveState gives hubs and watched leaders their status, crew, turn times and step; stepOf only while busy", () => {
+  const terms = [
+    { address: "t1", name: "po-main", status: "idle" },
+    { address: "t2", name: "lead-a", status: "Idle" },
+    { address: "t3", name: "w1", parent: "t2", status: "working" },
+    { address: "t4", name: "r1", parent: "t3", status: "blocked" },
+    { address: "t5", name: "lead-b", status: "working" },
+    { address: "t6", name: "other", status: "working" },
+    { address: "../x", name: "lead-c", status: "working" },
+  ];
+  const out = bridge.liveState(terms, { leaders: ["lead-a", "lead-b", "lead-c"], hubs: { main: "t1", "BAD!": "t5" }, turns: { t1: { prompt: 5, stop: 9 } }, steps: { t5: "테스트 실행 중", t2: "숨김" } });
+  assert.deepEqual(out, { "po:main": { s: "idle", p: 5, e: 9 }, "lead-a": { s: "idle", crew: "blocked" }, "lead-b": { s: "working", m: "테스트 실행 중" } });
+  assert.equal(bridge.stepOf({ status: { state: "working", msg: " 빌드 중 \n" } }), "빌드 중");
+  assert.equal(bridge.stepOf({ status: { state: "idle", msg: "빌드 중" } }), "");
+  assert.equal(bridge.stepOf(null), "");
+});
+
+test("pwa: reaction chips, automatic 👀 / ✅, work labels and step lines", async () => {
+  const { reactModel, workLabel, stepLine } = await import(pathToFileURL(path.join(__dirname, "../pwa/chat.js")).href);
+  assert.equal(workLabel({ s: "idle", crew: "blocked" }), "승인 대기");
+  assert.equal(workLabel({ s: "working", crew: "blocked" }), "승인 대기");
+  assert.equal(workLabel({ s: "working" }), "작업 중");
+  assert.equal(workLabel({ s: "idle", crew: "working" }), "팀원 작업 중");
+  assert.equal(workLabel({ s: "idle" }), "");
+  assert.equal(workLabel(undefined), "");
+  assert.equal(stepLine("Running tests"), "");
+  assert.equal(stepLine("테스트 실행\n둘째 줄"), "테스트 실행");
+  assert.equal(stepLine("가".repeat(45)), "가".repeat(40) + "…");
+
+  const m1 = { n: 1 }, m2 = { n: 2 }, m3 = { n: 3 };
+  const msgs = [{ id: m1, at: 1000, actor: "po:main", pid: "p1" }, { id: m2, at: 5000, actor: "po:main", pid: "p2" }, { id: m2, at: 5000, actor: "lead-a" }, { id: m3, at: 9000, actor: "lead-b" }];
+  // the hub reacted 👍 to p1 by pid; lead-a is working on m2 (👀); lead-b's turn ended after m3 (✅); the hub's newest (m2) has a turn that ended
+  let o = reactModel(msgs, [{ actor: "po:main", at: 2000, emoji: "👍", op: "add", pid: "p1" }], {}, {
+    "po:main": { s: "idle", p: 5500, e: 6000 }, "lead-a": { s: "working", p: 5200, e: 0 }, "lead-b": { s: "idle", p: 9100, e: 9900 } });
+  assert.deepEqual(o.chips.get(m1), [{ emoji: "👍", count: 1 }]);
+  assert.deepEqual(o.chips.get(m2), [{ emoji: "✅", count: 1, auto: true }, { emoji: "👀", count: 1, auto: true }]);
+  assert.deepEqual(o.chips.get(m3), [{ emoji: "✅", count: 1, auto: true }]);
+  assert.deepEqual(o.work.get(m2), ["lead-a"]);
+  // a turn that began before the message (more than 1 s) says nothing about it; a reply after it ends the automatic emoji
+  o = reactModel(msgs, [], { "lead-b": 9500 }, { "lead-a": { s: "working", p: 3000 }, "lead-b": { s: "idle", p: 9100, e: 9900 } });
+  assert.equal(o.chips.size, 0);
+  // a leader's own react lands on its newest message sent up to 1 s after it, replaces the automatic one, and clear takes it off
+  const ra = { actor: "lead-a", at: 4500, emoji: "🙏", op: "add" };
+  o = reactModel(msgs, [ra], {}, { "lead-a": { s: "working", p: 5200 } });
+  assert.deepEqual(o.chips.get(m2), [{ emoji: "🙏", count: 1 }]);
+  assert.equal(o.work.size, 0);
+  o = reactModel(msgs, [ra, { actor: "lead-a", at: 6000, op: "clear" }], {}, {});
+  assert.equal(o.chips.has(m2), false);
+  // two actors with the same emoji count together
+  o = reactModel(msgs, [{ actor: "po:main", at: 5100, emoji: "👍", op: "add", pid: "p2" }, { actor: "lead-a", at: 5100, emoji: "👍", op: "add" }], {}, {});
+  assert.deepEqual(o.chips.get(m2), [{ emoji: "👍", count: 2 }]);
+});

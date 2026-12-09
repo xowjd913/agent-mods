@@ -21,3 +21,61 @@ export function pairSays(hub) {
   }
   return { ans, hcFrom };
 }
+
+// ---- who is working, and the emoji under the person's messages (desk chat mode: #226 status, #237 reactions) -------------------------------
+// live = the bridge's {t:"live"} map: {"po:<hub>" | <leader>: {s, crew?, p?, e?, m?}} (bridge.cjs liveState).
+export const isBusy = (s) => s === "working" || s === "blocked";
+// The words of a working row, like the desk's typingLabel: 승인 대기 (blocked anywhere) > 작업 중 (itself) > 팀원 작업 중 (a terminal under it). "" = not working.
+export function workLabel(t) {
+  if (!t) return "";
+  if (t.s === "blocked" || t.crew === "blocked") return "승인 대기";
+  if (t.s === "working") return "작업 중";
+  if (t.crew === "working") return "팀원 작업 중";
+  return "";
+}
+// What a working terminal says it does, like the desk's workStep: its first line, cut to 40, only when it is Korean (English status lines are tool noise).
+export function stepLine(m) {
+  const l = String(m ?? "").split("\n")[0].trim();
+  return /[가-힣]/.test(l) ? (l.length > 40 ? `${l.slice(0, 40)}…` : l) : "";
+}
+// msgs: the person's delivered messages, one entry per (message, who it went to): {id, at, actor, pid?} (id: any object; one id may go to several actors).
+// reacts: [{actor, at, emoji, op: "add"|"clear", pid?}]. A reaction with a pid (the mediator's) lands on the message with that pid; a leader's on its newest
+// message sent at most 1 s after it. "clear" takes that actor's emoji off the message. lastReply: {actor: ms of its newest line}.
+// Automatic emoji, like the desk's rxBase: on the newest message to each actor that it has not answered or reacted to, once a turn began after it:
+// 👀 while that turn runs (the live status wins: an interrupted turn writes no stop), ✅ once it ended.
+// -> { chips: Map(id -> [{emoji, count, auto?}]), work: Map(id -> [actor]) }  (work: actors whose 👀 is on that message)
+export function reactModel(msgs, reacts, lastReply = {}, live = {}) {
+  const byActor = new Map();
+  for (const m of msgs) (byActor.get(m.actor) ?? byActor.set(m.actor, []).get(m.actor)).push(m);
+  for (const l of byActor.values()) l.sort((a, b) => a.at - b.at);
+  const marks = new Map(), touched = new Map(); // id -> Map(actor -> Set(emoji)); id -> Set(actor) that reacted or cleared
+  const target = (r) => {
+    const l = byActor.get(r.actor) ?? [];
+    if (r.pid) return l.find((m) => m.pid === r.pid) ?? null;
+    let t = null; for (const m of l) if (m.at <= r.at + 1000) t = m;
+    return t;
+  };
+  for (const r of [...reacts].sort((a, b) => a.at - b.at)) {
+    const m = target(r); if (!m) continue;
+    (touched.get(m.id) ?? touched.set(m.id, new Set()).get(m.id)).add(r.actor);
+    const per = marks.get(m.id) ?? marks.set(m.id, new Map()).get(m.id);
+    if (r.op === "clear") per.delete(r.actor);
+    else if (r.emoji) (per.get(r.actor) ?? per.set(r.actor, new Set()).get(r.actor)).add(r.emoji);
+  }
+  const auto = new Map(), work = new Map();
+  for (const [actor, l] of byActor) {
+    const m = l.at(-1), t = live[actor];
+    if (!t || !(Number(t.p) >= m.at - 1000) || (lastReply[actor] ?? 0) > m.at || touched.get(m.id)?.has(actor)) continue;
+    const open = t.s ? isBusy(t.s) : Number(t.p) > Number(t.e || 0);
+    (auto.get(m.id) ?? auto.set(m.id, []).get(m.id)).push(open ? "👀" : "✅");
+    if (open) (work.get(m.id) ?? work.set(m.id, []).get(m.id)).push(actor);
+  }
+  const chips = new Map();
+  for (const id of new Set([...auto.keys(), ...marks.keys()])) {
+    const out = [], add = (emoji, isAuto) => { const c = out.find((x) => x.emoji === emoji && Boolean(x.auto) === isAuto); if (c) c.count++; else out.push({ emoji, count: 1, ...(isAuto ? { auto: true } : {}) }); };
+    for (const e of auto.get(id) ?? []) add(e, true);
+    for (const set of marks.get(id)?.values() ?? []) for (const e of set) add(e, false);
+    if (out.length) chips.set(id, out);
+  }
+  return { chips, work };
+}

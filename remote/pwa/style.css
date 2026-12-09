@@ -258,3 +258,23 @@ svg { fill: none; stroke: currentColor; stroke-width: 2; stroke-linecap: round; 
 /* code blocks keep their lines and scroll sideways, in cards and in the reader */
 .md pre { white-space: pre; overflow-x: auto; overflow-wrap: normal; word-break: normal; max-width: 100%; -webkit-overflow-scrolling: touch; }
 .md pre code { white-space: pre; overflow-wrap: normal; }
+
+/* emoji under the person's bubbles (👀 / ✅ automatic, others from the reply), like the desk's chat */
+.rx { display: flex; justify-content: flex-end; flex-wrap: wrap; gap: 4px; padding: 3px 14px 0 60px; }
+.rxc { display: inline-flex; align-items: center; gap: 3px; height: 22px; padding: 0 7px; border-radius: 11px; font-size: 13px; line-height: 1;
+  background: var(--bg2); border: 1px solid var(--line); }
+.rxc.auto { border-style: dashed; }
+.rxc b { font-size: 11px; font-weight: 600; color: var(--mut); }
+/* who is working now, at the bottom of a conversation, like the desk's typing rows */
+.workbox { display: flex; flex-direction: column; gap: 8px; padding: 10px 14px 12px; border-top: 1px dashed var(--line); margin-top: 6px; }
+.working { display: flex; align-items: flex-start; gap: 8px; }
+.working .col { min-width: 0; display: flex; flex-direction: column; gap: 2px; }
+.working .wl { display: flex; align-items: center; gap: 6px; font-size: 13px; color: var(--mut); }
+.working .wl b { color: var(--fg); font-weight: 600; }
+.working.ask .wl span:first-of-type { color: var(--warn); }
+.working .step { font-size: 12px; color: var(--dim); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.working .dots { display: inline-flex; gap: 3px; }
+.working .dots i { width: 4px; height: 4px; border-radius: 2px; background: var(--dim); animation: wdot 1.2s infinite ease-in-out; }
+.working .dots i:nth-child(2) { animation-delay: .2s; } .working .dots i:nth-child(3) { animation-delay: .4s; }
+@keyframes wdot { 0%, 80%, 100% { opacity: .25; } 40% { opacity: 1; } }
+@media (prefers-reduced-motion: reduce) { .working .dots i { animation: none; opacity: .6; } }
