@@ -62,7 +62,7 @@ test("DRAW: leaderOwner gives the same owner inside and outside a draw", () => {
 
 test("main.js: render opens the draw memo before full() and closes it in finally; reports() keeps its list per leaders and owners", () => {
   assert.match(SRC, /hostSnap\.spaces = this\.hSpaces \?\? null; drawStart\(\);/);
-  assert.match(SRC, /finally \{ hostSnap\.on = false; hostSnap\.terms = null; hostSnap\.spaces = null; drawEnd\(\); \}/);
+  assert.match(SRC, /finally \{ hostSnap\.on = false; hostSnap\.terms = null; hostSnap\.spaces = null; drawEnd\(\); shEnd\(\); \}/);
   assert.match(SRC, /if \(m && m\.leaders === leaders && m\.key === key\) return m\.out;/);
   assert.match(SRC, /const key = `\$\{shownKeys\.join\("\\u0001"\)\}\\u0002\$\{owners\.join\("\\u0001"\)\}`/);
 });

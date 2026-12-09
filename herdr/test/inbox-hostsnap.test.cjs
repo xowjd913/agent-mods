@@ -21,7 +21,7 @@ const line = (start) => {
 test("hostSnap: render sets the copies before full() and clears them in finally (a cut or a throw leaves nothing on)", () => {
   const r = method("render");
   assert.match(r, /hostSnap\.on = true; hostSnap\.terms = this\.hTerms \?\? null; hostSnap\.spaces = this\.hSpaces \?\? null;[^\n]*\n\s+try \{ out = this\.full\(cx\); \}/);
-  assert.match(r, /finally \{ hostSnap\.on = false; hostSnap\.terms = null; hostSnap\.spaces = null; drawEnd\(\); \}/);
+  assert.match(r, /finally \{ hostSnap\.on = false; hostSnap\.terms = null; hostSnap\.spaces = null; drawEnd\(\); shEnd\(\); \}/);
 });
 
 test("hostSnap: termsNow/spacesNow read the copy only during a draw, the host otherwise", () => {

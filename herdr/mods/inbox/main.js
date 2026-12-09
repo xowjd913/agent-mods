@@ -2730,9 +2730,28 @@ function whySummary(m, secs = WHY_MS / 1000) {
 // #255: the shared keys this mod wrote lately ({key, at}, newest last): a setShared re-renders every mod, so the "render cut off" line names them.
 const SHARED_LOG = [];
 function putShared(key, value) {
+  SH.m.delete(key); // #267: the draw's copy of this key is old now
   SHARED_LOG.push({ key, at: Date.now() });
   if (SHARED_LOG.length > 40) SHARED_LOG.splice(0, SHARED_LOG.length - 40);
   return setShared(key, value);
+}
+// #267: one draw read the same shared keys ~35 times (leader.names ~24, inbox.chat 3, inbox.threadseen 2), and in the app every read copies the
+// stored value out of the host (inbox.chat ~50 KB, inbox.threadseen ~30 KB): the node tests make it free, but there the cold draw after a load ran
+// past Herdr's ~50 ms cut ("This view could not be re-rendered"). So while render runs each key is read once and kept (SH.m); a write
+// (putShared) drops its key, and a draw the host cut off (render never reached its end) stops serving its copies after SH_MAX_MS.
+// Only reads go through it: a read-modify-write (put after get) still reads the host.
+const SH_MAX_MS = 250;
+const SH = { on: false, at: 0, m: new Map(), n: 0, ms: 0 };
+const shStart = (now = Date.now()) => { SH.on = true; SH.at = now; SH.m = new Map(); SH.n = 0; SH.ms = 0; };
+const shEnd = () => { SH.on = false; SH.m = new Map(); };
+function sharedNow(key) {
+  if (!SH.on || Date.now() - SH.at > SH_MAX_MS) return shared(key);
+  if (SH.m.has(key)) return SH.m.get(key);
+  const t = Date.now();
+  let v;
+  try { v = shared(key); } finally { SH.n++; SH.ms += Date.now() - t; }
+  SH.m.set(key, v);
+  return v;
 }
 // The keys written from `from` to `from + ms`, each once. Pure.
 const sharedSince = (log, from, ms = SHARED_NOTE_MS) => [...new Set((log ?? []).filter((x) => x.at >= from && x.at <= from + ms).map((x) => x.key))];
@@ -3772,7 +3791,7 @@ const OWN_EDIT_MS = 30; // #233: a change this soon after the mod's own set_valu
 const NAV_FOCUS_MS = 150; // #233: after a press in the shell, how long the text boxes get to report their focus before the shell takes the keyboard
 
 const NAMES_KEY = "leader.names"; // {<hc name>: session name}, shared with agent-groups: a closed leader keeps a readable name
-const namesMemo = () => { try { return shared(NAMES_KEY) ?? {}; } catch { return {}; } };
+const namesMemo = () => { try { return sharedNow(NAMES_KEY) ?? {}; } catch { return {}; } };
 // The shown name of a leader (by hc name): live terminal, else remembered, else the hc name.
 function shortName(leader) {
   let list = [];
@@ -4268,8 +4287,8 @@ export default class Inbox extends View {
     // #181: a render the host cut off never reaches the end of render(), so its breadcrumb is still set: log it once and draw again (the list keeps its full length: a shorter list left an empty gap under the bubbles, and the cuts went on at 4 entries anyway).
     const nowCut = Date.now();
     if (renderCut(this.rOpen, nowCut)) {
-      this.diag(`render cut off: started ${nowCut - this.rOpen}ms ago, cap=${this.lastCap ?? MAX_ENTRIES}, text views so far=${this.tvN ?? 0}, why=${this.rWhy || "?"}, shared=[${sharedSince(SHARED_LOG, this.rOpen).join(",")}]`); // #255: what asked for the cut draw, and the shared keys written around it
-      this.rOpen = 0;
+      this.diag(`render cut off: started ${nowCut - this.rOpen}ms ago, cap=${this.lastCap ?? MAX_ENTRIES}, text views so far=${this.tvN ?? 0}, why=${this.rWhy || "?"}, shared=[${sharedSince(SHARED_LOG, this.rOpen).join(",")}], reads=${SH.n}x/${SH.ms}ms`); // #255: what asked for the cut draw, and the shared keys written around it
+      this.rOpen = 0; shEnd(); // #267: the cut draw's shared copies are not served any more
       this.noteReq?.("cut");
       try { cx.notify(); } catch {}
     }
@@ -4691,9 +4710,9 @@ export default class Inbox extends View {
   }
 
   // #255: a shared value as this view's draws see it: the shared one with the writes a draw queued (lateQ) over it.
-  lateGet(key) { let cur; try { cur = shared(key); } catch {} return lateRead(this.lateQ, key, cur); }
+  lateGet(key) { let cur; try { cur = sharedNow(key); } catch {} return lateRead(this.lateQ, key, cur); }
   // #255: a shared write wanted inside a draw: queued for pinTick (lateTick), seen at once through lateGet.
-  lateWant(key, v, mode = "set") { let base; try { base = shared(key); } catch {} lateSet(this.lateQ ??= new Map(), key, v, mode, base); }
+  lateWant(key, v, mode = "set") { let base; try { base = sharedNow(key); } catch {} lateSet(this.lateQ ??= new Map(), key, v, mode, base); }
 
   // #255: a redraw this view asks for: the first reason since the last draw is the one render() counts.
   noteReq(why) { this.whyQ ||= String(why || "?"); }
@@ -4999,7 +5018,7 @@ export default class Inbox extends View {
   roomLife(pos, leaders, reps, asks, hasOther, now, alias = NO_ALIAS) {
     const into = (id) => (Object.hasOwn(alias, id) ? alias[id] : id); // #192: a merged-away room's history and activity count for its target
     let archive = {};
-    try { archive = shared(ARCHIVE_KEY) ?? {}; } catch {}
+    try { archive = sharedNow(ARCHIVE_KEY) ?? {}; } catch {}
     const lastMsById = {};
     const note = (id, ms) => { if (id && ms > (lastMsById[id] ?? 0)) lastMsById[id] = ms; };
     for (const [id, lines] of Object.entries(this.data?.po ?? {})) for (const x of lines ?? []) note(into(id), Number(x?.ms) || 0);
@@ -5066,7 +5085,7 @@ export default class Inbox extends View {
   // the window closed and reopened. It matches only the same ask (kind, report time, link); the pane drops it once the leader stops waiting.
   askKey(a) { return `${a.kind}|${a.item?.ts ?? ""}|${a.link}`; }
   // "sent" (Enter was pressed), "held" (pasted only, the person presses Enter) or "" (nothing delivered for this ask).
-  sentOf(a) { try { const v = shared(SENT_KEY)?.[a.s.leader], k = this.askKey(a); return v === k ? "sent" : v === k + "|held" ? "held" : ""; } catch { return ""; } }
+  sentOf(a) { try { const v = sharedNow(SENT_KEY)?.[a.s.leader], k = this.askKey(a); return v === k ? "sent" : v === k + "|held" ? "held" : ""; } catch { return ""; } }
   // The pictures (and reads in flight) of an answer box whose leader is no longer waiting are dropped, so the two Maps never grow with old leaders.
   pruneReply(asks) {
     const live = new Set(asks.map((a) => a.s.leader));
@@ -5088,7 +5107,7 @@ export default class Inbox extends View {
 
   // Which cards are open ("자세히"): shared state keyed by leader|report time, newest MAX_OPEN kept.
   cardKey(s, it) { return `${s.leader}|${it?.ts ?? ""}`; }
-  isOpen(s, it) { try { return Boolean(shared(OPEN_KEY)?.[this.cardKey(s, it)]); } catch { return false; } }
+  isOpen(s, it) { try { return Boolean(sharedNow(OPEN_KEY)?.[this.cardKey(s, it)]); } catch { return false; } }
   toggleOpen(s, it) {
     try {
       const cur = { ...(shared(OPEN_KEY) ?? {}) };
@@ -5399,10 +5418,10 @@ export default class Inbox extends View {
       if (pick && pick !== last) this.lateWant(solo ? SOLO_PICK_KEY : PICK_KEY, pick); // the room shown is the room kept: an automatic pick no longer floats with the leader counts (#255: written by pinTick after the draw, never inside it)
     }
     let mine = [], seen = {};
-    try { mine = shared(CHAT_KEY) ?? []; } catch {}
-    try { seen = shared(SEEN_KEY) ?? {}; } catch {}
+    try { mine = sharedNow(CHAT_KEY) ?? []; } catch {}
+    try { seen = sharedNow(SEEN_KEY) ?? {}; } catch {}
     let rstore = [];
-    try { rstore = shared(REACT_KEY) ?? []; } catch {}
+    try { rstore = sharedNow(REACT_KEY) ?? []; } catch {}
     const waits = (id) => asks.filter((a) => a.owner === id).map((a) => ({ leader: a.s.leader, ts: a.item?.ts ?? "", kind: a.kind }));
     const poData = solo ? soloData : this.mergedPo(alias);
     const mineIn = alias === NO_ALIAS ? mine : mine.map((m) => (Object.hasOwn(alias, m?.po) ? { ...m, po: alias[m.po] } : m));
@@ -5435,7 +5454,7 @@ export default class Inbox extends View {
     const choices = aliveLeaders(roomLeaders(raw, (n) => shortName(n)), terms, this.data?.leaders); // #58: the live leaders of the picked room (the header's avatars and count)
     const scope = leaderEntries(raw, who); // the 1:1 view of one leader (all of the room when none): the chips work on this
     let snaps = {};
-    try { snaps = shared(SNAP_KEY) ?? {}; } catch {}
+    try { snaps = sharedNow(SNAP_KEY) ?? {}; } catch {}
     const base = snapBase(snaps, pick, seen, now); // opening a room moves `seen` to now: filter by the marker from before (the same one in every copy)
     const shown = filterEntries(scope, filter, base);
     let keep = keepWaiting(scope, shown); // a leader still waiting on the person stays visible under any chip
@@ -5716,7 +5735,7 @@ export default class Inbox extends View {
     this.backs.delete(id);
     c.notify();
   }
-  recordOf(id) { try { return (shared(CHAT_KEY) ?? []).find((x) => x?.id === id) ?? null; } catch { return null; } }
+  recordOf(id) { try { return (sharedNow(CHAT_KEY) ?? []).find((x) => x?.id === id) ?? null; } catch { return null; } }
 
   // The ask card a send answered (record field `ak`) is marked sent / held, so a resend or Enter that went through closes it like the first send.
   markAsk(r, how) {
@@ -6078,7 +6097,7 @@ export default class Inbox extends View {
     const st = String(v.terms.find((x) => x.address === po)?.status ?? "");
     const cr = this.cr.get(room);
     const busy = this.restartBusy(room);
-    let mineNow = []; try { mineNow = shared(CHAT_KEY) ?? []; } catch {}
+    let mineNow = []; try { mineNow = sharedNow(CHAT_KEY) ?? []; } catch {}
     const draft = restartDraft(mineNow, room, Date.now());
     const why = (gone ? "Claude가 꺼져 있습니다 — 'Claude 새로 시작'으로 먼저 실행하세요" : "") || restartBlock({ po, status: st, running: busy }) || (r || cr ? "" : draft);
     const cwhy = restartClaudeBlock({ po, status: st, running: busy }) || (cr && cr.phase !== "confirm" ? "" : draft); // #188: working is allowed here (Esc stops it first)
@@ -6385,7 +6404,7 @@ export default class Inbox extends View {
     if (!room || !po) return null;
     const r = this.ss.get(room);
     const st = String(v.terms.find((x) => x.address === po)?.status ?? "");
-    let mineNow = []; try { mineNow = shared(CHAT_KEY) ?? []; } catch {}
+    let mineNow = []; try { mineNow = sharedNow(CHAT_KEY) ?? []; } catch {}
     const why = soloWords(restartBlock({ po, status: st, running: r?.phase === "run" }) || (this.cr?.get(room)?.phase === "run" ? "Claude를 새로 시작하는 중입니다" : "") || (r?.phase === "confirm" || !r ? restartDraft(mineNow, room, Date.now()) : ""));
     return { room, po, r, why };
   }
@@ -7780,7 +7799,7 @@ export default class Inbox extends View {
   // A space's color: the one the spaces mod stores for it, else the stable tint of its id.
   spColor(t, id) {
     let m = null;
-    try { m = shared("space.colors"); } catch {}
+    try { m = sharedNow("space.colors"); } catch {}
     return spaceColor(m?.[id], t) ?? tint(t, id);
   }
   // The row's branch with its cached ahead/behind counts ("main ↑2 ↓5"); the counts only while the cache is for the same branch.
@@ -8344,7 +8363,7 @@ export default class Inbox extends View {
     const chans = this.chCur(v).rows.filter((c) => c.po);
     let tseen = {}, rseen = {};
     try { tseen = this.lateGet(THREAD_SEEN_KEY) ?? {}; } catch {} // #255: with the seeds view() queued
-    try { rseen = shared(SEEN_KEY) ?? {}; } catch {}
+    try { rseen = sharedNow(SEEN_KEY) ?? {}; } catch {}
     const { leaders, all, alias, mineIn, poData } = v.inb; // made by view() for this frame (no second asks() / leaderOwner pass)
     const aliasOf = (id) => (Object.hasOwn(alias, id) ? alias[id] : id);
     const waitsBy = {};
@@ -8609,7 +8628,7 @@ export default class Inbox extends View {
   // After a channel is deleted: nothing on screen may still point at it. The navigated channel, and the room on screen when it is this channel's room (nav and the remembered pick).
   chGone(ch) {
     let pick = "";
-    try { const al = this.roomAlias(this.liveTerms()); const raw = shared(PICK_KEY) ?? ""; pick = Object.hasOwn(al, raw) ? al[raw] : raw; } catch {}
+    try { const al = this.roomAlias(this.liveTerms()); const raw = sharedNow(PICK_KEY) ?? ""; pick = Object.hasOwn(al, raw) ? al[raw] : raw; } catch {}
     const room = ch.po && pick === ch.po;
     if (this.nav.channel === ch.id || room) this.nav = { section: "inbox", channel: null, thread: null }; // the channel on screen is gone: back to the Inbox
     if (room) { try { putShared(PICK_KEY, ""); } catch {} } // the room shown moves on to another one
@@ -8939,7 +8958,7 @@ export default class Inbox extends View {
   // The picker under the message whose menu is open (right-click or the ☺ tool): the fixed set, one click each; Esc closes it.
   rxPicker(t, e) {
     const id = tlId(e.key);
-    const mineNow = reactMine(shared(REACT_KEY) ?? [])[rxKey(e)] ?? [];
+    const mineNow = reactMine(sharedNow(REACT_KEY) ?? [])[rxKey(e)] ?? [];
     return h_flex().min_w(0).gap(2).p(3).rounded(8).bg(t.raised).border(1).border_color(t.border).on_mouse_down("left", stop)
       .children(REACT_SET.map((m, i) => div().id(`rxp-${id}-${i}`).flex_none().size(fz(26)).rounded(6).flex().items_center().justify_center().cursor_pointer().text_size(fz(14))
         .when(mineNow.includes(m), (el) => el.bg(t.hover)).hover((z) => z.bg(t.hover)).on_mouse_down("left", stop).on_click((_e, c) => this.rxToggle(e, m, c))
@@ -9768,14 +9787,14 @@ export default class Inbox extends View {
     const t0 = Date.now();
     this.rOpen = t0; this.rWhy = this.drawWhy(t0); this.whyQ = ""; whyCount(this.whys ??= {}, this.rWhy); // #181: breadcrumb: still set when the host cut this draw off (see pinTick); #255: why this draw happens (counted, named on a cut)
     let out;
-    hostSnap.on = true; hostSnap.terms = this.hTerms ?? null; hostSnap.spaces = this.hSpaces ?? null; drawStart(); // #250: this draw reads its view's copies; #255: and keeps its answers (DRAW)
+    hostSnap.on = true; hostSnap.terms = this.hTerms ?? null; hostSnap.spaces = this.hSpaces ?? null; drawStart(); shStart(t0); // #250: this draw reads its view's copies; #255: and keeps its answers (DRAW)
     try { out = this.full(cx); }
-    catch (e) { this.rOpen = 0; this.diag(`render threw: ${cutHead(String(e?.stack ?? e?.message ?? e).replace(/\s+/g, " "), 400)} (text views so far=${this.tvN ?? 0})`); throw e; } finally { hostSnap.on = false; hostSnap.terms = null; hostSnap.spaces = null; drawEnd(); } // #183: say WHAT broke the draw (it is not a "cut off")
+    catch (e) { this.rOpen = 0; this.diag(`render threw: ${cutHead(String(e?.stack ?? e?.message ?? e).replace(/\s+/g, " "), 400)} (text views so far=${this.tvN ?? 0})`); throw e; } finally { hostSnap.on = false; hostSnap.terms = null; hostSnap.spaces = null; drawEnd(); shEnd(); } // #183: say WHAT broke the draw (it is not a "cut off")
     this.rOpen = 0;
     const ms = Date.now() - t0;
     if (ms >= SLOW_DRAW_MS) this.diag(`slow draw: ${ms}ms building the view (script side; ${this.tvN ?? 0} text views so far)`); // evidence for the "interrupted" warning: how long the script takes per redraw
     const ph = this.ph; // #195: numbers only (never message text): view() with the timeline inside it, the entry rows, the rest of the draw
-    if (ms >= SLOW_DRAW_MS && ph) this.diag(`draw phases: view=${ph.view}ms (timeline=${ph.tl}ms) entries=${ph.entries}ms tail=${Math.max(0, ms - ph.view - ph.entries)}ms`);
+    if (ms >= SLOW_DRAW_MS && ph) this.diag(`draw phases: view=${ph.view}ms (timeline=${ph.tl}ms) entries=${ph.entries}ms tail=${Math.max(0, ms - ph.view - ph.entries)}ms shared=${SH.n}x/${SH.ms}ms`); // #267: host reads of shared keys
     return out;
   }
 

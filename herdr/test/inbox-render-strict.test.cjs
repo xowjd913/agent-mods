@@ -958,6 +958,47 @@ test("#226 perf: a real-size history renders within the host's time for one rend
   }
 });
 
+// ---- #267: in the app every shared() read copies the stored value out of the host (inbox.chat ~50 KB); one draw read leader.names ~24 times
+// and inbox.chat 3 times, and the cold draw after a load ran past the host's ~50 ms cut. A draw now reads each key from the host at most once.
+test("#267 a draw reads each shared key from the host at most once; outside a draw every read goes to the host", async () => {
+  const { d, cx, store } = await ready("main");
+  store.set("inbox.po", "herdr-mods");
+  const reads = new Map();
+  const get = Map.prototype.get;
+  store.get = (k) => { reads.set(k, (reads.get(k) ?? 0) + 1); return get.call(store, k); };
+  for (const section of ["channel", "inbox", "agents"]) {
+    for (const thread of section === "channel" ? [null, "lead-agent-templates"] : [null]) {
+      d.nav = { section, channel: "herdr-mods", thread, threadRoom: thread ? "herdr-mods" : undefined };
+      d.render(cx);
+      reads.clear();
+      d.render(cx);
+      const many = [...reads].filter(([, n]) => n > 1);
+      assert.deepEqual(many, [], `${section}${thread ? " thread" : ""}: keys read more than once in one draw`);
+      assert.ok(reads.has("inbox.chat") && reads.has("leader.names"), `${section}: the draw still reads the host: ${[...reads.keys()]}`);
+    }
+  }
+  reads.clear(); // after the draw: a timer or a click reads the host fresh (a write since then shows)
+  store.set("inbox.chat", [{ id: "x267", po: "herdr-mods", text: "새 글", ts: new Date().toISOString() }]);
+  assert.equal(d.recordOf("x267")?.text, "새 글");
+  assert.equal(d.recordOf("x267")?.text, "새 글");
+  assert.equal(reads.get("inbox.chat"), 2);
+});
+test("#267 a write drops the draw's copy of its key, a cut draw stops serving its copies, and slow draws log the shared reads", () => {
+  const put = /function putShared\(key, value\) \{\n  SH\.m\.delete\(key\);/;
+  assert.match(MAIN, put);
+  assert.match(MAIN, /function sharedNow\(key\) \{\n  if \(!SH\.on \|\| Date\.now\(\) - SH\.at > SH_MAX_MS\) return shared\(key\);/);
+  assert.match(MAIN, /drawStart\(\); shStart\(t0\);/);
+  assert.match(MAIN, /drawEnd\(\); shEnd\(\); \}/);
+  assert.match(MAIN, /this\.rOpen = 0; shEnd\(\);/);
+  assert.match(MAIN, /shared=\$\{SH\.n\}x\/\$\{SH\.ms\}ms/);
+  assert.match(MAIN, /reads=\$\{SH\.n\}x\/\$\{SH\.ms\}ms/);
+  // a read-modify-write still reads the host: no put of a key after a sharedNow read of the same key
+  for (const line of MAIN.split("\n")) {
+    const m = /putShared\((\w+),/.exec(line);
+    if (m) assert.ok(!line.includes(`sharedNow(${m[1]})`), `read-modify-write through the draw cache: ${line.trim().slice(0, 120)}`);
+  }
+});
+
 // ---- #233: 터미널 보기 in both toolbars, and Esc closes an open thread from any focus inside the inbox
 // the icons drawn in one render: id -> {path, tip, click}
 function iconsOf(d) {
