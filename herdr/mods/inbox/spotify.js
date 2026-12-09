@@ -3,7 +3,7 @@
 
 // `is running` keeps the query from launching Spotify; "off" means it is not running.
 export const NOW_PLAYING_SCRIPT = `if application "Spotify" is running then
-tell application "Spotify" to return (player state as string) & "|" & (name of current track) & "|" & (artist of current track) & "|" & (player position) & "|" & (duration of current track) & "|" & (artwork url of current track)
+tell application "Spotify" to return (player state as string) & "|" & (name of current track) & "|" & (artist of current track) & "|" & (player position) & "|" & (duration of current track) & "|" & (artwork url of current track) & "|" & (id of current track)
 else
 return "off"
 end if`;
@@ -14,26 +14,50 @@ export function controlScript(action) {
   return verb ? `if application "Spotify" is running then tell application "Spotify" to ${verb}` : null;
 }
 
+// Only a real track gets a list entry and a play command; local files, episodes and ads have other ids.
+const TRACK_ID = /^spotify:track:[A-Za-z0-9]{10,40}$/;
+export const trackIdOk = (id) => typeof id === "string" && TRACK_ID.test(id);
+export const playTrackScript = (id) => (trackIdOk(id) ? `if application "Spotify" is running then tell application "Spotify" to play track "${id}"` : null);
+
 const toNumber = (text) => {
   const n = Number(String(text ?? "").trim().replace(",", "."));
   return Number.isFinite(n) && n >= 0 ? n : 0;
 };
 
-// "state|name|artist|position(s)|duration(ms)|artwork url" -> {state, name, artist, position, duration, art}, or null when there is nothing to show
-// (not running, stopped, no track, an error text). The three fields on the right are fixed; a "|" in a title or an artist lands in the name.
+// "state|name|artist|position(s)|duration(ms)|artwork url|track id" -> {state, name, artist, position, duration, art, id}, or null when there is nothing to show
+// (not running, stopped, no track, an error text). The four fields on the right are fixed; a "|" in a title or an artist lands in the name. id is null unless it is a track id.
 export function parseNowPlaying(out) {
   const parts = String(out ?? "").trim().split("|");
-  if (parts.length < 6) return null;
+  if (parts.length < 7) return null;
   const state = parts[0].trim();
   if (state !== "playing" && state !== "paused") return null;
-  const art = parts[parts.length - 1].trim();
-  const duration = toNumber(parts[parts.length - 2]) / 1000;
-  const position = toNumber(parts[parts.length - 3]);
-  const middle = parts.slice(1, -3);
+  const id = parts[parts.length - 1].trim();
+  const art = parts[parts.length - 2].trim();
+  const duration = toNumber(parts[parts.length - 3]) / 1000;
+  const position = toNumber(parts[parts.length - 4]);
+  const middle = parts.slice(1, -4);
   const artist = middle.length > 1 ? middle[middle.length - 1].trim() : "";
   const name = (middle.length > 1 ? middle.slice(0, -1) : middle).join("|").trim();
   if (!name) return null;
-  return { state, name, artist, position: duration > 0 ? Math.min(position, duration) : position, duration, art };
+  return { state, name, artist, position: duration > 0 ? Math.min(position, duration) : position, duration, art, id: trackIdOk(id) ? id : null };
+}
+
+export const RECENT_CAP = 20;
+// The new entry goes first, an older one with the same id is dropped, the list is cut to cap. Returns a new list.
+export const pushRecent = (list, entry, cap = RECENT_CAP) => [entry, ...list.filter((e) => e.id !== entry.id)].slice(0, cap);
+// The stored list's text -> entries; anything missing, corrupt or not a track becomes nothing.
+export function parseRecent(text, cap = RECENT_CAP) {
+  let raw;
+  try { raw = JSON.parse(text); } catch { return []; }
+  if (!Array.isArray(raw)) return [];
+  const seen = new Set();
+  const list = [];
+  for (const e of raw) {
+    if (!e || typeof e !== "object" || !trackIdOk(e.id) || seen.has(e.id) || typeof e.name !== "string" || !e.name) continue;
+    seen.add(e.id);
+    list.push({ id: e.id, name: e.name, artist: typeof e.artist === "string" ? e.artist : "", art: artOk(e.art) ? e.art : "" });
+  }
+  return list.slice(0, cap);
 }
 
 const clock = (seconds) => {
@@ -53,3 +77,6 @@ export function artFile(url) {
   const id = url.split(/[?#]/)[0].split("/").pop().replace(/[^A-Za-z0-9]/g, "").slice(0, 64);
   return id ? `sp-${id}.jpg` : null;
 }
+
+// The picture files to keep: the current track's and the list's. Everything else named sp-*.jpg may go.
+export const keepArtFiles = (currentArt, list) => [currentArt, ...list.map((e) => e.art)].map(artFile).filter(Boolean);
