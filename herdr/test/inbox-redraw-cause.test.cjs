@@ -225,7 +225,7 @@ test("thread open: firstRows keeps the newest THREAD_FIRST_N, the root and waiti
   const rows = Array.from({ length: 10 }, (_, i) => ({ key: `k${i}`, waiting: i === 2 }));
   assert.deepEqual(firstRows(rows, 4, "k0").map((e) => e.key), ["k0", "k2", "k6", "k7", "k8", "k9"]);
   assert.deepEqual(firstRows(rows.slice(0, 3)).map((e) => e.key), ["k0", "k1", "k2"], "a short thread is drawn whole");
-  assert.deepEqual(firstRows(rows, 4, "k0", "k3").map((e) => e.key), ["k0", "k2", "k3", "k6", "k7", "k8", "k9"], "the card jumpToCard opens at is in the first draw");
+  assert.deepEqual(firstRows(rows, 4, "k0", "k3").map((e) => e.key), ["k0", "k2", "k3", "k6", "k7", "k8", "k9"], "a given card key is in the first draw (no caller passes one since #273)");
   assert.doesNotMatch(method("markThread"), /putShared\(|setShared\(/, "no shared write while a thread opens");
   assert.match(method("markThread"), /this\.lateWant\(THREAD_SEEN_KEY, \{[\s\S]*\}, "patch"\)/);
   assert.match(method("threadFirst"), /this\.dirtyWhy \|\|= "thread-rest"/);
