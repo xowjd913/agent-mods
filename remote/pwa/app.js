@@ -598,8 +598,8 @@ function mediatorPick(D, L, r, nums) {
 }
 function decisionBox(L, r, again = false, D = derive()) {
   const box = h("div", "choose");
-  // #331 a verify is answered by 확인 완료 only: another line to the leader (a question, a test) keeps the button
-  const sent = !again && A.mine.find((m) => m.key === `ag:${L.name}` && !m.failed && m.at > r.at && (r.kind !== "verify" || /확인\s*완료/.test(m.text ?? "")));
+  // #331 a verify is answered by a line that is just 확인 완료: another line (even one that mentions it) to the leader (a question, a test) keeps the button
+  const sent = !again && A.mine.find((m) => m.key === `ag:${L.name}` && !m.failed && m.at > r.at && (r.kind !== "verify" || /^\s*(@\S+\s+)?확인\s*완료\s*[.!]?\s*$/.test(m.text ?? "")));
   if (sent) {
     const re = h("button", "linkish", "다시 답하기");
     re.onclick = () => box.replaceWith(decisionBox(L, r, true, D));
