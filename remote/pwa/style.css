@@ -466,3 +466,7 @@ body.termopen #toast { bottom: auto; top: calc(env(safe-area-inset-top) + 64px);
 .ubar i { display: block; height: 100%; background: var(--blue); }
 .ubar.warn i { background: var(--warn); }
 .uold { margin-top: 2px; font-size: 11px; color: var(--dim); }
+
+/* #329 the 터미널 보기 bar and the leader chips stick together, so neither covers the other */
+.stick { position: sticky; top: 0; z-index: 3; background: var(--bg); }
+.stick .ctl, .stick .strip { position: static; }

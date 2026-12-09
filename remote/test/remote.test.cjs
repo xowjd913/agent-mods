@@ -974,3 +974,13 @@ test("#327 usageInfo: the desk's usage file as rows, stale or missing as none", 
     assert.equal(bridge.usageInfo(home, now + 11 * 60000)[0].state, "none");
   } finally { fs.rmSync(home, { recursive: true, force: true }); }
 });
+
+test("#329 hc runs without the starting terminal's identity", () => {
+  const keep = { ...process.env };
+  try {
+    Object.assign(process.env, { HC_TERMINAL_ID: "t1n6", HC_TERMINAL_SOCKET: "/x", HC_SCOPE: "s", HERDR_KEEP: "1" });
+    const env = bridge.hcEnv();
+    assert.equal(env.HC_TERMINAL_ID, undefined); assert.equal(env.HC_TERMINAL_SOCKET, undefined); assert.equal(env.HC_SCOPE, undefined);
+    assert.equal(env.HERDR_KEEP, "1");
+  } finally { for (const k of Object.keys(process.env)) if (!(k in keep)) delete process.env[k]; Object.assign(process.env, keep); }
+});
