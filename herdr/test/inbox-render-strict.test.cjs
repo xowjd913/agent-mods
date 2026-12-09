@@ -116,6 +116,7 @@ function loadInbox(log, mode, terms = TERMS) {
     "gpui-kit": { View, div: mk("div"), svg: mk("svg"), image: mk("image") },
     "./spacelist.js": SPACELIST,
     "./agenttree.js": AGENTTREE,
+    "./spotifycard.js": { SpotifyCard: class {}, spotifyStyle: {} },
     "./newspace.js": { newSpaceArgs: () => null, reopenSpaceArgs: () => null, withAccount: (a) => a, PICK_FOLDER: [] },
     "gpui-base": { v_flex: mk("v_flex"), h_flex: mk("h_flex"), TextView: factory("TextView"), Input: factory("Input"), Textarea: factory("Textarea"), InputState: loose, TextareaState: host.live ? { new: (o) => liveBox(o?.value) } : loose, ScrollHandle: loose },
     herdr: {
