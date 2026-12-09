@@ -4254,7 +4254,7 @@ function deletedRooms(channels, alias, tabs) {
   }
   return out;
 }
-// Edit one channel of the list: `patch` {name?, desc?, deleted?, archived?} -> {channels, channel, removed?} or {error} (a Korean reason). The name follows createChannel's rules
+// Edit one channel of the list: `patch` {name?, desc?, deleted?, archived?, po?} -> {channels, channel, removed?} or {error} (a Korean reason). The name follows createChannel's rules
 // (trimmed, 1..CHANNEL_NAME_MAX, unique ignoring case among the channels not deleted, not counting itself); desc is cut by nothing, it must fit CHANNEL_DESC_MAX (empty clears it).
 // deleted: a channel with no PO is removed (nothing recreates it); one with a PO stays as a tombstone ({deleted: true}) so the migration does not add it again, and so does every
 // other record whose po resolves (through `seed.alias`, the #192 room alias) to the same room, so a merged-away twin does not show up in its place. Saving an edit on a tombstone
@@ -4293,6 +4293,16 @@ function updateChannel(channels, id, patch = {}, seed = null, now = Date.now()) 
     if (d) next.desc = d; else delete next.desc;
   }
   if (patch.archived !== undefined) { if (patch.archived) next.archived = true; else delete next.archived; }
+  if (patch.po !== undefined) {
+    // #287: binds a started mediator (PO id) to a channel that has none. Once, never over another PO, never to an id another channel uses; the same id again is a no-op.
+    const po = cleanPoId(patch.po);
+    if (!po) return { error: "중재자 이름이 올바르지 않습니다." };
+    if (next.deleted || next.archived) return { error: "지웠거나 보관한 채널에는 중재자를 연결할 수 없습니다." };
+    if (next.po && next.po !== po) return { error: "이 채널에는 이미 다른 중재자가 연결돼 있습니다." };
+    // #287: the same po again (a mediator started again for its channel) changes nothing and is not checked against the others
+    if (next.po !== po && list.some((c, j) => j !== i && (c.id === po || c.po === po))) return { error: "다른 채널이 쓰는 중재자 이름입니다." };
+    next.po = po;
+  }
   if (patch.deleted === true) {
     if (!next.po) return { channels: list.filter((_, j) => j !== i), channel: next, removed: true };
     next.deleted = true;
@@ -4314,6 +4324,111 @@ function channelMenuItems(channel, o = {}) {
 // The name a room (= the PO id `po`) shows wherever it names the channel (room header, room lists, thread head): the name of the channel whose po is that room
 // (`channels` with each po already resolved through the #192 alias, deleted ones left out, as chans() gives them), else `fallback` (the PO label, as before channels).
 const channelTitle = (channels, po, fallback = "") => (po && (channels ?? []).find((c) => c?.po === po)?.name) || fallback;
+// #287: start a mediator (PO) for a channel that has none. The pure parts: which PO id it gets, the name and `hc run` arguments of its terminal, the answer of `hc run`, and why the
+// button is not offered. The id is the channel's own id when that is a valid PO id nobody else uses, else a safe unique one; a live terminal of the same channel (label `channel`)
+// is continued instead of started twice (a retry after a failed start), so orphan terminals do not pile up. A channel that already has a po whose mediator is not running
+// (never came up, or its terminal was renamed away) keeps that id: the button starts it again under the same po, and the binding is a no-op.
+const MED_NAME_MAX = 32; // hc run --name: 1-32 chars of a-z0-9-_
+const MED_ID_MAX = 40; // the default PO id pattern (hubId); cleanPoId has the last word
+const medCut = (s, n) => String(s).slice(0, n).replace(/-+$/, "");
+const medSlug = (s) => medCut(String(s ?? "").toLowerCase().replace(/[^a-z0-9-]+/g, "-").replace(/-{2,}/g, "-").replace(/^-+/, ""), MED_ID_MAX) || "mediator";
+// {id, reuse}: reuse = the address of a live PO terminal to continue ("" = start a new one). `terms` = the live terminals [{address, name, labels}].
+function mediatorPlan({ ch, channels = [], terms = [] } = {}) {
+  const others = (channels ?? []).filter((c) => c && c.id !== ch?.id);
+  const used = (id) => others.some((c) => c.id === id || c.po === id);
+  const live = [];
+  for (const t of terms ?? []) { const po = poId(t); if (po) live.push({ po, address: String(t.address ?? ""), channel: String(t?.labels?.channel ?? "").trim() }); }
+  if (cleanPoId(ch?.po)) { // a terminal under that po (its Claude gone), else one labelled with this channel whose po no other channel uses (the label watch renames it back)
+    const own = live.find((x) => x.po === ch.po) ?? live.find((x) => x.channel === ch.id && !used(x.po));
+    return { id: ch.po, reuse: own?.address ?? "" };
+  }
+  const mine = live.find((x) => x.channel === ch?.id && !used(x.po)) ?? live.find((x) => !x.channel && x.po === ch?.id && !used(x.po));
+  if (mine) return { id: mine.po, reuse: mine.address };
+  const taken = (id) => used(id) || live.some((x) => x.po === id);
+  const base = cleanPoId(ch?.id) ? ch.id : medSlug(ch?.id);
+  let id = base;
+  for (let n = 2; (taken(id) || !cleanPoId(id)) && n < 1000; n++) id = `${medCut(base, MED_ID_MAX - String(n).length - 1)}-${n}`;
+  return { id, reuse: "" };
+}
+// The terminal name of a mediator: po-<id> cut to 32, with a number when a live terminal has it (names are unique among the live ones).
+function mediatorName(id, terms = []) {
+  const names = new Set((terms ?? []).map((t) => String(t?.name ?? "")));
+  const base = `po-${String(id ?? "").toLowerCase().replace(/[^a-z0-9_-]+/g, "-")}`;
+  let name = medCut(base, MED_NAME_MAX);
+  for (let n = 2; names.has(name) && n < 1000; n++) name = `${medCut(base, MED_NAME_MAX - String(n).length - 1)}-${n}`;
+  return name;
+}
+// The `hc run` arguments: no argv, so it is the machine's own shell (Claude is typed into it afterwards); --keep lets the restart of Claude work in it.
+const mediatorRunArgs = ({ name, cwd, id, space, channelId }) => ["run", "--bg", "--json", "--no-parent", "--keep", "--name", name, "--cwd", cwd,
+  "--label", `${NAMES.labelRole}=${NAMES.hubRole}`, "--label", `${NAMES.hubIdLabel}=${id}`, ...(space ? ["--label", `herdr.space=${space}`] : []), "--label", `channel=${channelId}`];
+// The stdout of `hc run --json` -> {address} | {error} (a short Korean reason).
+function mediatorRunResult(stdout) {
+  let j = null;
+  try { j = JSON.parse(String(stdout ?? "").trim()); } catch {}
+  if (!j || typeof j !== "object") return { error: "hc의 결과를 읽지 못했습니다" };
+  if (typeof j.address !== "string" || !j.address) return { error: "hc의 결과에 터미널 주소가 없습니다" };
+  return { address: j.address };
+}
+// Why the 중재자 켜기 button is not offered ("" = it is): `running` = a start of this channel is under way, `cwd` = the folder of the channel's space ("" = unknown),
+// `live` = the channel's po has a running mediator (a channel with a po and none running gets the button too).
+function mediatorBlock({ ch, running = false, cwd = "", live = true } = {}) {
+  if (!ch) return "채널을 고르세요.";
+  if (ch.deleted) return "지운 채널입니다.";
+  if (ch.archived) return "보관함에 있는 채널입니다. 꺼낸 뒤에 켜세요.";
+  if (ch.po && live) return "이미 중재자가 연결돼 있습니다.";
+  if (running) return "중재자를 켜는 중입니다.";
+  if (!cwd) return "이 채널의 공간 폴더를 찾지 못했습니다. 채널을 공간에 연결한 뒤에 켜세요.";
+  return "";
+}
+// #287: after /PO the new mediator's labels are watched for a while: the /PO skill may rename the terminal's po (e.g. to the folder name), which cuts it off from its
+// channel (and can look like another channel's mediator). Each read puts the planned labels back at once; one plain line then tells the mediator its id.
+const MED_WATCH_MS = 90000; // the longest watch after /PO
+const MED_WATCH_MIN_MS = 15000; // the shortest one when Claude was not seen working (its status may lag)
+const MED_WATCH_QUIET = 6; // reads in a row with the right labels and Claude idle that end the watch early
+const MED_NOTE_TRIES = 3; // sends of the line that may fail before it is dropped
+// The labels of an `hc get <t> --json` result ({code, stdout}), or null when unreadable.
+function mediatorLabels(r) {
+  if (!r || Number(r.code) !== 0) return null;
+  let j = null;
+  try { j = JSON.parse(String(r.stdout ?? "")); } catch { return null; }
+  const l = j?.labels;
+  return l && typeof l === "object" && !Array.isArray(l) ? l : null;
+}
+// The "key=value" labels to set again so the terminal is the mediator `id` of channel `channelId` (role, po, channel); [] when they are right or could not be read.
+function mediatorLabelFix({ id, channelId, labels } = {}) {
+  if (!labels || typeof labels !== "object" || !cleanPoId(id)) return [];
+  const want = [[NAMES.labelRole, NAMES.hubRole], [NAMES.hubIdLabel, id], ["channel", String(channelId ?? "")]];
+  return want.filter(([k, v]) => v && String(labels[k] ?? "").trim() !== v).map(([k, v]) => `${k}=${v}`);
+}
+// The `hc label` arguments that set them.
+const mediatorLabelArgs = (address, set) => ["label", String(address ?? ""), ...(set ?? [])];
+// The one line the mediator gets after its label was put back (plain text, no reply asked).
+const mediatorKeepLine = ({ id, name }) => `Inbox note: your mediator id is po=${id} for the inbox channel "${String(name ?? "").replace(/\s+/g, " ").trim()}". `
+  + `Your po label was changed and has been put back to po=${id}. Keep it and do not relabel this terminal. No reply needed.`;
+// One read of the watch. `st` = the state so far (null at the start), `term` = restartClaudeTerm of the read (null = unreadable), `labels` = mediatorLabels of it.
+// -> {st, fix (labels to set now), note (send the line now), done ("" | "time" | "gone" | "quiet")}. The line waits until the labels are right and Claude is idle.
+function mediatorWatchStep(st, { term = null, labels = null, id, channelId, now = Date.now() } = {}) {
+  const s = { t0: now, since: now, saw: false, quiet: 0, pending: false, sent: false, fixes: 0, noteFails: 0, ...(st ?? {}) };
+  const out = (o) => ({ st: s, fix: [], note: false, done: "", ...o });
+  if (now - s.t0 >= MED_WATCH_MS) return out({ done: "time" });
+  if (term && !term.live) return out({ done: "gone" });
+  if (term?.status === "working") s.saw = true;
+  const fix = mediatorLabelFix({ id, channelId, labels });
+  if (fix.length) { s.fixes++; s.quiet = 0; if (!s.sent) s.pending = true; return out({ fix }); }
+  const busy = !term || !term.pid || term.status === "working" || term.status === "blocked";
+  if (!labels || busy) { s.quiet = 0; return out({}); }
+  if (s.pending) return out({ note: true });
+  s.quiet++;
+  if (s.quiet >= MED_WATCH_QUIET && (s.saw || now - s.since >= MED_WATCH_MIN_MS)) return out({ done: "quiet" });
+  return out({});
+}
+// The state after a send of the line: sent -> the quiet count starts again (Claude answers it); failed -> tried again, dropped after MED_NOTE_TRIES.
+function mediatorNoteAfter(st, ok, now = Date.now()) {
+  const s = { ...(st ?? {}), quiet: 0 };
+  if (ok) return { ...s, pending: false, sent: true, since: now, saw: false };
+  const noteFails = (s.noteFails ?? 0) + 1;
+  return { ...s, noteFails, pending: noteFails < MED_NOTE_TRIES };
+}
 // #219-nav:end
 
 // #219: channels.json on disk (the file side of the block above; main.js writes it only through the `channels-*` subcommands below).
@@ -5173,6 +5288,8 @@ module.exports = { REACT_SET, REACT_MAX, rxKey, reactToggle, reactMine, reactMod
   CHANNEL_NAME_MAX, channelName, cleanChannels, migrateChannels, createChannel, channelOfLeader, channelLeaders, inboxAll, spaceMissing, poSpaceId, channelRows, selectedChannel, channelStat, dedupeChannels, CHANNELS_FILE, channelsFile, readChannels, readChannelsState, writeChannels, withChannelsLock, migrateChannelsFile, addChannelFile,
   // #219: edit, delete and archive of a channel
   CHANNEL_DESC_MAX, channelDesc, liveChannels, deletedRooms, updateChannel, channelMenuItems, updateChannelFile,
+  // #287: a mediator for a channel with none
+  mediatorPlan, mediatorName, mediatorRunArgs, mediatorRunResult, mediatorBlock, MED_WATCH_MS, MED_WATCH_MIN_MS, MED_WATCH_QUIET, MED_NOTE_TRIES, mediatorLabels, mediatorLabelFix, mediatorLabelArgs, mediatorKeepLine, mediatorWatchStep, mediatorNoteAfter,
   // #219: leader threads in a channel
   threadsOf, threadRows, threadSendText, threadCommand, threadsRetime, msgThreads, msgStatus, msgErr, msgReplyTo, rootRows, rootKeyOf, isAuto, isRaw, rawFold, agentError, setAutoWaits, leaderWait, HUB_ROUTE_MS, RESTATE_MS, restatedSays, hcCopyOf, MSG_CHIP, MSG_ERR_HINT, inboxThreads, inboxRowsOf, inboxOrder, inboxSplit, INBOX_PAST_MAX, inboxLive, threadSource, threadSourceLine, threadPreview,
   // #219: the opened 완료 card without the repeated 핵심 line
@@ -5218,7 +5335,7 @@ if (require.main === module) {
   else if (cmd === "subagents") { let r = {}; try { r = require("./subagents.cjs").readAll(inboxDir()); } catch {} process.stdout.write(JSON.stringify(r)); } // {<terminal id>: [{id, type, state, started, ended}]} (#160)
   else if (cmd === "channels-migrate") { let r = { channels: readChannels(), changed: false, ok: false }; try { r = migrateChannelsFile(inboxDir(), JSON.parse(arg)); } catch {} process.stdout.write(JSON.stringify(r)); } // #219: add a channel for each PO room [{id, name, space}] that has none -> {channels, changed, ok}
   else if (cmd === "channel-add") { let r = { channels: readChannels(), error: "채널을 만들지 못했습니다." }; try { r = addChannelFile(inboxDir(), { name: arg, space: process.argv[4] ?? "" }); } catch {} process.stdout.write(JSON.stringify(r)); } // #219: `channel-add <name> [space id]` -> {channels, channel} or {channels, error}
-  else if (cmd === "channel-edit") { let r = { channels: readChannels(), error: "채널을 고치지 못했습니다." }; try { r = updateChannelFile(inboxDir(), arg, JSON.parse(process.argv[4]), process.argv[5] ? JSON.parse(process.argv[5]) : null); } catch {} process.stdout.write(JSON.stringify(r)); } // #219: `channel-edit <id> <json {name?, desc?}> [json {name, po, space}]` (the last: a room's plain row not in the file yet) -> {channels, channel} or {channels, error}
+  else if (cmd === "channel-edit") { let r = { channels: readChannels(), error: "채널을 고치지 못했습니다." }; try { r = updateChannelFile(inboxDir(), arg, JSON.parse(process.argv[4]), process.argv[5] ? JSON.parse(process.argv[5]) : null); } catch {} process.stdout.write(JSON.stringify(r)); } // #219: `channel-edit <id> <json {name?, desc?, po? (#287: binds a started mediator)}> [json {name, po, space}]` (the last: a room's plain row not in the file yet) -> {channels, channel} or {channels, error}
   else if (cmd === "channel-del") { let r = { channels: readChannels(), error: "채널을 지우지 못했습니다." }; try { r = updateChannelFile(inboxDir(), arg, { deleted: true }, process.argv[4] ? JSON.parse(process.argv[4]) : null); } catch {} process.stdout.write(JSON.stringify(r)); } // #219: `channel-del <id> [seed json]`: no PO = removed, with a PO = a tombstone (the migration skips it)
   else if (cmd === "channel-arch") { let r = { channels: readChannels(), error: "채널을 옮기지 못했습니다." }; try { r = updateChannelFile(inboxDir(), arg, { archived: process.argv[4] === "1" }); } catch {} process.stdout.write(JSON.stringify(r)); } // #219: `channel-arch <id> <1|0>`: a channel with no PO into / out of the 보관함
   else process.stdout.write(wire(collect())); // #226: the bounded form (wire), never past WIRE_LIMIT
