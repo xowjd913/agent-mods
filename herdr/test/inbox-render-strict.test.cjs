@@ -260,7 +260,7 @@ test("#226 pills: '@lead-x' of a known leader in a 나 / 중재자 / say row dra
   const orig = d.pills.bind(d);
   d.pills = (src, vv) => { const out = orig(src, vv); srcs.push(out); return out; }; // what md() is handed after the pills
   const text = "@lead-agent-templates 확인 부탁, @lead-nobody 는 모르는 이름";
-  const want = "`🤖 lead-agent-templates` 확인 부탁, @lead-nobody 는 모르는 이름";
+  const want = "`🤖 agent templates` 확인 부탁, @lead-nobody 는 모르는 이름"; // #304: the pill shows the leaderName display name, not the hc name
   const t = {};
   d.entryRow(t, { key: "pill-po", who: "po", head: true, ms: 1, ts: "", text, to: "" }, v, cx);
   d.entryRow(t, { key: "pill-me", who: "me", head: true, ms: 1, ts: "", text, status: "sent" }, v, cx);
@@ -983,7 +983,7 @@ test("#267 a draw reads each shared key from the host at most once; outside a dr
   assert.equal(reads.get("inbox.chat"), 2);
 });
 test("#267 a write drops the draw's copy of its key, a cut draw stops serving its copies, and slow draws log the shared reads", () => {
-  const put = /function putShared\(key, value\) \{\n  SH\.m\.delete\(key\);/;
+  const put = /function putShared\(key, value\) \{\n  SHARED_EPOCH\+\+;\n  SH\.m\.delete\(key\);/;
   assert.match(MAIN, put);
   assert.match(MAIN, /function sharedNow\(key\) \{\n  if \(!SH\.on \|\| Date\.now\(\) - SH\.at > SH_MAX_MS\) return shared\(key\);/);
   assert.match(MAIN, /drawStart\(\); shStart\(t0\);/);
@@ -1369,10 +1369,14 @@ test("#241 스페이스 section: the rows draw in the wide and the narrow sideba
     d.onSize(1400, cx);
     d.narrow = false;
     const drawn = () => log.filter((x) => /^sp-/.test(x.id ?? "")).map((x) => x.id);
+    const soon = []; // #313: the git reads start from a 0ms timer after the draw, not inside it
+    cx.timer = { every() {}, after: (ms, fn) => { if (ms === 0) soon.push(fn); } };
     log.length = 0;
     d.render(cx);
+    assert.equal(reads.length, 0, "#313: the draw itself starts no git read");
     assert.deepEqual(drawn(), ["sp-head", "sp-fold", "sp-add", "sp-m-local", "sp-add-local", `sp-${SP}`, "sp-sp-other", "sp-m-r-mac-2", "sp-add-r-mac-2", "sp-sp-remote"],
       "#243: every machine's spaces, in index order, under a sub-header per machine (this computer first)");
+    while (soon.length) soon.shift()(cx);
     await Promise.all(cx.jobs);
     assert.deepEqual(reads.sort(), ["/repo/herdr-mods", "/repo/other"], "one git read per local folder");
     log.length = 0;

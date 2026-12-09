@@ -84,7 +84,7 @@ test("syncMenu·pickMenu: /는 일반 글로 들어가고(칩 아님), @는 그�
   const methods = [cut("  syncMenu(c) {", "  // Enter in the box:")].join("\n");
   const Desk = new Function("slashQuery", "slashMenu", "mentionQuery", "leaderMenu", "soloMode", "namesMemo", "composeChat", "PO_OTHER", "SLASH_TTL_MS", `return class Desk { ownSet(st, v) { return st.set_value(v); }
     constructor(v) { this.v = v; this.menu = null; this.slashCache = new Map(); this.slashBusy = new Set(); this.loads = []; this.chat = null; }
-    view() { return this.v; } liveTerms() { return []; }
+    view() { return this.v; } viewFresh() { return this.v; } liveTerms() { return []; }
     async loadSlash(room) { this.loads.push(room); }
     ${methods.replace(/async loadSlash[\s\S]*?\n  }\n\n  \/\/ Puts/, "// Puts")}
   }`)(I.slashQuery, I.slashMenu, I.mentionQuery, () => [{ id: "lead-a", label: "lead-a", sub: "" }], () => false, () => ({}), (x) => x.text, "~", 60000);

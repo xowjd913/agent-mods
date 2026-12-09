@@ -24,7 +24,7 @@ const helpers = (setShared) => {
   const b = SRC.indexOf("  q.clear();\n  return done;\n}\n", a);
   assert.ok(a > 0 && b > a);
   const body = SRC.slice(a, b + "  q.clear();\n  return done;\n}\n".length);
-  return new Function("setShared", `${body}\nreturn { WHY_MS, whyCount, whySummary, SHARED_LOG, putShared, sharedSince, lateSet, lateRead, lateFlush };`)(setShared);
+  return new Function("setShared", `${body}\nreturn { WHY_MS, whyCount, whySummary, SHARED_LOG, putShared, sharedSince, lateSet, lateRead, lateFlush, openToggled, lateSame };`)(setShared);
 };
 
 test("whySummary: one line, most first, total in front; empty when nothing was counted", () => {
@@ -233,7 +233,8 @@ test("thread open: firstRows keeps the newest THREAD_FIRST_N, the root and waiti
 });
 
 test("spGit: two spaces on one folder with different branches keep their own counts and redraw only when a row's text changes (#255 why=git)", async () => {
-  const body = method("spGit").replace(/^  spGit\(cx\) \{/, "").replace(/\n  \}$/, "");
+  const body = method("spGit").replace(/^  spGit\(\) \{/, "").replace(/\n  \}$/, ""); // #313: the draw part (which keys are due)
+  const runBody = method("spGitRun").replace(/^  spGitRun\(cx\) \{/, "").replace(/\n  \}$/, ""); // #313: the start, after the draw
   const keyLine = SRC.slice(SRC.indexOf("const spGitKey = "), SRC.indexOf("\n", SRC.indexOf("const spGitKey = ")));
   const sl = require("node:fs").readFileSync(path.join(__dirname, "../mods/inbox/spacelist.js"), "utf8");
   assert.match(sl, /export const SP_GIT_MS = 30000;/);
@@ -242,28 +243,29 @@ test("spGit: two spaces on one folder with different branches keep their own cou
   const gitTail = (o) => [o.branch, o.ahead ? `↑${o.ahead}` : "", o.behind ? `↓${o.behind}` : ""].filter(Boolean).join(" ");
   const parseAheadBehind = (s) => { const m = /^\s*(\d+)\s+(\d+)\s*$/.exec(s); return m ? { ahead: +m[1], behind: +m[2] } : null; };
   const spaceRows = (list) => list;
-  const fn = new Function("spaceRows", "exec", "gitTail", "parseAheadBehind", "AHEAD_BEHIND", "SP_GIT_MS", `${keyLine}\nreturn function (cx) {${body}\n};`)(spaceRows, exec, gitTail, parseAheadBehind, [], 30000);
+  const [fn, run] = new Function("spaceRows", "exec", "gitTail", "parseAheadBehind", "AHEAD_BEHIND", "SP_GIT_MS", `${keyLine}\nreturn [function () {${body}\n}, function (cx) {${runBody}\n}];`)(spaceRows, exec, gitTail, parseAheadBehind, [], 30000);
   let notes = 0;
   const pend = [];
   const view = {
     spList: () => [{ folder: "/repo", branch: "main" }, { folder: "/repo", branch: "feature/x" }],
     softNotify: () => { notes++; },
     spGit: fn,
+    spGitRun: run,
   };
   const cx = { spawn: (f) => { pend.push(f({})); } };
-  view.spGit(cx); await Promise.all(pend.splice(0));
+  view.spGit(); view.spGitRun(cx); await Promise.all(pend.splice(0));
   assert.equal(reads, 2); // one read per folder and branch
   assert.equal(notes, 2); // each row gained its counts
-  for (let i = 0; i < 20; i++) { view.spGit(cx); await Promise.all(pend.splice(0)); } // draw after draw within SP_GIT_MS
+  for (let i = 0; i < 20; i++) { view.spGit(); view.spGitRun(cx); await Promise.all(pend.splice(0)); } // draw after draw within SP_GIT_MS
   assert.equal(reads, 2, "no re-read: the two rows no longer evict each other's entry");
   assert.equal(notes, 2, "no redraw loop");
   for (const e of view.spGitM.values()) e.at -= 31000; // the next poll: same counts
-  view.spGit(cx); await Promise.all(pend.splice(0));
+  view.spGit(); view.spGitRun(cx); await Promise.all(pend.splice(0));
   assert.equal(reads, 4);
   assert.equal(notes, 2, "same row text, no redraw");
   for (const e of view.spGitM.values()) e.at -= 31000;
   ab = "0\t6\n";
-  view.spGit(cx); await Promise.all(pend.splice(0));
+  view.spGit(); view.spGitRun(cx); await Promise.all(pend.splice(0));
   assert.equal(notes, 4, "a changed count redraws");
 });
 
@@ -281,4 +283,50 @@ test("작업 중 옆 회색 글씨에 전체 문구 툴팁과 호버 진단이 �
   h(true); now = 100; h(false); assert.deepEqual(lines, [], "a pass-over is not logged");
   now = 1000; h(true); v.drawN = 3; now = 1800; h(false);
   assert.deepEqual(lines, ["hover act: 800ms, draws meanwhile=3"]);
+});
+
+test("#312: openToggled flips one card, keeps the newest max, and leaves the input alone", () => {
+  const H = helpers(() => {});
+  const cur = { a: 1, b: 1 };
+  assert.deepEqual(H.openToggled(cur, "c", 5), { a: 1, b: 1, c: 1 });
+  assert.deepEqual(H.openToggled(cur, "a", 5), { b: 1 });
+  assert.deepEqual(cur, { a: 1, b: 1 });
+  assert.deepEqual(H.openToggled(cur, "c", 2), { b: 1, c: 1 });
+  assert.deepEqual(H.openToggled(undefined, "x", 2), { x: 1 });
+});
+
+test("#312: the 펼치기 click queues the open map for pinTick instead of writing the shared value at once", () => {
+  assert.match(oneLine("isOpen"), /this\.lateGet\(OPEN_KEY\)/);
+  const a = SRC.indexOf("\n  toggleOpen(");
+  const body = SRC.slice(a, SRC.indexOf("\n  }\n", a));
+  assert.match(body, /this\.lateWant\(OPEN_KEY, openToggled\(this\.lateGet\(OPEN_KEY\)/);
+  assert.ok(!/putShared|setShared/.test(body));
+});
+
+test("#320: a set over an object key holds when every shared read is a new copy (the app copies values out of the host)", () => {
+  const H = helpers(() => {});
+  let stored = { "lead-a|1": 1 };
+  const read = () => JSON.parse(JSON.stringify(stored)); // a new object on each read, as in the app
+  const q = new Map();
+  // the 펼치기 click: read, toggle, queue with the base read again
+  H.lateSet(q, "inbox.expanded", H.openToggled(H.lateRead(q, "inbox.expanded", read()), "lead-b|2", 60), "set", read());
+  assert.deepEqual(H.lateRead(q, "inbox.expanded", read()), { "lead-a|1": 1, "lead-b|2": 1 }); // the draw right after shows it open
+  // a second click before pinTick writes it closes it again
+  H.lateSet(q, "inbox.expanded", H.openToggled(H.lateRead(q, "inbox.expanded", read()), "lead-a|1", 60), "set", read());
+  assert.deepEqual(H.lateRead(q, "inbox.expanded", read()), { "lead-b|2": 1 });
+  const done = H.lateFlush(q, read, (k, v) => { stored = v; });
+  assert.deepEqual(done, ["inbox.expanded"]);
+  assert.deepEqual(stored, { "lead-b|2": 1 });
+});
+
+test("#320: lateSame compares objects by content, scalars by value, and a write made since still wins", () => {
+  const H = helpers(() => {});
+  assert.ok(H.lateSame({ a: 1 }, { a: 1 }));
+  assert.ok(!H.lateSame({ a: 1 }, { a: 1, b: 1 }));
+  assert.ok(H.lateSame(undefined, undefined) && H.lateSame("x", "x"));
+  assert.ok(!H.lateSame(undefined, {}) && !H.lateSame("x", "y"));
+  const q = new Map();
+  H.lateSet(q, "k", { a: 1, b: 1 }, "set", { a: 1 });
+  assert.deepEqual(H.lateRead(q, "k", { c: 1 }), { c: 1 }); // another window wrote since: its value is kept
+  assert.deepEqual(H.lateFlush(q, () => ({ c: 1 }), () => assert.fail("no write")), []);
 });

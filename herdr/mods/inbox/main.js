@@ -40,6 +40,7 @@ const SENT_KEY = "inbox.sent";
 const SOLO_PICK_KEY = "inbox.solo"; // #90: the room picked in solo mode (kept apart, so a PO appearing for a moment does not lose the PO pick)
 const PICK_KEY = "inbox.po"; // the PO id the person picked last (shared, so it also holds across window reopens)
 const REACT_KEY = "inbox.react"; // #237: the person's own reactions [{k: message id (rxKey), e: [emoji], at}] (the desk's own record; never sent to a session)
+const REACT_PHONE_KEY = "inbox.reactPhone"; // #289: the ms of the newest phone reaction op (remote/react.jsonl) already applied to REACT_KEY; missing = 0
 const CHAT_KEY = "inbox.chat"; // the lines the person sent through the chat box [{ts, ms, text, to, po}] (po: the PO id they went to)
 const MAX_CHAT = 100, MAX_ENTRIES = 12, MORE_STEP = 12; // MAX_ENTRIES: the newest timeline entries drawn per redraw (a waiting one is always drawn); "이전 보기" adds MORE_STEP. Every drawn bubble is rebuilt on each redraw (a keystroke, a click), and 80+ of them made the host cut the render off ("interrupted")
 const SOFT_GAP_MS = 700; // a background redraw waits until the last draw is this old, so it never lands on top of a draw still being laid out (the host drops a superseded draw: "interrupted")
@@ -185,6 +186,7 @@ const toLead = (r) => Boolean(r?.to && (r.kind === "chat" || r.direct));
 const whoGets = (r, po) => (toLead(r) ? `${shortName(r.to)} 리더` : `중재자(${po})`);
 
 
+const ARCHIVE_EVERY_MS = 86400e3, ARCHIVE_FIRST_MS = 120000; // #308: old leader logs are moved to the archive once a day, the first time 2 minutes after the desk starts (the terminal list has settled)
 const SEED_EVERY_MS = 60000; // #200: the session records of already-open sessions are looked for at most this often
 // chat:begin
 // Cutting and passing on text (#113): JS strings are UTF-16, so a plain slice(0, n) can split an emoji (a surrogate pair) and leave a lone
@@ -234,7 +236,9 @@ function parseMention(raw, known = []) {
 // leaders known to the mod) change; "@here", an unknown name and text inside a code span or a fenced block stay as written, and a line with a
 // stray backtick is left alone (a pill there could pair with it). Pure.
 const PILL_BOT = "🤖";
-function mentionPills(src, names = []) {
+// #304: the optional `label` (hc name -> shown name, e.g. the leader's Korean name like the @ menu) is what the pill shows; a missing or empty label keeps the hc name.
+const pillLabel = (label, name) => { let t = ""; try { t = typeof label === "function" ? String(label(name) ?? "") : ""; } catch {} t = t.replace(/[`\r\n]+/g, " ").replace(/\s+/g, " ").trim(); return t || name; };
+function mentionPills(src, names = [], label) {
   const s = String(src ?? "");
   const known = new Set([...(names ?? [])].map((n) => String(n ?? "")).filter(Boolean));
   if (!known.size || !s.includes("@")) return s;
@@ -244,7 +248,7 @@ function mentionPills(src, names = []) {
     if (fence || !line.includes("@")) return line;
     const parts = line.split(/(`+[^`]*`+)/);
     if (parts.some((p, i) => i % 2 === 0 && p.includes("`"))) return line;
-    return parts.map((p, i) => (i % 2 ? p : p.replace(mentionRe(), (m, pre, name) => (known.has(name) ? `${pre}\`${PILL_BOT} ${name}\`` : m)))).join("");
+    return parts.map((p, i) => (i % 2 ? p : p.replace(mentionRe(), (m, pre, name) => (known.has(name) ? `${pre}\`${PILL_BOT} ${pillLabel(label, name)}\`` : m)))).join("");
   }).join("\n");
 }
 // #226: neutral inline pills in a chat message's Markdown (one block of mdBlocks). A TextView takes no inline element and no CSS, so a pill is a
@@ -274,7 +278,14 @@ function pillRepos(links) {
   for (const l of links ?? []) { const m = /^https?:\/\/(?:www\.)?github\.com\/([\w.-]+\/[\w.-]+)\//i.exec(String(l ?? "")); if (m && !out.includes(m[1])) out.push(m[1]); }
   return out;
 }
-function chatPills(md, { names = [], repo = "", repos = [] } = {}) {
+// #312: the leader ids of a room's entries as one string (equal strings = same leaders, so pillRepoNow's memo holds across draws). Pure.
+function roomLeadKey(entries) { return roomLeaders(entries).map((x) => x.id).sort().join("\n"); }
+// #312: the report logs of the leaders named in roomLeadKey's string. Pure.
+function roomRepoLeaders(leaders, key) {
+  const ids = new Set(String(key ?? "").split("\n").filter(Boolean));
+  return (leaders ?? []).filter((l) => ids.has(l?.leader));
+}
+function chatPills(md, { names = [], repo = "", repos = [], label } = {}) {
   const src = String(md ?? "");
   const known = [...new Set((names ?? []).map((x) => String(x ?? "")).filter((x) => /^[\w.-]{2,}$/.test(x)))].sort((a, b) => b.length - a.length);
   const rp = /^[\w.-]+\/[\w.-]+$/.test(String(repo ?? "")) ? String(repo) : "";
@@ -318,7 +329,7 @@ function chatPills(md, { names = [], repo = "", repos = [] } = {}) {
         if (g.ref) { const full = g.ref.includes("/") ? g.ref : byName.get(g.ref.toLowerCase()); if (full) put(`[${m[0]}](https://github.com/${full}/issues/${g.refn})`, "issue", 1, m[0].length); else out += m[0]; }
         else if (g.issue) { if (rp) put(`[${m[0]}](https://github.com/${rp}/issues/${g.issue})`, "issue", 1, m[0].length); else put(m[0], "issue"); }
         else if (g.sha) { if (PILL_SHA.test(g.sha)) put(rp ? `[\`${g.sha}\`](https://github.com/${rp}/commit/${g.sha})` : `\`${g.sha}\``, "sha", rp ? 2 : 1, g.sha.length); else out += m[0]; }
-        else if (g.mention) put(`\`${PILL_BOT} ${m[0]}\``, "mention", 1 + PILL_BOT.length + 1, m[0].length);
+        else if (g.mention) { const lb = pillLabel(label, m[0]); put(`\`${PILL_BOT} ${lb}\``, "mention", 1 + PILL_BOT.length + 1, lb.length); } // #304: the span covers the shown label
         else put(`\`${m[0]}\``, g.path ? "path" : g.branch ? "branch" : g.version ? "version" : "term", 1, m[0].length);
       }
       out += seg.slice(at);
@@ -771,6 +782,8 @@ function tlMemoGet(kind, v, make) {
   m.set(s, r);
   return r;
 }
+// #305: is the result for this text already in the memo? Asks only, never builds (md() decides on it whether a Markdown conversion is still to be paid for).
+const tlMemoHas = (kind, v) => tlMemo.get(kind)?.has(String(v ?? "")) === true;
 const TL_CUT_MIN = 500;
 // #80: the UI mode's text follows Herdr's text size. Every size written in the code is for FONT_BASE (13, Herdr's setting when #80 was made) and is
 // multiplied by settings().font_size / FONT_BASE, so 13 looks as before. A missing or odd value is 13; the factor is held within 0.6..2.5.
@@ -1053,7 +1066,7 @@ function timeline(room, leaders, says, mine, waits = [], now = 0) {
     turns.push({ pid: x.pid, ms: po.ms, ent: po });
   }
   const recEnt = new Map(); // desk record -> the entry drawn for it
-  for (const x of mine ?? []) if (x.po === room) { const ent = { key: `me|${x.ms}|${x.text}`, who: "me", id: x.id || "", at: Number(x.at ?? x.ms) || 0, ms: Number(x.ms) || 0, ts: x.ts, text: x.text, to: x.to || "", ...(x.tos?.length ? { tos: x.tos } : {}), kind: x.kind || "chat", ...(x.direct ? { direct: true } : {}), ...(x.re ? { re: String(x.re) } : {}), status: proven.has(x) ? "sent" : liveStatus(x.status || "sent", x.at ?? x.ms, now), ...(x.imgs?.length ? { imgs: x.imgs } : {}), ...(x.files?.length ? { files: x.files } : {}), ...(fwdOf.get(x)?.length ? { fwd: fwdOf.get(x) } : {}), ...(pidOf.get(x) ? { pid: pidOf.get(x) } : {}) }; out.push(ent); recEnt.set(x, ent); }
+  for (const x of mine ?? []) if (x.po === room) { const ent = { key: `me|${x.ms}|${x.text}`, who: "me", id: x.id || "", at: Number(x.at ?? x.ms) || 0, ms: Number(x.ms) || 0, ts: x.ts, text: x.text, to: x.to || "", ...(x.tos?.length ? { tos: x.tos } : {}), kind: x.kind || "chat", ...(x.direct ? { direct: true } : {}), ...(x.re ? { re: String(x.re) } : {}), status: proven.has(x) ? "sent" : liveStatus(x.status || "sent", x.at ?? x.ms, now), ...(x.imgs?.length ? { imgs: x.imgs } : {}), ...(x.files?.length ? { files: x.files } : {}), ...(fwdOf.get(x)?.length ? { fwd: fwdOf.get(x) } : {}), ...(pidOf.get(x) ? { pid: pidOf.get(x) } : {}), ...(x.phone ? { phone: true } : {}) }; out.push(ent); recEnt.set(x, ent); }
   // #260: a card the person already answered is no longer waiting, though the leader's wait label is still set (waitAnswered).
   const lines = out.filter((e) => e.who === "me");
   for (const e of out) if (e.waiting && !e.wait && waitAnswered(e.leader, e.ms, lines)) delete e.waiting;
@@ -1123,6 +1136,17 @@ function reactMine(list) {
   const out = {};
   for (const x of Array.isArray(list) ? list : []) if (x && typeof x.k === "string" && Array.isArray(x.e)) { const e = x.e.filter((m) => REACT_SET.includes(m)); if (e.length) out[x.k] = e; }
   return out;
+}
+// #289: the phone's SET ops [{ms, k, e, on}] (inbox.cjs readRemoteReact) applied to the stored list: only ops newer than `mark` (the newest ms already
+// applied), in ms order; an op whose state already holds changes nothing. -> {list (the same array when nothing changed), mark (the newest ms seen, else mark)}.
+function reactApplyPhone(list, ops, mark = 0) {
+  let out = Array.isArray(list) ? list : [], m = Number(mark) || 0;
+  const todo = (Array.isArray(ops) ? ops : []).filter((o) => o && typeof o.ms === "number" && o.ms > m && typeof o.k === "string" && o.k && REACT_SET.includes(o.e) && typeof o.on === "boolean");
+  for (const o of todo.sort((a, b) => a.ms - b.ms)) {
+    if ((reactMine(out)[o.k] ?? []).includes(o.e) !== o.on) out = reactToggle(out, o.k, o.e, o.ms);
+    m = o.ms;
+  }
+  return { list: out, mark: m };
 }
 // entries: the room's timeline. ctx: {lr: [{leader, ms, emoji, op}] (leader files), pr: [{ms, emoji, op, pid}] (PO files), mine: reactMine(...),
 //   turnOf(actor): the session of actor "po" | "l:<leader>" as {prompt, stop (ms), live ("working" | "blocked" | "idle" | "" when unknown)} or null}.
@@ -1236,6 +1260,19 @@ function setChatStatus(list, id, status, now = 0) {
 function dropChat(list, id) {
   if (!Array.isArray(list) || !list.some((x) => x && x.id === id)) return null;
   return list.filter((x) => !(x && x.id === id));
+}
+// The person's sends from the phone (inbox.cjs readRemoteSent: remote/sent.jsonl) as read-only "me" records, merged into the desk's own at render time and
+// never written to the shared chat store: status "sent" (mineActs gives no resend / delete) and an `r-` id no desk record has. `leaders` = [{s, owner}] as
+// view() builds them: a record to a leader goes to the room that owns that leader now, else to the hub it names; one with neither is dropped.
+function remoteMine(list, leaders) {
+  const out = [];
+  for (const r of Array.isArray(list) ? list : []) {
+    if (!r || typeof r !== "object") continue;
+    const owner = r.to ? (leaders ?? []).find((l) => l?.s?.leader === r.to)?.owner : "";
+    const po = String(owner || r.po || "");
+    if (po) out.push({ ...r, status: "sent", phone: true, at: Number(r.ms) || 0, po });
+  }
+  return out;
 }
 // The small dim note under a bubble that is not (fully) sent: "" when it was sent. `blocked`: the PO still waits on a prompt; `age`: ms since
 // the status last changed (an Enter button older than ENTER_TTL_MS is gone: the pasted line may not be in the input any more).
@@ -2275,6 +2312,12 @@ function escTilde(ln) {
   return ln.split(TILDE_KEEP).map((seg, i) => (i % 2 ? seg : seg.replace(/(?<![~\\])~(?!~)/g, "\\~"))).join("");
 }
 function mdText(text) { return tlMemoGet("m", text, mdTextRaw); }
+// #305: a message text as the cheap stand-in for its Markdown (the first draws after a restart, when the memo is empty and every bubble would be converted at once):
+// the same words, line breaks kept, every character escaped (never raw HTML), no Markdown pass. TextView.html draws it, selectable like the real one. Pure.
+function mdColdHtml(text) {
+  const s = unwrapTags(text).replace(/\r\n?/g, "\n");
+  return `<p>${escHtml(s).replace(/\n/g, "<br>")}</p>`;
+}
 function mdTextRaw(text) {
   const norm = (ln) => ln.replace(/!\[/g, "!\\[").replace(/^(\s*)[•‣▪◦●・]\s+/, "$1- ").replace(/^(\s*)(\d{1,3})[)）]\s+/, "$1$2. ");
   const src = unwrapTags(text).replace(/\r\n?/g, "\n").split("\n");
@@ -2430,6 +2473,11 @@ const overBudget = (open, now, ms = DRAW_BUDGET_MS) => Number(open) > 0 && now -
 // #291: may another channel timeline be built in this draw? The first one always (the lists progress frame by frame); the rest only while the draw is within DRAW_BUDGET_MS
 // (a channel left out keeps its last rows and the next frame goes on). `built` = how many this draw has built so far.
 const roomBuildOk = (built, open, now, ms = DRAW_BUDGET_MS) => !(Number(built) >= 1) || !overBudget(open, now, ms);
+// #305: a message's Markdown conversion that is not memoized yet (the first draws after a restart or a reload) runs inside a draw only while the draw is young.
+// #309: not even the first one once the draw is past MD_COLD_MS: a load-triggered draw that had already spent ~24ms on the shell still converted one bubble and the host
+// cut it off at ~50ms. A bubble left out is drawn as plain text (mdColdHtml), queued (MD_WARM_MAX at most) and converted after the draw in MD_WARM_SLICE_MS slices (mdWarm).
+const MD_COLD_MS = 20, MD_WARM_MAX = 40, MD_WARM_SLICE_MS = 8;
+const mdBuildOk = (open, now, ms = MD_COLD_MS) => !overBudget(open, now, ms);
 // hist = the times of the recent cuts. -> {hist (pruned + now), n (cuts inside CUT_WINDOW_MS), redrawMs (wait before the retry draw: now, then 100ms doubling up to 2s), liteMs (how long draws stay lite: 1.5s doubling up to 30s)}
 const cutPlan = (hist, now, liteMax = LITE_MAX_MS) => {
   const h = [...(Array.isArray(hist) ? hist : []).filter((x) => Number(x) <= now && now - Number(x) < CUT_WINDOW_MS), now];
@@ -2817,7 +2865,11 @@ function whySummary(m, secs = WHY_MS / 1000) {
 }
 // #255: the shared keys this mod wrote lately ({key, at}, newest last): a setShared re-renders every mod, so the "render cut off" line names them.
 const SHARED_LOG = [];
+// #313: counts every shared write this mod makes or queues (putShared, lateWant): a view() kept from before a write is not reused (viewFresh).
+let SHARED_EPOCH = 0;
+const VIEW_REUSE_MS = 2000; // #313: the oldest view() viewFresh hands out again (a held "ghost" pick and age-based archiving move with the clock)
 function putShared(key, value) {
+  SHARED_EPOCH++;
   SH.m.delete(key); // #267: the draw's copy of this key is old now
   SHARED_LOG.push({ key, at: Date.now() });
   if (SHARED_LOG.length > 40) SHARED_LOG.splice(0, SHARED_LOG.length - 40);
@@ -2846,9 +2898,24 @@ const sharedSince = (log, from, ms = SHARED_NOTE_MS) => [...new Set((log ?? []).
 // #255: the ahead/behind cache key: one entry per folder and branch, so two spaces on one folder never evict each other.
 const spGitKey = (folder, branch) => `${folder}\n${branch}`;
 // #255: a shared write a draw wants is queued, never done inside view(): a setShared there re-renders every mod while this draw is still laid out.
+// #312: the open-card map with `k` flipped, newest `max` kept. A new object; the input is not changed. Pure.
+function openToggled(cur, k, max) {
+  const out = { ...(cur ?? {}) };
+  if (out[k]) delete out[k]; else out[k] = 1;
+  const keys = Object.keys(out);
+  for (const old of keys.slice(0, Math.max(0, keys.length - max))) delete out[old];
+  return out;
+}
 // q: Map key -> {v, mode, base} | {mode: "obj", seed, patch}. "set" (a scalar): the last value wins, and only while the key still holds `base`, its shared
 // value when queued (a write made since, a click picking a room, wins); "seed": an object patch merged per subkey that only fills subkeys the shared
 // value lacks; "patch": an object patch whose subkeys win over the shared value's (a thread marked read, "now").
+// #320: is the shared value `a` still `b`? By content for objects: in the app every shared read is a new copy, so `===` called an object key (inbox.expanded)
+// changed after its first write, and each 펼치기 click after it was dropped. Small values only (the open-card map, scalars). Pure.
+function lateSame(a, b) {
+  if (a === b) return true;
+  if (!a || !b || typeof a !== "object" || typeof b !== "object") return false;
+  try { return JSON.stringify(a) === JSON.stringify(b); } catch { return false; }
+}
 function lateSet(q, key, v, mode = "set", base = undefined) {
   if (mode !== "seed" && mode !== "patch") { q.set(key, { v, mode, base }); return q; }
   const cur = q.get(key)?.mode === "obj" ? q.get(key) : { mode: "obj", seed: {}, patch: {} };
@@ -2861,7 +2928,7 @@ function lateSet(q, key, v, mode = "set", base = undefined) {
 function lateRead(q, key, cur) {
   const p = q?.get(key);
   if (!p) return cur;
-  return p.mode === "obj" ? { ...p.seed, ...(cur ?? {}), ...p.patch } : cur === p.base ? p.v : cur;
+  return p.mode === "obj" ? { ...p.seed, ...(cur ?? {}), ...p.patch } : lateSame(cur, p.base) ? p.v : cur;
 }
 // Writes each queued value whose shared value differs (a seed: only when it adds a subkey; a patch: only when a subkey changes; a set: only while
 // the key still holds its base) and empties the queue. -> the keys written.
@@ -2871,7 +2938,7 @@ function lateFlush(q, read, write) {
     const cur = read(key);
     const skip = p.mode === "obj"
       ? Object.keys(p.seed).every((k) => cur?.[k] !== undefined) && Object.keys(p.patch).every((k) => cur?.[k] === p.patch[k])
-      : cur !== p.base || cur === p.v;
+      : !lateSame(cur, p.base) || lateSame(cur, p.v);
     if (!skip) { try { write(key, lateRead(q, key, cur)); done.push(key); } catch {} }
   }
   q.clear();
@@ -3357,9 +3424,10 @@ function agentError(text) {
 //   speaks after the newest @-less message (one for the 중재자) was routed there by the 중재자, so it goes to that message too, and stays there;
 // - a 중재자 line goes to the message it answers (`ans`, #259: the person's entry the hook's reply was paired with, see timeline()), else the message it is about
 //   (`about`), else the newest @-less message; the leaders it names or addresses answer there from now on;
-// - a leader line with no message before it goes to a thread of its own ("lead:<name>", kind "lead"); a 중재자 line with none stays in the channel.
+// - a leader line with no message before it goes to a thread of its own ("lead:<name>", kind "lead"); a 중재자 line with none (#322: it speaks first, or
+//   answers another room's 중재자) starts a thread of its own (kind "m", the 중재자 line as its root), so the person can answer it in a thread.
 // Known limit: two messages to one leader before it answers: the answer goes to the second one.
-// -> [{key, kind: "m" | "lead", root (the person's entry, null for "lead"), lead, items (the root first), replies, repliers, last, unread, open, waiting,
+// -> [{key, kind: "m" | "lead", root (the person's entry, #322: or the 중재자 line that started it; null for "lead"), lead, items (the root first), replies, repliers, last, unread, open, waiting,
 //      head, reports, auto ({it, ms, ask, err} of an auto-forward after the last reply), err (that error line), targets, holds (agents, "po" too, answering here now)}],
 // in the order of their roots. Items are the entries themselves (the same objects).
 const HUB_ROUTE_MS = 30 * 60 * 1000; // #226 (F): how long after an @-less message a leader's first line still counts as routed there by the 중재자
@@ -3428,6 +3496,9 @@ function msgThreads(entries, chatLines = [], seen = {}) {
         continue;
       }
       if (["answer", "verify", "choice"].includes(e.kind) && e.to && byKey.get(lastRoot.get(e.to))) { byKey.get(lastRoot.get(e.to)).items.push(e); homeOf.set(e.key, lastRoot.get(e.to)); continue; }
+      // #289: a line the person sent from the phone's leader screen (phone, to) names no thread (the phone has no thread keys): it is a reply in the thread
+      // that leader answers in now, else the one it last spoke in; only a leader with no thread yet makes it a new message.
+      if (e.phone && e.to) { const h = byKey.get(openBy.get(e.to)) ?? byKey.get(lastRoot.get(e.to)); if (h) { h.items.push(e); homeOf.set(e.key, h.key); bind(e.to, h.key); continue; } }
       const th = make(rootKeyOf(e), "m", e, "", e.ms);
       th.items.push(e);
       homeOf.set(e.key, th.key);
@@ -3440,12 +3511,14 @@ function msgThreads(entries, chatLines = [], seen = {}) {
       // #250: a 중재자 line about a leader whose newest report went elsewhere (reportHome) follows that report, not the leader's open thread.
       // #259: the reply the hook paired with a line of the person (ans) goes to the thread that line is in, whatever line came after it (openBy "po" stays where it is).
       // #264: a reply to another agent's <hc> (hcFrom) answers no line of the person: a leader of this room -> the thread that leader answers in, an
-      // unnamed sender (hcAnon: another room's 중재자) -> the channel itself (no thread).
-      if (e.hcFrom && !e.ans) { const h = !e.hcAnon && leads.has(e.hcFrom) ? byKey.get(openBy.get(e.hcFrom)) ?? byKey.get(lastRoot.get(e.hcFrom)) : null; if (h) h.items.push(e); continue; }
+      // unnamed sender (hcAnon: another room's 중재자) -> a thread of its own (#322: a channel line, but the person can answer it in its thread).
+      // #322: a 중재자 line with no home starts its own thread; openBy "po" is not moved there (a later line of the 중재자 with no home starts its own too).
+      const own0 = (x) => { const r = make(rootKeyOf(x), "m", x, "", x.ms); r.items.push(x); homeOf.set(x.key, r.key); };
+      if (e.hcFrom && !e.ans) { const h = !e.hcAnon && leads.has(e.hcFrom) ? byKey.get(openBy.get(e.hcFrom)) ?? byKey.get(lastRoot.get(e.hcFrom)) : null; if (h) h.items.push(e); else own0(e); continue; }
       const own = e.ans ? byKey.get(homeOf.get(String(e.ans))) : null;
       const ob = e.about ? byKey.get(openBy.get(e.about)) : null, lr = e.about ? byKey.get(lastRoot.get(e.about)) : null;
       const th = own ?? (lr && ob && lr !== ob && (spoke.get(e.about) ?? -1) >= ob.ms ? lr : ob) ?? byKey.get(openBy.get("po"));
-      if (!th) continue;
+      if (!th) { own0(e); continue; }
       th.items.push(e);
       if (e.to && leads.has(e.to)) openBy.set(e.to, th.key);
       const text = String(e.text ?? "");
@@ -3554,6 +3627,17 @@ function msgReplyTo(th) {
 }
 // A line that is a command, not a message to the leader: "!cmd" (#163 shell) or "/cmd" (slash command). It keeps its meaning inside a thread.
 const threadCommand = (text) => /^[!/]/.test(String(text ?? "").trim());
+// #322: what a reply typed in a thread started by a 중재자 line (th.root.who "po") delivers to the 중재자: the line it answers, cut to 160 characters, on a
+// first line in English, then the reply; the bubble and the record keep the reply alone (only the delivered text changes). The text unchanged for any
+// other thread, a reply to a leader (to), a "!" / "/" command line, or no text.
+const PO_REPLY_CUT = 160;
+function poReplyLine(th, text, to = "") {
+  const s = String(text ?? "");
+  if (th?.root?.who !== "po" || to || !s.trim() || threadCommand(s)) return s;
+  const q = String(th.root.text ?? "").replace(/\s+/g, " ").trim();
+  if (!q) return s;
+  return `[Reply in the thread of your earlier message: "${q.length > PO_REPLY_CUT ? q.slice(0, PO_REPLY_CUT) + "…" : q}"]\n${s}`;
+}
 // What a reply typed inside a leader's thread sends: "@<lead> <text>" (the PO passes it on), unchanged when it already starts with that mention or is a
 // "!" / "/" command line (trimmed); "" for no text.
 function threadSendText(lead, text) {
@@ -4212,6 +4296,7 @@ export default class Inbox extends View {
     this.roomFolders = new Map(); // #192: po id -> the folder of its last session (see loadRoomFolders); rooms of one folder are merged (see roomAlias)
     this.folderAt = 0; this.folderBusy = false;
     this.seedAt = 0; this.seedBusy = false; // #200: see loadSeeds
+    this.archAt = Date.now() - ARCHIVE_EVERY_MS + ARCHIVE_FIRST_MS; this.archBusy = false; // #308: see loadArchive
     this.aliasMemo = null; this.poMemo = null;
     this.roomLabels = new Map(); // #192: room id -> its label while the PO was live (an off room keeps its name)
     this.archOpen = false; // #192: the 보관함 of the room list is open
@@ -4511,7 +4596,7 @@ export default class Inbox extends View {
   // #280: the draw opened at this.rOpen never came back: log it (true age, the last checkpoint), go lite for a while (backed off when cuts repeat, see cutPlan) and redraw. `by` = what noticed it.
   onCut(cx, now, by) {
     const open = this.rOpen, last = this.rStep;
-    this.diag(`render cut off: started ${now - open}ms ago, cap=${this.lastCap ?? MAX_ENTRIES}, text views so far=${this.tvN ?? 0}, why=${this.rWhy || "?"}, shared=[${sharedSince(SHARED_LOG, open).join(",")}], reads=${SH.n}x/${SH.ms}ms, last step=${last ? stepText([last]) : "none"}, by=${by}`); // #255: what asked for the cut draw, and the shared keys written around it
+    this.diag(`render cut off: started ${now - open}ms ago, cap=${this.lastCap ?? MAX_ENTRIES}, text views so far=${this.tvN ?? 0}, why=${this.rWhy || "?"}, shared=[${sharedSince(SHARED_LOG, open).join(",")}], reads=${SH.n}x/${SH.ms}ms, md=${this.mdN ?? 0} lag=${this.mdLag ?? 0}, last step=${last ? stepText([last]) : "none"}, by=${by}`); // #255: what asked for the cut draw, and the shared keys written around it
     this.rOpen = 0; shEnd(); // #267: the cut draw's shared copies are not served any more
     const plan = this.degrade(cx, "cut", now);
     if (window()?.visible === false) return; // a hidden window draws nothing; the next draw after it shows again is lite or normal by the clock
@@ -4537,6 +4622,7 @@ export default class Inbox extends View {
     const nowCut = Date.now();
     if (renderCut(this.rOpen, nowCut)) this.onCut(cx, nowCut, "tick");
     this.lateTick(nowCut);
+    if (this.spGitDue?.length && !this.rOpen) this.spGitRun(cx); // #313: fallback when the after-draw timer did not run
     if (!this.scroll || !this.drawnAt) return;
     try {
       const o = this.scroll.offset(), vp = this.scroll.viewport_size(), ct = this.scroll.content_size();
@@ -4962,7 +5048,7 @@ export default class Inbox extends View {
   // #255: a shared value as this view's draws see it: the shared one with the writes a draw queued (lateQ) over it.
   lateGet(key) { let cur; try { cur = sharedNow(key); } catch {} return lateRead(this.lateQ, key, cur); }
   // #255: a shared write wanted inside a draw: queued for pinTick (lateTick), seen at once through lateGet.
-  lateWant(key, v, mode = "set") { let base; try { base = sharedNow(key); } catch {} lateSet(this.lateQ ??= new Map(), key, v, mode, base); }
+  lateWant(key, v, mode = "set") { SHARED_EPOCH++; let base; try { base = sharedNow(key); } catch {} lateSet(this.lateQ ??= new Map(), key, v, mode, base); }
 
   // #255: a redraw this view asks for: the first reason since the last draw is the one render() counts.
   noteReq(why) { this.whyQ ||= String(why || "?"); }
@@ -5123,7 +5209,7 @@ export default class Inbox extends View {
     try {
       const terms = this.liveTerms(), now = Date.now();
       this.syncTyping(terms, now);
-      try { this.loadSteps?.(cx, terms); this.loadGone?.(cx, terms); this.loadRoomFolders?.(cx, terms); this.loadSeeds?.(cx, terms); if (++this.subTick % SUB_EVERY === 1) this.loadSubs?.(cx); } catch {} // #171: the step lines and subagents never break the poll
+      try { this.loadSteps?.(cx, terms); this.loadGone?.(cx, terms); this.loadRoomFolders?.(cx, terms); this.loadSeeds?.(cx, terms); this.loadArchive?.(cx, terms); if (++this.subTick % SUB_EVERY === 1) this.loadSubs?.(cx); } catch {} // #171: the step lines and subagents never break the poll
       sig = `${statusSig(terms, remoteRooms(this.rc))}\n~${graceKey(this.typingAt, now)}`; // the grace running out changes this, so the dots are redrawn away
     } catch { return; }
     if (sig === this.sig) return;
@@ -5224,6 +5310,23 @@ export default class Inbox extends View {
         if (j && Number(j.seeded) > 0) this.load(cx);
       } catch {}
       finally { this.seedBusy = false; }
+    });
+  }
+  // #308: once a day (off the render path) the helper moves leader logs quiet for 7 days into the archive folder; the open leader terminals are passed
+  // so a live leader is never moved. When it moved any, the data is read again: their replies and @ pills go away with them.
+  loadArchive(cx, terms) {
+    const now = Date.now();
+    if (this.archBusy || !this.data || now - this.archAt < ARCHIVE_EVERY_MS) return;
+    this.archBusy = true;
+    this.archAt = now;
+    const live = [...new Set((terms ?? []).map((t) => t?.name).filter((n) => isAgentName(n)))];
+    cx.spawn(async (cx) => {
+      try {
+        const r = await exec("node", [HELPER(), "leader-archive", JSON.stringify(live)], { timeout: 30000 });
+        const j = r?.code === 0 ? JSON.parse(String(r.stdout ?? "")) : null;
+        if (Array.isArray(j?.moved) && j.moved.length) this.load(cx);
+      } catch {}
+      finally { this.archBusy = false; }
     });
   }
   // #192: {off id: target id} for the rooms of one project folder (mergeRooms). A room whose PO terminal is open (even with Claude gone) counts as live, so only closed rooms merge. Cached per data/folders/live set.
@@ -5357,16 +5460,11 @@ export default class Inbox extends View {
 
   // Which cards are open ("자세히"): shared state keyed by leader|report time, newest MAX_OPEN kept.
   cardKey(s, it) { return `${s.leader}|${it?.ts ?? ""}`; }
-  isOpen(s, it) { try { return Boolean(sharedNow(OPEN_KEY)?.[this.cardKey(s, it)]); } catch { return false; } }
+  // #312: read through lateGet and written through lateWant: a click wrote the shared value at once, so the host redrew every view on top of the click's
+  // own redraw and cut one off (render cut off … why=shared:inbox.expanded). The card opens in this view at once; pinTick writes the shared value after the draw gap.
+  isOpen(s, it) { try { return Boolean(this.lateGet(OPEN_KEY)?.[this.cardKey(s, it)]); } catch { return false; } }
   toggleOpen(s, it) {
-    try {
-      const cur = { ...(shared(OPEN_KEY) ?? {}) };
-      const k = this.cardKey(s, it);
-      if (cur[k]) delete cur[k]; else cur[k] = 1;
-      const keys = Object.keys(cur);
-      for (const old of keys.slice(0, Math.max(0, keys.length - MAX_OPEN))) delete cur[old];
-      putShared(OPEN_KEY, cur);
-    } catch {}
+    try { this.lateWant(OPEN_KEY, openToggled(this.lateGet(OPEN_KEY), this.cardKey(s, it), MAX_OPEN)); } catch {}
   }
 
   // Keeps the spot a press changed (a card that opened or closed, a section that folded, an answer box) in view: scroll_to_item moves
@@ -5452,6 +5550,7 @@ export default class Inbox extends View {
         this.loadAccounts(cx);
         this.tplList(cx); // #224: reads agents.json again once the cached list is stale
         this.markSeen();
+        this.phoneReacts();
         this.chMigrate(cx);
         this.remoteRestore(cx);
         this.remoteRecheck(cx);
@@ -5472,19 +5571,27 @@ export default class Inbox extends View {
   // The signature of a load (what changed redraws and bumps dataGen): the data without its clock, the cost as drawn. #219: each leader summary and each PO's line list
   // is compared as its own string and keeps a version while its content stays the same (this.vers), so a room's timeline memo keys on the versions of what that
   // room reads, not on a change anywhere. Equal signatures = equal data (a part's version changes exactly when its string does).
+  // #309: a part whose string is the same as last load's keeps last load's OBJECT too (d is changed in place: d.leaders[i] / d.po[k] become the kept ones, and an unchanged
+  // leader list keeps the old array). Every load used to hand over ~200 new leader objects, so the caches kept on them (restates, hcForms, reaction keys, the pill names
+  // kept per list) all missed in the draw right after it, which the host cut off. The kept object was filled by fillWire already (fillWire runs again: it only fills what is missing).
   dataSig(d, shown) {
     const next = new Map(), vers = [];
     const part = (key, obj, str) => {
       const old = this.partVer.get(key);
-      const ver = old && old.str === str ? old.ver : ++this.verSeq;
-      next.set(key, { str, ver });
+      const same = old && old.str === str;
+      if (same && old.obj && typeof old.obj === "object" && obj && typeof obj === "object") obj = old.obj;
+      const ver = same ? old.ver : ++this.verSeq;
+      next.set(key, { str, ver, obj });
       if (obj && typeof obj === "object") this.vers.set(obj, ver);
       vers.push(ver);
+      return obj;
     };
     const lead = Array.isArray(d?.leaders) ? d.leaders : [], n = new Map();
-    for (const s of lead) { const nm = String(s?.leader ?? ""), i = n.get(nm) ?? 0; n.set(nm, i + 1); part(`l|${nm}#${i}`, s, JSON.stringify(s)); }
+    for (let j = 0; j < lead.length; j++) { const s = lead[j], nm = String(s?.leader ?? ""), i = n.get(nm) ?? 0; n.set(nm, i + 1); lead[j] = part(`l|${nm}#${i}`, s, JSON.stringify(s)); }
+    const prev = this.data?.leaders;
+    if (Array.isArray(d?.leaders) && Array.isArray(prev) && prev !== lead && prev.length === lead.length && lead.every((s, j) => s === prev[j])) d.leaders = prev;
     const po = d?.po && typeof d.po === "object" ? d.po : {};
-    for (const k of Object.keys(po)) part(`p|${k}`, po[k], JSON.stringify(po[k]) ?? "");
+    for (const k of Object.keys(po)) po[k] = part(`p|${k}`, po[k], JSON.stringify(po[k]) ?? "");
     part("names", null, JSON.stringify(d?.names ?? null));
     this.partVer = next;
     const rest = JSON.stringify({ ...d, ...(Array.isArray(d?.leaders) ? { leaders: lead.length } : {}), po: Object.keys(po), cost: shown, at: 0 });
@@ -5641,6 +5748,24 @@ export default class Inbox extends View {
     return out;
   }
 
+  // #313: the last view() with what it read, for handlers that only need the picked room (the "@" menu per keystroke, the template rows, the terminal preview tick): view()
+  // rebuilds everything, ~3-11 ms. Reused only while nothing view() reads for the pick has changed: the same data object (leaders, channels, solo), the same host
+  // terminal copy (hTerms stays one object while what a draw shows of it is the same), the same nav, no shared write of this mod since (SHARED_EPOCH: the pick, the
+  // archive, the chat), and at most VIEW_REUSE_MS old. Another mod's write redraws every mod, and that draw replaces it. Else a plain view() (its side effects run as before).
+  viewFresh() {
+    const c = this.vLast, n = this.nav ?? {};
+    if (c && c.hT && c.hT === this.hTerms && c.data === this.data && c.ep === SHARED_EPOCH && Date.now() - c.at < VIEW_REUSE_MS
+      && c.sec === n.section && c.ch === n.channel && c.th === n.thread && c.tk === n.threadKind && c.tr === n.threadRoom && c.tl === n.threadLead) return c.v;
+    const v = this.view();
+    this.viewNote(v);
+    return v;
+  }
+  // #313: remembers `v` (just returned by view()) with the inputs viewFresh compares. Taken after view(): it may queue a write or close a thread.
+  viewNote(v) {
+    const n = this.nav ?? {};
+    this.vLast = { v, at: Date.now(), hT: this.hTerms ?? null, data: this.data, ep: SHARED_EPOCH, sec: n.section, ch: n.channel, th: n.thread, tk: n.threadKind, tr: n.threadRoom, tl: n.threadLead };
+  }
+
   // What the window shows: the rooms (the live POs, plus "중재자 모름" while a leader or report belongs to none), the picked one with its
   // timeline, and the dock's lists. `tabs` [{id, label, title, blocked, n, unread}]: blocked = the room's PO waits on a prompt, n = the waiting leaders of that room, unread = its messages newer
   // than the last time the window had it open (0 for the room on screen). `entries` = the picked room's grouped timeline (newest last);
@@ -5676,6 +5801,8 @@ export default class Inbox extends View {
     }
     let mine = [], seen = {};
     try { mine = sharedNow(CHAT_KEY) ?? []; } catch {}
+    const phone = remoteMine(this.data?.remoteSent, leaders); // the person's sends from the phone (remote/sent.jsonl): read-only "me" records, never written to CHAT_KEY
+    if (phone.length) mine = [...(Array.isArray(mine) ? mine : []), ...phone];
     try { seen = sharedNow(SEEN_KEY) ?? {}; } catch {}
     let rstore = [];
     try { rstore = sharedNow(REACT_KEY) ?? []; } catch {}
@@ -5707,9 +5834,11 @@ export default class Inbox extends View {
       const n = asks.filter((a) => a.owner === r.id).length;
       return { ...r, n, unread: r.id === pick ? 0 : this.roomUnreadOf(r.id, leaders, says(r.id), seen[r.id], alias, solo), canArchive: Boolean(r.off) || (r.id === PO_OTHER && n === 0) };
     });
+    this.step("v-tabs"); // #305: the picked room's timeline (cold: built here) + every other room's unread count
     // #226: the kind chips and the leader row above the timeline are gone (the 받은함 list keeps its own filter row): every room shows all of it
     const filter = "all", who = "";
     const choices = aliveLeaders(roomLeaders(raw, (n) => shortName(n)), terms, this.data?.leaders); // #58: the live leaders of the picked room (the header's avatars and count)
+    this.roomLeadIds = pick ? roomLeadKey(raw) : null; // #312: the "#N" links of this room point at its leaders' repo (pillRepoNow)
     const scope = leaderEntries(raw, who); // the 1:1 view of one leader (all of the room when none): the chips work on this
     let snaps = {};
     try { snaps = sharedNow(SNAP_KEY) ?? {}; } catch {}
@@ -5730,11 +5859,13 @@ export default class Inbox extends View {
       if (Object.keys(seeds).length) this.lateWant(THREAD_SEEN_KEY, seeds, "seed"); // #255: queued, written by pinTick after the draw (lateTick)
       this.thMemo = this.roomThreads(pick, this.tlMemo?.key, raw, mineIn, sn); // the room timeline's memo key plus the read markers (shared with the Inbox)
       threads = threadsRetime(this.thMemo.out, now);
+      this.step("v-threads"); // #305
       // #226 (the thread model): the channel shows the person's messages; the agents' lines are replies in each message's thread (msgThreads)
       const mk = `${pick}|m:`, snM = { "*": Number(base) || 0 };
       for (const k of Object.keys(tseen)) if (k.startsWith(mk)) snM[k.slice(mk.length)] = Number(tseen[k]) || 0;
       this.rtMemo = this.roomRoots(pick, this.tlMemo?.key, raw, mineIn, snM);
       roots = threadsRetime(this.rtMemo.out, now);
+      this.step("v-roots"); // #305
       const rseeds = {}; // a message's thread never opened counts from the room's marker from before opening, saved once
       for (const r of roots) if (r.kind === "m" && !Object.hasOwn(snM, r.key)) rseeds[`${mk}${r.key}`] = Number(base) || 0;
       if (Object.keys(rseeds).length) this.lateWant(THREAD_SEEN_KEY, rseeds, "seed"); // #255: queued like the seeds above
@@ -5750,6 +5881,7 @@ export default class Inbox extends View {
     const entries = groupTimeline(foldRuns(rows, (k) => this.foldOpen.has(k), (e) => this.isOpen(e.s, e.it))); // #171: old announcements of a leader fold into one line
     if (keep.length > rows.length) entries.unshift({ who: "more", key: `more|${pick}`, n: keep.length - rows.length, room: pick }); // the older entries not drawn
     const { rx, work: rxWork } = this.reactView(pick, raw, rstore, terms); // #251: rxWork = the sessions working on a message now (entry key -> [{actor, addr}])
+    this.step("v-rx"); // #305
     return { terms, solo, tabs, pick, raw, shown, filter, who, choices, counts: filterCounts(scope, base), entries, threads, roots, msgModel, asks: asks.filter((a) => a.owner === pick), reports: reps.filter((r) => r.owner === pick),
       rx, rxWork, inb: solo ? null : { leaders, all: asks, alias, mineIn, poData } }; // #219: what the Inbox reads too (made once per frame here)
   }
@@ -6795,6 +6927,19 @@ export default class Inbox extends View {
       .child(div().min_w(0).text_size(fz(11)).text_color(n.bad ? t.blocked : t.dim).child(this.text(`rc-note-t-${room}`, chatHtml(`원격 연결 · ${new Date(n.ms).toTimeString().slice(0, 5)} · ${n.text}`))));
   }
 
+  // #289: the reactions the person set on the phone (this.data.remoteReact: remote/react.jsonl) applied to REACT_KEY after a load (never inside view():
+  // a setShared there re-renders every mod mid-draw). The watermark REACT_PHONE_KEY keeps an op from applying twice; written only when something moved.
+  phoneReacts() {
+    try {
+      const ops = this.data?.remoteReact;
+      if (!Array.isArray(ops) || !ops.length) return;
+      const cur = shared(REACT_KEY) ?? [], mark = Number(shared(REACT_PHONE_KEY)) || 0;
+      const r = reactApplyPhone(cur, ops, mark);
+      if (r.list !== cur) putShared(REACT_KEY, r.list);
+      if (r.mark !== mark) putShared(REACT_PHONE_KEY, r.mark);
+    } catch {}
+  }
+
   // After a start or a reload of the desk the in-memory state is gone, so every PO terminal is checked ONCE (read only, nothing is sent or pressed). Two sources, the screen first:
   // (1) the screen still shows Claude Code's "/remote-control is active" line: on (and that is saved, see remoteMark); a disconnect line after it: off (the saved record is deleted).
   // (2) the line has scrolled away (the usual case after the Herdr app restarts: the PO's claude process keeps running there, so remote really is still on): the saved record
@@ -7006,7 +7151,7 @@ export default class Inbox extends View {
         if (items.length) next = { ...slash, kind: "slash", items, sel: Math.min(this.menu?.sel ?? 0, items.length - 1) };
       } else {
         const q = mentionQuery(content.text, cursor, content.tokens);
-        const live = q && !soloMode(this.liveTerms()) ? leaderMenu(this.liveTerms(), namesMemo(), q.query, 8, this.view().pick) : null; // #90: no "@" menu in solo mode (no leaders)
+        const live = q && !soloMode(this.liveTerms()) ? leaderMenu(this.liveTerms(), namesMemo(), q.query, 8, this.viewFresh().pick) : null; // #90: no "@" menu in solo mode (no leaders)
         const items = live ? this.tplItems?.(live, q, content.text, c) ?? live : []; // #224: the templates after the leaders
         if (q && items.length) next = { ...q, kind: "mention", items, sel: Math.min(this.menu?.sel ?? 0, items.length - 1) };
       }
@@ -7266,7 +7411,7 @@ export default class Inbox extends View {
     const tp = this.tp;
     if (!tp || gen !== this.tpGen) return;
     const again = (cx) => { try { cx.timer.after(TERM_PREVIEW_MS, (c2) => this.tpTick(gen, c2)); } catch {} };
-    let shown = false; try { const v = this.view(); shown = this.drawing() && v.pick === tp.room && (tp.where === v.pick || tp.where === this.tpThreadWhere(v)); } catch {}
+    let shown = false; try { const v = this.viewFresh(); shown = this.drawing() && v.pick === tp.room && (tp.where === v.pick || tp.where === this.tpThreadWhere(v)); } catch {}
     if (!shown) { again(c); return; }
     try {
       c.spawn(async (cx) => {
@@ -7594,7 +7739,8 @@ export default class Inbox extends View {
     else if (bangCommand(p.text) !== null) { this.sendBang(c, po, p, pics); return; }
     try {
       // The PO reads a picture or file from its file: each path goes in the message as a line it can open with the Read tool.
-      const line = [p.text, ...att.lines].filter(Boolean).join("\n");
+      // #322: a reply in a thread a 중재자 line started tells the 중재자 which of its lines it answers (poReplyLine); the bubble keeps the reply alone (text).
+      const line = [poReplyLine(mt ? (v.roots ?? []).find((x) => x.key === th0) : null, p.text, p.to[0] ?? ""), ...att.lines].filter(Boolean).join("\n");
       const r = this.deliver(po, line, c, { text: p.text, imgs: att.imgs.map((x) => x.path), ...(att.files.length ? { files: att.files.map((x) => x.path) } : {}), to: p.to[0] ?? "", tos: p.to, po: v.pick, kind: "chat", ...(mt ? { re: th0 } : {}) });
       if (r === "sent" || r === "held" || r === "opening") { // opening: the bubble holds the text and sends it by itself once the pane opens
         this.sentAt2 = Date.now(); // the draw that shows the new bubble goes to the end once (sendFollow)
@@ -7890,17 +8036,28 @@ export default class Inbox extends View {
   channelBody(t, v, cx) {
     if (this.nav.thread && typeof this.threadView === "function") {
       const sel0 = this.chCur(v).sel;
+      this.step("b-sel"); // #313: finer checkpoints in the shell span (names only)
       if (this.threadBeside() && sel0?.po && !this.roomless(v, sel0) && this.roomCol) {
+        const rp = this.shellPanel(t, "room-panel", this.roomCol);
+        this.step("b-rpanel");
+        const grip = this.threadGrip(t); // #226: drag the pane's left edge to resize it (the grip is also the gap between the two panels)
+        const tv = this.threadView(t, v, cx);
+        this.step("b-thread");
         return h_flex().id("nav-body").flex_1().min_w(0).min_h(0).h_full()
-          .child(this.shellPanel(t, "room-panel", this.roomCol))
-          .child(this.threadGrip(t)) // #226: drag the pane's left edge to resize it (the grip is also the gap between the two panels)
-          .child(this.shellPanel(t, "thread-pane", this.threadView(t, v, cx), this.threadWidthNow()));
+          .child(rp)
+          .child(grip)
+          .child(this.shellPanel(t, "thread-pane", tv, this.threadWidthNow()));
       }
-      return this.shellPanel(t, "channel-panel", this.threadView(t, v, cx));
+      const tv = this.threadView(t, v, cx);
+      this.step("b-thread");
+      return this.shellPanel(t, "channel-panel", tv);
     }
     const sel = this.chCur(v).sel;
+    this.step("b-sel");
     if (sel && (!sel.po || this.roomless(v, sel))) return this.shellPanel(t, "channel-panel", this.channelEmpty(t, sel, v));
-    return this.shellPanel(t, "channel-panel", this.roomCol ?? this.channelEmpty(t, sel, v));
+    const out = this.shellPanel(t, "channel-panel", this.roomCol ?? this.channelEmpty(t, sel, v));
+    this.step("b-panel");
+    return out;
   }
   // #226: a rounded panel of the UI mode (sidebar, channel, thread pane) over the tinted window (t.shell). `inner` is handed over last, so the
   // panel is complete before it takes its child (gpui elements are single-use). `w`: a fixed width (the thread pane), else it fills the row.
@@ -8125,14 +8282,32 @@ export default class Inbox extends View {
   // A git failure (no upstream, not a repo) leaves no counts. #255: the cache is keyed by folder AND branch (spGitKey): keyed by folder alone, two
   // spaces on one folder with different branches replaced each other's entry on every draw, re-read git and redrew about once a second (why=git),
   // cutting long draws off. A read redraws (softNotify) only when the row text it gives (gitTail) differs from what the rows last showed.
-  spGit(cx) {
+  // #313: the draw (spGit) only prunes the cache and notes which keys are due (this.spGitDue); the process start is spGitRun, after the draw (render's end, pinTick).
+  spGit() {
     const rows = spaceRows(this.spList(), null).filter((r) => r.folder && r.branch && !r.machine);
     const m = (this.spGitM ??= new Map()), now = Date.now();
     const want = new Set(rows.map((r) => spGitKey(r.folder, r.branch)));
     for (const k of [...m.keys()]) if (!want.has(k)) m.delete(k);
     const stuck = (e) => e.busy && now - e.at > 20000; // a read that never came back does not block the folder forever
     let busy = [...m.values()].filter((e) => e.busy && !stuck(e)).length;
+    const due = [];
     for (const key of want) {
+      if (busy >= 4) break;
+      const e = m.get(key);
+      if (e && !stuck(e) && (e.busy || now - e.at < SP_GIT_MS)) continue;
+      due.push(key); busy++;
+    }
+    this.spGitDue = due;
+  }
+  // #313: after the draw: starts the reads spGit found due (re-checked now: the limits are the same as in the draw). Never called while a draw is open.
+  spGitRun(cx) {
+    const due = this.spGitDue;
+    this.spGitDue = null;
+    if (!due?.length) return;
+    const m = (this.spGitM ??= new Map()), now = Date.now();
+    const stuck = (e) => e.busy && now - e.at > 20000;
+    let busy = [...m.values()].filter((e) => e.busy && !stuck(e)).length;
+    for (const key of due) {
       if (busy >= 4) break;
       const e = m.get(key);
       if (e && !stuck(e) && (e.busy || now - e.at < SP_GIT_MS)) continue;
@@ -8150,6 +8325,12 @@ export default class Inbox extends View {
       };
       try { cx.spawn(async (c2) => { fin(await read(), c2); }); } catch { read().then((ab) => fin(ab, cx)); }
     }
+  }
+  // #313: asks for spGitRun once the draw that found reads due is over (one short timer, like mdWarm); a draw that is open when it fires leaves the keys for the next one.
+  spGitSoon(cx) {
+    if (!this.spGitDue?.length || this.spGitOn) return;
+    this.spGitOn = true;
+    try { cx.timer.after(0, (c) => { this.spGitOn = false; if (!this.rOpen) this.spGitRun(c ?? cx); }); } catch { this.spGitOn = false; }
   }
   // A click on a space: make it Herdr's active space, then open its channel when that channel has a PO (the channel rows' own click).
   // #243: a remote machine's space is only selected.
@@ -8560,7 +8741,7 @@ export default class Inbox extends View {
   // The "@" menu rows with the templates added (none in "중재자 모름", in an open leader thread, or when the "@" is not at the start of the line: only a line that
   // starts with "@<template>" launches).
   tplItems(items, q, text, c) {
-    if (this.view().pick === PO_OTHER || this.nav?.thread || String(text ?? "").slice(0, q.start).trim()) return items;
+    if (this.viewFresh().pick === PO_OTHER || this.nav?.thread || String(text ?? "").slice(0, q.start).trim()) return items;
     return tplMenu(items, this.tplList(c), q.query);
   }
   // The send hook: a box line "@<template> <task>" whose name no live leader of the room has (`known`) starts a leader of that template in this room's channel.
@@ -8792,7 +8973,7 @@ export default class Inbox extends View {
     const sec = this.nav.section;
     this.shellOn = true; // #233
     this.kbScan();
-    this.spGit(cx); // #241: the 스페이스 rows' ahead/behind counts, read in the background (never awaited here)
+    this.spGit(); // #241: the 스페이스 rows' ahead/behind counts: #313 only noted here, read after the draw (spGitRun)
     this.step("shell"); this.budget();
     // #226: each body is a rounded panel (channelBody makes its own panels) on the tinted window background
     const body = sec === "inbox" ? this.shellPanel(t, "inbox-panel", this.inboxView(t, v, cx)) : sec === "agents" ? this.shellPanel(t, "agents-panel", this.agentsPanel(t, v)) : this.channelBody(t, v, cx);
@@ -9301,8 +9482,24 @@ export default class Inbox extends View {
   md(id, src) {
     // #226: the 중재자 row and a leader's say line set pillV right before their one md() call: that text gets its @leader pills (once, then cleared).
     const pv = this.pillV;
-    if (this.pillV) { src = this.pills(src, this.pillV); this.pillV = null; }
-    const pillOpt = { names: this.pillNames(pv), repo: this.pillRepoNow(), repos: this.repoMemo?.repos ?? [] };
+    const plain = src; // the text before the pills (a cheap draw below shows no code-span marks)
+    if (this.pillV) { src = this.pills(src, this.pillV); this.pillV = null; } // consumed either way: the next md() call is not a pill row
+    // #305: right after a restart the Markdown memo is empty, so the first draws would convert every visible bubble at once, on top of the cold room build (the host cut that off).
+    // A conversion not memoized yet runs only while the draw is within MD_COLD_MS (mdBuildOk, #309: the first one too); a bubble left out is drawn as plain text this
+    // frame, queued for mdWarm after the draw, and a redraw is asked for. Outside a draw (rOpen 0) every conversion runs.
+    // #312: the stand-in has its own id (`<id>~cold`): with the same id the host kept the first view's HTML mode and showed the later Markdown source as raw text
+    // (** marks, list lines run together) until the thread was opened again.
+    if (!tlMemoHas("m", src)) {
+      if (mdBuildOk(this.rOpen, Date.now())) this.mdN = (this.mdN ?? 0) + 1;
+      else {
+        this.mdLag = (this.mdLag ?? 0) + 1;
+        const q = (this.mdWarmQ ??= new Set());
+        if (q.size < MD_WARM_MAX) q.add(src); // #309: converted after this draw (mdWarm), so the next draw finds it memoized
+        this.dirty = true; this.dirtyWhy ||= "md-lag"; // pinTick draws again shortly: the bubbles left out are converted then (fallback when the warm-up did not run)
+        return this.text(`${id}~cold`, mdColdHtml(plain)); // text() keeps the wellFormed guard (#113); #312: its own id, see above
+      }
+    }
+    const pillOpt = this.pillOptNow(pv); // #305: the names, their labels (#304) and the converted-pill cache, made once per change of the name list, not per message
     const view = (vid0, s0, bold) => {
       this.tvN = (this.tvN ?? 0) + 1;
       const p = this.pillsOf(wellFormed(s0), pillOpt); // #226: leader names, shas, branches, paths, terminal ids and versions become code spans
@@ -9331,24 +9528,48 @@ export default class Inbox extends View {
   // report log or a live terminal. The list is kept while the data and the terminal list stay the same objects (one frame asks once per row).
   pillNames(v) {
     const lead = this.data?.leaders, terms = v?.terms;
-    const m = this.pillMemo;
+    const slot = terms ? "pillMemo" : "pillMemo0"; // #305: md() asks with and without the view (pill rows) in turn: one memo each, so neither is rebuilt every call
+    const m = this[slot];
     if (m && m.lead === lead && m.terms === terms) return m.names;
     const names = [...new Set([...(lead ?? []).map((s) => s?.leader), ...(terms ?? []).map((x) => x?.name)].filter((n) => isAgentName(n)))];
-    this.pillMemo = { lead, terms, names };
+    this[slot] = { lead, terms, names };
     return names;
   }
-  pills(src, v) { return mentionPills(src, this.pillNames(v)); }
+  pills(src, v) { return mentionPills(src, this.pillNames(v), shortName); } // #304: the pill shows the leader's Korean name, like the @ menu
   // #226: the repo the leaders' links point at (pillRepo), kept while the data stays the same object; chatPills results are kept per text.
+  // #312: a bare "#N" links to the repo of the picked room's leaders (roomLeadIds, set by view()), not the most common one of all leaders: a room of herdr-mods
+  // leaders linked #309 to OverTheHand/Mascoz. A room whose leaders have no GitHub link gets no link. Outside a room view (no ids) all leaders count, as before.
   pillRepoNow() {
-    const lead = this.data?.leaders;
-    if (!this.repoMemo || this.repoMemo.lead !== lead) { const links = (lead ?? []).flatMap((l) => (l?.items ?? []).map((x) => x?.link)); this.repoMemo = { lead, repo: pillRepo(links), repos: pillRepos(links) }; }
+    const lead = this.data?.leaders, ids = this.roomLeadIds ?? null;
+    if (!this.repoMemo || this.repoMemo.lead !== lead || this.repoMemo.ids !== ids) {
+      const linksOf = (ls) => (ls ?? []).flatMap((l) => (l?.items ?? []).map((x) => x?.link));
+      const all = linksOf(lead), mine = ids === null ? all : linksOf(roomRepoLeaders(lead, ids));
+      this.repoMemo = { lead, ids, repo: pillRepo(mine), repos: pillRepos([...mine, ...all]) }; // "name#N" may still name any known repo
+    }
     return this.repoMemo.repo;
   }
+  // #305: the pill options of md() (names, #304 labels, repo links) and their converted-pill cache, rebuilt only when the name list or the repos change. #304 resolved
+  // every name's label (shortName: a terminal lookup + regexes) and joined them into the cache key in EVERY md() call, which with ~250 names x 30-40 views made
+  // each draw slow enough that the host cut it off. Same labels -> the cache is kept.
+  pillOptNow(pv) {
+    const names = this.pillNames(pv), repo = this.pillRepoNow(), repos = this.repoMemo?.repos ?? [];
+    const by = (this.pillOptBy ??= new WeakMap()); // name list (pillNames keeps it while nothing changed) -> its options
+    const nm = namesMemo(), hit = by.get(names); // the saved Korean names feed the labels too (#304)
+    if (hit && hit.repo === repo && hit.repos === repos && hit.nm === nm) return hit;
+    const labels = new Map(names.map((n) => [n, pillLabel(shortName, n)]));
+    const sig = `${repo}\u0001${repos.join(",")}\u0001${names.join(",")}\u0001${[...labels.values()].join(",")}`; // a renamed leader must not reuse an old pill (#304)
+    const sigs = (this.pillOptSig ??= new Map());
+    let o = sigs.get(sig); // the same names, labels and repos again (a new data object, nothing renamed): the converted pills are kept
+    if (!o) { if (sigs.size >= 4) sigs.clear(); o = { names, repo, repos, label: (n) => labels.get(n) ?? shortName(n), sig, cache: new Map() }; sigs.set(sig, o); }
+    else o.repos = repos;
+    o.nm = nm;
+    by.set(names, o);
+    return o;
+  }
   pillsOf(s, o) {
-    const key = `${o.repo}\u0001${(o.repos ?? []).join(",")}\u0001${o.names.join(",")}\u0001${s}`;
-    this.pillCache ??= new Map();
-    let r = this.pillCache.get(key);
-    if (!r) { if (this.pillCache.size > 600) this.pillCache.clear(); r = chatPills(s, o); this.pillCache.set(key, r); }
+    const c = (o.cache ??= new Map());
+    let r = c.get(s);
+    if (!r) { if (c.size > 600) c.clear(); r = chatPills(s, o); c.set(s, r); }
     return r;
   }
 
@@ -9945,9 +10166,11 @@ export default class Inbox extends View {
     if (shown && st === "work") chip = null;
     const actEl = () => div().id(`rm-act-${id}`).min_w(0).truncate().text_size(fz(11)).text_color(t.dim).tooltip(act).on_hover(this.hoverDiag("act")).child(act); // #255: the whole line on hover (it is cut to the width)
     const drafted = threadDraftKept(this.roomDrafts, this.draftRoom, v?.pick, th?.key); // #277: an unsent reply waits in this thread
-    if (!chip && !n && !act && !drafted) return div().id(`rm-${id}`).flex_none();
+    const poRoot = th?.root?.who === "po"; // #322: a thread a 중재자 line started: "스레드로 답하기" until it has a reply
+    if (!chip && !n && !act && !drafted && !poRoot) return div().id(`rm-${id}`).flex_none();
     const line = h_flex().id(`rm-${id}`).min_w(0).px(6).py(3).gap(6).items_center().rounded(6).cursor_pointer().on_mouse_down("left", stop)
-      .hover((x) => x.bg(t.hover)).on_click((_e, c) => this.jumpToCard(th, c)).tooltip("눌러서 이 메시지의 스레드 열기")
+      .hover((x) => x.bg(t.hover)).on_click((_e, c) => this.jumpToCard(th, c)).tooltip(poRoot ? "눌러서 이 중재자 말에 스레드로 답하기" : "눌러서 이 메시지의 스레드 열기")
+      .when(poRoot && !n, (el) => el.child(div().flex_none().text_size(fz(11)).text_color(t.dim).child("스레드로 답하기")))
       .children((n ? th.repliers ?? [] : []).slice(0, 3).map(mini))
       .when(n > 0, (el) => el.child(div().flex_none().text_size(fz(11)).font_semibold().text_color(t.working).child(`답 ${n}개`)))
       .when(Boolean(act) && n > 0, (el) => el.child(actEl())) // next to "답 N개"
@@ -10100,7 +10323,7 @@ export default class Inbox extends View {
       const rxb = this.rxBlock(t, e, v); // #237: filled once, then handed to the column (a gpui element is single-use)
       const col = v_flex().flex_1().min_w(0).gap(2)
         .when(e.head, (el) => el.child(h_flex().gap(6).items_center().child(div().text_size(fz(12)).font_semibold().text_color(t.foreground).child("나")).when(Boolean(e.ms), (x) => x.child(this.headTime(t, e.ms)))))
-        .when(Boolean(e.to), (el) => el.child(div().min_w(0).truncate().text_size(fz(10)).text_color(t.dim).child(`→ ${shortName(e.to)}`)))
+        .when(Boolean(e.to) || Boolean(e.phone), (el) => el.child(div().min_w(0).truncate().text_size(fz(10)).text_color(t.dim).child([e.to ? `→ ${shortName(e.to)}` : "", e.phone ? "📱 휴대폰" : ""].filter(Boolean).join(" · ")))) // a phone send (remoteMine) says so
         .children(fwdMarks(e, v.who, (n) => shortName(n)).map((x, i) => div().id(`${id}-fwd${i}`).min_w(0).truncate().text_size(fz(10)).text_color(t.dim).child(x))) // #82: the PO passed these words on (only the picked leader's mark in its 1:1 view)
         .child(h_flex().min_w(0)
           .child(v_flex().flex_none().w(width).max_w(cap ?? "75%").min_w(0).gap(6).when(bad, (x) => x.pl(8).border_l(2).border_color(t.blocked)).text_size(fz(12.5)).text_color(t.foreground)
@@ -10278,8 +10501,25 @@ export default class Inbox extends View {
     if (ms >= SLOW_DRAW_MS) this.diag(`slow draw: ${ms}ms building the view (script side; ${this.tvN ?? 0} text views so far)`); // evidence for the "interrupted" warning: how long the script takes per redraw
     const ph = this.ph; // #195: numbers only (never message text): view() with the timeline inside it, the entry rows, the rest of the draw
     if (ms >= SLOW_DRAW_MS && ph) this.diag(`draw phases: view=${ph.view}ms (timeline=${ph.tl}ms) entries=${ph.entries}ms tail=${Math.max(0, ms - ph.view - ph.entries)}ms shared=${SH.n}x/${SH.ms}ms`); // #267: host reads of shared keys
-    if (ms >= SLOW_DRAW_MS && this.rSteps?.length) this.diag(`draw steps: ${stepSpans(this.rSteps, ms)}${this.lite ? " (lite)" : ""}`); // #280: where the tail went, one line, numbers and fixed names only
+    if (ms >= SLOW_DRAW_MS && this.rSteps?.length) this.diag(`draw steps: ${stepSpans(this.rSteps, ms)}${this.mdLag > 0 ? ` md-lag=${this.mdLag}` : ""}${this.lite ? " (lite)" : ""}`); // #280: where the tail went, one line, numbers and fixed names only
+    if (this.mdWarmQ?.size) this.mdWarm(cx);
+    this.spGitSoon(cx); // #313: the git reads the draw found due start now that it is over
     return out;
+  }
+
+  // #309: convert the bubbles md() left as plain text, outside any draw, MD_WARM_SLICE_MS at a time (one timer tick each), then ask for one redraw that finds them memoized.
+  mdWarm(cx) {
+    if (this.mdWarmOn) return;
+    this.mdWarmOn = true;
+    const tick = (c) => {
+      const q = this.mdWarmQ, t0 = Date.now();
+      if (this.rOpen) { this.mdWarmOn = false; return; } // a draw is running: the next render() starts the warm-up again
+      for (const src of q ?? []) { q.delete(src); try { mdText(src); } catch {} if (Date.now() - t0 >= MD_WARM_SLICE_MS) break; }
+      if (q?.size) { try { (c ?? cx).timer.after(0, tick); return; } catch {} }
+      this.mdWarmOn = false;
+      if (window()?.visible !== false) this.ask(c ?? cx, "md-warm");
+    };
+    try { cx.timer.after(0, tick); } catch { this.mdWarmOn = false; }
   }
 
   // The messenger view: rooms (one per PO) beside one room's timeline, and the chat box under it. Narrow: the rooms are a strip on top.
@@ -10288,6 +10528,8 @@ export default class Inbox extends View {
     this.tvN = 0;
     this.noteRedraw(cx);
     this.guardAll();
+    this.roomLeadIds = null; // #312: set again by view() for the picked room
+    this.mdN = 0; this.mdLag = 0; // #305: Markdown conversions this draw ran / bubbles drawn as plain text instead (md)
     this.rSteps = []; this.rStep = null; this.budgetHit = false; this.lite = liteNow(this.liteUntil, Date.now()); // #280: this draw's checkpoints; lite while a cut / slow draw is still backing off
     this.armCut(cx);
     this.shellOn = false; // #233: set again by mainShell
@@ -10301,6 +10543,7 @@ export default class Inbox extends View {
     const tv0 = Date.now();
     this.phTl = 0;
     const v = this.view();
+    this.viewNote(v); // #313
     this.syncRoom(v.pick); // the room can move by itself (a closed PO, the first pick): the box follows it
     this.drawN = (this.drawN ?? 0) + 1; // #255: counted for hoverDiag
     this.step("view"); this.drawnAt = Date.now(); // a draw happened (also the shell below): drawing() stays true, so markSeen / markThread keep running

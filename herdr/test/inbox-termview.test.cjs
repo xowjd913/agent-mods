@@ -35,7 +35,7 @@ const world = ({ term = { live: true, status: "idle" }, screen = "a\nb\nc\n", ke
   const self = {
     ...classOf("  // ---- #212: the terminal preview of the desk", "  // #133: one Esc to the room's PO terminal", g),
     tp: null, tpGen: 0, tpEscAt: 0, tpScroll: { scroll_to_item: (i) => log.scroll.push(i) },
-    drawing: () => drawing, view: () => ({ pick }), say: (t, bad) => log.say.push({ t, bad: Boolean(bad) }), softNotify: () => { log.notify++; },
+    drawing: () => drawing, view: () => ({ pick }), viewFresh: () => ({ pick }), say: (t, bad) => log.say.push({ t, bad: Boolean(bad) }), softNotify: () => { log.notify++; },
     poTerm: async () => term, remoteRead: async () => { log.reads++; return typeof screen === "function" ? screen(log.reads) : screen; }, sleepOn: () => tick(),
   };
   const cx = { notify() { log.notify++; }, timer: { after: (ms, fn) => { log.timers.push({ ms, fn: () => fn(cx) }); } }, spawn: (fn) => { Promise.resolve().then(() => fn(cx)); } };

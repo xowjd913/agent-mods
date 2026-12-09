@@ -1,5 +1,5 @@
 // #264: a 중재자 turn that began with another agent's <hc> (not with a line of the person) has no thread of the person: its reply goes to the leader's
-// thread when a leader of this room sent it, else to the channel itself, never to the person's newest thread.
+// thread when a leader of this room sent it, else to a thread of its own (#322), never to the person's newest thread.
 const test = require("node:test");
 const assert = require("node:assert/strict");
 const I = require("../mods/inbox/inbox.cjs");
@@ -11,6 +11,8 @@ const lines = (...ls) => I.parsePoLines(ls.map((l) => JSON.stringify(l)).join("\
 const desk = (n, s, text, over = {}) => ({ id: `${T0}-${n}`, at: T0 + s * 1000, ms: T0 + s * 1000, ts: iso(s), text, line: text, to: "", po: "demo", kind: "chat", status: "sent", ...over });
 const run = (says, mine = []) => { const e = I.timeline("demo", [], lines(...says), mine); return { e, ths: I.msgThreads(e) }; };
 const inThread = (ths, text) => ths.find((t) => t.items.some((x) => x.text === text)) ?? null;
+// #322: such a reply starts a thread of its own (its root), not the person's thread: the person can answer it there.
+const ownRoot = (ths, text) => { const th = inThread(ths, text); assert.ok(th, "a thread of its own"); assert.equal(th.kind, "m"); assert.equal(th.root.text, text); assert.deepEqual(th.items.map((x) => x.text), [text]); };
 const HC = '<pasted_content id="42af">\n<hc from="t1jm">Request from the herdr-mods mediator</hc>\n</pasted_content id="42af">';
 
 test("a reply to another mediator's <hc> stays out of the person's newest thread (the DevNotes case)", () => {
@@ -19,7 +21,7 @@ test("a reply to another mediator's <hc> stays out of the person's newest thread
     hook("me", 95, HC, "B"), hook("say", 120, "lead-report-once 리더를 띄웠습니다.", "B"),
   ]);
   assert.deepEqual(inThread(ths, "무료는 맞습니다.").items.map((x) => x.text), ["많이 쓰는 ui 프레임워크야?", "무료는 맞습니다."]);
-  assert.equal(inThread(ths, "lead-report-once 리더를 띄웠습니다."), null);
+  ownRoot(ths, "lead-report-once 리더를 띄웠습니다.");
   const po = e.find((x) => x.text === "lead-report-once 리더를 띄웠습니다.");
   assert.equal(po.hcFrom, "t1jm");
   assert.ok(I.rootRows(e, ths).some((x) => x.key === po.key), "drawn in the channel");
@@ -44,7 +46,7 @@ test("an <hc> queued while the person's turn runs: the later reply to it is in t
     hook("say", 6, "질문의 답", "A"), hook("say", 20, "hc의 답", "C"),
   ]);
   assert.deepEqual(inThread(ths, "질문의 답").items.map((x) => x.text), ["질문", "질문의 답"]);
-  assert.equal(inThread(ths, "hc의 답"), null);
+  ownRoot(ths, "hc의 답");
 });
 
 test("a person's message queued behind an <hc> turn still gets its own answer in its thread", () => {
@@ -52,7 +54,7 @@ test("a person's message queued behind an <hc> turn still gets its own answer in
     hook("me", 0, HC, "A"), hook("me", 3, "질문", "A"),
     hook("say", 6, "hc의 답", "A"), hook("say", 20, "질문의 답", "C"),
   ]);
-  assert.equal(inThread(ths, "hc의 답"), null);
+  ownRoot(ths, "hc의 답");
   assert.deepEqual(inThread(ths, "질문의 답").items.map((x) => x.text), ["질문", "질문의 답"]);
 });
 
