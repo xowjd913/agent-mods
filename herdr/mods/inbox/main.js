@@ -2361,8 +2361,31 @@ const sendFollow = (at, now, key, seen) => Number(at) > 0 && now - Number(at) < 
 const pinCall = (o, seen) => !atBottom(o?.y, o?.vh, o?.ch) && (Number(o?.ch) || 0) > (Number(seen) || 0) + 1 && !((Number(seen) || 0) > 0 && (Number(o?.y) || 0) + (Number(o?.vh) || 0) < Number(seen) - PIN_SLACK);
 // #181: the host cuts a render off when the script takes too long ("This view could not be re-rendered"); a JS catch cannot see it. render() sets a breadcrumb
 // (`open` = when the draw began, 0 = none) before building the view and clears it after: a breadcrumb still set after more than CUT_MS means that draw never came back.
-const CUT_MS = 600;
+const CUT_MS = 100; // #280: render is synchronous, so a breadcrumb open at a timer tick is already dead; this is only a margin (it was 600)
 const renderCut = (open, now, ms = CUT_MS) => Number(open) > 0 && now - Number(open) > ms;
+// #280: the banner stays until the mod asks for a redraw, and the old check (every PIN_TICK_MS, after CUT_MS) made it last 0.6-0.85s. JS is single-threaded and render() is
+// synchronous, so a timer callback that still finds ITS draw's breadcrumb set (`drawCut`) knows that draw never came back: a short one-shot timer armed at the draw's start
+// (RECOVER_MS) redraws at once; pinTick stays as the fallback (it only runs between draws, so an open breadcrumb there is dead too: CUT_MS is just a clock-skew margin).
+// A cut draw's retry is "lite" (the optional decorations are skipped: LITE_* below) and `cutPlan` backs repeated cuts off so a draw that keeps failing cannot loop.
+const RECOVER_MS = 24;
+const DRAW_BUDGET_MS = 30; // a draw this far in (script side) drops the optional decorations for the rest of it
+const CUT_WINDOW_MS = 20000, LITE_MIN_MS = 1500, LITE_MAX_MS = 30000;
+const drawCut = (open, id) => Number(id) > 0 && Number(open) === Number(id); // is the breadcrumb still the one of draw `id` (opened at id, never cleared)?
+const overBudget = (open, now, ms = DRAW_BUDGET_MS) => Number(open) > 0 && now - Number(open) >= ms;
+// hist = the times of the recent cuts. -> {hist (pruned + now), n (cuts inside CUT_WINDOW_MS), redrawMs (wait before the retry draw: now, then 100ms doubling up to 2s), liteMs (how long draws stay lite: 1.5s doubling up to 30s)}
+const cutPlan = (hist, now) => {
+  const h = [...(Array.isArray(hist) ? hist : []).filter((x) => Number(x) <= now && now - Number(x) < CUT_WINDOW_MS), now];
+  const n = h.length;
+  return { hist: h, n, redrawMs: n <= 1 ? 0 : Math.min(2000, 100 * 2 ** Math.min(n - 2, 5)), liteMs: Math.min(LITE_MAX_MS, LITE_MIN_MS * 2 ** Math.min(n - 1, 5)) };
+};
+const liteNow = (until, now) => Number(until) > 0 && now < Number(until);
+// steps = [[name, ms since the draw began], ...] (numbers and fixed names only, never message text) -> "view@4ms entries@9ms ..."; the last one is where a cut draw stopped
+const stepText = (steps) => (Array.isArray(steps) ? steps : []).map(([n, ms]) => `${n}@${Math.max(0, Math.round(Number(ms) || 0))}ms`).join(" ");
+// the same steps as the time each one took (from the previous step), the biggest sections of a slow draw's tail: "chat=9ms usage=3ms ..."
+const stepSpans = (steps, end) => {
+  const a = Array.isArray(steps) ? steps : [];
+  return a.map(([n, ms], i) => `${n}=${Math.max(0, Math.round((i + 1 < a.length ? Number(a[i + 1][1]) : Number(end)) - Number(ms)) || 0)}ms`).join(" ");
+};
 // ---- selection: a drag-selected text must not be rebuilt under the pointer
 const SEL_HOLD_MS = 120000, PRESS_HOLD_MS = 8000;
 // st = {sel: a selection is settled, selAt, press: the pointer is down in the list, pressAt}. While true, background redraws wait.
@@ -4249,15 +4272,15 @@ export default class Inbox extends View {
     if (rows === undefined) return cost || acct ? withCost(h_flex().id("inbox-usage").flex_none().h(fz(22)).px(this.compact ? 10 : 14).gap(6).items_center().overflow_hidden().text_size(fz(11)).text_color(t.dim)) : null;
     const track = this.narrow ? 28 : USAGE_TRACK_W;
     const line = h_flex().id("inbox-usage").flex_none().h(fz(22)).px(this.compact ? 10 : 14).gap(6).items_center().overflow_hidden().text_size(fz(11)).text_color(t.dim)
-      .tooltip(usageTip(rows, Date.now(), file)).child(div().flex_none().child("Claude"));
+      .when(!this.lite, (x) => x.tooltip(usageTip(rows, Date.now(), file))).child(div().flex_none().child("Claude")); // #280: no tooltip in a lite draw (nor the bars below: the line keeps its height)
     if (!rows) return withCost(line.child(div().flex_none().text_color(t.muted).child("Unknown")));
     return withCost(rows.reduce((el, u, i) => {
       const warn = u.percent >= USAGE_WARN;
       return el
         .when(i > 0, (x) => x.child(div().flex_none().child("·")))
         .child(div().flex_none().child(u.label))
-        .child(div().flex_none().w(track).h(USAGE_TRACK_H).rounded(USAGE_TRACK_H).bg(t.border)
-          .child(div().h(USAGE_TRACK_H).w(usageFill(u.percent, track)).rounded(USAGE_TRACK_H).bg(warn ? t.blocked : t.foreground)))
+        .when(!this.lite, (x) => x.child(div().flex_none().w(track).h(USAGE_TRACK_H).rounded(USAGE_TRACK_H).bg(t.border)
+          .child(div().h(USAGE_TRACK_H).w(usageFill(u.percent, track)).rounded(USAGE_TRACK_H).bg(warn ? t.blocked : t.foreground))))
         .child(div().flex_none().text_color(warn ? t.blocked : t.muted).child(`${u.percent}%`));
     }, line));
   }
@@ -4287,18 +4310,52 @@ export default class Inbox extends View {
     }, line);
   }
 
+  // #280: a named checkpoint of the draw in progress (name + ms since it began), kept in this.rSteps / this.rStep. A cut draw never reaches its end, so the last one says
+  // where it stopped (onCut logs it); a slow draw's tail is broken down from them (render). Numbers and fixed names only. Nothing when no draw is open (view() also runs from handlers).
+  step(name) {
+    if (!(this.rOpen > 0)) return;
+    const a = (this.rSteps ??= []);
+    if (a.length < 40) a.push(this.rStep = [name, Date.now() - this.rOpen]);
+  }
+  // #280: past DRAW_BUDGET_MS into the draw the optional decorations (tooltips, avatars, usage bars, remote marks, the sidebar's spaces/agents sections) are left out of the rest of it
+  // (`lite`); a draw that tripped it asks for one normal redraw later (degrade). Never the message list, the input box or their heights.
+  budget() {
+    if (!this.lite && overBudget(this.rOpen, Date.now())) { this.lite = true; this.budgetHit = true; this.step("budget"); }
+    return Boolean(this.lite);
+  }
+  // #280: one short timer per draw (armed by full()): if THIS draw's breadcrumb is still open when it fires, that draw was cut off and the view is redrawn at once instead of at the next pinTick.
+  armCut(cx) {
+    const t0 = this.rOpen;
+    try { cx.timer.after(RECOVER_MS, () => { if (drawCut(this.rOpen, t0)) this.onCut(cx, Date.now(), "timer"); }); } catch {}
+  }
+  // #280: the draw opened at this.rOpen never came back: log it (true age, the last checkpoint), go lite for a while (backed off when cuts repeat, see cutPlan) and redraw. `by` = what noticed it.
+  onCut(cx, now, by) {
+    const open = this.rOpen, last = this.rStep;
+    this.diag(`render cut off: started ${now - open}ms ago, cap=${this.lastCap ?? MAX_ENTRIES}, text views so far=${this.tvN ?? 0}, why=${this.rWhy || "?"}, shared=[${sharedSince(SHARED_LOG, open).join(",")}], reads=${SH.n}x/${SH.ms}ms, last step=${last ? stepText([last]) : "none"}, by=${by}`); // #255: what asked for the cut draw, and the shared keys written around it
+    this.rOpen = 0; shEnd(); // #267: the cut draw's shared copies are not served any more
+    const plan = this.degrade(cx, "cut", now);
+    if (window()?.visible === false) return; // a hidden window draws nothing; the next draw after it shows again is lite or normal by the clock
+    if (plan.redrawMs <= 0) this.ask(cx, "cut");
+    else { try { cx.timer.after(plan.redrawMs, () => { if (window()?.visible !== false && !this.rOpen) this.ask(cx, "cut"); }); } catch {} }
+  }
+  // #280: draws are lite until liteUntil (cutPlan: longer for each repeat), then ONE normal redraw (only the newest timer fires; a restore draw that is cut again backs off further, so it cannot loop).
+  degrade(cx, kind, now) {
+    const plan = cutPlan(kind === "cut" ? this.cutHist : this.budgetHist, now);
+    if (kind === "cut") this.cutHist = plan.hist; else this.budgetHist = plan.hist;
+    this.liteUntil = Math.max(Number(this.liteUntil) || 0, now + plan.liteMs);
+    const tok = this.liteTok = (this.liteTok ?? 0) + 1;
+    try { cx.timer.after(plan.liteMs + 40, () => { if (tok === this.liteTok && window()?.visible !== false && !this.rOpen) { this.liteUntil = 0; this.ask(cx, "lite-end"); } }); } catch {}
+    return plan;
+  }
+
   // ---- redraw gating (a drag-select must not be rebuilt under the pointer) and the pin to the newest
   pinTick(cx) {
     this.guardAll();
     if (this.dirty && !quietNow(this.ui, Date.now()) && gapOk(this) && burstOk(this)) { this.dirty = false; this.burst0 = 0; this.noteReq(this.dirtyWhy || "held"); this.dirtyWhy = ""; try { cx.notify(); } catch {} }
     // #181: a render the host cut off never reaches the end of render(), so its breadcrumb is still set: log it once and draw again (the list keeps its full length: a shorter list left an empty gap under the bubbles, and the cuts went on at 4 entries anyway).
+    // #280: the fallback only: armCut's timer normally saw it ~RECOVER_MS after the draw began.
     const nowCut = Date.now();
-    if (renderCut(this.rOpen, nowCut)) {
-      this.diag(`render cut off: started ${nowCut - this.rOpen}ms ago, cap=${this.lastCap ?? MAX_ENTRIES}, text views so far=${this.tvN ?? 0}, why=${this.rWhy || "?"}, shared=[${sharedSince(SHARED_LOG, this.rOpen).join(",")}], reads=${SH.n}x/${SH.ms}ms`); // #255: what asked for the cut draw, and the shared keys written around it
-      this.rOpen = 0; shEnd(); // #267: the cut draw's shared copies are not served any more
-      this.noteReq?.("cut");
-      try { cx.notify(); } catch {}
-    }
+    if (renderCut(this.rOpen, nowCut)) this.onCut(cx, nowCut, "tick");
     this.lateTick(nowCut);
     if (!this.scroll || !this.drawnAt) return;
     try {
@@ -5406,6 +5463,7 @@ export default class Inbox extends View {
     this.pruneReply(all);
     const asks = solo ? [] : all; // (a solo room has no leader asks or reports)
     const reps = solo ? [] : this.reports(all);
+    this.step("v-asks"); // #280
     const hasOther = asks.some((a) => a.owner === PO_OTHER) || reps.some((r) => r.owner === PO_OTHER);
     const alias = solo ? NO_ALIAS : this.roomAlias(terms); // #192: rooms of one project folder are one room (history, reports and the pick of a merged-away room go to the target; nothing on disk changes)
     const aliasOf = (id) => (Object.hasOwn(alias, id) ? alias[id] : id);
@@ -5451,6 +5509,7 @@ export default class Inbox extends View {
       for (const r of rooms) if (r.id !== PO_OTHER) r.label = channelTitle(chs, r.id, r.label);
     }
     if (life) rooms.sort((a, b) => (a.id === PO_OTHER ? 2 : a.off ? 1 : 0) - (b.id === PO_OTHER ? 2 : b.off ? 1 : 0)); // live rooms first, then the off ones, "중재자 모름" last (stable)
+    this.step("v-rooms"); // #280
     let raw = [];
     const tabs = rooms.map((r) => {
       if (r.id === pick) raw = room(r.id);
@@ -7581,6 +7640,13 @@ export default class Inbox extends View {
   }
   // The channels on screen (the file's, plus a plain row for each live room not in the file yet) and the selected one.
   chCur(v) {
+    const m = this.chcMemo; // #280: called ~5 times per draw with the same view `v` and nav: the rows/selection are plain data (never elements), so one draw computes them once
+    if (m && m.v === v && m.ch === this.data?.channels && m.channel === this.nav.channel && m.section === this.nav.section) return m.out;
+    const out = this.chCur1(v);
+    this.chcMemo = { v, ch: this.data?.channels, channel: this.nav.channel, section: this.nav.section, out };
+    return out;
+  }
+  chCur1(v) {
     const gone = deletedRooms(cleanChannels(this.data?.channels), this.roomAlias(v.terms), v.tabs); // a deleted channel's room stays hidden while its PO is off
     const rows = channelRows(this.chans(v.terms), v.tabs, gone);
     let sel = selectedChannel(rows, this.nav.channel, v.pick);
@@ -7672,7 +7738,7 @@ export default class Inbox extends View {
     return h_flex().id(o.id).flex_none().h(fz(o.sub ? 42 : 32)).px(8).gap(8).items_center().rounded(6).cursor_pointer().on_mouse_down("left", stop)
       .bg(o.on ? t.selected : t.chrome).hover((s) => s.bg(o.on ? t.selected : t.hover)).on_click((_e, c) => o.click(c)).when(Boolean(o.faded), (s) => s.opacity(0.6))
       .when(Boolean(o.menu), (s) => s.on_mouse_down("right", (_e, c) => { c.stop_propagation(); o.menu(c); }))
-      .when(Boolean(o.tip), (s) => s.tooltip(o.tip))
+      .when(Boolean(o.tip) && !this.lite, (s) => s.tooltip(o.tip)) // #280: no tooltips in a lite draw
       .when(Boolean(o.icon), (s) => s.child(svg(o.icon).size(fz(15)).text_color(o.on ? t.foreground : t.dim).flex_none()))
       .child(v_flex().flex_1().min_w(0).gap(2)
         .child(div().min_w(0).truncate().text_size(fz(12.5)).when(Boolean(o.on), (d) => d.font_semibold()).text_color(o.on ? t.foreground : t.muted).child(o.title))
@@ -7683,7 +7749,7 @@ export default class Inbox extends View {
     return v_flex().id(o.id).flex_none().items_center().py(5).gap(3).rounded(8).cursor_pointer().on_mouse_down("left", stop)
       .bg(o.on ? t.selected : t.chrome).hover((s) => s.bg(o.on ? t.selected : t.hover)).on_click((_e, c) => o.click(c)).when(Boolean(o.faded), (s) => s.opacity(0.6))
       .when(Boolean(o.menu), (s) => s.on_mouse_down("right", (_e, c) => { c.stop_propagation(); o.menu(c); }))
-      .tooltip(o.tip)
+      .when(!this.lite, (s) => s.tooltip(o.tip)) // #280
       .child(o.icon ? svg(o.icon).size(fz(18)).text_color(o.on ? t.foreground : t.dim).flex_none() : this.circle(t, o.color, o.letter))
       .child(div().w(SLIM_W - 10).min_w(0).truncate().text_center().text_size(fz(9.5)).text_color(o.on ? t.foreground : t.dim).child(o.title))
       .when((o.badges ?? []).length > 0, (s) => s.child(h_flex().gap(3).items_center().children(o.badges)));
@@ -7702,7 +7768,7 @@ export default class Inbox extends View {
   }
   navBadges(t, st) { return this.roomBadges(t, st); }
   // #257: the channel row's remote mark: the same accent text as a room's "원격" (roomRemote), after the badges, at the row's right end (#268); none unless its PO has remote on.
-  navRemote(t, st) { return st.remote ? [div().flex_none().text_size(fz(10)).text_color(t.working).tooltip("원격 연결 켜짐").child("원격")] : []; }
+  navRemote(t, st) { return st.remote && !this.lite ? [div().flex_none().text_size(fz(10)).text_color(t.working).tooltip("원격 연결 켜짐").child("원격")] : []; }
   // The sidebar's title row (the main screen has no top bar: its title, the waiting count, refresh and "터미널 모드" live here). `slim` = icons only.
   navTitle(t, v, slim) {
     const waiting = v.tabs.reduce((n, x) => n + x.n, 0);
@@ -7749,7 +7815,7 @@ export default class Inbox extends View {
       .when(f.archOpen, (el) => el.children(f.keptCh.map((c) => withMenu(c, channelStat(c, v.tabs), false, { id: `archch-${c.id}`, faded: true }))))
       .when(f.archOpen, (el) => el.children(f.kept.map((x) => this.navRow(t, { id: `arch-${x.id}`, on: sec === "channel" && f.sel?.id === x.id, faded: true, icon: OWN("hash"), title: x.label,
         click: (cx) => this.openChannel({ id: x.id, po: x.id }, cx), badges: this.navBadges(t, channelStat({ po: x.id }, v.tabs)), tip: `보관한 방 · po=${x.id}` }))))
-      .children(this.spSection(t, f)) // #241: the 스페이스 section (the Herdr sidebar's spaces list)
+      .children(this.spSection(t, f)) // #241: the 스페이스 section (the Herdr sidebar's spaces list); #280: left out of a lite draw
       .children(this.agSection(t)) // #242: the 실행 중인 에이전트 section (the Herdr sidebar's agents list)
       .child(div().flex_1().min_h(0))
       .children([this.navPo(t, v)].filter(Boolean)); // #225: built once; nothing when no channel is selected
@@ -7794,7 +7860,7 @@ export default class Inbox extends View {
         tip: `보관한 채널 · ${c.name}${c.desc ? `\n${c.desc}` : ""}\n우클릭: 편집`, click: (cx) => this.openChannel(c, cx), menu: (cx) => this.openChEdit(c, cx) }))))
       .when(f.archOpen, (el) => el.children(f.kept.map((x) => this.navCell(t, { id: `arch-${x.id}`, on: sec === "channel" && f.sel?.id === x.id, faded: true, title: x.label, letter: initial(x.label), color: t.dim,
         tip: `보관한 방 · po=${x.id}`, click: (cx) => this.openChannel({ id: x.id, po: x.id }, cx), badges: this.navBadges(t, channelStat({ po: x.id }, v.tabs)) }))))
-      .children(this.spSlim(t, f)); // #241: a divider, the new-space "+" and one cell per space
+      .children(this.spSlim(t, f)); // #241: a divider, the new-space "+" and one cell per space (#280: not in a lite draw)
   }
   // ---- #241: the 스페이스 section of the chat sidebar (the Herdr sidebar's spaces list, ported). Rows come from spaces() through spacelist.js.
   // The host's space list, or null when it cannot be read.
@@ -7878,6 +7944,7 @@ export default class Inbox extends View {
   // The wide section: the header (fold, "스페이스", "+") and one row per space. Folded, only the active space stays.
   // #243: with a remote machine, the rows go under one sub-header per machine (this computer first), each with its own "+".
   spSection(t, f) {
+    if (this.lite) return []; // #280: a lite draw leaves the section out
     const groups = this.spGroups(f);
     const head = h_flex().id("sp-head").flex_none().h(fz(30)).px(8).mt(2).items_center().justify_between()
       .child(h_flex().id("sp-fold").flex_1().min_w(0).h_full().gap(4).items_center().rounded(6).cursor_pointer().on_mouse_down("left", stop).hover((s) => s.bg(t.hover))
@@ -7998,6 +8065,7 @@ export default class Inbox extends View {
   }
   // The narrow section: a thin divider, the new-space "+", then one cell per space (badge and name; the tail in the tooltip).
   spSlim(t, f) {
+    if (this.lite) return []; // #280
     const rows = this.spRows(f);
     return [
       div().flex_none().h(1).mx(6).my(4).bg(t.border),
@@ -8067,6 +8135,7 @@ export default class Inbox extends View {
     });
   }
   agSection(t) {
+    if (this.lite) return []; // #280
     const rows = this.agRows();
     const head = h_flex().id("ag-head").flex_none().h(fz(30)).px(8).mt(2).items_center()
       .child(h_flex().id("ag-fold").flex_1().min_w(0).h_full().gap(4).items_center().rounded(6).cursor_pointer().on_mouse_down("left", stop).hover((s) => s.bg(t.hover))
@@ -8490,8 +8559,12 @@ export default class Inbox extends View {
     this.shellOn = true; // #233
     this.kbScan();
     this.spGit(cx); // #241: the 스페이스 rows' ahead/behind counts, read in the background (never awaited here)
+    this.step("shell"); this.budget();
     // #226: each body is a rounded panel (channelBody makes its own panels) on the tinted window background
     const body = sec === "inbox" ? this.shellPanel(t, "inbox-panel", this.inboxView(t, v, cx)) : sec === "agents" ? this.shellPanel(t, "agents-panel", this.agentsPanel(t, v)) : this.channelBody(t, v, cx);
+    this.step("body");
+    const nav = this.narrow ? this.navSlim(t, v) : this.navRail(t, v); // #280: built here (after the body, as before) so its time is its own checkpoint
+    this.step("nav");
     return v_flex().size_full().min_h(0).relative().bg(t.shell).p(SHELL_PAD).text_size(fz(13))
       .on_window_mouse_move((e, c) => this.pointer(e, c))
       .on_window_mouse_up("left", (e, c) => this.pointerUp(c, e))
@@ -8500,7 +8573,7 @@ export default class Inbox extends View {
       .when(Boolean(this.navH), (el) => el.track_focus(this.navH)) // #233: the shell itself can hold the keyboard, so Esc reaches navKey after any press inside it
       .on_mouse_down_out(() => { this.pressOut = true; }) // #233: a press outside the mod (a terminal, the tabs): its release must not take the keyboard
       .when(Boolean(this.error), (el) => el.child(div().px(14).pb(6).text_size(fz(11)).text_color(t.blocked).max_h(48).overflow_hidden().child(this.error)))
-      .child(h_flex().flex_1().min_h(0).items_stretch().child(this.narrow ? this.navSlim(t, v) : this.navRail(t, v)).child(this.narrow ? div().flex_none().w(5) : this.roomGrip(t)).child(body))
+      .child(h_flex().flex_1().min_h(0).items_stretch().child(nav).child(this.narrow ? div().flex_none().w(5) : this.roomGrip(t)).child(body))
       .when(Boolean(this.chDlg), (el) => el.child(this.chDlg.mode === "edit" ? this.chEditDialog(t) : this.chDlg.mode === "del" ? this.chDelDialog(t) : this.chDialog(t)))
       .when(Boolean(this.msg), (el) => el.child(h_flex().id("inbox-msg-layer").absolute().top(NOTICE_TOP).left(0).right(0).px(14).justify_center()
         .child(div().id("inbox-msg").max_w(NOTICE_MAX_W).px(12).py(5).rounded(6).bg(t.chrome).shadow_md().text_size(fz(11.5)).cursor_pointer().text_color(this.msg.bad ? t.blocked : t.working)
@@ -9805,9 +9878,11 @@ export default class Inbox extends View {
     catch (e) { this.rOpen = 0; this.diag(`render threw: ${cutHead(String(e?.stack ?? e?.message ?? e).replace(/\s+/g, " "), 400)} (text views so far=${this.tvN ?? 0})`); throw e; } finally { hostSnap.on = false; hostSnap.terms = null; hostSnap.spaces = null; drawEnd(); shEnd(); } // #183: say WHAT broke the draw (it is not a "cut off")
     this.rOpen = 0;
     const ms = Date.now() - t0;
+    if (this.budgetHit) { this.budgetHit = false; this.degrade(cx, "budget", t0 + ms); } // #280: this draw went lite part way: one normal redraw after the lite period (backed off when it repeats)
     if (ms >= SLOW_DRAW_MS) this.diag(`slow draw: ${ms}ms building the view (script side; ${this.tvN ?? 0} text views so far)`); // evidence for the "interrupted" warning: how long the script takes per redraw
     const ph = this.ph; // #195: numbers only (never message text): view() with the timeline inside it, the entry rows, the rest of the draw
     if (ms >= SLOW_DRAW_MS && ph) this.diag(`draw phases: view=${ph.view}ms (timeline=${ph.tl}ms) entries=${ph.entries}ms tail=${Math.max(0, ms - ph.view - ph.entries)}ms shared=${SH.n}x/${SH.ms}ms`); // #267: host reads of shared keys
+    if (ms >= SLOW_DRAW_MS && this.rSteps?.length) this.diag(`draw steps: ${stepSpans(this.rSteps, ms)}${this.lite ? " (lite)" : ""}`); // #280: where the tail went, one line, numbers and fixed names only
     return out;
   }
 
@@ -9817,6 +9892,8 @@ export default class Inbox extends View {
     this.tvN = 0;
     this.noteRedraw(cx);
     this.guardAll();
+    this.rSteps = []; this.rStep = null; this.budgetHit = false; this.lite = liteNow(this.liteUntil, Date.now()); // #280: this draw's checkpoints; lite while a cut / slow draw is still backing off
+    this.armCut(cx);
     this.shellOn = false; // #233: set again by mainShell
     this.kbDrawn = new Set(); // #233: the text states drawn in this draw (a box no longer drawn does not hold the keyboard back)
     this.stepSeen = new Set(); // #255: the step lines this draw reads (stepOf)
@@ -9830,7 +9907,7 @@ export default class Inbox extends View {
     const v = this.view();
     this.syncRoom(v.pick); // the room can move by itself (a closed PO, the first pick): the box follows it
     this.drawN = (this.drawN ?? 0) + 1; // #255: counted for hoverDiag
-    this.drawnAt = Date.now(); // a draw happened (also the shell below): drawing() stays true, so markSeen / markThread keep running
+    this.step("view"); this.drawnAt = Date.now(); // a draw happened (also the shell below): drawing() stays true, so markSeen / markThread keep running
     if (this.mained && !v.solo && !this.mainNeedsRoom(v)) return this.mainShell(t, v, cx); // #219: the Agents panel, the Inbox view, a thread or a channel with no PO: no room column to build
     const tv1 = Date.now();
     const strip = this.windowed && this.narrow; // a narrow window: the rooms are a strip on top; the dock and a pane use the slim column when narrow
@@ -9847,6 +9924,7 @@ export default class Inbox extends View {
       blocks.push(this.track(this.entryRow(t, e, v, cx), `e:${e.key}`)); // #204: every list row reports its height
     });
     this.ph = { view: tv1 - tv0, tl: this.phTl, entries: Date.now() - tv1 }; // #195: where a slow draw spent its time (render() logs it)
+    this.step("entries"); this.budget();
     if (!blocks.length) {
       blocks.push(div().flex_none().p(14).text_size(fz(12)).text_color(t.dim)
         .child(!this.data ? "불러오는 중…" : v.pick ? "이 방에는 아직 대화가 없습니다." : v.solo ? "기록된 Claude 터미널 대화가 없습니다." : "중재자가 없습니다."));
@@ -9912,20 +9990,24 @@ export default class Inbox extends View {
         .child(div().text_size(fz(15)).child("↓"))
       : null;
     const listBox = v_flex().id("inbox-listbox").relative().flex_1().min_h(0).child(lines).when(Boolean(jump), (el) => el.child(jump));
+    this.step("list");
     const rrow = this.restartRow(t, v, cx); // "중재자 새로 시작": the button, its confirm line or its steps (null in the other-PO room)
     const rpo = v.pick && v.pick !== PO_OTHER ? chatTarget(v.terms, [], v.pick).po ?? "" : ""; // (a solo room's terminal too)
     const rcb = rpo && !curRoom?.off ? this.remoteButton(t, v.pick, rpo, String(v.terms.find((x) => x.address === rpo)?.status ?? "")) : null; // "원격 연결 켜기" (#79): in the room header
     const poModel = curRoom?.off || !v.pick || v.pick === PO_OTHER ? "" : String(this.data?.poModels?.[v.pick] || (rpo && this.data?.models?.[rpo]) || ""); // #194: the PO's model badge (none in an off room); #200: a PO opened before the hook ran has only its terminal's session record
+    this.step("restart");
     const chSel = this.mained ? this.chCur(v).sel : null; // #219: the channel on screen (its 편집 button and description in the header)
     const usage = this.usageLine(t, v.pick); // null before the first read (and when there is no cost to show either)
+    this.step("usage");
     const panel = this.promptPanel(t, v, cx); // a blocked PO's screen + its keys (null while the room's PO is not waiting on a prompt)
+    this.step("prompt");
     const room = v_flex().id("chat-area").flex_1().min_w(0).min_h(0)
       .on_drop((ev, c) => this.dropPics(ev?.paths, c)) // the whole open room takes a drop (message list + input box, not the room list); it joins the open room's box
       .when(!strip, (el) => el.h_full()) // beside the rooms the column must fill the row (h_flex centers children)
       .when(!strip && Boolean(head), (el) => el.child(h_flex().flex_none().h(fz(44)).px(16).gap(8).items_center().border_b(1).border_color(t.border)
         .child(div().min_w(0).truncate().text_size(fz(13)).font_semibold().text_color(t.foreground).child(head))
-        .when(Boolean(poModel), (el) => el.child(div().flex_none().max_w(130).truncate().text_size(fz(10)).text_color(t.dim).tooltip("실행 중인 모델(세션 기록의 마지막 응답 기준)").child(poModel)))
-        .when(Boolean(chSel) && !curRoom?.off && v.pick !== PO_OTHER && !v.solo && (v.choices?.length ?? 0) > 0, (el) => el.child(h_flex().flex_none().items_center() // #225: up to 3 overlapping leader avatars before the count
+        .when(Boolean(poModel), (el) => el.child(div().flex_none().max_w(130).truncate().text_size(fz(10)).text_color(t.dim).when(!this.lite, (d) => d.tooltip("실행 중인 모델(세션 기록의 마지막 응답 기준)")).child(poModel)))
+        .when(Boolean(chSel) && !curRoom?.off && v.pick !== PO_OTHER && !v.solo && (v.choices?.length ?? 0) > 0 && !this.lite, (el) => el.child(h_flex().flex_none().items_center() // #225: up to 3 overlapping leader avatars before the count
           .children((v.choices ?? []).slice(0, 3).map((x) => div().flex_none().size(fz(16)).rounded(4).mx(-2).border(1).border_color(t.chrome).bg(tint(t, x.id) + "33").flex().items_center().justify_center()
             .text_size(fz(9)).font_semibold().text_color(tint(t, x.id)).child(initial(x.label))))))
         .child(div().flex_none().text_size(fz(10.5)).text_color(t.dim).child(curRoom?.off ? "중재자 꺼짐" : v.pick === PO_OTHER ? "채팅 없음" : v.solo ? "터미널" : `리더 ${v.choices?.length ?? 0}명`))
@@ -9938,6 +10020,7 @@ export default class Inbox extends View {
       .when(Boolean(panel), (el) => el.child(panel))
       .when(Boolean(rrow), (el) => el.child(rrow))
       .when(!(this.mained && this.threadBeside()), (el) => el.child(this.chatBox(t, v))); // #225: the thread pane carries the one composer while it is open beside the timeline
+    this.step("room");
     if (this.mained && !v.solo) { this.roomCol = room; return this.mainShell(t, v, cx); } // #219: the sidebar (channels) beside the room column
     return v_flex().size_full().min_h(0).relative().bg(t.chrome).text_size(fz(13))
       .on_window_mouse_move((e, c) => this.pointer(e, c))

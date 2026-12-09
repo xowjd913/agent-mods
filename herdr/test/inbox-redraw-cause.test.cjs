@@ -145,7 +145,7 @@ test("every shared write outside the names / chat blocks goes through putShared"
 
 test("render counts the reason of each draw; a request carries its reason; a cut names its reason and the shared writes", () => {
   assert.match(SRC, /this\.rOpen = t0; this\.rWhy = this\.drawWhy\(t0\); this\.whyQ = ""; whyCount\(this\.whys \?\?= \{\}, this\.rWhy\);/);
-  assert.match(method("pinTick"), /why=\$\{this\.rWhy \|\| "\?"\}, shared=\[\$\{sharedSince\(SHARED_LOG, this\.rOpen\)\.join\(","\)\}\]/);
+  assert.match(method("onCut"), /why=\$\{this\.rWhy \|\| "\?"\}, shared=\[\$\{sharedSince\(SHARED_LOG, open\)\.join\(","\)\}\]/);
   const H = helpers(() => {});
   const D = new Function("SHARED_LOG", "INPUT_WHY_MS", `return { ${method("drawWhy")}, ${oneLine("noteReq")} };`)(H.SHARED_LOG, 600);
   const v = Object.assign(D, { whyQ: "", rAt: 0, inputAt: 0, keyAt: 0, ui: {} });

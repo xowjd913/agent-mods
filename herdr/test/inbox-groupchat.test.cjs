@@ -137,26 +137,31 @@ test("main.js (#181): the bubble and the leader line use subBubble / subSummary"
 });
 
 test("renderCut (#181): only a render that stayed open longer than CUT_MS counts as cut off", () => {
-  assert.equal(I.CUT_MS, 600);
+  assert.equal(I.CUT_MS, 100); // #280: was 600; a breadcrumb still open at a timer tick is already dead, so this is only a margin (armCut's own timer is the fast path)
   assert.equal(I.renderCut(0, NOW), false); // no open render
   assert.equal(I.renderCut(undefined, NOW), false);
-  assert.equal(I.renderCut(NOW - 100, NOW), false); // a short open render is just a draw in progress
-  assert.equal(I.renderCut(NOW - 600, NOW), false); // exactly the limit
-  assert.equal(I.renderCut(NOW - 601, NOW), true); // cut off
+  assert.equal(I.renderCut(NOW - 50, NOW), false); // a short open render is just a draw in progress
+  assert.equal(I.renderCut(NOW - 100, NOW), false); // exactly the limit
+  assert.equal(I.renderCut(NOW - 101, NOW), true); // cut off
   assert.equal(I.renderCut(NOW - 5000, NOW), true);
-  assert.equal(I.renderCut(NOW - 150, NOW, 100), true); // own limit
+  assert.equal(I.renderCut(NOW - 150, NOW, 200), false); // own limit
+  assert.equal(I.renderCut(NOW - 250, NOW, 200), true);
 });
 
-test("main.js (#181): render() leaves a breadcrumb, pinTick detects a cut-off and logs it, the list is never shortened for it (#183), the same helpers as inbox.cjs", () => {
+test("main.js (#181, #280): render() leaves a breadcrumb, a cut-off is noticed by armCut's timer and by pinTick, logged by onCut, the list is never shortened for it (#183), the same helpers as inbox.cjs", () => {
   assert.match(src, /this\.rOpen = t0;[\s\S]*?out = this\.full\(cx\);[\s\S]*?this\.rOpen = 0;/);
   const i = src.indexOf("  pinTick(cx) {");
   const blk = src.slice(i, i + 1800);
-  assert.match(blk, /renderCut\(this\.rOpen, nowCut\)/);
-  assert.match(blk, /render cut off: started \$\{nowCut - this\.rOpen\}ms ago, cap=\$\{this\.lastCap \?\? MAX_ENTRIES\}, text views so far=\$\{this\.tvN \?\? 0\}/);
-  assert.match(blk, /this\.rOpen = 0; shEnd\(\);[^\n]*\n\s*this\.noteReq\?\.\("cut"\);\s*try \{ cx\.notify\(\); \}/);
+  assert.match(blk, /if \(renderCut\(this\.rOpen, nowCut\)\) this\.onCut\(cx, nowCut, "tick"\);/);
+  const j = src.indexOf("  onCut(cx, now, by) {");
+  assert.ok(j > 0);
+  const on = src.slice(j, src.indexOf("\n  }\n", j));
+  assert.match(on, /render cut off: started \$\{now - open\}ms ago, cap=\$\{this\.lastCap \?\? MAX_ENTRIES\}, text views so far=\$\{this\.tvN \?\? 0\}/);
+  assert.match(on, /this\.rOpen = 0; shEnd\(\);/);
+  assert.match(on, /this\.ask\(cx, "cut"\)/);
   assert.doesNotMatch(src, /liteCap|cutN/); // #183: shrinking the list after a cut-off left an empty gap and did not stop the cuts
   assert.match(src, /catch \(e\) \{ this\.rOpen = 0; this\.diag\(`render threw: /);
-  const pick = (s) => [/const CUT_MS = 600;\n/, /const renderCut = [^\n]*\n/].map((r) => s.match(r)?.[0]);
+  const pick = (s) => [/const CUT_MS = 100;/, /const renderCut = [^\n]*\n/].map((r) => s.match(r)?.[0]);
   assert.deepEqual(pick(src), pick(cjs));
   assert.ok(pick(src).every(Boolean));
 });
