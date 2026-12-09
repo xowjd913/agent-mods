@@ -220,7 +220,7 @@ const G = {
   timeline: (...a) => { count.tl++; return I.timeline(...a); },
   tlRetime: (...a) => { count.retime++; return I.tlRetime(...a); },
   tlMemoKey: I.tlMemoKey, threadsOf: I.threadsOf, roomLeaders: I.roomLeaders, inboxRowsOf: I.inboxRowsOf, inboxLive: I.inboxLive, inboxSplit: I.inboxSplit, inboxOrder: I.inboxOrder,
-  shared: () => ({}), THREAD_SEEN_KEY: "ts", SEEN_KEY: "s", INBOX_LAZY_ROOMS: 1,
+  shared: () => ({}), THREAD_SEEN_KEY: "ts", SEEN_KEY: "s", INBOX_LAZY_ROOMS: 1, roomBuildOk: I.roomBuildOk, TL_BUILD_LOG_MS: 15,
 };
 const GN = Object.keys(G), GV = Object.values(G);
 const M = {
@@ -231,7 +231,7 @@ const M = {
   inboxThreads: method("  inboxThreads(v) {", "  // Is the window wide enough", GN, GV),
 };
 const inDesk = (f, chans, section) => ({ ...M, tlCache: new Map(), thCache: new Map(), vers: new WeakMap(), partVer: new Map(), dataGen: 1, data: { leaders: f.sums, po: {} },
-  mained: true, nav: { section }, inMemo: null, inFrame: null, inRows: new Map(), dirty: false, chCur: () => ({ rows: chans }) });
+  mained: true, nav: { section }, diag: () => {}, inMemo: null, inFrame: null, inRows: new Map(), dirty: false, chCur: () => ({ rows: chans }) });
 const inView = (f) => ({ solo: false, terms: [], inb: { leaders: f.leaders, all: [], alias: {}, mineIn: f.mine, poData: f.says } });
 const zero = () => { count.tl = 0; count.retime = 0; };
 
@@ -282,4 +282,27 @@ test("받은함 메서드: PO 방 하나를 두 채널이 함께 써도 줄이 �
   assert.equal(b, a); // the memo holds: each channel keeps its own rows on the shared threads entry
   assert.deepEqual(count, { tl: 0, retime: 0 });
   assert.ok(a.rows.concat(a.past).some((r) => r.channel === "c1") && a.rows.concat(a.past).some((r) => r.channel === "c2"));
+});
+
+test("받은함 메서드(#291): 그리기가 예산을 넘겼으면 받은함이 열려 있어도 새 채널은 프레임당 하나씩, 나머지는 직전 줄로 두고 다시 그리기를 부탁한다", () => {
+  const f = fixture({ nLead: 12, per: 6, seed: 5 }), chans = [{ id: "c1", po: "A" }, { id: "c2", po: "B" }, { id: "c3", po: "C" }];
+  f.says.C = [];
+  const want = inDesk(f, chans, "inbox").inboxThreads(inView(f)); // no draw open: everything at once
+  const d = inDesk(f, chans, "inbox");
+  const late = () => { d.rOpen = Date.now() - 1000; }; // this draw is long past DRAW_BUDGET_MS
+  zero(); late();
+  d.inboxThreads(inView(f));
+  assert.equal(count.tl, 1); // the first uncached one always goes
+  assert.equal(d.dirty, true);
+  d.dirty = false; late();
+  d.inboxThreads(inView(f));
+  assert.equal(count.tl, 2); // a hit costs nothing and is not limited; one more is built
+  d.dirty = false; late();
+  const last = d.inboxThreads(inView(f));
+  assert.equal(count.tl, 3);
+  assert.equal(d.dirty, false);
+  assert.deepEqual(last, want);
+  zero(); late();
+  d.inboxThreads(inView(f));
+  assert.equal(count.tl, 0); // all cached: nothing built, nothing limited
 });
