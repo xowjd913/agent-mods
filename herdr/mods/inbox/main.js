@@ -1051,7 +1051,7 @@ function timeline(room, leaders, says, mine, waits = [], now = 0) {
     turns.push({ pid: x.pid, ms: po.ms, ent: po });
   }
   const recEnt = new Map(); // desk record -> the entry drawn for it
-  for (const x of mine ?? []) if (x.po === room) { const ent = { key: `me|${x.ms}|${x.text}`, who: "me", id: x.id || "", at: Number(x.at ?? x.ms) || 0, ms: Number(x.ms) || 0, ts: x.ts, text: x.text, to: x.to || "", ...(x.tos?.length ? { tos: x.tos } : {}), kind: x.kind || "chat", ...(x.direct ? { direct: true } : {}), ...(x.re ? { re: String(x.re) } : {}), status: proven.has(x) ? "sent" : liveStatus(x.status || "sent", x.at ?? x.ms, now), ...(x.imgs?.length ? { imgs: x.imgs } : {}), ...(x.files?.length ? { files: x.files } : {}), ...(fwdOf.get(x)?.length ? { fwd: fwdOf.get(x) } : {}), ...(pidOf.get(x) ? { pid: pidOf.get(x) } : {}) }; out.push(ent); recEnt.set(x, ent); }
+  for (const x of mine ?? []) if (x.po === room) { const ent = { key: `me|${x.ms}|${x.text}`, who: "me", id: x.id || "", at: Number(x.at ?? x.ms) || 0, ms: Number(x.ms) || 0, ts: x.ts, text: x.text, to: x.to || "", ...(x.tos?.length ? { tos: x.tos } : {}), kind: x.kind || "chat", ...(x.direct ? { direct: true } : {}), ...(x.re ? { re: String(x.re) } : {}), status: proven.has(x) ? "sent" : liveStatus(x.status || "sent", x.at ?? x.ms, now), ...(x.imgs?.length ? { imgs: x.imgs } : {}), ...(x.files?.length ? { files: x.files } : {}), ...(fwdOf.get(x)?.length ? { fwd: fwdOf.get(x) } : {}), ...(pidOf.get(x) ? { pid: pidOf.get(x) } : {}), ...(x.phone ? { phone: true } : {}) }; out.push(ent); recEnt.set(x, ent); }
   // #260: a card the person already answered is no longer waiting, though the leader's wait label is still set (waitAnswered).
   const lines = out.filter((e) => e.who === "me");
   for (const e of out) if (e.waiting && !e.wait && waitAnswered(e.leader, e.ms, lines)) delete e.waiting;
@@ -1234,6 +1234,19 @@ function setChatStatus(list, id, status, now = 0) {
 function dropChat(list, id) {
   if (!Array.isArray(list) || !list.some((x) => x && x.id === id)) return null;
   return list.filter((x) => !(x && x.id === id));
+}
+// The person's sends from the phone (inbox.cjs readRemoteSent: remote/sent.jsonl) as read-only "me" records, merged into the desk's own at render time and
+// never written to the shared chat store: status "sent" (mineActs gives no resend / delete) and an `r-` id no desk record has. `leaders` = [{s, owner}] as
+// view() builds them: a record to a leader goes to the room that owns that leader now, else to the hub it names; one with neither is dropped.
+function remoteMine(list, leaders) {
+  const out = [];
+  for (const r of Array.isArray(list) ? list : []) {
+    if (!r || typeof r !== "object") continue;
+    const owner = r.to ? (leaders ?? []).find((l) => l?.s?.leader === r.to)?.owner : "";
+    const po = String(owner || r.po || "");
+    if (po) out.push({ ...r, status: "sent", phone: true, at: Number(r.ms) || 0, po });
+  }
+  return out;
 }
 // The small dim note under a bubble that is not (fully) sent: "" when it was sent. `blocked`: the PO still waits on a prompt; `age`: ms since
 // the status last changed (an Enter button older than ENTER_TTL_MS is gone: the pasted line may not be in the input any more).
@@ -5672,6 +5685,8 @@ export default class Inbox extends View {
     }
     let mine = [], seen = {};
     try { mine = sharedNow(CHAT_KEY) ?? []; } catch {}
+    const phone = remoteMine(this.data?.remoteSent, leaders); // the person's sends from the phone (remote/sent.jsonl): read-only "me" records, never written to CHAT_KEY
+    if (phone.length) mine = [...(Array.isArray(mine) ? mine : []), ...phone];
     try { seen = sharedNow(SEEN_KEY) ?? {}; } catch {}
     let rstore = [];
     try { rstore = sharedNow(REACT_KEY) ?? []; } catch {}
@@ -10079,7 +10094,7 @@ export default class Inbox extends View {
       const rxb = this.rxBlock(t, e, v); // #237: filled once, then handed to the column (a gpui element is single-use)
       const col = v_flex().flex_1().min_w(0).gap(2)
         .when(e.head, (el) => el.child(h_flex().gap(6).items_center().child(div().text_size(fz(12)).font_semibold().text_color(t.foreground).child("나")).when(Boolean(e.ms), (x) => x.child(this.headTime(t, e.ms)))))
-        .when(Boolean(e.to), (el) => el.child(div().min_w(0).truncate().text_size(fz(10)).text_color(t.dim).child(`→ ${shortName(e.to)}`)))
+        .when(Boolean(e.to) || Boolean(e.phone), (el) => el.child(div().min_w(0).truncate().text_size(fz(10)).text_color(t.dim).child([e.to ? `→ ${shortName(e.to)}` : "", e.phone ? "📱 휴대폰" : ""].filter(Boolean).join(" · ")))) // a phone send (remoteMine) says so
         .children(fwdMarks(e, v.who, (n) => shortName(n)).map((x, i) => div().id(`${id}-fwd${i}`).min_w(0).truncate().text_size(fz(10)).text_color(t.dim).child(x))) // #82: the PO passed these words on (only the picked leader's mark in its 1:1 view)
         .child(h_flex().min_w(0)
           .child(v_flex().flex_none().w(width).max_w(cap ?? "75%").min_w(0).gap(6).when(bad, (x) => x.pl(8).border_l(2).border_color(t.blocked)).text_size(fz(12.5)).text_color(t.foreground)
