@@ -312,7 +312,7 @@ test("vapid-keys tool: writes 0600, prints only the public key, refuses to overw
   const d = tmpDir(), f = path.join(d, "v.json"), tool = path.join(__dirname, "../tools/vapid-keys.cjs");
   const out = execFileSync(process.execPath, [tool, f], { encoding: "utf8" });
   const v = JSON.parse(fs.readFileSync(f, "utf8"));
-  assert.equal(fs.statSync(f).mode & 0o777, 0o600);
+  if (process.platform !== "win32") assert.equal(fs.statSync(f).mode & 0o777, 0o600); // Windows has no POSIX file modes
   assert.ok(out.includes(v.public)); assert.ok(!out.includes(v.privateJwk.d));
   const again = spawnSync(process.execPath, [tool, f], { encoding: "utf8" });
   assert.equal(again.status, 1);
