@@ -221,7 +221,8 @@ function derive(d = A) {
   for (const m of d.mine) if (!m.failed && m.status?.startsWith("전달")) mark(m.key.startsWith("ag:") ? m.key.slice(3) : m.to?.direct ? m.to.agent : "", m.at);
   for (const x of d.deskmine ?? []) if (x.status === "sent") mark(x.to, x.ms);
   for (const r of d.recs) if (r.file === "po" && r.kind === "fwd") mark(r.to, r.at);
-  for (const L of leaders.values()) if (L.open && (toAt.get(L.name) ?? 0) > L.open.at) L.open = null;
+  // the card itself keeps its buttons (L.ask) until the leader closes it or asks again: a chat line ends the 답 기다림 only
+  for (const L of leaders.values()) { L.ask = L.open; if (L.open && (toAt.get(L.name) ?? 0) > L.open.at) L.open = null; }
   for (const c of channels.values()) for (const n of c.leaders) { const r = leaders.get(n)?.last; if (r && (!c.last || r.at > c.last.at)) c.last = r; }
   const ans = new Map(), hcSays = new Map(), placed = new Set();
   for (const hub of hubs.values()) {
@@ -597,7 +598,8 @@ function mediatorPick(D, L, r, nums) {
 }
 function decisionBox(L, r, again = false, D = derive()) {
   const box = h("div", "choose");
-  const sent = !again && A.mine.find((m) => m.key === `ag:${L.name}` && !m.failed && m.at > r.at);
+  // #331 a verify is answered by 확인 완료 only: another line to the leader (a question, a test) keeps the button
+  const sent = !again && A.mine.find((m) => m.key === `ag:${L.name}` && !m.failed && m.at > r.at && (r.kind !== "verify" || /확인\s*완료/.test(m.text ?? "")));
   if (sent) {
     const re = h("button", "linkish", "다시 답하기");
     re.onclick = () => box.replaceWith(decisionBox(L, r, true, D));
@@ -1353,7 +1355,7 @@ function leadView(D, name) {
         b.onclick = () => openReader({ label: short(name), at: r.at, title: "자동 전달", body }); return b; } });
       continue;
     }
-    const isOpen = L.open === r, fe = { key: `${r.at}:${r.kind}`, who: `l:${name}`, leader: name, ms: r.at, it: { kind: r.kind }, waiting: isOpen };
+    const isOpen = L.open === r || L.ask === r, fe = { key: `${r.at}:${r.kind}`, who: `l:${name}`, leader: name, ms: r.at, it: { kind: r.kind }, waiting: L.open === r };
     // 시작 · 재개 · 중단: one centered line like the desk's notice (a 완료 stays a card); a tap opens the whole report
     const word = NOTICE_WORD[r.kind];
     if (word && !isOpen) {
