@@ -3018,7 +3018,7 @@ function deletedRooms(channels, alias, tabs) {
   }
   return out;
 }
-// Edit one channel of the list: `patch` {name?, desc?, deleted?, archived?} -> {channels, channel, removed?} or {error} (a Korean reason). The name follows createChannel's rules
+// Edit one channel of the list: `patch` {name?, desc?, deleted?, archived?, po?} -> {channels, channel, removed?} or {error} (a Korean reason). The name follows createChannel's rules
 // (trimmed, 1..CHANNEL_NAME_MAX, unique ignoring case among the channels not deleted, not counting itself); desc is cut by nothing, it must fit CHANNEL_DESC_MAX (empty clears it).
 // deleted: a channel with no PO is removed (nothing recreates it); one with a PO stays as a tombstone ({deleted: true}) so the migration does not add it again, and so does every
 // other record whose po resolves (through `seed.alias`, the #192 room alias) to the same room, so a merged-away twin does not show up in its place. Saving an edit on a tombstone
@@ -3057,6 +3057,15 @@ function updateChannel(channels, id, patch = {}, seed = null, now = Date.now()) 
     if (d) next.desc = d; else delete next.desc;
   }
   if (patch.archived !== undefined) { if (patch.archived) next.archived = true; else delete next.archived; }
+  if (patch.po !== undefined) {
+    // #287: binds a started mediator (PO id) to a channel that has none. Once, never over another PO, never to an id another channel uses; the same id again is a no-op.
+    const po = cleanPoId(patch.po);
+    if (!po) return { error: "중재자 이름이 올바르지 않습니다." };
+    if (next.deleted || next.archived) return { error: "지웠거나 보관한 채널에는 중재자를 연결할 수 없습니다." };
+    if (next.po && next.po !== po) return { error: "이 채널에는 이미 다른 중재자가 연결돼 있습니다." };
+    if (list.some((c, j) => j !== i && (c.id === po || c.po === po))) return { error: "다른 채널이 쓰는 중재자 이름입니다." };
+    next.po = po;
+  }
   if (patch.deleted === true) {
     if (!next.po) return { channels: list.filter((_, j) => j !== i), channel: next, removed: true };
     next.deleted = true;
@@ -3078,6 +3087,56 @@ function channelMenuItems(channel, o = {}) {
 // The name a room (= the PO id `po`) shows wherever it names the channel (room header, room lists, thread head): the name of the channel whose po is that room
 // (`channels` with each po already resolved through the #192 alias, deleted ones left out, as chans() gives them), else `fallback` (the PO label, as before channels).
 const channelTitle = (channels, po, fallback = "") => (po && (channels ?? []).find((c) => c?.po === po)?.name) || fallback;
+// #287: start a mediator (PO) for a channel that has none. The pure parts: which PO id it gets, the name and `hc run` arguments of its terminal, the answer of `hc run`, and why the
+// button is not offered. The id is the channel's own id when that is a valid PO id nobody else uses, else a safe unique one; a live terminal of the same channel (label `channel`)
+// is continued instead of started twice (a retry after a failed start), so orphan terminals do not pile up.
+const MED_NAME_MAX = 32; // hc run --name: 1-32 chars of a-z0-9-_
+const MED_ID_MAX = 40; // the default PO id pattern (hubId); cleanPoId has the last word
+const medCut = (s, n) => String(s).slice(0, n).replace(/-+$/, "");
+const medSlug = (s) => medCut(String(s ?? "").toLowerCase().replace(/[^a-z0-9-]+/g, "-").replace(/-{2,}/g, "-").replace(/^-+/, ""), MED_ID_MAX) || "mediator";
+// {id, reuse}: reuse = the address of a live PO terminal to continue ("" = start a new one). `terms` = the live terminals [{address, name, labels}].
+function mediatorPlan({ ch, channels = [], terms = [] } = {}) {
+  const others = (channels ?? []).filter((c) => c && c.id !== ch?.id);
+  const used = (id) => others.some((c) => c.id === id || c.po === id);
+  const live = [];
+  for (const t of terms ?? []) { const po = poId(t); if (po) live.push({ po, address: String(t.address ?? ""), channel: String(t?.labels?.channel ?? "").trim() }); }
+  const mine = live.find((x) => x.channel === ch?.id && !used(x.po)) ?? live.find((x) => !x.channel && x.po === ch?.id && !used(x.po));
+  if (mine) return { id: mine.po, reuse: mine.address };
+  const taken = (id) => used(id) || live.some((x) => x.po === id);
+  const base = cleanPoId(ch?.id) ? ch.id : medSlug(ch?.id);
+  let id = base;
+  for (let n = 2; (taken(id) || !cleanPoId(id)) && n < 1000; n++) id = `${medCut(base, MED_ID_MAX - String(n).length - 1)}-${n}`;
+  return { id, reuse: "" };
+}
+// The terminal name of a mediator: po-<id> cut to 32, with a number when a live terminal has it (names are unique among the live ones).
+function mediatorName(id, terms = []) {
+  const names = new Set((terms ?? []).map((t) => String(t?.name ?? "")));
+  const base = `po-${String(id ?? "").toLowerCase().replace(/[^a-z0-9_-]+/g, "-")}`;
+  let name = medCut(base, MED_NAME_MAX);
+  for (let n = 2; names.has(name) && n < 1000; n++) name = `${medCut(base, MED_NAME_MAX - String(n).length - 1)}-${n}`;
+  return name;
+}
+// The `hc run` arguments: no argv, so it is the machine's own shell (Claude is typed into it afterwards); --keep lets the restart of Claude work in it.
+const mediatorRunArgs = ({ name, cwd, id, space, channelId }) => ["run", "--bg", "--json", "--no-parent", "--keep", "--name", name, "--cwd", cwd,
+  "--label", `${NAMES.labelRole}=${NAMES.hubRole}`, "--label", `${NAMES.hubIdLabel}=${id}`, ...(space ? ["--label", `herdr.space=${space}`] : []), "--label", `channel=${channelId}`];
+// The stdout of `hc run --json` -> {address} | {error} (a short Korean reason).
+function mediatorRunResult(stdout) {
+  let j = null;
+  try { j = JSON.parse(String(stdout ?? "").trim()); } catch {}
+  if (!j || typeof j !== "object") return { error: "hc의 결과를 읽지 못했습니다" };
+  if (typeof j.address !== "string" || !j.address) return { error: "hc의 결과에 터미널 주소가 없습니다" };
+  return { address: j.address };
+}
+// Why the 중재자 켜기 button is not offered ("" = it is): `running` = a start of this channel is under way, `cwd` = the folder of the channel's space ("" = unknown).
+function mediatorBlock({ ch, running = false, cwd = "" } = {}) {
+  if (!ch) return "채널을 고르세요.";
+  if (ch.deleted) return "지운 채널입니다.";
+  if (ch.archived) return "보관함에 있는 채널입니다. 꺼낸 뒤에 켜세요.";
+  if (ch.po) return "이미 중재자가 연결돼 있습니다.";
+  if (running) return "중재자를 켜는 중입니다.";
+  if (!cwd) return "이 채널의 공간 폴더를 찾지 못했습니다. 채널을 공간에 연결한 뒤에 켜세요.";
+  return "";
+}
 // #219-nav:end
 // #219-threads:begin
 // A leader's thread inside a channel (= a room): its reports, the person's lines to it and the PO's lines about it (leaderEntries), oldest first.
@@ -3510,6 +3569,7 @@ function threadPreview(e) {
 // #219-threads:end
 const REMOTE_RECHECK_MS = 60 * 1000; // #257: a room not known to be on is checked again this often (see remoteRecheck)
 const CLAUDE_STOP_MS = 15 * 1000, CLAUDE_EXIT_MS = 20 * 1000, CLAUDE_BACK_MS = 30 * 1000, CLAUDE_READY_MS = 30 * 1000, CLAUDE_POLL_MS = 500, CLAUDE_REMOTE_POLLS = 15; // #188: waits (Esc -> stopped, /exit -> shell, line -> claude back, back -> ready for /PO; the screen is read 1 s apart)
+const MED_SHELL_MS = 15 * 1000; // #287: how long a new mediator terminal may take to show its shell
 const GONE_TTL_MS = 4000, GONE_TIMEOUT_MS = 3000, GONE_READS = 2; // #192: a PO terminal is read again after 4 s; a read of 3 s gives nothing; "Claude gone" must be seen twice in a row
 const STEP_TTL_MS = 4000, STEP_TIMEOUT_MS = 3000, SUB_EVERY = 3; // #171: the step line is read again after 4 s; a `hc get` that takes 3 s gives no line; subagents are read every 3rd status poll
 // #250: terminals() and spaces() are Live (herdr.d.ts): a read during render makes every change of them (a terminal title's spinner, about every
@@ -4048,6 +4108,7 @@ export default class Inbox extends View {
     this.promptGen = 0;
     this.promptChain = 0; // the newest scheduled re-read of the screen; an older one does nothing
     this.rs = new Map(); // room -> the state of its "중재자 새로 시작" (see restartOpen)
+    this.med = new Map(); // #287: channel id -> {po} while its "중재자 켜기" runs (blocks a second press; chMigrate leaves that po id alone)
     this.cr = new Map(); // #188: room -> the state of its "Claude 새로 시작" {phase: confirm | run | done | fail, n (steps done, see restartClaudeSteps), gen, remote, why, unsure} (see claudeRow)
     this.goneAt = new Map(); // #192: PO terminal address -> {n (reads in a row that saw Claude gone), at, busy} (see loadGone)
     this.roomFolders = new Map(); // #192: po id -> the folder of its last session (see loadRoomFolders); rooms of one folder are merged (see roomAlias)
@@ -7727,6 +7788,13 @@ export default class Inbox extends View {
   channelEmpty(t, ch) {
     const space = ch?.space ? (this.liveSpaces() ?? []).find((s) => s.id === ch.space) : null;
     const gone = spaceMissing(ch, this.spaceIds(ch, this.liveTerms()));
+    // #287: the 중재자 켜기 button (a channel with no PO that is not archived or deleted); built whole here, before .child() hands it to its parent (gpui elements are single-use).
+    const running = Boolean(ch && this.med.has(ch.id));
+    const medWhy = ch ? mediatorBlock({ ch, running, cwd: this.medCwd(ch) }) : "";
+    const medBtn = ch && !ch.po && !ch.archived && !ch.deleted
+      ? (running ? this.button(t, "ch-med-on", "중재자를 켜는 중…", () => {}, { disabled: medWhy })
+        : this.button(t, "ch-med-on", "중재자 켜기", (c) => this.medRun(ch, c), { primary: !medWhy, disabled: medWhy || "", tip: "이 채널의 스페이스 폴더에서 새 중재자(Claude)를 켜고 이 채널에 연결합니다" }))
+      : null;
     return v_flex().id("nav-body").flex_1().min_w(0).min_h(0).h_full()
       .child(h_flex().flex_none().h(fz(44)).px(16).gap(8).items_center().border_b(1).border_color(t.border)
         .child(div().min_w(0).truncate().text_size(fz(13)).font_semibold().text_color(t.foreground).child(ch ? `# ${ch.name}` : "채널"))
@@ -7738,7 +7806,8 @@ export default class Inbox extends View {
       .when(Boolean(ch?.desc), (el) => el.child(div().flex_none().px(14).py(6).text_size(fz(11.5)).text_color(t.muted).border_b(1).border_color(t.border).child(ch.desc)))
       .child(v_flex().flex_1().min_h(0).p(14).gap(6).items_start()
         .child(div().text_size(fz(12)).text_color(t.muted).child(ch ? "이 채널에는 아직 연결된 중재자가 없습니다." : "채널이 없습니다."))
-        .child(div().text_size(fz(11)).text_color(t.dim).child("중재자가 연결되면 대화와 에이전트의 보고가 여기에 나타납니다. 지금은 대화를 보낼 수 없어 입력칸도 없습니다.")));
+        .child(div().text_size(fz(11)).text_color(t.dim).child("중재자가 연결되면 대화와 에이전트의 보고가 여기에 나타납니다. 지금은 대화를 보낼 수 없어 입력칸도 없습니다."))
+        .when(Boolean(medBtn), (el) => el.child(medBtn)));
   }
   navSection(section, c) {
     this.nav = { ...this.nav, section, thread: null };
@@ -8833,6 +8902,89 @@ export default class Inbox extends View {
       this.load(cx);
     });
   }
+  // ---- #287: 중재자 켜기 (a channel with no PO)
+  // The folder a new mediator starts in: the channel's space folder ("" = unknown; the button then says why it cannot start).
+  medCwd(ch) {
+    try { const sp = ch?.space ? (spacesNow() ?? []).find((s) => !s.machine && String(s.id) === String(ch.space)) : null; return typeof sp?.folder === "string" ? sp.folder : ""; } catch { return ""; }
+  }
+  // The click only checks and records the run; the terminal, claude, /PO and the binding all run in cx.spawn. A failure is a toast with its reason.
+  medRun(ch, c) {
+    const why = mediatorBlock({ ch, running: this.med.has(ch.id), cwd: this.medCwd(ch) });
+    if (why) { this.say(why, true); try { c.notify(); } catch {} return; }
+    const terms = this.liveTerms(), cwd = this.medCwd(ch);
+    const plan = mediatorPlan({ ch, channels: cleanChannels(this.data?.channels), terms });
+    const name = mediatorName(plan.id, terms);
+    this.med.set(ch.id, { po: plan.id });
+    this.say("중재자를 켜는 중입니다…");
+    try { c.notify(); } catch {}
+    c.spawn(async (cx) => {
+      let bad = "";
+      try { bad = await this.medFlow(ch, plan, name, cwd, cx); } catch (e) { bad = cutHead(String(e?.message ?? e), 100); }
+      this.med.delete(ch.id);
+      if (bad) this.say(`중재자를 켜지 못했습니다: ${bad}`, true);
+      try { cx.notify(); } catch {}
+    });
+  }
+  // Resolves "" when the mediator runs and is bound, else a short Korean reason. Order: the terminal (a live one of this channel is continued) -> claude in it -> /PO -> the binding
+  // (only then, so the channel never gets an input box over a bare shell; a failed start leaves a labelled terminal that the next press continues).
+  async medFlow(ch, plan, name, cwd, cx) {
+    const id = plan.id;
+    let po = plan.reuse;
+    const wait = async (ms, done) => { // the first terminal read `done` accepts, or null when time is out
+      const t0 = Date.now();
+      while (Date.now() - t0 < ms) {
+        const term = await this.claudeTerm(po);
+        if (term && done(term)) return term;
+        await this.sleepOn(cx, CLAUDE_POLL_MS);
+      }
+      return null;
+    };
+    if (!po) {
+      let r = null;
+      try { r = await hc(mediatorRunArgs({ name, cwd, id, space: ch.space || "", channelId: ch.id })); } catch (e) { r = { code: -1, stdout: "", stderr: String(e?.message ?? e) }; }
+      if (!r || Number(r.code) !== 0) { this.diag(`mediator start: hc run failed (code ${r?.code}): ${cutHead(String(r?.stderr ?? r?.stdout ?? ""), 160)}`); return `터미널을 만들지 못했습니다(${cutHead(String(r?.stderr || r?.stdout || `종료 코드 ${r?.code}`).replace(/\s+/g, " ").trim(), 80)})`; }
+      const run = mediatorRunResult(r.stdout);
+      if (run.error) return run.error;
+      po = run.address;
+      this.diag(`mediator start: terminal ${po} (po ${id}, channel ${ch.id})`);
+    } else this.diag(`mediator start: continuing terminal ${po} (po ${id}, channel ${ch.id})`);
+    // 1. A live shell (keep) is there; its claude may already run (a retry).
+    const shell = await wait(MED_SHELL_MS, (x) => x.live && x.shell && x.keep);
+    if (!shell) return "새 터미널이 준비되지 않았습니다. 터미널을 확인한 뒤 다시 누르세요";
+    // 2. claude in the shell: the same line as the Claude 새로 시작 (the account rule of the folder, Remote Control on as "PO").
+    if (!shell.pid) {
+      const dir = await this.acctDirFor(cwd);
+      const line = restartClaudeLine({ cwd, remote: true, dir });
+      if (!line) return "스페이스 폴더 경로를 쓸 수 없어 Claude를 실행하지 못했습니다";
+      await this.sleepOn(cx, 300); // the shell draws its prompt
+      let r = null;
+      const text = line; // the same send call as sendLine and claudeFlow (one place that sends text); the shell answers started:false, so shellSendResult judges it
+      try { r = await hc(["send", "--json", "--", po, text]); } catch (e) { r = { code: -1, stdout: "", stderr: String(e?.message ?? e) }; }
+      const sent = shellSendResult(r);
+      if (!sent.ok) { this.diag(`mediator start: line not sent: ${sent.detail}`); return `Claude를 실행하지 못했습니다(${sent.why}). 터미널에서 직접 실행하세요: ${line}`; }
+      const back = await wait(CLAUDE_BACK_MS, (x) => x.live && x.pid);
+      if (!back) return "Claude가 실행되지 않았습니다. 터미널을 확인한 뒤 다시 누르세요";
+    }
+    // 3. claude is ready (not working, not on a question), then /PO (a user-only skill: typed text through sendLine).
+    const ready = await wait(CLAUDE_READY_MS, (x) => x.live && x.pid && x.status !== "working" && x.status !== "blocked");
+    if (!ready) {
+      const last = await this.claudeTerm(po);
+      return last?.status === "blocked" ? "Claude가 터미널에서 질문을 하고 있습니다(폴더 신뢰 확인 등). 답한 뒤 다시 누르세요" : "Claude가 준비되지 않았습니다. 터미널을 확인한 뒤 다시 누르세요";
+    }
+    await this.sleepOn(cx, 800); // the new claude draws its input box
+    const fin = await this.sendLine(po, "/PO", () => true, "");
+    if (!fin.ok) return `/PO를 보내지 못했습니다(${fin.why}). 터미널에서 /PO를 입력한 뒤 다시 누르세요`;
+    // 4. Bind: channels.json gets the po (the helper refuses an id another channel took); the channel then shows the room.
+    let out = {};
+    try { const r = await exec("node", [HELPER(), "channel-edit", ch.id, JSON.stringify({ po: id })], { timeout: 8000 }); out = JSON.parse(r.stdout || "{}"); } catch (e) { out = { error: cutHead(String(e?.message ?? e), 100) }; }
+    if (this.data && Array.isArray(out.channels)) { this.data = { ...this.data, channels: out.channels }; this.chTick++; }
+    this.noteReq?.("channel");
+    if (!out.channel) return `중재자는 켜졌지만 채널에 연결하지 못했습니다(${out.error || "알 수 없는 오류"}). 다시 누르면 이어서 연결합니다`;
+    this.diag(`mediator start: bound ${id} to channel ${ch.id}`);
+    this.say("중재자를 켰습니다. /PO를 보냈고 이 채널에 연결했습니다.");
+    try { if (this.nav.channel === ch.id) this.pickPo(id, cx); this.load(cx); } catch {}
+    return "";
+  }
   // On load (the UI mode only): every live PO room that has no channel yet gets one in channels.json (once per set of rooms; the file's own migration is idempotent).
   chMigrate(cx) {
     if (!this.mained || this.chMigBusy) return;
@@ -8841,7 +8993,10 @@ export default class Inbox extends View {
     if (v.solo) return;
     if (Date.now() - (this.chMigFailAt ?? 0) < 30000) return; // a failed write is tried again after 30 s, not at every refresh
     const have = this.chans(v.terms);
-    const rooms = v.tabs.filter((x) => !x.archived && !x.ghost && !x.off && x.id !== PO_OTHER && !have.some((c) => c.id === x.id || c.po === x.id))
+    // #287: a mediator being started for a channel (or left unbound by a failed start, still labelled with that channel) is not a room of its own yet.
+    const starting = new Set([...this.med.values()].map((m) => m.po));
+    for (const tm of v.terms ?? []) { const po = poId(tm), cid = String(tm?.labels?.channel ?? "").trim(); if (po && cid && have.some((c) => c.id === cid && !c.po)) starting.add(po); }
+    const rooms = v.tabs.filter((x) => !x.archived && !x.ghost && !x.off && x.id !== PO_OTHER && !starting.has(x.id) && !have.some((c) => c.id === x.id || c.po === x.id))
       .map((x) => ({ id: x.id, name: x.label, space: poSpaceId(v.terms, x.id) }));
     if (!rooms.length) return;
     const key = rooms.map((r) => r.id).join(",");
