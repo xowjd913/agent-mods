@@ -1562,13 +1562,14 @@ pillEl.onclick = () => { pillEl.hidden = true; pillEl.textContent = "새 메시�
 $("main").addEventListener("scroll", () => { if (!pillEl.hidden && nearBottom($("main"), 40)) pillEl.hidden = true; }, { passive: true });
 
 let raf = 0, jumpNext = false;
-function render(jump = false) {
+let sentNext = false; // #331 a send scrolls to its own message at the end, never back up to the 새 메시지 line
+function render(jump = false, sent = false) {
   if (!A) return; // not paired: the pairing screen stays
-  jumpNext ||= jump;
+  jumpNext ||= jump; sentNext ||= sent;
   if (raf) return;
   raf = requestAnimationFrame(() => {
     raf = 0;
-    const j = jumpNext; jumpNext = false;
+    const j = jumpNext, sj = sentNext; jumpNext = sentNext = false;
     if (!A || nudgeCheck()) return; // a switch renders again
     const D = derive(), v = S.view, main = $("main");
     pillCtx(D); header(D); appBadge();
@@ -1585,7 +1586,7 @@ function render(jump = false) {
     if (anchorNext !== null) { main.scrollTop = main.scrollHeight - anchorNext; anchorNext = null; } // 이전 기록 더 보기 (#289)
     else main.scrollTop = stick ? main.scrollHeight : prevTop;
     // #289: on opening, the 새 메시지 line is brought into sight when it is above the screen
-    const nl = j ? main.querySelector(".newline") : null;
+    const nl = j && !sj ? main.querySelector(".newline") : null;
     if (nl) { const off = nl.getBoundingClientRect().top - main.getBoundingClientRect().top - 56; if (off < 0) main.scrollTop += off; }
     const pl = main.querySelector(".pp-l"); if (pl) pl.scrollTop = pl.scrollHeight; // the question panel shows the screen's end
     const n = main.querySelector(".tl")?.childElementCount ?? 0, vk = viewKey(v);
@@ -1676,7 +1677,7 @@ async function send(target, raw, files) {
   d.mine.push(m);
   if (d === A && target.key === viewKey(S.view)) { text.value = ""; grow(); }
   setDraft(d, target.key, "");
-  render(true);
+  render(true, true);
   try { await deliver(d, m, files.map((x) => x.f)); } finally { for (const x of files) if (x.url) URL.revokeObjectURL(x.url); }
 }
 // Uploads the files, then hands the text to the desk. Shared by send and resend; the files stay in memory until the desk takes the message.
@@ -1710,7 +1711,7 @@ function resend(m) {
   m.to ??= targetOf(m.key, d);
   Object.assign(m, { id: randomId(6), at: Date.now(), failed: false, status: raw.length ? "올리는 중" : "보내는 중" });
   d.mine = [...d.mine.filter((x) => x !== m), m];
-  render(true);
+  render(true, true);
   deliver(d, m, raw);
 }
 
