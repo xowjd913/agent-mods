@@ -52,6 +52,16 @@ test("cutPlan: the first cut redraws at once, repeats back off, the window forge
   assert.equal(I.cutPlan([NOW + 5000], NOW).n, 1); // a time from the future (clock jump) is dropped
 });
 
+test("cutPlan: a run of slow (not cut) draws stays lite for 3s at most, cuts keep the long backoff", () => {
+  assert.equal(I.BUDGET_LITE_MAX_MS, 3000);
+  let h = [];
+  let last;
+  for (let i = 0; i < 9; i++) { last = I.cutPlan(h, NOW + i * 10, I.BUDGET_LITE_MAX_MS); h = last.hist; assert.ok(last.liteMs <= 3000); }
+  assert.equal(last.liteMs, 3000);
+  assert.equal(I.cutPlan([], NOW, I.BUDGET_LITE_MAX_MS).liteMs, 1500);
+  assert.match(method("degrade"), /kind === "cut" \? LITE_MAX_MS : BUDGET_LITE_MAX_MS\)/);
+});
+
 test("liteNow: lite until the deadline only", () => {
   assert.equal(I.liteNow(0, NOW), false);
   assert.equal(I.liteNow(undefined, NOW), false);
@@ -95,8 +105,8 @@ test("main.js (#280): a slow draw logs one numbers-only step line; lite only dro
   assert.match(method("degrade"), /cutPlan\(kind === "cut" \? this\.cutHist : this\.budgetHist, now\)/);
   assert.match(method("degrade"), /this\.ask\(cx, "lite-end"\)/);
   assert.match(method("budget"), /overBudget\(this\.rOpen, Date\.now\(\)\)/);
-  for (const m of ["spSection", "spSlim", "agSection"]) assert.match(method(m).slice(0, 160), /if \(this\.lite\) return/, m);
-  assert.match(src, /navRemote\(t, st\) \{ return st\.remote && !this\.lite \?/);
+  // lite stays quiet: no section or mark disappears (only tooltips, header avatars and usage bars go)
+  for (const m of ["spSection", "spSlim", "agSection", "navRemote", "navSlim", "navRail"]) assert.doesNotMatch(method(m), /this\.lite/, m);
   // the timeline and the composer are built the same in a lite draw
   for (const m of ["chatBox", "entryRow"]) assert.doesNotMatch(method(m), /this\.lite/, m);
   assert.doesNotMatch(src.slice(src.indexOf('const listBox'), src.indexOf('const room = v_flex().id("chat-area")')), /this\.lite/);

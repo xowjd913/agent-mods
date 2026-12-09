@@ -2369,14 +2369,14 @@ const renderCut = (open, now, ms = CUT_MS) => Number(open) > 0 && now - Number(o
 // A cut draw's retry is "lite" (the optional decorations are skipped: LITE_* below) and `cutPlan` backs repeated cuts off so a draw that keeps failing cannot loop.
 const RECOVER_MS = 24;
 const DRAW_BUDGET_MS = 30; // a draw this far in (script side) drops the optional decorations for the rest of it
-const CUT_WINDOW_MS = 20000, LITE_MIN_MS = 1500, LITE_MAX_MS = 30000;
+const CUT_WINDOW_MS = 20000, LITE_MIN_MS = 1500, LITE_MAX_MS = 30000, BUDGET_LITE_MAX_MS = 3000; // a run of slow (not cut) draws keeps the view lite for 3s at most
 const drawCut = (open, id) => Number(id) > 0 && Number(open) === Number(id); // is the breadcrumb still the one of draw `id` (opened at id, never cleared)?
 const overBudget = (open, now, ms = DRAW_BUDGET_MS) => Number(open) > 0 && now - Number(open) >= ms;
 // hist = the times of the recent cuts. -> {hist (pruned + now), n (cuts inside CUT_WINDOW_MS), redrawMs (wait before the retry draw: now, then 100ms doubling up to 2s), liteMs (how long draws stay lite: 1.5s doubling up to 30s)}
-const cutPlan = (hist, now) => {
+const cutPlan = (hist, now, liteMax = LITE_MAX_MS) => {
   const h = [...(Array.isArray(hist) ? hist : []).filter((x) => Number(x) <= now && now - Number(x) < CUT_WINDOW_MS), now];
   const n = h.length;
-  return { hist: h, n, redrawMs: n <= 1 ? 0 : Math.min(2000, 100 * 2 ** Math.min(n - 2, 5)), liteMs: Math.min(LITE_MAX_MS, LITE_MIN_MS * 2 ** Math.min(n - 1, 5)) };
+  return { hist: h, n, redrawMs: n <= 1 ? 0 : Math.min(2000, 100 * 2 ** Math.min(n - 2, 5)), liteMs: Math.min(liteMax, LITE_MIN_MS * 2 ** Math.min(n - 1, 5)) };
 };
 const liteNow = (until, now) => Number(until) > 0 && now < Number(until);
 // steps = [[name, ms since the draw began], ...] (numbers and fixed names only, never message text) -> "view@4ms entries@9ms ..."; the last one is where a cut draw stopped
@@ -4340,7 +4340,7 @@ export default class Inbox extends View {
   }
   // #280: draws are lite until liteUntil (cutPlan: longer for each repeat), then ONE normal redraw (only the newest timer fires; a restore draw that is cut again backs off further, so it cannot loop).
   degrade(cx, kind, now) {
-    const plan = cutPlan(kind === "cut" ? this.cutHist : this.budgetHist, now);
+    const plan = cutPlan(kind === "cut" ? this.cutHist : this.budgetHist, now, kind === "cut" ? LITE_MAX_MS : BUDGET_LITE_MAX_MS);
     if (kind === "cut") this.cutHist = plan.hist; else this.budgetHist = plan.hist;
     this.liteUntil = Math.max(Number(this.liteUntil) || 0, now + plan.liteMs);
     const tok = this.liteTok = (this.liteTok ?? 0) + 1;
@@ -7768,7 +7768,7 @@ export default class Inbox extends View {
   }
   navBadges(t, st) { return this.roomBadges(t, st); }
   // #257: the channel row's remote mark: the same accent text as a room's "원격" (roomRemote), after the badges, at the row's right end (#268); none unless its PO has remote on.
-  navRemote(t, st) { return st.remote && !this.lite ? [div().flex_none().text_size(fz(10)).text_color(t.working).tooltip("원격 연결 켜짐").child("원격")] : []; }
+  navRemote(t, st) { return st.remote ? [div().flex_none().text_size(fz(10)).text_color(t.working).tooltip("원격 연결 켜짐").child("원격")] : []; }
   // The sidebar's title row (the main screen has no top bar: its title, the waiting count, refresh and "터미널 모드" live here). `slim` = icons only.
   navTitle(t, v, slim) {
     const waiting = v.tabs.reduce((n, x) => n + x.n, 0);
@@ -7815,7 +7815,7 @@ export default class Inbox extends View {
       .when(f.archOpen, (el) => el.children(f.keptCh.map((c) => withMenu(c, channelStat(c, v.tabs), false, { id: `archch-${c.id}`, faded: true }))))
       .when(f.archOpen, (el) => el.children(f.kept.map((x) => this.navRow(t, { id: `arch-${x.id}`, on: sec === "channel" && f.sel?.id === x.id, faded: true, icon: OWN("hash"), title: x.label,
         click: (cx) => this.openChannel({ id: x.id, po: x.id }, cx), badges: this.navBadges(t, channelStat({ po: x.id }, v.tabs)), tip: `보관한 방 · po=${x.id}` }))))
-      .children(this.spSection(t, f)) // #241: the 스페이스 section (the Herdr sidebar's spaces list); #280: left out of a lite draw
+      .children(this.spSection(t, f)) // #241: the 스페이스 section (the Herdr sidebar's spaces list)
       .children(this.agSection(t)) // #242: the 실행 중인 에이전트 section (the Herdr sidebar's agents list)
       .child(div().flex_1().min_h(0))
       .children([this.navPo(t, v)].filter(Boolean)); // #225: built once; nothing when no channel is selected
@@ -7944,7 +7944,6 @@ export default class Inbox extends View {
   // The wide section: the header (fold, "스페이스", "+") and one row per space. Folded, only the active space stays.
   // #243: with a remote machine, the rows go under one sub-header per machine (this computer first), each with its own "+".
   spSection(t, f) {
-    if (this.lite) return []; // #280: a lite draw leaves the section out
     const groups = this.spGroups(f);
     const head = h_flex().id("sp-head").flex_none().h(fz(30)).px(8).mt(2).items_center().justify_between()
       .child(h_flex().id("sp-fold").flex_1().min_w(0).h_full().gap(4).items_center().rounded(6).cursor_pointer().on_mouse_down("left", stop).hover((s) => s.bg(t.hover))
@@ -8065,7 +8064,6 @@ export default class Inbox extends View {
   }
   // The narrow section: a thin divider, the new-space "+", then one cell per space (badge and name; the tail in the tooltip).
   spSlim(t, f) {
-    if (this.lite) return []; // #280
     const rows = this.spRows(f);
     return [
       div().flex_none().h(1).mx(6).my(4).bg(t.border),
@@ -8135,7 +8133,6 @@ export default class Inbox extends View {
     });
   }
   agSection(t) {
-    if (this.lite) return []; // #280
     const rows = this.agRows();
     const head = h_flex().id("ag-head").flex_none().h(fz(30)).px(8).mt(2).items_center()
       .child(h_flex().id("ag-fold").flex_1().min_w(0).h_full().gap(4).items_center().rounded(6).cursor_pointer().on_mouse_down("left", stop).hover((s) => s.bg(t.hover))
