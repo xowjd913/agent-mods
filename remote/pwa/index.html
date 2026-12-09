@@ -18,6 +18,30 @@
 <title>Herdr</title>
 </head>
 <body>
+<div id="splash" aria-hidden="true">
+  <div class="sp-mark">
+    <svg viewBox="96 96 320 320"><defs><linearGradient id="spBar" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#fff"/><stop offset="1" stop-color="#c9ccff"/></linearGradient><linearGradient id="spDots" gradientUnits="userSpaceOnUse" x1="197" y1="0" x2="315" y2="0"><stop offset="0" stop-color="#5ee0f0"/><stop offset=".5" stop-color="#8b8cff"/><stop offset="1" stop-color="#d27bff"/></linearGradient><filter id="spBlur" x="-50%" y="-50%" width="200%" height="200%"><feGaussianBlur stdDeviation="14"/></filter><filter id="spSoft" x="-50%" y="-50%" width="200%" height="200%"><feGaussianBlur stdDeviation="6"/></filter></defs><g opacity=".55" filter="url(#spSoft)" fill="#a9a6ff"><rect x="130" y="132" width="58" height="248" rx="29"/><rect x="324" y="132" width="58" height="248" rx="29"/></g><g filter="url(#spBlur)" fill="url(#spDots)"><circle cx="212" cy="256" r="24"/><circle cx="256" cy="256" r="24"/><circle cx="300" cy="256" r="24"/></g><rect x="130" y="132" width="58" height="248" rx="29" fill="url(#spBar)"/><rect x="324" y="132" width="58" height="248" rx="29" fill="url(#spBar)"/><g fill="url(#spDots)"><circle class="sp-d" cx="212" cy="256" r="15"/><circle class="sp-d" cx="256" cy="256" r="20"/><circle class="sp-d" cx="300" cy="256" r="15"/></g></svg>
+  </div>
+  <div class="sp-word">Herdr</div>
+</div>
+<script>
+// Launch splash: fades out after the app's first render into #main (shown at least 600ms; fully gone by about 2.5s).
+(function () {
+  var s = document.getElementById("splash"), t0 = Date.now(), done = false;
+  if (!s) return;
+  if (matchMedia("(prefers-reduced-motion: reduce)").matches) { s.remove(); return; }
+  function hide() {
+    if (done) return; done = true;
+    setTimeout(function () { s.classList.add("out"); setTimeout(function () { s.remove(); }, 500); }, Math.max(0, 600 - (Date.now() - t0)));
+  }
+  setTimeout(hide, 2000);
+  document.addEventListener("DOMContentLoaded", function () {
+    var m = document.getElementById("main");
+    if (!m || m.childElementCount) return hide();
+    new MutationObserver(function (_, o) { o.disconnect(); hide(); }).observe(m, { childList: true });
+  });
+})();
+</script>
 <header id="bar">
   <button id="back" class="icon-btn" hidden aria-label="뒤로">
     <svg viewBox="0 0 24 24"><path d="M15 5l-7 7 7 7"/></svg>
