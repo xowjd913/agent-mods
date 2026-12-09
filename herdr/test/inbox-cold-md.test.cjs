@@ -57,7 +57,7 @@ test("main.js (#305): md() falls back to plain text past the budget, asks for a 
   assert.match(md, /const q = \(this\.mdWarmQ \?\?= new Set\(\)\);\n\s+if \(q\.size < MD_WARM_MAX\) q\.add\(src\);/, "#309: the bubble left out is queued for the warm-up (bounded)");
   assert.match(md, /this\.mdLag = \(this\.mdLag \?\? 0\) \+ 1;/);
   assert.match(md, /this\.dirty = true; this\.dirtyWhy \|\|= "md-lag";/);
-  assert.match(md, /return this\.text\(id, mdColdHtml\(plain\)\);/);
+  assert.match(md, /return this\.text\(`\$\{id\}~cold`, mdColdHtml\(plain\)\);/, "#312: the stand-in has its own id");
   assert.ok(md.indexOf("mdColdHtml") < md.indexOf("mdBlocks(mdText(src))"), "the fallback returns before any conversion");
   assert.match(method("text"), /html = wellFormed\(html\)/, "the fallback goes through text(), which keeps the lone-surrogate guard");
   assert.match(src, /const MD_COLD_MS = 20, MD_WARM_MAX = 40, MD_WARM_SLICE_MS = 8;\nconst mdBuildOk = \(open, now, ms = MD_COLD_MS\) => !overBudget\(open, now, ms\);/);
