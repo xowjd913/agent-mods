@@ -17,7 +17,24 @@ export function controlScript(action) {
 // Only a real track gets a list entry and a play command; local files, episodes and ads have other ids.
 const TRACK_ID = /^spotify:track:[A-Za-z0-9]{10,40}$/;
 export const trackIdOk = (id) => typeof id === "string" && TRACK_ID.test(id);
-export const playTrackScript = (id) => (trackIdOk(id) ? `if application "Spotify" is running then tell application "Spotify" to play track "${id}"` : null);
+// `play track` brings the Spotify window to the front and turns shuffle off: the script puts back the app that was in front (only if Spotify took
+// its place within ~1.5 s) and the shuffle setting.
+export const playTrackScript = (id) => (trackIdOk(id) ? `if application "Spotify" is running then
+set f to (path to frontmost application as text)
+tell application "Spotify"
+set s to shuffling
+play track "${id}"
+end tell
+repeat 15 times
+delay 0.1
+set n to (path to frontmost application as text)
+if n is not f and n ends with "Spotify.app:" then
+tell application f to activate
+exit repeat
+end if
+end repeat
+tell application "Spotify" to if shuffling is not s then set shuffling to s
+end if` : null);
 
 const toNumber = (text) => {
   const n = Number(String(text ?? "").trim().replace(",", "."));

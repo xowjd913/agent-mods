@@ -101,7 +101,11 @@ test("parseRecent: 없거나 깨진 파일은 빈 목록, 잘못된 항목·중�
 
 test("playTrackScript: 검증된 track id만, 주입 시도는 null", () => {
   assert.equal(trackIdOk(ID), true);
-  assert.equal(playTrackScript(ID), `if application "Spotify" is running then tell application "Spotify" to play track "${ID}"`);
+  const sc = playTrackScript(ID);
+  assert.ok(sc.startsWith('if application "Spotify" is running then'));
+  assert.ok(sc.includes(`play track "${ID}"`));
+  assert.ok(sc.includes("tell application f to activate"), "앞에 있던 앱을 되돌린다");
+  assert.ok(sc.includes("set shuffling to s"), "셔플 설정을 되돌린다");
   for (const bad of ['spotify:track:abc" & quit', `${ID}" & quit`, `${ID}\n`, "spotify:track:", "spotify:local:a:b:c:1", "", null, undefined, 5]) assert.equal(playTrackScript(bad), null, String(bad));
 });
 
