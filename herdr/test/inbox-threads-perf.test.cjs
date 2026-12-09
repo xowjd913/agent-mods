@@ -198,7 +198,8 @@ test("UI: 받은함은 기본 줄 + '지난 스레드' 접기를 그리고 머�
 
 test("UI: 방의 타임라인과 스레드는 방마다 그 방이 읽는 것의 판(version)으로 기억한다", () => {
   const ds = grabM("  dataSig(d, shown) {", "  roomVer(id, leaders, alias, solo) {");
-  assert.match(ds, /old && old\.str === str \? old\.ver : \+\+this\.verSeq/);
+  assert.match(ds, /const same = old && old\.str === str;/);
+  assert.match(ds, /const ver = same \? old\.ver : \+\+this\.verSeq;/);
   assert.match(ds, /this\.vers\.set\(obj, ver\)/);
   const rv = grabM("  roomVer(id, leaders, alias, solo) {", "  roomTl(");
   assert.match(rv, /if \(solo\) return `g\$\{this\.dataGen\}`/);

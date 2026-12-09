@@ -174,7 +174,7 @@ const body = (name) => {
 test("#219 main.js: nav state, channelBody delegates to threadView, full() hands the UI mode to mainShell", () => {
   assert.match(MAINJS, /this\.nav = \{ section: "channel", channel: null, thread: null \}/);
   assert.match(body("channelBody"), /this\.nav\.thread && typeof this\.threadView === "function"\) \{/);
-  assert.match(body("channelBody"), /return this\.shellPanel\(t, "channel-panel", this\.threadView\(t, v, cx\)\);/);
+  assert.match(body("channelBody"), /const tv = this\.threadView\(t, v, cx\);[^\n]*\n[^\n]*\n\s*return this\.shellPanel\(t, "channel-panel", tv\);/);
   assert.equal((MAINJS.match(/^  full\(cx\) \{/gm) ?? []).length, 1);
   const between = (from, to) => { const i = MAINJS.search(from); const j = MAINJS.indexOf(to, i); assert.ok(i >= 0 && j > i, `${to} follows`); return MAINJS.slice(i, j); };
   const fullBody = between(/^  full\(cx\) \{/m, "\n  topBar(t, waiting) {");

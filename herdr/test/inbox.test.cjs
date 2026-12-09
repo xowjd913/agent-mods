@@ -324,8 +324,8 @@ test("summarize: 카드마다 blocks·head·lead·long을 붙인다(진짜 확�
 
 test("main.js: 카드는 접힌 채 시작하고, 펼침은 공유 상태에 두며, 복사 버튼은 클립보드에만 쓴다", () => {
   const src = fs.readFileSync(path.join(__dirname, "../mods/inbox/main.js"), "utf8").replace(/\r\n/g, "\n");
-  assert.match(src, /shared\(OPEN_KEY\)/);
-  assert.match(src, /putShared\(OPEN_KEY/);
+  assert.match(src, /this\.lateGet\(OPEN_KEY\)/); // #312: read through the draw-gap queue
+  assert.match(src, /this\.lateWant\(OPEN_KEY, openToggled\(/); // #312: written after the draw gap, never inside the click
   assert.match(src, /"접기" : "자세히"/);
   assert.match(src, /const open = it\.long && !view && this\.isOpen/); // 기본은 접힘
   // 복사: 클립보드에만 쓰고 붙여 넣기·PO 이동·hc send 경로는 없다
@@ -1067,7 +1067,7 @@ test("main.js: 창은 고른 PO 하나만 보이고(카드·보고·@ 목록·�
   const src = fs.readFileSync(path.join(__dirname, "../mods/inbox/main.js"), "utf8").replace(/\r\n/g, "\n");
   assert.match(src, /const PICK_KEY = "inbox\.po"/);
   assert.match(src, /choosePick\(pos, last, hasOther\)/);
-  assert.match(src, /leaderMenu\(this\.liveTerms\(\), namesMemo\(\), q\.query, 8, this\.view\(\)\.pick\)/);
+  assert.match(src, /leaderMenu\(this\.liveTerms\(\), namesMemo\(\), q\.query, 8, this\.viewFresh\(\)\.pick\)/);
   assert.match(src, /chatTarget\(terms, p\.to, v\.pick\)/);
   assert.match(src, /for \(const x of mine \?\? \[\]\) if \(x\.po === room\)/); // 내 글은 그 방의 것만
   assert.match(src, /poData\[id\]/); // PO 답글도 그 방의 것만
