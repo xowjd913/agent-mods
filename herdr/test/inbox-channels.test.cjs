@@ -310,7 +310,7 @@ test("#219 main.js: channels resolve po through the room alias, migration skips 
   const sp = between(/^  spaceIds\(ch, terms\) \{/m, "\n  // The channels of the file");
   assert.match(sp, /includes\("\/"\)[\s\S]*return null/); // a PO on another machine: nothing to check
   assert.doesNotMatch(mj, /spaceMissing\([^)]*liveSpaces/);
-  assert.match(mj, /channelLeaders\(sel, v\.terms, this\.data\?\.leaders, namesMemo\(\), this\.roomAlias\(v\.terms\)\)/);
+  assert.match(mj, /channelLeaders\(sel, v\.terms, this\.data\?\.leaders, namesMemo\(\), this\.roomAlias\(v\.terms\), v\.inb\?\.mineIn\)/);
 });
 
 // ---- review fixes (#219)
