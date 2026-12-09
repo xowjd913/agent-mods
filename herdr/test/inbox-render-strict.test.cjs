@@ -508,7 +508,7 @@ test("#226 look: the main screen is rounded panels on the tinted window backgrou
   assert.match(shell, /this\.onSize\(size\.width - 2 \* SHELL_PAD, c\)/, "the column math gets the width inside the outer padding");
   assert.match(MAIN, /id\("nav-rail"\)[^\n]*\.rounded\(PANEL_R\)\.bg\(t\.chrome\)/);
   assert.match(MAIN, /id\("nav-slim"\)[^\n]*\.rounded\(PANEL_R\)\.bg\(t\.chrome\)/);
-  assert.match(MAIN, /id\("chat-send"\)[^\n]*\.rounded\(14\)[^\n]*\.bg\(off \? t\.hover : t\.solid\)/);
+  assert.match(MAIN, /id\("chat-send"\)[^\n]*\.rounded\(fz\(ICON_TIER\.bar\.box\) \/ 2\)[^\n]*\.bg\(off \? t\.hover : t\.solid\)/);
   assert.match(MAIN, /svg\(OWN\("send"\)\)[^\n]*\.text_color\(off \? t\.dim : t\.solid_foreground\)/);
 });
 

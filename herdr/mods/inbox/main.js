@@ -28,6 +28,8 @@ const HELPER = () => `${appHome()}/mods/inbox/inbox.cjs`;
 const ACCT = () => `${appHome()}/mods/inbox/claude-account.cjs`; // which Claude account a session runs on (#121); bundled by the installer
 const AGENTS = () => `${appHome()}/mods/inbox/agents.cjs`, LAUNCH = () => `${appHome()}/mods/inbox/agent-launch.cjs`; // #224: agent templates and their launch; bundled by the installer
 const ICON = (name) => `mods/workspace-chrome/${name}.svg`;
+// #263: the icon button sizes (box = the square you press, size = the icon in it, both in px before the font scale fz). Every icon button uses one.
+const ICON_TIER = { bar: { box: 30, size: 18 }, row: { box: 26, size: 16 }, chip: { box: 18, size: 12 } };
 const OWN = (n) => "mods/inbox/icons/" + n + ".svg"; // this mod's own icons (24x24, stroke = currentColor); the installer copies the whole mod folder
 const LOAD_TIMEOUT = 20000, LOAD_STALL_MS = 30000, WINDOW_REFRESH_MS = 5000, PANE_REFRESH_MS = 30000, STATUS_POLL_MS = 1500, WATCH_DEBOUNCE_MS = 250;
 const KIND = { done: ["완료", "working"], decision: ["결정", "blocked"], verify: ["확인", "blocked"], stop: ["중단", "idle"], resume: ["재개", "dim"], other: ["알림", "dim"], start: ["시작", "dim"] };
@@ -6063,7 +6065,7 @@ export default class Inbox extends View {
   // #226: 멈추기 is a small icon in the input's toolbar (no row of its own), shown while the room's 중재자 works (stopWorking), as the button was.
   stopIcon(t, v) {
     if (!stopWorking(v.terms, v.pick)) return null;
-    return this.iconBtn(t, "chat-stop", OWN("stop"), "멈추기: 중재자의 지금 작업을 멈춥니다(터미널에서 Esc를 누르는 것과 같습니다). 입력칸이 비어 있을 때 Esc 키로도 됩니다", (c) => this.stopPo(c), { box: 26, size: 14, color: t.blocked });
+    return this.iconBtn(t, "chat-stop", OWN("stop"), "멈추기: 중재자의 지금 작업을 멈춥니다(터미널에서 Esc를 누르는 것과 같습니다). 입력칸이 비어 있을 때 Esc 키로도 됩니다", (c) => this.stopPo(c), { tier: "bar", color: t.blocked });
   }
   // The room's restart state, shared by restartRow (its confirm / steps boxes) and restartIcons (the idle buttons). null: no room to restart.
   restartCtx(v) {
@@ -6091,7 +6093,7 @@ export default class Inbox extends View {
   // conversation, the process stays); the tooltip starts with exactly what is reset, in parentheses. 멈추기 (a stop square) sits apart, by the send button.
   restartIcons(t, v) {
     if (!v.pick || v.pick === PO_OTHER || this.nav?.thread) return [];
-    const icon = (id, path, label, what, tip, why, go, primary = false) => this.iconBtn(t, id, OWN(path), `${label} (${what})${why ? ` — ${why}` : `: ${tip}`}`, (c) => { if (!why) go(c); }, { box: 26, size: 14, color: why ? t.dim : primary ? t.working : t.muted });
+    const icon = (id, path, label, what, tip, why, go, primary = false) => this.iconBtn(t, id, OWN(path), `${label} (${what})${why ? ` — ${why}` : `: ${tip}`}`, (c) => { if (!why) go(c); }, { tier: "bar", color: why ? t.dim : primary ? t.working : t.muted });
     if (v.solo) {
       const k = this.soloCtx(v);
       if (!k || k.r) return [];
@@ -6957,7 +6959,7 @@ export default class Inbox extends View {
     const k = this.threadTermTarget(v);
     const why = k.po ? "" : k.name ? `${shortName(k.name)}의 터미널이 지금 없습니다` : "이 방의 중재자 터미널이 지금 없습니다";
     const tip = `터미널 보기 (${k.who || "리더"} 터미널)${why ? ` — ${why}` : ": 이 스레드 상대의 터미널 화면 끝을 여기서 봅니다(보기만 합니다). /cost 같은 명령의 결과나 창이 떠 있는지 확인할 때 씁니다"}`;
-    return this.iconBtn(t, "thread-term", OWN("terminal"), tip, (c) => { if (!why) this.tpOpen(v.pick, k.po, c, this.tpThreadWhere(v), k.who); }, { box: 26, size: 14, color: why ? t.dim : t.muted });
+    return this.iconBtn(t, "thread-term", OWN("terminal"), tip, (c) => { if (!why) this.tpOpen(v.pick, k.po, c, this.tpThreadWhere(v), k.who); }, { tier: "bar", color: why ? t.dim : t.muted });
   }
   // One read now, then the next after TERM_PREVIEW_MS. The chain ends when the preview closes or is opened again (a new gen). A desk that is not drawn, or another room
   // on top, skips the read but keeps the chain (it picks up when the room is shown again).
@@ -7348,16 +7350,16 @@ export default class Inbox extends View {
         .child(div().id("chat-input").min_w(0).on_mouse_down("left", stop)
           .child(off ? this.offInput(t) : Textarea.new(this.chat).token((ctx) => chip(ctx)).min_h(fz(30)).px(10).py(6).text_size(fz(12.5)).text_color(t.foreground)))
         .child(h_flex().min_w(0).px(6).pb(6).gap(2).items_center()
-          .child(this.iconBtn(t, "chat-at", OWN("at"), off ? ROOM_OFF_WHY : "리더를 골라 @로 부릅니다", (c) => { if (!off) this.openMenu("@", c); }, { box: 26, size: 14, color: off ? t.dim : t.muted }))
-          .child(this.iconBtn(t, "chat-slash", OWN("slash"), off ? ROOM_OFF_WHY : "중재자의 / 명령을 고릅니다", (c) => { if (!off) this.openMenu("/", c); }, { box: 26, size: 14, color: off ? t.dim : t.muted }))
-          .child(this.iconBtn(t, "chat-attach", OWN("paperclip"), off ? ROOM_OFF_WHY : "그림이나 다른 파일(PDF·문서·로그 등, 20 MB까지)을 골라 붙입니다. Cmd+V로 붙여넣거나 채팅 화면 어디에든 끌어다 놓아도 됩니다. 보내면 중재자가 파일을 열어 봅니다", (c) => { if (!off) this.pickPics(c); }, { box: 26, size: 14, color: off ? t.dim : t.muted }))
+          .child(this.iconBtn(t, "chat-at", OWN("at"), off ? ROOM_OFF_WHY : "리더를 골라 @로 부릅니다", (c) => { if (!off) this.openMenu("@", c); }, { tier: "bar", color: off ? t.dim : t.muted }))
+          .child(this.iconBtn(t, "chat-slash", OWN("slash"), off ? ROOM_OFF_WHY : "중재자의 / 명령을 고릅니다", (c) => { if (!off) this.openMenu("/", c); }, { tier: "bar", color: off ? t.dim : t.muted }))
+          .child(this.iconBtn(t, "chat-attach", OWN("paperclip"), off ? ROOM_OFF_WHY : "그림이나 다른 파일(PDF·문서·로그 등, 20 MB까지)을 골라 붙입니다. Cmd+V로 붙여넣거나 채팅 화면 어디에든 끌어다 놓아도 됩니다. 보내면 중재자가 파일을 열어 봅니다", (c) => { if (!off) this.pickPics(c); }, { tier: "bar", color: off ? t.dim : t.muted }))
           .children(this.restartIcons(t, v)) // #226: Claude 새로 시작 / 중재자 새로 시작 beside the attach icon (in an off room too: Claude 새로 시작 brings it back)
           .when(Boolean(to), (el) => el.child(this.threadTermIcon(t, v))) // #233: 터미널 보기 of the thread's leader
           .child(h_flex().flex_1().min_w(0).pl(6).child(tgt))
           .when(Boolean(stopEl), (el) => el.child(stopEl)) // #226: 멈추기 (while the 중재자 works), by the send button: apart from the restart icons
-          .child(div().id("chat-send").flex_none().size(fz(28)).rounded(14).flex().items_center().justify_center().bg(off ? t.hover : t.solid).cursor_pointer().on_mouse_down("left", stop)
+          .child(div().id("chat-send").flex_none().size(fz(ICON_TIER.bar.box)).rounded(fz(ICON_TIER.bar.box) / 2).flex().items_center().justify_center().bg(off ? t.hover : t.solid).cursor_pointer().on_mouse_down("left", stop)
             .on_click((_e, c) => { if (!off) this.sendChat(c); }).tooltip(off ? ROOM_OFF_WHY : `${v.solo ? "보내기" : "중재자에 보내기"} — ${tip}`)
-            .child(svg(OWN("send")).size(fz(14)).text_color(off ? t.dim : t.solid_foreground).flex_none()))));
+            .child(svg(OWN("send")).size(fz(ICON_TIER.bar.size - 2)).text_color(off ? t.dim : t.solid_foreground).flex_none()))));
   }
 
   // #192: the input of an off room: a dim box in the place of the textarea (not typeable; the draft is kept in this.chat).
@@ -7674,8 +7676,8 @@ export default class Inbox extends View {
   // The sidebar's title row (the main screen has no top bar: its title, the waiting count, refresh and "터미널 모드" live here). `slim` = icons only.
   navTitle(t, v, slim) {
     const waiting = v.tabs.reduce((n, x) => n + x.n, 0);
-    const refresh = this.iconBtn(t, "inbox-refresh", this.busy ? ICON("spinner") : OWN("refresh"), "새로고침", (c) => { this.gen++; this.busy = false; this.remoteRestore(c, true); this.load(c); }, { size: 13 });
-    const term = this.iconBtn(t, "inbox-terminal-mode", OWN("terminal"), "터미널 모드: 터미널 화면으로 돌아갑니다. 터미널은 꺼지지 않고 그대로 있습니다", (c) => { this.toTerminalMode(); c.notify(); }, { size: 13 });
+    const refresh = this.iconBtn(t, "inbox-refresh", this.busy ? ICON("spinner") : OWN("refresh"), "새로고침", (c) => { this.gen++; this.busy = false; this.remoteRestore(c, true); this.load(c); });
+    const term = this.iconBtn(t, "inbox-terminal-mode", OWN("terminal"), "터미널 모드: 터미널 화면으로 돌아갑니다. 터미널은 꺼지지 않고 그대로 있습니다", (c) => { this.toTerminalMode(); c.notify(); });
     return slim
       ? v_flex().flex_none().items_center().gap(2).pb(4).child(refresh).child(term)
       : h_flex().flex_none().h(fz(36)).px(6).gap(2).items_center()
@@ -7711,7 +7713,7 @@ export default class Inbox extends View {
           .on_click((_e, c) => { this.chFold = !this.chFold; c.notify(); }).tooltip("채널 목록 접기/펼치기") // #225: the fold toggle is the left part only, so "+" never toggles it
           .child(svg(ICON(this.chFold ? "chevron-right" : "chevron-down")).size(fz(12)).text_color(t.dim).flex_none())
           .child(div().text_size(fz(12.5)).font_bold().text_color(t.foreground).child("채널")))
-        .child(this.iconBtn(t, "ch-add", ICON("plus"), "새 채널 만들기 (이름과 스페이스만 정합니다)", (c) => this.openChDlg(c), { box: 22, size: 13 })))
+        .child(this.iconBtn(t, "ch-add", ICON("plus"), "새 채널 만들기 (이름과 스페이스만 정합니다)", (c) => this.openChDlg(c), { tier: "row" })))
       .children(f.chans.filter((x) => !this.chFold || x.c.id === f.sel?.id).map((x) => withMenu(x.c, x.st, x.gone)))
       .when(f.nKept > 0, (el) => el.child(this.archiveBar(t, { n: f.nKept, open: f.archOpen }, "row")))
       .when(f.archOpen, (el) => el.children(f.keptCh.map((c) => withMenu(c, channelStat(c, v.tabs), false, { id: `archch-${c.id}`, faded: true }))))
@@ -7752,7 +7754,7 @@ export default class Inbox extends View {
         badges: [f.inbox.unread > 0 ? this.navPill(t, String(f.inbox.unread), t.working) : null, f.total.n > 0 ? this.navPill(t, String(f.total.n), t.blocked) : null].filter(Boolean) }))
       .child(this.navCell(t, { id: "nav-agents", on: sec === "agents", icon: OWN("bot"), title: "에이전트", letter: "에", color: t.dim, tip: "에이전트: 고른 채널에서 일하는 리더들", click: (c) => this.navSection("agents", c),
         badges: [waitN > 0 ? this.navPill(t, String(waitN), t.blocked) : null].filter(Boolean) }))
-      .child(h_flex().flex_none().justify_center().child(this.iconBtn(t, "ch-add", ICON("plus"), "새 채널 만들기 (이름과 스페이스만 정합니다)", (c) => this.openChDlg(c), { box: 26, size: 14 })))
+      .child(h_flex().flex_none().justify_center().child(this.iconBtn(t, "ch-add", ICON("plus"), "새 채널 만들기 (이름과 스페이스만 정합니다)", (c) => this.openChDlg(c), { tier: "bar" })))
       .children(f.chans.map(({ c, st, gone }) => this.navCell(t, {
         id: `ch-${c.id}`, on: sec === "channel" && f.sel?.id === c.id, faded: st.off, title: c.name, letter: initial(c.name), color: st.off ? t.dim : tint(t, c.id),
         tip: `# ${c.name}${c.desc ? `\n${c.desc}` : ""}${c.po ? ` · po=${c.po}` : " · 중재자 없음"}${st.remote ? " · 원격 연결 켜짐" : ""}${gone ? " · 스페이스 연결 안 됨" : ""}\n우클릭: 편집`, click: (cx) => this.openChannel(c, cx), menu: (cx) => this.openChEdit(c, cx),
@@ -7852,7 +7854,7 @@ export default class Inbox extends View {
         .on_click((_e, c) => { this.spFold = !this.spFold; c.notify(); }).tooltip("스페이스 목록 접기/펼치기")
         .child(svg(ICON(this.spFold ? "chevron-right" : "chevron-down")).size(fz(12)).text_color(t.dim).flex_none())
         .child(div().text_size(fz(12.5)).font_bold().text_color(t.foreground).child("스페이스")))
-      .child(this.iconBtn(t, "sp-add", ICON("plus"), "새 스페이스 만들기", (c) => { this.spaceNew(); c.notify(); }, { box: 22, size: 13 }));
+      .child(this.iconBtn(t, "sp-add", ICON("plus"), "새 스페이스 만들기", (c) => { this.spaceNew(); c.notify(); }, { tier: "row" }));
     const row = (r) => this.spWithMenu(t, r, this.spRow(t, r), false);
     const rule = this.navRule(t);
     const items = this.spFold ? [rule, head, ...groups.flatMap((g) => g.rows.filter((r) => r.active)).map(row)] // folded: the active space alone, no machine sub-headers
@@ -7869,7 +7871,7 @@ export default class Inbox extends View {
       .child(svg(ICON(g.machine ? "server" : "monitor")).size(fz(12)).text_color(t.dim).flex_none())
       .child(div().flex_1().min_w(0).truncate().text_size(fz(10.5)).text_color(t.dim).child(g.label))
       .child(div().flex_none().size(6).rounded(3).bg(g.connected ? t.working : t.dim))
-      .when(g.connected, (el) => el.child(this.iconBtn(t, `sp-add-${key}`, ICON("plus"), `${g.label}에 새 스페이스 만들기`, (c) => { this.spaceNew(g.machine ?? ""); c.notify(); }, { box: 20, size: 12 })));
+      .when(g.connected, (el) => el.child(this.iconBtn(t, `sp-add-${key}`, ICON("plus"), `${g.label}에 새 스페이스 만들기`, (c) => { this.spaceNew(g.machine ?? ""); c.notify(); }, { tier: "row" })));
   }
   // #243: drag to reorder, the spaces mod's mechanics. A left press marks the row; moving over a row of the same machine makes it the drop
   // target; the release on another row moves the pressed space there (space.move with the target's place in the host's full list), on the
@@ -7969,7 +7971,7 @@ export default class Inbox extends View {
     const rows = this.spRows(f);
     return [
       div().flex_none().h(1).mx(6).my(4).bg(t.border),
-      h_flex().flex_none().justify_center().child(this.iconBtn(t, "sp-add", ICON("plus"), "새 스페이스 만들기", (c) => { this.spaceNew(); c.notify(); }, { box: 26, size: 14 })),
+      h_flex().flex_none().justify_center().child(this.iconBtn(t, "sp-add", ICON("plus"), "새 스페이스 만들기", (c) => { this.spaceNew(); c.notify(); }, { tier: "bar" })),
       ...rows.map((r) => this.spWithMenu(t, r, this.spCell(t, r), true)),
     ];
   }
@@ -8559,7 +8561,7 @@ export default class Inbox extends View {
     const items = channelMenuItems(ch, { live: st.live, canArchive: Boolean(v.tabs.find((x) => x.id === ch.po)?.canArchive) });
     const act = { edit: (c) => this.openChEdit(ch, c), archive: (c) => this.chArchive(ch, true, c), restore: (c) => this.chArchive(ch, false, c), delete: (c) => this.openChDel(ch, c) };
     const ico = { edit: "edit", archive: "archive", restore: "restore", delete: "trash" };
-    const mark = (it, c) => svg(OWN(ico[it.id] ?? "more")).size(fz(14)).text_color(c).flex_none();
+    const mark = (it, c) => svg(OWN(ico[it.id] ?? "more")).size(fz(ICON_TIER.row.size)).text_color(c).flex_none();
     return v_flex().id(`ch-menu-${ch.id}`).flex_none().mx(6).p(4).gap(1).rounded(8).bg(t.popover ?? t.raised).border(1).border_color(t.border).shadow_md()
       .on_mouse_down("left", stop).on_mouse_down_out((_e, c) => this.closeChMenu(c, ch.id))
       .children(items.map((it) => it.disabled
@@ -8745,11 +8747,14 @@ export default class Inbox extends View {
     return look.cursor_pointer().on_click((_e, cx) => onClick(cx)).when(Boolean(o.tip), (el) => el.tooltip(o.tip)).child(label);
   }
 
-  // A small square icon button (ghost): `path` is an svg (OWN(...) or ICON(...)), `tip` its tooltip. o.size is the icon's size, o.color its color, o.on keeps the hover fill.
+  // A square icon button (ghost): `path` is an svg (OWN(...) or ICON(...)), `tip` its tooltip. o.tier is its size (ICON_TIER: "bar" by default,
+  // "row" inside a message or list row, "chip" inside a chip), o.color its color, o.on keeps the hover fill. #263: every icon button takes one of
+  // these sizes, so they are the same size app-wide; there is no per-button box or icon size.
   iconBtn(t, id, path, tip, onClick, o = {}) {
-    return div().id(id).flex_none().size(fz(o.box ?? 24)).rounded(6).flex().items_center().justify_center().cursor_pointer().on_mouse_down("left", stop)
+    const k = ICON_TIER[o.tier] ?? ICON_TIER.bar;
+    return div().id(id).flex_none().size(fz(k.box)).rounded(6).flex().items_center().justify_center().cursor_pointer().on_mouse_down("left", stop)
       .when(Boolean(o.on), (el) => el.bg(t.hover)).hover((s) => s.bg(t.hover)).on_click((_e, cx) => onClick(cx)).tooltip(tip)
-      .child(svg(path).size(fz(o.size ?? 14)).text_color(o.color ?? t.muted).flex_none());
+      .child(svg(path).size(fz(k.size)).text_color(o.color ?? t.muted).flex_none());
   }
 
   tag(t, text, color) {
@@ -8954,12 +8959,11 @@ export default class Inbox extends View {
   sideTools(t, id, text, ms, lead = "", rxe = null) {
     const key = `bc-${id}`;
     const done = this.copied === key;
-    return h_flex().flex_none().gap(2).items_center().h(fz(24))
+    return h_flex().flex_none().gap(2).items_center().h(fz(ICON_TIER.row.box))
       .child(div().flex_none().text_size(fz(10.5)).text_color(t.dim).child(ms ? clock(ms) : ""))
-      .when(Boolean(rxe) && !this.compact, (el) => el.child(div().id(`rxo-${id}`).flex_none().size(fz(22)).rounded(6).flex().items_center().justify_center().cursor_pointer().text_size(fz(13)).text_color(t.dim)
-        .on_mouse_down("left", stop).hover((s) => s.bg(t.hover).text_color(t.foreground)).on_click((_e, c) => this.rxOpen(rxe, c)).tooltip("반응 달기(이 데스크에만 보입니다. 세션에는 보내지 않습니다)").child("☺")))
-      .when(Boolean(lead) && !this.compact, (el) => el.child(this.iconBtn(t, `bt-${id}`, OWN("message"), "이 리더의 스레드 열기", (c) => this.openThread(lead, c), { box: 22, size: 13, color: t.dim })))
-      .when(Boolean(text) && !this.compact, (el) => el.child(this.iconBtn(t, key, done ? OWN("check") : OWN("copy"), done ? "복사됨" : "이 메시지의 글 전체를 클립보드에 복사합니다", (cx) => this.copy(key, unwrapTags(text), cx), { box: 22, size: 13, color: done ? t.working : t.dim })));
+      .when(Boolean(rxe) && !this.compact, (el) => el.child(this.iconBtn(t, `rxo-${id}`, OWN("smile"), "반응 달기(이 데스크에만 보입니다. 세션에는 보내지 않습니다)", (c) => this.rxOpen(rxe, c), { tier: "row", color: t.dim }))) // #263: a line icon like the others, not a small "☺" glyph
+      .when(Boolean(lead) && !this.compact, (el) => el.child(this.iconBtn(t, `bt-${id}`, OWN("message"), "이 리더의 스레드 열기", (c) => this.openThread(lead, c), { tier: "row", color: t.dim })))
+      .when(Boolean(text) && !this.compact, (el) => el.child(this.iconBtn(t, key, done ? OWN("check") : OWN("copy"), done ? "복사됨" : "이 메시지의 글 전체를 클립보드에 복사합니다", (cx) => this.copy(key, unwrapTags(text), cx), { tier: "row", color: done ? t.working : t.dim })));
   }
 
   // #225: the round avatar of a message row (a leader's tint, the PO, "나") and the gutter width every row keeps (follow-up rows leave it empty).
@@ -9357,7 +9361,7 @@ export default class Inbox extends View {
             .child(div().flex_none().font_semibold().text_color(tint(t, lead)).child(shortName(lead)))
             .child(div().min_w(0).truncate().text_color(t.dim).child(state))))
         .child(this.button(t, "thread-peek", "들여다보기", () => this.peek(s), { tip: "그 리더 터미널 들여다보기", disabled: term ? "" : "그 리더 터미널이 지금 없습니다." }))
-        .when(side, (el) => el.child(this.iconBtn(t, "thread-back", OWN("close"), "스레드 닫기", (c) => this.closeThread(c), { box: 26, size: 14 }))))
+        .when(side, (el) => el.child(this.iconBtn(t, "thread-back", OWN("close"), "스레드 닫기", (c) => this.closeThread(c), { tier: "bar" }))))
       .child(v_flex().id("thread-items").flex_1().min_h(0).overflow_y_scrollbar().pb(10).when(Boolean(this.tscroll), (el) => el.track_scroll(this.tscroll))
         .children(items.length ? [...trows, div().id("thread-end").flex_none().h(1)] : [div().id("thread-empty").px(14).pt(14).text_size(fz(12)).text_color(t.dim).child("이 리더의 글이 아직 없습니다.")]))
       // the addressed leader as a fixed chip (not removable) in the composer's toolbar: a send goes straight into its terminal (#226; no row of its own)
@@ -9406,7 +9410,7 @@ export default class Inbox extends View {
       ? h_flex().id("thread-to-chip").flex_none().h(fz(20)).pl(8).pr(2).gap(2).rounded(10).bg(tint(t, to) + "26").items_center().text_size(fz(11)).font_semibold().text_color(tint(t, to))
         .tooltip(`여기서 보낸 글은 ${shortName(to)}의 터미널로 바로 들어갑니다. x를 누르면 중재자에게 보냅니다.`)
         .child(div().flex_none().child(`@${shortName(to)}`))
-        .child(this.iconBtn(t, "thread-to-x", OWN("close"), "중재자에게 보내기로 바꾸기", (c) => { this.nav = { ...this.nav, threadLead: "" }; c.notify(); }, { box: 16, size: 10, color: tint(t, to) }))
+        .child(this.iconBtn(t, "thread-to-x", OWN("close"), "중재자에게 보내기로 바꾸기", (c) => { this.nav = { ...this.nav, threadLead: "" }; c.notify(); }, { tier: "chip", color: tint(t, to) }))
       : div().id("thread-to-chip").flex_none().h(fz(20)).px(8).rounded(10).bg(t.working + "26").flex().items_center().text_size(fz(11)).font_semibold().text_color(t.working)
         .tooltip("여기서 보낸 글은 이 방의 중재자에게 갑니다. @리더를 적으면 그 리더에게 바로 갑니다.").child("중재자");
     return v_flex().id("thread-view").flex_1().min_h(0).min_w(0)
@@ -9418,7 +9422,7 @@ export default class Inbox extends View {
           .child(div().min_w(0).truncate().text_size(fz(12.5)).font_semibold().text_color(t.foreground).child(`스레드${chName ? ` · #${chName}` : ""}`))
           .child(div().min_w(0).truncate().text_size(fz(10.5)).text_color(t.muted).child(title)))
         .when(Boolean(s), (el) => el.child(this.button(t, "thread-peek", "들여다보기", () => this.peek(s), { tip: "그 리더 터미널 들여다보기", disabled: term ? "" : "그 리더 터미널이 지금 없습니다." })))
-        .when(side, (el) => el.child(this.iconBtn(t, "thread-back", OWN("close"), "스레드 닫기", (c) => this.closeThread(c), { box: 26, size: 14 }))))
+        .when(side, (el) => el.child(this.iconBtn(t, "thread-back", OWN("close"), "스레드 닫기", (c) => this.closeThread(c), { tier: "bar" }))))
       .child(v_flex().id("thread-items").flex_1().min_h(0).overflow_y_scrollbar().pb(10).when(Boolean(this.tscroll), (el) => el.track_scroll(this.tscroll))
         .children(trows.length ? [...trows, div().id("thread-end").flex_none().h(1)] : [div().id("thread-empty").px(14).pt(14).text_size(fz(12)).text_color(t.dim).child("이 스레드의 글이 아직 없습니다.")]))
       .child(this.chatBox(t, v, chip)); // #226: the composer only: the addressee chip sits in its toolbar (no 받는 대상 row, no 멈추기 row)
@@ -9926,7 +9930,7 @@ export default class Inbox extends View {
         .when(!this.windowed && waiting > 0, (el) => el.child(this.tag(t, `대기 ${waiting}`, "blocked")))
         .child(div().id("inbox-refresh").p(3).rounded(5).text_color(t.dim).hover((s) => s.bg(t.hover).text_color(t.foreground))
           .on_mouse_down("left", stop).on_click((_e, c) => { this.gen++; this.busy = false; this.remoteRestore(c, true); this.load(c); }).tooltip("새로고침")
-          .child(this.busy ? svg(ICON("spinner")).size(13).spin(900) : div().text_size(fz(14)).child("↻"))))
+          .child(this.busy ? svg(ICON("spinner")).size(fz(ICON_TIER.row.size)).spin(900) : div().text_size(fz(ICON_TIER.row.size)).child("↻"))))
       .child(h_flex().gap(8).items_center()
         .child(div().text_size(fz(11)).text_color(t.dim).child(this.data ? ago(this.data.at) : ""))
         .when(!this.paned, (el) => el.child(this.button(t, "inbox-beside", "옆에 열기", (c) => { this.openBeside(); c.notify(); }, { tip: "리더 옆 창(페인)으로 엽니다. 리더가 없으면 지금 터미널 옆, 이 탭에 이미 있으면 그쪽으로 갑니다" })))
@@ -9934,7 +9938,7 @@ export default class Inbox extends View {
         .when(!this.windowed && !this.mained, (el) => el.child(this.button(t, "inbox-open", "창 열기", (c) => { this.openWindow(); c.notify(); }, { tip: "대화 화면 창을 엽니다" })))
         .when(this.windowed, (el) => el.child(div().id("inbox-close").p(4).rounded(5).text_color(t.dim).cursor_pointer().hover((x) => x.bg(t.hover).text_color(t.foreground))
           .on_mouse_down("left", stop).on_click((_e, c) => { try { closeOverlay(safeProps().overlay); } catch {} c.notify(); }).tooltip("닫기")
-          .child(svg("mods/pane/close.svg").size(13)))));
+          .child(svg("mods/pane/close.svg").size(fz(ICON_TIER.row.size))))));
   }
 
   // #204: a 자세히/접기 click: the row is about to change height on purpose, so neither the size re-anchor nor the 250ms poll may pull the view to the end
