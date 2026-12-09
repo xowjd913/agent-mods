@@ -49,7 +49,7 @@ test("swapDraft와 함께: 떠난 자리는 표가 생기고 돌아오면 사라
   assert.equal(I.roomDraftKept(r.map, "po1", "po1"), false);
 });
 test("main.js와 inbox.cjs의 도우미가 같다", () => {
-  const pick = (s) => grab(s, "const draftTyped", "const roomDraftKept") + s.slice(s.indexOf("const roomDraftKept"), s.indexOf("\n", s.indexOf("const roomDraftKept")));
+  const pick = (s) => grab(s, "const draftTyped", "const draftSpots") + s.slice(s.indexOf("const draftSpots"), s.indexOf("\n", s.indexOf("const draftSpots")));
   assert.equal(pick(MAIN), pick(CJS));
 });
 test("배선: 내 글 아래 줄·스레드 줄·받은함 줄·사이드바가 표를 그린다", () => {
@@ -93,4 +93,24 @@ test("#281 syncRoom: 스레드 초안 키를 draftThreadKey로 만들고 예전 
   const s = grab(MAIN, "  syncRoom(pick) {", "    if (pick === this.draftRoom) return;");
   assert.match(s, /pick = draftThreadKey\(pick, th\)/);
   assert.match(s, /m\.set\(pick, m\.get\(old\)\); m\.delete\(old\)/);
+});
+
+test("#285 draftSpots: 채널의 어디에 초안이 있는지 (메인 입력창은 \"\")", () => {
+  const m = new Map([["po1", { text: "메인" }], [T("po1", "1796-x"), { text: "답" }], [T("po1", "lead-a"), { text: "  " }], [T("po2", "y"), { text: "다른 방" }], [T("po1", "lead-b"), { text: "리더" }]]);
+  assert.deepEqual(I.draftSpots(m, "z", "po1"), ["", "1796-x", "lead-b"]);
+  assert.deepEqual(I.draftSpots(m, "po1", "po1"), ["1796-x", "lead-b"]); // the box on screen is not listed
+  assert.deepEqual(I.draftSpots(m, T("po1", "1796-x"), "po1"), ["", "lead-b"]);
+  assert.deepEqual(I.draftSpots(m, "z", null), []);
+  assert.deepEqual(I.draftSpots(m, "z", "po3"), []);
+});
+test("#285 draftBar: 입력창 위에 초안 자리를 보여 주고 누르면 그 자리로 간다", () => {
+  const bar = grab(MAIN, "  draftBar(t, v) {", "  dropDraft(key, cx) {");
+  assert.match(bar, /draftSpots\(this\.roomDrafts, this\.draftRoom, v\?\.pick\)/);
+  assert.match(bar, /this\.jumpToCard\(root, c\)/);
+  assert.match(bar, /this\.openThread\(th, c\)/);
+  assert.match(bar, /this\.closeThread\(c\)/);
+  assert.match(bar, /this\.dropDraft\(/);
+  const box = grab(MAIN, "  chatBox(t, v, to = null) {", "\n  }\n");
+  assert.match(box, /const dbar = none \? null : this\.draftBar\(t, v\)/);
+  assert.match(box, /el\.child\(dbar\)/);
 });
