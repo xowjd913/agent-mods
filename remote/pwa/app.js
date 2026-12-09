@@ -4,7 +4,7 @@ import { Channel, importKey, randomId, ROOM_RE, KEY_RE } from "./crypto.js";
 import { pairSays, reactModel, workLabel, stepLine, subLine, untag, mentionOf, mentionAt, decisionHints, poRecommend, noticeText, foldRuns, foldLabel,
   mentionPills, chatPills, pillRepo, pillRepos, PILL_BOT, cleanScreen, cleanPrompt, optionText, imgNameOf, imgPart, enterable, ENTER_TTL_MS,
   TWRITE_MAX, TWRITE_KEYBAR, twriteLen, twriteMsg, cleanTwriteAck,
-  isTab, shortcuts, firstUnread, ACT_FILTERS, activityPick, searchHits, hitParts } from "./chat.js";
+  isTab, shortcuts, firstUnread, ACT_FILTERS, activityPick, searchHits, hitParts, cleanSearch, mergeHits } from "./chat.js";
 
 // ---- small helpers ----------------------------------------------------------------------------------------------------------
 const $ = (id) => document.getElementById(id);
@@ -56,9 +56,10 @@ const PLAIN_TITLE = /^(결정 필요|확인 요청|최종 확인 요청|완료|�
 // Global keys: the pairing list and the active room. Per-desktop data lives under "<key>:<room>".
 const K = { pairs: "herdr-remote-pairs", active: "herdr-remote-active", hide: "herdr-remote-install-hidden",
   recs: "herdr-remote-recs", mine: "herdr-remote-mine", seen: "herdr-remote-seen", meta: "herdr-remote-meta", first: "herdr-remote-first", myrx: "herdr-remote-myrx", rxsync: "herdr-remote-rxsync",
-  fold: "herdr-remote-fold" }; // #289 home sections the person folded {key: 1}
+  fold: "herdr-remote-fold", // #289 home sections the person folded {key: 1}
+  draft: "herdr-remote-draft", deskmine: "herdr-remote-deskmine" }; // #289 unsent text {conversation key: text}; direct messages typed at the desk
 const OLD_PAIR = "herdr-remote"; // the single pairing of earlier versions
-const PER = ["recs", "mine", "seen", "meta", "first", "myrx", "rxsync", "fold"];
+const PER = ["recs", "mine", "seen", "meta", "first", "myrx", "rxsync", "fold", "draft", "deskmine"];
 // The person's own emoji (the desk's REACT_SET, inbox main.js): set from a long press on a bubble or a card, kept on the desk.
 const REACT_SET = ["👍", "✅", "❌", "👀", "❤️", "🎉", "🙏"];
 const RX_K = /^[\x21-\x7e]{1,80}$/;
@@ -102,7 +103,7 @@ function label(d) {
 
 function makeDesk(p) {
   const d = {
-    p, r: p.r, recs: [], keys: new Map(), draft: {},
+    p, r: p.r, recs: [], keys: new Map(), draft: cleanDrafts(load(`${K.draft}:${p.r}`, {})), deskmine: cleanDeskMine(load(`${K.deskmine}:${p.r}`, [])),
     meta: load(`${K.meta}:${p.r}`, { channels: [], roster: {} }), mine: load(`${K.mine}:${p.r}`, []), seen: load(`${K.seen}:${p.r}`, {}), first: load(`${K.first}:${p.r}`, 0),
     // the person's own emoji {rx key: [emoji]} as the desk last said, and the taps it has not acknowledged yet (id -> {k, e, on})
     myrx: cleanRx(load(`${K.myrx}:${p.r}`, {})), rxPend: new Map(), fold: load(`${K.fold}:${p.r}`, {}),
@@ -122,6 +123,30 @@ function makeDesk(p) {
   return d;
 }
 
+// #289 drafts survive a reload: {"ch:<id>" | "ag:<leader>": text}, per desktop, at most DRAFT_KEYS conversations of DRAFT_LEN characters.
+const DRAFT_KEYS = 50, DRAFT_LEN = 8000, DRAFT_K = /^(ch|ag):[^\s]{1,80}$/;
+function cleanDrafts(o) {
+  if (!o || typeof o !== "object" || Array.isArray(o)) return {};
+  return Object.fromEntries(Object.entries(o).filter(([k, v]) => DRAFT_K.test(k) && typeof v === "string" && v.trim()).slice(-DRAFT_KEYS).map(([k, v]) => [k, v.slice(0, DRAFT_LEN)]));
+}
+function setDraft(d, k, v) {
+  if (!d || d.closed || !k) return;
+  const t = String(v ?? "");
+  if ((d.draft[k] ?? "") === t) return;
+  if (t.trim()) { delete d.draft[k]; d.draft[k] = t.slice(0, DRAFT_LEN); } else delete d.draft[k]; // re-added last: the newest stay when capped
+  clearTimeout(d.draftT);
+  d.draftT = setTimeout(() => { if (!d.closed) save(dk(d, "draft"), cleanDrafts(d.draft)); }, 400);
+}
+// #289 direct messages the person typed at the desk ({t:"deskmine"}): only known fields; shown as sent bubbles "데스크톱에서".
+const DESK_ID = /^[A-Za-z0-9_-]{1,40}$/, AGENT_RE = /^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/;
+const DESK_STATUS = { sending: "보내는 중", opening: "보내는 중", sent: "전달됨", noenter: "Enter 안 눌림", held: "붙여 넣기만 함", gone: "보내지 못함", nopane: "보내지 못함", failed: "보내지 못함" };
+function cleanDeskMine(list) {
+  if (!Array.isArray(list)) return [];
+  return list.slice(-100).filter((x) => x && DESK_ID.test(String(x.id ?? "")) && AGENT_RE.test(String(x.to ?? "")) && typeof x.text === "string" && Number.isFinite(x.ms))
+    .map((x) => ({ id: x.id, ms: x.ms, text: x.text.slice(0, 4000), to: x.to, status: typeof x.status === "string" && x.status in DESK_STATUS ? x.status : "sent" }));
+}
+// A desk record as a mineRow message: sid gives its emoji key m:<id> (the desk's own key for the record).
+const deskMsg = (x) => ({ text: x.text, at: x.ms, status: DESK_STATUS[x.status], failed: ["gone", "nopane", "failed"].includes(x.status), from: "데스크톱에서", sid: x.id, key: `ag:${x.to}`, desk: true });
 // the body length is capped at what persistSoon keeps, so a long record read back from storage matches the same record sent again
 const recKey = (r) => `${r.agent}|${r.ts}|${r.kind}|${r.pid ?? ""}|${r.to ?? ""}|${(r.title ?? "").length}|${Math.min((r.body ?? "").length, 4000)}|${r.op ?? ""}${r.emoji ?? ""}`;
 // older: records the person asked for with 이전 기록 더 보기 (#289): the cap grows for them (at most REC_CAP_MAX) and a record trimmed before comes back.
@@ -225,7 +250,15 @@ function reactions(d, D, reacts) {
     else if (m.to?.direct && m.to.agent) msgs.push({ id: m, at: m.at, actor: m.to.agent });
     else if (m.key.startsWith("ch:") && !mineMatched(D, m)) { const c = D.channels.get(m.key.slice(3)); if (c) msgs.push({ id: m, at: m.at, actor: `po:${c.hub}` }); }
   }
+  for (const x of d.deskmine ?? []) if (x.status === "sent") msgs.push({ id: deskMsgOf(d, x), at: x.ms, actor: x.to });
   return reactModel(msgs, reacts, lastReply, d.live ?? {});
+}
+// one object per desk record per desktop, so reactions and rows refer to the same message across renders
+const deskMsgs = new WeakMap();
+function deskMsgOf(d, x) {
+  let m = deskMsgs.get(x);
+  if (!m) deskMsgs.set(x, (m = deskMsg(x)));
+  return m;
 }
 // A channel message from this phone that the hub already wrote back as its own "me" line.
 function mineMatched(D, m) {
@@ -245,7 +278,14 @@ function appBadge() {
 }
 const statusOf = (name) => A.meta.roster?.[name] ?? "";
 const seenAt = (key, d = A) => Math.max(d.seen[key] ?? 0, d.first);
-function markSeen(key) { A.seen[key] = Date.now(); save(dk(A, "seen"), A.seen); }
+// #289 the bridge keeps what was read for the other phones of this desk (remote/seen.json); at most one post per conversation per 5 s.
+const seenPosted = new Map();
+function markSeen(key) {
+  const at = Date.now();
+  A.seen[key] = at; save(dk(A, "seen"), A.seen);
+  const pk = `${A.r}|${key}`;
+  if (A.linked && A.desk && at - (seenPosted.get(pk) ?? 0) > 5000) { seenPosted.set(pk, at); post(A, { t: "seen", k: key, at }).catch(() => {}); }
+}
 // an answered mark or a raw 자동 전달 is no reply: never unread, never a leader's last word (the desk's isAuto)
 const isNote = (r) => r.kind === "answered" || r.kind === "auto";
 const unreadLeader = (L, d = A) => L.recs.filter((r) => r.at > seenAt(`ag:${L.name}`, d) && !isNote(r)).length;
@@ -962,7 +1002,8 @@ function activityView(D) {
   })));
   return box;
 }
-// 검색 tab: the records this phone holds (leaders' reports, channel lines, what it sent). The desk's older history is not searched.
+// 검색 tab: while the desktop is connected the bridge searches every inbox file ({t:"search"}) and this phone adds what it sent;
+// offline, the records this phone holds (leaders' reports, channel lines, what it sent).
 function searchItems(D) {
   const out = [];
   for (const L of D.leaders.values()) for (const r of L.recs) if (!isNote(r)) {
@@ -977,6 +1018,7 @@ function searchItems(D) {
     out.push({ at: m.at, text: m.text, who: "나", av: "", where: ch ? D.channels.get(m.key.slice(3))?.name : short(m.key.slice(3)),
       v: ch ? { type: "chan", id: m.key.slice(3) } : { type: "lead", name: m.key.slice(3) } });
   }
+  for (const x of A.deskmine) out.push({ at: x.ms, text: x.text, who: "나", av: "", where: short(x.to), v: { type: "lead", name: x.to } });
   return out;
 }
 const SEARCH_MAX = 50;
@@ -991,12 +1033,54 @@ function searchView(D) {
   box.dataset.view = "search";
   return box;
 }
+// The desk's answer for the words on screen: {r: room, q, st: "wait" | "ok" | "fail", list, cut}. One request per words (debounced).
+let srch = null, srchT = null;
+function deskSearch(q) {
+  const d = A;
+  if (srch?.r === d.r && srch.q === q) return srch;
+  srch = { r: d.r, q, st: "wait", list: [], cut: false };
+  const mine = srch;
+  clearTimeout(srchT);
+  srchT = setTimeout(async () => {
+    if (srch !== mine) return;
+    const id = randomId(6);
+    try {
+      const m = await request(d, { t: "search", id, q }, "search", id, 20000);
+      if (srch !== mine) return;
+      Object.assign(mine, m.ok ? { st: "ok", list: cleanSearch(m.list), cut: m.cut === true } : { st: "fail", msg: typeof m.msg === "string" ? m.msg.slice(0, 80) : "" });
+    } catch { if (srch === mine) mine.st = "fail"; }
+    if (srch === mine && A === d && S.view.type === "search") { const res = $("main").querySelector(".srch .results"); if (res) fillSearch(res, derive()); }
+  }, 350);
+  return srch;
+}
+// A desk hit as a search row: a leader's report opens that leader; a channel line its channel (when this phone knows the channel).
+function srvItems(D, list) {
+  const out = [];
+  for (const x of list) {
+    if (x.file === "po") {
+      const hub = x.agent.slice(3), c = [...D.channels.values()].find((y) => y.hub === hub);
+      if (!c) continue;
+      out.push({ at: x.at, text: x.snip, who: x.kind === "me" ? "나" : "중재자", av: x.kind === "me" ? "" : "중재자", where: c.name, v: { type: "chan", id: c.id } });
+    } else out.push({ at: x.at, text: x.snip, who: short(x.agent), av: x.agent, kind: x.kind, v: { type: "lead", name: x.agent } });
+  }
+  return out;
+}
 function fillSearch(res, D) {
   const q = S.q.trim();
-  if (!q) { res.replaceChildren(h("div", "empty", "리더 보고와 채널 대화에서 찾습니다", h("div", "hint", "이 폰에 받아 둔 기록만 검색됩니다"))); return; }
-  const hits = searchHits(searchItems(D), q, SEARCH_MAX);
-  if (!hits.length) { res.replaceChildren(h("div", "empty", `‘${q.slice(0, 40)}’에 맞는 메시지가 없습니다`)); return; }
-  res.replaceChildren(h("div", "sec", `결과 ${hits.length}${hits.length === SEARCH_MAX ? "+" : ""}개`), h("div", "list", ...hits.map((x) => {
+  const online = A.linked && A.desk;
+  if (!q) { res.replaceChildren(h("div", "empty", "리더 보고와 채널 대화에서 찾습니다", h("div", "hint", online ? "데스크톱의 기록 전체에서 찾습니다" : "데스크톱이 연결돼 있지 않아 이 폰에 받아 둔 기록만 검색됩니다"))); return; }
+  const local = searchHits(searchItems(D), q, SEARCH_MAX);
+  let hits = local, note = online ? "" : "오프라인: 이 폰에 받아 둔 기록만 검색했습니다", more = hits.length === SEARCH_MAX;
+  if (online && q.length <= 100) {
+    const r = deskSearch(q);
+    if (r.st === "ok") {
+      const own = searchHits(searchItems(D).filter((x) => x.who === "나"), q, SEARCH_MAX);
+      hits = mergeHits(srvItems(D, r.list), own, SEARCH_MAX); more = r.cut || hits.length === SEARCH_MAX;
+    } else note = r.st === "wait" ? "데스크톱 기록 검색 중…" : `데스크톱 검색 실패${r.msg ? `: ${r.msg}` : ""} — 이 폰에 받아 둔 기록만 보여 줍니다`;
+  }
+  const hint = note ? h("div", "hint", note) : null;
+  if (!hits.length) { res.replaceChildren(h("div", "empty", `‘${q.slice(0, 40)}’에 맞는 메시지가 없습니다`, hint)); return; }
+  res.replaceChildren(h("div", "sec", `결과 ${hits.length}${more ? "+" : ""}개`), ...(hint ? [hint] : []), h("div", "list", ...hits.map((x) => {
     const row = h("button", "arow", x.av ? avatar(x.av, "sm") : h("span", "av sm me", "나"), h("div", "col",
       h("div", "top", h("b", "", x.who), x.kind ? pill(x.kind) : null, h("time", "", ago(x.at))),
       h("div", "pre hit", ...hitParts(x.text, q).map(([t, on]) => (on ? h("mark", "", t) : t))),
@@ -1018,7 +1102,7 @@ function composeSheet() {
     L.chan ? h("span", "st", `# ${D.channels.get(L.chan)?.name ?? L.chan}`) : null), () => open({ type: "lead", name: L.name })));
   if (!chans.length && !now.length) sh.append(h("div", "cinfo", h("p", "", "아직 보낼 곳이 없습니다. 데스크톱에서 채널이나 리더가 생기면 여기에 나타납니다.")));
 }
-// 초안 card: the conversations with unsent text (kept in memory only while the app is open).
+// 초안 card: the conversations with unsent text (kept in this phone's storage per desktop, cleared on send).
 function draftSheet(D) {
   const { sh, item } = sheet();
   sh.append(h("div", "shead", "보내지 않은 초안"));
@@ -1222,6 +1306,7 @@ function leadView(D, name) {
     if (fw.size) for (const r of hub) if (r.kind === "me" && !r.hc && fw.has(r.pid)) items.push({ at: r.at, by: "me", node: (hd) => mineRow({ text: r.body, at: r.at, rx: r.rx, from: "채널에서" }, hd, rxRow(D, r)) });
   }
   for (const m of A.mine.filter((x) => x.key === `ag:${name}`)) items.push({ at: m.at, by: "me", node: (hd) => mineRow(m, hd, rxRow(D, m)) });
+  for (const x of A.deskmine.filter((y) => y.to === name)) { const m = deskMsgOf(A, x); items.push({ at: m.at, by: "me", node: (hd) => mineRow(m, hd, rxRow(D, m)) }); }
   // what the 중재자 answered to this leader's messages (kept out of the channel, like the desk)
   for (const s of D.hcSays.get(name) ?? []) items.push({ at: s.at, by: "po", node: (hd) => msgRow({ who: "중재자", label: "중재자", at: s.at, body: s.body, rk: rxKeyOf(s), rxEl: rxRow(D, s, rxKeyOf(s), true) }, hd) });
   const tl = h("div", "tl", ...timeline(foldItems(items)));
@@ -1375,7 +1460,7 @@ $("conn").onclick = () => {
 const viewKey = (v) => (v.type === "chan" ? `ch:${v.id}` : v.type === "lead" ? `ag:${v.name}` : "");
 function go(v, push = true) {
   const k = viewKey(S.view), nk = viewKey(v);
-  if (k) { A.draft[k] = text.value; markSeen(k); }
+  if (k) { setDraft(A, k, text.value); markSeen(k); }
   if (nk !== k) S.since = nk ? { k: nk, at: seenAt(nk) } : null; // taken before this visit marks it read
   S.view = v;
   if (push) history.pushState({ ...v, room: A.r }, "");
@@ -1451,7 +1536,7 @@ function markSeenSoon() { clearTimeout(seenT); seenT = setTimeout(() => { if (!i
 // ---- composer and attachments -----------------------------------------------------------------------------------------------
 const text = $("text");
 function grow() { if ($("composer").hidden) return; text.style.height = "auto"; text.style.height = Math.min(text.scrollHeight + 2, 140) + "px"; }
-text.addEventListener("input", () => { grow(); updateSend(); mentionMenu(); });
+text.addEventListener("input", () => { grow(); updateSend(); mentionMenu(); const k = A ? viewKey(S.view) : ""; if (k) setDraft(A, k, text.value); });
 // #289: in a channel, "@" opens a row of leaders above the composer; a tap puts "@<hc name> " in the text (the desk's @ menu).
 function knownLeaders(D = derive()) {
   const c = S.view.type === "chan" ? D.channels.get(S.view.id) : null;
@@ -1524,7 +1609,7 @@ async function send(target, raw, files) {
     files: files.map((x, i) => ({ name: x.f.name, image: Boolean(x.url), ...(thumbs[i] ? { thumb: thumbs[i] } : {}) })) };
   d.mine.push(m);
   if (d === A && target.key === viewKey(S.view)) { text.value = ""; grow(); }
-  delete d.draft[target.key];
+  setDraft(d, target.key, "");
   render(true);
   try { await deliver(d, m, files.map((x) => x.f)); } finally { for (const x of files) if (x.url) URL.revokeObjectURL(x.url); }
 }
@@ -1649,10 +1734,21 @@ function onDesk(d, m) {
     save(dk(d, "meta"), d.meta); touch(d);
   } else if (m?.t === "live") { d.live = cleanLive(m.live); touch(d); }
   else if (m?.t === "myreact") { d.myrx = cleanRx(m.map); for (const op of d.rxPend.values()) rxApply(d.myrx, op); save(dk(d, "myrx"), d.myrx); touch(d); }
+  else if (m?.t === "seen") { // #289 read marks of the desk and of this desk's other phones: kept when newer
+    let moved = false;
+    if (m.map && typeof m.map === "object") for (const [k, v] of Object.entries(m.map).slice(0, 1000)) {
+      if (!/^(ch|ag):[A-Za-z0-9._-]{1,64}$/.test(k) || !Number.isFinite(v) || v > Date.now() + 60000) continue;
+      if (v > (d.seen[k] ?? 0)) { d.seen[k] = v; moved = true; }
+    }
+    if (moved) { save(dk(d, "seen"), d.seen); touch(d); }
+  } else if (m?.t === "deskmine") {
+    const list = cleanDeskMine(m.list);
+    if (JSON.stringify(list) !== JSON.stringify(d.deskmine)) { d.deskmine = list; save(dk(d, "deskmine"), list); touch(d); }
+  }
   else if (m?.t === "reactack") { if (m.ok) d.rxPend.delete(m.id); else rxFail(d, m.id, typeof m.msg === "string" ? m.msg.slice(0, 80) : "거부됨"); }
   else if (m?.t === "ack" || m?.t === "fileack") d.waiters.get(`${m.t}:${m.t === "ack" ? m.id : m.fid}`)?.(m);
   // #289: the answers to the conversation-mode controls, matched by the request id this phone gave
-  else if (["stopack", "screen", "twriteack", "prompt", "pkeyack", "enterack", "older"].includes(m?.t) && typeof m.id === "string") d.waiters.get(`${m.t}:${m.id}`)?.(m);
+  else if (["stopack", "screen", "twriteack", "prompt", "pkeyack", "enterack", "older", "search"].includes(m?.t) && typeof m.id === "string") d.waiters.get(`${m.t}:${m.id}`)?.(m);
   else if (m?.t === "oldrecs") {
     // older records above what is on screen: keep the person's place (its distance from the bottom) in the next render
     const mn = $("main"), from = mn.scrollHeight - mn.scrollTop;
@@ -1765,7 +1861,7 @@ function switchTo(d) {
   nudgeUntil = 0;
   if (!d || d === A || d.closed) return;
   const k = A && !A.closed ? viewKey(S.view) : "";
-  if (k) { A.draft[k] = text.value; markSeen(k); }
+  if (k) { setDraft(A, k, text.value); markSeen(k); }
   closeReader();
   A = d; save(K.active, d.r);
   S.view = { type: "home" }; S.files = []; text.value = "";

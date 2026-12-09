@@ -377,7 +377,7 @@ export function cleanTwriteAck(m) {
 // The bottom tabs; any other view type is a conversation (back button, composer, no tab bar).
 export const TABS = ["home", "leaders", "activity", "search"];
 export const isTab = (t) => TABS.includes(t);
-// Home's shortcut cards from data the phone has: what waits for an answer, what is unread, and the unsent drafts (in memory only;
+// Home's shortcut cards from data the phone has: what waits for an answer, what is unread, and the unsent drafts (kept per desktop;
 // the card is left out when there is none, since nothing else backs it).
 export function shortcuts({ wait = 0, unread = 0, drafts = 0 } = {}) {
   const sub = (n) => (n > 0 ? `${n > 99 ? "99+" : n}개` : "없음");
@@ -404,6 +404,25 @@ export function searchHits(items, q, max = 50) {
   const ws = searchWords(q);
   if (!ws.length) return [];
   return items.filter((x) => { const t = String(x.text ?? "").toLowerCase(); return ws.every((w) => t.includes(w)); }).sort((a, b) => b.at - a.at).slice(0, max);
+}
+// #289 the bridge's 검색 answer ({t:"search", list}): only checked fields; at = the record's ms. Bad items are dropped.
+const SRCH_AGENT = /^(po:[a-z0-9-]{1,40}|[A-Za-z0-9][A-Za-z0-9._-]{0,63})$/;
+export function cleanSearch(list) {
+  if (!Array.isArray(list)) return [];
+  const out = [];
+  for (const x of list.slice(0, 50)) {
+    if (!x || typeof x !== "object" || !SRCH_AGENT.test(String(x.agent ?? "")) || (x.file !== "po" && x.file !== "agent") || (x.file === "po") !== String(x.agent).startsWith("po:")) continue;
+    const at = Date.parse(String(x.ts ?? ""));
+    if (!Number.isFinite(at) || typeof x.snip !== "string") continue;
+    out.push({ agent: x.agent, file: x.file, at, kind: typeof x.kind === "string" ? x.kind.slice(0, 16) : "", title: typeof x.title === "string" ? x.title.slice(0, 120) : "", snip: x.snip.slice(0, 400) });
+  }
+  return out;
+}
+// The desk's hits first, then this phone's own (what it sent, what the desk sent directly), one per time and sender; newest first, at most max.
+export function mergeHits(server, local, max = 50) {
+  const seen = new Set(), out = [];
+  for (const x of [...server, ...local]) { const k = `${x.at}|${x.who}`; if (seen.has(k)) continue; seen.add(k); out.push(x); }
+  return out.sort((a, b) => b.at - a.at).slice(0, max);
 }
 // A one-line window of text around the first hit, cut to about n characters, split into [piece, isHit] for bolding (no HTML).
 export function hitParts(text, q, n = 120) {

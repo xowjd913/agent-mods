@@ -499,7 +499,8 @@ const twriteAck = (id, r) => ({ t: "twriteack", id, ok: Boolean(r.ok), msg: Stri
 // OLDER_WIN windows, never more than `scan` bytes or `max` bytes of lines per call. A line longer than OLDER_LINE_MAX is skipped.
 // -> {list (oldest first), next: the byte offset to go on from (0: the file's start was reached)}, or null when the file is not a regular file.
 const OLDER_WIN = 256 * 1024, OLDER_SCAN = 4 << 20, OLDER_OUT = 400 * 1024, OLDER_LINE_MAX = 1 << 20;
-function readOlder(p, meta, { before = 0, off = 0, limit = 40, scan = OLDER_SCAN, max = OLDER_OUT } = {}) {
+// pick: an optional filter (검색); only the records it keeps count toward `limit` and `max`.
+function readOlder(p, meta, { before = 0, off = 0, limit = 40, scan = OLDER_SCAN, max = OLDER_OUT, pick = null } = {}) {
   let size;
   try { const st = fs.lstatSync(p); if (!st.isFile()) return null; size = st.size; } catch { return null; }
   const read = (from, to) => { const fd = fs.openSync(p, "r"); try { const b = Buffer.alloc(to - from); fs.readSync(fd, b, 0, b.length, from); return b; } finally { fs.closeSync(fd); } };
@@ -519,7 +520,7 @@ function readOlder(p, meta, { before = 0, off = 0, limit = 40, scan = OLDER_SCAN
       const [at, b] = lines[i];
       if (found.length >= limit || bytes >= max) { next = lines[i + 1][0]; break; }
       const r = b.length ? toRecord(meta, b.toString("utf8")) : null;
-      if (r && (!(before > 0) || tsMs(r.rec.ts) <= before)) { found.push(r); bytes += b.length; }
+      if (r && (!(before > 0) || tsMs(r.rec.ts) <= before) && (!pick || pick(r))) { found.push(r); bytes += b.length; }
       if (i === 0) next = at;
     }
     stop = next;
@@ -536,6 +537,41 @@ function olderOf(dir, m) {
   const r = readOlder(p, hub ? { hub: name } : { agent: name }, { before: Number(m.before) || 0, off: Number(m.off) || 0, limit: hub ? OLDER_LIMIT * 4 : OLDER_LIMIT });
   return r ? { ok: true, ...r } : { ok: false, msg: "기록 파일이 없습니다", list: [], next: 0 };
 }
+// 검색 (#289): the phone's words over every inbox file, read backward like readOlder (newest files first, SEARCH_FILE bytes per file and
+// SEARCH_SCAN in all), every word as a plain substring (case ignored; no pattern is ever built from the words). q: 1-100 characters after trim.
+// -> {ok, list: [{agent, file, ts, kind, title, snip}] newest first (at most `max`), cut: true when a byte cap stopped the scan} or {ok:false, msg}.
+const SEARCH_MAX = 50, SEARCH_FILE = 4 << 20, SEARCH_SCAN = 24 << 20, SEARCH_SNIP = 160;
+const searchWords = (q) => q.toLowerCase().split(/\s+/).filter(Boolean).slice(0, 8);
+function searchSnip(text, ws, n = SEARCH_SNIP) {
+  const t = String(text ?? "").replace(/\s+/g, " ").trim(), low = t.toLowerCase();
+  const first = ws.reduce((m, w) => { const i = low.indexOf(w); return i >= 0 && (m < 0 || i < m) ? i : m; }, -1);
+  const from = first > n / 3 ? first - Math.floor(n / 4) : 0;
+  const s = t.slice(from, from + n);
+  return `${from > 0 ? "…" : ""}${s}${from + n < t.length ? "…" : ""}`;
+}
+const searchText = (r) => (r.file === "po" ? ((r.rec.kind === "say" || (r.rec.kind === "me" && !r.rec.hc)) ? String(r.rec.body ?? "") : "")
+  : r.rec.kind === "react" ? "" : `${r.rec.title ?? ""}\n${r.rec.body ?? ""}`);
+function searchInbox(dir, q, { max = SEARCH_MAX, perFile = SEARCH_FILE, total = SEARCH_SCAN } = {}) {
+  q = typeof q === "string" ? q.trim() : "";
+  if (!q || q.length > 100) return { ok: false, msg: "검색어는 1~100자입니다", list: [] };
+  const ws = searchWords(q);
+  const files = new Tail(dir).list().map((f) => { try { const st = fs.lstatSync(f.p); return st.isFile() ? { ...f, at: st.mtimeMs, size: st.size } : null; } catch { return null; } })
+    .filter(Boolean).sort((a, b) => b.at - a.at);
+  const hits = []; let left = total, cut = false;
+  for (const f of files) {
+    if (left <= 0) { cut = true; break; }
+    const scan = Math.min(perFile, left);
+    const pick = (r) => { const t = searchText(r).toLowerCase(); return Boolean(t) && ws.every((w) => t.includes(w)); };
+    const r = readOlder(f.p, f.meta, { limit: max, scan, max: OLDER_OUT * 4, pick });
+    if (!r) continue;
+    left -= f.size - r.next;
+    if (r.next > 0) cut = true;
+    for (const x of r.list) hits.push({ agent: x.agent, file: x.file, ts: x.rec.ts, kind: x.rec.kind, title: String(x.rec.title ?? "").slice(0, 120), snip: searchSnip(x.file === "po" ? x.rec.body : `${x.rec.title ?? ""} ${x.rec.body ?? ""}`, ws) });
+  }
+  hits.sort((a, b) => tsMs(b.ts) - tsMs(a.ts));
+  return { ok: true, list: hits.slice(0, max), cut: cut || hits.length > max };
+}
+
 // 보고 속 사진 보기: one picture of the desk's picture folder by its file name (never a path): the name must be a plain file name, the file a regular
 // file right in that folder (after links are resolved), at most MAX_IMG_BYTES, and its first bytes a PNG / JPEG / GIF / WebP.
 const IMG_MIME = { ".png": "image/png", ".jpg": "image/jpeg", ".gif": "image/gif", ".webp": "image/webp" };
@@ -623,10 +659,71 @@ function readShared(home = appHome()) {
   let at = 0; try { at = fs.statSync(f).mtimeMs; } catch { return (shared_ = { at: 0, v: {} }).v; }
   if (at !== shared_.at) {
     const o = parseJson((() => { try { return fs.readFileSync(f, "utf8"); } catch { return ""; } })()) ?? {};
-    shared_ = { at, v: { [REACT_KEY]: o[REACT_KEY], [REACT_PHONE_KEY]: o[REACT_PHONE_KEY], [CHAT_KEY]: o[CHAT_KEY] } };
+    shared_ = { at, v: { [REACT_KEY]: o[REACT_KEY], [REACT_PHONE_KEY]: o[REACT_PHONE_KEY], [CHAT_KEY]: o[CHAT_KEY], [SEEN_KEY]: o[SEEN_KEY], [THREAD_SEEN_KEY]: o[THREAD_SEEN_KEY] } };
   }
   return shared_.v;
 }
+// ---- read state shared with the desk (#289) ------------------------------------------------------------------------------------
+// The desk keeps what the person read in shared.json: SEEN_KEY {<room>: ms} (a channel's room is its po) and THREAD_SEEN_KEY
+// {"<room>|<leader>": ms, "<room>|m:<key>": ms}. Only the desk writes that file, so the bridge reads it and never writes it. What the phone
+// read goes to the bridge's own <inbox>/remote/seen.json ({"ch:<id>" | "ag:<leader>": ms}), which only the bridge writes (tmp + rename, 0600);
+// another phone of the same desk gets both merged (max per key). The desk does not read seen.json (phone -> desk would need a desk change).
+const SEEN_KEY = "inbox.seen", THREAD_SEEN_KEY = "inbox.threadseen";
+const SEEN_K = /^(ch|ag):[A-Za-z0-9._-]{1,64}$/, SEEN_FILE_MAX = 500;
+const obj = (v) => (v && typeof v === "object" && !Array.isArray(v) ? v : {});
+function readSeenFile(dir) {
+  const o = obj(parseJson((() => { try { return fs.readFileSync(path.join(dir, "remote", "seen.json"), "utf8"); } catch { return ""; } })()));
+  const out = {};
+  for (const [k, v] of Object.entries(o)) if (SEEN_K.test(k) && Number.isFinite(v) && v > 0) out[k] = Math.floor(v);
+  return out;
+}
+// One phone's mark: k "ch:<channel id>" | "ag:<leader>", at its ms (not ahead of now by more than a minute). Kept when newer; the file holds
+// the SEEN_FILE_MAX newest keys. -> the file's map after the write, or null when refused or not written.
+function writeSeen(dir, k, at, now = Date.now()) {
+  if (typeof k !== "string" || !SEEN_K.test(k) || !Number.isFinite(at) || at <= 0 || at > now + 60000) return null;
+  const cur = readSeenFile(dir);
+  if ((cur[k] ?? 0) >= at) return cur;
+  cur[k] = Math.floor(at);
+  const keep = Object.fromEntries(Object.entries(cur).sort((a, b) => b[1] - a[1]).slice(0, SEEN_FILE_MAX));
+  try {
+    const d = path.join(dir, "remote"), f = path.join(d, "seen.json"), tmp = `${f}.${process.pid}.tmp`;
+    fs.mkdirSync(d, { recursive: true, mode: 0o700 });
+    fs.writeFileSync(tmp, JSON.stringify(keep), { mode: 0o600 });
+    fs.renameSync(tmp, f);
+    return keep;
+  } catch (e) { try { fs.unlinkSync(path.join(dir, "remote", `seen.json.${process.pid}.tmp`)); } catch {} logErr("seen:", e.message); return null; }
+}
+// {"ch:<id>" | "ag:<leader>": ms} for the phone: the desk's marks (a room's to each channel of that room, a leader's thread mark in any room
+// to that leader, the newest) with the phones' marks (own) laid on, max per key.
+function seenMap(sh, channels = [], own = {}) {
+  const out = {};
+  const put = (k, v) => { v = Number(v); if (SEEN_K.test(k) && Number.isFinite(v) && v > 0 && v > (out[k] ?? 0)) out[k] = Math.floor(v); };
+  for (const [room, ms] of Object.entries(obj(sh?.[SEEN_KEY]))) {
+    put(`ch:${room}`, ms);
+    for (const c of channels ?? []) if (c && c.po === room && c.id !== room) put(`ch:${c.id}`, ms);
+  }
+  for (const [k, ms] of Object.entries(obj(sh?.[THREAD_SEEN_KEY]))) {
+    const i = k.indexOf("|"), who = i < 0 ? "" : k.slice(i + 1);
+    if (who && !who.startsWith("m:") && SAFE_AGENT.test(who)) put(`ag:${who}`, ms);
+  }
+  for (const [k, ms] of Object.entries(obj(own))) put(k, ms);
+  return out;
+}
+// Direct messages the person typed at the desk (its CHAT_KEY records with direct: true), for the phone to show as its own sent bubbles
+// "데스크톱에서": the last DESK_DIRECT_MAX, only known fields. Channel messages are not here: they reach the phone as the hub's "me" lines.
+const DESK_DIRECT_MAX = 100;
+function deskDirect(sh, n = DESK_DIRECT_MAX) {
+  const l = Array.isArray(sh?.[CHAT_KEY]) ? sh[CHAT_KEY] : [];
+  const out = [];
+  for (const r of l) {
+    if (!r || r.direct !== true || typeof r.id !== "string" || !SAFE_ID.test(r.id) || !SAFE_AGENT.test(String(r.to ?? "")) || typeof r.text !== "string") continue;
+    const ms = Number(r.ms) || tsMs(r.ts);
+    if (!(ms > 0)) continue;
+    out.push({ id: r.id, ms, text: r.text.slice(0, TEXT_MAX), to: r.to, po: SAFE_HUB.test(String(r.po ?? "")) ? r.po : "", status: typeof r.status === "string" ? r.status.slice(0, 16) : "" });
+  }
+  return out.sort((a, b) => a.ms - b.ms).slice(-n);
+}
+
 // {k: [emoji]}: the desk's list with the phone's ops it has not applied yet (ms above its mark) laid on top, in ms order.
 function myReacts(sh, ops = []) {
   const out = desk().reactMine(sh?.[REACT_KEY]), mark = Number(sh?.[REACT_PHONE_KEY]) || 0;
@@ -824,6 +921,18 @@ async function run() {
     } catch (e) { logErr("react:", e.message); }
   };
   setInterval(() => reactTick(false), 2000).unref?.();
+  // Read state and the desk's direct messages: sent on connect / sync and whenever they change ({t:"seen", map}, {t:"deskmine", list}).
+  let seenSig = "", dmSig = "";
+  const deskTick = (force) => {
+    if (ws?.readyState !== 1) return;
+    try {
+      const sh = readShared(), map = seenMap(sh, channels, readSeenFile(dir)), list = deskDirect(sh);
+      const a = JSON.stringify(map), b = JSON.stringify(list);
+      if (force || a !== seenSig) { seenSig = a; send({ t: "seen", map }, false); }
+      if (force || b !== dmSig) { dmSig = b; send({ t: "deskmine", list }, false); }
+    } catch (e) { logErr("desk state:", e.message); }
+  };
+  setInterval(() => deskTick(false), 2000).unref?.();
 
   const onPhone = async (m) => {
     if (m?.t === "sync") {
@@ -831,12 +940,20 @@ async function run() {
       await refresh(true);
       liveTick(true);
       reactTick(true);
+      deskTick(true);
       for (const f of batches(recent.filter((r) => tsMs(r.rec.ts) > since))) send(f, false);
     } else if (m?.t === "react") {
       const op = appendRemoteReact(dir, { k: m.k, e: m.e, on: m.on });
       if (op) phoneOps.push(op);
       send({ t: "reactack", id: String(m.id ?? ""), ok: Boolean(op), ...(op ? {} : { msg: "반응을 저장하지 못했습니다" }) }, false);
       reactTick(false);
+    } else if (m?.t === "seen") {
+      if (writeSeen(dir, m.k, Number(m.at))) deskTick(false);
+    } else if (m?.t === "search") {
+      const id = String(m.id ?? "").slice(0, 40);
+      let r;
+      try { r = searchInbox(dir, m.q); } catch (e) { r = { ok: false, msg: String(e?.message ?? e).slice(0, 160), list: [] }; }
+      send({ t: "search", id, ok: r.ok, list: r.list, ...(r.cut ? { cut: true } : {}), ...(r.msg ? { msg: r.msg } : {}) }, false);
     } else if (m?.t === "file") {
       const res = uploads.add(m);
       if (res) { if (!res.ok) log(`file ${res.fid}: ${res.msg}`); send({ t: "fileack", ...res }, false); }
@@ -915,6 +1032,7 @@ async function run() {
       for (const { r, live } of pending.splice(0)) send({ t: "rec", ...r }, true, live && shouldNotify(r)); // a phone that connects later gets these from the relay's buffer
       refresh(true);
       reactTick(true); // the phone gets the person's emoji again after a reconnect
+      deskTick(true);
     };
     // Frames are opened one at a time in arrival order: decrypts run on a thread pool and may finish out of order, and the
     // channel's replay check (monotonic) would then drop the earlier frame. Handling is not awaited, so a slow reply does not hold up file chunks.
@@ -1028,7 +1146,7 @@ async function status(opts) {
 }
 
 module.exports = { appendRemoteReact, myReacts, rxOf, hubMeRx, readShared, Tail, State, Uploads, toRecord, liveState, stepOf, deliver, appendRemoteSent, configMoved, answerLine, loadNames, readChannels, readRoster, readLeaderNames, batches, cleanText, SAFE_TERM, SAFE_AGENT, CHUNK_MAX,
-  stripAnsi, screenLines, findTerm, phoneStop, phoneScreen, phonePrompt, phonePkey, phoneEnter, phoneTwrite, twriteAck, TWRITE_KEYS, readOlder, olderOf, readImage, imageFrames, rememberEnter,
+  stripAnsi, screenLines, findTerm, phoneStop, phoneScreen, phonePrompt, phonePkey, phoneEnter, phoneTwrite, twriteAck, TWRITE_KEYS, readOlder, olderOf, searchInbox, searchSnip, writeSeen, readSeenFile, seenMap, deskDirect, readImage, imageFrames, rememberEnter,
   shouldNotify, deskUrl, takeLock, releaseLock, lockHolder, plistXml, launchEnv, launchPaths, install, uninstall, status, LABEL };
 
 if (require.main === module) {
