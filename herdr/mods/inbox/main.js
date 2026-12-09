@@ -7297,10 +7297,10 @@ export default class Inbox extends View {
     const v = this.view();
     const terms = v.terms;
     if (v.tabs.find((x) => x.id === v.pick)?.off) { this.say(ROOM_OFF_HINT, true); c.notify(); return; } // #192: an off room takes no chat (its PO is gone)
-    const known = v.pick === PO_OTHER ? [] : terms.filter((t) => isAgentName(t?.name) && t.address).map((t) => t.name); // #226: any live leader can be named; one outside this room still goes straight to its own terminal
-    const mt = v.pick !== PO_OTHER && Boolean(th0) && this.nav?.threadKind === "m"; // #226: a message's thread: the reply goes to the chip's agent ("" = the 중재자) and joins that thread (re)
-    const th = v.pick === PO_OTHER ? "" : mt ? this.nav?.threadLead || "" : this.nav?.thread || ""; // #219: a send from an open leader thread is an "@<leader> text" line (the PO passes it on)
-    if (th0 && v.pick !== PO_OTHER && ((!th && !mt) || !this.threadInRoom(terms, v.pick))) { this.say("이 스레드는 지금 방의 것이 아니어서 닫혔습니다. 채널에서 다시 보내세요.", true); c.notify(); return; } // never "@<leader> ..." to another room's PO
+    const known = terms.filter((t) => isAgentName(t?.name) && t.address).map((t) => t.name); // #226: any live leader can be named; one outside this room still goes straight to its own terminal (#278: also in "중재자 모름", where a named leader is the only target)
+    const mt = Boolean(th0) && this.nav?.threadKind === "m"; // #226: a message's thread: the reply goes to the chip's agent ("" = the 중재자) and joins that thread (re)
+    const th = mt ? this.nav?.threadLead || "" : this.nav?.thread || ""; // #219: a send from an open leader thread is an "@<leader> text" line (the PO passes it on); #278: "중재자 모름" threads too
+    if (th0 && ((!th && !mt) || !this.threadInRoom(terms, v.pick))) { this.say("이 스레드는 지금 방의 것이 아니어서 닫혔습니다. 채널에서 다시 보내세요.", true); c.notify(); return; } // never "@<leader> ..." to another room's PO
     if (!th && !mt && this.tplSend?.(v, known, c)) return; // #224: "@<template> <task>" (no live leader of that name) starts a leader; nothing goes to the PO
     let p, cmdLine = false;
     let named = false;
