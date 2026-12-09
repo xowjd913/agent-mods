@@ -984,3 +984,75 @@ test("#329 hc runs without the starting terminal's identity", () => {
     assert.equal(env.HERDR_KEEP, "1");
   } finally { for (const k of Object.keys(process.env)) if (!(k in keep)) delete process.env[k]; Object.assign(process.env, keep); }
 });
+
+test("#324 poThreadLine: the desk's context line with the bubble's first 160 characters, then the reply; commands and empty go as typed", () => {
+  const line = bridge.poThreadLine("첫 줄\n  둘째   줄", "좋아 진행해");
+  assert.equal(line, '[Reply in the thread of your earlier message: "첫 줄 둘째 줄"]\n좋아 진행해');
+  const long = "가".repeat(200);
+  assert.equal(bridge.poThreadLine(long, "ok"), `[Reply in the thread of your earlier message: "${"가".repeat(160)}…"]\nok`);
+  assert.equal(bridge.poThreadLine("<hc from=\"t1 lead-a\">보고</hc>", "ok"), bridge.poThreadLine("보고", "ok")); // the desk's root text is unwrapped
+  assert.equal(bridge.poThreadLine("q", "/clear"), "/clear");
+  assert.equal(bridge.poThreadLine("q", "!ls"), "!ls");
+  assert.equal(bridge.poThreadLine("q", "  "), "  ");
+  assert.equal(bridge.poThreadLine("   ", "ok"), "ok");
+});
+
+test("#324 threadQuote: only a string on a channel reply; absent is no thread", () => {
+  assert.equal(bridge.threadQuote({ hub: "dev" }), "");
+  assert.equal(bridge.threadQuote({ hub: "dev", quote: null }), "");
+  assert.equal(bridge.threadQuote({ hub: "dev", quote: "원문" }), "원문");
+  assert.equal(bridge.threadQuote({ hub: "dev", quote: "x".repeat(5000) }).length, 2000);
+  assert.equal(bridge.threadQuote({ hub: "dev", quote: 5 }), null);
+  assert.equal(bridge.threadQuote({ hub: "dev", quote: ["a"] }), null);
+  assert.equal(bridge.threadQuote({ agent: "lead-a", quote: "원문" }), null);
+});
+
+test("#324 deliver: a thread reply reaches the hub with the context line; the record keeps only the reply", async () => {
+  const names = bridge.loadNames("/nonexistent"), st = new bridge.State(), calls = [];
+  const run = async (args) => {
+    calls.push(args);
+    if (args[0] === "ls" && args.includes("po=dev")) return { code: 0, stdout: JSON.stringify({ terminals: [{ address: "t5" }] }), stderr: "" };
+    if (args[0] === "ls" && args.includes("--label")) return { code: 0, stdout: JSON.stringify({ terminals: [] }), stderr: "" };
+    return { code: 0, stdout: JSON.stringify({ terminals: [{ address: "t5", status: "idle" }] }), stderr: "" };
+  };
+  const img = "[image: /x/a.png — open it with the Read tool]";
+  const r = await bridge.deliver({ hub: "dev", text: "그걸로 해", lines: [img], quote: "A안과 B안 중 무엇으로 할까요?" }, st, names, run);
+  assert.equal(r.ok, true);
+  const line = `[Reply in the thread of your earlier message: "A안과 B안 중 무엇으로 할까요?"]\n그걸로 해\n${img}`;
+  assert.deepEqual(calls.at(-1), ["send", "--json", "--", "t5", line]);
+  assert.equal(r.sent.text, `그걸로 해\n${img}`);
+  assert.equal(r.sent.line, line);
+  assert.equal(r.sent.po, "dev");
+  await bridge.deliver({ hub: "dev", text: "그냥 말", quote: "" }, st, names, run);
+  assert.deepEqual(calls.at(-1), ["send", "--json", "--", "t5", "그냥 말"]);
+});
+
+test("#324 pwa: a 중재자 bubble no line of the person's answers is a thread; a reply joins it by its context line", async () => {
+  const c = await import(pathToFileURL(path.join(__dirname, "../pwa/chat.js")).href);
+  const ctx = (q, t) => bridge.poThreadLine(q, t);
+  assert.deepEqual(c.poCtx(ctx("원문", "답")), { quote: "원문", text: "답" });
+  assert.equal(c.poCtx("그냥 말"), null);
+  assert.equal(c.stripPoCtx(ctx("원문", "답")), "답");
+  assert.equal(c.stripPoCtx("그냥 말"), "그냥 말");
+  assert.equal(c.quoteFits("a b", "a\n  b"), true);
+  assert.equal(c.quoteFits("a b", "a b c"), false);
+  assert.equal(c.quoteFits(`${"가".repeat(160)}…`, "가".repeat(200)), true);
+  assert.equal(c.quoteFits("", "x"), false);
+  const r = (kind, pid, at, body, hc) => ({ kind, pid, at, body, ...(hc ? { hc } : {}) });
+  const s1 = r("say", "p0", 1, "질문 하나"), me1 = r("me", "p1", 2, "보통 말"), a1 = r("say", "p1", 3, "보통 답");
+  const t1 = r("me", "p2", 4, ctx("질문 하나", "스레드 답")), ta = r("say", "p2", 5, "스레드 답의 답");
+  const s2 = r("say", "p3", 6, "질문 하나"), t2 = r("me", "p4", 7, ctx("질문 하나", "두 번째"));
+  const hcx = r("me", "p5", 8, ctx("질문 하나", "leader"), "lead-x"), stray = r("me", "p6", 9, ctx("없는 원문", "x"));
+  const hub = [s1, me1, a1, t1, ta, s2, t2, hcx, stray];
+  const { ans } = c.pairSays(hub), placed = new Set(ans.keys());
+  const { of, byRoot } = c.poThreads(hub, placed);
+  assert.equal(of.get(t1), s1); // the newest matching bubble at or before it
+  assert.equal(of.get(t2), s2);
+  assert.equal(of.has(me1), false);
+  assert.equal(of.has(hcx), false); // a leader's <hc> is never the person's
+  assert.equal(of.has(stray), false);
+  assert.deepEqual(byRoot.get(s1), [t1]);
+  assert.equal(byRoot.has(a1), false); // an answer to the person's line is no thread root
+  assert.equal(ans.get(ta), t1); // the 중재자's answer pairs with the thread reply (#259)
+  assert.equal(c.poRootId(s1), "1|p0");
+});

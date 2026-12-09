@@ -309,9 +309,19 @@ class State { // the newest record per agent, and whether its latest decision/ve
   }
 }
 
-// msg = {agent, text, lines?, direct?, chan?} or {hub, text, lines?}; direct: an "@<leader>" line of a channel (chan = its hub), sent to the
+// #324 a phone reply in a 중재자 bubble's thread carries that bubble's text as quote (hub only). -> "" (no thread), the cleaned quote, or null (bad: refuse).
+const QUOTE_MAX = 2000;
+function threadQuote(m) {
+  if (m?.quote === undefined || m.quote === null) return "";
+  if (typeof m.quote !== "string" || m.hub === undefined) return null;
+  return cleanText(m.quote).slice(0, QUOTE_MAX);
+}
+// #324 the line the hub gets for a thread reply: the desk's poReplyLine (the English context line with the original's first 160 chars, then the reply).
+const poThreadLine = (quote, text) => desk().poReplyLine({ root: { who: "po", text: desk().unwrapTags(String(quote ?? "")) } }, text);
+
+// msg = {agent, text, lines?, direct?, chan?} or {hub, text, lines?, quote?}; direct: an "@<leader>" line of a channel (chan = its hub), sent to the
 // leader's own terminal even when it has an open card, like the desk's chatTarget. run(args) -> {code, stdout, stderr} (injectable for tests). -> {ok, msg}
-async function deliver({ agent, hub, text, lines = [], direct = false, chan = "" }, state, names, run = hcRun) {
+async function deliver({ agent, hub, text, lines = [], direct = false, chan = "", quote = "" }, state, names, run = hcRun) {
   text = cleanText(text).trim().slice(0, TEXT_MAX);
   if (!text && !lines.length) return { ok: false, msg: "빈 답" };
   const tail = lines.length ? `${text ? "\n" : ""}${lines.join("\n")}` : "";
@@ -319,7 +329,7 @@ async function deliver({ agent, hub, text, lines = [], direct = false, chan = ""
   let target = "", line = "", via = "", sent = null;
   if (hub !== undefined) {
     if (!SAFE_HUB.test(String(hub))) return { ok: false, msg: "알 수 없는 채널" };
-    target = await hubTerm(hub); line = text + tail; via = "hub"; sent = { to: "", po: String(hub), kind: "chat" };
+    target = await hubTerm(hub); line = (quote ? poThreadLine(quote, text) : text) + tail; via = "hub"; sent = { to: "", po: String(hub), kind: "chat" }; // #324 sent.text keeps only the reply
   } else {
     if (!SAFE_AGENT.test(String(agent ?? ""))) return { ok: false, msg: "알 수 없는 에이전트" };
     const st = state.last.get(agent);
@@ -990,11 +1000,13 @@ async function run() {
     } else if (m?.t === "reply") {
       const fids = Array.isArray(m.files) ? m.files.slice(0, MAX_FILES_PER_REPLY + 1) : [];
       let res;
-      if (fids.length > MAX_FILES_PER_REPLY) res = { ok: false, msg: `첨부는 한 번에 ${MAX_FILES_PER_REPLY}개까지입니다` };
+      const quote = threadQuote(m);
+      if (quote === null) res = { ok: false, msg: "스레드 답의 원문이 올바르지 않습니다" };
+      else if (fids.length > MAX_FILES_PER_REPLY) res = { ok: false, msg: `첨부는 한 번에 ${MAX_FILES_PER_REPLY}개까지입니다` };
       else {
         const lines = uploads.lines(fids);
         if (!lines) res = { ok: false, msg: "첨부 파일이 아직 데스크톱에 없습니다. 다시 보내 주세요" };
-        else res = await deliver({ ...(m.hub !== undefined ? { hub: m.hub } : { agent: m.agent, direct: m.direct === true, chan: String(m.chan ?? "") }), text: m.text, lines }, state, names).catch((e) => ({ ok: false, msg: String(e.message) }));
+        else res = await deliver({ ...(m.hub !== undefined ? { hub: m.hub, quote } : { agent: m.agent, direct: m.direct === true, chan: String(m.chan ?? "") }), text: m.text, lines }, state, names).catch((e) => ({ ok: false, msg: String(e.message) }));
       }
       log(`reply to ${m.hub !== undefined ? `channel ${m.hub}` : m.agent}: ${res.ok ? "ok" : "failed"} (${res.msg})`);
       const rec = res.ok ? appendRemoteSent(dir, res.sent) : null;
@@ -1174,7 +1186,7 @@ async function status(opts) {
   return 0;
 }
 
-module.exports = { hcEnv, appendRemoteReact, myReacts, rxOf, hubMeRx, readShared, Tail, State, Uploads, toRecord, liveState, stepOf, deliver, appendRemoteSent, configMoved, answerLine, loadNames, readChannels, readRoster, readLeaderNames, batches, cleanText, SAFE_TERM, SAFE_AGENT, CHUNK_MAX,
+module.exports = { hcEnv, appendRemoteReact, myReacts, rxOf, hubMeRx, readShared, Tail, State, Uploads, toRecord, liveState, stepOf, deliver, threadQuote, poThreadLine, appendRemoteSent, configMoved, answerLine, loadNames, readChannels, readRoster, readLeaderNames, batches, cleanText, SAFE_TERM, SAFE_AGENT, CHUNK_MAX,
   stripAnsi, screenLines, findTerm, phoneStop, phoneScreen, phonePrompt, phonePkey, phoneEnter, phoneTwrite, twriteAck, TWRITE_KEYS, readOlder, olderOf, searchInbox, searchSnip, writeSeen, readSeenFile, seenMap, deskDirect, usageInfo, readImage, imageFrames, rememberEnter,
   shouldNotify, deskUrl, takeLock, releaseLock, lockHolder, plistXml, launchEnv, launchPaths, install, uninstall, status, LABEL };
 
