@@ -22,6 +22,7 @@ import { v_flex, h_flex, InputState, Input, TextareaState, Textarea, TextView, S
 import { newSpaceArgs, reopenSpaceArgs, withAccount, PICK_FOLDER } from "./newspace.js";
 import { spaceRows, spaceGroups, spaceMove, spaceDropSide, anySpace, spaceBadge, gitTail, parseAheadBehind, spaceColor, spaceStatus, SP_GIT_MS, AHEAD_BEHIND } from "./spacelist.js";
 import { agentRows, agentGroups, agStamps, agAge, AG_STATUS_LABEL } from "./agenttree.js";
+import { SpotifyCard, spotifyStyle } from "./spotifycard.js";
 import { settings, theme, exec, appHome, checking, window, run, hc, layout, terminals, panes, focused, setBadge, shared, layouts, setShared, props, openOverlay, closeOverlay, watchFolder, pickFiles, home, readTextFile, spaces, agents, machines } from "herdr";
 
 const HELPER = () => `${appHome()}/mods/inbox/inbox.cjs`;
@@ -232,7 +233,9 @@ function parseMention(raw, known = []) {
 // leaders known to the mod) change; "@here", an unknown name and text inside a code span or a fenced block stay as written, and a line with a
 // stray backtick is left alone (a pill there could pair with it). Pure.
 const PILL_BOT = "🤖";
-function mentionPills(src, names = []) {
+// #304: the optional `label` (hc name -> shown name, e.g. the leader's Korean name like the @ menu) is what the pill shows; a missing or empty label keeps the hc name.
+const pillLabel = (label, name) => { let t = ""; try { t = typeof label === "function" ? String(label(name) ?? "") : ""; } catch {} t = t.replace(/[`\r\n]+/g, " ").replace(/\s+/g, " ").trim(); return t || name; };
+function mentionPills(src, names = [], label) {
   const s = String(src ?? "");
   const known = new Set([...(names ?? [])].map((n) => String(n ?? "")).filter(Boolean));
   if (!known.size || !s.includes("@")) return s;
@@ -242,7 +245,7 @@ function mentionPills(src, names = []) {
     if (fence || !line.includes("@")) return line;
     const parts = line.split(/(`+[^`]*`+)/);
     if (parts.some((p, i) => i % 2 === 0 && p.includes("`"))) return line;
-    return parts.map((p, i) => (i % 2 ? p : p.replace(mentionRe(), (m, pre, name) => (known.has(name) ? `${pre}\`${PILL_BOT} ${name}\`` : m)))).join("");
+    return parts.map((p, i) => (i % 2 ? p : p.replace(mentionRe(), (m, pre, name) => (known.has(name) ? `${pre}\`${PILL_BOT} ${pillLabel(label, name)}\`` : m)))).join("");
   }).join("\n");
 }
 // #226: neutral inline pills in a chat message's Markdown (one block of mdBlocks). A TextView takes no inline element and no CSS, so a pill is a
@@ -272,7 +275,7 @@ function pillRepos(links) {
   for (const l of links ?? []) { const m = /^https?:\/\/(?:www\.)?github\.com\/([\w.-]+\/[\w.-]+)\//i.exec(String(l ?? "")); if (m && !out.includes(m[1])) out.push(m[1]); }
   return out;
 }
-function chatPills(md, { names = [], repo = "", repos = [] } = {}) {
+function chatPills(md, { names = [], repo = "", repos = [], label } = {}) {
   const src = String(md ?? "");
   const known = [...new Set((names ?? []).map((x) => String(x ?? "")).filter((x) => /^[\w.-]{2,}$/.test(x)))].sort((a, b) => b.length - a.length);
   const rp = /^[\w.-]+\/[\w.-]+$/.test(String(repo ?? "")) ? String(repo) : "";
@@ -316,7 +319,7 @@ function chatPills(md, { names = [], repo = "", repos = [] } = {}) {
         if (g.ref) { const full = g.ref.includes("/") ? g.ref : byName.get(g.ref.toLowerCase()); if (full) put(`[${m[0]}](https://github.com/${full}/issues/${g.refn})`, "issue", 1, m[0].length); else out += m[0]; }
         else if (g.issue) { if (rp) put(`[${m[0]}](https://github.com/${rp}/issues/${g.issue})`, "issue", 1, m[0].length); else put(m[0], "issue"); }
         else if (g.sha) { if (PILL_SHA.test(g.sha)) put(rp ? `[\`${g.sha}\`](https://github.com/${rp}/commit/${g.sha})` : `\`${g.sha}\``, "sha", rp ? 2 : 1, g.sha.length); else out += m[0]; }
-        else if (g.mention) put(`\`${PILL_BOT} ${m[0]}\``, "mention", 1 + PILL_BOT.length + 1, m[0].length);
+        else if (g.mention) { const lb = pillLabel(label, m[0]); put(`\`${PILL_BOT} ${lb}\``, "mention", 1 + PILL_BOT.length + 1, lb.length); } // #304: the span covers the shown label
         else put(`\`${m[0]}\``, g.path ? "path" : g.branch ? "branch" : g.version ? "version" : "term", 1, m[0].length);
       }
       out += seg.slice(at);
@@ -4323,6 +4326,8 @@ export default class Inbox extends View {
     this.tJump = false; // #226: a send from an open thread goes to its end on the next draw, even before the new row lands
     this.at = new Map(); // spot key -> index of that child in the window's list, rebuilt on every frame
     if (checking()) return;
+    this.spotify = null; // #299: the Spotify now-playing card under the agents list: a retained view that polls and redraws itself (macOS only)
+    if (NEW_SPACE_OK()) { try { this.spotify = cx.new(SpotifyCard); } catch (e) { this.diag(`spotify card: ${cutHead(String(e?.message ?? e), 120)}`); } }
     this.watch = null; // the pending watchFolder call on the inbox folder (null: not watching)
     this.watchGen = 0;
     this.debounced = false;
@@ -8025,7 +8030,7 @@ export default class Inbox extends View {
       const row = chanRow(c, st, gone, extra);
       return this.chMenu?.id === c.id ? v_flex().id(`chw-${c.id}`).flex_none().gap(2).child(row).child(this.chMenuView(t, v, c, st)) : row;
     };
-    return v_flex().id("nav-rail").flex_none().w(this.roomWidthNow()).h_full().min_h(0).p(6).gap(3).rounded(PANEL_R).bg(t.chrome).overflow_y_scrollbar()
+    const list = v_flex().id("nav-scroll").flex_1().min_h(0).p(6).gap(3).overflow_y_scrollbar() // #299: the list scrolls by itself; the Spotify card below it stays put
       .child(this.navTitle(t, v, false))
       .child(this.navRow(t, { id: "nav-inbox", on: sec === "inbox", icon: OWN("inbox"), title: "받은함", tip: "나를 기다리거나 지금 일하는 리더의 스레드를 봅니다", click: (c) => this.navSection("inbox", c),
         badges: [f.inbox.unread > 0 ? this.navPill(t, String(f.inbox.unread), t.working) : null, f.total.n > 0 ? this.navPill(t, String(f.total.n), t.blocked) : null].filter(Boolean) }))
@@ -8047,6 +8052,10 @@ export default class Inbox extends View {
       .children(this.agSection(t)) // #242: the 실행 중인 에이전트 section (the Herdr sidebar's agents list)
       .child(div().flex_1().min_h(0))
       .children([this.navPo(t, v)].filter(Boolean)); // #225: built once; nothing when no channel is selected
+    spotifyStyle.t = t; spotifyStyle.fz = fz;
+    return v_flex().id("nav-rail").flex_none().w(this.roomWidthNow()).h_full().min_h(0).rounded(PANEL_R).bg(t.chrome).overflow_hidden()
+      .child(list)
+      .when(Boolean(this.spotify), (el) => el.child(this.spotify)); // #299: floating footer; zero height unless Spotify plays
   }
   // #225/#226: the bottom row of the wide sidebar: the selected channel's 중재자 (avatar, name, status). A click opens that channel's 중재자 room; a channel with no
   // 중재자 gets the NO_MEDIATOR notice instead. Nothing when no channel is selected. (Internally the room is still the channel's `po`.)
@@ -9296,7 +9305,8 @@ export default class Inbox extends View {
     // #226: the 중재자 row and a leader's say line set pillV right before their one md() call: that text gets its @leader pills (once, then cleared).
     const pv = this.pillV;
     if (this.pillV) { src = this.pills(src, this.pillV); this.pillV = null; }
-    const pillOpt = { names: this.pillNames(pv), repo: this.pillRepoNow(), repos: this.repoMemo?.repos ?? [] };
+    const pillNm = this.pillNames(pv);
+    const pillOpt = { names: pillNm, label: shortName, labelKey: pillNm.map((n) => pillLabel(shortName, n)).join(","), repo: this.pillRepoNow(), repos: this.repoMemo?.repos ?? [] }; // #304: labels resolved once per message, not per block
     const view = (vid0, s0, bold) => {
       this.tvN = (this.tvN ?? 0) + 1;
       const p = this.pillsOf(wellFormed(s0), pillOpt); // #226: leader names, shas, branches, paths, terminal ids and versions become code spans
@@ -9331,7 +9341,7 @@ export default class Inbox extends View {
     this.pillMemo = { lead, terms, names };
     return names;
   }
-  pills(src, v) { return mentionPills(src, this.pillNames(v)); }
+  pills(src, v) { return mentionPills(src, this.pillNames(v), shortName); } // #304: the pill shows the leader's Korean name, like the @ menu
   // #226: the repo the leaders' links point at (pillRepo), kept while the data stays the same object; chatPills results are kept per text.
   pillRepoNow() {
     const lead = this.data?.leaders;
@@ -9339,7 +9349,7 @@ export default class Inbox extends View {
     return this.repoMemo.repo;
   }
   pillsOf(s, o) {
-    const key = `${o.repo}\u0001${(o.repos ?? []).join(",")}\u0001${o.names.join(",")}\u0001${s}`;
+    const key = `${o.repo}\u0001${(o.repos ?? []).join(",")}\u0001${o.names.join(",")}\u0001${o.labelKey ?? ""}\u0001${s}`; // #304: a renamed leader must not reuse an old pill
     this.pillCache ??= new Map();
     let r = this.pillCache.get(key);
     if (!r) { if (this.pillCache.size > 600) this.pillCache.clear(); r = chatPills(s, o); this.pillCache.set(key, r); }

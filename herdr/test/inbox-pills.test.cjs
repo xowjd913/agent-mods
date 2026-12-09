@@ -43,3 +43,13 @@ test("#226 source: 나 / 중재자 / a leader's say line pass through pills(); k
   assert.equal((MAIN.match(/highlight_range/g) || []).length, 0, "R18: no highlight_range anywhere in main.js (no bold band, no pill tint)");
   assert.match(md, /const pv = this\.pillV;/);
 });
+
+test("#304 mentionPills: label shows the display name; empty/missing label falls back; backticks and newlines are stripped", () => {
+  const ko = (n) => (n === "lead-x" ? "엑스" : "");
+  assert.equal(I.mentionPills("@lead-x 봐 @lead-agent-templates", K, ko), "`🤖 엑스` 봐 `🤖 lead-agent-templates`");
+  assert.equal(I.mentionPills("@lead-x", K, () => ""), "`🤖 lead-x`");
+  assert.equal(I.mentionPills("@lead-x", K, undefined), "`🤖 lead-x`");
+  assert.equal(I.mentionPills("@lead-x", K, () => "a`b\nc "), "`🤖 a b c`");
+  assert.equal(I.mentionPills("@lead-x", K, () => { throw new Error("x"); }), "`🤖 lead-x`");
+  assert.equal(I.mentionPills("@lead-nobody", K, ko), "@lead-nobody");
+});

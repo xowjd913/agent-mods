@@ -116,6 +116,7 @@ function loadInbox(log, mode, terms = TERMS) {
     "gpui-kit": { View, div: mk("div"), svg: mk("svg"), image: mk("image") },
     "./spacelist.js": SPACELIST,
     "./agenttree.js": AGENTTREE,
+    "./spotifycard.js": { SpotifyCard: class {}, spotifyStyle: {} },
     "./newspace.js": { newSpaceArgs: () => null, reopenSpaceArgs: () => null, withAccount: (a) => a, PICK_FOLDER: [] },
     "gpui-base": { v_flex: mk("v_flex"), h_flex: mk("h_flex"), TextView: factory("TextView"), Input: factory("Input"), Textarea: factory("Textarea"), InputState: loose, TextareaState: host.live ? { new: (o) => liveBox(o?.value) } : loose, ScrollHandle: loose },
     herdr: {
@@ -259,7 +260,7 @@ test("#226 pills: '@lead-x' of a known leader in a 나 / 중재자 / say row dra
   const orig = d.pills.bind(d);
   d.pills = (src, vv) => { const out = orig(src, vv); srcs.push(out); return out; }; // what md() is handed after the pills
   const text = "@lead-agent-templates 확인 부탁, @lead-nobody 는 모르는 이름";
-  const want = "`🤖 lead-agent-templates` 확인 부탁, @lead-nobody 는 모르는 이름";
+  const want = "`🤖 agent templates` 확인 부탁, @lead-nobody 는 모르는 이름"; // #304: the pill shows the leaderName display name, not the hc name
   const t = {};
   d.entryRow(t, { key: "pill-po", who: "po", head: true, ms: 1, ts: "", text, to: "" }, v, cx);
   d.entryRow(t, { key: "pill-me", who: "me", head: true, ms: 1, ts: "", text, status: "sent" }, v, cx);
