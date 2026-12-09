@@ -4,8 +4,8 @@
 // The built-in default profile is today's behavior (lead-* agents, role=po hubs). A profile file overrides single keys; a missing
 // default file is the default profile, a broken one is an error (never a silent fallback to other names).
 // A profile starts from a PRESET (`preset`: "po" = today's names, "none" = no agent names, hub or prefix rules at all) and the file's own keys
-// override it. With no `preset` key: no profile file picks "po" when the PO arrange script exists on this PC and "none" otherwise; a profile
-// file without a `preset` keeps "po" (what it always meant).
+// override it. With no `preset` key (no profile file, or a file without one) the preset is "po"; "none" is only chosen by a file or the settings window.
+// `prompts.mediator` / `prompts.leader` (see prompts.cjs) name the rules the 중재자 and the leaders are started with; empty = automatic.
 "use strict";
 const fs = require("fs");
 const os = require("os");
@@ -16,6 +16,7 @@ const REPORT_KINDS = KINDS.filter((k) => k !== "answered");
 // What a name must satisfy whatever the profile says: it becomes a file name, so no separators, no leading dot, no "..", at most 64 characters.
 const SAFE_NAME = /^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/;
 const SAFE_DIR = /^[A-Za-z0-9][A-Za-z0-9._-]{0,31}$/;
+const PROMPT_MAX = 300; // prompts.mediator / prompts.leader: one line, a slash command or a rules file path
 
 const DEFAULT_PROFILE = Object.freeze({
   v: 1,
@@ -47,8 +48,8 @@ const homeOf = (env = process.env) => env.HOME || env.USERPROFILE || os.homedir(
 const expandHome = (p, env = process.env) => (/^~(?=$|[\\/])/.test(p) ? homeOf(env) + p.slice(1) : p);
 const fileExists = (p) => { try { return fs.statSync(p).isFile(); } catch { return false; } };
 
-// Which preset a profile starts from and why: the file's `preset` ("file"), a file without one ("file-default": "po", what it always meant), else (no file
-// at all) "po" when the arrange script exists here ("script") and "none" otherwise ("no-script").
+// Which preset a profile starts from and why: the file's `preset` ("file"), a file without one ("file-default"), else (no file at all) "po", with why
+// "script" when the arrange script exists here and "builtin" otherwise (the bundled rules).
 function explainPreset(raw, hasFile, env = process.env) {
   if (raw && raw.preset !== undefined) {
     const name = String(raw.preset);
@@ -56,7 +57,7 @@ function explainPreset(raw, hasFile, env = process.env) {
     return { preset: name, why: "file" };
   }
   if (hasFile) return { preset: "po", why: "file-default" };
-  return fileExists(expandHome(PO_ARRANGE_SCRIPT, env)) ? { preset: "po", why: "script" } : { preset: "none", why: "no-script" };
+  return { preset: "po", why: fileExists(expandHome(PO_ARRANGE_SCRIPT, env)) ? "script" : "builtin" };
 }
 const resolvePreset = (raw, hasFile, env = process.env) => explainPreset(raw, hasFile, env).preset;
 
@@ -128,7 +129,15 @@ function compileProfile(raw, hasFile, env = process.env) {
   const answerLine = raw.answerLine === undefined ? d.answerLine : String(raw.answerLine);
   for (const slot of ["{kind}", "{agent}", "{text}"]) if (!answerLine.includes(slot)) throw new ProfileError(`profile: answerLine must contain ${slot}`);
   const strip = String(agent.strip ?? "");
+  const prompts = plain(raw.prompts) ? raw.prompts : {};
+  const prompt = (key) => {
+    const v = prompts[key] === undefined ? "" : prompts[key];
+    if (typeof v !== "string" || /[\r\n]/.test(v) || v.trim().length > PROMPT_MAX) throw new ProfileError(`profile: prompts.${key} must be one line of at most ${PROMPT_MAX} characters`);
+    return v.trim();
+  };
   return {
+    promptMediator: prompt("mediator"),
+    promptLeader: prompt("leader"),
     agentName: regexOf(agent.name, "agent.name"),
     agentRole: String(agent.role ?? "").trim(),
     preset,
@@ -159,4 +168,4 @@ function namesOf(p) {
   };
 }
 
-module.exports = { loadProfile, compileProfile, readProfileFile, profilePath, namesOf, prefixRegex, inboxDir, resolvePreset, explainPreset, ProfileError, DEFAULT_PROFILE, NONE_PROFILE, PRESETS, PO_ARRANGE_SCRIPT, KINDS, REPORT_KINDS, SAFE_NAME, SAFE_DIR };
+module.exports = { loadProfile, compileProfile, readProfileFile, profilePath, namesOf, prefixRegex, inboxDir, resolvePreset, explainPreset, ProfileError, DEFAULT_PROFILE, NONE_PROFILE, PRESETS, PO_ARRANGE_SCRIPT, PROMPT_MAX, KINDS, REPORT_KINDS, SAFE_NAME, SAFE_DIR };

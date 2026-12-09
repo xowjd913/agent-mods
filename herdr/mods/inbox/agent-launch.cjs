@@ -12,6 +12,8 @@ const os = require("os");
 const path = require("path");
 const { spawnSync } = require("child_process");
 const A = require("./agents.cjs");
+const { resolveLeaderRule } = require("./prompts.cjs");
+const { loadProfile } = require("./profile.cjs");
 
 const HC_TIMEOUT_MS = 120000;
 const KEEP_PLUGIN = "effortless@effortless"; // the one plugin a leader keeps (its effort handling), as herdr-team.sh does
@@ -146,6 +148,8 @@ function launchUnsafe(input, opts) {
   const env = opts.env || process.env;
   const home = opts.home || os.homedir();
   const dir = opts.dir || A.inboxDir(env);
+  let leaderRule = opts.leaderRule;
+  if (!leaderRule) { try { leaderRule = resolveLeaderRule(loadProfile(env), { home }); } catch { leaderRule = { kind: "private" }; } } // an unreadable profile: today's texts
   const fail = (error) => ({ ok: false, error });
   if (!isObj(input)) return fail("입력이 올바르지 않습니다");
   const key = str(input.template);
@@ -182,7 +186,7 @@ function launchUnsafe(input, opts) {
     if (!accountDir) return fail(`계정 '${template.account}'을(를) 찾을 수 없습니다`);
   }
 
-  const plan = A.launchPlan({ template, task, channel: { ...channel, id: str(channel.id), space }, taken, accountDir });
+  const plan = A.launchPlan({ template, task, channel: { ...channel, id: str(channel.id), space }, taken, accountDir, leaderRule });
   if (plan.error) return fail(plan.error);
 
   // Plugins off (session-only settings; the user's settings file is only read).
@@ -194,7 +198,7 @@ function launchUnsafe(input, opts) {
   }
 
   const command = buildCommand({ model: plan.model, effort: plan.effort, perm: plan.perm, accountDir, settingsFile, session: `리더 · ${template.title || template.name}` });
-  const written = writeHcTemplate(templatesDir(env, home), template.name, A.hcTemplateText(template, command), s.store.templates.map((t) => t.name));
+  const written = writeHcTemplate(templatesDir(env, home), template.name, A.hcTemplateText(template, command, leaderRule), s.store.templates.map((t) => t.name));
   if (!written) return fail("hc 템플릿 파일을 쓰지 못했습니다. 폴더 권한을 확인하세요.");
 
   const run = hc(bin, runArgs({ name: plan.name, cwd, space, channelId: plan.labels.channel, templateId: template.id, hcTemplate: `${A.HC_FILE_PREFIX}${template.name}`, taskText: plan.taskText }), hcEnv);
