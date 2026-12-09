@@ -1267,7 +1267,7 @@ function collect(dir = inboxDir()) {
 // archiveLeaders moves a log nothing touched for LEADER_ARCHIVE_DAYS days (file time and newest line both older) into <inbox dir>/archive/; it skips a
 // live leader (`live`: names of open terminals), a leader with an unanswered decision/verify (summarize().open), and any name that is not an agent name.
 // A log already in the archive (the leader came back, then went quiet again) gets the new lines appended. restoreLeader moves one back (archived lines first).
-const LEADER_ARCHIVE_DAYS = 14;
+const LEADER_ARCHIVE_DAYS = 7;
 const LEADER_ARCHIVE_DIR = "archive";
 const LEADER_ARCHIVE_MAX = 500; // one call moves at most this many files
 function newestLineMs(text) {

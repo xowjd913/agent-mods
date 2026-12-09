@@ -1,6 +1,6 @@
 // node --test herdr/test/inbox-leader-archive.test.cjs
 // #308: leader logs (<inbox dir>/<leader>.jsonl) stayed after their sessions closed: 200+ files read on every load and as many @ pill names.
-// archiveLeaders moves the ones quiet for 14 days into <inbox dir>/archive/ (never a live leader or one waiting for an answer); restoreLeader moves one back.
+// archiveLeaders moves the ones quiet for 7 days into <inbox dir>/archive/ (never a live leader or one waiting for an answer); restoreLeader moves one back.
 const test = require("node:test");
 const assert = require("node:assert/strict");
 const fs = require("fs");
@@ -24,7 +24,7 @@ function put(dir, name, text, ageDays) {
 const archived = (dir, name) => fs.existsSync(path.join(dir, I.LEADER_ARCHIVE_DIR, `${name}.jsonl`));
 const kept = (dir, name) => fs.existsSync(path.join(dir, `${name}.jsonl`));
 
-test("a leader quiet for 14 days moves to the archive; a recent one stays", () => {
+test("a leader quiet for 7 days moves to the archive; a recent one stays", () => {
   const dir = tmpDir();
   put(dir, "lead-old", report("lead-old", NOW - 20 * DAY), 20);
   put(dir, "lead-new", report("lead-new", NOW - 2 * DAY), 2);
@@ -32,7 +32,7 @@ test("a leader quiet for 14 days moves to the archive; a recent one stays", () =
   assert.deepEqual(r.moved, ["lead-old"]);
   assert.ok(archived(dir, "lead-old") && !kept(dir, "lead-old"));
   assert.ok(kept(dir, "lead-new") && !archived(dir, "lead-new"));
-  assert.equal(I.LEADER_ARCHIVE_DAYS, 14);
+  assert.equal(I.LEADER_ARCHIVE_DAYS, 7);
 });
 
 test("a live leader, a leader waiting for an answer and a non-leader file are never moved", () => {

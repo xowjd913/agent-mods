@@ -5240,7 +5240,7 @@ export default class Inbox extends View {
       finally { this.seedBusy = false; }
     });
   }
-  // #308: once a day (off the render path) the helper moves leader logs quiet for 14 days into the archive folder; the open leader terminals are passed
+  // #308: once a day (off the render path) the helper moves leader logs quiet for 7 days into the archive folder; the open leader terminals are passed
   // so a live leader is never moved. When it moved any, the data is read again: their replies and @ pills go away with them.
   loadArchive(cx, terms) {
     const now = Date.now();
