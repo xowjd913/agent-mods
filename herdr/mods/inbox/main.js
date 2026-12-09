@@ -990,6 +990,9 @@ function timeline(room, leaders, says, mine, waits = [], now = 0) {
   }
   const recEnt = new Map(); // desk record -> the entry drawn for it
   for (const x of mine ?? []) if (x.po === room) { const ent = { key: `me|${x.ms}|${x.text}`, who: "me", id: x.id || "", at: Number(x.at ?? x.ms) || 0, ms: Number(x.ms) || 0, ts: x.ts, text: x.text, to: x.to || "", ...(x.tos?.length ? { tos: x.tos } : {}), kind: x.kind || "chat", ...(x.re ? { re: String(x.re) } : {}), status: proven.has(x) ? "sent" : liveStatus(x.status || "sent", x.at ?? x.ms, now), ...(x.imgs?.length ? { imgs: x.imgs } : {}), ...(x.files?.length ? { files: x.files } : {}), ...(fwdOf.get(x)?.length ? { fwd: fwdOf.get(x) } : {}), ...(pidOf.get(x) ? { pid: pidOf.get(x) } : {}) }; out.push(ent); recEnt.set(x, ent); }
+  // #260: a card the person already answered is no longer waiting, though the leader's wait label is still set (waitAnswered).
+  const lines = out.filter((e) => e.who === "me");
+  for (const e of out) if (e.waiting && !e.wait && waitAnswered(e.leader, e.ms, lines)) delete e.waiting;
   // Two entries with the same key (the same text at the same ms) would share one element id: the later ones get a #n suffix.
   const used = new Map();
   for (const e of out) {
@@ -1363,8 +1366,16 @@ function decisionClosed(e, entries) {
   if (e.it?.answered) return true;
   const leader = entryLeader(e);
   const ms = Number(e.ms) || 0;
-  return Boolean(leader) && (entries ?? []).some((x) => x?.who === "me" && (Number(x.ms) || 0) > ms
-    && (x.to === leader || (x.tos ?? []).includes(leader) || (x.fwd ?? []).some((f) => f.to === leader)));
+  return Boolean(leader) && (entries ?? []).some((x) => x?.who === "me" && (Number(x.ms) || 0) > ms && toLeader(x, leader));
+}
+// #260: a line of the person is addressed to `leader` (`to` / `tos`, or forwarded by the PO: `fwd`).
+const toLeader = (x, leader) => x.to === leader || (x.tos ?? []).includes(leader) || (x.fwd ?? []).some((f) => f.to === leader);
+// #260: the person already answered the wait on a report of `leader` made at `ms`: a LATER line of theirs went to that leader (the desk's answer / choice / verify
+// or chat line, or a PO-forwarded one), judged from `lines` (the timeline's "me" entries or the desk's own records). A leader that never ran `answered` keeps its wait label,
+// so the label alone must not keep the card open. A line that did not reach the PO (failed / nopane / gone) is no answer. A NEWER report has a newer `ms`, so it waits again.
+function waitAnswered(leader, ms, lines) {
+  const at = Number(ms) || 0;
+  return Boolean(leader) && at > 0 && (lines ?? []).some((x) => x && (!x.who || x.who === "me") && (Number(x.ms) || 0) > at && !["failed", "nopane", "gone"].includes(x.status) && toLeader(x, leader));
 }
 function filterEntries(entries, filter, seen) {
   const list = entries ?? [];
@@ -2852,9 +2863,11 @@ function createChannel(channels, { name, space } = {}, now = Date.now()) {
 }
 // The channel a leader reports into: the one whose po is the leader's PO (never inferred from the space).
 const channelOfLeader = (channels, leaderPo) => (leaderPo ? (channels ?? []).find((c) => c.po === leaderPo) ?? null : null);
+// #260: `lines` = the person's lines (the desk's records): a wait whose report they already answered is shown as not waiting (waitAnswered), as in the timeline.
+const waitOf = (t, s, lines) => { const w = leaderWait(t), it = s?.ask ?? s?.open; return w && it && waitAnswered(t.name, it.ms, lines) ? "" : w; };
 // The live leaders of a channel for the Agents panel: [{id (hc name), label, address, waiting ("decision"|"verify"|""), working, title (its latest report), ms}], waiting first.
 // `sums` = the collector's leaders (summaries), `memo` = the remembered names, `alias` = the room alias map ({off id: target id}). A channel with no PO has none.
-function channelLeaders(channel, terms, sums, memo, alias = null) {
+function channelLeaders(channel, terms, sums, memo, alias = null, lines = null) {
   if (!channel?.po) return [];
   const out = [];
   for (const t of terms ?? []) {
@@ -2863,7 +2876,7 @@ function channelLeaders(channel, terms, sums, memo, alias = null) {
     const own = leaderOwner(terms, t.name, t.address, s?.po, s?.channel);
     if ((alias && Object.hasOwn(alias, own) ? alias[own] : own) !== channel.po) continue; // #192: a merged-away room's leaders belong to its target
     const rep = (s?.items ?? []).find((it) => it.kind !== "answered" && it.kind !== "say");
-    out.push({ id: t.name, label: leaderName(t.name, t, memo), address: t.address, waiting: leaderWait(t), working: isWorking(t), title: rep?.title ?? "", ms: Number(rep?.ms) || 0 });
+    out.push({ id: t.name, label: leaderName(t.name, t, memo), address: t.address, waiting: waitOf(t, s, lines), working: isWorking(t), title: rep?.title ?? "", ms: Number(rep?.ms) || 0 });
   }
   return out.sort((a, b) => (b.waiting ? 1 : 0) - (a.waiting ? 1 : 0) || a.label.localeCompare(b.label));
 }
@@ -7641,7 +7654,7 @@ export default class Inbox extends View {
     const { rows, sel } = this.chCur(v);
     const chans = rows.map((c) => ({ c, st: channelStat(c, v.tabs), gone: spaceMissing(c, this.spaceIds(c, v.terms)) }));
     const total = chans.reduce((a, x) => ({ unread: a.unread + x.st.unread, n: a.n + x.st.n }), { unread: 0, n: 0 });
-    const agents = sel ? channelLeaders(sel, v.terms, this.data?.leaders, namesMemo(), this.roomAlias(v.terms)) : [];
+    const agents = sel ? channelLeaders(sel, v.terms, this.data?.leaders, namesMemo(), this.roomAlias(v.terms), v.inb?.mineIn) : [];
     const kept = v.tabs.filter((x) => x.archived);
     const keptCh = this.chans(v.terms).filter((c) => c.archived && !c.po); // #219: channels with no PO put in the 보관함 (their row is the same as a kept room's)
     const nKept = kept.length + keptCh.length;
@@ -8104,7 +8117,7 @@ export default class Inbox extends View {
   // The Agents panel (read only): the head, one row per live leader (agentRow), then agentsExtra (the append point for more sections).
   agentsPanel(t, v) {
     const { sel } = this.chCur(v);
-    const list = sel ? channelLeaders(sel, v.terms, this.data?.leaders, namesMemo(), this.roomAlias(v.terms)) : [];
+    const list = sel ? channelLeaders(sel, v.terms, this.data?.leaders, namesMemo(), this.roomAlias(v.terms), v.inb?.mineIn) : [];
     const body = v_flex().id("agents-list").flex_1().min_h(0).overflow_y_scrollbar().p(10).gap(6);
     const rows = list.map((a) => this.agentRow(t, a));
     return v_flex().id("nav-body").flex_1().min_w(0).min_h(0).h_full()
