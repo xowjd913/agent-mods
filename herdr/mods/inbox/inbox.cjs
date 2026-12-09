@@ -4869,9 +4869,10 @@ function agentError(text) {
 //   speaks after the newest @-less message (one for the 중재자) was routed there by the 중재자, so it goes to that message too, and stays there;
 // - a 중재자 line goes to the message it answers (`ans`, #259: the person's entry the hook's reply was paired with, see timeline()), else the message it is about
 //   (`about`), else the newest @-less message; the leaders it names or addresses answer there from now on;
-// - a leader line with no message before it goes to a thread of its own ("lead:<name>", kind "lead"); a 중재자 line with none stays in the channel.
+// - a leader line with no message before it goes to a thread of its own ("lead:<name>", kind "lead"); a 중재자 line with none (#322: it speaks first, or
+//   answers another room's 중재자) starts a thread of its own (kind "m", the 중재자 line as its root), so the person can answer it in a thread.
 // Known limit: two messages to one leader before it answers: the answer goes to the second one.
-// -> [{key, kind: "m" | "lead", root (the person's entry, null for "lead"), lead, items (the root first), replies, repliers, last, unread, open, waiting,
+// -> [{key, kind: "m" | "lead", root (the person's entry, #322: or the 중재자 line that started it; null for "lead"), lead, items (the root first), replies, repliers, last, unread, open, waiting,
 //      head, reports, auto ({it, ms, ask, err} of an auto-forward after the last reply), err (that error line), targets, holds (agents, "po" too, answering here now)}],
 // in the order of their roots. Items are the entries themselves (the same objects).
 const HUB_ROUTE_MS = 30 * 60 * 1000; // #226 (F): how long after an @-less message a leader's first line still counts as routed there by the 중재자
@@ -4955,12 +4956,14 @@ function msgThreads(entries, chatLines = [], seen = {}) {
       // #250: a 중재자 line about a leader whose newest report went elsewhere (reportHome) follows that report, not the leader's open thread.
       // #259: the reply the hook paired with a line of the person (ans) goes to the thread that line is in, whatever line came after it (openBy "po" stays where it is).
       // #264: a reply to another agent's <hc> (hcFrom) answers no line of the person: a leader of this room -> the thread that leader answers in, an
-      // unnamed sender (hcAnon: another room's 중재자) -> the channel itself (no thread).
-      if (e.hcFrom && !e.ans) { const h = !e.hcAnon && leads.has(e.hcFrom) ? byKey.get(openBy.get(e.hcFrom)) ?? byKey.get(lastRoot.get(e.hcFrom)) : null; if (h) h.items.push(e); continue; }
+      // unnamed sender (hcAnon: another room's 중재자) -> a thread of its own (#322: a channel line, but the person can answer it in its thread).
+      // #322: a 중재자 line with no home starts its own thread; openBy "po" is not moved there (a later line of the 중재자 with no home starts its own too).
+      const own0 = (x) => { const r = make(rootKeyOf(x), "m", x, "", x.ms); r.items.push(x); homeOf.set(x.key, r.key); };
+      if (e.hcFrom && !e.ans) { const h = !e.hcAnon && leads.has(e.hcFrom) ? byKey.get(openBy.get(e.hcFrom)) ?? byKey.get(lastRoot.get(e.hcFrom)) : null; if (h) h.items.push(e); else own0(e); continue; }
       const own = e.ans ? byKey.get(homeOf.get(String(e.ans))) : null;
       const ob = e.about ? byKey.get(openBy.get(e.about)) : null, lr = e.about ? byKey.get(lastRoot.get(e.about)) : null;
       const th = own ?? (lr && ob && lr !== ob && (spoke.get(e.about) ?? -1) >= ob.ms ? lr : ob) ?? byKey.get(openBy.get("po"));
-      if (!th) continue;
+      if (!th) { own0(e); continue; }
       th.items.push(e);
       if (e.to && leads.has(e.to)) openBy.set(e.to, th.key);
       const text = String(e.text ?? "");
@@ -5069,6 +5072,17 @@ function msgReplyTo(th) {
 }
 // A line that is a command, not a message to the leader: "!cmd" (#163 shell) or "/cmd" (slash command). It keeps its meaning inside a thread.
 const threadCommand = (text) => /^[!/]/.test(String(text ?? "").trim());
+// #322: what a reply typed in a thread started by a 중재자 line (th.root.who "po") delivers to the 중재자: the line it answers, cut to 160 characters, on a
+// first line in English, then the reply; the bubble and the record keep the reply alone (only the delivered text changes). The text unchanged for any
+// other thread, a reply to a leader (to), a "!" / "/" command line, or no text.
+const PO_REPLY_CUT = 160;
+function poReplyLine(th, text, to = "") {
+  const s = String(text ?? "");
+  if (th?.root?.who !== "po" || to || !s.trim() || threadCommand(s)) return s;
+  const q = String(th.root.text ?? "").replace(/\s+/g, " ").trim();
+  if (!q) return s;
+  return `[Reply in the thread of your earlier message: "${q.length > PO_REPLY_CUT ? q.slice(0, PO_REPLY_CUT) + "…" : q}"]\n${s}`;
+}
 // What a reply typed inside a leader's thread sends: "@<lead> <text>" (the PO passes it on), unchanged when it already starts with that mention or is a
 // "!" / "/" command line (trimmed); "" for no text.
 function threadSendText(lead, text) {
@@ -5524,7 +5538,7 @@ module.exports = { REACT_SET, REACT_MAX, rxKey, reactToggle, reactMine, reactApp
   // #287: a mediator for a channel with none
   mediatorPlan, mediatorName, mediatorRunArgs, mediatorRunResult, mediatorBlock, MED_WATCH_MS, MED_WATCH_MIN_MS, MED_WATCH_QUIET, MED_NOTE_TRIES, mediatorLabels, mediatorLabelFix, mediatorLabelArgs, mediatorKeepLine, mediatorWatchStep, mediatorNoteAfter,
   // #219: leader threads in a channel
-  threadsOf, threadRows, threadSendText, threadCommand, threadsRetime, msgThreads, msgStatus, msgErr, msgReplyTo, rootRows, rootKeyOf, isAuto, isRaw, rawFold, agentError, setAutoWaits, leaderWait, HUB_ROUTE_MS, RESTATE_MS, restatedSays, restates, restateCard, leadNames, reportWord, hcCopyOf, MSG_CHIP, MSG_ERR_HINT, inboxThreads, inboxRowsOf, inboxOrder, inboxSplit, INBOX_PAST_MAX, inboxLive, threadSource, threadSourceLine, threadPreview,
+  threadsOf, threadRows, threadSendText, threadCommand, threadsRetime, msgThreads, msgStatus, msgErr, msgReplyTo, poReplyLine, rootRows, rootKeyOf, isAuto, isRaw, rawFold, agentError, setAutoWaits, leaderWait, HUB_ROUTE_MS, RESTATE_MS, restatedSays, restates, restateCard, leadNames, reportWord, hcCopyOf, MSG_CHIP, MSG_ERR_HINT, inboxThreads, inboxRowsOf, inboxOrder, inboxSplit, INBOX_PAST_MAX, inboxLive, threadSource, threadSourceLine, threadPreview,
   // #219: the opened 완료 card without the repeated 핵심 line
   doneKey, doneParts,
   // #219: a renamed channel's name on every room title

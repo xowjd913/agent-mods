@@ -337,7 +337,7 @@ const realSend = (raw, { known = [], mained = false, cache = [] } = {}) => {
   const log = { bang: [], deliver: [], say: [], tp: [] };
   const src = mainSrc();
   const globals = {
-    parseMention: I.parseMention, composeChat: I.composeChat, bangCommand: I.bangCommand, shellIntent: I.shellIntent, slashNative: I.slashNative, chatTarget: () => ({ po: "t1" }), attachParts: I.attachParts, imgLine: () => "", MAX_IMGS: 4, PO_OTHER: "__other", isAgentName: () => true, leaderOwner: () => "po-room",
+    parseMention: I.parseMention, composeChat: I.composeChat, bangCommand: I.bangCommand, shellIntent: I.shellIntent, slashNative: I.slashNative, chatTarget: () => ({ po: "t1" }), attachParts: I.attachParts, poReplyLine: I.poReplyLine, imgLine: () => "", MAX_IMGS: 4, PO_OTHER: "__other", isAgentName: () => true, leaderOwner: () => "po-room",
   };
   const m = runMethod(src, "  sendChat(c) {", "  // The chat footer", globals);
   const self = {
