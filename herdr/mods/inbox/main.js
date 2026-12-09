@@ -3186,7 +3186,11 @@ function msgThreads(entries, chatLines = [], seen = {}) {
   const homeOf = new Map(); // #259: entry key of the person's line -> the thread it was placed in (a 중재자 reply with `ans` follows it)
   const spoke = new Map(); // leader -> ms of its newest line
   const make = (key, kind, root, lead, ms) => { const th = { key, kind, root, lead, ms: Number(ms) || 0, items: [], targets: [] }; byKey.set(key, th); order.push(th); return th; };
-  const point = (who, th) => { const cur = byKey.get(openBy.get(who)); if (!cur || cur.ms <= th.ms) openBy.set(who, th.key); };
+  // #270: the thread a leader was handed on purpose (a fwd, an @leader, a reply in its thread) -> a 중재자 line that only names the leader elsewhere
+  // ("`lead-x`는 작업 중입니다") does not move it; a line that moves it another way (openBy no longer that thread) ends the hold.
+  const firm = new Map();
+  const bind = (who, key) => { openBy.set(who, key); firm.set(who, key); };
+  const point = (who, th) => { if (firm.has(who) && firm.get(who) === openBy.get(who)) return; const cur = byKey.get(openBy.get(who)); if (!cur || cur.ms <= th.ms) openBy.set(who, th.key); };
   const targetsOf = (e) => [...new Set([e.to, ...(Array.isArray(e.tos) ? e.tos : []), ...(Array.isArray(e.fwd) ? e.fwd.map((x) => x?.to) : [])].filter(Boolean).map(String))];
   const toHub = (e) => !e.to && !(Array.isArray(e.tos) && e.tos.length); // no @leader typed: the 중재자 took it (its forwards, fwd, are its own routing)
   // #250: the issue / PR numbers a line names (#N, .../issues/N, .../pull/N).
@@ -3226,8 +3230,8 @@ function msgThreads(entries, chatLines = [], seen = {}) {
       if (re) {
         re.items.push(e);
         homeOf.set(e.key, re.key);
-        for (const x of tg) openBy.set(x, re.key);
-        if (re.kind === "lead") openBy.set(re.lead, re.key);
+        for (const x of tg) bind(x, re.key);
+        if (re.kind === "lead") bind(re.lead, re.key);
         else if (toHub(e)) openBy.set("po", re.key);
         continue;
       }
@@ -3236,7 +3240,7 @@ function msgThreads(entries, chatLines = [], seen = {}) {
       th.items.push(e);
       homeOf.set(e.key, th.key);
       th.targets = tg;
-      for (const x of tg) openBy.set(x, th.key);
+      for (const x of tg) bind(x, th.key);
       if (toHub(e) && e.kind !== "shell") openBy.set("po", th.key);
       continue;
     }
