@@ -1562,6 +1562,8 @@ const blocked = () => typeof Notification !== "undefined" && Notification.permis
 const BLOCKED_HELP = "알림이 막혀 있습니다.\n\n폰 설정 > 애플리케이션 > Herdr > 알림 > 허용\n(목록에 Herdr가 없으면: Chrome > 설정 > 사이트 설정 > 알림 > 이 앱 주소 허용)\n\n그다음 앱을 껐다 켜고 메뉴에서 \"알림 켜기\"를 눌러 주세요.";
 // A failed "알림 켜기" says why in a box that stays until it is read (a toast behind the closing menu was easy to miss).
 const pushFail = (m) => { toast(m); setTimeout(() => alert(m), 50); };
+// A step that never settles (a browser without a working push service can leave subscribe() pending forever) fails with its own reason.
+const inTime = (p, ms, why) => Promise.race([p, new Promise((_, no) => setTimeout(() => no(new Error(why)), ms))]);
 async function pushSub() {
   if (!pushable()) return null;
   const reg = await navigator.serviceWorker.getRegistration();
@@ -1578,24 +1580,28 @@ async function resubscribe(d) {
 }
 async function pushOn() {
   if (isIOS && !standalone()) { toast("홈 화면에 추가한 앱에서만 알림을 켤 수 있습니다 (iOS 16.4 이상)"); return; }
-  if (!pushable() || typeof Notification === "undefined") { toast("이 브라우저는 알림을 지원하지 않습니다"); return; }
+  if (!pushable() || typeof Notification === "undefined") { pushFail("이 브라우저는 알림을 지원하지 않습니다 (Chrome으로 설치한 앱에서 켜 주세요)"); return; }
+  toast("알림 켜는 중…");
   // asked first, still inside the tap: iOS allows the permission prompt only from a user gesture
-  const perm = await Promise.resolve(Notification.requestPermission()).catch(() => Notification.permission);
+  const perm = await inTime(Promise.resolve(Notification.requestPermission()), 60000, "권한 창 응답 없음").catch(() => Notification.permission);
   if (perm !== "granted") { pushFail(perm === "denied" ? BLOCKED_HELP : "알림을 허용하지 않았습니다"); return; }
+  let step = "중계 서버 알림 키 받기";
   try {
     const res = await fetch("/vapid", { cache: "no-store" });
     const key = res.ok ? (await res.json().catch(() => null))?.key : null;
     if (typeof key !== "string" || !key) { pushFail("이 중계 서버는 알림이 설정되지 않았습니다"); return; }
+    step = "앱 준비 확인";
     const reg = await Promise.race([navigator.serviceWorker.ready, new Promise((_, no) => setTimeout(() => no(new Error("앱 준비가 끝나지 않았습니다")), 10000))]);
     const app = b64u(key);
     let sub = await reg.pushManager.getSubscription();
     const same = (buf) => !buf || buf.byteLength === app.length && new Uint8Array(buf).every((x, i) => x === app[i]);
     if (sub && !same(sub.options?.applicationServerKey)) { await sub.unsubscribe().catch(() => {}); sub = null; } // the relay's key changed (unknown when the browser does not say: kept)
-    sub ??= await reg.pushManager.subscribe({ userVisibleOnly: true, applicationServerKey: app });
+    step = "폰의 푸시 서비스에 등록";
+    sub ??= await inTime(reg.pushManager.subscribe({ userVisibleOnly: true, applicationServerKey: app }), 20000, "20초 안에 응답이 없습니다 (폰의 Google Play 서비스나 브라우저 푸시가 막혔을 수 있음)");
     S.pushOn = true;
     for (const d of S.desks) plain(d, { type: "push-sub", sub: sub.toJSON() }); // every desktop's room, so each Mac can notify
     toast(S.desks.every((d) => d.ws?.readyState === 1) ? "알림을 켰습니다. 결정·확인 요청이 오면 알려 드립니다" : "알림을 켰습니다. 다시 연결되면 중계 서버에 등록합니다");
-  } catch (e) { pushFail(`알림을 켜지 못했습니다: ${e.name || ""} ${e.message}`); }
+  } catch (e) { pushFail(`알림을 켜지 못했습니다 (${step} 단계)\n${e.name || ""} ${e.message}\n권한: ${Notification.permission}`); }
 }
 async function pushOff() {
   try {
