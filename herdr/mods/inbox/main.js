@@ -772,6 +772,8 @@ function tlMemoGet(kind, v, make) {
   m.set(s, r);
   return r;
 }
+// #305: is the result for this text already in the memo? Asks only, never builds (md() decides on it whether a Markdown conversion is still to be paid for).
+const tlMemoHas = (kind, v) => tlMemo.get(kind)?.has(String(v ?? "")) === true;
 const TL_CUT_MIN = 500;
 // #80: the UI mode's text follows Herdr's text size. Every size written in the code is for FONT_BASE (13, Herdr's setting when #80 was made) and is
 // multiplied by settings().font_size / FONT_BASE, so 13 looks as before. A missing or odd value is 13; the factor is held within 0.6..2.5.
@@ -2289,6 +2291,12 @@ function escTilde(ln) {
   return ln.split(TILDE_KEEP).map((seg, i) => (i % 2 ? seg : seg.replace(/(?<![~\\])~(?!~)/g, "\\~"))).join("");
 }
 function mdText(text) { return tlMemoGet("m", text, mdTextRaw); }
+// #305: a message text as the cheap stand-in for its Markdown (the first draws after a restart, when the memo is empty and every bubble would be converted at once):
+// the same words, line breaks kept, every character escaped (never raw HTML), no Markdown pass. TextView.html draws it, selectable like the real one. Pure.
+function mdColdHtml(text) {
+  const s = unwrapTags(text).replace(/\r\n?/g, "\n");
+  return `<p>${escHtml(s).replace(/\n/g, "<br>")}</p>`;
+}
 function mdTextRaw(text) {
   const norm = (ln) => ln.replace(/!\[/g, "!\\[").replace(/^(\s*)[•‣▪◦●・]\s+/, "$1- ").replace(/^(\s*)(\d{1,3})[)）]\s+/, "$1$2. ");
   const src = unwrapTags(text).replace(/\r\n?/g, "\n").split("\n");
@@ -2444,6 +2452,9 @@ const overBudget = (open, now, ms = DRAW_BUDGET_MS) => Number(open) > 0 && now -
 // #291: may another channel timeline be built in this draw? The first one always (the lists progress frame by frame); the rest only while the draw is within DRAW_BUDGET_MS
 // (a channel left out keeps its last rows and the next frame goes on). `built` = how many this draw has built so far.
 const roomBuildOk = (built, open, now, ms = DRAW_BUDGET_MS) => !(Number(built) >= 1) || !overBudget(open, now, ms);
+// #305: the same rule for a message's Markdown conversion that is not memoized yet (the first draws after a restart): the first one of a draw always runs (the memo fills frame by
+// frame), the rest only while the draw is within DRAW_BUDGET_MS; a bubble left out is drawn as plain text (mdColdHtml) and the next draw converts it. `built` = conversions so far this draw.
+const mdBuildOk = (built, open, now, ms = DRAW_BUDGET_MS) => !(Number(built) >= 1) || !overBudget(open, now, ms);
 // hist = the times of the recent cuts. -> {hist (pruned + now), n (cuts inside CUT_WINDOW_MS), redrawMs (wait before the retry draw: now, then 100ms doubling up to 2s), liteMs (how long draws stay lite: 1.5s doubling up to 30s)}
 const cutPlan = (hist, now, liteMax = LITE_MAX_MS) => {
   const h = [...(Array.isArray(hist) ? hist : []).filter((x) => Number(x) <= now && now - Number(x) < CUT_WINDOW_MS), now];
@@ -5723,6 +5734,7 @@ export default class Inbox extends View {
       const n = asks.filter((a) => a.owner === r.id).length;
       return { ...r, n, unread: r.id === pick ? 0 : this.roomUnreadOf(r.id, leaders, says(r.id), seen[r.id], alias, solo), canArchive: Boolean(r.off) || (r.id === PO_OTHER && n === 0) };
     });
+    this.step("v-tabs"); // #305: the picked room's timeline (cold: built here) + every other room's unread count
     // #226: the kind chips and the leader row above the timeline are gone (the 받은함 list keeps its own filter row): every room shows all of it
     const filter = "all", who = "";
     const choices = aliveLeaders(roomLeaders(raw, (n) => shortName(n)), terms, this.data?.leaders); // #58: the live leaders of the picked room (the header's avatars and count)
@@ -5746,11 +5758,13 @@ export default class Inbox extends View {
       if (Object.keys(seeds).length) this.lateWant(THREAD_SEEN_KEY, seeds, "seed"); // #255: queued, written by pinTick after the draw (lateTick)
       this.thMemo = this.roomThreads(pick, this.tlMemo?.key, raw, mineIn, sn); // the room timeline's memo key plus the read markers (shared with the Inbox)
       threads = threadsRetime(this.thMemo.out, now);
+      this.step("v-threads"); // #305
       // #226 (the thread model): the channel shows the person's messages; the agents' lines are replies in each message's thread (msgThreads)
       const mk = `${pick}|m:`, snM = { "*": Number(base) || 0 };
       for (const k of Object.keys(tseen)) if (k.startsWith(mk)) snM[k.slice(mk.length)] = Number(tseen[k]) || 0;
       this.rtMemo = this.roomRoots(pick, this.tlMemo?.key, raw, mineIn, snM);
       roots = threadsRetime(this.rtMemo.out, now);
+      this.step("v-roots"); // #305
       const rseeds = {}; // a message's thread never opened counts from the room's marker from before opening, saved once
       for (const r of roots) if (r.kind === "m" && !Object.hasOwn(snM, r.key)) rseeds[`${mk}${r.key}`] = Number(base) || 0;
       if (Object.keys(rseeds).length) this.lateWant(THREAD_SEEN_KEY, rseeds, "seed"); // #255: queued like the seeds above
@@ -5766,6 +5780,7 @@ export default class Inbox extends View {
     const entries = groupTimeline(foldRuns(rows, (k) => this.foldOpen.has(k), (e) => this.isOpen(e.s, e.it))); // #171: old announcements of a leader fold into one line
     if (keep.length > rows.length) entries.unshift({ who: "more", key: `more|${pick}`, n: keep.length - rows.length, room: pick }); // the older entries not drawn
     const { rx, work: rxWork } = this.reactView(pick, raw, rstore, terms); // #251: rxWork = the sessions working on a message now (entry key -> [{actor, addr}])
+    this.step("v-rx"); // #305
     return { terms, solo, tabs, pick, raw, shown, filter, who, choices, counts: filterCounts(scope, base), entries, threads, roots, msgModel, asks: asks.filter((a) => a.owner === pick), reports: reps.filter((r) => r.owner === pick),
       rx, rxWork, inb: solo ? null : { leaders, all: asks, alias, mineIn, poData } }; // #219: what the Inbox reads too (made once per frame here)
   }
@@ -9304,9 +9319,20 @@ export default class Inbox extends View {
   md(id, src) {
     // #226: the 중재자 row and a leader's say line set pillV right before their one md() call: that text gets its @leader pills (once, then cleared).
     const pv = this.pillV;
-    if (this.pillV) { src = this.pills(src, this.pillV); this.pillV = null; }
-    const pillNm = this.pillNames(pv);
-    const pillOpt = { names: pillNm, label: shortName, labelKey: pillNm.map((n) => pillLabel(shortName, n)).join(","), repo: this.pillRepoNow(), repos: this.repoMemo?.repos ?? [] }; // #304: labels resolved once per message, not per block
+    const plain = src; // the text before the pills (a cheap draw below shows no code-span marks)
+    if (this.pillV) { src = this.pills(src, this.pillV); this.pillV = null; } // consumed either way: the next md() call is not a pill row
+    // #305: right after a restart the Markdown memo is empty, so the first draws would convert every visible bubble at once, on top of the cold room build (the host cut that off).
+    // A conversion not memoized yet is paid for by the first one of a draw, and by the rest only while the draw is within budget (mdBuildOk); a bubble left out is drawn as
+    // plain text this frame (same TextView, same id, so the row keeps its place) and a redraw is asked for. Outside a draw (rOpen 0) every conversion runs.
+    if (!tlMemoHas("m", src)) {
+      if (mdBuildOk(this.mdN ?? 0, this.rOpen, Date.now())) this.mdN = (this.mdN ?? 0) + 1;
+      else {
+        this.mdLag = (this.mdLag ?? 0) + 1;
+        this.dirty = true; this.dirtyWhy ||= "md-lag"; // pinTick draws again shortly: the bubbles left out are converted then
+        return this.text(id, mdColdHtml(plain)); // text() keeps the wellFormed guard (#113)
+      }
+    }
+    const pillOpt = this.pillOptNow(pv); // #305: the names, their labels (#304) and the converted-pill cache, made once per change of the name list, not per message
     const view = (vid0, s0, bold) => {
       this.tvN = (this.tvN ?? 0) + 1;
       const p = this.pillsOf(wellFormed(s0), pillOpt); // #226: leader names, shas, branches, paths, terminal ids and versions become code spans
@@ -9335,10 +9361,11 @@ export default class Inbox extends View {
   // report log or a live terminal. The list is kept while the data and the terminal list stay the same objects (one frame asks once per row).
   pillNames(v) {
     const lead = this.data?.leaders, terms = v?.terms;
-    const m = this.pillMemo;
+    const slot = terms ? "pillMemo" : "pillMemo0"; // #305: md() asks with and without the view (pill rows) in turn: one memo each, so neither is rebuilt every call
+    const m = this[slot];
     if (m && m.lead === lead && m.terms === terms) return m.names;
     const names = [...new Set([...(lead ?? []).map((s) => s?.leader), ...(terms ?? []).map((x) => x?.name)].filter((n) => isAgentName(n)))];
-    this.pillMemo = { lead, terms, names };
+    this[slot] = { lead, terms, names };
     return names;
   }
   pills(src, v) { return mentionPills(src, this.pillNames(v), shortName); } // #304: the pill shows the leader's Korean name, like the @ menu
@@ -9348,11 +9375,28 @@ export default class Inbox extends View {
     if (!this.repoMemo || this.repoMemo.lead !== lead) { const links = (lead ?? []).flatMap((l) => (l?.items ?? []).map((x) => x?.link)); this.repoMemo = { lead, repo: pillRepo(links), repos: pillRepos(links) }; }
     return this.repoMemo.repo;
   }
+  // #305: the pill options of md() (names, #304 labels, repo links) and their converted-pill cache, rebuilt only when the name list or the repos change. #304 resolved
+  // every name's label (shortName: a terminal lookup + regexes) and joined them into the cache key in EVERY md() call, which with ~250 names x 30-40 views made
+  // each draw slow enough that the host cut it off. Same labels -> the cache is kept.
+  pillOptNow(pv) {
+    const names = this.pillNames(pv), repo = this.pillRepoNow(), repos = this.repoMemo?.repos ?? [];
+    const by = (this.pillOptBy ??= new WeakMap()); // name list (pillNames keeps it while nothing changed) -> its options
+    const nm = namesMemo(), hit = by.get(names); // the saved Korean names feed the labels too (#304)
+    if (hit && hit.repo === repo && hit.repos === repos && hit.nm === nm) return hit;
+    const labels = new Map(names.map((n) => [n, pillLabel(shortName, n)]));
+    const sig = `${repo}\u0001${repos.join(",")}\u0001${names.join(",")}\u0001${[...labels.values()].join(",")}`; // a renamed leader must not reuse an old pill (#304)
+    const sigs = (this.pillOptSig ??= new Map());
+    let o = sigs.get(sig); // the same names, labels and repos again (a new data object, nothing renamed): the converted pills are kept
+    if (!o) { if (sigs.size >= 4) sigs.clear(); o = { names, repo, repos, label: (n) => labels.get(n) ?? shortName(n), sig, cache: new Map() }; sigs.set(sig, o); }
+    else o.repos = repos;
+    o.nm = nm;
+    by.set(names, o);
+    return o;
+  }
   pillsOf(s, o) {
-    const key = `${o.repo}\u0001${(o.repos ?? []).join(",")}\u0001${o.names.join(",")}\u0001${o.labelKey ?? ""}\u0001${s}`; // #304: a renamed leader must not reuse an old pill
-    this.pillCache ??= new Map();
-    let r = this.pillCache.get(key);
-    if (!r) { if (this.pillCache.size > 600) this.pillCache.clear(); r = chatPills(s, o); this.pillCache.set(key, r); }
+    const c = (o.cache ??= new Map());
+    let r = c.get(s);
+    if (!r) { if (c.size > 600) c.clear(); r = chatPills(s, o); c.set(s, r); }
     return r;
   }
 
@@ -10282,7 +10326,7 @@ export default class Inbox extends View {
     if (ms >= SLOW_DRAW_MS) this.diag(`slow draw: ${ms}ms building the view (script side; ${this.tvN ?? 0} text views so far)`); // evidence for the "interrupted" warning: how long the script takes per redraw
     const ph = this.ph; // #195: numbers only (never message text): view() with the timeline inside it, the entry rows, the rest of the draw
     if (ms >= SLOW_DRAW_MS && ph) this.diag(`draw phases: view=${ph.view}ms (timeline=${ph.tl}ms) entries=${ph.entries}ms tail=${Math.max(0, ms - ph.view - ph.entries)}ms shared=${SH.n}x/${SH.ms}ms`); // #267: host reads of shared keys
-    if (ms >= SLOW_DRAW_MS && this.rSteps?.length) this.diag(`draw steps: ${stepSpans(this.rSteps, ms)}${this.lite ? " (lite)" : ""}`); // #280: where the tail went, one line, numbers and fixed names only
+    if (ms >= SLOW_DRAW_MS && this.rSteps?.length) this.diag(`draw steps: ${stepSpans(this.rSteps, ms)}${this.mdLag > 0 ? ` md-lag=${this.mdLag}` : ""}${this.lite ? " (lite)" : ""}`); // #280: where the tail went, one line, numbers and fixed names only
     return out;
   }
 
@@ -10292,6 +10336,7 @@ export default class Inbox extends View {
     this.tvN = 0;
     this.noteRedraw(cx);
     this.guardAll();
+    this.mdN = 0; this.mdLag = 0; // #305: Markdown conversions this draw ran / bubbles drawn as plain text instead (md)
     this.rSteps = []; this.rStep = null; this.budgetHit = false; this.lite = liteNow(this.liteUntil, Date.now()); // #280: this draw's checkpoints; lite while a cut / slow draw is still backing off
     this.armCut(cx);
     this.shellOn = false; // #233: set again by mainShell
