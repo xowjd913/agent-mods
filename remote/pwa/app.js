@@ -428,7 +428,8 @@ function openScreen(target, title) {
   let who = title, status = "";
   const stamp = () => { sub.textContent = `${who}${status ? ` · ${STATUS[status] ?? status}` : ""} · ${hm(Date.now())} 기준`; };
   // the newest answer wins (a read or a write's fresh read), and the output stays scrolled to its end
-  const show = (lines) => { body.replaceChildren(h("pre", "", lines.join("\n") || "(빈 화면)")); body.scrollTop = body.scrollHeight; };
+  // lines wrap to the phone width; a long rule of box characters (a desk-wide divider) is cut so it does not fill several wrapped rows
+  const show = (lines) => { body.replaceChildren(h("pre", "", lines.map((l) => l.replace(/[─━═\-]{16,}/g, (m) => m.slice(0, 16))).join("\n") || "(빈 화면)")); body.scrollTop = body.scrollHeight; };
   const read = async () => {
     if (!(d.linked && d.desk)) { body.replaceChildren(h("div", "empty", "데스크톱이 연결돼 있지 않습니다")); return; }
     again.disabled = true; sub.textContent = "읽는 중…";
