@@ -53,7 +53,7 @@ test("UI 모드 화면은 창 바탕 위 둥근 패널이고, 보내기 단추�
   assert.match(src, /shellPanel\(t, id, inner, w = null\) \{\n    const p = v_flex\(\)\.id\(id\)[^\n]*\.rounded\(PANEL_R\)\.bg\(t\.chrome\)\.overflow_hidden\(\);\n    return \(w == null \? p\.flex_1\(\) : p\.flex_none\(\)\.w\(w\)\)\.child\(inner\);/);
   assert.match(src, /id\("nav-rail"\)[^\n]*\.rounded\(PANEL_R\)\.bg\(t\.chrome\)/);
   assert.match(src, /id\("nav-slim"\)[^\n]*\.rounded\(PANEL_R\)\.bg\(t\.chrome\)/);
-  assert.match(src, /id\("chat-send"\)[^\n]*\.rounded\(14\)[^\n]*\.bg\(off \? t\.hover : t\.solid\)/);
+  assert.match(src, /id\("chat-send"\)[^\n]*\.rounded\(fz\(ICON_TIER\.bar\.box\) \/ 2\)[^\n]*\.bg\(off \? t\.hover : t\.solid\)/);
   assert.match(src, /svg\(OWN\("send"\)\)[^\n]*\.text_color\(off \? t\.dim : t\.solid_foreground\)/);
 });
 
