@@ -9545,8 +9545,9 @@ export default class Inbox extends View {
     this.tJump = false;
     this.tSeen = key;
     if (!go) return;
-    const to = card && !mine ? cardAt : this.tLast ?? 0;
-    const end = () => { try { h.scroll_to_item(to); } catch {} };
+    // #273: the end's index is read when each scroll happens, not once here: the first draw of a just-opened thread has only its newest rows
+    // (tLast small), the rest lands ~120ms later (tLast grows), and the timers below must follow it instead of pulling the view to a middle row.
+    const end = () => { try { h.scroll_to_item(card && !mine ? cardAt : this.tLast ?? 0); } catch {} };
     end();
     if (!fresh || card) { try { cx.timer.after(80, () => { if (!quietNow(this.ui, Date.now())) end(); }); } catch {} return; }
     // #250: a thread just opened lays out over several frames (pictures, long bubbles), so one try at 80ms could land above its end.

@@ -187,3 +187,12 @@ test("main.js: decisionBody hides the intro, the question background and rest wh
   assert.match(d, /this\.send\(a, `\$\{o\.n\}안 선택`, c, "choice"\)/); // the option cards still answer
   assert.match(d, /this\.md\(/); // an open ask still uses the Markdown view (#171)
 });
+
+// #273: a thread just opened draws its newest rows first (tLast small) and the rest ~120ms later (tLast grows). The #250 retry timers
+// must read tLast when they scroll; a target index fixed at call time pulled the view to a middle row of the full list.
+test("#273 main.js: threadFollow's end closure reads this.tLast at scroll time (the card row stays fixed)", () => {
+  const f = method(MAIN, "  threadFollow(", "  moreRow(");
+  assert.match(f, /const end = \(\) => \{ try \{ h\.scroll_to_item\(card && !mine \? cardAt : this\.tLast \?\? 0\); \} catch \{\} \};/);
+  assert.equal(/const to = /.test(f), false); // no target index frozen at call time
+  assert.equal((f.match(/scroll_to_item\(/g) ?? []).length, 1);
+});
