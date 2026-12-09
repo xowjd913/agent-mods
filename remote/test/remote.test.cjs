@@ -8,6 +8,16 @@ const { pathToFileURL } = require("url");
 const bridge = require("../bridge/bridge.cjs");
 const crypto_ = () => import(pathToFileURL(path.join(__dirname, "../pwa/crypto.js")).href);
 const relay_ = () => import(pathToFileURL(path.join(__dirname, "../relay/src/room.js")).href);
+// DO storage stand-in: delete takes one key or an array (at most 128, like the real one); writes are counted.
+const memStorage = () => {
+  const m = new Map(), st = { m, writes: 0 };
+  st.get = async (k) => m.get(k);
+  st.put = async (k, v) => { st.writes++; m.set(k, structuredClone(v)); };
+  st.delete = async (k) => { if (Array.isArray(k)) { assert.ok(k.length <= 128, "delete takes at most 128 keys"); st.writes += k.length; return k.filter((x) => m.delete(x)).length; } st.writes++; return m.delete(k); };
+  st.list = async ({ prefix = "", reverse, limit } = {}) => { let e = [...m].filter(([k]) => k.startsWith(prefix)).sort(([a], [b]) => (a < b ? -1 : 1)); if (reverse) e.reverse(); return new Map(limit ? e.slice(0, limit) : e); };
+  return st;
+};
+const tmpDir = () => fs.mkdtempSync(path.join(os.tmpdir(), "herdr-remote-test-"));
 
 test("crypto: bridge -> phone round trip, wrong direction / key / replay rejected", async () => {
   const c = await crypto_();
@@ -89,8 +99,7 @@ test("deliver: open decision with hub -> hub terminal answer line; otherwise @ag
 
 test("relay core: forwards by role, buffers only desk b:1 frames (last N), ignores junk", async () => {
   const { Room, presence } = await relay_();
-  const m = new Map();
-  const storage = { get: async (k) => m.get(k), put: async (k, v) => void m.set(k, v), delete: async (k) => void m.delete(k), list: async ({ prefix, reverse, limit }) => { let e = [...m].filter(([k]) => k.startsWith(prefix)).sort(); if (reverse) e.reverse(); return new Map(limit ? e.slice(0, limit) : e); } };
+  const storage = memStorage();
   const room = new Room(storage, 3);
   const fr = (i, b) => JSON.stringify({ iv: "a", ct: String(i), ...(b ? { b: 1 } : {}) });
   assert.deepEqual(await room.route("desk", fr(1, true)), { to: "phone" });
@@ -104,7 +113,7 @@ test("relay core: forwards by role, buffers only desk b:1 frames (last N), ignor
   assert.deepEqual(await room.route("desk", "not json"), { to: null });
   assert.deepEqual(await room.route("desk", JSON.stringify({ iv: 1 })), { to: null });
   assert.deepEqual(await room.route("x", fr(1)), { to: null });
-  assert.deepEqual(JSON.parse(presence(true)), { type: "presence", desk: true });
+  assert.deepEqual(JSON.parse(presence(true)), { type: "presence", desk: true, seen: null, why: null });
 });
 
 test("hub records: me / say / fwd / img kept, junk dropped", () => {
@@ -196,4 +205,245 @@ test("leader names: the desk's remembered session names, cut to the task; junk a
   assert.deepEqual(bridge.readLeaderNames(home), { "lead-a": "모바일 앱 연결 방식 조사", "lead-b": "대화 모드 탭 줄 숨기기", "lead-c": "새 PC 세팅 개선" });
   fs.writeFileSync(path.join(home, "shared.json"), "{oops");
   assert.deepEqual(bridge.readLeaderNames(home), {});
+});
+
+test("crypto: n:1 only when notify is asked; the phone still opens it", async () => {
+  const c = await crypto_();
+  const key = await c.importKey(c.newKey());
+  const desk = new c.Channel(key, "desk"), phone = new c.Channel(key, "phone");
+  const a = JSON.parse(await desk.seal({ t: "x" }, { buffer: true, notify: true })), b = JSON.parse(await desk.seal({ t: "y" }));
+  assert.equal(a.b, 1); assert.equal(a.n, 1); assert.equal(b.b, undefined); assert.equal(b.n, undefined);
+  assert.equal((await phone.open(JSON.stringify(a))).t, "x");
+});
+
+test("relay: route notify flag, history TTL + legacy values, wipe, controls", async () => {
+  const { Room, HISTORY_TTL_MS } = await relay_();
+  const st = memStorage(), room = new Room(st, 10), now = 1e12;
+  const fr = (i, x = {}) => JSON.stringify({ iv: "a", ct: String(i), ...x });
+  assert.deepEqual(await room.route("desk", fr(1, { b: 1, n: 1 }), now), { to: "phone", notify: true });
+  assert.deepEqual(await room.route("phone", fr(2, { n: 1 }), now), { to: "desk" }); // only a desk can ask for a push
+  await room.route("desk", fr(3, { b: 1 }), now + HISTORY_TTL_MS - 10);
+  st.m.set("h:000000000000", "legacy plain string");
+  assert.deepEqual((await room.history(now + HISTORY_TTL_MS)).map((x) => JSON.parse(x).ct), ["3"]);
+  assert.deepEqual([...st.m.keys()].filter((k) => k.startsWith("h:")), ["h:000000000002"]); // old + legacy deleted
+  for (let i = 0; i < 300; i++) st.m.set(`h:${String(1000 + i).padStart(12, "0")}`, { at: now, f: fr(i) });
+  assert.deepEqual(await room.route("desk", '{"type":"wipe"}', now), { to: null, ctl: "wipe" });
+  assert.equal([...st.m.keys()].filter((k) => k.startsWith("h:")).length, 0);
+  await room.route("desk", fr(4, { b: 1 }), now);
+  assert.ok(st.m.has("h:000000000001")); // counter restarts after a wipe
+  assert.deepEqual(await room.route("phone", '{"type":"wipe"}', now), { to: null }); // only the desk wipes
+  assert.deepEqual(await room.route("desk", '{"type":"bye"}', now), { to: null, ctl: "bye" });
+  assert.deepEqual(await room.route("phone", '{"type":"bye"}', now), { to: null });
+  assert.deepEqual(await room.route("desk", "x".repeat(5000), now), { to: null });
+});
+
+test("relay: presence shape", async () => {
+  const { presence } = await relay_();
+  assert.deepEqual(JSON.parse(presence(true, 5)), { type: "presence", desk: true, seen: 5, why: null });
+  assert.deepEqual(JSON.parse(presence(false, 7, "stop")), { type: "presence", desk: false, seen: 7, why: "stop" });
+  assert.deepEqual(JSON.parse(presence(false, 7, "lost")), { type: "presence", desk: false, seen: 7, why: "lost" });
+  assert.deepEqual(JSON.parse(presence(false, NaN, "junk")), { type: "presence", desk: false, seen: null, why: null });
+  assert.deepEqual(JSON.parse(presence(true, 1, "stop")), { type: "presence", desk: true, seen: 1, why: null });
+});
+
+test("relay: desk token is trusted on first use, then required", async () => {
+  const { Room } = await relay_();
+  const st = memStorage(), room = new Room(st);
+  const t = "A".repeat(43), u = "B".repeat(43);
+  assert.equal(await room.deskAuth(undefined), true); // no token stored yet: an older bridge still connects
+  assert.equal(st.m.has("dt"), false);
+  assert.equal(await room.deskAuth("short"), false);
+  assert.equal(await room.deskAuth(t), true);
+  assert.ok(st.m.get("dt") && st.m.get("dt") !== t); // only the hash is kept
+  assert.equal(await room.deskAuth(t), true);
+  assert.equal(await room.deskAuth(u), false);
+  assert.equal(await room.deskAuth(undefined), false);
+  assert.equal(await room.deskAuth(null), false);
+});
+
+test("relay: push subscriptions are checked, capped at SUB_MAX, stored without keys", async () => {
+  const { Room, SUB_MAX, subEndpoint } = await relay_();
+  const st = memStorage(), room = new Room(st);
+  const sub = (i) => ({ endpoint: `https://push.example.com/s/${i}`, keys: { p256dh: "x", auth: "y" } });
+  assert.equal(subEndpoint({ endpoint: "http://push.example.com/a" }), null);
+  assert.equal(subEndpoint({ endpoint: `https://e.com/${"a".repeat(600)}` }), null);
+  assert.equal(subEndpoint({ endpoint: "not a url" }), null);
+  assert.equal(subEndpoint(null), null);
+  assert.deepEqual(await room.route("phone", JSON.stringify({ type: "push-sub", sub: { endpoint: "http://x.com" } })), { to: null, ctl: "push-sub", ok: false });
+  assert.deepEqual(await room.route("desk", JSON.stringify({ type: "push-sub", sub: sub(0) })), { to: null }); // the desk cannot subscribe
+  for (let i = 0; i < SUB_MAX + 2; i++) assert.equal((await room.route("phone", JSON.stringify({ type: "push-sub", sub: sub(i) }), 1000 + i)).ok, true);
+  const w = st.writes;
+  await room.addSub(sub(SUB_MAX + 1), 9999); // known: no write
+  assert.equal(st.writes, w);
+  const all = await room.subs();
+  assert.equal(all.length, SUB_MAX);
+  assert.deepEqual(all.map(([, v]) => v.endpoint).sort(), Array.from({ length: SUB_MAX }, (_, i) => sub(i + 2).endpoint).sort()); // oldest two pushed out
+  assert.ok(all.every(([, v]) => Object.keys(v).sort().join() === "at,endpoint"));
+  assert.deepEqual(await room.route("phone", JSON.stringify({ type: "push-unsub", endpoint: sub(3).endpoint })), { to: null, ctl: "push-unsub", ok: true });
+  assert.equal((await room.subs()).length, SUB_MAX - 1);
+});
+
+test("relay: VAPID JWT verifies with the tool's public key; push request shape", async () => {
+  const { importVapidKey, vapidJwt, pushInit } = await relay_();
+  const { makeVapid } = require("../tools/vapid-keys.cjs");
+  const v = await makeVapid(), { subtle } = globalThis.crypto;
+  const raw = Buffer.from(v.public, "base64url");
+  assert.equal(raw.length, 65); assert.equal(raw[0], 4);
+  assert.deepEqual(raw.subarray(1, 33), Buffer.from(v.privateJwk.x, "base64url")); // the printed key is the JWK's point
+  assert.deepEqual(raw.subarray(33), Buffer.from(v.privateJwk.y, "base64url"));
+  const key = await importVapidKey(JSON.stringify(v.privateJwk)), now = 1.7e12;
+  const jwt = await vapidJwt(key, "https://fcm.googleapis.com/fcm/send/abc", "mailto:me@example.com", now);
+  const [h, p, sig] = jwt.split(".");
+  assert.deepEqual(JSON.parse(Buffer.from(h, "base64url")), { typ: "JWT", alg: "ES256" });
+  assert.deepEqual(JSON.parse(Buffer.from(p, "base64url")), { aud: "https://fcm.googleapis.com", exp: now / 1000 + 12 * 3600, sub: "mailto:me@example.com" });
+  const pub = await subtle.importKey("raw", raw, { name: "ECDSA", namedCurve: "P-256" }, false, ["verify"]);
+  assert.equal(await subtle.verify({ name: "ECDSA", hash: "SHA-256" }, pub, Buffer.from(sig, "base64url"), new TextEncoder().encode(`${h}.${p}`)), true);
+  const init = pushInit(jwt, v.public);
+  assert.equal(init.method, "POST");
+  assert.equal(init.headers.Authorization, `vapid t=${jwt}, k=${v.public}`);
+  assert.equal(init.headers.TTL, "86400");
+  assert.equal(init.body, ""); // empty payload (no encryption needed); the runtime sends Content-Length: 0
+});
+
+test("vapid-keys tool: writes 0600, prints only the public key, refuses to overwrite", () => {
+  const { execFileSync, spawnSync } = require("child_process");
+  const d = tmpDir(), f = path.join(d, "v.json"), tool = path.join(__dirname, "../tools/vapid-keys.cjs");
+  const out = execFileSync(process.execPath, [tool, f], { encoding: "utf8" });
+  const v = JSON.parse(fs.readFileSync(f, "utf8"));
+  assert.equal(fs.statSync(f).mode & 0o777, 0o600);
+  assert.ok(out.includes(v.public)); assert.ok(!out.includes(v.privateJwk.d));
+  const again = spawnSync(process.execPath, [tool, f], { encoding: "utf8" });
+  assert.equal(again.status, 1);
+  assert.deepEqual(JSON.parse(fs.readFileSync(f, "utf8")), v);
+  fs.rmSync(d, { recursive: true, force: true });
+});
+
+test("bridge: shouldNotify -- agent decision / verify / stop of the last 10 minutes only", () => {
+  const now = Date.parse("2026-12-09T10:00:00Z");
+  const r = (kind, ago, file = "agent") => ({ file, rec: { kind, ts: new Date(now - ago).toISOString() } });
+  for (const k of ["decision", "verify", "stop"]) assert.equal(bridge.shouldNotify(r(k, 60e3), now), true, k);
+  assert.equal(bridge.shouldNotify(r("progress", 60e3), now), false);
+  assert.equal(bridge.shouldNotify(r("decision", 11 * 60e3), now), false);
+  assert.equal(bridge.shouldNotify(r("decision", 60e3, "hub"), now), false);
+  assert.equal(bridge.shouldNotify({ file: "agent", rec: { kind: "decision", ts: "junk" } }, now), false);
+  assert.equal(bridge.shouldNotify(null, now), false);
+});
+
+test("bridge: desk url carries the token; lock is single-holder, stale locks are taken over", () => {
+  assert.equal(bridge.deskUrl({ host: "r.example.dev", room: "R", deskToken: "T" }), "wss://r.example.dev/ws/R?role=desk&t=T");
+  assert.equal(bridge.deskUrl({ host: "localhost:8787", room: "R" }), "ws://localhost:8787/ws/R?role=desk");
+  const d = tmpDir(), f = path.join(d, "cfg.json.lock");
+  const alive = new Set([111, 222]), isAlive = (p) => alive.has(p);
+  assert.equal(bridge.takeLock(f, 111, isAlive), true);
+  assert.equal(bridge.lockHolder(f, isAlive), 111);
+  assert.equal(bridge.takeLock(f, 111, isAlive), true); // already ours
+  assert.equal(bridge.takeLock(f, 222, isAlive), false); // held by a live process
+  bridge.releaseLock(f, 222); // not ours: kept
+  assert.equal(bridge.lockHolder(f, isAlive), 111);
+  alive.delete(111);
+  assert.equal(bridge.lockHolder(f, isAlive), 0);
+  assert.equal(bridge.takeLock(f, 222, isAlive), true); // the holder died: taken over
+  assert.equal(bridge.lockHolder(f, isAlive), 222);
+  bridge.releaseLock(f, 222);
+  assert.equal(fs.existsSync(f), false);
+  fs.writeFileSync(f, "222\n1\n"); // written in an earlier boot: stale even though pid 222 is alive now
+  assert.equal(bridge.lockHolder(f, isAlive), 0);
+  assert.equal(bridge.takeLock(f, 111, () => true), true);
+  fs.writeFileSync(f, "garbage");
+  assert.equal(bridge.lockHolder(f, () => true), 0);
+  fs.rmSync(d, { recursive: true, force: true });
+});
+
+test("bridge: launchd plist -- escaped, paths with spaces, env kept to what run needs", () => {
+  const env = bridge.launchEnv({ PATH: "/opt/homebrew/bin:/usr/bin", HERDR_INBOX_DIR: "rel dir", SECRET: "nope", HERDR_HC: "/x/hc" }, "/Users/a b");
+  assert.equal(env.HOME, "/Users/a b"); assert.equal(env.HERDR_HC, "/x/hc"); assert.equal(env.SECRET, undefined);
+  assert.equal(env.HERDR_INBOX_DIR, path.resolve("rel dir"));
+  const xml = bridge.plistXml({ args: ["/usr/local/bin/node", "/Users/a b/My <Code> & \"x\"/bridge.cjs", "run"], env, log: "/Users/a b/Library/Logs/l.log" });
+  assert.ok(xml.includes("<string>/Users/a b/My &lt;Code&gt; &amp; &quot;x&quot;/bridge.cjs</string>"));
+  assert.ok(xml.includes(`<key>Label</key><string>${bridge.LABEL}</string>`));
+  assert.ok(xml.includes("<key>RunAtLoad</key><true/>") && xml.includes("<key>KeepAlive</key><true/>"));
+  assert.ok(xml.includes("<key>StandardErrorPath</key><string>/Users/a b/Library/Logs/l.log</string>"));
+  assert.ok(!xml.includes("SECRET"));
+  assert.equal(bridge.plistXml({ args: ["a\u0001b"], env: {}, log: "l" }).includes("\u0001"), false);
+  const { execFileSync } = require("child_process");
+  if (process.platform === "darwin") { // plutil checks it is a well-formed plist
+    const d = tmpDir(), f = path.join(d, "t.plist"); fs.writeFileSync(f, xml);
+    execFileSync("plutil", ["-lint", f]);
+    assert.deepEqual(JSON.parse(execFileSync("plutil", ["-convert", "json", "-o", "-", f], { encoding: "utf8" })).ProgramArguments, ["/usr/local/bin/node", "/Users/a b/My <Code> & \"x\"/bridge.cjs", "run"]);
+    fs.rmSync(d, { recursive: true, force: true });
+  }
+});
+
+test("bridge: install / status / uninstall with a fake launchctl and a temp HOME", async () => {
+  const home = path.join(tmpDir(), "home dir"), calls = [], out = [];
+  let loaded = false, failFirstBootstrap = true;
+  const runner = async (args) => {
+    calls.push(args.join(" "));
+    if (args[0] === "bootout") { const was = loaded; loaded = false; return { code: was ? 0 : 3, stdout: "", stderr: "not loaded" }; }
+    if (args[0] === "bootstrap") { if (failFirstBootstrap) { failFirstBootstrap = false; return { code: 5, stdout: "", stderr: "Input/output error" }; } loaded = true; return { code: 0, stdout: "", stderr: "" }; }
+    if (args[0] === "print") return loaded ? { code: 0, stdout: "\tstate = running\n\tpid = 4242\n\tlast exit code = 0\n", stderr: "" } : { code: 113, stdout: "", stderr: "" };
+    return { code: 1, stdout: "", stderr: "" };
+  };
+  const cfg = { v: 1, host: "r.example.dev", room: "R".repeat(22), key: "SECRETKEY", deskToken: "SECRETTOKEN" };
+  const o = { home, uid: 501, platform: "darwin", env: { PATH: "/usr/bin" }, runner, cfg, node: "/n/node", script: "/s s/bridge.cjs", out: (l) => out.push(l), wait: async () => {}, lockFile: path.join(home, "none.lock") };
+  const { plist, log } = bridge.launchPaths(home);
+  assert.equal(await bridge.install({ ...o, platform: "linux" }), 1);
+  assert.equal(await bridge.install({ ...o, cfg: null }), 2);
+  assert.equal(fs.existsSync(plist), false);
+  assert.equal(await bridge.install(o), 0);
+  assert.ok(fs.existsSync(plist) && fs.existsSync(path.dirname(log)));
+  assert.ok(fs.readFileSync(plist, "utf8").includes("<string>/s s/bridge.cjs</string>"));
+  assert.deepEqual(calls, [`bootout gui/501/${bridge.LABEL}`, `bootstrap gui/501 ${plist}`, `bootstrap gui/501 ${plist}`]); // retried once
+  out.length = 0;
+  assert.equal(await bridge.status(o), 0);
+  const text = out.join("\n");
+  assert.ok(text.includes("r.example.dev") && text.includes("4242") && text.includes(log));
+  assert.ok(!text.includes("SECRETKEY") && !text.includes("SECRETTOKEN"));
+  out.length = 0;
+  assert.equal(await bridge.uninstall(o), 0);
+  assert.equal(fs.existsSync(plist), false); assert.equal(loaded, false);
+  assert.equal(await bridge.uninstall(o), 0);
+  out.length = 0;
+  await bridge.status(o);
+  assert.ok(out.some((l) => l.includes("설치 안 됨")));
+  failFirstBootstrap = false;
+  const bad = { ...o, runner: async (a) => (a[0] === "bootstrap" ? { code: 5, stdout: "", stderr: "boom" } : { code: 0, stdout: "", stderr: "" }) };
+  assert.equal(await bridge.install(bad), 1);
+  fs.rmSync(path.dirname(home), { recursive: true, force: true });
+});
+
+test("phone sends: deliver says what went where; appendRemoteSent writes records the desk accepts (0600, trimmed)", async () => {
+  const desk = require("../../herdr/mods/inbox/inbox.cjs");
+  const names = bridge.loadNames("/nonexistent"), st = new bridge.State();
+  st.add({ agent: "lead-demo", file: "agent", rec: { kind: "verify", link: "", terminal: "t12", po: "main", channel: "c1" } });
+  assert.equal(st.last.get("lead-demo").channel, "c1");
+  const run = async (args) => {
+    if (args[0] === "ls" && args.includes("--label")) return { code: 0, stdout: JSON.stringify({ terminals: [{ address: "t3" }] }), stderr: "" };
+    if (args[0] === "ls") return { code: 0, stdout: JSON.stringify({ terminals: [{ address: "t3", status: "idle" }, { address: "t12", status: "idle" }] }), stderr: "" };
+    return { code: 0, stdout: "{}", stderr: "" };
+  };
+  const a = await bridge.deliver({ agent: "lead-demo", text: "확인 완료" }, st, names, run);
+  assert.deepEqual({ ...a.sent, line: undefined }, { to: "lead-demo", po: "main", kind: "verify", text: "확인 완료", line: undefined });
+  st.add({ agent: "lead-demo", file: "agent", rec: { kind: "answered" } });
+  const d = await bridge.deliver({ agent: "lead-demo", text: "hi" }, st, names, run);
+  assert.deepEqual(d.sent, { to: "lead-demo", po: "main", kind: "chat", direct: true, text: "hi", line: "@lead-demo hi" });
+  const h = await bridge.deliver({ hub: "main", text: "채널에", lines: ["[file: /x/a.txt]"] }, st, names, run);
+  assert.deepEqual(h.sent, { to: "", po: "main", kind: "chat", text: "채널에\n[file: /x/a.txt]", line: "채널에\n[file: /x/a.txt]" });
+  const fail = await bridge.deliver({ hub: "main", text: "x" }, st, names, async (args) => (args[0] === "send" ? { code: 1, stdout: "", stderr: "no" } : run(args)));
+  assert.equal(fail.ok, false); assert.equal(fail.sent, undefined);
+
+  const dir = tmpDir();
+  for (const r of [a, d, h]) assert.ok(bridge.appendRemoteSent(dir, r.sent, 1767225600000));
+  assert.equal(bridge.appendRemoteSent(dir, { to: "", po: "", kind: "chat", text: "x", line: "x" }), null);
+  const f = path.join(dir, "remote", "sent.jsonl");
+  if (process.platform !== "win32") { assert.equal(fs.statSync(f).mode & 0o777, 0o600); assert.equal(fs.statSync(path.dirname(f)).mode & 0o777, 0o700); }
+  const got = desk.readRemoteSent(dir);
+  assert.equal(got.length, 3);
+  assert.deepEqual(got.map((r) => [r.to, r.po, r.kind, !!r.direct]), [["lead-demo", "main", "verify", false], ["lead-demo", "main", "chat", true], ["", "main", "chat", false]]);
+  assert.equal(new Set(got.map((r) => r.id)).size, 3);
+  const big = { to: "", po: "main", kind: "chat", text: "가".repeat(3000), line: "x" };
+  for (let i = 0; i < 40; i++) bridge.appendRemoteSent(dir, big);
+  assert.ok(fs.statSync(f).size <= 256 * 1024 + 20000);
+  assert.ok(desk.readRemoteSent(dir).length > 0);
+  fs.rmSync(dir, { recursive: true, force: true });
 });

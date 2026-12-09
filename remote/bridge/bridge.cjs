@@ -1,7 +1,8 @@
 #!/usr/bin/env node
 // Desktop bridge: mirrors the Herdr inbox files to a phone through the relay (end-to-end encrypted) and delivers the phone's replies.
 //   node bridge.cjs pair --host <relay host>   make a room + key, save ~/.herdr-remote.json (0600), print the pairing link
-//   node bridge.cjs run                        connect outbound, send recent records, follow the files, deliver replies
+//   node bridge.cjs run                        connect outbound, send recent records, follow the files, deliver replies (one per config: <config>.lock)
+//   node bridge.cjs install | uninstall | status   macOS: run it from launchd at login (~/Library/LaunchAgents/com.herdr.remote-bridge.plist)
 // No dependencies (Node 22+: global WebSocket and WebCrypto). Contract: docs/inbox-contract.md. Delivery mirrors the desk: herdr/mods/inbox/main.js send().
 "use strict";
 const fs = require("fs");
@@ -231,6 +232,7 @@ class State { // the newest record per agent, and whether its latest decision/ve
     else if (rec.kind === "answered") st.open = null;
     if (rec.terminal) st.terminal = rec.terminal;
     if (rec.po) st.po = rec.po;
+    if (rec.channel) st.channel = rec.channel;
     this.last.set(agent, st);
   }
 }
@@ -241,16 +243,16 @@ async function deliver({ agent, hub, text, lines = [] }, state, names, run = hcR
   if (!text && !lines.length) return { ok: false, msg: "빈 답" };
   const tail = lines.length ? `${text ? "\n" : ""}${lines.join("\n")}` : "";
   const hubTerm = async (id) => parseJson((await run(["ls", "--json", "--label", `${names.labelRole}=${names.hubRole}`, "--label", `${names.hubIdLabel}=${id}`])).stdout)?.terminals?.[0]?.address ?? "";
-  let target = "", line = "", via = "";
+  let target = "", line = "", via = "", sent = null;
   if (hub !== undefined) {
     if (!SAFE_HUB.test(String(hub))) return { ok: false, msg: "알 수 없는 채널" };
-    target = await hubTerm(hub); line = text + tail; via = "hub";
+    target = await hubTerm(hub); line = text + tail; via = "hub"; sent = { to: "", po: String(hub), kind: "chat" };
   } else {
     if (!SAFE_AGENT.test(String(agent ?? ""))) return { ok: false, msg: "알 수 없는 에이전트" };
     const st = state.last.get(agent);
     if (!st) return { ok: false, msg: "이 에이전트의 보고가 없어 보낼 곳을 모릅니다" };
-    if (st.open && st.po && SAFE_HUB.test(st.po)) { target = await hubTerm(st.po); line = answerLine(names.answerLine, st.open.kind, agent, text, st.open.link) + tail; via = "hub"; }
-    else { target = st.terminal; line = `@${agent} ${text}${tail}`; via = "agent"; }
+    if (st.open && st.po && SAFE_HUB.test(st.po)) { target = await hubTerm(st.po); line = answerLine(names.answerLine, st.open.kind, agent, text, st.open.link) + tail; via = "hub"; sent = { to: agent, po: st.po, kind: st.open.kind === "verify" ? "verify" : "answer" }; }
+    else { target = st.terminal; line = `@${agent} ${text}${tail}`; via = "agent"; sent = { to: agent, po: SAFE_HUB.test(st.po ?? "") ? st.po : "", kind: "chat", direct: true }; }
   }
   if (!SAFE_TERM.test(String(target))) return { ok: false, msg: via === "hub" ? "중재자 터미널을 찾지 못했습니다" : "에이전트 터미널을 알 수 없습니다" };
   const ls = parseJson((await run(["ls", "--json"])).stdout);
@@ -259,50 +261,139 @@ async function deliver({ agent, hub, text, lines = [] }, state, names, run = hcR
   if (String(t.status ?? "").toLowerCase() === "blocked") return { ok: false, msg: "그 터미널이 질문에 답을 기다리는 중이라 보내지 않았습니다" }; // desk: isBlocked()
   const r = await run(["send", "--json", "--", target, line]);
   if (r.code !== 0) return { ok: false, msg: `보내지 못했습니다: ${r.stderr.trim().slice(0, 120)}` };
-  return { ok: true, msg: via === "hub" ? "중재자에게 보냈습니다" : "에이전트에게 보냈습니다" };
+  return { ok: true, msg: via === "hub" ? "중재자에게 보냈습니다" : "에이전트에게 보냈습니다", sent: { ...sent, text: text + tail, line } };
+}
+
+// ---- what the phone sent, for the desk (docs/inbox-contract.md §2) ---------------------------------------------------------------
+// One line per delivered reply in <inbox>/remote/sent.jsonl; the desk only reads it and shows it as the person's own bubble. Only written after
+// `hc send` succeeded. The file is cut to its newer half past SENT_MAX_BYTES (the desk keeps the last 100 records anyway).
+const SENT_MAX_BYTES = 256 * 1024;
+let sentSeq = 0;
+function appendRemoteSent(dir, s, now = Date.now()) {
+  if (!s || (!s.to && !s.po)) return null;
+  const rec = { v: 1, id: `r-${now}-${++sentSeq}`, ts: new Date(now).toISOString(), ms: now, text: s.text, line: s.line, to: s.to || "", po: s.po || "", kind: s.kind, ...(s.direct ? { direct: true } : {}), src: "phone" };
+  try {
+    const d = path.join(dir, "remote"), f = path.join(d, "sent.jsonl");
+    fs.mkdirSync(d, { recursive: true, mode: 0o700 });
+    fs.appendFileSync(f, JSON.stringify(rec) + "\n", { mode: 0o600 });
+    if (fs.statSync(f).size > SENT_MAX_BYTES) {
+      const lines = fs.readFileSync(f, "utf8").split("\n").filter(Boolean);
+      const tmp = `${f}.${process.pid}.tmp`;
+      fs.writeFileSync(tmp, lines.slice(Math.floor(lines.length / 2)).join("\n") + "\n", { mode: 0o600 });
+      fs.renameSync(tmp, f);
+    }
+  } catch (e) { logErr("sent.jsonl:", e.message); return null; }
+  return rec;
 }
 
 // ---- pairing / running ----------------------------------------------------------------------------------------------------------
 async function loadCrypto() { return import(pathToFileURL(path.join(__dirname, "..", "pwa", "crypto.js")).href); }
-const readConfig = () => { try { return JSON.parse(fs.readFileSync(CONFIG, "utf8")); } catch { return null; } };
+const readConfig = (file = CONFIG) => { try { return JSON.parse(fs.readFileSync(file, "utf8")); } catch { return null; } };
+const writeConfig = (cfg, file = CONFIG) => { fs.writeFileSync(file, JSON.stringify(cfg, null, 2) + "\n", { mode: 0o600 }); try { fs.chmodSync(file, 0o600); } catch {} };
 const cleanHost = (h) => String(h ?? "").replace(/^[a-z]+:\/\//i, "").replace(/\/.*$/, "");
 const isLocal = (h) => /^(localhost|127\.0\.0\.1|\[::1\])(:\d+)?$/.test(h);
+// The desk's socket URL; t = the desk token (the relay keeps only its hash and then refuses a desk without it).
+const deskUrl = (cfg) => `${isLocal(cfg.host) ? "ws" : "wss"}://${cfg.host}/ws/${cfg.room}?role=desk${cfg.deskToken ? `&t=${cfg.deskToken}` : ""}`;
+const stamp = () => new Date().toISOString();
+const log = (...a) => console.log(stamp(), ...a), logErr = (...a) => console.error(stamp(), ...a);
+const PING_MS = 25000, SILENT_MS = 60000, REPLACED_WAIT_MS = 5 * 60 * 1000, LOCK_WAIT_MS = 30000;
+const NOTIFY_KINDS = new Set(["decision", "verify", "stop"]), NOTIFY_AGE_MS = 10 * 60 * 1000;
+// A record worth waking the phone for: an agent's decision / verify / stop written in the last 10 minutes.
+const shouldNotify = (r, now = Date.now()) => { const t = tsMs(r?.rec?.ts); return r?.file === "agent" && NOTIFY_KINDS.has(r.rec.kind) && t > 0 && now - t < NOTIFY_AGE_MS; };
+
+// Best effort: as the desk of the old room, empty its history at the relay and say bye. Resolves true once both went out (5 s at most).
+function wipeRoom(cfg, timeout = 5000) {
+  return new Promise((resolve) => {
+    let ws = null, sent = false;
+    const done = () => { clearTimeout(t); if (ws) ws.onopen = ws.onclose = ws.onerror = null; try { ws?.close(1000); } catch {} resolve(sent); };
+    const t = setTimeout(done, timeout);
+    try { ws = new WebSocket(deskUrl(cfg)); } catch { return done(); }
+    ws.onopen = () => { try { ws.send('{"type":"wipe"}'); ws.send('{"type":"bye"}'); sent = true; } catch {} setTimeout(done, 500); };
+    ws.onclose = ws.onerror = () => done();
+  });
+}
 
 async function pair(host) {
   host = cleanHost(host);
-  if (!host) { console.error("usage: node bridge.cjs pair --host <relay host, e.g. herdr-remote-relay.me.workers.dev>"); process.exit(2); }
-  const c = await loadCrypto();
-  const cfg = { v: 1, host, room: c.randomId(16), key: c.newKey() };
-  fs.writeFileSync(CONFIG, JSON.stringify(cfg, null, 2) + "\n", { mode: 0o600 });
-  try { fs.chmodSync(CONFIG, 0o600); } catch {}
-  console.log(`Saved ${CONFIG} (0600). Open this link on the phone (anyone with it can read your reports):\n`);
+  if (!host) { console.error("사용법: node bridge.cjs pair --host <릴레이 주소, 예: herdr-remote-relay.me.workers.dev>"); process.exit(2); }
+  const c = await loadCrypto(), old = readConfig();
+  if (old?.host && old.room) console.log((await wipeRoom(old)) ? "이전 방의 보관 기록을 릴레이에서 지웠습니다." : "이전 방에 연결하지 못해 릴레이의 보관 기록을 지우지 못했습니다(7일 뒤 자동으로 사라집니다).");
+  const cfg = { v: 1, host, room: c.randomId(16), key: c.newKey(), deskToken: c.randomId(32) };
+  writeConfig(cfg);
+  console.log(`${CONFIG}에 저장했습니다(0600). 이 링크를 휴대폰에서 여세요(링크를 가진 사람은 누구나 보고를 읽을 수 있습니다):\n`);
   console.log(`${isLocal(host) ? "http" : "https"}://${host}/#r=${cfg.room}&k=${cfg.key}\n`);
+  const plist = launchPaths(os.homedir()).plist;
+  console.log(fs.existsSync(plist) ? `자동 실행 중인 bridge가 새 방을 쓰도록 다시 시작하세요: launchctl kickstart -k gui/${process.getuid()}/${LABEL}`
+    : "실행 중인 bridge(node bridge.cjs run)가 있으면 껐다가 다시 켜세요.");
+}
+
+// ---- one bridge per config: <config>.lock holds "pid\nboot time" ---------------------------------------------------------------------
+// The boot time makes a lock left by a crash before a reboot stale even if its pid now belongs to some other process.
+const bootTime = () => Math.round(Date.now() / 1000 - os.uptime());
+const pidAlive = (pid) => { try { process.kill(pid, 0); return true; } catch (e) { return e.code === "EPERM"; } };
+function lockHolder(file, alive = pidAlive) {
+  let pid, boot;
+  try { [pid, boot] = fs.readFileSync(file, "utf8").split("\n").map(Number); } catch { return 0; }
+  if (!Number.isInteger(pid) || pid <= 0 || (boot && Math.abs(boot - bootTime()) > 120)) return 0;
+  return alive(pid) ? pid : 0;
+}
+// -> true when this process holds the lock (taken now, or already ours)
+function takeLock(file, pid = process.pid, alive = pidAlive) {
+  for (let i = 0; i < 2; i++) {
+    try { fs.writeFileSync(file, `${pid}\n${bootTime()}\n`, { flag: "wx", mode: 0o600 }); return true; } catch (e) { if (e.code !== "EEXIST") throw e; }
+    const h = lockHolder(file, alive);
+    if (h === pid) return true;
+    if (h) return false;
+    try { fs.unlinkSync(file); } catch {} // stale
+  }
+  return false;
+}
+function releaseLock(file, pid = process.pid) {
+  try { if (Number(fs.readFileSync(file, "utf8").split("\n")[0]) === pid) fs.unlinkSync(file); } catch {}
 }
 
 async function run() {
   const cfg = readConfig();
-  if (!cfg?.host || !cfg.room || !cfg.key) { console.error("Not paired. Run: node bridge.cjs pair --host <host>"); process.exit(2); }
+  if (!cfg?.host || !cfg.room || !cfg.key) { console.error("페어링이 안 되어 있습니다. 먼저: node bridge.cjs pair --host <host>"); process.exit(2); }
   const c = await loadCrypto();
+  const lockFile = `${CONFIG}.lock`;
+  let ws = null, tries = 0, timer = null, beat = null, stopping = false;
+  const stop = (sig) => {
+    if (stopping) process.exit(0);
+    stopping = true; clearTimeout(timer); clearInterval(beat); log(`${sig}: stopping`);
+    const s = ws;
+    if (s?.readyState !== 1) process.exit(0);
+    try { s.send('{"type":"bye"}'); s.close(1000, "bye"); } catch {} // the relay tells the phone "stopped", not "lost"
+    setTimeout(() => process.exit(0), 500);
+  };
+  process.on("SIGINT", () => stop("SIGINT")); process.on("SIGTERM", () => stop("SIGTERM"));
+  process.on("exit", () => releaseLock(lockFile));
+  if (!takeLock(lockFile)) {
+    log(`another bridge (pid ${lockHolder(lockFile)}) is running with ${CONFIG}; waiting until it stops`);
+    while (!takeLock(lockFile)) await new Promise((r) => setTimeout(r, LOCK_WAIT_MS));
+    log("the other bridge stopped; starting");
+  }
+  if (!cfg.deskToken) { cfg.deskToken = c.randomId(32); writeConfig(cfg); log("added a desk token to the config"); } // an older config
   const ch = new c.Channel(await c.importKey(cfg.key), "desk", { maxAgeMs: 5 * 60 * 1000, monotonic: true });
   const dir = inboxDir(), names = loadNames(dir), state = new State(), tail = new Tail(dir), uploads = new Uploads();
-  const url = `${isLocal(cfg.host) ? "ws" : "wss"}://${cfg.host}/ws/${cfg.room}?role=desk`;
-  let ws = null, tries = 0, timer = null, busy = Promise.resolve();
-  const send = (m, buffer) => { if (ws?.readyState === 1) busy = busy.then(() => ch.seal(m, { buffer })).then((f) => { if (ws?.readyState === 1) ws.send(f); }).catch(() => {}); };
+  const url = deskUrl(cfg);
+  let busy = Promise.resolve();
+  const send = (m, buffer, notify) => { if (ws?.readyState === 1) busy = busy.then(() => ch.seal(m, { buffer, notify })).then((f) => { if (ws?.readyState === 1) ws.send(f); }).catch(() => {}); };
   const recent = []; // the newest records, for a phone that asks with {t:"sync", since}
   const remember = (r) => { recent.push(r); if (recent.length > BACKLOG_TOTAL) recent.splice(0, recent.length - BACKLOG_TOTAL); };
-  const pending = []; // records seen while the relay is unreachable
-  const push = (r) => { state.add(r); remember(r); if (ws?.readyState === 1) send({ t: "rec", ...r }, true); else if (pending.push(r) > RELAY_BACKLOG) pending.shift(); };
+  const pending = []; // {r, live} records seen while the relay is unreachable (live: written after start, so it may still notify)
+  const push = (r) => { state.add(r); remember(r); if (ws?.readyState === 1) send({ t: "rec", ...r }, true, shouldNotify(r)); else if (pending.push({ r, live: true }) > RELAY_BACKLOG) pending.shift(); };
   const backlog = tail.init();
   for (const r of backlog) { state.add(r); remember(r); }
-  pending.push(...backlog.slice(-RELAY_BACKLOG)); // sent on the first connect, so the relay can show them while this desk is off
-  const poll = () => { try { for (const r of tail.poll()) push(r); } catch (e) { console.error("poll:", e.message); } };
+  pending.push(...backlog.slice(-RELAY_BACKLOG).map((r) => ({ r, live: false }))); // sent on the first connect, so the relay can show them while this desk is off
+  const poll = () => { try { for (const r of tail.poll()) push(r); } catch (e) { logErr("poll:", e.message); } };
   let deb = null; const kick = () => { clearTimeout(deb); deb = setTimeout(poll, 100); };
   try { fs.watch(dir, kick); } catch {}
   try { fs.watch(path.join(dir, "po"), kick); } catch {}
   setInterval(poll, 2000).unref?.(); // fs.watch is best effort (missed events, new files)
 
   let channels = readChannels(dir), roster = {}, labels = {}, rosterSig = "";
-  const meta = () => send({ t: "meta", channels, roster, names: labels }, false);
+  const meta = () => send({ t: "meta", channels, roster, names: labels, host: os.hostname().replace(/\.local$/i, "").slice(0, 64) }, false);
   const refresh = async (force) => {
     if (ws?.readyState !== 1) return;
     const chs = readChannels(dir);
@@ -320,7 +411,7 @@ async function run() {
       for (const f of batches(recent.filter((r) => tsMs(r.rec.ts) > since))) send(f, false);
     } else if (m?.t === "file") {
       const res = uploads.add(m);
-      if (res) { if (!res.ok) console.log(`file ${res.fid}: ${res.msg}`); send({ t: "fileack", ...res }, false); }
+      if (res) { if (!res.ok) log(`file ${res.fid}: ${res.msg}`); send({ t: "fileack", ...res }, false); }
     } else if (m?.t === "filedrop") {
       uploads.drop(m.fid);
     } else if (m?.t === "reply") {
@@ -332,41 +423,152 @@ async function run() {
         if (!lines) res = { ok: false, msg: "첨부 파일이 아직 데스크톱에 없습니다. 다시 보내 주세요" };
         else res = await deliver({ ...(m.hub !== undefined ? { hub: m.hub } : { agent: m.agent }), text: m.text, lines }, state, names).catch((e) => ({ ok: false, msg: String(e.message) }));
       }
-      console.log(`reply to ${m.hub !== undefined ? `channel ${m.hub}` : m.agent}: ${res.ok ? "ok" : "failed"} (${res.msg})`);
+      log(`reply to ${m.hub !== undefined ? `channel ${m.hub}` : m.agent}: ${res.ok ? "ok" : "failed"} (${res.msg})`);
+      if (res.ok) appendRemoteSent(dir, res.sent);
       send({ t: "ack", id: String(m.id ?? ""), ok: res.ok, msg: res.msg }, false);
     }
   };
 
+  // Keepalive: "ping" every 25 s (the relay answers "pong" itself). Nothing heard for 60 s (a sleeping Mac, a dead network that never closed
+  // the socket) -> that socket is dropped, its handlers detached so its late close does nothing, and a new one connects at once.
+  const drop = (sock) => { sock.onopen = sock.onmessage = sock.onclose = sock.onerror = null; try { sock.close(); } catch {} if (ws === sock) ws = null; };
   let inbound = Promise.resolve();
   const connect = () => {
-    ws = new WebSocket(url);
-    ws.onopen = () => {
-      tries = 0; console.log("connected");
+    if (stopping) return;
+    const sock = new WebSocket(url);
+    ws = sock;
+    let heard = Date.now(), pinged = Date.now();
+    clearInterval(beat);
+    beat = setInterval(() => {
+      const now = Date.now();
+      if (now - heard > SILENT_MS) { log(`nothing from the relay for ${Math.round((now - heard) / 1000)}s, reconnecting`); clearInterval(beat); drop(sock); clearTimeout(timer); tries = 0; connect(); return; }
+      if (sock.readyState === 1 && now - pinged >= PING_MS) { pinged = now; try { sock.send("ping"); } catch {} }
+    }, 5000);
+    sock.onopen = () => {
+      heard = Date.now(); tries = 0; log("connected");
       send({ t: "hello", at: Date.now() });
-      for (const r of pending.splice(0)) send({ t: "rec", ...r }, true); // a phone that connects later gets these from the relay's buffer
+      for (const { r, live } of pending.splice(0)) send({ t: "rec", ...r }, true, live && shouldNotify(r)); // a phone that connects later gets these from the relay's buffer
       refresh(true);
     };
     // Frames are opened one at a time in arrival order: decrypts run on a thread pool and may finish out of order, and the
     // channel's replay check (monotonic) would then drop the earlier frame. Handling is not awaited, so a slow reply does not hold up file chunks.
-    ws.onmessage = (ev) => {
-      if (typeof ev.data !== "string" || ev.data.includes('"type":"presence"')) return;
+    sock.onmessage = (ev) => {
+      heard = Date.now();
+      if (typeof ev.data !== "string" || ev.data === "pong" || ev.data.includes('"type":"presence"')) return;
       inbound = inbound.then(() => ch.open(ev.data)).then(
-        (m) => { onPhone(m).catch((e) => console.error("phone message:", e.message)); },
-        (e) => console.error("dropped frame:", e.message));
+        (m) => { onPhone(m).catch((e) => logErr("phone message:", e.message)); },
+        (e) => logErr("dropped frame:", e.message));
     };
-    ws.onclose = () => { const wait = Math.min(30000, 1000 * 2 ** Math.min(tries++, 5)) + Math.random() * 500; console.log(`disconnected, retry in ${Math.round(wait / 1000)}s`); clearTimeout(timer); timer = setTimeout(connect, wait); };
-    ws.onerror = () => {};
+    sock.onclose = (ev) => {
+      clearInterval(beat); if (ws === sock) ws = null;
+      if (stopping) return;
+      const replaced = ev?.reason === "replaced"; // another desk took the room: do not fight over it
+      const wait = replaced ? REPLACED_WAIT_MS : Math.min(30000, 1000 * 2 ** Math.min(tries++, 5)) + Math.random() * 500;
+      log(`${replaced ? "replaced by another desk" : `disconnected${ev?.code ? ` (${ev.code}${ev.reason ? ` ${ev.reason}` : ""})` : ""}`}, retry in ${Math.round(wait / 1000)}s`);
+      clearTimeout(timer); timer = setTimeout(connect, wait);
+    };
+    sock.onerror = () => {};
   };
-  console.log(`inbox: ${dir}\nrelay: ${url.replace(/\?.*/, "")}`);
+  log(`inbox: ${dir}\nrelay: ${url.replace(/\?.*/, "")}`);
   connect();
 }
 
-module.exports = { Tail, State, Uploads, toRecord, deliver, answerLine, loadNames, readChannels, readRoster, readLeaderNames, batches, cleanText, SAFE_TERM, SAFE_AGENT, CHUNK_MAX };
+// ---- autostart (macOS launchd) ------------------------------------------------------------------------------------------------
+const LABEL = "com.herdr.remote-bridge";
+const launchPaths = (home) => ({ plist: path.join(home, "Library", "LaunchAgents", `${LABEL}.plist`), log: path.join(home, "Library", "Logs", "herdr-remote-bridge.log") });
+// eslint-disable-next-line no-control-regex
+const xmlEsc = (s) => String(s).replace(/[\u0000-\u0008\u000b\u000c\u000e-\u001f]/g, "").replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;").replace(/'/g, "&apos;");
+// The environment the agent runs with: PATH (to find `hc`) and HOME, plus the bridge's own settings when set (paths made absolute).
+function launchEnv(env, home) {
+  const out = { PATH: env.PATH || "/usr/bin:/bin:/usr/sbin:/sbin", HOME: home };
+  if (env.HERDR_HC) out.HERDR_HC = env.HERDR_HC;
+  for (const k of ["HERDR_INBOX_DIR", "HERDR_APP_HOME", "HERDR_REMOTE_CONFIG"]) if (env[k]) out[k] = path.resolve(env[k]);
+  return out;
+}
+function plistXml({ args, env, log: logPath, label = LABEL }) {
+  const str = (s) => `<string>${xmlEsc(s)}</string>`;
+  return `<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+\t<key>Label</key>${str(label)}
+\t<key>ProgramArguments</key>
+\t<array>
+${args.map((a) => `\t\t${str(a)}`).join("\n")}
+\t</array>
+\t<key>RunAtLoad</key><true/>
+\t<key>KeepAlive</key><true/>
+\t<key>ThrottleInterval</key><integer>10</integer>
+\t<key>EnvironmentVariables</key>
+\t<dict>
+${Object.entries(env).map(([k, v]) => `\t\t<key>${xmlEsc(k)}</key>${str(v)}`).join("\n")}
+\t</dict>
+\t<key>StandardOutPath</key>${str(logPath)}
+\t<key>StandardErrorPath</key>${str(logPath)}
+</dict>
+</plist>
+`;
+}
+const launchctl = (args) => new Promise((resolve) => {
+  execFile("launchctl", args, { timeout: 20000 }, (err, stdout, stderr) =>
+    resolve({ code: err ? (typeof err.code === "number" ? err.code : -1) : 0, stdout: String(stdout ?? ""), stderr: String(stderr ?? err?.message ?? "") }));
+});
+// opts (all injectable for tests): home, uid, platform, env, runner(args) -> {code, stdout, stderr}, cfg, node, script, out(line), wait(ms). -> exit code
+const launchOpts = (o = {}) => ({ home: os.homedir(), uid: process.getuid?.(), platform: process.platform, env: process.env, runner: launchctl, node: process.execPath,
+  script: path.resolve(__filename), out: console.log, wait: (ms) => new Promise((r) => setTimeout(r, ms)), ...o });
+async function install(opts) {
+  const o = launchOpts(opts), cfg = "cfg" in o ? o.cfg : readConfig();
+  if (o.platform !== "darwin") { o.out("자동 실행 설치는 macOS에서만 됩니다. 다른 OS에서는 node bridge.cjs run을 직접 켜 두세요."); return 1; }
+  if (!cfg?.host || !cfg.room || !cfg.key) { o.out("페어링이 안 되어 있습니다. 먼저: node bridge.cjs pair --host <host>"); return 2; }
+  const p = launchPaths(o.home);
+  fs.mkdirSync(path.dirname(p.plist), { recursive: true }); fs.mkdirSync(path.dirname(p.log), { recursive: true });
+  fs.writeFileSync(p.plist, plistXml({ args: [o.node, o.script, "run"], env: launchEnv(o.env, o.home), log: p.log }), { mode: 0o644 });
+  await o.runner(["bootout", `gui/${o.uid}/${LABEL}`]); // not loaded yet: fails, fine
+  let r = await o.runner(["bootstrap", `gui/${o.uid}`, p.plist]);
+  if (r.code !== 0) { await o.wait(1500); r = await o.runner(["bootstrap", `gui/${o.uid}`, p.plist]); } // bootout can take a moment
+  if (r.code !== 0) { o.out(`launchctl bootstrap 실패: ${r.stderr.trim().slice(0, 200)}`); return 1; }
+  o.out(`설치했습니다. 로그인하면 bridge가 자동으로 켜지고, 꺼지면 다시 켜집니다.\n설정: ${p.plist}\n로그: ${p.log}\n직접 켜 둔 node bridge.cjs run이 있으면 끄세요(둘이 함께 돌면 하나는 기다립니다).`);
+  return 0;
+}
+async function uninstall(opts) {
+  const o = launchOpts(opts), p = launchPaths(o.home);
+  if (o.platform !== "darwin") { o.out("자동 실행은 macOS에서만 씁니다."); return 1; }
+  await o.runner(["bootout", `gui/${o.uid}/${LABEL}`]);
+  let had = false; try { fs.unlinkSync(p.plist); had = true; } catch {}
+  o.out(had ? "자동 실행을 껐고 설정 파일을 지웠습니다." : "설치되어 있지 않습니다.");
+  return 0;
+}
+// Never shows the key or the desk token.
+async function status(opts) {
+  const o = launchOpts(opts), p = launchPaths(o.home), cfg = "cfg" in o ? o.cfg : readConfig(), lock = o.lockFile ?? `${CONFIG}.lock`;
+  const lines = [`페어링: ${cfg?.host && cfg.room ? `됨 (${cfg.host})` : "안 됨"}`];
+  if (o.platform === "darwin") {
+    if (!fs.existsSync(p.plist)) lines.push("자동 실행: 설치 안 됨 (node bridge.cjs install)");
+    else {
+      const r = await o.runner(["print", `gui/${o.uid}/${LABEL}`]);
+      const st = /^\s*state = (.+)$/m.exec(r.stdout)?.[1]?.trim(), pid = /^\s*pid = (\d+)/m.exec(r.stdout)?.[1], ex = /^\s*last exit code = (.+)$/m.exec(r.stdout)?.[1]?.trim();
+      lines.push(`자동 실행: 설치됨, ${r.code !== 0 ? "launchd에 올라가 있지 않음" : st === "running" ? `실행 중 (pid ${pid ?? "?"})` : `멈춤 (${st ?? "상태 모름"}${ex ? `, 마지막 종료 코드 ${ex}` : ""})`}`);
+    }
+  }
+  const h = lockHolder(lock);
+  lines.push(h ? `bridge 실행 중: pid ${h}` : "실행 중인 bridge 없음");
+  lines.push(`로그: ${p.log}`);
+  for (const l of lines) o.out(l);
+  return 0;
+}
+
+module.exports = { Tail, State, Uploads, toRecord, deliver, appendRemoteSent, answerLine, loadNames, readChannels, readRoster, readLeaderNames, batches, cleanText, SAFE_TERM, SAFE_AGENT, CHUNK_MAX,
+  shouldNotify, deskUrl, takeLock, releaseLock, lockHolder, plistXml, launchEnv, launchPaths, install, uninstall, status, LABEL };
 
 if (require.main === module) {
   const [cmd, ...rest] = process.argv.slice(2);
   const i = rest.indexOf("--host");
-  if (cmd === "pair") pair(i >= 0 ? rest[i + 1] : "").catch((e) => { console.error(e.message); process.exit(1); });
-  else if (cmd === "run") run().catch((e) => { console.error(e.message); process.exit(1); });
-  else { console.error("usage: node bridge.cjs pair --host <host> | run"); process.exit(2); }
+  const fail = (e) => { console.error(e.message); process.exit(1); };
+  const exit = (code) => process.exit(code);
+  if (cmd === "pair") pair(i >= 0 ? rest[i + 1] : "").catch(fail);
+  else if (cmd === "run") run().catch(fail);
+  else if (cmd === "install") install().then(exit, fail);
+  else if (cmd === "uninstall") uninstall().then(exit, fail);
+  else if (cmd === "status") status().then(exit, fail);
+  else { console.error("사용법: node bridge.cjs pair --host <host> | run | install | uninstall | status"); process.exit(2); }
 }

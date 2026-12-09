@@ -1,6 +1,8 @@
 # No account id here: `wrangler login` picks the account. Change `name` to get your own <name>.<subdomain>.workers.dev host.
 name = "herdr-remote-relay"
 main = "src/index.js"
+# Web Push (optional; without them /vapid answers 404 and no pushes are sent). Secrets, not vars: see README "알림".
+#   npx wrangler secret put VAPID_PUBLIC / VAPID_PRIVATE_JWK  (optional VAPID_SUBJECT: mailto:you@example.com; default https://<this host>)
 compatibility_date = "2026-01-01"
 
 [assets]
