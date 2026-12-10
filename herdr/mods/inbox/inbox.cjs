@@ -5342,6 +5342,45 @@ function leaderAlert({ status = "", prompt = 0, last = "", lastAt = 0, now = Dat
   const m = Math.floor((now - p) / 60000);
   return { key: "long", text: m >= 120 ? `${Math.floor(m / 60)}시간째 작업 중` : `${m}분째 작업 중` };
 }
+// #324 (Slack's Cmd+K "jump to"): the rows of the desk's 바로 가기 box for `query`. `threads` = the Inbox rows ({key, channel, lead, unread, waiting, ms}, live then past),
+// `channels` = [{id, name}], `nameOf(lead)` = the leader's short name. Empty query: leaders that wait, then unread, then the newest threads, then the channels.
+// A query keeps rows whose leader (short or full name) or channel name contains it (case ignored), a match at the start of a word first. -> at most `limit`
+// rows {kind: "thread"|"channel", key, label, sub, row}. One leader appears once (its first row in that order).
+function quickRows(threads = [], channels = [], query = "", nameOf = (x) => x, limit = 10) {
+  const q = String(query ?? "").trim().toLowerCase().replace(/^[@#]/, "");
+  const chName = new Map((channels ?? []).filter((c) => c?.id).map((c) => [c.id, String(c.name || c.id)]));
+  const seen = new Set(), out = [];
+  const rank = (...texts) => {
+    if (!q) return 0;
+    let best = -1;
+    for (const t of texts) {
+      const s = String(t ?? "").toLowerCase(), at = s.indexOf(q);
+      if (at < 0) continue;
+      const r = at === 0 ? 2 : /[\s\-_·.]/.test(s[at - 1]) ? 1 : 0;
+      if (r > best) best = r;
+    }
+    return best;
+  };
+  const th = (threads ?? []).filter((r) => r?.lead && r.key).map((r, i) => ({ r, i }));
+  if (!q) th.sort((a, b) => (b.r.waiting ? 1 : 0) - (a.r.waiting ? 1 : 0) || (b.r.unread > 0 ? 1 : 0) - (a.r.unread > 0 ? 1 : 0) || (Number(b.r.ms) || 0) - (Number(a.r.ms) || 0) || a.i - b.i);
+  const cand = [];
+  th.forEach(({ r }, i) => {
+    const s = rank(nameOf(r.lead), r.lead, chName.get(r.channel));
+    if (s >= 0) cand.push({ s, i, x: { kind: "thread", key: `t|${r.key}`, label: nameOf(r.lead) || r.lead, sub: chName.get(r.channel) ?? r.channel ?? "", row: r } });
+  });
+  (channels ?? []).filter((c) => c?.id).forEach((c, j) => {
+    const s = rank(c.name, c.id);
+    if (s >= 0) cand.push({ s, i: th.length + j, x: { kind: "channel", key: `c|${c.id}`, label: String(c.name || c.id), sub: "채널", row: c } });
+  });
+  cand.sort((a, b) => b.s - a.s || a.i - b.i);
+  for (const { x } of cand) {
+    const id = x.kind === "thread" ? `l|${x.row.lead}` : x.key;
+    if (seen.has(id)) continue;
+    seen.add(id); out.push(x);
+    if (out.length >= limit) break;
+  }
+  return out;
+}
 // #219-threads:end
 // ---- #212: the "/" autocomplete list of the PO desk: Claude Code's commands and skills the PO can run, read from the Claude account folder.
 // Order = who wins a name clash: the project's own, the user's, an enabled plugin's, then the built-in commands.
@@ -5687,7 +5726,7 @@ module.exports = { REACT_SET, REACT_MAX, rxKey, reactToggle, reactMine, reactApp
   // #287: a mediator for a channel with none
   mediatorPlan, mediatorName, mediatorRunArgs, mediatorRunResult, mediatorBlock, MED_WATCH_MS, MED_WATCH_MIN_MS, MED_WATCH_QUIET, MED_NOTE_TRIES, mediatorLabels, mediatorLabelFix, mediatorLabelArgs, mediatorKeepLine, mediatorWatchStep, mediatorNoteAfter,
   // #219: leader threads in a channel
-  threadsOf, threadRows, threadSendText, threadCommand, threadsRetime, msgThreads, msgStatus, msgErr, msgReplyTo, poReplyLine, rootRows, rootKeyOf, isAuto, isRaw, rawFold, agentError, setAutoWaits, leaderWait, HUB_ROUTE_MS, RESTATE_MS, restatedSays, restates, restateCard, leadNames, reportWord, hcCopyOf, MSG_CHIP, MSG_ERR_HINT, inboxThreads, inboxRowsOf, inboxMentionsOf, inboxMentions, MENTION_MAX, inboxSearchOf, searchSnipOf, entrySearchText, SEARCH_MAX, dayLabelOf, tlMarks, leaderAlert, LONG_TURN_MS, inboxOrder, inboxSplit, INBOX_PAST_MAX, inboxLive, threadSource, threadSourceLine, threadPreview,
+  threadsOf, threadRows, threadSendText, threadCommand, threadsRetime, msgThreads, msgStatus, msgErr, msgReplyTo, poReplyLine, rootRows, rootKeyOf, isAuto, isRaw, rawFold, agentError, setAutoWaits, leaderWait, HUB_ROUTE_MS, RESTATE_MS, restatedSays, restates, restateCard, leadNames, reportWord, hcCopyOf, MSG_CHIP, MSG_ERR_HINT, inboxThreads, inboxRowsOf, inboxMentionsOf, inboxMentions, MENTION_MAX, inboxSearchOf, searchSnipOf, entrySearchText, SEARCH_MAX, dayLabelOf, tlMarks, leaderAlert, LONG_TURN_MS, quickRows, inboxOrder, inboxSplit, INBOX_PAST_MAX, inboxLive, threadSource, threadSourceLine, threadPreview,
   // #219: the opened 완료 card without the repeated 핵심 line
   doneKey, doneParts,
   // #219: a renamed channel's name on every room title
