@@ -1648,7 +1648,7 @@ test("#255: a 40-reply thread's first draw is short (root + newest rows, no pict
     const ms = Date.now() - at;
     assert.ok(ms < 600, `the first build is far under CUT_MS: ${ms}ms`);
     assert.deepEqual(writes, [], "no setShared during the open and its first draw");
-    const rowKeys = keys.filter((k) => !String(k).startsWith("more|"));
+    const rowKeys = keys.filter((k) => !/^(more|day|new)\|/.test(String(k))); // #324: day dividers and the 새 메시지 line are marks, not rows
     assert.ok(rowKeys.length <= 1 + 4, `the root and the newest THREAD_FIRST_N rows only: ${rowKeys}`);
     assert.equal(rowKeys[0], top.key, "the root is drawn first");
     assert.ok(rowKeys.includes("say|r38"), "the newest reply is drawn");
@@ -1659,7 +1659,7 @@ test("#255: a 40-reply thread's first draw is short (root + newest rows, no pict
     keys.length = 0;
     log.length = 0;
     d.msgThreadView({}, big, cx);
-    const all = keys.filter((k) => !String(k).startsWith("more|"));
+    const all = keys.filter((k) => !/^(more|day|new)\|/.test(String(k))); // #324: marks are not rows
     assert.equal(all.length, 40, `the root and every reply: ${all.length}`);
     assert.equal(log.filter((s) => s.tag === "image").length, 2, "the root's pictures are drawn now");
     assert.deepEqual(writes, [], "still no setShared while drawing");

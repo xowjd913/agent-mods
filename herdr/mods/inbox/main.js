@@ -3370,6 +3370,7 @@ function threadsOf(entries, chatLines = [], seen = {}) {
     out.push({
       lead, items, reports: reports.length, replies: Math.max(0, items.length - 1), last,
       head: [...reports].reverse().find((e) => e.it && e.it.kind !== "say") ?? null, // #226: a leader's chat line is no report head
+      since, // #324: the read mark the unread count is from (the thread's "새 메시지" line)
       unread: reports.filter((e) => !e.wait && (Number(e.ms) || 0) > since).length,
       open: reports.filter((e) => e.waiting),
       waiting: reports.find((e) => e.waiting)?.waiting ?? "",
@@ -3599,7 +3600,7 @@ function msgThreads(entries, chatLines = [], seen = {}) {
     for (const e of th.items) if (!made(e) && !isRaw(e)) last = Math.max(last, Number(e.ms) || 0);
     return {
       ...th, replies: th.kind === "lead" ? Math.max(0, shown.length - 1) : shown.length, agentReplies: agent.length, repliers, last, mine, answered,
-      unread: agent.filter((e) => !e.hc && (Number(e.ms) || 0) > since).length,
+      unread: agent.filter((e) => !e.hc && (Number(e.ms) || 0) > since).length, since, // #324
       open: th.items.filter((e) => e.waiting), waiting: th.items.find((e) => e.waiting)?.waiting ?? "",
       head: [...reports].reverse().find((e) => e.it && e.it.kind !== "say" && e.it.kind !== "auto") ?? null, reports: reports.length,
       auto: au ? { it: au.it, ms: Number(au.ms) || 0, err } : null, err,
@@ -3711,7 +3712,7 @@ function inboxRowsOf(c, threads) {
   for (const th of threads ?? []) {
     const newest = [...th.items].reverse().find((e) => !e.wait);
     if (!newest) continue;
-    out.push({ key: `${c.id}|${th.lead}`, channel: c.id, lead: th.lead, source: threadSource(newest, th.lead), ms: th.last, preview: threadPreview(newest), unread: th.unread, waiting: th.waiting, replies: th.replies });
+    out.push({ key: `${c.id}|${th.lead}`, channel: c.id, lead: th.lead, source: threadSource(newest, th.lead), ms: th.last, preview: threadPreview(newest), unread: th.unread, since: th.since, waiting: th.waiting, replies: th.replies });
   }
   return out;
 }
@@ -3841,6 +3842,33 @@ function threadPreview(e) {
   if (e?.who === "me") return `나: ${one(e.text)}`.trim();
   if (e?.who === "po") return `중재자: ${one(e.text)}`.trim();
   return one(e?.it?.title) || one(e?.it?.head) || one(e?.it?.lead) || one(e?.it?.text) || one(e?.it?.body);
+}
+// #324 (Slack): the marks of a thread's list: a day divider ({who:"day"}: 오늘 / 어제 / "12월 9일 (화)") before each day's first timed row, and one
+// "새 메시지" line ({who:"new"}) before the first agent row newer than `since` (the read mark from before the thread opened; 0/null = none: no line).
+// The person's rows, made-up waiting cards and hc copies never start the line. A row after a mark starts a new group (head). Other rows pass through.
+const DAY_NAMES = ["일", "월", "화", "수", "목", "금", "토"];
+function dayLabelOf(ms, now = Date.now()) {
+  const d = new Date(Number(ms) || 0), n = new Date(now);
+  const day = (x) => new Date(x.getFullYear(), x.getMonth(), x.getDate()).getTime();
+  const diff = Math.round((day(n) - day(d)) / 86400000);
+  if (diff === 0) return "오늘";
+  if (diff === 1) return "어제";
+  return `${d.getFullYear() !== n.getFullYear() ? `${d.getFullYear()}년 ` : ""}${d.getMonth() + 1}월 ${d.getDate()}일 (${DAY_NAMES[d.getDay()]})`;
+}
+const TL_PASS = new Set(["more", "sep", "root-meta", "thread", "day", "new"]);
+function tlMarks(rows, since = null, now = Date.now()) {
+  const out = [];
+  let day = "", nl = !(Number(since) > 0);
+  for (const e of rows ?? []) {
+    const ms = Number(e?.ms) || Number(e?.at) || 0;
+    if (!e || TL_PASS.has(e.who) || !(ms > 0)) { out.push(e); continue; }
+    const d = new Date(ms), dk = `${d.getFullYear()}-${d.getMonth() + 1}-${d.getDate()}`;
+    let mark = false;
+    if (dk !== day) { day = dk; out.push({ who: "day", key: `day|${dk}`, ms, text: dayLabelOf(ms, now) }); mark = true; }
+    if (!nl && e.who !== "me" && !e.wait && !e.hc && e.who !== "fold" && ms > Number(since)) { nl = true; out.push({ who: "new", key: "new|line" }); mark = true; }
+    out.push(mark && !e.head ? { ...e, head: true } : e);
+  }
+  return out;
 }
 // #219-threads:end
 const REMOTE_RECHECK_MS = 60 * 1000; // #257: a room not known to be on is checked again this often (see remoteRecheck)
@@ -4722,6 +4750,7 @@ export default class Inbox extends View {
     if (renderCut(this.rOpen, nowCut)) this.onCut(cx, nowCut, "tick");
     this.lateTick(nowCut);
     if (this.spGitDue?.length && !this.rOpen) this.spGitRun(cx); // #313: fallback when the after-draw timer did not run
+    this.threadJumpTick(cx); // #324
     if (!this.scroll || !this.drawnAt) return;
     try {
       const o = this.scroll.offset(), vp = this.scroll.viewport_size(), ct = this.scroll.content_size();
@@ -8215,6 +8244,8 @@ export default class Inbox extends View {
   openInboxItem(r, c) {
     const ch = this.chCur(this.view()).rows.find((x) => x.id === r.channel);
     this.nav = { section: "inbox", channel: r.channel, thread: r.lead, threadRoom: ch?.po ?? null };
+    this.tSince = { id: `t:${r.lead}`, ms: r.unread > 0 ? Number(r.since) || 0 : 0 }; // #324: the "새 메시지" line, as openThread keeps it
+    this.tJumpOn = false;
     if (ch?.po) this.pickPo(ch.po, c); else c.notify();
   }
   // The pills of the sidebar rows: the unread count (green) and the waiting leaders (red), the same pills as a room's.
@@ -10170,8 +10201,15 @@ export default class Inbox extends View {
   openThread(lead, cx, kind = "lead") {
     if (!lead) return;
     const was = this.nav ?? { section: "channel", channel: null };
-    let room = null, to = null;
-    try { const v = this.view(); room = v.pick || null; if (kind === "m") to = msgReplyTo((v.roots ?? []).find((x) => x.key === lead)); } catch {}
+    let room = null, to = null, since = 0;
+    try {
+      const v = this.view(); room = v.pick || null;
+      const th = kind === "m" ? (v.roots ?? []).find((x) => x.key === lead) : (v.threads ?? []).find((x) => x.lead === lead);
+      if (kind === "m") to = msgReplyTo(th);
+      since = th?.unread > 0 ? Number(th.since) || 0 : 0; // #324 (Slack): the "새 메시지" line stays where the unread began while the thread is open
+    } catch {}
+    this.tSince = { id: `${kind === "m" ? "m" : "t"}:${lead}`, ms: since };
+    this.tJumpOn = false;
     this.nav = { ...was, section: "channel", thread: lead, threadRoom: room, threadKind: kind === "m" ? "m" : null, threadLead: kind === "m" ? to ?? "" : null }; // #219: the room the thread belongs to (view() closes it when the room on screen is another one)
     this.tFresh = `${kind === "m" ? "m" : "t"}:${lead}`; // #255: its first draw is a short one (threadFirst)
     try { this.markThread(null, true); } catch {} // #255: queued, no setShared during the open
@@ -10220,8 +10258,9 @@ export default class Inbox extends View {
     const cap = this.lastCap = MAX_ENTRIES + (this.moreN.get(room) ?? 0);
     const rows = all.filter((e, i) => i >= all.length - cap || e.waiting); // only the newest are drawn (each redraw rebuilds every bubble); a waiting card always is
     const first = this.threadFirst(`t:${lead}`); // #255
-    const items = groupTimeline(first ? firstRows(rows) : rows);
+    const items = tlMarks(groupTimeline(first ? firstRows(rows) : rows), this.sinceOf(`t:${lead}`)); // #324: day dividers and the "새 메시지" line
     if (all.length > rows.length) items.unshift({ who: "more", key: `more|${room}`, n: all.length - rows.length, room });
+    this.tAllN = all.length;
     const inb = this.nav?.section === "inbox"; // opened from the Inbox: the list is beside it (wide) or it replaced the list (a back button)
     const chName = this.chCur(v).sel?.name ?? "";
     this.tLast = items.length; // #226: the end sentinel below (not the last row: a row taller than the list would show its top)
@@ -10245,8 +10284,8 @@ export default class Inbox extends View {
             .child(div().min_w(0).truncate().text_color(t.dim).child(state))))
         .child(this.button(t, "thread-peek", "들여다보기", () => this.peek(s), { tip: "그 리더 터미널 들여다보기", disabled: term ? "" : "그 리더 터미널이 지금 없습니다." }))
         .when(side, (el) => el.child(this.iconBtn(t, "thread-back", OWN("close"), "스레드 닫기", (c) => this.closeThread(c), { tier: "bar" }))))
-      .child(v_flex().id("thread-items").flex_1().min_h(0).overflow_y_scrollbar().pb(10).when(Boolean(this.tscroll), (el) => el.track_scroll(this.tscroll))
-        .children(items.length ? [...trows, div().id("thread-end").flex_none().h(1)] : [div().id("thread-empty").px(14).pt(14).text_size(fz(12)).text_color(t.dim).child("이 리더의 글이 아직 없습니다.")]))
+      .child(this.threadBox(t, v_flex().id("thread-items").flex_1().min_h(0).overflow_y_scrollbar().pb(10).when(Boolean(this.tscroll), (el) => el.track_scroll(this.tscroll))
+        .children(items.length ? [...trows, div().id("thread-end").flex_none().h(1)] : [div().id("thread-empty").px(14).pt(14).text_size(fz(12)).text_color(t.dim).child("이 리더의 글이 아직 없습니다.")])))
       // the addressed leader as a fixed chip (not removable) in the composer's toolbar: a send goes straight into its terminal (#226; no row of its own)
       .child(this.chatBox(t, v, div().id("thread-to-chip").flex_none().h(fz(20)).px(8).rounded(10).bg(tint(t, lead) + "26").flex().items_center().text_size(fz(11)).font_semibold().text_color(tint(t, lead))
         .tooltip(`여기서 보낸 글은 ${shortName(lead)}의 터미널로 바로 들어갑니다(리더에게 바로 보냅니다).`).child(`@${shortName(lead)}`)));
@@ -10265,8 +10304,9 @@ export default class Inbox extends View {
     const cap = this.lastCap = MAX_ENTRIES + (this.moreN.get(room) ?? 0);
     const rows = all.filter((e, i) => i >= all.length - cap || e.waiting);
     const first = this.threadFirst(`m:${key}`); // #255
-    const items = groupTimeline(first ? firstRows(rows, THREAD_FIRST_N, th?.root?.key ?? null, this.tCard ?? null) : rows);
+    const items = tlMarks(groupTimeline(first ? firstRows(rows, THREAD_FIRST_N, th?.root?.key ?? null, this.tCard ?? null) : rows), this.sinceOf(`m:${key}`)); // #324
     if (all.length > rows.length) items.unshift({ who: "more", key: `more|${room}`, n: all.length - rows.length, room });
+    this.tAllN = all.length;
     const inb = this.nav?.section === "inbox";
     const chName = this.chCur(v).sel?.name ?? "";
     const side = !inb && this.threadBeside();
@@ -10306,8 +10346,8 @@ export default class Inbox extends View {
           .child(div().min_w(0).truncate().text_size(fz(10.5)).text_color(t.muted).child(title)))
         .when(Boolean(s), (el) => el.child(this.button(t, "thread-peek", "들여다보기", () => this.peek(s), { tip: "그 리더 터미널 들여다보기", disabled: term ? "" : "그 리더 터미널이 지금 없습니다." })))
         .when(side, (el) => el.child(this.iconBtn(t, "thread-back", OWN("close"), "스레드 닫기", (c) => this.closeThread(c), { tier: "bar" }))))
-      .child(v_flex().id("thread-items").flex_1().min_h(0).overflow_y_scrollbar().pb(10).when(Boolean(this.tscroll), (el) => el.track_scroll(this.tscroll))
-        .children(trows.length ? [...trows, div().id("thread-end").flex_none().h(1)] : [div().id("thread-empty").px(14).pt(14).text_size(fz(12)).text_color(t.dim).child("이 스레드의 글이 아직 없습니다.")]))
+      .child(this.threadBox(t, v_flex().id("thread-items").flex_1().min_h(0).overflow_y_scrollbar().pb(10).when(Boolean(this.tscroll), (el) => el.track_scroll(this.tscroll))
+        .children(trows.length ? [...trows, div().id("thread-end").flex_none().h(1)] : [div().id("thread-empty").px(14).pt(14).text_size(fz(12)).text_color(t.dim).child("이 스레드의 글이 아직 없습니다.")])))
       .child(this.chatBox(t, v, chip)); // #226: the composer only: the addressee chip sits in its toolbar (no 받는 대상 row, no 멈추기 row)
   }
 
@@ -10451,12 +10491,59 @@ export default class Inbox extends View {
       .child(div().flex_1().h(1).bg(t.border));
   }
 
+  // #324: the read mark from before the open thread `id` opened (openThread), or 0
+  sinceOf(id) { return this.tSince?.id === id ? this.tSince.ms : 0; }
+
+  // #324 (Slack): the thread's list in a box with the round "↓" button at its bottom right while it is scrolled up (pinTick sets tJumpOn);
+  // a row that lands meanwhile makes it the "↓ 새 메시지 N" pill. A click goes to the end.
+  threadBox(t, list) {
+    const n = this.tJumpOn ? Math.max(0, (this.tAllN ?? 0) - (this.tJumpBase ?? 0)) : 0;
+    const btn = !this.tJumpOn ? null : n > 0
+      ? h_flex().id("thread-jump").absolute().bottom(12).right(18).h(fz(26)).px(12).gap(4).rounded(13).items_center().cursor_pointer().bg(t.working).text_color(t.chrome)
+        .text_size(fz(11.5)).font_semibold().on_mouse_down("left", stop).on_click((_e, c) => this.threadToEnd(c)).tooltip("새 메시지로(가장 아래로)").child(`↓ 새 메시지 ${n}`)
+      : h_flex().id("thread-jump").absolute().bottom(12).right(18).w(32).h(32).rounded(16).items_center().justify_center().cursor_pointer()
+        .bg(t.raised).border(1).border_color(t.border).text_color(t.muted).hover((x) => x.bg(t.hover).text_color(t.foreground))
+        .on_mouse_down("left", stop).on_click((_e, c) => this.threadToEnd(c)).tooltip("가장 아래(최신)로").child(div().text_size(fz(15)).child("↓"));
+    return v_flex().id("thread-listbox").relative().flex_1().min_h(0).child(list).when(Boolean(btn), (el) => el.child(btn));
+  }
+  // #324: from pinTick: the thread's jump button follows its scroll position (a redraw only when it appears or goes away)
+  threadJumpTick(cx) {
+    let on = false;
+    if (this.tscroll && this.nav?.thread) { try { const o = this.tscroll.offset(), vp = this.tscroll.viewport_size(), ct = this.tscroll.content_size(); on = jumpShown(o.y, vp.height, ct.height); } catch {} }
+    if (on === Boolean(this.tJumpOn)) return;
+    this.tJumpOn = on;
+    if (on) this.tJumpBase = this.tAllN ?? 0;
+    this.softNotify(cx, "tjump");
+  }
+  threadToEnd(c) {
+    this.tJumpOn = false;
+    try { this.tscroll?.scroll_to_item(this.tLast ?? 0); } catch {}
+    try { c.timer.after(80, () => { if (!quietNow(this.ui, Date.now())) { try { this.tscroll?.scroll_to_item(this.tLast ?? 0); } catch {} } }); } catch {}
+    c.notify();
+  }
+
+  // #324 (Slack): the day divider of a thread: the day in a pill between two lines
+  dayRow(t, e) {
+    return h_flex().id(`day-${tlId(e.key)}`).flex_none().px(14).pt(14).pb(2).gap(8).items_center()
+      .child(div().flex_1().h(1).bg(t.border))
+      .child(div().flex_none().px(10).py(2).rounded(10).border(1).border_color(t.border).text_size(fz(10.5)).font_semibold().text_color(t.foreground).child(String(e.text ?? "")))
+      .child(div().flex_1().h(1).bg(t.border));
+  }
+  // #324 (Slack): the red "새 메시지" line where the unread began (the mark from before the thread opened)
+  newRow(t) {
+    return h_flex().id("tl-new").flex_none().px(14).pt(10).gap(8).items_center()
+      .child(div().flex_1().h(1).bg(t.blocked))
+      .child(div().flex_none().text_size(fz(10.5)).font_semibold().text_color(t.blocked).child("새 메시지"));
+  }
+
   // One timeline entry (a grouped entry: `head` says whether the sender's name line is drawn). Leaders and the PO are on the left with a
   // circle, the person ("나") on the right. A leader's message that it waits on is red and carries its answer buttons.
   entryRow(t, e, v, cx) {
     const top = e.head ? 18 : 8; // a new sender gets more air than a follow-up of the same sender
     if (e.who === "more") return this.moreRow(t, e);
     if (e.who === "sep") return this.sepRow(t, e);
+    if (e.who === "day") return this.dayRow(t, e); // #324
+    if (e.who === "new") return this.newRow(t); // #324
     if (e.who === "thread") return this.threadRow(t, e, v, cx); // #219
     if (e.who === "root-meta") return this.rootMeta(t, e, v); // #226
     const id = tlId(e.key);

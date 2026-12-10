@@ -4828,6 +4828,7 @@ function threadsOf(entries, chatLines = [], seen = {}) {
     out.push({
       lead, items, reports: reports.length, replies: Math.max(0, items.length - 1), last,
       head: [...reports].reverse().find((e) => e.it && e.it.kind !== "say") ?? null, // #226: a leader's chat line is no report head
+      since, // #324: the read mark the unread count is from (the thread's "새 메시지" line)
       unread: reports.filter((e) => !e.wait && (Number(e.ms) || 0) > since).length,
       open: reports.filter((e) => e.waiting),
       waiting: reports.find((e) => e.waiting)?.waiting ?? "",
@@ -5057,7 +5058,7 @@ function msgThreads(entries, chatLines = [], seen = {}) {
     for (const e of th.items) if (!made(e) && !isRaw(e)) last = Math.max(last, Number(e.ms) || 0);
     return {
       ...th, replies: th.kind === "lead" ? Math.max(0, shown.length - 1) : shown.length, agentReplies: agent.length, repliers, last, mine, answered,
-      unread: agent.filter((e) => !e.hc && (Number(e.ms) || 0) > since).length,
+      unread: agent.filter((e) => !e.hc && (Number(e.ms) || 0) > since).length, since, // #324
       open: th.items.filter((e) => e.waiting), waiting: th.items.find((e) => e.waiting)?.waiting ?? "",
       head: [...reports].reverse().find((e) => e.it && e.it.kind !== "say" && e.it.kind !== "auto") ?? null, reports: reports.length,
       auto: au ? { it: au.it, ms: Number(au.ms) || 0, err } : null, err,
@@ -5169,7 +5170,7 @@ function inboxRowsOf(c, threads) {
   for (const th of threads ?? []) {
     const newest = [...th.items].reverse().find((e) => !e.wait);
     if (!newest) continue;
-    out.push({ key: `${c.id}|${th.lead}`, channel: c.id, lead: th.lead, source: threadSource(newest, th.lead), ms: th.last, preview: threadPreview(newest), unread: th.unread, waiting: th.waiting, replies: th.replies });
+    out.push({ key: `${c.id}|${th.lead}`, channel: c.id, lead: th.lead, source: threadSource(newest, th.lead), ms: th.last, preview: threadPreview(newest), unread: th.unread, since: th.since, waiting: th.waiting, replies: th.replies });
   }
   return out;
 }
@@ -5299,6 +5300,33 @@ function threadPreview(e) {
   if (e?.who === "me") return `나: ${one(e.text)}`.trim();
   if (e?.who === "po") return `중재자: ${one(e.text)}`.trim();
   return one(e?.it?.title) || one(e?.it?.head) || one(e?.it?.lead) || one(e?.it?.text) || one(e?.it?.body);
+}
+// #324 (Slack): the marks of a thread's list: a day divider ({who:"day"}: 오늘 / 어제 / "12월 9일 (화)") before each day's first timed row, and one
+// "새 메시지" line ({who:"new"}) before the first agent row newer than `since` (the read mark from before the thread opened; 0/null = none: no line).
+// The person's rows, made-up waiting cards and hc copies never start the line. A row after a mark starts a new group (head). Other rows pass through.
+const DAY_NAMES = ["일", "월", "화", "수", "목", "금", "토"];
+function dayLabelOf(ms, now = Date.now()) {
+  const d = new Date(Number(ms) || 0), n = new Date(now);
+  const day = (x) => new Date(x.getFullYear(), x.getMonth(), x.getDate()).getTime();
+  const diff = Math.round((day(n) - day(d)) / 86400000);
+  if (diff === 0) return "오늘";
+  if (diff === 1) return "어제";
+  return `${d.getFullYear() !== n.getFullYear() ? `${d.getFullYear()}년 ` : ""}${d.getMonth() + 1}월 ${d.getDate()}일 (${DAY_NAMES[d.getDay()]})`;
+}
+const TL_PASS = new Set(["more", "sep", "root-meta", "thread", "day", "new"]);
+function tlMarks(rows, since = null, now = Date.now()) {
+  const out = [];
+  let day = "", nl = !(Number(since) > 0);
+  for (const e of rows ?? []) {
+    const ms = Number(e?.ms) || Number(e?.at) || 0;
+    if (!e || TL_PASS.has(e.who) || !(ms > 0)) { out.push(e); continue; }
+    const d = new Date(ms), dk = `${d.getFullYear()}-${d.getMonth() + 1}-${d.getDate()}`;
+    let mark = false;
+    if (dk !== day) { day = dk; out.push({ who: "day", key: `day|${dk}`, ms, text: dayLabelOf(ms, now) }); mark = true; }
+    if (!nl && e.who !== "me" && !e.wait && !e.hc && e.who !== "fold" && ms > Number(since)) { nl = true; out.push({ who: "new", key: "new|line" }); mark = true; }
+    out.push(mark && !e.head ? { ...e, head: true } : e);
+  }
+  return out;
 }
 // #219-threads:end
 // ---- #212: the "/" autocomplete list of the PO desk: Claude Code's commands and skills the PO can run, read from the Claude account folder.
@@ -5645,7 +5673,7 @@ module.exports = { REACT_SET, REACT_MAX, rxKey, reactToggle, reactMine, reactApp
   // #287: a mediator for a channel with none
   mediatorPlan, mediatorName, mediatorRunArgs, mediatorRunResult, mediatorBlock, MED_WATCH_MS, MED_WATCH_MIN_MS, MED_WATCH_QUIET, MED_NOTE_TRIES, mediatorLabels, mediatorLabelFix, mediatorLabelArgs, mediatorKeepLine, mediatorWatchStep, mediatorNoteAfter,
   // #219: leader threads in a channel
-  threadsOf, threadRows, threadSendText, threadCommand, threadsRetime, msgThreads, msgStatus, msgErr, msgReplyTo, poReplyLine, rootRows, rootKeyOf, isAuto, isRaw, rawFold, agentError, setAutoWaits, leaderWait, HUB_ROUTE_MS, RESTATE_MS, restatedSays, restates, restateCard, leadNames, reportWord, hcCopyOf, MSG_CHIP, MSG_ERR_HINT, inboxThreads, inboxRowsOf, inboxMentionsOf, inboxMentions, MENTION_MAX, inboxSearchOf, searchSnipOf, entrySearchText, SEARCH_MAX, inboxOrder, inboxSplit, INBOX_PAST_MAX, inboxLive, threadSource, threadSourceLine, threadPreview,
+  threadsOf, threadRows, threadSendText, threadCommand, threadsRetime, msgThreads, msgStatus, msgErr, msgReplyTo, poReplyLine, rootRows, rootKeyOf, isAuto, isRaw, rawFold, agentError, setAutoWaits, leaderWait, HUB_ROUTE_MS, RESTATE_MS, restatedSays, restates, restateCard, leadNames, reportWord, hcCopyOf, MSG_CHIP, MSG_ERR_HINT, inboxThreads, inboxRowsOf, inboxMentionsOf, inboxMentions, MENTION_MAX, inboxSearchOf, searchSnipOf, entrySearchText, SEARCH_MAX, dayLabelOf, tlMarks, inboxOrder, inboxSplit, INBOX_PAST_MAX, inboxLive, threadSource, threadSourceLine, threadPreview,
   // #219: the opened 완료 card without the repeated 핵심 line
   doneKey, doneParts,
   // #219: a renamed channel's name on every room title
