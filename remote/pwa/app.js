@@ -1861,12 +1861,13 @@ function slashMenu() {
 }
 function mentionMenu() {
   if (slashMenu()) return;
-  const at = S.view.type === "chan" ? mentionAt(text.value, text.selectionStart ?? text.value.length) : null;
+  // #324 like the desk's box: the leader list in a channel and in both thread views; the templates only in a channel (a thread never launches one)
+  const at = ["chan", "pthread", "lead"].includes(S.view.type) ? mentionAt(text.value, text.selectionStart ?? text.value.length) : null;
   if (!at) { hideMention(); return; }
   const q = at.q.toLowerCase(), leaders = knownLeaders(), list = leaders.filter((n) => !q || n.toLowerCase().includes(q) || short(n).toLowerCase().includes(q)).slice(0, 8);
   // #324 the desk's templates, like its "@" menu: only at the start of the box (a line "@<template> <task>" starts a leader of it), a name no leader has
   const have = new Set(leaders.map((n) => n.toLowerCase()));
-  const tpls = text.value.slice(0, at.at).trim() ? [] : (A.meta.templates ?? []).filter((x) => !have.has(x.name.toLowerCase()) && x.name.toLowerCase().startsWith(q.replace(/^@/, ""))).slice(0, 6);
+  const tpls = S.view.type !== "chan" || text.value.slice(0, at.at).trim() ? [] : (A.meta.templates ?? []).filter((x) => !have.has(x.name.toLowerCase()) && x.name.toLowerCase().startsWith(q.replace(/^@/, ""))).slice(0, 6);
   if (!list.length && !tpls.length) { hideMention(); return; }
   const el = $("mention");
   const put = (n) => {
