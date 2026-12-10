@@ -5173,6 +5173,29 @@ function inboxRowsOf(c, threads) {
   }
   return out;
 }
+// #324 the 멘션 view (Slack's Mentions): every line the person sent to a leader of channel `c` (from the desk or the phone: a "me" entry of that leader's
+// thread), with the leader's newest report or chat line after it (`reply`: {ms, preview}). state: reply | failed (the line did not reach the PO) | wait.
+// unread = the reply is newer than the leader's read mark sn[lead]. The UI merges the channels, newest first (inboxMentions).
+const MENTION_MAX = 100;
+const MENTION_BAD = new Set(["failed", "nopane", "gone"]);
+function inboxMentionsOf(c, threads, sn = {}) {
+  const out = [];
+  for (const th of threads ?? []) {
+    let rep = null;
+    for (let i = (th.items ?? []).length - 1; i >= 0; i--) {
+      const e = th.items[i];
+      if (!e || e.wait) continue;
+      if (entryLeader(e) === th.lead) { rep ??= e; continue; }
+      if (e.who !== "me") continue;
+      const bad = MENTION_BAD.has(e.status), reply = !bad && rep && (Number(rep.ms) || 0) >= (Number(e.ms) || 0) ? rep : null;
+      out.push({ key: `${c.id}|${th.lead}|${e.key}`, channel: c.id, lead: th.lead, ekey: e.key, ms: Number(e.ms) || 0, text: threadPreview(e).replace(/^나: /, ""), phone: Boolean(e.phone),
+        reply: reply ? { ms: Number(reply.ms) || 0, preview: threadPreview(reply) } : null, state: reply ? "reply" : bad ? "failed" : "wait",
+        unread: Boolean(reply && (Number(reply.ms) || 0) > (Number(sn?.[th.lead]) || 0)) });
+    }
+  }
+  return out;
+}
+const inboxMentions = (parts, max = MENTION_MAX) => (parts ?? []).flat().sort((a, b) => b.ms - a.ms).slice(0, max);
 // Inbox rows newest activity first; rows of the same time keep their order.
 const inboxOrder = (rows) => (rows ?? []).map((r, i) => ({ r, i })).sort((a, b) => b.r.ms - a.r.ms || a.i - b.i).map((x) => x.r);
 // What the Inbox shows (#219: a to-do list, not every thread): `rows` = only leaders (isAgentName: a Worker's or Reviewer's name never gets a row) that wait on the
@@ -5225,7 +5248,7 @@ function directChannels(channels, terms, sums, alias = null) {
 // The room rows (poList's shape, no terminal: address "") of the direct channels directChannels made, so the room list, the pick and the lifecycle know them.
 const directRooms = (channels, leaders = []) => (channels ?? []).filter((c) => c?.direct && c.po).map((c) => ({ id: c.po, address: "", label: String(c.name || c.id), title: "", n: (leaders ?? []).filter((l) => l?.owner === c.po).length, direct: true }));
 // The Inbox filter (#226): 전체 = every row, 기다림 = leaders that wait on the person, 안 읽음 = rows with an unread line.
-const INBOX_FILTERS = ["all", "waiting", "unread"];
+const INBOX_FILTERS = ["all", "waiting", "unread", "mention"]; // #324: 멘션 is its own list (inboxMentionsOf), not a row filter
 const inboxFilter = (rows, key) => (key === "waiting" ? (rows ?? []).filter((r) => r?.waiting) : key === "unread" ? (rows ?? []).filter((r) => r?.unread > 0) : [...(rows ?? [])]);
 const inboxCounts = (rows) => ({ all: (rows ?? []).length, waiting: inboxFilter(rows, "waiting").length, unread: inboxFilter(rows, "unread").length });
 // The next thread with something unread after `cur` (a row key, "" = from the top) in the list order, wrapping around; null when nothing is unread.
@@ -5593,7 +5616,7 @@ module.exports = { REACT_SET, REACT_MAX, rxKey, reactToggle, reactMine, reactApp
   // #287: a mediator for a channel with none
   mediatorPlan, mediatorName, mediatorRunArgs, mediatorRunResult, mediatorBlock, MED_WATCH_MS, MED_WATCH_MIN_MS, MED_WATCH_QUIET, MED_NOTE_TRIES, mediatorLabels, mediatorLabelFix, mediatorLabelArgs, mediatorKeepLine, mediatorWatchStep, mediatorNoteAfter,
   // #219: leader threads in a channel
-  threadsOf, threadRows, threadSendText, threadCommand, threadsRetime, msgThreads, msgStatus, msgErr, msgReplyTo, poReplyLine, rootRows, rootKeyOf, isAuto, isRaw, rawFold, agentError, setAutoWaits, leaderWait, HUB_ROUTE_MS, RESTATE_MS, restatedSays, restates, restateCard, leadNames, reportWord, hcCopyOf, MSG_CHIP, MSG_ERR_HINT, inboxThreads, inboxRowsOf, inboxOrder, inboxSplit, INBOX_PAST_MAX, inboxLive, threadSource, threadSourceLine, threadPreview,
+  threadsOf, threadRows, threadSendText, threadCommand, threadsRetime, msgThreads, msgStatus, msgErr, msgReplyTo, poReplyLine, rootRows, rootKeyOf, isAuto, isRaw, rawFold, agentError, setAutoWaits, leaderWait, HUB_ROUTE_MS, RESTATE_MS, restatedSays, restates, restateCard, leadNames, reportWord, hcCopyOf, MSG_CHIP, MSG_ERR_HINT, inboxThreads, inboxRowsOf, inboxMentionsOf, inboxMentions, MENTION_MAX, inboxOrder, inboxSplit, INBOX_PAST_MAX, inboxLive, threadSource, threadSourceLine, threadPreview,
   // #219: the opened 완료 card without the repeated 핵심 line
   doneKey, doneParts,
   // #219: a renamed channel's name on every room title
