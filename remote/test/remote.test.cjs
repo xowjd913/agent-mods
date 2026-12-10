@@ -1152,6 +1152,31 @@ test("#324 mute: store, refuse bad ids, and match a record by leader or channel"
   fs.rmSync(dir, { recursive: true });
 });
 
+test("#324 notify level: all / key / off per channel or leader, and what each wakes the phone for", () => {
+  const { readMute, readLoud, writeLevel, recIn, shouldNotify } = require("../bridge/bridge.cjs");
+  const os = require("node:os"), fs = require("node:fs"), path = require("node:path");
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "level-"));
+  assert.deepEqual(readLoud(dir), { channels: [], leads: [] });
+  assert.equal(writeLevel(dir, "channel", "herdr-mods", "all"), true);
+  assert.equal(writeLevel(dir, "lead", "lead-a", "off"), true);
+  assert.equal(writeLevel(dir, "lead", "lead-a", "loud"), false);
+  assert.equal(writeLevel(dir, "lead", "../x", "all"), false);
+  assert.deepEqual(readLoud(dir), { channels: ["herdr-mods"], leads: [] });
+  assert.deepEqual(readMute(dir), { channels: [], leads: ["lead-a"] });
+  assert.equal(writeLevel(dir, "lead", "lead-a", "all"), true); // off -> all: unmuted and loud
+  assert.deepEqual([readMute(dir).leads, readLoud(dir).leads], [[], ["lead-a"]]);
+  assert.equal(writeLevel(dir, "channel", "herdr-mods", "off"), true); // all -> off
+  assert.deepEqual([readMute(dir).channels, readLoud(dir).channels], [["herdr-mods"], []]);
+  assert.equal(writeLevel(dir, "channel", "herdr-mods", "key"), true);
+  assert.deepEqual([readMute(dir).channels, readLoud(dir).channels], [[], []]);
+  const chs = [{ id: "herdr-mods", po: "hm" }];
+  assert.equal(recIn(readLoud(dir), { agent: "lead-a", file: "agent", rec: {} }, chs), true);
+  const now = Date.parse("2026-01-01T00:05:00Z"), r = (kind) => ({ agent: "lead-a", file: "agent", rec: { kind, ts: "2026-01-01T00:00:00Z" } });
+  assert.deepEqual(["say", "done", "verify", "auto", "answered"].map((k) => shouldNotify(r(k), now)), [false, false, true, false, false]);
+  assert.deepEqual(["say", "done", "verify", "auto", "answered"].map((k) => shouldNotify(r(k), now, true)), [true, true, true, false, false]);
+  fs.rmSync(dir, { recursive: true });
+});
+
 // #324 desk actions from the phone: the bridge writes the op for the desk (act.jsonl, checked by the desk's own remoteActOp), reads its answers
 // and the archived channels.
 test("appendRemoteAct writes checked ops with rising times; actDone/deskSpaces/archRooms/readArchived read only well-formed data", () => {

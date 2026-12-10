@@ -324,27 +324,37 @@ const cleanMute = (m) => ({ channels: Array.isArray(m?.channels) ? m.channels.fi
   leads: Array.isArray(m?.leads) ? m.leads.filter((x) => typeof x === "string").slice(0, 200) : [] });
 const mutedChan = (id, d = A) => Boolean(d.meta.mute?.channels.includes(id));
 const mutedLead = (name, d = A) => Boolean(d.meta.mute?.leads.includes(name));
-const muteMark = () => { const t = h("span", "mutem", "🔕"); t.title = "알림 꺼짐"; return t; };
-function setMute(kind, target, on) {
+// #324 notify level: 모든 메시지 (the bridge's notify.json, sent as meta.loud) / 결정·확인만 (the default) / 끔 (mute).
+const loudOf = (kind, id, d = A) => Boolean(d.meta.loud?.[kind === "channel" ? "channels" : "leads"]?.includes(id));
+const levelOf = (kind, id, d = A) => ((kind === "channel" ? mutedChan(id, d) : mutedLead(id, d)) ? "off" : loudOf(kind, id, d) ? "all" : "key");
+const LEVEL_TXT = { all: "🔔 모든 메시지", key: "❗ 결정·확인만 (기본)", off: "🔕 끔" };
+function setLevel(kind, target, level) {
   if (!A.linked || !A.desk) { alert("데스크톱이 연결되어 있을 때 바꿀 수 있습니다"); return; }
-  const m = cleanMute(A.meta.mute), key = kind === "channel" ? "channels" : "leads";
-  m[key] = on ? [...new Set([...m[key], target])] : m[key].filter((x) => x !== target);
-  A.meta.mute = m; render(); // the bridge's next meta confirms it
-  post(A, { t: "mute", kind, target, on }).catch(() => {});
+  const key = kind === "channel" ? "channels" : "leads", m = cleanMute(A.meta.mute), l = cleanMute(A.meta.loud);
+  const put = (o, on) => { o[key] = on ? [...new Set([...o[key], target])] : o[key].filter((x) => x !== target); };
+  put(m, level === "off"); put(l, level === "all");
+  A.meta.mute = m; A.meta.loud = l; render(); // the bridge's next meta confirms it
+  post(A, { t: "level", kind, target, level }).catch(() => {});
 }
-// The title of a channel or leader view opens its details, like Slack's channel name: what it is, and the mute switch.
+function levelItems(item, kind, id) {
+  const cur = levelOf(kind, id);
+  return ["all", "key", "off"].map((lv) => item(`${LEVEL_TXT[lv]}${lv === cur ? "  ✓" : ""}`, () => { if (lv !== cur) setLevel(kind, id, lv); }));
+}
+const muteMark = () => { const t = h("span", "mutem", "🔕"); t.title = "알림 꺼짐"; return t; };
+// The title of a channel or leader view opens its details, like Slack's channel name: what it is, and its notify level.
 function detailSheet(D) {
   const v = S.view, { sh, item } = sheet();
   if (v.type === "chan" || v.type === "pthread") {
-    const c = D.channels.get(v.id), on = mutedChan(v.id);
-    sh.append(h("div", "shead", `# ${c?.name ?? v.id}`), h("div", "cinfo", h("p", "", `리더 ${c?.leaders.size ?? 0}명 · 중재자와 리더 대화`)));
-    sh.append(item(on ? "🔔 이 채널 알림 다시 켜기" : "🔕 이 채널 알림 끄기", () => setMute("channel", v.id, !on)));
+    const c = D.channels.get(v.id);
+    sh.append(h("div", "shead", `# ${c?.name ?? v.id}`), h("div", "cinfo", h("p", "", `리더 ${c?.leaders.size ?? 0}명 · 중재자와 리더 대화`), h("p", "", "알림 받을 범위")));
+    sh.append(...levelItems(item, "channel", v.id));
     if (c && !c.guess) sh.append(...chanActs(c));
   } else if (v.type === "lead") {
-    const L = D.leaders.get(v.name), on = mutedLead(v.name), con = L?.chan && mutedChan(L.chan);
+    const L = D.leaders.get(v.name), con = L?.chan && levelOf("channel", L.chan);
     sh.append(h("div", "shead", short(v.name)), h("div", "cinfo", h("p", "", L?.chan ? `# ${D.channels.get(L.chan)?.name ?? L.chan} 채널의 리더` : "채널 밖 리더"),
-      con ? h("p", "", "채널 알림이 꺼져 있어 이 리더도 알리지 않습니다") : null));
-    sh.append(item(on ? "🔔 이 리더 알림 다시 켜기" : "🔕 이 리더 알림 끄기", () => setMute("lead", v.name, !on)));
+      con === "off" ? h("p", "", "채널 알림이 꺼져 있어 이 리더도 알리지 않습니다") : con === "all" ? h("p", "", "채널이 모든 메시지를 알려 이 리더도 모두 알립니다") : null,
+      h("p", "", "알림 받을 범위")));
+    sh.append(...levelItems(item, "lead", v.name));
   }
 }
 // ---- #324 desk actions from the phone: 채널 추가 / 편집 / 보관 / 삭제, 중재자 켜기 / 새로 시작, Claude 새로 시작, 원격 연결 켜기 ----------------------
@@ -2081,7 +2091,7 @@ function onDesk(d, m) {
   else if (m?.t === "meta") {
     d.meta = { channels: Array.isArray(m.channels) ? m.channels : [], roster: m.roster && typeof m.roster === "object" ? m.roster : {},
       names: m.names && typeof m.names === "object" ? Object.fromEntries(Object.entries(m.names).filter(([, v]) => typeof v === "string").map(([k, v]) => [k, v.slice(0, 40)])) : {},
-      mute: cleanMute(m.mute), archived: Array.isArray(m.archived) ? m.archived.filter((x) => x && typeof x.id === "string" && typeof x.name === "string").slice(0, 200).map((x) => ({ id: x.id.slice(0, 64), name: x.name.slice(0, 60) })) : [],
+      mute: cleanMute(m.mute), loud: cleanMute(m.loud), archived: Array.isArray(m.archived) ? m.archived.filter((x) => x && typeof x.id === "string" && typeof x.name === "string").slice(0, 200).map((x) => ({ id: x.id.slice(0, 64), name: x.name.slice(0, 60) })) : [],
       templates: Array.isArray(m.templates) ? m.templates.filter((x) => x && typeof x.name === "string" && /^[^\s@]{1,64}$/.test(x.name)).slice(0, 100).map((x) => ({ name: x.name, sub: String(x.sub ?? "").slice(0, 60) })) : [],
       slash: Array.isArray(m.slash) ? m.slash.filter((x) => x && typeof x.name === "string" && /^[^\s/]{1,64}$/.test(x.name)).slice(0, 300).map((x) => ({ name: x.name, desc: String(x.desc ?? "").slice(0, 60) })) : [] };
     // newer bridges may send the Mac's name; older ones do not, and the default "데스크톱 N" is used
