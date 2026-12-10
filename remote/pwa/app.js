@@ -6,6 +6,7 @@ import { pairSays, reactModel, workLabel, stepLine, subLine, untag, mentionOf, m
   leaderAlert, TWRITE_MAX, TWRITE_KEYBAR, twriteLen, twriteMsg, cleanTwriteAck,
   isTab, shortcuts, firstUnread, ACT_FILTERS, activityPick, mentionRows, searchHits, hitParts, cleanSearch, mergeHits, stripPoCtx, poRootId, poThreads,
   prRefs, prChipLabel, prPart, prStateLabel, mergeLabel, prChecksText, diffRows } from "./chat.js";
+import { initSched } from "./sched.js";
 
 // ---- small helpers ----------------------------------------------------------------------------------------------------------
 const $ = (id) => document.getElementById(id);
@@ -965,6 +966,8 @@ async function stopHub(hub) {
 }
 
 // ---- views ------------------------------------------------------------------------------------------------------------------
+// #324 desk schedules (예약): the list and pages live in sched.js
+const sched = initSched({ h, sheet, toast, request, randomId, getA: () => A, go, render, back: () => $("back").onclick() });
 const connCls = (d) => (!d.linked ? "wait" : d.desk ? "on" : "off");
 function header(D) {
   const v = S.view, tab = isTab(v.type);
@@ -998,6 +1001,9 @@ function header(D) {
   } else if (v.type === "pthread") { // #324
     t.textContent = "스레드";
     sub.append(`# ${D.channels.get(v.id)?.name ?? v.id} · 중재자`);
+  } else if (v.type === "sched") { // #324
+    t.textContent = sched.title(v);
+    sub.append(sched.sub(v));
   } else {
     t.textContent = short(v.name);
     if (mutedLead(v.name)) t.append(" ", muteMark());
@@ -1005,7 +1011,7 @@ function header(D) {
     sub.append(ldot(v.name), " ", al ? h("span", `alert ${al.key}`, al.text) : STATUS[st] ?? (st || "터미널 없음"));
   }
   sub.hidden = tab;
-  if (!tab) { t.setAttribute("role", "button"); t.tabIndex = 0; t.setAttribute("aria-label", "자세히 · 알림 설정"); }
+  if (!tab && v.type !== "sched") { t.setAttribute("role", "button"); t.tabIndex = 0; t.setAttribute("aria-label", "자세히 · 알림 설정"); }
 }
 
 // #289 home, laid out like a team-chat app's mobile home: shortcut cards, then folding one-line sections (답 기다림, 채널, 개별 리더).
@@ -1076,6 +1082,7 @@ function homeView(D) {
     add.onclick = chanAdd;
     box.append(...section("chan", "채널", [...chans.map((c) => chanRow(c, D)), { node: add, hot: false }]));
   }
+  { const sr = h("button", "crow", h("span", "ch", "⏰"), h("span", "nm", "예약")); sr.type = "button"; sr.onclick = () => sched.open(); box.append(sr); } // #324
   const ar = (A.meta.archived ?? []).filter((x) => !D.channels.has(x.id));
   if (ar.length) box.append(...section("arch", "보관된 채널", ar.map((x) => {
     const row = h("button", "crow muted", h("span", "ch", "#"), h("span", "nm", x.name));
@@ -1675,6 +1682,7 @@ $("menu").onclick = () => {
   // DOM append turns null into the text "null": the items that do not apply are dropped first
   sh.append(...[
     A.desk ? item("➕ 채널 추가", chanAdd) : null,
+    item("⏰ 예약", () => sched.open()),
     item("🔄 대화 다시 받기", () => { A.recs = []; A.keys.clear(); save(dk(A, "recs"), []); requestSync(A, 0); render(); }),
     pushable() || (isIOS && !standalone()) ? (S.pushOn ? item("🔕 알림 끄기", pushOff) : blocked() ? item("🚫 알림 차단됨 — 푸는 법 보기", () => alert(SAMSUNG ? SAMSUNG_HELP : BLOCKED_HELP)) : item("🔔 알림 켜기", pushOn)) : null,
     item(multi ? "🔗 이 데스크톱 연결 링크 복사" : "🔗 연결 링크 복사 (다른 기기·홈 화면 앱용)", () => copyLink(h("button"))),
@@ -1761,7 +1769,7 @@ function tab(t, act) {
   history.replaceState({ type: t, room: A.r }, "");
 }
 for (const b of $("tabs").querySelectorAll("button[data-tab]")) b.onclick = () => tab(b.dataset.tab);
-const titleTap = () => { if (!A) return; if (isTab(S.view.type)) deskSheet(); else detailSheet(derive()); };
+const titleTap = () => { if (!A || S.view.type === "sched") return; if (isTab(S.view.type)) deskSheet(); else detailSheet(derive()); };
 $("title").onclick = titleTap;
 $("title").onkeydown = (e) => { if ((e.key === "Enter" || e.key === " ") && A) { e.preventDefault(); titleTap(); } };
 $("fab").onclick = () => composeSheet();
@@ -1784,7 +1792,7 @@ pillEl.onclick = () => { pillEl.hidden = true; const mn = $("main"); mn.scrollTo
 $("main").addEventListener("scroll", () => {
   const mn = $("main");
   if (nearBottom(mn, 40)) { pillEl.hidden = true; return; }
-  if (pillEl.hidden && A && !isTab(S.view.type) && mn.scrollHeight - mn.scrollTop - mn.clientHeight > mn.clientHeight) pillSet("↓");
+  if (pillEl.hidden && A && !isTab(S.view.type) && S.view.type !== "sched" && mn.scrollHeight - mn.scrollTop - mn.clientHeight > mn.clientHeight) pillSet("↓");
 }, { passive: true });
 
 let raf = 0, jumpNext = false;
@@ -1800,7 +1808,8 @@ function render(jump = false, sent = false) {
     const D = derive(), v = S.view, main = $("main");
     pillCtx(D); header(D); appBadge();
     const stick = j || nearBottom(main), prevTop = main.scrollTop, tabV = isTab(v.type);
-    $("composer").hidden = tabV;
+    $("composer").hidden = tabV || v.type === "sched";
+    if (v.type === "sched") { pillEl.hidden = true; hideMention(); main.replaceChildren(sched.view(v)); main.scrollTop = j ? 0 : prevTop; return; } // #324
     // the search tab keeps its box (and the keyboard) while records arrive: only its results are drawn again
     if (v.type === "search" && !j && main.firstElementChild?.dataset.view === "search") { fillSearch(main.querySelector(".results"), D); return; }
     main.replaceChildren(v.type === "home" ? homeView(D) : v.type === "leaders" ? leadersView(D) : v.type === "activity" ? activityView(D)
@@ -2194,7 +2203,7 @@ function onDesk(d, m) {
   else if (m?.t === "reactack") { if (m.ok) d.rxPend.delete(m.id); else rxFail(d, m.id, typeof m.msg === "string" ? m.msg.slice(0, 80) : "거부됨"); }
   else if (m?.t === "ack" || m?.t === "fileack") d.waiters.get(`${m.t}:${m.t === "ack" ? m.id : m.fid}`)?.(m);
   // #289: the answers to the conversation-mode controls, matched by the request id this phone gave
-  else if (["stopack", "screen", "twriteack", "prompt", "pkeyack", "enterack", "older", "search"].includes(m?.t) && typeof m.id === "string") d.waiters.get(`${m.t}:${m.id}`)?.(m);
+  else if (["stopack", "screen", "twriteack", "prompt", "pkeyack", "enterack", "older", "search", "sched"].includes(m?.t) && typeof m.id === "string") d.waiters.get(`${m.t}:${m.id}`)?.(m);
   else if (m?.t === "oldrecs") {
     // older records above what is on screen: keep the person's place (its distance from the bottom) in the next render
     const mn = $("main"), from = mn.scrollHeight - mn.scrollTop;

@@ -1056,6 +1056,176 @@ function hubMeRx(rec, recs) {
   return m ? `m:${m.id}` : "";
 }
 
+// ---- desk schedules (예약) from the phone (#324) ----------------------------------------------------------------------------------
+// The phone asks {t:"sched", id, op, ...} and gets {t:"sched", id, ok, ...} back. The bridge runs the desk's own schedules CLI
+// (the installed copy, else this repo's) with node through execFile (no shell) and reads its one JSON line.
+// The phone never sends a whole schedule: the bridge builds it here, from checked fields only. A new one runs in a folder an
+// existing schedule already uses (the CLI's `options` list); an edit keeps every other field of the stored schedule
+// (folder, model, account, the desk's pre-check command), so nothing the phone sends reaches a shell.
+const SCHED_OPS = new Set(["list", "runs", "toggle", "run", "validate", "save", "delete", "options"]);
+const SCHED_ID = /^[0-9a-f]{8}$/; // schedules.cjs newId(): 4 random bytes in hex
+const SCHED_PRESETS = new Set(["hourly", "daily", "weekdays", "weekly"]);
+const SCHED_TIME = /^([01]\d|2[0-3]):[0-5]\d$/;
+const SCHED_NAME_MAX = 60, SCHED_PROMPT_MAX = 8000, SCHED_FOLDER_MAX = 1000, SCHED_TIMEOUT_MS = 20000, SCHED_RUNS_MAX = 20, SCHED_ITEMS_MAX = 200;
+const CTRL_RE = /[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f]/;
+function schedCli() {
+  const installed = path.join(appHome(), "mods", "schedules", "schedules.cjs");
+  if (fs.existsSync(installed)) return installed;
+  const repo = path.join(__dirname, "..", "..", "herdr", "mods", "schedules", "schedules.cjs");
+  return fs.existsSync(repo) ? repo : null;
+}
+// One CLI call: its last stdout line as JSON. It exits 1 when it answers ok:false, so stdout is read whatever the exit code.
+function schedExec(args, { cli = schedCli(), timeout = SCHED_TIMEOUT_MS } = {}) {
+  return new Promise((resolve) => {
+    if (!cli) { resolve({ ok: false, error: "데스크톱에 예약 기능이 설치되어 있지 않습니다" }); return; }
+    execFile(process.execPath, [cli, ...args], { timeout, maxBuffer: 8 * 1024 * 1024, windowsHide: true }, (err, stdout) => {
+      const line = String(stdout ?? "").trim().split("\n").pop();
+      let out = null;
+      try { out = JSON.parse(line); } catch {}
+      if (out && typeof out === "object") resolve(out);
+      else resolve({ ok: false, error: err?.killed ? "예약 도구가 제때 답하지 않았습니다" : "예약 도구의 답을 읽지 못했습니다" });
+    });
+  });
+}
+const schedStr = (v, max) => (typeof v === "string" ? v : "").slice(0, max);
+const schedWarn = (w) => schedStr(typeof w === "string" ? w : w?.text ?? w?.message ?? "", 200);
+// The schedule the phone picked: a preset only (cron and RRULE stay on the desk).
+function schedPreset(s) {
+  if (!s || typeof s !== "object" || !SCHED_PRESETS.has(s.preset) || typeof s.time !== "string" || !SCHED_TIME.test(s.time)) return null;
+  if (s.preset !== "weekly") return { kind: "preset", preset: s.preset, time: s.time };
+  return Number.isInteger(s.weekday) && s.weekday >= 0 && s.weekday <= 6 ? { kind: "preset", preset: "weekly", time: s.time, weekday: s.weekday } : null;
+}
+// Checks one phone request; returns {ok:true, req} with only the fields its op uses, or {ok:false, msg} in Korean.
+function schedRequest(m) {
+  const op = m?.op;
+  if (!SCHED_OPS.has(op)) return { ok: false, msg: "알 수 없는 예약 요청입니다" };
+  const req = { op };
+  if (["runs", "toggle", "run", "delete"].includes(op) || ((op === "save" || op === "validate") && m.sid !== undefined)) {
+    if (typeof m.sid !== "string" || !SCHED_ID.test(m.sid)) return { ok: false, msg: "예약 id가 올바르지 않습니다" };
+    req.sid = m.sid;
+  }
+  if (op === "toggle") {
+    if (typeof m.on !== "boolean") return { ok: false, msg: "켜기·끄기 값이 올바르지 않습니다" };
+    req.on = m.on;
+  }
+  if (op === "validate" || op === "save") {
+    const edit = Boolean(req.sid);
+    if (!edit || m.name !== undefined) {
+      if (typeof m.name !== "string" || CTRL_RE.test(m.name) || !m.name.trim()) return { ok: false, msg: "이름을 입력하세요" };
+      if (m.name.trim().length > SCHED_NAME_MAX) return { ok: false, msg: `이름은 ${SCHED_NAME_MAX}자 이하여야 합니다` };
+      req.name = m.name.trim();
+    }
+    if (!edit || m.prompt !== undefined) {
+      if (typeof m.prompt !== "string" || !m.prompt.trim()) return { ok: false, msg: "프롬프트를 입력하세요" };
+      if (m.prompt.length > SCHED_PROMPT_MAX) return { ok: false, msg: `프롬프트는 ${SCHED_PROMPT_MAX}자 이하여야 합니다` };
+      if (m.prompt.includes("\u0000")) return { ok: false, msg: "프롬프트에 쓸 수 없는 글자가 있습니다" };
+      req.prompt = m.prompt;
+    }
+    if (!edit || m.schedule !== undefined) {
+      const s = schedPreset(m.schedule);
+      if (!s) return { ok: false, msg: "반복(매시간·매일·평일·매주)과 시각을 고르세요" };
+      req.schedule = s;
+    }
+    if (!edit) {
+      if (typeof m.folder !== "string" || !m.folder || m.folder.length > SCHED_FOLDER_MAX || CTRL_RE.test(m.folder) || !path.isAbsolute(m.folder)) return { ok: false, msg: "작업 폴더를 고르세요" };
+      req.folder = m.folder;
+      const program = m.program ?? "claude";
+      if (program !== "claude" && program !== "codex") return { ok: false, msg: "프로그램은 claude 또는 codex여야 합니다" };
+      req.program = program;
+    }
+  }
+  return { ok: true, req };
+}
+// The spec handed to the CLI's validate / save: a new schedule from fixed defaults, an edit from the stored one with only name, prompt and time changed.
+function schedSpec(req, stored) {
+  if (stored) {
+    const keep = ["id", "name", "enabled", "program", "prompt", "model", "effort", "account", "schedule", "timezone", "graceMinutes", "notify", "precheck", "folder", "reuseSession", "createdAt"];
+    const spec = Object.fromEntries(keep.filter((k) => stored[k] !== undefined).map((k) => [k, stored[k]]));
+    for (const k of ["name", "prompt", "schedule"]) if (req[k] !== undefined) spec[k] = req[k];
+    return spec;
+  }
+  return { name: req.name, enabled: true, program: req.program, prompt: req.prompt, model: "", effort: "", account: "", schedule: req.schedule,
+    notify: "problems", precheck: null, folder: { mode: "existing", path: req.folder }, reuseSession: false };
+}
+// One run as the phone shows it.
+const schedRun = (r) => (r && typeof r === "object" ? {
+  status: schedStr(r.status, 20), trigger: schedStr(r.trigger, 20),
+  ...Object.fromEntries(["scheduledAt", "startedAt", "finishedAt"].filter((k) => Number.isFinite(r[k])).map((k) => [k, r[k]])),
+  ...(r.error ? { error: schedStr(String(r.error), 300) } : {}),
+} : null);
+// One schedule as the phone shows it (the prompt cut to `cut` characters).
+function schedItem(a, cut = SCHED_PROMPT_MAX) {
+  const s = a.schedule && typeof a.schedule === "object" ? a.schedule : {};
+  return {
+    id: schedStr(a.id, 16), name: schedStr(a.name, SCHED_NAME_MAX), enabled: a.enabled === true, program: schedStr(a.program, 10),
+    model: schedStr(a.model, 80), effort: schedStr(a.effort, 40), prompt: schedStr(a.prompt, cut), ...(typeof a.prompt === "string" && a.prompt.length > cut ? { cut: true } : {}),
+    schedule: s.kind === "preset" ? schedPreset(s) ?? { kind: "preset", preset: schedStr(s.preset, 10), time: schedStr(s.time, 5) } : { kind: schedStr(s.kind, 10), text: schedStr(s.cron ?? s.rrule ?? "", 200) },
+    summary: schedStr(a.summary, 300), timezone: schedStr(a.timezone, 60), folder: schedStr(a.folder?.path, SCHED_FOLDER_MAX), worktree: a.folder?.mode === "worktree",
+    nextRun: Number.isFinite(a.nextRun) ? a.nextRun : null, last: schedRun(a.last),
+    warnings: Array.isArray(a.warnings) ? a.warnings.slice(0, 3).map(schedWarn).filter(Boolean) : [],
+  };
+}
+// An answer is one frame: prompts are cut shorter, then the list, until it fits BATCH_BYTES.
+function schedFit(res) {
+  const size = (o) => Buffer.byteLength(JSON.stringify(o));
+  if (size(res) <= BATCH_BYTES) return res;
+  const recut = (x, n) => (x && typeof x.prompt === "string" && x.prompt.length > n ? { ...x, prompt: x.prompt.slice(0, n), cut: true } : x);
+  for (const n of [2000, 400, 80]) {
+    res = { ...res, ...(res.list ? { list: res.list.map((x) => recut(x, n)) } : {}), ...(res.item ? { item: recut(res.item, n) } : {}) };
+    if (size(res) <= BATCH_BYTES) return res;
+  }
+  while (res.list?.length && size(res) > BATCH_BYTES) res = { ...res, list: res.list.slice(0, Math.floor(res.list.length * 0.8)), more: true };
+  while (res.runs?.length && size(res) > BATCH_BYTES) res = { ...res, runs: res.runs.slice(0, -1) };
+  return res;
+}
+const schedErr = (out, dflt) => ({ ok: false, msg: schedStr(out?.error || (Array.isArray(out?.errors) && out.errors[0]) || dflt, 300) });
+// Runs one checked request through the CLI. `exec` is schedExec (a test passes its own).
+async function schedAnswer(m, exec = schedExec) {
+  const chk = schedRequest(m);
+  if (!chk.ok) return { ok: false, msg: chk.msg };
+  const q = chk.req;
+  const listed = async () => { const o = await exec(["list"]); return o?.ok && Array.isArray(o.automations) ? o : null; };
+  if (q.op === "list") {
+    const o = await listed();
+    if (!o) return schedErr(null, "예약 목록을 읽지 못했습니다");
+    return schedFit({ ok: true, now: Number.isFinite(o.now) ? o.now : Date.now(), timezone: schedStr(o.timezone, 60), list: o.automations.slice(0, SCHED_ITEMS_MAX).map((a) => schedItem(a, 1000)) });
+  }
+  if (q.op === "runs") {
+    const [r, o] = await Promise.all([exec(["runs", q.sid]), listed()]);
+    if (!r?.ok) return schedErr(r, "실행 기록을 읽지 못했습니다");
+    const a = o?.automations.find((x) => x.id === q.sid);
+    return schedFit({ ok: true, ...(a ? { item: schedItem(a) } : {}), runs: (Array.isArray(r.runs) ? r.runs : []).slice(0, SCHED_RUNS_MAX).map(schedRun).filter(Boolean) });
+  }
+  if (q.op === "toggle") { const o = await exec(["toggle", q.sid, q.on ? "on" : "off"]); return o?.ok ? { ok: true, enabled: o.enabled === true } : schedErr(o, "바꾸지 못했습니다"); }
+  if (q.op === "run") { const o = await exec(["run", q.sid, "--manual"]); return o?.ok ? { ok: true, runId: schedStr(o.runId, 40) } : schedErr(o, "실행하지 못했습니다"); }
+  if (q.op === "delete") { const o = await exec(["delete", q.sid]); return o?.ok ? { ok: true } : schedErr(o, "지우지 못했습니다"); }
+  if (q.op === "options") {
+    const o = await exec(["options"]);
+    if (!o?.ok) return schedErr(o, "선택지를 읽지 못했습니다");
+    const folders = (Array.isArray(o.folders) ? o.folders : []).filter((f) => typeof f === "string" && f.length <= SCHED_FOLDER_MAX).slice(0, 50);
+    return schedFit({ ok: true, folders });
+  }
+  // validate / save
+  let stored = null;
+  if (q.sid) {
+    const o = await listed();
+    stored = o?.automations.find((x) => x.id === q.sid) ?? null;
+    if (!stored) return { ok: false, msg: "예약을 찾지 못했습니다" };
+  } else {
+    const o = await exec(["options"]);
+    if (!o?.ok) return schedErr(o, "작업 폴더 목록을 읽지 못했습니다");
+    if (!(Array.isArray(o.folders) ? o.folders : []).includes(q.folder)) return { ok: false, msg: "작업 폴더는 데스크톱 예약이 쓰는 폴더 중에서 고르세요" };
+  }
+  const b64 = Buffer.from(JSON.stringify(schedSpec(q, stored))).toString("base64");
+  const o = await exec([q.op, "--b64", b64]);
+  if (q.op === "validate") {
+    if (!o || typeof o !== "object" || !Array.isArray(o.errors)) return schedErr(o, "검사하지 못했습니다");
+    return { ok: true, valid: o.ok === true, errors: o.errors.slice(0, 5).map((e) => schedStr(e, 200)), warnings: (Array.isArray(o.warnings) ? o.warnings : []).slice(0, 3).map(schedWarn).filter(Boolean),
+      next: (Array.isArray(o.next) ? o.next : []).filter(Number.isFinite).slice(0, 3), summary: schedStr(o.summary, 300) };
+  }
+  return o?.ok && o.automation ? schedFit({ ok: true, item: schedItem(o.automation) }) : schedErr(o, "저장하지 못했습니다");
+}
+
 // ---- pairing / running ----------------------------------------------------------------------------------------------------------
 async function loadCrypto() { return import(pathToFileURL(path.join(__dirname, "..", "pwa", "crypto.js")).href); }
 // true when the config on disk now names another relay, room or key than the one this process runs with (a missing or broken file is not a move).
@@ -1274,6 +1444,7 @@ async function run() {
   };
   setInterval(() => usageTick(false), 30000).unref?.();
 
+  let schedBusy = 0;
   const onPhone = async (m) => {
     if (m?.t === "sync") {
       const since = Number(m.since) || 0;
@@ -1307,6 +1478,14 @@ async function run() {
       let r;
       try { r = searchInbox(dir, m.q); } catch (e) { r = { ok: false, msg: String(e?.message ?? e).slice(0, 160), list: [] }; }
       send({ t: "search", id, ok: r.ok, list: r.list, ...(r.cut ? { cut: true } : {}), ...(r.msg ? { msg: r.msg } : {}) }, false);
+    } else if (m?.t === "sched") { // #324 desk schedules (예약): a few CLI calls may overlap, more wait for the phone to ask again
+      const id = String(m.id ?? "").slice(0, 40);
+      if (schedBusy >= 3) { send({ t: "sched", id, ok: false, msg: "예약 요청이 밀려 있습니다. 잠시 뒤에 다시 해 주세요" }, false); return; }
+      schedBusy++;
+      let r;
+      try { r = await schedAnswer(m); } catch (e) { r = { ok: false, msg: String(e?.message ?? e).slice(0, 160) }; } finally { schedBusy--; }
+      if (!r.ok) log(`sched ${String(m.op).slice(0, 10)}: ${r.msg}`);
+      send({ t: "sched", id, ...r }, false);
     } else if (m?.t === "file") {
       const res = uploads.add(m);
       if (res) { if (!res.ok) log(`file ${res.fid}: ${res.msg}`); send({ t: "fileack", ...res }, false); }
@@ -1507,7 +1686,7 @@ async function status(opts) {
   return 0;
 }
 
-module.exports = { readArchived, readTemplates, readSlash, appendRemoteAct, actDone, deskSpaces, archRooms, readMute, writeMute, mutedRec, readLoud, writeLevel, recIn, hcEnv, appendRemoteReact, myReacts, rxOf, hubMeRx, readShared, Tail, State, Uploads, toRecord, liveState, stepOf, deliver, threadQuote, poThreadLine, appendRemoteSent, configMoved, answerLine, loadNames, readChannels, readRoster, readLeaderNames, batches, cleanText, SAFE_TERM, SAFE_AGENT, CHUNK_MAX,
+module.exports = { schedCli, schedExec, schedRequest, schedSpec, schedItem, schedFit, schedAnswer, SCHED_PROMPT_MAX, BATCH_BYTES, readArchived, readTemplates, readSlash, appendRemoteAct, actDone, deskSpaces, archRooms, readMute, writeMute, mutedRec, readLoud, writeLevel, recIn, hcEnv, appendRemoteReact, myReacts, rxOf, hubMeRx, readShared, Tail, State, Uploads, toRecord, liveState, stepOf, deliver, threadQuote, poThreadLine, appendRemoteSent, configMoved, answerLine, loadNames, readChannels, readRoster, readLeaderNames, batches, cleanText, SAFE_TERM, SAFE_AGENT, CHUNK_MAX,
   stripAnsi, screenLines, findTerm, phoneStop, phoneScreen, phonePrompt, phonePkey, phoneEnter, phoneTwrite, twriteAck, TWRITE_KEYS, readOlder, olderOf, searchInbox, searchSnip, writeSeen, readSeenFile, seenMap, deskDirect, usageInfo, readImage, imageFrames, rememberEnter,
   prRepoOf, gitPath, splitDiff, checkSummary, prSummary, prFiles, prFrames, ghFail, agentRepo, phonePr, SAFE_REPO,
   shouldNotify, noteOf, readMarks, deskUrl, takeLock, releaseLock, lockHolder, plistXml, launchEnv, launchPaths, install, uninstall, status, LABEL };
