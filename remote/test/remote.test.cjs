@@ -1134,3 +1134,27 @@ test("readSlash gives the phone's / menu the desk's commands, cleaned and read a
   bridge.readSlash(1e12 + 61000, () => { throw new Error("x"); }); assert.deepEqual(bridge.readSlash(1e12 + 62000, read), []);
   assert.ok(bridge.readSlash(1e12 + 200000).some((x) => x.name === "clear")); // the real list always has the built-ins
 });
+
+test("deliver: a /command line goes to the terminal as typed (no @ head, card answer or thread context line); with files it is a normal line", async () => {
+  const names = bridge.loadNames("/nonexistent");
+  const st = new bridge.State();
+  st.add({ agent: "lead-demo", file: "agent", rec: { kind: "decision", link: "https://x/y/pull/2", terminal: "t12", po: "main" } });
+  const calls = [];
+  const run = async (args) => {
+    calls.push(args);
+    if (args[0] === "ls" && args.includes("--label")) return { code: 0, stdout: JSON.stringify({ terminals: [{ address: "t3" }] }), stderr: "" };
+    if (args[0] === "ls") return { code: 0, stdout: JSON.stringify({ terminals: [{ address: "t3", status: "idle" }, { address: "t12", status: "done" }, { address: "t7", status: "idle", name: "lead-new" }] }), stderr: "" };
+    return { code: 0, stdout: "{}", stderr: "" };
+  };
+  let r = await bridge.deliver({ agent: "lead-demo", text: "/compact 짧게" }, st, names, run);
+  assert.equal(r.ok, true);
+  assert.deepEqual(calls.at(-1), ["send", "--json", "--", "t12", "/compact 짧게"]); // the open card does not turn it into an answer line
+  r = await bridge.deliver({ agent: "lead-new", text: "/context" }, st, names, run); // no report yet: found by its hc name
+  assert.deepEqual(calls.at(-1), ["send", "--json", "--", "t7", "/context"]);
+  r = await bridge.deliver({ hub: "main", quote: "원래 글", text: "/clear" }, st, names, run);
+  assert.deepEqual(calls.at(-1), ["send", "--json", "--", "t3", "/clear"]);
+  r = await bridge.deliver({ hub: "main", text: "/clear", lines: ["[file] a.png"] }, st, names, run);
+  assert.deepEqual(calls.at(-1), ["send", "--json", "--", "t3", "/clear\n[file] a.png"]);
+  r = await bridge.deliver({ agent: "lead-demo", text: "/a/b 경로" }, st, names, run); // a path, not a command
+  assert.match(calls.at(-1)[4], /^Panel answer/);
+});

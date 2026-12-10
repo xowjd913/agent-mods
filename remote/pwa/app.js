@@ -1830,7 +1830,8 @@ function knownLeaders(D = derive()) {
   return [...new Set([...(c?.leaders ?? []), ...Object.keys(A.meta.roster ?? {})])];
 }
 function hideMention() { const el = $("mention"); el.hidden = true; el.replaceChildren(); }
-// #324 the desk's "/" menu (#212): "/<query>" typed at the start of a channel's box (it goes to the 중재자 as typed) -> its commands, names that start
+// #324 the desk's "/" menu (#212): "/<query>" typed at the start of the box of a channel, a 중재자 thread or a leader's thread (the bridge sends a
+// "/command" line to that terminal as typed, so it runs there) -> its commands, names that start
 // with the query first, then those that contain it. null when the box does not start with one.
 function slashAt(raw, cur) {
   const m = /^(\s*)\/(\S*)$/.exec(String(raw ?? "").slice(0, cur));
@@ -1841,7 +1842,7 @@ function slashRows(list, q, max = 8) {
   return [...rows.filter((r) => r.i === 0), ...rows.filter((r) => r.i > 0)].slice(0, max);
 }
 function slashMenu() {
-  const sl = S.view.type === "chan" ? slashAt(text.value, text.selectionStart ?? text.value.length) : null;
+  const sl = ["chan", "pthread", "lead"].includes(S.view.type) ? slashAt(text.value, text.selectionStart ?? text.value.length) : null;
   const rows = sl ? slashRows(A.meta.slash, sl.q) : [];
   if (!rows.length) return false;
   $("mention").replaceChildren(...rows.map((c) => {
@@ -1851,7 +1852,7 @@ function slashMenu() {
       const end = text.selectionStart ?? text.value.length, ins = `/${c.name} `;
       text.value = text.value.slice(0, sl.at) + ins + text.value.slice(end);
       const pos = sl.at + ins.length; text.setSelectionRange(pos, pos); text.focus();
-      hideMention(); grow(); updateSend(); setDraft(A, viewKey(S.view), text.value);
+      hideMention(); grow(); updateSend(); const k = viewKey(S.view); if (k) setDraft(A, k, text.value);
     };
     return b;
   }));
