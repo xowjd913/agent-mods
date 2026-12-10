@@ -7184,6 +7184,15 @@ export default class Inbox extends View {
       this.chRun(["channel-add", name, ...(space ? [space] : [])], cx, (out, c2) => { if (out.channel) { fin(`#${out.channel.name} 채널을 만들었습니다`); this.load(c2); } else fin(String(out.error || "채널을 만들지 못했습니다."), true); });
       return;
     }
+    if (o.kind === "tpl") { // #324 "@<template> <task>" sent in a channel on the phone: the desk's own launch (tplSend's)
+      const run = (retry) => {
+        const x = (this.tpl.list ?? []).find((t) => tplHandle(t?.name) === tplHandle(o.tpl));
+        if (!x) { if (retry) return this.tplCall(["list"], cx, () => run(false)); return fin(`@${o.tpl} 템플릿이 없습니다`, true); }
+        const row = { id: ch.id, name: ch.name ?? ch.id, space: ch.space ?? null, po: ch.po ?? "" };
+        this.tplLaunch(x, o.task, row, terms, cx, (n) => fin(n.text.split("\n")[0], n.bad));
+      };
+      return run(true);
+    }
     if (o.kind === "ch-edit") {
       const patch = { name: o.name.trim(), desc: o.desc }, seed = this.chSeed(ch);
       const pre = updateChannel(file, ch.id, patch, seed);
@@ -9107,7 +9116,8 @@ export default class Inbox extends View {
   // Starts a leader of template `x` with `task` in channel `ch` (agent-launch.cjs, off the UI thread). The folder is the channel's space folder (an old channel with none: the PO terminal's, else its pane's, else the room's
   // last session folder); the space is the channel's, else the PO terminal's. While it runs and when it ends, a note bubble stands in the channel's room (the '!' command's
   // kind: in-app only, never sent). False (with a toast) when it cannot start.
-  tplLaunch(x, task, ch, terms, c) {
+  // done(note): #324 the phone's answer to a launch it asked for.
+  tplLaunch(x, task, ch, terms, c, done = null) {
     const room = ch?.po || "";
     const po = room ? chatTarget(terms, [], room).po : null;
     let cwd = "";
@@ -9116,7 +9126,7 @@ export default class Inbox extends View {
       cwd = tplCwd({ spaceFolder: sp?.folder, poCwd: po ? (terms ?? []).find((t) => t.address === po)?.cwd : "", paneCwd: po ? (panes() ?? []).find((p) => p.terminal === po)?.cwd : "", roomFolder: room ? this.roomFolders.get(room) : "" });
     } catch {}
     const p = tplLaunchInput({ template: x, task, channel: ch, cwd, space: ch?.space || (room ? poSpaceId(terms, room) : "") });
-    if (p.error) { this.say(p.error, true); try { c.notify(); } catch {} return false; }
+    if (p.error) { this.say(p.error, true); done?.({ text: p.error, bad: true }); try { c.notify(); } catch {} return false; }
     const head = `@${x.name} ${cutHead(p.input.task, 200)}`;
     const runId = room ? this.record({ text: `${head}\n⏳ 리더를 띄우는 중…`, po: room, kind: "shell", to: "", tos: [] }, "sent") : "";
     this.say(`@${x.name} 리더를 띄우는 중입니다…`);
@@ -9126,6 +9136,7 @@ export default class Inbox extends View {
       this.dropRun(runId);
       if (room) { this.record({ text: `${head}\n${n.text}`, po: room, kind: "shell", to: "", tos: [] }, "sent"); this.sentAt2 = Date.now(); }
       this.say(n.text.split("\n")[0], n.bad);
+      try { done?.(n); } catch {}
       if (!n.bad) { try { this.load(cx); } catch {} }
       this.noteReq?.("template"); try { cx.notify(); } catch {}
     };

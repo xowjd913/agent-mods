@@ -494,3 +494,4 @@ body.termopen #toast { bottom: auto; top: calc(env(safe-area-inset-top) + 64px);
 .fnote { padding: 6px 20px 0; font-size: 12.5px; color: var(--dim); }
 .item.prim { margin: 14px 20px 4px; width: calc(100% - 40px); border-radius: 8px; background: var(--acc); color: var(--acc-fg); font-weight: 700; text-align: center; }
 .crow.add .ch, .crow.add .nm { color: var(--dim); }
+.mchip .tplic { display: inline-flex; width: 22px; height: 22px; align-items: center; justify-content: center; border-radius: 6px; background: var(--hover); color: var(--mut); font-weight: 700; }

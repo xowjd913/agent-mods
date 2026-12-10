@@ -1112,3 +1112,12 @@ test("appendRemoteAct writes checked ops with rising times; actDone/deskSpaces/a
   fs.writeFileSync(path.join(dir, "channels.json"), JSON.stringify({ channels: [{ id: "c1", name: "열림" }, { id: "c2", name: "보관", archived: 1 }, { id: "c3", name: "지움", archived: 1, deleted: 1 }] }));
   assert.deepEqual(bridge.readArchived(dir), [{ id: "c2", name: "보관" }]);
 });
+
+test("readTemplates gives the phone's @ menu only names and titles; appendRemoteAct passes a tpl op", () => {
+  const dir = tmpInbox();
+  assert.deepEqual(bridge.readTemplates(dir), []);
+  fs.writeFileSync(path.join(dir, "agents.json"), JSON.stringify({ v: 1, templates: [{ id: "t1", name: "web", title: "웹 리더", model: "opus", account: "secret" }, { name: "a b" }, { name: "qa", role: "검수" }] }));
+  assert.deepEqual(bridge.readTemplates(dir), [{ name: "web", sub: "웹 리더" }, { name: "qa", sub: "검수" }]);
+  const op = bridge.appendRemoteAct(dir, { kind: "tpl", ch: "c1", tpl: "web", task: "고치기" }, 5000);
+  assert.equal(op.task, "고치기"); assert.equal(op.tpl, "web");
+});

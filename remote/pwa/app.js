@@ -1816,6 +1816,15 @@ const text = $("text");
 function grow() { if ($("composer").hidden) return; text.style.height = "auto"; text.style.height = Math.min(text.scrollHeight + 2, 140) + "px"; }
 text.addEventListener("input", () => { grow(); updateSend(); mentionMenu(); const k = A ? viewKey(S.view) : ""; if (k) setDraft(A, k, text.value); });
 // #289: in a channel, "@" opens a row of leaders above the composer; a tap puts "@<hc name> " in the text (the desk's @ menu).
+// #324 a box that starts "@<template>" (a template no leader of this channel is called): {name, task}, else null. The desk's tplMention.
+function tplLine(raw, leaders) {
+  const m = /^@(\S+)(?:\s|$)/.exec(String(raw ?? "").trimStart());
+  if (!m) return null;
+  const k = m[1].toLowerCase();
+  if (k === "here" || leaders.some((n) => n.toLowerCase() === k)) return null;
+  const x = (A.meta.templates ?? []).find((t) => t.name.toLowerCase() === k);
+  return x ? { name: x.name, task: String(raw).trimStart().slice(m[0].length).trim() } : null;
+}
 function knownLeaders(D = derive()) {
   const c = S.view.type === "chan" ? D.channels.get(S.view.id) : null;
   return [...new Set([...(c?.leaders ?? []), ...Object.keys(A.meta.roster ?? {})])];
@@ -1824,10 +1833,23 @@ function hideMention() { const el = $("mention"); el.hidden = true; el.replaceCh
 function mentionMenu() {
   const at = S.view.type === "chan" ? mentionAt(text.value, text.selectionStart ?? text.value.length) : null;
   if (!at) { hideMention(); return; }
-  const q = at.q.toLowerCase(), list = knownLeaders().filter((n) => !q || n.toLowerCase().includes(q) || short(n).toLowerCase().includes(q)).slice(0, 8);
-  if (!list.length) { hideMention(); return; }
+  const q = at.q.toLowerCase(), leaders = knownLeaders(), list = leaders.filter((n) => !q || n.toLowerCase().includes(q) || short(n).toLowerCase().includes(q)).slice(0, 8);
+  // #324 the desk's templates, like its "@" menu: only at the start of the box (a line "@<template> <task>" starts a leader of it), a name no leader has
+  const have = new Set(leaders.map((n) => n.toLowerCase()));
+  const tpls = text.value.slice(0, at.at).trim() ? [] : (A.meta.templates ?? []).filter((x) => !have.has(x.name.toLowerCase()) && x.name.toLowerCase().startsWith(q.replace(/^@/, ""))).slice(0, 6);
+  if (!list.length && !tpls.length) { hideMention(); return; }
   const el = $("mention");
-  el.replaceChildren(...list.map((n) => {
+  const put = (n) => {
+    const end = text.selectionStart ?? text.value.length, ins = `@${n} `;
+    text.value = text.value.slice(0, at.at) + ins + text.value.slice(end);
+    const pos = at.at + ins.length; text.setSelectionRange(pos, pos); text.focus();
+    hideMention(); grow(); updateSend();
+  };
+  el.replaceChildren(...tpls.map((x) => {
+    const b = h("button", "mchip tpl", h("span", "avw", h("span", "tplic", "＋")), h("span", "nm", x.name), h("small", "", ["템플릿", x.sub].filter(Boolean).join(" · ")));
+    b.type = "button"; b.onpointerdown = (e) => e.preventDefault(); b.onclick = () => put(x.name);
+    return b;
+  }), ...list.map((n) => {
     const b = h("button", "mchip", h("span", "avw", avatar(n, "sm"), ldot(n)), h("span", "nm", short(n)), h("small", "", n));
     b.type = "button";
     b.onpointerdown = (e) => e.preventDefault(); // keep the keyboard up
@@ -1867,6 +1889,15 @@ $("form").onsubmit = (e) => {
   const v = S.view; if (isTab(v.type)) return;
   let target = { agent: v.name, key: `ag:${v.name}` };
   if (v.type === "chan") {
+    const tp = tplLine(text.value, knownLeaders());
+    if (tp) { // #324 "@<template> <task>": the desk starts a leader of that template in this channel
+      if (S.files.length) { toast("템플릿으로 리더를 띄울 때는 첨부를 함께 보낼 수 없습니다"); return; }
+      if (!tp.task) { toast("할 일을 함께 적어 주세요"); return; }
+      if (!(A.linked && A.desk)) { toast("데스크톱이 연결돼 있지 않습니다"); return; }
+      hideMention(); deskAct("tpl", { ch: v.id, tpl: tp.name, task: tp.task }, `@${tp.name} 리더 띄우기`);
+      text.value = ""; grow(); updateSend(); setDraft(A, viewKey(v), "");
+      return;
+    }
     const hub = derive().channels.get(v.id)?.hub ?? v.id, at = mentionOf(text.value, knownLeaders());
     if (at?.many) { toast("한 번에 한 리더에게만 보낼 수 있습니다. 리더를 하나만 부르세요."); return; }
     target = at ? { agent: at.agent, chan: hub, direct: true, key: `ch:${v.id}` } : { hub, key: `ch:${v.id}` };
@@ -2013,7 +2044,8 @@ function onDesk(d, m) {
   else if (m?.t === "meta") {
     d.meta = { channels: Array.isArray(m.channels) ? m.channels : [], roster: m.roster && typeof m.roster === "object" ? m.roster : {},
       names: m.names && typeof m.names === "object" ? Object.fromEntries(Object.entries(m.names).filter(([, v]) => typeof v === "string").map(([k, v]) => [k, v.slice(0, 40)])) : {},
-      mute: cleanMute(m.mute), archived: Array.isArray(m.archived) ? m.archived.filter((x) => x && typeof x.id === "string" && typeof x.name === "string").slice(0, 200).map((x) => ({ id: x.id.slice(0, 64), name: x.name.slice(0, 60) })) : [] };
+      mute: cleanMute(m.mute), archived: Array.isArray(m.archived) ? m.archived.filter((x) => x && typeof x.id === "string" && typeof x.name === "string").slice(0, 200).map((x) => ({ id: x.id.slice(0, 64), name: x.name.slice(0, 60) })) : [],
+      templates: Array.isArray(m.templates) ? m.templates.filter((x) => x && typeof x.name === "string" && /^[^\s@]{1,64}$/.test(x.name)).slice(0, 100).map((x) => ({ name: x.name, sub: String(x.sub ?? "").slice(0, 60) })) : [] };
     // newer bridges may send the Mac's name; older ones do not, and the default "데스크톱 N" is used
     const host = typeof m.host === "string" ? m.host.trim().replace(/\.local$/i, "").slice(0, 40) : "";
     if (host) d.meta.host = host;
