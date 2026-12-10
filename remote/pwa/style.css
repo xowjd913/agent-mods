@@ -487,3 +487,10 @@ body.termopen #toast { bottom: auto; top: calc(env(safe-area-inset-top) + 64px);
 /* #329 the 터미널 보기 bar and the leader chips stick together, so neither covers the other */
 .stick { position: sticky; top: 0; z-index: 3; background: var(--bg); }
 .stick .ctl, .stick .strip { position: static; }
+/* #324 desk actions from the phone */
+.sgroup { padding: 12px 20px 4px; font-size: 12px; font-weight: 650; color: var(--dim); border-top: 1px solid var(--line); margin-top: 6px; }
+.flab { display: block; padding: 10px 20px 4px; font-size: 13px; color: var(--mut); }
+.fin { display: block; width: calc(100% - 40px); margin: 0 20px; padding: 10px 12px; border: 1px solid var(--line); border-radius: 8px; background: var(--bg); color: var(--fg); font-size: 16px; }
+.fnote { padding: 6px 20px 0; font-size: 12.5px; color: var(--dim); }
+.item.prim { margin: 14px 20px 4px; width: calc(100% - 40px); border-radius: 8px; background: var(--acc); color: var(--acc-fg); font-weight: 700; text-align: center; }
+.crow.add .ch, .crow.add .nm { color: var(--dim); }

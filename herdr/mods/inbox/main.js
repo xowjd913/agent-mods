@@ -41,6 +41,10 @@ const SOLO_PICK_KEY = "inbox.solo"; // #90: the room picked in solo mode (kept a
 const PICK_KEY = "inbox.po"; // the PO id the person picked last (shared, so it also holds across window reopens)
 const REACT_KEY = "inbox.react"; // #237: the person's own reactions [{k: message id (rxKey), e: [emoji], at}] (the desk's own record; never sent to a session)
 const REACT_PHONE_KEY = "inbox.reactPhone"; // #289: the ms of the newest phone reaction op (remote/react.jsonl) already applied to REACT_KEY; missing = 0
+const ACT_PHONE_KEY = "inbox.actPhone"; // #324: the ms of the newest phone desk-action op (remote/act.jsonl) already taken; missing = none taken yet (the first load only sets it)
+const ACT_DONE_KEY = "inbox.actDone"; // #324: what came of each phone desk action [{id, text, bad, at}] (the bridge tells the phone that sent it)
+const SPACES_KEY = "inbox.spaces"; // #324: the live spaces [{id, name}] for the phone's 새 채널 sheet
+const ACT_STALE_MS = 5 * 60 * 1000, ACT_WATCH_MS = 6 * 60 * 1000, ACT_DONE_MAX = 30;
 const CHAT_KEY = "inbox.chat"; // the lines the person sent through the chat box [{ts, ms, text, to, po}] (po: the PO id they went to)
 const MAX_CHAT = 100, MAX_ENTRIES = 12, MORE_STEP = 12; // MAX_ENTRIES: the newest timeline entries drawn per redraw (a waiting one is always drawn); "이전 보기" adds MORE_STEP. Every drawn bubble is rebuilt on each redraw (a keystroke, a click), and 80+ of them made the host cut the render off ("interrupted")
 const SOFT_GAP_MS = 700; // a background redraw waits until the last draw is this old, so it never lands on top of a draw still being laid out (the host drops a superseded draw: "interrupted")
@@ -2867,6 +2871,15 @@ function shellSendResult(r) {
   return { ok: false, why, detail };
 }
 // chat:end
+// #324 (copy of inbox.cjs remoteActPick): which phone ops the desk runs now: those newer than its mark (an op older than staleMs is answered as too old instead). mark null = the desk never took any:
+// it starts at the newest op and runs none (an op sent while no desk of this version ran is not run hours later). Pure.
+function remoteActPick(ops, mark, now, staleMs = 5 * 60 * 1000) {
+  const list = Array.isArray(ops) ? ops : [];
+  const top = list.length ? list[list.length - 1].ms : 0;
+  if (mark === null || mark === undefined || !Number.isFinite(Number(mark))) return { mark: top, run: [], stale: [] };
+  const fresh = list.filter((o) => o.ms > Number(mark));
+  return { mark: fresh.length ? fresh[fresh.length - 1].ms : Number(mark), run: fresh.filter((o) => now - o.ms <= staleMs), stale: fresh.filter((o) => now - o.ms > staleMs) };
+}
 // #251: who works on a message, by the name the "@" menu shows: the leader's Korean name (leaderName), soloWords("중재자") for the PO.
 const workWho = (actor, term, memo) => (actor === "po" ? soloWords("중재자") : String(actor ?? "").startsWith("l:") ? leaderName(String(actor).slice(2), term, memo) : "");
 // #251: the chip: "⚙️ <name> 작업 중", two names at most ("외 n명" for the rest), plain "⚙️ 작업 중" when no name is known. Pure.
@@ -5732,6 +5745,7 @@ export default class Inbox extends View {
         this.tplList(cx); // #224: reads agents.json again once the cached list is stale
         this.markSeen();
         this.phoneReacts();
+        this.phoneActs(cx);
         this.chMigrate(cx);
         this.remoteRestore(cx);
         this.remoteRecheck(cx);
@@ -7121,6 +7135,144 @@ export default class Inbox extends View {
       if (r.list !== cur) putShared(REACT_KEY, r.list);
       if (r.mark !== mark) putShared(REACT_PHONE_KEY, r.mark);
     } catch {}
+  }
+
+  // #324: desk actions the person started on the phone (inbox.cjs readRemoteAct). Each runs through the desk's own flow, with no dialog (the phone asked first);
+  // what came of it goes to ACT_DONE_KEY for the bridge to tell the phone. The mark moves before any op runs, so a load never runs one twice.
+  phoneActs(cx) {
+    try {
+      const sp = this.liveSpaces();
+      if (sp && JSON.stringify(shared(SPACES_KEY) ?? null) !== JSON.stringify(sp)) putShared(SPACES_KEY, sp);
+    } catch {}
+    try {
+      const raw = shared(ACT_PHONE_KEY);
+      const p = remoteActPick(this.data?.remoteAct, raw === undefined ? null : raw, Date.now(), ACT_STALE_MS);
+      if (p.mark !== raw) putShared(ACT_PHONE_KEY, p.mark);
+      for (const o of p.stale) this.actDone(o, "오래된 요청이라 실행하지 않았습니다", true);
+      for (const o of p.run) { try { this.phoneAct(o, cx); } catch (e) { this.actDone(o, `실행하지 못했습니다: ${cutHead(String(e?.message ?? e), 100)}`, true); } }
+    } catch {}
+  }
+  actDone(o, text, bad = false) {
+    try {
+      const cur = (shared(ACT_DONE_KEY) ?? []).filter((x) => x && x.id !== o.id);
+      putShared(ACT_DONE_KEY, [...cur, { id: o.id, text: String(text ?? ""), bad: Boolean(bad), at: Date.now() }].slice(-ACT_DONE_MAX));
+    } catch {}
+    if (bad) this.diag(`phone act ${o.kind} failed: ${cutHead(String(text ?? ""), 160)}`);
+  }
+  // Polls check() until it answers [text, bad] (null = still running), then records it; ACT_WATCH_MS at most.
+  actWatch(o, cx, check) {
+    cx.spawn(async (c) => {
+      const t0 = Date.now();
+      while (Date.now() - t0 < ACT_WATCH_MS) {
+        let r = null; try { r = check(); } catch {}
+        if (r) { this.actDone(o, r[0], r[1]); return; }
+        try { await this.sleepOn(c, 1500); } catch { return; }
+      }
+      this.actDone(o, "결과를 확인하지 못했습니다. 데스크에서 확인하세요", true);
+    });
+  }
+  phoneAct(o, cx) {
+    const terms = this.liveTerms(), file = cleanChannels(this.data?.channels);
+    const fin = (text, bad = false) => { this.actDone(o, text, bad); try { cx.notify(); } catch {} };
+    let tabs = []; try { tabs = this.view().tabs ?? []; } catch {}
+    const ch = o.ch ? (this.chans(terms).find((x) => x.id === o.ch) ?? file.find((x) => x.id === o.ch) ?? null) : null;
+    if (o.kind !== "ch-add" && !ch) return fin("그 채널을 찾지 못했습니다", true);
+    if (o.kind === "ch-add") {
+      const name = o.name.trim(), space = o.space || "";
+      const pre = createChannel(file, { name, space });
+      if (pre.error) return fin(pre.error, true);
+      this.chRun(["channel-add", name, ...(space ? [space] : [])], cx, (out, c2) => { if (out.channel) { fin(`#${out.channel.name} 채널을 만들었습니다`); this.load(c2); } else fin(String(out.error || "채널을 만들지 못했습니다."), true); });
+      return;
+    }
+    if (o.kind === "ch-edit") {
+      const patch = { name: o.name.trim(), desc: o.desc }, seed = this.chSeed(ch);
+      const pre = updateChannel(file, ch.id, patch, seed);
+      if (pre.error) return fin(pre.error, true);
+      this.chRun(["channel-edit", ch.id, JSON.stringify(patch), ...(seed ? [JSON.stringify(seed)] : [])], cx, (out, c2) => { if (out.channel) { fin("채널을 고쳤습니다"); this.load(c2); } else fin(String(out.error || "채널을 고치지 못했습니다."), true); });
+      return;
+    }
+    if (o.kind === "ch-arch") {
+      if (ch.po) {
+        if (o.on && !tabs.find((x) => x.id === ch.po)?.canArchive) return fin("중재자가 켜져 있는 채널은 보관할 수 없습니다", true);
+        if (o.on) this.archiveRoom(ch.po, cx); else this.restoreRoom(ch.po, cx);
+        return fin(o.on ? "채널을 보관했습니다" : "채널을 꺼냈습니다");
+      }
+      this.chRun(["channel-arch", ch.id, o.on ? "1" : "0"], cx, (out, c2) => {
+        if (!out.channel) return fin(String(out.error || "채널을 옮기지 못했습니다."), true);
+        if (o.on && this.nav.channel === ch.id) this.nav = { section: "inbox", channel: null, thread: null };
+        fin(o.on ? "채널을 보관했습니다" : "채널을 꺼냈습니다");
+        this.load(c2);
+      });
+      return;
+    }
+    if (o.kind === "ch-del") {
+      if (channelStat(ch, tabs).live) return fin("실행 중인 중재자가 연결돼 있어 지울 수 없습니다. 중재자를 끝낸 뒤 지우세요", true);
+      const sd = this.chSeed(ch);
+      this.chRun(["channel-del", ch.id, ...(sd ? [JSON.stringify(sd)] : [])], cx, (out, c2) => { if (out.channel || out.removed) { this.chGone(ch); fin("채널을 지웠습니다"); this.load(c2); } else fin(String(out.error || "채널을 지우지 못했습니다."), true); });
+      return;
+    }
+    if (o.kind === "med-on") {
+      if (this.med.has(ch.id)) return fin("이미 중재자를 켜는 중입니다", true);
+      const t0 = Date.now();
+      const bad = () => (this.msg?.bad && this.msg.at >= t0 ? this.msg.text : "");
+      this.medRun(ch, cx);
+      if (!this.med.has(ch.id)) return fin(bad() || "중재자를 켜지 못했습니다", true);
+      this.actWatch(o, cx, () => (this.med.has(ch.id) ? null : bad() ? [bad(), true] : ["중재자를 켰습니다", false]));
+      return;
+    }
+    if (!ch.po || ch.direct) return fin("중재자가 없는 채널입니다. 먼저 중재자를 켜세요", true);
+    const k = this.restartCtx({ pick: ch.po, terms, tabs });
+    if (!k) return fin("그 채널의 중재자를 찾지 못했습니다", true);
+    if (o.kind === "med-restart") {
+      if (k.r?.phase === "run" || k.cr?.phase === "run") return fin("이미 새로 시작하는 중입니다", true);
+      if (k.why) return fin(k.why, true);
+      const g0 = this.rgen;
+      this.restartRun(k.room, k.po, k.room, cx, k.hand);
+      const s = this.rs.get(k.room);
+      if (!s || s.gen <= g0) return fin(this.rc.get(k.room)?.why || "중재자를 새로 시작하지 못했습니다", true);
+      this.actWatch(o, cx, () => {
+        const x = this.rs.get(k.room);
+        if (!x || x.gen !== s.gen) return ["다른 실행으로 바뀌었습니다", true];
+        if (x.phase === "done") return ["중재자를 새로 시작했습니다", false];
+        if (x.phase === "timeout") return ["중재자 새로 시작이 시간 안에 끝나지 않았습니다. 데스크에서 확인하세요", true];
+        if (x.phase === "fail") return [x.why || "중재자 새로 시작을 멈췄습니다", true];
+        return null;
+      });
+      return;
+    }
+    if (o.kind === "claude-restart") {
+      if (k.cr?.phase === "run") return fin("이미 Claude를 새로 시작하는 중입니다", true);
+      if (k.cwhy) return fin(k.cwhy, true);
+      const g0 = this.rgen;
+      this.claudeRun(k.room, k.po, cx);
+      const s = this.cr.get(k.room);
+      if (!s || s.gen <= g0) return fin("Claude를 새로 시작하지 못했습니다", true);
+      if (s.phase === "fail") return fin(s.why || "Claude를 새로 시작하지 못했습니다", true);
+      this.actWatch(o, cx, () => {
+        const x = this.cr.get(k.room);
+        if (!x || x.gen !== s.gen) return ["다른 실행으로 바뀌었습니다", true];
+        if (x.phase === "done") return ["Claude를 새로 시작했습니다", false];
+        if (x.phase === "fail") return [x.why || "Claude 새로 시작을 멈췄습니다", true];
+        return null;
+      });
+      return;
+    }
+    if (o.kind === "remote-on") {
+      this.remoteOn(k.room, k.po, cx);
+      const ans = () => {
+        const x = this.rc.get(k.room);
+        if (!x || x.phase === "send") return null;
+        if (x.phase === "on") return ["원격 연결을 켰습니다", false];
+        if (x.phase === "already") return ["원격 연결이 이미 켜져 있습니다", false];
+        if (x.phase === "fail") return [x.why || "원격 연결을 켜지 못했습니다", true];
+        return ["원격 연결이 켜졌는지 확인하지 못했습니다. 데스크에서 확인하세요", true];
+      };
+      const now = ans();
+      if (now) return fin(now[0], now[1]);
+      this.actWatch(o, cx, ans);
+      return;
+    }
+    fin("모르는 요청입니다", true);
   }
 
   // After a start or a reload of the desk the in-memory state is gone, so every PO terminal is checked ONCE (read only, nothing is sent or pressed). Two sources, the screen first:

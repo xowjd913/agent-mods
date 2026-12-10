@@ -106,7 +106,7 @@ function makeDesk(p) {
     p, r: p.r, recs: [], keys: new Map(), draft: cleanDrafts(load(`${K.draft}:${p.r}`, {})), deskmine: cleanDeskMine(load(`${K.deskmine}:${p.r}`, [])),
     meta: load(`${K.meta}:${p.r}`, { channels: [], roster: {} }), mine: load(`${K.mine}:${p.r}`, []), seen: load(`${K.seen}:${p.r}`, {}), first: load(`${K.first}:${p.r}`, 0),
     // the person's own emoji {rx key: [emoji]} as the desk last said, and the taps it has not acknowledged yet (id -> {k, e, on})
-    myrx: cleanRx(load(`${K.myrx}:${p.r}`, {})), rxPend: new Map(), fold: load(`${K.fold}:${p.r}`, {}),
+    myrx: cleanRx(load(`${K.myrx}:${p.r}`, {})), rxPend: new Map(), actReq: new Map(), actWait: new Set(), spaces: [], arch: [], fold: load(`${K.fold}:${p.r}`, {}),
     linked: false, desk: false,
     // relay presence details: seenDesk = last time the desk was alive (undefined: an older relay that does not say), why = "stop" | "lost" | "moved" | null
     seenDesk: undefined, why: null,
@@ -333,11 +333,69 @@ function detailSheet(D) {
     const c = D.channels.get(v.id), on = mutedChan(v.id);
     sh.append(h("div", "shead", `# ${c?.name ?? v.id}`), h("div", "cinfo", h("p", "", `리더 ${c?.leaders.size ?? 0}명 · 중재자와 리더 대화`)));
     sh.append(item(on ? "🔔 이 채널 알림 다시 켜기" : "🔕 이 채널 알림 끄기", () => setMute("channel", v.id, !on)));
+    if (c && !c.guess) sh.append(...chanActs(c));
   } else if (v.type === "lead") {
     const L = D.leaders.get(v.name), on = mutedLead(v.name), con = L?.chan && mutedChan(L.chan);
     sh.append(h("div", "shead", short(v.name)), h("div", "cinfo", h("p", "", L?.chan ? `# ${D.channels.get(L.chan)?.name ?? L.chan} 채널의 리더` : "채널 밖 리더"),
       con ? h("p", "", "채널 알림이 꺼져 있어 이 리더도 알리지 않습니다") : null));
     sh.append(item(on ? "🔔 이 리더 알림 다시 켜기" : "🔕 이 리더 알림 끄기", () => setMute("lead", v.name, !on)));
+  }
+}
+// ---- #324 desk actions from the phone: 채널 추가 / 편집 / 보관 / 삭제, 중재자 켜기 / 새로 시작, Claude 새로 시작, 원격 연결 켜기 ----------------------
+// Only the desk can run them: the bridge writes the request for the desk ({t:"act"}, answered {t:"actack"} with its id) and the desk's answer comes back
+// in {t:"deskact"}; this phone shows the answers to its own requests as a toast.
+function deskAct(kind, fields, what) {
+  if (!A.linked || !A.desk) { alert("데스크톱이 연결되어 있을 때 할 수 있습니다"); return; }
+  const rid = `q${Date.now().toString(36)}${Math.random().toString(36).slice(2, 6)}`;
+  A.actReq.set(rid, what);
+  post(A, { t: "act", rid, kind, ...fields }).then(() => toast(`데스크톱에 요청했습니다: ${what}`)).catch(() => { A.actReq.delete(rid); toast("보내지 못했습니다. 연결을 확인하세요"); });
+}
+const poLive = (c) => Boolean(A.live?.[`po:${c.hub}`]);
+function chanActs(c) {
+  const { item } = sheetItem(), live = poLive(c), arch = (A.arch ?? []).includes(c.po);
+  const ask = (q, fn) => () => { if (confirm(q)) fn(); };
+  return [
+    h("div", "sgroup", "채널 관리"),
+    item("✏️ 이름·설명 바꾸기", () => chanEdit(c)),
+    live ? null : item("▶️ 중재자 켜기", ask(`#${c.name}에 중재자를 켤까요? 데스크톱에 새 터미널이 열립니다`, () => deskAct("med-on", { ch: c.id }, "중재자 켜기"))),
+    live ? item("🔄 중재자 새로 시작", ask("중재자를 새로 시작할까요? (/clear 후 다시 시작합니다. 리더는 그대로입니다)", () => deskAct("med-restart", { ch: c.id }, "중재자 새로 시작"))) : null,
+    item("♻️ Claude 새로 시작", ask("중재자 터미널의 Claude를 끄고 새로 시작할까요?", () => deskAct("claude-restart", { ch: c.id }, "Claude 새로 시작"))),
+    live ? item("📡 원격 연결 켜기", ask("중재자에 Remote Control을 켤까요?", () => deskAct("remote-on", { ch: c.id }, "원격 연결 켜기"))) : null,
+    arch ? item("📤 보관에서 꺼내기", () => deskAct("ch-arch", { ch: c.id, on: false }, "채널 꺼내기"))
+      : live ? null : item("📦 채널 보관", ask(`#${c.name}을 보관할까요?`, () => deskAct("ch-arch", { ch: c.id, on: true }, "채널 보관"))),
+    live ? null : item("🗑 채널 지우기", ask(`#${c.name} 채널을 지울까요? 대화 기록은 지우지 않습니다`, () => deskAct("ch-del", { ch: c.id }, "채널 지우기")), "bad"),
+  ].filter(Boolean);
+}
+// item() of sheet() for rows built before the sheet opens: closes whichever sheet holds it.
+function sheetItem() {
+  return { item: (label, fn, cls = "") => { const b = h("button", "item " + cls, label); b.onclick = () => { b.closest(".sheet-bg")?.remove(); fn(); }; return b; } };
+}
+// 새 채널 / 채널 편집: one sheet with a name box (and the spaces as chips, or the description box).
+function chanForm(title, init, onOk) {
+  const { sh } = sheet();
+  const name = h("input", "fin"); name.placeholder = "채널 이름"; name.value = init.name ?? ""; name.maxLength = 80;
+  sh.append(h("div", "shead", title), h("label", "flab", "이름"), name);
+  let desc = null, space = "";
+  if (init.edit) { desc = h("input", "fin"); desc.placeholder = "무엇을 하는 채널인지 한 줄로 (선택)"; desc.value = init.desc ?? ""; desc.maxLength = 300; sh.append(h("label", "flab", "설명"), desc); }
+  else {
+    const chips = h("div", "chips");
+    const draw = () => { chips.replaceChildren(...[{ id: "", name: "스페이스 없음" }, ...(A.spaces ?? [])].map((x) => { const b = h("button", "chip" + (x.id === space ? " on" : ""), x.name); b.type = "button"; b.onclick = () => { space = x.id; draw(); }; return b; })); };
+    draw();
+    sh.append(h("label", "flab", "스페이스"), chips, h("p", "fnote", "채널은 이름과 스페이스만 기록합니다. 중재자는 채널을 연 뒤 ‘중재자 켜기’로 켭니다."));
+  }
+  const ok = h("button", "item prim", init.edit ? "저장" : "만들기");
+  ok.onclick = () => { const n = name.value.trim(); if (!n) { name.focus(); return; } sh.closest(".sheet-bg")?.remove(); onOk({ name: n, desc: desc ? desc.value : "", space }); };
+  sh.append(ok);
+  setTimeout(() => name.focus(), 50);
+}
+const chanAdd = () => chanForm("새 채널", {}, (f) => deskAct("ch-add", { name: f.name, ...(f.space ? { space: f.space } : {}) }, `#${f.name} 만들기`));
+const chanEdit = (c) => chanForm(`# ${c.name} 편집`, { edit: true, name: c.name, desc: c.desc ?? "" }, (f) => deskAct("ch-edit", { ch: c.id, name: f.name, desc: f.desc }, "채널 편집"));
+// The desk's answers: a toast for each one this phone asked for (an answer seen once is not shown again).
+function actAnswers(d, list) {
+  for (const x of list) {
+    if (!d.actWait.has(x.id)) continue;
+    d.actWait.delete(x.id);
+    if (d === A) toast(`${x.bad ? "⚠️" : "✅"} ${x.text}`);
   }
 }
 // Everything unread on a desktop: its channels plus the leaders outside any channel (the desktop sheet's dot).
@@ -996,7 +1054,18 @@ function homeView(D) {
   })));
   // #327 채널 first, then 답 기다림 (the person's order)
   const chans = [...D.channels.values()].filter((c) => !c.guess || c.last).sort((a, b) => (b.last?.at ?? 0) - (a.last?.at ?? 0));
-  if (chans.length) box.append(...section("chan", "채널", chans.map((c) => chanRow(c, D))));
+  { // #324 + 채널 추가 at the end of the list, like Slack's "Add channels"
+    const add = h("button", "crow add", h("span", "ch", "+"), h("span", "nm", "채널 추가"));
+    add.onclick = chanAdd;
+    box.append(...section("chan", "채널", [...chans.map((c) => chanRow(c, D)), { node: add, hot: false }]));
+  }
+  const ar = (A.meta.archived ?? []).filter((x) => !D.channels.has(x.id));
+  if (ar.length) box.append(...section("arch", "보관된 채널", ar.map((x) => {
+    const row = h("button", "crow muted", h("span", "ch", "#"), h("span", "nm", x.name));
+    row.onclick = () => { const { sh, item } = sheet(); sh.append(h("div", "shead", `# ${x.name} (보관됨)`), item("📤 보관에서 꺼내기", () => deskAct("ch-arch", { ch: x.id, on: false }, "채널 꺼내기")),
+      item("🗑 채널 지우기", () => { if (confirm(`#${x.name} 채널을 지울까요?`)) deskAct("ch-del", { ch: x.id }, "채널 지우기"); }, "bad")); };
+    return { node: row, hot: false };
+  }), ar.length));
   if (waiting.length) box.append(...section("wait", "답 기다림", waiting.map((L) => {
     const c = D.channels.get(L.chan);
     const row = h("button", "wait-card", avatar(L.name), h("div", "col",
@@ -1587,6 +1656,7 @@ $("menu").onclick = () => {
   if (multi) sh.append(h("div", "shead", "지금 보는 데스크톱: ", h("b", "", label(A))));
   // DOM append turns null into the text "null": the items that do not apply are dropped first
   sh.append(...[
+    A.desk ? item("➕ 채널 추가", chanAdd) : null,
     item("🔄 대화 다시 받기", () => { A.recs = []; A.keys.clear(); save(dk(A, "recs"), []); requestSync(A, 0); render(); }),
     pushable() || (isIOS && !standalone()) ? (S.pushOn ? item("🔕 알림 끄기", pushOff) : blocked() ? item("🚫 알림 차단됨 — 푸는 법 보기", () => alert(BLOCKED_HELP)) : item("🔔 알림 켜기", pushOn)) : null,
     item(multi ? "🔗 이 데스크톱 연결 링크 복사" : "🔗 연결 링크 복사 (다른 기기·홈 화면 앱용)", () => copyLink(h("button"))),
@@ -1943,7 +2013,7 @@ function onDesk(d, m) {
   else if (m?.t === "meta") {
     d.meta = { channels: Array.isArray(m.channels) ? m.channels : [], roster: m.roster && typeof m.roster === "object" ? m.roster : {},
       names: m.names && typeof m.names === "object" ? Object.fromEntries(Object.entries(m.names).filter(([, v]) => typeof v === "string").map(([k, v]) => [k, v.slice(0, 40)])) : {},
-      mute: cleanMute(m.mute) };
+      mute: cleanMute(m.mute), archived: Array.isArray(m.archived) ? m.archived.filter((x) => x && typeof x.id === "string" && typeof x.name === "string").slice(0, 200).map((x) => ({ id: x.id.slice(0, 64), name: x.name.slice(0, 60) })) : [] };
     // newer bridges may send the Mac's name; older ones do not, and the default "데스크톱 N" is used
     const host = typeof m.host === "string" ? m.host.trim().replace(/\.local$/i, "").slice(0, 40) : "";
     if (host) d.meta.host = host;
@@ -1961,6 +2031,18 @@ function onDesk(d, m) {
   else if (m?.t === "deskmine") {
     const list = cleanDeskMine(m.list);
     if (JSON.stringify(list) !== JSON.stringify(d.deskmine)) { d.deskmine = list; save(dk(d, "deskmine"), list); touch(d); }
+  }
+  else if (m?.t === "actack") { // #324
+    const what = d.actReq.get(m.rid); d.actReq.delete(m.rid);
+    if (m.ok && typeof m.id === "string") d.actWait.add(m.id); else if (d === A) toast(`⚠️ ${what ?? "요청"}: ${typeof m.msg === "string" ? m.msg.slice(0, 80) : "거부됨"}`);
+  } else if (m?.t === "deskact") {
+    const list = (Array.isArray(m.list) ? m.list : []).filter((x) => x && typeof x.id === "string" && typeof x.text === "string").map((x) => ({ id: x.id, text: x.text.slice(0, 200), bad: x.bad === true }));
+    d.spaces = (Array.isArray(m.spaces) ? m.spaces : []).filter((x) => x && typeof x.id === "string").slice(0, 100).map((x) => ({ id: x.id, name: String(x.name ?? x.id).slice(0, 60) }));
+    const arch = (Array.isArray(m.arch) ? m.arch : []).filter((x) => typeof x === "string").slice(0, 200);
+    const moved = JSON.stringify(arch) !== JSON.stringify(d.arch ?? []);
+    d.arch = arch;
+    actAnswers(d, list);
+    if (moved) touch(d);
   }
   else if (m?.t === "reactack") { if (m.ok) d.rxPend.delete(m.id); else rxFail(d, m.id, typeof m.msg === "string" ? m.msg.slice(0, 80) : "거부됨"); }
   else if (m?.t === "ack" || m?.t === "fileack") d.waiters.get(`${m.t}:${m.t === "ack" ? m.id : m.fid}`)?.(m);

@@ -135,7 +135,16 @@ function readChannels(dir) {
     const raw = JSON.parse(fs.readFileSync(path.join(dir, "channels.json"), "utf8"));
     return (Array.isArray(raw?.channels) ? raw.channels : [])
       .filter((c) => c && SAFE_HUB.test(String(c.id ?? "")) && !c.archived && !c.deleted)
-      .map((c) => ({ id: c.id, name: String(c.name ?? c.id).slice(0, 60), po: SAFE_HUB.test(String(c.po ?? "")) ? c.po : c.id }));
+      .map((c) => ({ id: c.id, name: String(c.name ?? c.id).slice(0, 60), po: SAFE_HUB.test(String(c.po ?? "")) ? c.po : c.id, ...(typeof c.desc === "string" && c.desc.trim() ? { desc: c.desc.slice(0, 300) } : {}) }));
+  } catch { return []; }
+}
+// #324: the archived ones (channels.json `archived`, the channels with no PO), for the phone's 보관됨 list and its 꺼내기.
+function readArchived(dir) {
+  try {
+    const raw = JSON.parse(fs.readFileSync(path.join(dir, "channels.json"), "utf8"));
+    return (Array.isArray(raw?.channels) ? raw.channels : [])
+      .filter((c) => c && SAFE_HUB.test(String(c.id ?? "")) && c.archived && !c.deleted)
+      .map((c) => ({ id: c.id, name: String(c.name ?? c.id).slice(0, 60) }));
   } catch { return []; }
 }
 // #324 mute (Slack's 알림 끄기): ~/.herdr-inbox/mute.json {v:1, channels: [channel id], leads: [leader name]}, written by the desk and by the
@@ -699,6 +708,38 @@ function appendRemoteReact(dir, x, now = Date.now()) {
   reactLast = ms;
   return appendCapped(dir, "react.jsonl", { v: 1, id: `x-${ms}-${++reactSeq}`, ms, k: x.k, e: x.e, on: x.on, src: "phone" });
 }
+// ---- desk actions started on the phone (#324) -------------------------------------------------------------------------------------
+// 채널 추가 / 편집 / 보관 / 삭제, 중재자 켜기 / 새로 시작, Claude 새로 시작, 원격 연결 켜기: only the desk can run them, so each becomes one line in
+// <inbox>/remote/act.jsonl ({v:1, id, ms strictly increasing, kind, ...}; inbox.cjs remoteActOp checks it) and the desk runs the lines newer than its
+// mark (ACT_PHONE_KEY) on its next load. What came of each is in the desk's shared ACT_DONE_KEY [{id, text, bad, at}], sent to the phone as {t:"deskact"}.
+const ACT_PHONE_KEY = "inbox.actPhone", ACT_DONE_KEY = "inbox.actDone", SPACES_KEY = "inbox.spaces", ARCHIVE_KEY = "inbox.archive";
+let actLast = -1, actSeq = 0;
+function appendRemoteAct(dir, x, now = Date.now()) {
+  if (actLast < 0) {
+    actLast = 0;
+    try { const ls = fs.readFileSync(path.join(dir, "remote", "act.jsonl"), "utf8").trim().split("\n"); for (const l of ls.slice(-20)) { const m = Number(parseJson(l)?.ms); if (m > actLast) actLast = m; } } catch {}
+  }
+  const ms = Math.max(Math.floor(now), actLast + 1);
+  const op = desk().remoteActOp({ ...(x && typeof x === "object" ? x : {}), v: 1, id: `a-${ms}-${actSeq + 1}`, ms });
+  if (!op) return null;
+  actLast = ms; actSeq++;
+  return appendCapped(dir, "act.jsonl", { v: 1, ...op, src: "phone" });
+}
+// The phone's view of the desk's answers: only well-formed rows, newest last.
+function actDone(sh) {
+  return (Array.isArray(sh?.[ACT_DONE_KEY]) ? sh[ACT_DONE_KEY] : [])
+    .filter((x) => x && typeof x.id === "string" && x.id.length <= 64 && typeof x.text === "string")
+    .map((x) => ({ id: x.id, text: x.text.slice(0, 300), bad: x.bad === true, at: Number(x.at) || 0 })).slice(-30);
+}
+function deskSpaces(sh) {
+  return (Array.isArray(sh?.[SPACES_KEY]) ? sh[SPACES_KEY] : []).filter((x) => x && typeof x.id === "string" && x.id.length <= 64)
+    .map((x) => ({ id: x.id, name: String(x.name ?? x.id).slice(0, 60) })).slice(0, 100);
+}
+// The rooms archived at the desk (ARCHIVE_KEY {po: ms}, a negative time = restored).
+function archRooms(sh) {
+  const o = sh?.[ARCHIVE_KEY];
+  return o && typeof o === "object" && !Array.isArray(o) ? Object.keys(o).filter((k) => Number(o[k]) > 0 && SAFE_HUB.test(k)).slice(0, 200) : [];
+}
 // The keys shared.json holds that the bridge reads (only these; the file is the desk's whole store). Re-read only when its mtime moved.
 let shared_ = { at: -1, v: {} };
 function readShared(home = appHome()) {
@@ -706,7 +747,7 @@ function readShared(home = appHome()) {
   let at = 0; try { at = fs.statSync(f).mtimeMs; } catch { return (shared_ = { at: 0, v: {} }).v; }
   if (at !== shared_.at) {
     const o = parseJson((() => { try { return fs.readFileSync(f, "utf8"); } catch { return ""; } })()) ?? {};
-    shared_ = { at, v: { [REACT_KEY]: o[REACT_KEY], [REACT_PHONE_KEY]: o[REACT_PHONE_KEY], [CHAT_KEY]: o[CHAT_KEY], [SEEN_KEY]: o[SEEN_KEY], [THREAD_SEEN_KEY]: o[THREAD_SEEN_KEY] } };
+    shared_ = { at, v: { [REACT_KEY]: o[REACT_KEY], [REACT_PHONE_KEY]: o[REACT_PHONE_KEY], [CHAT_KEY]: o[CHAT_KEY], [SEEN_KEY]: o[SEEN_KEY], [THREAD_SEEN_KEY]: o[THREAD_SEEN_KEY], [ACT_DONE_KEY]: o[ACT_DONE_KEY], [SPACES_KEY]: o[SPACES_KEY], [ARCHIVE_KEY]: o[ARCHIVE_KEY] } };
   }
   return shared_.v;
 }
@@ -922,13 +963,13 @@ async function run() {
   setInterval(poll, 2000).unref?.(); // fs.watch is best effort (missed events, new files)
 
   let channels = readChannels(dir), roster = {}, labels = {}, rosterSig = "";
-  const meta = () => send({ t: "meta", channels, roster, names: labels, mute: readMute(dir), host: os.hostname().replace(/\.local$/i, "").slice(0, 64) }, false);
+  const meta = () => send({ t: "meta", channels, archived: readArchived(dir), roster, names: labels, mute: readMute(dir), host: os.hostname().replace(/\.local$/i, "").slice(0, 64) }, false);
   const refresh = async (force) => {
     if (ws?.readyState !== 1) return;
     const chs = readChannels(dir);
     const r = await readRoster(names).catch(() => roster);
     const nm = readLeaderNames();
-    const sig = JSON.stringify([chs, r, nm, readMute(dir)]); // a mute set on the desk reaches the phone here
+    const sig = JSON.stringify([chs, r, nm, readMute(dir), readArchived(dir)]); // a mute set on the desk reaches the phone here
     if (force || sig !== rosterSig) { channels = chs; roster = r; labels = nm; rosterSig = sig; meta(); }
   };
   setInterval(() => refresh(false), 10000).unref?.();
@@ -981,7 +1022,7 @@ async function run() {
   };
   setInterval(() => reactTick(false), 2000).unref?.();
   // Read state and the desk's direct messages: sent on connect / sync and whenever they change ({t:"seen", map}, {t:"deskmine", list}).
-  let seenSig = "", dmSig = "";
+  let seenSig = "", dmSig = "", actSig = "";
   const deskTick = (force) => {
     if (ws?.readyState !== 1) return;
     try {
@@ -989,6 +1030,8 @@ async function run() {
       const a = JSON.stringify(map), b = JSON.stringify(list);
       if (force || a !== seenSig) { seenSig = a; send({ t: "seen", map }, false); }
       if (force || b !== dmSig) { dmSig = b; send({ t: "deskmine", list }, false); }
+      const c = JSON.stringify([actDone(sh), deskSpaces(sh), archRooms(sh)]);
+      if (force || c !== actSig) { actSig = c; send({ t: "deskact", list: actDone(sh), spaces: deskSpaces(sh), arch: archRooms(sh) }, false); }
     } catch (e) { logErr("desk state:", e.message); }
   };
   setInterval(() => deskTick(false), 2000).unref?.();
@@ -1021,6 +1064,10 @@ async function run() {
       const ok = writeMute(dir, m.kind, m.target, m.on === true);
       log(`mute ${ok ? "set" : "refused"}`);
       if (ok) refresh(true);
+    } else if (m?.t === "act") {
+      const op = appendRemoteAct(dir, { kind: m.kind, ch: m.ch, name: m.name, desc: m.desc, space: m.space, on: m.on });
+      log(`act ${op ? op.kind : "refused"}`);
+      send({ t: "actack", rid: String(m.rid ?? "").slice(0, 40), ok: Boolean(op), ...(op ? { id: op.id } : { msg: "요청이 올바르지 않습니다" }) }, false);
     } else if (m?.t === "seen") {
       if (writeSeen(dir, m.k, Number(m.at))) deskTick(false);
     } else if (m?.t === "search") {
@@ -1222,7 +1269,7 @@ async function status(opts) {
   return 0;
 }
 
-module.exports = { readMute, writeMute, mutedRec, hcEnv, appendRemoteReact, myReacts, rxOf, hubMeRx, readShared, Tail, State, Uploads, toRecord, liveState, stepOf, deliver, threadQuote, poThreadLine, appendRemoteSent, configMoved, answerLine, loadNames, readChannels, readRoster, readLeaderNames, batches, cleanText, SAFE_TERM, SAFE_AGENT, CHUNK_MAX,
+module.exports = { readArchived, appendRemoteAct, actDone, deskSpaces, archRooms, readMute, writeMute, mutedRec, hcEnv, appendRemoteReact, myReacts, rxOf, hubMeRx, readShared, Tail, State, Uploads, toRecord, liveState, stepOf, deliver, threadQuote, poThreadLine, appendRemoteSent, configMoved, answerLine, loadNames, readChannels, readRoster, readLeaderNames, batches, cleanText, SAFE_TERM, SAFE_AGENT, CHUNK_MAX,
   stripAnsi, screenLines, findTerm, phoneStop, phoneScreen, phonePrompt, phonePkey, phoneEnter, phoneTwrite, twriteAck, TWRITE_KEYS, readOlder, olderOf, searchInbox, searchSnip, writeSeen, readSeenFile, seenMap, deskDirect, usageInfo, readImage, imageFrames, rememberEnter,
   shouldNotify, deskUrl, takeLock, releaseLock, lockHolder, plistXml, launchEnv, launchPaths, install, uninstall, status, LABEL };
 
