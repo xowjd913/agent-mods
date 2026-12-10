@@ -3715,6 +3715,29 @@ function inboxRowsOf(c, threads) {
   }
   return out;
 }
+// #324 the 멘션 view (Slack's Mentions): every line the person sent to a leader of channel `c` (from the desk or the phone: a "me" entry of that leader's
+// thread), with the leader's newest report or chat line after it (`reply`: {ms, preview}). state: reply | failed (the line did not reach the PO) | wait.
+// unread = the reply is newer than the leader's read mark sn[lead]. The UI merges the channels, newest first (inboxMentions).
+const MENTION_MAX = 100;
+const MENTION_BAD = new Set(["failed", "nopane", "gone"]);
+function inboxMentionsOf(c, threads, sn = {}) {
+  const out = [];
+  for (const th of threads ?? []) {
+    let rep = null;
+    for (let i = (th.items ?? []).length - 1; i >= 0; i--) {
+      const e = th.items[i];
+      if (!e || e.wait) continue;
+      if (entryLeader(e) === th.lead) { rep ??= e; continue; }
+      if (e.who !== "me") continue;
+      const bad = MENTION_BAD.has(e.status), reply = !bad && rep && (Number(rep.ms) || 0) >= (Number(e.ms) || 0) ? rep : null;
+      out.push({ key: `${c.id}|${th.lead}|${e.key}`, channel: c.id, lead: th.lead, ekey: e.key, ms: Number(e.ms) || 0, text: threadPreview(e).replace(/^나: /, ""), phone: Boolean(e.phone),
+        reply: reply ? { ms: Number(reply.ms) || 0, preview: threadPreview(reply) } : null, state: reply ? "reply" : bad ? "failed" : "wait",
+        unread: Boolean(reply && (Number(reply.ms) || 0) > (Number(sn?.[th.lead]) || 0)) });
+    }
+  }
+  return out;
+}
+const inboxMentions = (parts, max = MENTION_MAX) => (parts ?? []).flat().sort((a, b) => b.ms - a.ms).slice(0, max);
 // Inbox rows newest activity first; rows of the same time keep their order.
 const inboxOrder = (rows) => (rows ?? []).map((r, i) => ({ r, i })).sort((a, b) => b.r.ms - a.r.ms || a.i - b.i).map((x) => x.r);
 // What the Inbox shows (#219: a to-do list, not every thread): `rows` = only leaders (isAgentName: a Worker's or Reviewer's name never gets a row) that wait on the
@@ -3767,7 +3790,7 @@ function directChannels(channels, terms, sums, alias = null) {
 // The room rows (poList's shape, no terminal: address "") of the direct channels directChannels made, so the room list, the pick and the lifecycle know them.
 const directRooms = (channels, leaders = []) => (channels ?? []).filter((c) => c?.direct && c.po).map((c) => ({ id: c.po, address: "", label: String(c.name || c.id), title: "", n: (leaders ?? []).filter((l) => l?.owner === c.po).length, direct: true }));
 // The Inbox filter (#226): 전체 = every row, 기다림 = leaders that wait on the person, 안 읽음 = rows with an unread line.
-const INBOX_FILTERS = ["all", "waiting", "unread"];
+const INBOX_FILTERS = ["all", "waiting", "unread", "mention"]; // #324: 멘션 is its own list (inboxMentionsOf), not a row filter
 const inboxFilter = (rows, key) => (key === "waiting" ? (rows ?? []).filter((r) => r?.waiting) : key === "unread" ? (rows ?? []).filter((r) => r?.unread > 0) : [...(rows ?? [])]);
 const inboxCounts = (rows) => ({ all: (rows ?? []).length, waiting: inboxFilter(rows, "waiting").length, unread: inboxFilter(rows, "unread").length });
 // The next thread with something unread after `cur` (a row key, "" = from the top) in the list order, wrapping around; null when nothing is unread.
@@ -8893,7 +8916,7 @@ export default class Inbox extends View {
   // the per-room caches the channel view also uses (roomTl / roomThreads), so a poll that changed one room's data rebuilds that room only and a frame or a poll
   // with no change rebuilds nothing; the rows of a cached threads entry are kept on it.
   inboxThreads(v) {
-    if (v.solo) return { rows: [], past: [], unread: 0 };
+    if (v.solo) return { rows: [], past: [], unread: 0, mentions: [] };
     if (this.inFrame?.v === v) return this.inFrame.out; // the sidebar pill and the Inbox view of one frame read the same view: built once
     const chans = this.chCur(v).rows.filter((c) => c.po);
     let tseen = {}, rseen = {};
@@ -8910,12 +8933,13 @@ export default class Inbox extends View {
     // #291: and, in either case, no new channel timeline once the draw is past DRAW_BUDGET_MS (after the first one: it always goes on) - the body and the sidebar share one
     // draw, and every channel's history rebuilt at once (new data for all of them) is what the host cut off.
     let budget = this.mained && this.nav?.section === "inbox" ? Infinity : INBOX_LAZY_ROOMS, lag = false, built = 0;
-    const parts = [];
+    const parts = [], mparts = [];
     for (const c of chans) {
       const id = c.po, wl = waitsBy[id] ?? [];
       if ((!(budget > 0) || !roomBuildOk(built, this.rOpen, Date.now())) && !(this.tlCache.get(id) ?? []).some((x) => x.key === this.roomTlKey(id, leaders, mineIn, wl, now, alias, false))) {
         lag = true;
         parts.push(this.inRows.get(c.id) ?? []);
+        mparts.push((this.inMent ??= new Map()).get(c.id) ?? []);
         continue;
       }
       const n0 = this.tlCache.get(id)?.[0];
@@ -8929,17 +8953,21 @@ export default class Inbox extends View {
       const rows = rowsOf.get(c.id);
       this.inRows.set(c.id, rows);
       parts.push(rows);
+      const mentOf = (th.mentOf ??= new Map()); // #324 the 멘션 chip's rows, kept with the threads like rowsOf
+      if (!mentOf.has(c.id)) mentOf.set(c.id, inboxMentionsOf(c, th.out, sn));
+      (this.inMent ??= new Map()).set(c.id, mentOf.get(c.id));
+      mparts.push(mentOf.get(c.id));
     }
     if (lag) { this.dirty = true; this.dirtyWhy ||= "lag"; } // pinTick draws again shortly: the channels left out are built then
     const live = inboxLive(chans, v.terms, sums, alias);
     const lk = [...live].join(",");
     const m = this.inMemo;
     let out;
-    if (m && m.lk === lk && m.parts.length === parts.length && m.parts.every((x, i) => x === parts[i])) out = m.out;
+    if (m && m.lk === lk && m.parts.length === parts.length && m.parts.every((x, i) => x === parts[i]) && m.mparts?.length === mparts.length && m.mparts.every((x, i) => x === mparts[i])) out = m.out;
     else {
       const split = inboxSplit(inboxOrder(parts.flat()), live);
-      out = { ...split, unread: split.rows.reduce((n, r) => n + (Number(r.unread) || 0), 0) };
-      this.inMemo = { parts, lk, out };
+      out = { ...split, unread: split.rows.reduce((n, r) => n + (Number(r.unread) || 0), 0), mentions: inboxMentions(mparts) };
+      this.inMemo = { parts, mparts, lk, out };
     }
     this.inFrame = { v, out };
     return out;
@@ -8955,7 +8983,8 @@ export default class Inbox extends View {
   inboxView(t, v, cx) {
     const all = this.inboxThreads(v), fk = this.inFilter ?? "all";
     const rows = inboxFilter(all.rows, fk), past = inboxFilter(all.past, fk); // #226: 전체 / 기다림 / 안 읽음
-    const counts = inboxCounts(all.rows);
+    const counts = inboxCounts(all.rows), ments = all.mentions ?? [], mentOn = fk === "mention";
+    counts.mention = ments.filter((x) => x.unread).length; // #324: the chip counts the unread answers, like Slack's mention badge
     const names = new Map(this.chCur(v).rows.map((c) => [c.id, c.name]));
     const pos = new Map(this.chCur(v).rows.map((c) => [c.id, c.po]));
     const open = Boolean(this.nav.thread), wide = this.inboxWide();
@@ -8978,6 +9007,25 @@ export default class Inbox extends View {
             .when(threadDraftKept(this.roomDrafts, this.draftRoom, pos.get(r.channel), r.lead, `lead:${r.lead}`), (el) => el.child(this.draftTag(t))) // #277: openInboxItem keys it by the name
             .when(!faded && r.unread > 0, (el) => el.child(this.navPill(t, String(r.unread), t.working))))); // a finished thread's unread is not a to-do
     };
+    // #324 a 멘션 row (Slack's Mentions): the leader, when, where and from which device, the line the person sent, and the leader's newest answer after it (or its state).
+    // A click opens that leader's thread scrolled to the line (tCard).
+    const MSTATE = { wait: ["답 기다림", "working"], failed: ["보내지 못함", "blocked"] };
+    const mrow = (x) => {
+      const sel = `${x.channel}|${x.lead}` === on, st = MSTATE[x.state];
+      return v_flex().id(`inbm-${tlId(x.key)}`).flex_none().px(12).py(9).gap(3).rounded(10).cursor_pointer().on_mouse_down("left", stop)
+        .bg(sel ? t.selected : x.unread ? t.raised : t.chrome).hover((s) => s.bg(sel ? t.selected : t.hover)).tooltip("눌러서 이 리더 스레드의 그 말로 가기")
+        .on_click((_e, c) => { this.tCard = x.ekey; this.openInboxItem(x, c); })
+        .child(h_flex().min_w(0).gap(8).items_center()
+          .child(this.avatar(t, x.lead))
+          .child(div().min_w(0).truncate().text_size(fz(12.5)).font_semibold().text_color(tint(t, x.lead)).child(shortName(x.lead)))
+          .child(div().flex_1().min_w(0).truncate().text_size(fz(10.5)).text_color(t.dim).child(`#${names.get(x.channel) ?? x.channel} · ${x.phone ? "폰에서" : "데스크에서"}`))
+          .child(div().flex_none().text_size(fz(10)).text_color(t.dim).child(clock(x.ms))))
+        .child(div().min_w(0).truncate().text_size(fz(11.5)).text_color(t.foreground).child(`나: @${shortName(x.lead)} ${x.text || "(첨부)"}`))
+        .child(h_flex().min_w(0).gap(6).items_center()
+          .when(Boolean(x.reply), (el) => el.child(div().flex_1().min_w(0).truncate().text_size(fz(11.5)).text_color(t.muted).when(x.unread, (d) => d.font_semibold().text_color(t.foreground)).child(`↳ ${x.reply?.preview || "(내용 없음)"}`)))
+          .when(!x.reply && Boolean(st), (el) => el.child(this.tag(t, st[0], st[1])))
+          .when(x.unread, (el) => el.child(this.navPill(t, "새 답", t.working))));
+    };
     if (on && this.inPastAuto !== on && past.some((r) => r.key === on)) { this.inPast = true; this.inPastAuto = on; } // the opened thread shows in its fold once; the toggle still closes it
     const pastOpen = this.inPast;
     const fold = h_flex().id("inbox-past").flex_none().h(fz(30)).mt(6).px(10).gap(6).items_center().rounded(6).cursor_pointer().on_mouse_down("left", stop)
@@ -8988,21 +9036,23 @@ export default class Inbox extends View {
     const fchip = (k, label) => div().id(`inbf-${k}`).min_w(0).h(fz(22)).px(7).flex().items_center().rounded(11).cursor_pointer().overflow_hidden().on_mouse_down("left", stop)
       .bg(fk === k ? t.selected : t.raised).hover((s) => s.bg(fk === k ? t.selected : t.hover))
       .on_click((_e, c) => { this.inFilter = k; c.notify(); })
-      .child(div().min_w(0).truncate().text_size(fz(11)).font_semibold().text_color(fk === k ? t.foreground : t.muted).child(`${label} ${counts[k]}`));
+      .child(div().min_w(0).truncate().text_size(fz(11)).font_semibold().text_color(fk === k ? t.foreground : t.muted).child(k === "mention" && !counts[k] ? label : `${label} ${counts[k]}`));
     // The next-unread button is a compact icon pinned at the right end (flex_none); the chips take the rest and clip, so the row never sticks out of the list column.
     const next = nextUnread(all.rows, on), jump = div().id("inbox-next").flex_none().w(fz(24)).h(fz(22)).flex().items_center().justify_center().rounded(11).cursor_pointer().on_mouse_down("left", stop)
       .bg(t.raised).hover((s) => s.bg(t.hover)).when(!next, (s) => s.opacity(0.5)).tooltip("다음 안 읽음으로")
       .on_click((_e, c) => { if (next) this.openInboxItem(next, c); })
       .child(div().text_size(fz(13)).font_semibold().text_color(t.muted).child("›"));
-    const chips = h_flex().id("inbox-filter-chips").flex_1().min_w(0).overflow_hidden().gap(4).items_center().child(fchip("all", "전체")).child(fchip("waiting", "기다림")).child(fchip("unread", "안 읽음"));
+    const chips = h_flex().id("inbox-filter-chips").flex_1().min_w(0).overflow_hidden().gap(4).items_center().child(fchip("all", "전체")).child(fchip("waiting", "기다림")).child(fchip("unread", "안 읽음")).child(fchip("mention", "멘션"));
     const bar = h_flex().id("inbox-filter").min_w(0).px(12).pt(8).pb(2).gap(4).items_center().child(chips).child(jump);
-    const body = v_flex().id("inbox-all").flex_1().min_h(0).overflow_y_scrollbar().p(8).gap(2)
+    const body = mentOn ? v_flex().id("inbox-ment").flex_1().min_h(0).overflow_y_scrollbar().p(8).gap(2).children(ments.map(mrow))
+        .when(!ments.length, (el) => el.child(div().p(6).text_size(fz(12)).text_color(t.dim).child(this.data ? "리더에게 @로 보낸 말이 아직 없습니다." : "불러오는 중…")))
+      : v_flex().id("inbox-all").flex_1().min_h(0).overflow_y_scrollbar().p(8).gap(2)
       .children(rows.map((r) => item(r)))
       .when(!rows.length, (el) => el.child(div().p(6).text_size(fz(12)).text_color(t.dim).child(this.data ? (fk === "all" ? "지금 나를 기다리거나 일하는 리더가 없습니다." : "이 조건의 스레드가 없습니다.") : "불러오는 중…")))
       .when(past.length > 0, (el) => el.child(fold))
       .when(past.length > 0 && pastOpen, (el) => el.children(past.map((r) => item(r, true))));
     const list = v_flex().id("inbox-list").min_h(0).h_full().when(wide, (el) => el.flex_none().w(INBOX_LIST_W).border_r(1).border_color(t.border)).when(!wide, (el) => el.flex_1().min_w(0))
-      .child(this.navHead(t, "받은함", rows.length ? `스레드 ${rows.length}개` : ""))
+      .child(this.navHead(t, "받은함", mentOn ? (ments.length ? `멘션 ${ments.length}개` : "") : rows.length ? `스레드 ${rows.length}개` : ""))
       .child(bar)
       .child(body);
     const detail = open ? this.threadView(t, v, cx)
@@ -10110,8 +10160,9 @@ export default class Inbox extends View {
     this.inPane = true;
     this.noPics = first; // #255: no picture on the first draw (its box keeps the size)
     let trows;
+    const cardAt = this.tCard ? items.findIndex((e) => e.key === this.tCard) : -1; // #324: a 멘션 row opened this thread at the person's line
     try { trows = items.map((e) => this.entryRow(t, e, v, cx)); } finally { this.inPane = false; this.noPics = false; }
-    this.threadFollow(tlKey(`${v.pick}~t:${lead}`, all), cx);
+    this.threadFollow(tlKey(`${v.pick}~t:${lead}`, all), cx, cardAt >= 0 ? cardAt : null);
     return v_flex().id("thread-view").flex_1().min_h(0).min_w(0)
       .on_drop((ev, c) => { try { c.stop_propagation(); } catch {} return this.dropPics(ev?.paths, c); }) // #253: a drop anywhere in an open thread joins its composer (the one chat box), like the room's chat area
       .child(h_flex().id("thread-head").flex_none().min_w(0).px(10).py(6).gap(8).items_center().border_b(1).border_color(t.border).when(side, (el) => el.h(fz(44)).py(0))

@@ -90,7 +90,7 @@ test("받은함 필터와 다음 안 읽음", () => {
     { key: "c|lead-c", lead: "lead-c", unread: 0 },
     { key: "c|lead-d", lead: "lead-d", unread: 1, waiting: "verify" },
   ];
-  assert.deepEqual(I.INBOX_FILTERS, ["all", "waiting", "unread"]);
+  assert.deepEqual(I.INBOX_FILTERS, ["all", "waiting", "unread", "mention"]);
   assert.deepEqual(I.inboxFilter(rows, "all").map((r) => r.lead), ["lead-a", "lead-b", "lead-c", "lead-d"]);
   assert.deepEqual(I.inboxFilter(rows, "waiting").map((r) => r.lead), ["lead-a", "lead-d"]);
   assert.deepEqual(I.inboxFilter(rows, "unread").map((r) => r.lead), ["lead-b", "lead-d"]);
