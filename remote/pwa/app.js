@@ -1687,7 +1687,7 @@ function addSheet() {
 }
 // Removes one desktop: its connection, its pairing and its data on this phone. The relay stops pushing for it.
 function removeDesk(d) {
-  d.closed = true; clearTimeout(d.persistT);
+  d.closed = true; clearTimeout(d.persistT); setTimeout(swKeys, 0);
   pushSub().then((sub) => { if (sub) plain(d, { type: "push-unsub", endpoint: sub.endpoint }); }).catch(() => {}).finally(() => d.stop?.());
   for (const n of PER) localStorage.removeItem(dk(d, n));
   S.desks = S.desks.filter((x) => x !== d); savePairs();
@@ -2233,10 +2233,31 @@ function switchTo(d) {
   history.replaceState({ type: "home", room: d.r }, "", url);
   render(true);
 }
-// Web Push carries no payload and sw.js opens the app without saying why, so a tapped notification cannot name its Mac.
-// Best guess: within 15 s of the app coming back (or starting), if the desktop on screen has nothing waiting and another one
+// A tapped notification names its desktop and conversation (sw.js, openFrom below). An older relay or bridge sends an empty push, which does not:
+// then the best guess: within 15 s of the app coming back (or starting), if the desktop on screen has nothing waiting and another one
 // gained a request waiting for an answer since the app was last in front, switch to that one once.
 let nudgeUntil = 0;
+// sw.js opens push previews with the pairing keys, which it reads from IndexedDB (it cannot read localStorage). Written on start and on a removal.
+function swKeys() {
+  try {
+    const q = indexedDB.open("herdr-push", 1);
+    q.onupgradeneeded = () => q.result.createObjectStore("kv");
+    q.onsuccess = () => { try { q.result.transaction("kv", "readwrite").objectStore("kv").put(loadPairs().map((p) => ({ r: p.r, k: p.k })), "pairs"); } catch {} };
+  } catch {}
+}
+// {r, go}: from a tapped notification (sw.js). Shows that desktop and conversation; false when the desktop is not paired here.
+function openFrom(o) {
+  const d = typeof o?.r === "string" ? S.desks.find((x) => x.r === o.r && !x.closed) : null;
+  if (!d) return false;
+  nudgeUntil = 0;
+  closeReader();
+  if (d !== A) switchTo(d);
+  const v = o.go;
+  if (v?.type === "lead" && typeof v.name === "string" && v.name) go({ type: "lead", name: v.name });
+  else if (v?.type === "chan" && typeof v.id === "string" && v.id) go({ type: "chan", id: v.id });
+  return true;
+}
+const goHash = () => { try { const m = /^#go=(.+)$/.exec(location.hash); return m ? JSON.parse(decodeURIComponent(m[1])) : null; } catch { return null; } };
 function noteAway() { for (const d of S.desks) d.waitBase = waitN(d); }
 const armNudge = () => { nudgeUntil = Date.now() + 15000; };
 function nudgeCheck() {
@@ -2367,12 +2388,20 @@ S.desks = loadPairs().map(makeDesk);
 A = S.desks.find((d) => d.r === load(K.active, null)) ?? S.desks[0] ?? null;
 if (!A) unpaired();
 else {
+  const tapped = goHash();
+  if (tapped) { const d = S.desks.find((x) => x.r === tapped.r); if (d) { A = d; } }
   save(K.active, A.r);
   noteAway();
-  if (!fresh) armNudge();
-  history.replaceState({ type: "home", room: A.r }, "", location.href);
+  if (!fresh && !tapped) armNudge();
+  history.replaceState({ type: "home", room: A.r }, "", tapped ? location.pathname + location.search : location.href);
   render(true);
+  if (tapped) openFrom(tapped);
   for (const d of S.desks) start(d);
   refreshPush();
+  swKeys();
 }
-if ("serviceWorker" in navigator) navigator.serviceWorker.register("sw.js").catch(() => {});
+if ("serviceWorker" in navigator) {
+  navigator.serviceWorker.register("sw.js").catch(() => {});
+  navigator.serviceWorker.addEventListener("message", (e) => { if (e.data?.t === "open") openFrom(e.data); });
+  navigator.serviceWorker.startMessages?.();
+}

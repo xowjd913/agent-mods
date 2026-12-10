@@ -893,6 +893,16 @@ const PING_MS = 25000, SILENT_MS = 60000, REPLACED_WAIT_MS = 5 * 60 * 1000, LOCK
 const NOTIFY_KINDS = new Set(["decision", "verify", "stop"]), NOTIFY_AGE_MS = 10 * 60 * 1000;
 // A record worth waking the phone for: an agent's decision / verify / stop written in the last 10 minutes.
 const shouldNotify = (r, now = Date.now()) => { const t = tsMs(r?.rec?.ts); return r?.file === "agent" && NOTIFY_KINDS.has(r.rec.kind) && t > 0 && now - t < NOTIFY_AGE_MS; };
+// What the push shows (sealed for the phone only): {t: "<leader's name> · <kind>", b: the first line that says something, go: the leader's conversation}.
+// A title that only names the kind ("결정 필요", "[lead-x] 최종 확인 요청") is skipped for the body's first line. labels = readLeaderNames().
+const NOTE_KIND = { decision: "결정 필요", verify: "확인 요청", stop: "멈춤" }, NOTE_BODY = 140;
+const PLAIN_LINE = /^(\[[^\]]*\]\s*)?(결정 필요|확인 요청|최종 확인 요청|완료|시작|멈춤|재개|자동 전달|알림)?\s*$/;
+function noteOf(r, labels = {}) {
+  const rec = r?.rec ?? {}, who = labels[r?.agent] || String(r?.agent ?? "").replace(/^lead-/, "") || "Herdr";
+  const lines = [String(rec.title ?? ""), ...desk().unwrapTags(String(rec.body ?? "")).split("\n")].map((l) => l.replace(/^[\s>*#-]+|\*\*/g, "").trim());
+  const line = lines.find((l) => l && !PLAIN_LINE.test(l)) ?? "";
+  return { t: `${who} · ${NOTE_KIND[rec.kind] ?? "알림"}`.slice(0, 80), b: line.length > NOTE_BODY ? `${line.slice(0, NOTE_BODY - 1)}…` : line, go: { type: "lead", name: String(r?.agent ?? "") }, ts: tsMs(rec.ts) || Date.now() };
+}
 
 // Best effort: as the desk of the old room, empty its history at the relay and say bye. Resolves true once both went out (5 s at most).
 function wipeRoom(cfg, timeout = 5000) {
@@ -971,7 +981,8 @@ async function run() {
   const dir = inboxDir(), names = loadNames(dir), state = new State(), tail = new Tail(dir), uploads = new Uploads();
   const url = deskUrl(cfg);
   let busy = Promise.resolve();
-  const send = (m, buffer, notify) => { if (ws?.readyState === 1) busy = busy.then(() => ch.seal(m, { buffer, notify })).then((f) => { if (ws?.readyState === 1) ws.send(f); }).catch(() => {}); };
+  // note: what a push shows (noteOf); sealed apart so the relay can hand it to the phone's service worker without reading it
+  const send = (m, buffer, notify, note) => { if (ws?.readyState === 1) busy = busy.then(async () => ch.seal(m, { buffer, notify, note: notify && note ? await c.sealNote(ch.key, note) : null })).then((f) => { if (ws?.readyState === 1) ws.send(f); }).catch(() => {}); };
   const recent = []; // the newest records, for a phone that asks with {t:"sync", since}
   const remember = (r) => { recent.push(r); if (recent.length > BACKLOG_TOTAL) recent.splice(0, recent.length - BACKLOG_TOTAL); };
   const pending = []; // {r, live} records seen while the relay is unreachable (live: written after start, so it may still notify)
@@ -979,7 +990,7 @@ async function run() {
   const ownRecs = () => { const sh = readShared(); return [...(Array.isArray(sh[CHAT_KEY]) ? sh[CHAT_KEY] : []), ...desk().readRemoteSent(dir)]; };
   const withRx = (list) => { let recs = null; for (const r of list) if (r.file === "po" && r.rec.kind === "me" && !r.rec.hc) { const id = hubMeRx(r.rec, (recs ??= ownRecs())); if (id) r.rec.rx = id; } return list; };
   const chanOf = new Map(), wake = (r) => { const mu = mutedRec(readMute(dir), r, channels, chanOf); return shouldNotify(r) && !mu; }; // mutedRec also learns the leader's channel
-  const push = (r) => { state.add(r); remember(r); if (ws?.readyState === 1) send({ t: "rec", ...r }, true, wake(r)); else if (pending.push({ r, live: true }) > RELAY_BACKLOG) pending.shift(); };
+  const push = (r) => { state.add(r); remember(r); if (ws?.readyState === 1) { const n = wake(r); send({ t: "rec", ...r }, true, n, n ? noteOf(r, labels) : null); } else if (pending.push({ r, live: true }) > RELAY_BACKLOG) pending.shift(); };
   const backlog = withRx(tail.init());
   for (const r of backlog) { state.add(r); remember(r); }
   pending.push(...backlog.slice(-RELAY_BACKLOG).map((r) => ({ r, live: false }))); // sent on the first connect, so the relay can show them while this desk is off
@@ -1179,7 +1190,7 @@ async function run() {
     sock.onopen = () => {
       heard = Date.now(); tries = 0; unopened = 0; opened = true; log("connected");
       send({ t: "hello", at: Date.now() });
-      for (const { r, live } of pending.splice(0)) send({ t: "rec", ...r }, true, live && wake(r)); // a phone that connects later gets these from the relay's buffer
+      for (const { r, live } of pending.splice(0)) { const n = live && wake(r); send({ t: "rec", ...r }, true, n, n ? noteOf(r, labels) : null); } // a phone that connects later gets these from the relay's buffer
       refresh(true);
       reactTick(true); // the phone gets the person's emoji again after a reconnect
       deskTick(true);
@@ -1298,7 +1309,7 @@ async function status(opts) {
 
 module.exports = { readArchived, readTemplates, readSlash, appendRemoteAct, actDone, deskSpaces, archRooms, readMute, writeMute, mutedRec, hcEnv, appendRemoteReact, myReacts, rxOf, hubMeRx, readShared, Tail, State, Uploads, toRecord, liveState, stepOf, deliver, threadQuote, poThreadLine, appendRemoteSent, configMoved, answerLine, loadNames, readChannels, readRoster, readLeaderNames, batches, cleanText, SAFE_TERM, SAFE_AGENT, CHUNK_MAX,
   stripAnsi, screenLines, findTerm, phoneStop, phoneScreen, phonePrompt, phonePkey, phoneEnter, phoneTwrite, twriteAck, TWRITE_KEYS, readOlder, olderOf, searchInbox, searchSnip, writeSeen, readSeenFile, seenMap, deskDirect, usageInfo, readImage, imageFrames, rememberEnter,
-  shouldNotify, deskUrl, takeLock, releaseLock, lockHolder, plistXml, launchEnv, launchPaths, install, uninstall, status, LABEL };
+  shouldNotify, noteOf, deskUrl, takeLock, releaseLock, lockHolder, plistXml, launchEnv, launchPaths, install, uninstall, status, LABEL };
 
 if (require.main === module) {
   const [cmd, ...rest] = process.argv.slice(2);

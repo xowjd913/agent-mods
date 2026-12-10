@@ -1,9 +1,9 @@
 // Cloudflare Worker + one Durable Object per room (WebSocket Hibernation API). Static files (the PWA) come from `assets`, which answers first:
 // this code only sees the misses (/ws/<room>, /vapid). Only ciphertext passes through; the key lives in the pairing link and never reaches this code.
 // Env (secrets): VAPID_PUBLIC (65-byte P-256 point, base64url), VAPID_PRIVATE_JWK (JSON P-256 JWK), VAPID_SUBJECT (optional mailto:/https: URL).
-import { Room, ROOM_RE, presence, importVapidKey, vapidJwt, pushInit } from "./room.js";
+import { Room, ROOM_RE, presence, importVapidKey, vapidJwt, pushInit, encryptPush } from "./room.js";
 
-const ALARM_MS = 30000, STALE_MS = 75000, PUSH_GAP_MS = 20000;
+const ALARM_MS = 30000, STALE_MS = 75000, PUSH_WINDOW_MS = 60000, PUSH_MAX = 8;
 const att = (ws) => { try { return ws.deserializeAttachment() ?? {}; } catch { return {}; } };
 
 export default {
@@ -23,7 +23,7 @@ export default {
 // last answer per socket is what an alarm checks. A desk socket's attachment: {at: ms of its connect or last frame, host, done?: no longer counted}.
 export class RoomDO {
   constructor(state, env) {
-    this.state = state; this.env = env ?? {}; this.room = new Room(state.storage); this.lastPush = 0; this.lost = new WeakSet();
+    this.state = state; this.env = env ?? {}; this.room = new Room(state.storage); this.pushed = []; this.lost = new WeakSet();
     state.setWebSocketAutoResponse(new WebSocketRequestResponsePair("ping", "pong"));
   }
   socks(role) { return this.state.getWebSockets(role); }
@@ -39,7 +39,7 @@ export class RoomDO {
     this.state.acceptWebSocket(server, [role]);
     const now = Date.now();
     if (role === "desk") {
-      server.serializeAttachment({ at: now, host: url.host });
+      server.serializeAttachment({ at: now, host: url.host, room: /^\/ws\/([^/]+)$/.exec(url.pathname)?.[1] });
       this.tell("phone", presence(true, now));
       await this.state.storage.setAlarm(now + ALARM_MS);
     } else {
@@ -60,7 +60,7 @@ export class RoomDO {
     if (r.ctl === "wipe") { try { ws.serializeAttachment({ ...att(ws), moving: true }); } catch {} return; } // pair on the Mac: this room is being left for a new one
     if (r.ctl === "bye") { await this.lose(ws, "stop"); try { ws.close(1000, "bye"); } catch {} return; }
     if (r.to) this.tell(r.to, msg);
-    if (r.notify) this.notify(att(ws).host); // after forwarding, not awaited
+    if (r.notify) this.notify(att(ws), r.note); // after forwarding, not awaited
   }
   async webSocketClose(ws) { if (this.state.getTags(ws)[0] === "desk") await this.lose(ws, "lost"); try { ws.close(1000); } catch {} }
   async webSocketError(ws) { if (this.state.getTags(ws)[0] === "desk") await this.lose(ws, "lost"); }
@@ -89,21 +89,24 @@ export class RoomDO {
     if (!d || (await this.stale(d))) return;
     if (this.socks("phone").length) await this.state.storage.setAlarm(Date.now() + ALARM_MS);
   }
-  // At most one push round per 20 s per room (in memory). Pushes carry no payload; the phone shows a generic notification.
-  notify(host) {
-    const e = this.env, now = Date.now(), sub = e.VAPID_SUBJECT || (host ? `https://${host}` : "");
-    if (!e.VAPID_PUBLIC || !e.VAPID_PRIVATE_JWK || !sub || now - this.lastPush < PUSH_GAP_MS) return;
-    this.lastPush = now;
-    const p = this.pushAll(sub).catch(() => {});
+  // At most PUSH_MAX push rounds a minute per room (in memory). A push carries {r: room, p: the sealed preview} when the frame had one and the
+  // subscription gave its keys; the phone opens p with the pairing key and shows who and what. Otherwise it is empty: a generic notification.
+  notify(a, note) {
+    const e = this.env, now = Date.now(), sub = e.VAPID_SUBJECT || (a.host ? `https://${a.host}` : "");
+    this.pushed = this.pushed.filter((t) => now - t < PUSH_WINDOW_MS);
+    if (!e.VAPID_PUBLIC || !e.VAPID_PRIVATE_JWK || !sub || this.pushed.length >= PUSH_MAX) return;
+    this.pushed.push(now);
+    const p = this.pushAll(sub, note ? JSON.stringify({ ...(a.room ? { r: a.room } : {}), p: note }) : null).catch(() => {});
     this.state.waitUntil?.(p);
   }
-  async pushAll(sub) {
+  async pushAll(sub, payload) {
     const subs = await this.room.subs();
     if (!subs.length) return;
     this.vkey ??= await importVapidKey(this.env.VAPID_PRIVATE_JWK);
     await Promise.all(subs.map(async ([k, s]) => {
       try {
-        const r = await fetch(s.endpoint, pushInit(await vapidJwt(this.vkey, s.endpoint, sub), this.env.VAPID_PUBLIC));
+        const body = payload && s.keys ? await encryptPush(payload, s.keys).catch(() => null) : null;
+        const r = await fetch(s.endpoint, pushInit(await vapidJwt(this.vkey, s.endpoint, sub), this.env.VAPID_PUBLIC, body));
         try { await r.body?.cancel(); } catch {}
         if (r.status === 404 || r.status === 410) await this.state.storage.delete(k); // the subscription is gone
       } catch {}
