@@ -2258,7 +2258,7 @@ const blocked = () => typeof Notification !== "undefined" && Notification.permis
 const BLOCKED_HELP = "알림이 막혀 있습니다.\n\n폰 설정 > 애플리케이션 > Herdr > 알림 > 허용\n(목록에 Herdr가 없으면: Chrome > 설정 > 사이트 설정 > 알림 > 이 앱 주소 허용)\n\n그다음 앱을 껐다 켜고 메뉴에서 \"알림 켜기\"를 눌러 주세요.";
 // Samsung Internet keeps its own per-site permission apart from the phone's app setting (the app can be allowed while the site is not).
 const SAMSUNG = /SamsungBrowser/i.test(navigator.userAgent);
-const SAMSUNG_HELP = "삼성 인터넷은 폰의 앱 알림과 따로, 브라우저 안에 사이트별 알림 권한이 있습니다.\n\n삼성 인터넷 > 메뉴(≡) > 설정 > 사이트 및 다운로드 > 알림 에서\n- 알림 요청 허용(묻기)이 켜져 있는지\n- 이 앱 주소(herdr-remote-relay…)가 차단 목록에 있으면 허용으로\n\n그다음 앱을 껐다 켜고 \"알림 켜기\"를 다시 눌러 주세요.\n그래도 안 되면 Chrome으로 이 앱을 설치해 켜 주세요.";
+const SAMSUNG_HELP = "삼성 인터넷은 알림 허용 창을 띄우지 않는 경우가 많습니다 (사이트·앱 알림을 모두 허용해도).\n\n가장 확실한 방법: Chrome으로 여세요.\n1. 메뉴(≡) > \"연결 링크 복사\"\n2. Chrome 주소창에 붙여넣어 열기\n3. Chrome 메뉴 > 홈 화면에 추가 → 그 아이콘으로 열어 \"알림 켜기\"\n\n삼성 인터넷에서 계속 쓰려면: 메뉴(≡) > 설정 > 사이트 및 다운로드 > 알림 에서 \"웹사이트 알림 자동 차단\"을 끄고, 이 앱 주소가 차단 목록에 있으면 허용으로 바꿔 보세요.";
 const QUIET_HELP = SAMSUNG ? SAMSUNG_HELP : "알림 허용 창이 뜨지 않았거나 닫혔습니다.\n(창을 몇 번 닫으면 Chrome이 한동안 창을 띄우지 않습니다)\n\n직접 허용하기:\n폰 설정 > 애플리케이션 > Herdr > 알림 > 허용\n(목록에 Herdr가 없으면: Chrome > 설정 > 사이트 설정 > 알림 > 이 앱 주소 허용)\n\n그다음 앱을 껐다 켜고 메뉴에서 \"알림 켜기\"를 다시 눌러 주세요.";
 // A failed "알림 켜기" says why in a box that stays until it is read (a toast behind the closing menu was easy to miss).
 const pushFail = (m) => { toast(m); setTimeout(() => alert(m), 50); };
