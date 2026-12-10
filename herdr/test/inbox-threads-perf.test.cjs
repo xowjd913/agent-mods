@@ -220,7 +220,7 @@ const count = { tl: 0, retime: 0 };
 const G = {
   timeline: (...a) => { count.tl++; return I.timeline(...a); },
   tlRetime: (...a) => { count.retime++; return I.tlRetime(...a); },
-  tlMemoKey: I.tlMemoKey, threadsOf: I.threadsOf, roomLeaders: I.roomLeaders, inboxRowsOf: I.inboxRowsOf, inboxMentionsOf: I.inboxMentionsOf, inboxMentions: I.inboxMentions, inboxLive: I.inboxLive, inboxSplit: I.inboxSplit, inboxOrder: I.inboxOrder,
+  tlMemoKey: I.tlMemoKey, threadsOf: I.threadsOf, roomLeaders: I.roomLeaders, inboxRowsOf: I.inboxRowsOf, inboxMentionsOf: I.inboxMentionsOf, inboxMentions: I.inboxMentions, inboxSearchOf: I.inboxSearchOf, inboxLive: I.inboxLive, inboxSplit: I.inboxSplit, inboxOrder: I.inboxOrder,
   shared: () => ({}), THREAD_SEEN_KEY: "ts", SEEN_KEY: "s", INBOX_LAZY_ROOMS: 1, roomBuildOk: I.roomBuildOk, TL_BUILD_LOG_MS: 15,
 };
 const GN = Object.keys(G), GV = Object.values(G);

@@ -5196,6 +5196,35 @@ function inboxMentionsOf(c, threads, sn = {}) {
   return out;
 }
 const inboxMentions = (parts, max = MENTION_MAX) => (parts ?? []).flat().sort((a, b) => b.ms - a.ms).slice(0, max);
+// #324 the Inbox search (Slack's search box): every line of every channel's leader threads (the leaders' reports and lines, the person's lines, the mediator's
+// lines inside them) that holds all the words (any case), newest first, at most SEARCH_MAX. The snippet starts a little before the first word: {pre, hit, post}.
+const SEARCH_MAX = 50, SEARCH_PRE = 24, SEARCH_SNIP = 160;
+const searchWordsOf = (q) => String(q ?? "").toLowerCase().split(/\s+/).filter(Boolean).slice(0, 8);
+function entrySearchText(e) {
+  if (e?.who === "me" || e?.who === "po") return String(e.text ?? "");
+  const it = e?.it ?? {};
+  return [...new Set([it.title, it.head, it.lead, it.text, it.body].filter((x) => typeof x === "string" && x.trim()))].join("\n");
+}
+function searchSnipOf(text, ws) {
+  const flat = String(text ?? "").replace(/\s+/g, " ").trim(), low = flat.toLowerCase();
+  let at = -1, len = 0;
+  for (const w of ws) { const i = low.indexOf(w); if (i >= 0 && (at < 0 || i < at)) { at = i; len = w.length; } }
+  if (at < 0) return { pre: "", hit: "", post: flat.slice(0, SEARCH_SNIP) };
+  const from = Math.max(0, at - SEARCH_PRE);
+  return { pre: (from > 0 ? "…" : "") + flat.slice(from, at), hit: flat.slice(at, at + len), post: flat.slice(at + len, at + len + SEARCH_SNIP) };
+}
+function inboxSearchOf(c, threads, q) {
+  const ws = searchWordsOf(q), out = [];
+  if (!ws.length) return out;
+  for (const th of threads ?? []) for (const e of th.items ?? []) {
+    if (!e || e.wait) continue;
+    const text = entrySearchText(e), low = text.toLowerCase();
+    if (!text || !ws.every((w) => low.includes(w))) continue;
+    out.push({ key: `${c.id}|${th.lead}|${e.key}`, channel: c.id, lead: th.lead, ekey: e.key, ms: Number(e.ms) || 0, who: e.who === "me" || e.who === "po" ? e.who : th.lead,
+      phone: Boolean(e.phone), snip: searchSnipOf(text, ws) });
+  }
+  return out;
+}
 // Inbox rows newest activity first; rows of the same time keep their order.
 const inboxOrder = (rows) => (rows ?? []).map((r, i) => ({ r, i })).sort((a, b) => b.r.ms - a.r.ms || a.i - b.i).map((x) => x.r);
 // What the Inbox shows (#219: a to-do list, not every thread): `rows` = only leaders (isAgentName: a Worker's or Reviewer's name never gets a row) that wait on the
@@ -5616,7 +5645,7 @@ module.exports = { REACT_SET, REACT_MAX, rxKey, reactToggle, reactMine, reactApp
   // #287: a mediator for a channel with none
   mediatorPlan, mediatorName, mediatorRunArgs, mediatorRunResult, mediatorBlock, MED_WATCH_MS, MED_WATCH_MIN_MS, MED_WATCH_QUIET, MED_NOTE_TRIES, mediatorLabels, mediatorLabelFix, mediatorLabelArgs, mediatorKeepLine, mediatorWatchStep, mediatorNoteAfter,
   // #219: leader threads in a channel
-  threadsOf, threadRows, threadSendText, threadCommand, threadsRetime, msgThreads, msgStatus, msgErr, msgReplyTo, poReplyLine, rootRows, rootKeyOf, isAuto, isRaw, rawFold, agentError, setAutoWaits, leaderWait, HUB_ROUTE_MS, RESTATE_MS, restatedSays, restates, restateCard, leadNames, reportWord, hcCopyOf, MSG_CHIP, MSG_ERR_HINT, inboxThreads, inboxRowsOf, inboxMentionsOf, inboxMentions, MENTION_MAX, inboxOrder, inboxSplit, INBOX_PAST_MAX, inboxLive, threadSource, threadSourceLine, threadPreview,
+  threadsOf, threadRows, threadSendText, threadCommand, threadsRetime, msgThreads, msgStatus, msgErr, msgReplyTo, poReplyLine, rootRows, rootKeyOf, isAuto, isRaw, rawFold, agentError, setAutoWaits, leaderWait, HUB_ROUTE_MS, RESTATE_MS, restatedSays, restates, restateCard, leadNames, reportWord, hcCopyOf, MSG_CHIP, MSG_ERR_HINT, inboxThreads, inboxRowsOf, inboxMentionsOf, inboxMentions, MENTION_MAX, inboxSearchOf, searchSnipOf, entrySearchText, SEARCH_MAX, inboxOrder, inboxSplit, INBOX_PAST_MAX, inboxLive, threadSource, threadSourceLine, threadPreview,
   // #219: the opened 완료 card without the repeated 핵심 line
   doneKey, doneParts,
   // #219: a renamed channel's name on every room title

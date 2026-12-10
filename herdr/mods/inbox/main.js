@@ -3737,6 +3737,35 @@ function inboxMentionsOf(c, threads, sn = {}) {
   return out;
 }
 const inboxMentions = (parts, max = MENTION_MAX) => (parts ?? []).flat().sort((a, b) => b.ms - a.ms).slice(0, max);
+// #324 the Inbox search (Slack's search box): every line of every channel's leader threads (the leaders' reports and lines, the person's lines, the mediator's
+// lines inside them) that holds all the words (any case), newest first, at most SEARCH_MAX. The snippet starts a little before the first word: {pre, hit, post}.
+const SEARCH_MAX = 50, SEARCH_PRE = 24, SEARCH_SNIP = 160;
+const searchWordsOf = (q) => String(q ?? "").toLowerCase().split(/\s+/).filter(Boolean).slice(0, 8);
+function entrySearchText(e) {
+  if (e?.who === "me" || e?.who === "po") return String(e.text ?? "");
+  const it = e?.it ?? {};
+  return [...new Set([it.title, it.head, it.lead, it.text, it.body].filter((x) => typeof x === "string" && x.trim()))].join("\n");
+}
+function searchSnipOf(text, ws) {
+  const flat = String(text ?? "").replace(/\s+/g, " ").trim(), low = flat.toLowerCase();
+  let at = -1, len = 0;
+  for (const w of ws) { const i = low.indexOf(w); if (i >= 0 && (at < 0 || i < at)) { at = i; len = w.length; } }
+  if (at < 0) return { pre: "", hit: "", post: flat.slice(0, SEARCH_SNIP) };
+  const from = Math.max(0, at - SEARCH_PRE);
+  return { pre: (from > 0 ? "…" : "") + flat.slice(from, at), hit: flat.slice(at, at + len), post: flat.slice(at + len, at + len + SEARCH_SNIP) };
+}
+function inboxSearchOf(c, threads, q) {
+  const ws = searchWordsOf(q), out = [];
+  if (!ws.length) return out;
+  for (const th of threads ?? []) for (const e of th.items ?? []) {
+    if (!e || e.wait) continue;
+    const text = entrySearchText(e), low = text.toLowerCase();
+    if (!text || !ws.every((w) => low.includes(w))) continue;
+    out.push({ key: `${c.id}|${th.lead}|${e.key}`, channel: c.id, lead: th.lead, ekey: e.key, ms: Number(e.ms) || 0, who: e.who === "me" || e.who === "po" ? e.who : th.lead,
+      phone: Boolean(e.phone), snip: searchSnipOf(text, ws) });
+  }
+  return out;
+}
 // Inbox rows newest activity first; rows of the same time keep their order.
 const inboxOrder = (rows) => (rows ?? []).map((r, i) => ({ r, i })).sort((a, b) => b.r.ms - a.r.ms || a.i - b.i).map((x) => x.r);
 // What the Inbox shows (#219: a to-do list, not every thread): `rows` = only leaders (isAgentName: a Worker's or Reviewer's name never gets a row) that wait on the
@@ -4319,6 +4348,11 @@ export default class Inbox extends View {
     this.more = new Set(); // bubble ids the person opened with "더 보기" (#47: long messages start folded)
     this.chat = TextareaState.new({ value: "", rows: 1, placeholder: "중재자에게 말하기 — Enter로 보내기, Shift+Enter로 줄바꿈, @로 리더 부르기, 그림은 붙여넣기" });
     try { this.chat.set_auto_grow(1, INPUT_MAX_LINES); } catch {}
+    this.srchQ = ""; // #324 the Inbox search words (Slack's search box); the state is made once here (never in a draw)
+    try {
+      this.srch = InputState.new({ value: "", placeholder: "받은함 검색 — 리더 보고와 보낸 말" });
+      this.srch.on("change", (_e, c) => { let q = ""; try { q = this.srch.value(); } catch {} if (q !== this.srchQ) { this.srchQ = q; c.notify(); } });
+    } catch { this.srch = null; }
     this.menu = null; // the open "@" or "/" menu: {start, end, query, kind: "mention"|"slash", items, sel}
     this.slashCache = new Map(); // #212: room id -> {at, list} the "/" commands of its PO (see slashList)
     this.slashBusy = new Set();
@@ -8944,6 +8978,7 @@ export default class Inbox extends View {
       if (!mentOf.has(c.id)) mentOf.set(c.id, inboxMentionsOf(c, th.out, sn));
       (this.inMent ??= new Map()).set(c.id, mentOf.get(c.id));
       mparts.push(mentOf.get(c.id));
+      (this.inTh ??= new Map()).set(c.id, th.out); // #324 the search reads these (a channel left for later keeps its last threads)
     }
     if (lag) { this.dirty = true; this.dirtyWhy ||= "lag"; } // pinTick draws again shortly: the channels left out are built then
     const live = inboxLive(chans, v.terms, sums, alias);
@@ -8964,13 +8999,23 @@ export default class Inbox extends View {
     const w = Number(this.winW);
     return !(w > 0) || w - (this.narrow ? SLIM_W : this.roomWidthNow()) >= INBOX_SPLIT_W;
   }
+  // #324 the Inbox search's hits for the words typed, over the threads inboxThreads kept per channel; rebuilt only when the words or a channel's threads changed.
+  inboxSearch(v, q) {
+    const chans = this.chCur(v).rows.filter((c) => c.po), ths = chans.map((c) => this.inTh?.get(c.id) ?? null), ids = chans.map((c) => c.id).join(",");
+    const m = this.srMemo;
+    if (m && m.q === q && m.ids === ids && m.ths.every((x, i) => x === ths[i])) return m.out;
+    const out = inboxMentions(chans.map((c, i) => inboxSearchOf(c, ths[i], q)), SEARCH_MAX);
+    this.srMemo = { q, ids, ths, out };
+    return out;
+  }
   // The Inbox view (master-detail): #219 makes it a to-do list. The leaders waiting on the person, then the live ones (avatar, leader, "스레드 · #채널", the newest line, time,
   // unread, waiting), then one "지난 스레드" fold (closed by default) with the newest finished threads; the opened thread is in the right pane (threadView). Only those
   // rows are drawn. A narrow window shows one of the two: the thread replaces the list and has a back button.
   inboxView(t, v, cx) {
     const all = this.inboxThreads(v), fk = this.inFilter ?? "all";
     const rows = inboxFilter(all.rows, fk), past = inboxFilter(all.past, fk); // #226: 전체 / 기다림 / 안 읽음
-    const counts = inboxCounts(all.rows), ments = all.mentions ?? [], mentOn = fk === "mention";
+    const counts = inboxCounts(all.rows), ments = all.mentions ?? [], q = String(this.srchQ ?? "").trim(), srOn = Boolean(q) && Boolean(this.srch);
+    const hits = srOn ? this.inboxSearch(v, q) : [], mentOn = !srOn && fk === "mention";
     counts.mention = ments.filter((x) => x.unread).length; // #324: the chip counts the unread answers, like Slack's mention badge
     const names = new Map(this.chCur(v).rows.map((c) => [c.id, c.name]));
     const pos = new Map(this.chCur(v).rows.map((c) => [c.id, c.po]));
@@ -9013,6 +9058,27 @@ export default class Inbox extends View {
           .when(!x.reply && Boolean(st), (el) => el.child(this.tag(t, st[0], st[1])))
           .when(x.unread, (el) => el.child(this.navPill(t, "새 답", t.working))));
     };
+    // #324 a search hit (Slack's search results): who wrote it, in which channel and leader thread, when, and the words found in bold; a click opens that line
+    const srow = (x) => {
+      const sel = `${x.channel}|${x.lead}` === on, who = x.who === "me" ? "나" : x.who === "po" ? "중재자" : shortName(x.lead);
+      return v_flex().id(`inbs-${tlId(x.key)}`).flex_none().px(12).py(9).gap(3).rounded(10).cursor_pointer().on_mouse_down("left", stop)
+        .bg(sel ? t.selected : t.chrome).hover((s) => s.bg(sel ? t.selected : t.hover)).tooltip("눌러서 이 리더 스레드의 그 말로 가기")
+        .on_click((_e, c) => { this.tCard = x.ekey; this.openInboxItem(x, c); })
+        .child(h_flex().min_w(0).gap(8).items_center()
+          .child(this.avatar(t, x.lead))
+          .child(div().flex_none().text_size(fz(12.5)).font_semibold().text_color(x.who === x.lead ? tint(t, x.lead) : t.foreground).child(who))
+          .child(div().flex_1().min_w(0).truncate().text_size(fz(10.5)).text_color(t.dim).child(`#${names.get(x.channel) ?? x.channel} · ${shortName(x.lead)} 스레드${x.phone ? " · 폰에서" : ""}`))
+          .child(div().flex_none().text_size(fz(10)).text_color(t.dim).child(clock(x.ms))))
+        .child(h_flex().min_w(0).items_center().text_size(fz(11.5)).text_color(t.muted)
+          .when(Boolean(x.snip.pre), (el) => el.child(div().flex_none().child(x.snip.pre)))
+          .when(Boolean(x.snip.hit), (el) => el.child(div().flex_none().px(1).rounded(3).font_semibold().text_color(t.foreground).bg(t.working + "33").child(x.snip.hit)))
+          .child(div().flex_1().min_w(0).truncate().child(x.snip.post)));
+    };
+    const sbox = !this.srch ? null : h_flex().id("inbox-search").min_w(0).mx(12).mt(8).h(fz(28)).px(8).gap(6).items_center().rounded(6).border(1).border_color(t.input).bg(t.background)
+      .child(svg(ICON("search")).size(fz(13)).text_color(t.dim).flex_none())
+      .child(div().flex_1().min_w(0).child(Input.new(this.srch).text_size(fz(12)).text_color(t.foreground)))
+      .when(srOn, (el) => el.child(div().id("inbox-search-clear").flex_none().px(4).cursor_pointer().on_mouse_down("left", stop).text_size(fz(13)).text_color(t.dim).hover((s) => s.text_color(t.foreground))
+        .tooltip("검색 지우기").on_click((_e, c) => { try { this.srch.set_value(""); } catch {} this.srchQ = ""; c.notify(); }).child("×")));
     if (on && this.inPastAuto !== on && past.some((r) => r.key === on)) { this.inPast = true; this.inPastAuto = on; } // the opened thread shows in its fold once; the toggle still closes it
     const pastOpen = this.inPast;
     const fold = h_flex().id("inbox-past").flex_none().h(fz(30)).mt(6).px(10).gap(6).items_center().rounded(6).cursor_pointer().on_mouse_down("left", stop)
@@ -9031,7 +9097,9 @@ export default class Inbox extends View {
       .child(div().text_size(fz(13)).font_semibold().text_color(t.muted).child("›"));
     const chips = h_flex().id("inbox-filter-chips").flex_1().min_w(0).overflow_hidden().gap(4).items_center().child(fchip("all", "전체")).child(fchip("waiting", "기다림")).child(fchip("unread", "안 읽음")).child(fchip("mention", "멘션"));
     const bar = h_flex().id("inbox-filter").min_w(0).px(12).pt(8).pb(2).gap(4).items_center().child(chips).child(jump);
-    const body = mentOn ? v_flex().id("inbox-ment").flex_1().min_h(0).overflow_y_scrollbar().p(8).gap(2).children(ments.map(mrow))
+    const body = srOn ? v_flex().id("inbox-hits").flex_1().min_h(0).overflow_y_scrollbar().p(8).gap(2).children(hits.map(srow))
+        .when(!hits.length, (el) => el.child(div().p(6).text_size(fz(12)).text_color(t.dim).child(`‘${q.slice(0, 40)}’에 맞는 메시지가 없습니다.`)))
+      : mentOn ? v_flex().id("inbox-ment").flex_1().min_h(0).overflow_y_scrollbar().p(8).gap(2).children(ments.map(mrow))
         .when(!ments.length, (el) => el.child(div().p(6).text_size(fz(12)).text_color(t.dim).child(this.data ? "리더에게 @로 보낸 말이 아직 없습니다." : "불러오는 중…")))
       : v_flex().id("inbox-all").flex_1().min_h(0).overflow_y_scrollbar().p(8).gap(2)
       .children(rows.map((r) => item(r)))
@@ -9039,8 +9107,9 @@ export default class Inbox extends View {
       .when(past.length > 0, (el) => el.child(fold))
       .when(past.length > 0 && pastOpen, (el) => el.children(past.map((r) => item(r, true))));
     const list = v_flex().id("inbox-list").min_h(0).h_full().when(wide, (el) => el.flex_none().w(INBOX_LIST_W).border_r(1).border_color(t.border)).when(!wide, (el) => el.flex_1().min_w(0))
-      .child(this.navHead(t, "받은함", mentOn ? (ments.length ? `멘션 ${ments.length}개` : "") : rows.length ? `스레드 ${rows.length}개` : ""))
-      .child(bar)
+      .child(this.navHead(t, "받은함", srOn ? `결과 ${hits.length}${hits.length >= SEARCH_MAX ? "+" : ""}개` : mentOn ? (ments.length ? `멘션 ${ments.length}개` : "") : rows.length ? `스레드 ${rows.length}개` : ""))
+      .when(Boolean(sbox), (el) => el.child(sbox))
+      .when(!srOn, (el) => el.child(bar))
       .child(body);
     const detail = open ? this.threadView(t, v, cx)
       : v_flex().id("inbox-pick").flex_1().min_h(0).min_w(0).items_center().justify_center().child(div().text_size(fz(12)).text_color(t.dim).child("왼쪽에서 스레드를 고르면 여기에 열립니다."));
