@@ -147,6 +147,20 @@ function readTemplates(dir) {
       .map((x) => ({ name: x.name, sub: String(x.title || x.role || "").trim().slice(0, 60) })).slice(0, 100);
   } catch { return []; }
 }
+// #324: the "/" commands the phone's channel box offers: the desk's slashCommands (#212) for the default Claude account folder, name and a short description.
+// Read again at most once a minute (skill folders are many small files); `read` is for the tests.
+const SLASH_TTL_MS = 60000;
+let slashAt = 0, slashList = [];
+function readSlash(now = Date.now(), read = () => desk().slashCommands("", "")) {
+  if (slashAt && now - slashAt < SLASH_TTL_MS) return slashList;
+  slashAt = now;
+  try {
+    const l = read();
+    slashList = (Array.isArray(l) ? l : []).filter((c) => c && typeof c.name === "string" && /^[^\s/]{1,64}$/.test(c.name)).slice(0, 300)
+      .map((c) => ({ name: c.name, desc: String(c.desc ?? "").replace(/\s+/g, " ").trim().slice(0, 60) }));
+  } catch { slashList = []; }
+  return slashList;
+}
 // #324: the archived ones (channels.json `archived`, the channels with no PO), for the phone's 보관됨 list and its 꺼내기.
 function readArchived(dir) {
   try {
@@ -374,14 +388,18 @@ async function deliver({ agent, hub, text, lines = [], direct = false, chan = ""
   if (!text && !lines.length) return { ok: false, msg: "빈 답" };
   const tail = lines.length ? `${text ? "\n" : ""}${lines.join("\n")}` : "";
   const hubTerm = (id) => hubAddress(names, id, run);
+  // #324 a "/command" line (no files) goes to the terminal exactly as typed: an "@<leader> " head, a thread's context line or a card's answer form would
+  // keep Claude Code from running it. To a leader it goes to that leader's own terminal, like a direct line.
+  const slash = !lines.length && /^\/[^\s/]+(?:\s|$)/.test(text);
   let target = "", line = "", via = "", sent = null;
   if (hub !== undefined) {
     if (!SAFE_HUB.test(String(hub))) return { ok: false, msg: "알 수 없는 채널" };
-    target = await hubTerm(hub); line = (quote ? poThreadLine(quote, text) : text) + tail; via = "hub"; sent = { to: "", po: String(hub), kind: "chat" }; // #324 sent.text keeps only the reply
+    target = await hubTerm(hub); line = slash ? text : (quote ? poThreadLine(quote, text) : text) + tail; via = "hub"; sent = { to: "", po: String(hub), kind: "chat" }; // #324 sent.text keeps only the reply
   } else {
     if (!SAFE_AGENT.test(String(agent ?? ""))) return { ok: false, msg: "알 수 없는 에이전트" };
     const st = state.last.get(agent);
-    if (direct) {
+    if (slash) { target = st?.terminal ?? ""; line = text; via = "agent"; sent = { to: agent, po: SAFE_HUB.test(String(chan)) ? String(chan) : SAFE_HUB.test(st?.po ?? "") ? st.po : "", kind: "chat", direct: true }; }
+    else if (direct) {
       const named = new RegExp(`(^|\\s)@${agent.replace(/\./g, "\\.")}(?=$|[^A-Za-z0-9_-])`).test(text);
       target = st?.terminal ?? ""; line = (named ? text : `@${agent} ${text}`) + tail; via = "agent";
       sent = { to: agent, po: SAFE_HUB.test(String(chan)) ? String(chan) : SAFE_HUB.test(st?.po ?? "") ? st.po : "", kind: "chat", direct: true };
@@ -389,10 +407,10 @@ async function deliver({ agent, hub, text, lines = [], direct = false, chan = ""
     else if (st.open && st.po && SAFE_HUB.test(st.po)) { target = await hubTerm(st.po); line = answerLine(names.answerLine, st.open.kind, agent, text, st.open.link) + tail; via = "hub"; sent = { to: agent, po: st.po, kind: st.open.kind === "verify" ? "verify" : "answer" }; }
     else { target = st.terminal; line = `@${agent} ${text}${tail}`; via = "agent"; sent = { to: agent, po: SAFE_HUB.test(st.po ?? "") ? st.po : "", kind: "chat", direct: true }; }
   }
-  if (!direct && !SAFE_TERM.test(String(target))) return { ok: false, msg: via === "hub" ? "중재자 터미널을 찾지 못했습니다" : "에이전트 터미널을 알 수 없습니다" };
+  if (!direct && !slash && !SAFE_TERM.test(String(target))) return { ok: false, msg: via === "hub" ? "중재자 터미널을 찾지 못했습니다" : "에이전트 터미널을 알 수 없습니다" };
   const ls = parseJson((await run(["ls", "--json"])).stdout), all = Array.isArray(ls?.terminals) ? ls.terminals : [];
   // a direct line finds the leader by name when its reported terminal is gone (or it has not reported yet)
-  const t = all.find((x) => target && x.address === target) ?? (direct ? all.find((x) => x?.name === agent && SAFE_TERM.test(String(x.address ?? ""))) : null);
+  const t = all.find((x) => target && x.address === target) ?? (direct || (slash && agent) ? all.find((x) => x?.name === agent && SAFE_TERM.test(String(x.address ?? ""))) : null);
   if (!t) return { ok: false, msg: direct ? "그 리더의 터미널이 지금 열려 있지 않습니다" : "터미널이 지금 없습니다" };
   target = t.address;
   if (String(t.status ?? "").toLowerCase() === "blocked") return { ok: false, msg: "그 터미널이 질문에 답을 기다리는 중이라 보내지 않았습니다" }; // desk: isBlocked()
@@ -972,13 +990,13 @@ async function run() {
   setInterval(poll, 2000).unref?.(); // fs.watch is best effort (missed events, new files)
 
   let channels = readChannels(dir), roster = {}, labels = {}, rosterSig = "";
-  const meta = () => send({ t: "meta", channels, archived: readArchived(dir), templates: readTemplates(dir), roster, names: labels, mute: readMute(dir), host: os.hostname().replace(/\.local$/i, "").slice(0, 64) }, false);
+  const meta = () => send({ t: "meta", channels, archived: readArchived(dir), templates: readTemplates(dir), slash: readSlash(), roster, names: labels, mute: readMute(dir), host: os.hostname().replace(/\.local$/i, "").slice(0, 64) }, false);
   const refresh = async (force) => {
     if (ws?.readyState !== 1) return;
     const chs = readChannels(dir);
     const r = await readRoster(names).catch(() => roster);
     const nm = readLeaderNames();
-    const sig = JSON.stringify([chs, r, nm, readMute(dir), readArchived(dir), readTemplates(dir)]); // a mute set on the desk reaches the phone here
+    const sig = JSON.stringify([chs, r, nm, readMute(dir), readArchived(dir), readTemplates(dir), readSlash()]); // a mute set on the desk reaches the phone here
     if (force || sig !== rosterSig) { channels = chs; roster = r; labels = nm; rosterSig = sig; meta(); }
   };
   setInterval(() => refresh(false), 10000).unref?.();
@@ -1278,7 +1296,7 @@ async function status(opts) {
   return 0;
 }
 
-module.exports = { readArchived, readTemplates, appendRemoteAct, actDone, deskSpaces, archRooms, readMute, writeMute, mutedRec, hcEnv, appendRemoteReact, myReacts, rxOf, hubMeRx, readShared, Tail, State, Uploads, toRecord, liveState, stepOf, deliver, threadQuote, poThreadLine, appendRemoteSent, configMoved, answerLine, loadNames, readChannels, readRoster, readLeaderNames, batches, cleanText, SAFE_TERM, SAFE_AGENT, CHUNK_MAX,
+module.exports = { readArchived, readTemplates, readSlash, appendRemoteAct, actDone, deskSpaces, archRooms, readMute, writeMute, mutedRec, hcEnv, appendRemoteReact, myReacts, rxOf, hubMeRx, readShared, Tail, State, Uploads, toRecord, liveState, stepOf, deliver, threadQuote, poThreadLine, appendRemoteSent, configMoved, answerLine, loadNames, readChannels, readRoster, readLeaderNames, batches, cleanText, SAFE_TERM, SAFE_AGENT, CHUNK_MAX,
   stripAnsi, screenLines, findTerm, phoneStop, phoneScreen, phonePrompt, phonePkey, phoneEnter, phoneTwrite, twriteAck, TWRITE_KEYS, readOlder, olderOf, searchInbox, searchSnip, writeSeen, readSeenFile, seenMap, deskDirect, usageInfo, readImage, imageFrames, rememberEnter,
   shouldNotify, deskUrl, takeLock, releaseLock, lockHolder, plistXml, launchEnv, launchPaths, install, uninstall, status, LABEL };
 
