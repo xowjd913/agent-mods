@@ -190,15 +190,38 @@ function writeMute(dir, kind, id, on) {
   const f = path.join(dir, MUTE_FILE), tmp = `${f}.${process.pid}.tmp`;
   try { fs.writeFileSync(tmp, JSON.stringify({ v: 1, ...m }), { mode: 0o600 }); fs.renameSync(tmp, f); return true; } catch { return false; }
 }
+// #324 notify level (Slack's 알림 범위): 모든 메시지 / 결정·확인만 (the default) / 끔. 끔 is mute.json above (shared with the desk); 모든 메시지 is
+// ~/.herdr-inbox/notify.json {v:1, channels, leads}, which only the bridge writes, so a desk that rewrites mute.json never drops it.
+const LOUD_FILE = "notify.json", LEVELS = new Set(["all", "key", "off"]);
+function readLoud(dir) {
+  try {
+    const raw = JSON.parse(fs.readFileSync(path.join(dir, LOUD_FILE), "utf8"));
+    const ids = (a, re) => [...new Set((Array.isArray(a) ? a : []).map(String).filter((x) => re.test(x)))].slice(0, MUTE_MAX);
+    return { channels: ids(raw?.channels, SAFE_HUB), leads: ids(raw?.leads, SAFE_AGENT) };
+  } catch { return { channels: [], leads: [] }; }
+}
+// Sets one channel's or leader's level: off mutes it, all adds it to notify.json, key leaves both. false when not valid or not written.
+function writeLevel(dir, kind, id, level) {
+  const key = kind === "channel" ? "channels" : kind === "lead" ? "leads" : "";
+  if (!key || !LEVELS.has(level) || !(key === "channels" ? SAFE_HUB : SAFE_AGENT).test(String(id ?? ""))) return false;
+  if (!writeMute(dir, kind, id, level === "off")) return false;
+  const m = readLoud(dir), set = new Set(m[key]);
+  if (level === "all") set.add(String(id)); else set.delete(String(id));
+  m[key] = [...set].slice(0, MUTE_MAX);
+  const f = path.join(dir, LOUD_FILE), tmp = `${f}.${process.pid}.tmp`;
+  try { fs.writeFileSync(tmp, JSON.stringify({ v: 1, ...m }), { mode: 0o600 }); fs.renameSync(tmp, f); return true; } catch { try { fs.unlinkSync(tmp); } catch {} return false; }
+}
 // Whether a record is muted: its leader, or the channel it belongs to (rec.channel, else the channel whose hub is rec.po, else the channel the
 // leader was last seen in: chanOf, a Map the caller keeps), like the phone's derive. Hub lines (file "po") never notify anyway.
-function mutedRec(mute, r, channels = [], chanOf = new Map()) {
+function mutedRec(mute, r, channels = [], chanOf = new Map()) { return recIn(mute, r, channels, chanOf); }
+// Whether the record's leader or its channel is in the set {channels, leads} (mute.json or notify.json).
+function recIn(set, r, channels = [], chanOf = new Map()) {
   if (r?.file !== "agent") return false;
   const rec = r.rec ?? {};
   const ch = (rec.channel && channels.find((c) => c.id === rec.channel)) || (rec.po && channels.find((c) => c.po === rec.po)) || null;
   if (ch) chanOf.set(r.agent, ch.id);
   const id = ch?.id ?? chanOf.get(r.agent);
-  return (mute?.leads ?? []).includes(r.agent) || Boolean(id && (mute?.channels ?? []).includes(id));
+  return (set?.leads ?? []).includes(r.agent) || Boolean(id && (set?.channels ?? []).includes(id));
 }
 // The live leaders: {<name>: status} from `hc ls --json --label role=leader` (idle | working | blocked | done ...).
 async function readRoster(names, run = hcRun) {
@@ -891,12 +914,14 @@ const stamp = () => new Date().toISOString();
 const log = (...a) => console.log(stamp(), ...a), logErr = (...a) => console.error(stamp(), ...a);
 const PING_MS = 25000, SILENT_MS = 60000, REPLACED_WAIT_MS = 5 * 60 * 1000, LOCK_WAIT_MS = 30000;
 const NOTIFY_KINDS = new Set(["decision", "verify", "stop"]), NOTIFY_AGE_MS = 10 * 60 * 1000;
-// A record worth waking the phone for: an agent's decision / verify / stop written in the last 10 minutes.
-const shouldNotify = (r, now = Date.now()) => { const t = tsMs(r?.rec?.ts); return r?.file === "agent" && NOTIFY_KINDS.has(r.rec.kind) && t > 0 && now - t < NOTIFY_AGE_MS; };
+// A record worth waking the phone for: an agent's decision / verify / stop written in the last 10 minutes; with all (모든 메시지) any of its
+// records but an answered mark or a raw 자동 전달.
+const QUIET_KINDS = new Set(["answered", "auto"]);
+const shouldNotify = (r, now = Date.now(), all = false) => { const t = tsMs(r?.rec?.ts), k = r?.rec?.kind; return r?.file === "agent" && (all ? typeof k === "string" && !QUIET_KINDS.has(k) : NOTIFY_KINDS.has(k)) && t > 0 && now - t < NOTIFY_AGE_MS; };
 // What the push shows (sealed for the phone only): {t: "<leader's name> · <kind>", b: the first line that says something, go: the leader's conversation}.
 // A title that only names the kind ("결정 필요", "[lead-x] 최종 확인 요청") is skipped for the body's first line. labels = readLeaderNames().
-const NOTE_KIND = { decision: "결정 필요", verify: "확인 요청", stop: "멈춤" }, NOTE_BODY = 140;
-const PLAIN_LINE = /^(\[[^\]]*\]\s*)?(결정 필요|확인 요청|최종 확인 요청|완료|시작|멈춤|재개|자동 전달|알림)?\s*$/;
+const NOTE_KIND = { decision: "결정 필요", verify: "확인 요청", stop: "멈춤", say: "답변", done: "완료", start: "시작" }, NOTE_BODY = 140;
+const PLAIN_LINE = /^(\[[^\]]*\]\s*)?(결정 필요|확인 요청|최종 확인 요청|완료|시작|멈춤|재개|자동 전달|알림|답변)?\s*$/;
 // rd: the newest NOTE_READ leader read marks ({<leader>: ms}, from seenMap), so the phone's service worker can close the notifications of
 // conversations read since (on the desk or another phone) when this one arrives: a push can't be sent only to clear.
 const NOTE_READ = 8;
@@ -997,7 +1022,7 @@ async function run() {
   // A typed hub line drawn by the desk as one of its records takes that record's id (hubMeRx); the records are read once per batch.
   const ownRecs = () => { const sh = readShared(); return [...(Array.isArray(sh[CHAT_KEY]) ? sh[CHAT_KEY] : []), ...desk().readRemoteSent(dir)]; };
   const withRx = (list) => { let recs = null; for (const r of list) if (r.file === "po" && r.rec.kind === "me" && !r.rec.hc) { const id = hubMeRx(r.rec, (recs ??= ownRecs())); if (id) r.rec.rx = id; } return list; };
-  const chanOf = new Map(), wake = (r) => { const mu = mutedRec(readMute(dir), r, channels, chanOf); return shouldNotify(r) && !mu; }; // mutedRec also learns the leader's channel
+  const chanOf = new Map(), wake = (r) => { const mu = mutedRec(readMute(dir), r, channels, chanOf); return !mu && shouldNotify(r, Date.now(), recIn(readLoud(dir), r, channels, chanOf)); }; // mutedRec also learns the leader's channel
   const marks = () => { try { return seenMap(readShared(), channels, readSeenFile(dir)); } catch { return {}; } };
   const push = (r) => { state.add(r); remember(r); if (ws?.readyState === 1) { const n = wake(r); send({ t: "rec", ...r }, true, n, n ? noteOf(r, labels, marks()) : null); } else if (pending.push({ r, live: true }) > RELAY_BACKLOG) pending.shift(); };
   const backlog = withRx(tail.init());
@@ -1010,13 +1035,13 @@ async function run() {
   setInterval(poll, 2000).unref?.(); // fs.watch is best effort (missed events, new files)
 
   let channels = readChannels(dir), roster = {}, labels = {}, rosterSig = "";
-  const meta = () => send({ t: "meta", channels, archived: readArchived(dir), templates: readTemplates(dir), slash: readSlash(), roster, names: labels, mute: readMute(dir), host: os.hostname().replace(/\.local$/i, "").slice(0, 64) }, false);
+  const meta = () => send({ t: "meta", channels, archived: readArchived(dir), templates: readTemplates(dir), slash: readSlash(), roster, names: labels, mute: readMute(dir), loud: readLoud(dir), host: os.hostname().replace(/\.local$/i, "").slice(0, 64) }, false);
   const refresh = async (force) => {
     if (ws?.readyState !== 1) return;
     const chs = readChannels(dir);
     const r = await readRoster(names).catch(() => roster);
     const nm = readLeaderNames();
-    const sig = JSON.stringify([chs, r, nm, readMute(dir), readArchived(dir), readTemplates(dir), readSlash()]); // a mute set on the desk reaches the phone here
+    const sig = JSON.stringify([chs, r, nm, readMute(dir), readLoud(dir), readArchived(dir), readTemplates(dir), readSlash()]); // a mute set on the desk reaches the phone here
     if (force || sig !== rosterSig) { channels = chs; roster = r; labels = nm; rosterSig = sig; meta(); }
   };
   setInterval(() => refresh(false), 10000).unref?.();
@@ -1110,6 +1135,10 @@ async function run() {
     } else if (m?.t === "mute") {
       const ok = writeMute(dir, m.kind, m.target, m.on === true);
       log(`mute ${ok ? "set" : "refused"}`);
+      if (ok) refresh(true);
+    } else if (m?.t === "level") {
+      const ok = writeLevel(dir, m.kind, m.target, String(m.level ?? ""));
+      log(`level ${ok ? "set" : "refused"}`);
       if (ok) refresh(true);
     } else if (m?.t === "act") {
       const op = appendRemoteAct(dir, { kind: m.kind, ch: m.ch, name: m.name, desc: m.desc, space: m.space, on: m.on, tpl: m.tpl, task: m.task });
@@ -1316,7 +1345,7 @@ async function status(opts) {
   return 0;
 }
 
-module.exports = { readArchived, readTemplates, readSlash, appendRemoteAct, actDone, deskSpaces, archRooms, readMute, writeMute, mutedRec, hcEnv, appendRemoteReact, myReacts, rxOf, hubMeRx, readShared, Tail, State, Uploads, toRecord, liveState, stepOf, deliver, threadQuote, poThreadLine, appendRemoteSent, configMoved, answerLine, loadNames, readChannels, readRoster, readLeaderNames, batches, cleanText, SAFE_TERM, SAFE_AGENT, CHUNK_MAX,
+module.exports = { readArchived, readTemplates, readSlash, appendRemoteAct, actDone, deskSpaces, archRooms, readMute, writeMute, mutedRec, readLoud, writeLevel, recIn, hcEnv, appendRemoteReact, myReacts, rxOf, hubMeRx, readShared, Tail, State, Uploads, toRecord, liveState, stepOf, deliver, threadQuote, poThreadLine, appendRemoteSent, configMoved, answerLine, loadNames, readChannels, readRoster, readLeaderNames, batches, cleanText, SAFE_TERM, SAFE_AGENT, CHUNK_MAX,
   stripAnsi, screenLines, findTerm, phoneStop, phoneScreen, phonePrompt, phonePkey, phoneEnter, phoneTwrite, twriteAck, TWRITE_KEYS, readOlder, olderOf, searchInbox, searchSnip, writeSeen, readSeenFile, seenMap, deskDirect, usageInfo, readImage, imageFrames, rememberEnter,
   shouldNotify, noteOf, readMarks, deskUrl, takeLock, releaseLock, lockHolder, plistXml, launchEnv, launchPaths, install, uninstall, status, LABEL };
 
