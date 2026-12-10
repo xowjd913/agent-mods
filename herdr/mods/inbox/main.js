@@ -3884,6 +3884,45 @@ function leaderAlert({ status = "", prompt = 0, last = "", lastAt = 0, now = Dat
   const m = Math.floor((now - p) / 60000);
   return { key: "long", text: m >= 120 ? `${Math.floor(m / 60)}시간째 작업 중` : `${m}분째 작업 중` };
 }
+// #324 (Slack's Cmd+K "jump to"): the rows of the desk's 바로 가기 box for `query`. `threads` = the Inbox rows ({key, channel, lead, unread, waiting, ms}, live then past),
+// `channels` = [{id, name}], `nameOf(lead)` = the leader's short name. Empty query: leaders that wait, then unread, then the newest threads, then the channels.
+// A query keeps rows whose leader (short or full name) or channel name contains it (case ignored), a match at the start of a word first. -> at most `limit`
+// rows {kind: "thread"|"channel", key, label, sub, row}. One leader appears once (its first row in that order).
+function quickRows(threads = [], channels = [], query = "", nameOf = (x) => x, limit = 10) {
+  const q = String(query ?? "").trim().toLowerCase().replace(/^[@#]/, "");
+  const chName = new Map((channels ?? []).filter((c) => c?.id).map((c) => [c.id, String(c.name || c.id)]));
+  const seen = new Set(), out = [];
+  const rank = (...texts) => {
+    if (!q) return 0;
+    let best = -1;
+    for (const t of texts) {
+      const s = String(t ?? "").toLowerCase(), at = s.indexOf(q);
+      if (at < 0) continue;
+      const r = at === 0 ? 2 : /[\s\-_·.]/.test(s[at - 1]) ? 1 : 0;
+      if (r > best) best = r;
+    }
+    return best;
+  };
+  const th = (threads ?? []).filter((r) => r?.lead && r.key).map((r, i) => ({ r, i }));
+  if (!q) th.sort((a, b) => (b.r.waiting ? 1 : 0) - (a.r.waiting ? 1 : 0) || (b.r.unread > 0 ? 1 : 0) - (a.r.unread > 0 ? 1 : 0) || (Number(b.r.ms) || 0) - (Number(a.r.ms) || 0) || a.i - b.i);
+  const cand = [];
+  th.forEach(({ r }, i) => {
+    const s = rank(nameOf(r.lead), r.lead, chName.get(r.channel));
+    if (s >= 0) cand.push({ s, i, x: { kind: "thread", key: `t|${r.key}`, label: nameOf(r.lead) || r.lead, sub: chName.get(r.channel) ?? r.channel ?? "", row: r } });
+  });
+  (channels ?? []).filter((c) => c?.id).forEach((c, j) => {
+    const s = rank(c.name, c.id);
+    if (s >= 0) cand.push({ s, i: th.length + j, x: { kind: "channel", key: `c|${c.id}`, label: String(c.name || c.id), sub: "채널", row: c } });
+  });
+  cand.sort((a, b) => b.s - a.s || a.i - b.i);
+  for (const { x } of cand) {
+    const id = x.kind === "thread" ? `l|${x.row.lead}` : x.key;
+    if (seen.has(id)) continue;
+    seen.add(id); out.push(x);
+    if (out.length >= limit) break;
+  }
+  return out;
+}
 // #219-threads:end
 const REMOTE_RECHECK_MS = 60 * 1000; // #257: a room not known to be on is checked again this often (see remoteRecheck)
 const CLAUDE_STOP_MS = 15 * 1000, CLAUDE_EXIT_MS = 20 * 1000, CLAUDE_BACK_MS = 30 * 1000, CLAUDE_READY_MS = 30 * 1000, CLAUDE_POLL_MS = 500, CLAUDE_REMOTE_POLLS = 15; // #188: waits (Esc -> stopped, /exit -> shell, line -> claude back, back -> ready for /PO; the screen is read 1 s apart)
@@ -9205,6 +9244,7 @@ export default class Inbox extends View {
       .on_mouse_down_out(() => { this.pressOut = true; }) // #233: a press outside the mod (a terminal, the tabs): its release must not take the keyboard
       .when(Boolean(this.error), (el) => el.child(div().px(14).pb(6).text_size(fz(11)).text_color(t.blocked).max_h(48).overflow_hidden().child(this.error)))
       .child(h_flex().flex_1().min_h(0).items_stretch().child(nav).child(this.narrow ? div().flex_none().w(5) : this.roomGrip(t)).child(body))
+      .when(Boolean(this.qs), (el) => el.child(this.qsView(t)))
       .when(Boolean(this.chDlg), (el) => el.child(this.chDlg.mode === "edit" ? this.chEditDialog(t) : this.chDlg.mode === "del" ? this.chDelDialog(t) : this.chDialog(t)))
       .when(Boolean(this.msg), (el) => el.child(h_flex().id("inbox-msg-layer").absolute().top(NOTICE_TOP).left(0).right(0).px(14).justify_center()
         .child(div().id("inbox-msg").max_w(NOTICE_MAX_W).px(12).py(5).rounded(6).bg(t.chrome).shadow_md().text_size(fz(11.5)).cursor_pointer().text_color(this.msg.bad ? t.blocked : t.working)
@@ -9218,6 +9258,79 @@ export default class Inbox extends View {
     this.chDlg = { name, space: "", error: "", busy: false };
     try { c.timer.after(50, () => { try { this.chDlg?.name.focus(); } catch {} }); } catch {}
     c.notify();
+  }
+  // ---- #324: the quick switcher (Cmd+K / Ctrl+K), as Slack's "Jump to": type part of a leader's or a channel's name, Up/Down to pick, Enter or a click opens it.
+  // Empty: the waiting and unread threads first, then the recent ones (quickRows). A thread opens in the Inbox's right pane, a channel as the channel.
+  openQs(c) {
+    if (this.qs) { try { this.qs.st.focus(); } catch {} return; }
+    const st = InputState.new({ value: "", placeholder: "리더나 채널 이름으로 이동" });
+    st.on("change", (_e, cx) => { if (!this.qs) return; let q = ""; try { q = String(st.value() ?? ""); } catch {} if (q !== this.qs.q) { this.qs.q = q; this.qs.sel = 0; } cx.notify(); });
+    st.on("submit", (_e, cx) => this.qsGo(null, cx));
+    this.qs = { st, q: "", sel: 0, moved: null };
+    this.chMenu = null; this.agMenu = null; this.spMenu = null; this.rxMenu = null;
+    try { c.timer.after(50, () => { try { this.qs?.st.focus(); } catch {} }); } catch {}
+    c.notify();
+  }
+  qsItems() {
+    if (!this.qs) return [];
+    let v; try { v = this.view(); } catch { return []; }
+    const all = this.inboxThreads(v);
+    return quickRows([...(all.rows ?? []), ...(all.past ?? [])], this.chCur(v).rows, this.qs.q, (l) => shortName(l));
+  }
+  // Up / Down: the key event (qsKey) or the host action (MENU_BINDINGS), whichever arrives first; the other route skips the same press (see menuMove).
+  qsMove(down, c, via = "key") {
+    const q = this.qs;
+    if (!q) return;
+    try { c.stop_propagation(); } catch {}
+    const key = down ? "down" : "up";
+    if (q.moved && q.moved.key === key && q.moved.via !== via) return;
+    q.moved = { key, via };
+    const n = this.qsItems().length;
+    if (n) q.sel = (q.sel + (down ? 1 : n - 1)) % n;
+    c.notify();
+  }
+  qsGo(it, c) {
+    const items = it ? null : this.qsItems();
+    const x = it ?? items[Math.min(this.qs?.sel ?? 0, items.length - 1)];
+    if (!x) return;
+    this.qs = null;
+    if (x.kind === "channel") this.openChannel(x.row, c); else this.openInboxItem(x.row, c);
+  }
+  qsKey(e, c) {
+    if (!this.qs) return;
+    const k = String(e?.key ?? "").toLowerCase();
+    if (k === "down" || k === "up") this.qsMove(k === "down", c, "key");
+    else if (k === "escape") { this.qs = null; try { c.stop_propagation(); } catch {} c.notify(); }
+  }
+  qsView(t) {
+    const q = this.qs;
+    q.moved = null; // a new draw ends the press qsMove was keeping from moving twice
+    const items = this.qsItems();
+    if (q.sel >= items.length) q.sel = Math.max(0, items.length - 1);
+    const row = (x, i) => {
+      const on = i === q.sel, r = x.row;
+      const mark = x.kind === "channel" ? svg(OWN("hash")).size(fz(14)).text_color(t.muted).flex_none() : svg(OWN("bot")).size(fz(14)).text_color(t.muted).flex_none();
+      return h_flex().id(`qs-${x.key}`).h(fz(32)).px(10).gap(8).items_center().rounded(6).cursor_pointer().on_mouse_down("left", stop)
+        .bg(on ? t.selected : t.chrome).hover((s) => s.bg(on ? t.selected : t.hover))
+        .on_click((_e, c) => this.qsGo(x, c))
+        .child(mark)
+        .child(div().flex_none().max_w(260).truncate().text_size(fz(12.5)).font_semibold().text_color(t.foreground).child(x.label))
+        .child(div().flex_1().min_w(0).truncate().text_size(fz(11)).text_color(t.dim).child(x.sub))
+        .when(x.kind === "thread" && Boolean(r.waiting), (el) => el.child(div().flex_none().text_size(fz(10.5)).font_semibold().text_color(t.blocked).child("기다림")))
+        .when(x.kind === "thread" && r.unread > 0, (el) => el.child(this.navPill(t, String(r.unread), t.working)));
+    };
+    const card = v_flex().id("qs-card").w(520).max_w_full().p(10).gap(6).rounded(12).bg(t.chrome).border(1).border_color(t.border).shadow_md().on_mouse_down("left", stop)
+      .key_context(MENU_CTX).on_action("inbox_menu_up", (_e, c) => this.qsMove(false, c, "action")).on_action("inbox_menu_down", (_e, c) => this.qsMove(true, c, "action"))
+      .on_key_down((e, c) => this.qsKey(e, c))
+      .child(h_flex().h(fz(34)).px(10).gap(8).items_center().rounded(8).border(1).border_color(t.input).bg(t.background)
+        .child(svg(ICON("search")).size(fz(14)).text_color(t.dim).flex_none())
+        .child(div().flex_1().min_w(0).child(Input.new(q.st).text_size(fz(13)).text_color(t.foreground))))
+      .child(items.length
+        ? v_flex().id("qs-list").gap(1).max_h(360).overflow_y_scrollbar().children(items.map(row))
+        : div().px(10).py(8).text_size(fz(11.5)).text_color(t.dim).child("맞는 리더나 채널이 없습니다."))
+      .child(div().px(4).text_size(fz(10.5)).text_color(t.dim).child("↑↓ 고르기 · Enter 열기 · Esc 닫기 · ⌥⇧↓ 다음 안 읽음"));
+    return v_flex().id("qs-layer").absolute().top(0).left(0).right(0).bottom(0).items_center().pt(70).px(14).bg(t.chrome + "99")
+      .on_mouse_down("left", (_e, c) => { c.stop_propagation(); this.qs = null; c.notify(); }).child(card);
   }
   closeChDlg(c) {
     if (this.chDlg?.busy) return;
@@ -9309,9 +9422,19 @@ export default class Inbox extends View {
   // is the composition's (once), then a dialog, the row menu, the @ / "/" menu, the terminal preview on screen, and last the thread. Drafts stay.
   navKey(e, c) {
     this.inputAt = Date.now(); // #255
-    if (String(e?.key ?? "").toLowerCase() !== "escape") return;
+    const key = String(e?.key ?? "").toLowerCase(), mods = e?.modifiers ?? {};
+    if (key === "k" && (mods.platform || mods.control) && !mods.alt && !mods.shift) { try { c.stop_propagation(); } catch {} if (!this.chDlg) this.openQs(c); return; } // #324: the quick switcher
+    if (key === "down" && mods.alt && mods.shift && !this.qs && !this.chDlg) { // #324: the next unread thread, as Slack's Option+Shift+Down
+      try { c.stop_propagation(); } catch {}
+      let next = null; try { next = nextUnread(this.inboxThreads(this.view()).rows, this.nav?.section === "inbox" && this.nav.thread ? `${this.nav.channel}|${this.nav.thread}` : ""); } catch {}
+      if (next) this.openInboxItem(next, c); else this.say("안 읽은 스레드가 없습니다.");
+      c.notify();
+      return;
+    }
+    if (key !== "escape") return;
     if (this.escComposing()) return;
-    if (this.chDlg) { if (this.chDlg.busy) return; this.chDlg = null; }
+    if (this.qs) this.qs = null;
+    else if (this.chDlg) { if (this.chDlg.busy) return; this.chDlg = null; }
     else if (this.chMenu) this.chMenu = null;
     else if (this.agMenu) this.agMenu = null;
     else if (this.spMenu) this.spMenu = null;
