@@ -950,6 +950,20 @@ test("pwa: main screen helpers (tabs, shortcuts, new-message line, activity, sea
   assert.equal(c.activityPick(act, "report").length, 2);
   assert.equal(c.activityPick(act, "po").length, 1);
   assert.equal(c.activityPick(act, "unread").length, 1);
+  // #324 멘션: newest first; the leader's newest report after each line; states; unread against the thread's read mark
+  assert.ok(c.ACT_FILTERS.some(([k]) => k === "mention"));
+  const sent = [{ at: 10, to: "lead-a", text: "one" }, { at: 30, to: "lead-a", text: "two" }, { at: 20, to: "lead-b", text: "b" },
+    { at: 40, to: "lead-c", text: "x", failed: true }, { at: 50, to: "lead-d", text: "y", pending: true }, { at: 5, to: "lead-e", text: "z" }, { at: 6, text: "no leader" }];
+  const replies = new Map([["lead-a", [{ at: 25, body: "r1" }, { at: 15, body: "r0" }]], ["lead-c", [{ at: 45, body: "late" }]]]);
+  const mr = c.mentionRows(sent, replies, { "lead-b": "working", "lead-e": "idle" }, new Map([["lead-a", 20]]));
+  assert.deepEqual(mr.map((x) => x.at), [50, 40, 30, 20, 10, 5]);
+  assert.deepEqual(mr.map((x) => x.state), ["sending", "failed", "none", "wait", "reply", "none"]);
+  assert.equal(mr[4].reply.body, "r1"); // the newest after it, not the first
+  assert.equal(mr[2].reply, null); // nothing after 30
+  assert.equal(mr[1].reply, null); // a failed line has no reply
+  assert.ok(mr[4].unread && !mr[3].unread);
+  assert.equal(c.mentionRows(sent, replies, {}, new Map([["lead-a", 30]]))[4].unread, false);
+  assert.equal(c.mentionRows(sent, undefined, undefined, undefined, 2).length, 2);
   assert.equal(c.searchWords("  A b c d e f g h i j ").length, 8);
   const docs = [{ text: "Build failed on CI", at: 1 }, { text: "ci build ok", at: 5 }, { text: "other", at: 9 }];
   assert.deepEqual(c.searchHits(docs, "build CI").map((x) => x.at), [5, 1]);

@@ -427,7 +427,19 @@ export function firstUnread(items, since) {
   return { at, n };
 }
 // The activity feed's filter chips. Items: {kind, po (a 중재자 line), open (still waits), unread}.
-export const ACT_FILTERS = [["all", "전체"], ["wait", "답 기다림"], ["report", "보고"], ["po", "중재자"], ["unread", "안 읽음"]];
+export const ACT_FILTERS = [["all", "전체"], ["mention", "멘션"], ["wait", "답 기다림"], ["report", "보고"], ["po", "중재자"], ["unread", "안 읽음"]];
+// #324 멘션: what the person sent to one leader by "@<leader>" (sent = [{at, to, text, failed?, pending?, ...}]), newest first, at most max.
+// Each row gets that leader's newest report after it (reply, from replies: Map leader -> [{at, ...}] in any order; null when none) and a state:
+// "reply" | "failed" | "sending" (not delivered yet) | "wait" (no reply, the leader works now: live[leader] === "working") | "none" (no reply).
+// seen: Map leader -> the time its thread was last read; unread = a reply newer than that.
+export function mentionRows(sent, replies = new Map(), live = {}, seen = new Map(), max = 100) {
+  const newest = (name, at) => { let r = null; for (const x of replies.get(name) ?? []) if (x.at > at && (!r || x.at > r.at)) r = x; return r; };
+  return [...sent].filter((s) => s && s.to && Number.isFinite(s.at)).sort((a, b) => b.at - a.at).slice(0, max).map((s) => {
+    const reply = s.failed ? null : newest(s.to, s.at);
+    const state = reply ? "reply" : s.failed ? "failed" : s.pending ? "sending" : live?.[s.to] === "working" ? "wait" : "none";
+    return { ...s, reply, state, unread: Boolean(reply && reply.at > (seen.get(s.to) ?? 0)) };
+  });
+}
 const REPORT_KINDS = new Set(["done", "decision", "verify", "stop"]);
 export function activityPick(items, f = "all") {
   const ok = { all: () => true, wait: (x) => x.open, report: (x) => !x.po && REPORT_KINDS.has(x.kind), po: (x) => x.po, unread: (x) => x.unread }[f] ?? (() => true);
