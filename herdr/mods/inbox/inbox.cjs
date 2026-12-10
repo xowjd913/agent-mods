@@ -903,7 +903,7 @@ function readRemoteReact(dir = inboxDir()) {
 // the bridge appends ops {v:1, id, ms strictly increasing, kind, ch?, name?, desc?, space?, on?} to remote/act.jsonl; the desk runs the ones newer than
 // its mark (main.js phoneActs) through its own flows, and writes what came of each to its shared store (ACT_DONE_KEY) for the bridge to tell the phone.
 const REMOTE_ACT_FILE = "act.jsonl", REMOTE_ACT_MAX = 100, ACT_ID = /^[A-Za-z0-9._-]{1,64}$/;
-const ACT_KINDS = ["ch-add", "ch-edit", "ch-arch", "ch-del", "med-on", "med-restart", "claude-restart", "remote-on"];
+const ACT_KINDS = ["ch-add", "ch-edit", "ch-arch", "ch-del", "med-on", "med-restart", "claude-restart", "remote-on", "tpl"];
 function remoteActOp(o) {
   if (!o || typeof o !== "object" || Array.isArray(o) || (o.v !== undefined && o.v !== 1)) return null;
   const id = typeof o.id === "string" && o.id.length <= 64 ? o.id : "";
@@ -923,6 +923,11 @@ function remoteActOp(o) {
     return { ...out, name, desc };
   }
   if (o.kind === "ch-arch") { if (typeof o.on !== "boolean") return null; return { ...out, on: o.on }; }
+  if (o.kind === "tpl") { // #324 "@<template> <task>" sent in a channel on the phone
+    const tpl = str(o.tpl, 64), task = str(o.task, 4000);
+    if (!tpl || !/^[^\s@]+$/.test(tpl) || !task || !task.trim()) return null;
+    return { ...out, tpl, task };
+  }
   return out;
 }
 // Which phone ops the desk runs now: those newer than its mark (an op older than staleMs is answered as too old instead). mark null = the desk never took any:

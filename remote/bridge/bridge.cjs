@@ -138,6 +138,15 @@ function readChannels(dir) {
       .map((c) => ({ id: c.id, name: String(c.name ?? c.id).slice(0, 60), po: SAFE_HUB.test(String(c.po ?? "")) ? c.po : c.id, ...(typeof c.desc === "string" && c.desc.trim() ? { desc: c.desc.slice(0, 300) } : {}) }));
   } catch { return []; }
 }
+// #324: the agent templates (agents.json, written by agents.cjs) the phone's "@" menu offers in a channel: name and its title or role only.
+function readTemplates(dir) {
+  try {
+    const raw = JSON.parse(fs.readFileSync(path.join(dir, "agents.json"), "utf8"));
+    return (Array.isArray(raw?.templates) ? raw.templates : [])
+      .filter((x) => x && typeof x.name === "string" && /^[^\s@]{1,64}$/.test(x.name))
+      .map((x) => ({ name: x.name, sub: String(x.title || x.role || "").trim().slice(0, 60) })).slice(0, 100);
+  } catch { return []; }
+}
 // #324: the archived ones (channels.json `archived`, the channels with no PO), for the phone's 보관됨 list and its 꺼내기.
 function readArchived(dir) {
   try {
@@ -963,13 +972,13 @@ async function run() {
   setInterval(poll, 2000).unref?.(); // fs.watch is best effort (missed events, new files)
 
   let channels = readChannels(dir), roster = {}, labels = {}, rosterSig = "";
-  const meta = () => send({ t: "meta", channels, archived: readArchived(dir), roster, names: labels, mute: readMute(dir), host: os.hostname().replace(/\.local$/i, "").slice(0, 64) }, false);
+  const meta = () => send({ t: "meta", channels, archived: readArchived(dir), templates: readTemplates(dir), roster, names: labels, mute: readMute(dir), host: os.hostname().replace(/\.local$/i, "").slice(0, 64) }, false);
   const refresh = async (force) => {
     if (ws?.readyState !== 1) return;
     const chs = readChannels(dir);
     const r = await readRoster(names).catch(() => roster);
     const nm = readLeaderNames();
-    const sig = JSON.stringify([chs, r, nm, readMute(dir), readArchived(dir)]); // a mute set on the desk reaches the phone here
+    const sig = JSON.stringify([chs, r, nm, readMute(dir), readArchived(dir), readTemplates(dir)]); // a mute set on the desk reaches the phone here
     if (force || sig !== rosterSig) { channels = chs; roster = r; labels = nm; rosterSig = sig; meta(); }
   };
   setInterval(() => refresh(false), 10000).unref?.();
@@ -1065,7 +1074,7 @@ async function run() {
       log(`mute ${ok ? "set" : "refused"}`);
       if (ok) refresh(true);
     } else if (m?.t === "act") {
-      const op = appendRemoteAct(dir, { kind: m.kind, ch: m.ch, name: m.name, desc: m.desc, space: m.space, on: m.on });
+      const op = appendRemoteAct(dir, { kind: m.kind, ch: m.ch, name: m.name, desc: m.desc, space: m.space, on: m.on, tpl: m.tpl, task: m.task });
       log(`act ${op ? op.kind : "refused"}`);
       send({ t: "actack", rid: String(m.rid ?? "").slice(0, 40), ok: Boolean(op), ...(op ? { id: op.id } : { msg: "요청이 올바르지 않습니다" }) }, false);
     } else if (m?.t === "seen") {
@@ -1269,7 +1278,7 @@ async function status(opts) {
   return 0;
 }
 
-module.exports = { readArchived, appendRemoteAct, actDone, deskSpaces, archRooms, readMute, writeMute, mutedRec, hcEnv, appendRemoteReact, myReacts, rxOf, hubMeRx, readShared, Tail, State, Uploads, toRecord, liveState, stepOf, deliver, threadQuote, poThreadLine, appendRemoteSent, configMoved, answerLine, loadNames, readChannels, readRoster, readLeaderNames, batches, cleanText, SAFE_TERM, SAFE_AGENT, CHUNK_MAX,
+module.exports = { readArchived, readTemplates, appendRemoteAct, actDone, deskSpaces, archRooms, readMute, writeMute, mutedRec, hcEnv, appendRemoteReact, myReacts, rxOf, hubMeRx, readShared, Tail, State, Uploads, toRecord, liveState, stepOf, deliver, threadQuote, poThreadLine, appendRemoteSent, configMoved, answerLine, loadNames, readChannels, readRoster, readLeaderNames, batches, cleanText, SAFE_TERM, SAFE_AGENT, CHUNK_MAX,
   stripAnsi, screenLines, findTerm, phoneStop, phoneScreen, phonePrompt, phonePkey, phoneEnter, phoneTwrite, twriteAck, TWRITE_KEYS, readOlder, olderOf, searchInbox, searchSnip, writeSeen, readSeenFile, seenMap, deskDirect, usageInfo, readImage, imageFrames, rememberEnter,
   shouldNotify, deskUrl, takeLock, releaseLock, lockHolder, plistXml, launchEnv, launchPaths, install, uninstall, status, LABEL };
 

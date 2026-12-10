@@ -137,7 +137,7 @@ test("#224 main.js 연결: 경로, 보내기의 한 갈래, @ 메뉴, Agents 패
   assert.ok(slice("  syncMenu(", "\n  }\n").includes("const items = live ? this.tplItems?.(live, q, content.text, c) ?? live : [];"));
   assert.ok(mainSrc.includes(".child(this.tplSection(t, v, sel))"));
   const view = slice("// ---- #224: agent templates (view)", "// ---- #224 end (view) ----");
-  for (const m of ["tplList(c)", "tplSend(v, known, c)", "tplLaunch(x, task, ch, terms, c)", "tplSection(t, v, sel)"]) assert.ok(view.includes(`  ${m} {`), m);
+  for (const m of ["tplList(c)", "tplSend(v, known, c)", "tplLaunch(x, task, ch, terms, c, done = null)", "tplSection(t, v, sel)"]) assert.ok(view.includes(`  ${m} {`), m);
   assert.ok(view.includes('[LAUNCH(), "launch", JSON.stringify(p.input)]'));
   assert.ok(view.includes("tplCwd({ spaceFolder: sp?.folder")); // #226: the channel's space folder first
   assert.ok(view.includes('kind: "shell"')); // the note is the '!' command's in-app bubble, never sent to a PO

@@ -48,3 +48,12 @@ test("main.js keeps its own copy of remoteActPick and runs phone ops on load", (
   assert.match(MAIN, /function remoteActPick\(/);
   assert.match(MAIN, /this\.phoneActs\(cx\)/);
 });
+
+test("remoteActOp tpl: a template name with no space or @ and a non-blank task", () => {
+  assert.deepEqual(I.remoteActOp(op({ kind: "tpl", tpl: "web", task: "로그인 고치기" })), { id: `a-${T0}-1`, ms: T0, kind: "tpl", ch: "c1", tpl: "web", task: "로그인 고치기" });
+  assert.equal(I.remoteActOp(op({ kind: "tpl", tpl: "web", task: "  " })), null);
+  assert.equal(I.remoteActOp(op({ kind: "tpl", tpl: "a b", task: "x" })), null);
+  assert.equal(I.remoteActOp(op({ kind: "tpl", tpl: "@web", task: "x" })), null);
+  assert.equal(I.remoteActOp(op({ kind: "tpl", tpl: "web", task: "x".repeat(4001) })), null);
+  assert.match(MAIN, /o\.kind === "tpl"/);
+});
