@@ -2,7 +2,7 @@
 //   input  = {template: "<id or @name>", task, channel: {id, name?, space?}, cwd, space?, taken?: [live leader names]}
 //   output = {ok: true, address, name, firstMessageSent, reason?, hint?} | {ok: false, error}      (error text is Korean; exit code 0, or 2 for a wrong command line)
 // What it does, in order: reads agents.json, fills `taken` from `hc ls`, resolves the Claude account folder, turns off the plugins a leader does not
-// need (a session-only --settings file, the user's settings are only read), writes the hc template file agent-<name>.md (and sweeps our own stale ones), then runs
+// need and adds the usage writer as its status line (a session-only --settings file, the user's settings are only read), writes the hc template file agent-<name>.md (and sweeps our own stale ones), then runs
 // `hc run --bg --json --no-parent ...`: direct mode, the leader has no parent and nobody is notified by hc.
 // Pure helpers are exported for the tests; every file and process access takes its place (folders, env) from `opts`, so tests never touch the real home.
 "use strict";
@@ -19,6 +19,9 @@ const HC_TIMEOUT_MS = 120000;
 const KEEP_PLUGIN = "effortless@effortless"; // the one plugin a leader keeps (its effort handling), as herdr-team.sh does
 const SETTINGS_DIR = "agent-launch";
 const ACCOUNTS_FILE = "claude-accounts.json";
+// The usage-status writer, installed next to the inbox (<herdr home>/mods/usage-status/). A leader starts with the model-badge plugin off, and that plugin is what
+// keeps usage-limits.json fresh, so without the writer the inbox's usage line stops while only leaders work (#341).
+const USAGE_WRITER = path.join(__dirname, "..", "usage-status", "usage-writer.cjs");
 const FIRST_MESSAGE_HINT = "리더 화면을 확인하세요 (폴더 신뢰 확인일 수 있음)";
 
 const isObj = (v) => v !== null && typeof v === "object" && !Array.isArray(v);
@@ -51,6 +54,20 @@ function pluginOffSettings(text) {
   const off = {};
   for (const k of Object.keys(plugins)) if (k !== KEEP_PLUGIN) off[k] = false;
   return Object.keys(off).length ? { enabledPlugins: off } : null;
+}
+// The status line that runs the usage writer for this session: {statusLine, original} | null. `text` = the user's settings text (or null), `writer` = the
+// writer's path (null = not installed), `chainFile` = where the user's own status line is kept so the writer runs it too ({original} goes there; the writer's
+// --chain reads it). null when there is no writer, or the user's status line already runs it (it writes the file already). original = null: nothing to chain.
+function usageStatusLine(text, writer, chainFile) {
+  if (!writer) return null;
+  let j = null;
+  if (typeof text === "string") { try { j = JSON.parse(text); } catch {} }
+  const sl = isObj(j) && isObj(j.statusLine) ? j.statusLine : null;
+  const cmd = sl && typeof sl.command === "string" && sl.command.trim() ? sl.command : null;
+  if (cmd && /usage-writer\.cjs/.test(cmd)) return null;
+  const original = cmd ? sl : null;
+  const command = `node "${writer}"${original ? ` --chain "${chainFile}"` : ""}`;
+  return { statusLine: { type: "command", command }, original };
 }
 // A short name for a settings object: the same content always gives the same file.
 const settingsFileName = (obj) => `settings-${crypto.createHash("sha1").update(JSON.stringify(obj)).digest("hex").slice(0, 12)}.json`;
@@ -189,11 +206,17 @@ function launchUnsafe(input, opts) {
   const plan = A.launchPlan({ template, task, channel: { ...channel, id: str(channel.id), space }, taken, accountDir, leaderRule });
   if (plan.error) return fail(plan.error);
 
-  // Plugins off (session-only settings; the user's settings file is only read).
-  const off = pluginOffSettings(readText(path.join(accountDir || path.join(home, ".claude"), "settings.json")));
+  // Plugins off and the usage writer as the status line (session-only settings; the user's settings file is only read).
+  const userText = readText(path.join(accountDir || path.join(home, ".claude"), "settings.json"));
+  const off = pluginOffSettings(userText);
+  const writer = opts.usageWriter !== undefined ? opts.usageWriter : (fs.existsSync(USAGE_WRITER) ? USAGE_WRITER : null);
+  const chainFile = path.join(dir, SETTINGS_DIR, `chain-${accountDir ? crypto.createHash("sha1").update(accountDir).digest("hex").slice(0, 12) : "default"}.json`);
+  const usage = usageStatusLine(userText, writer, chainFile);
+  if (usage?.original && !A.writeJsonAtomic(chainFile, { original: usage.original })) return fail("플러그인 설정 파일을 쓰지 못했습니다. 폴더 권한을 확인하세요.");
+  const sessionSettings = off || usage ? { ...(off || {}), ...(usage ? { statusLine: usage.statusLine } : {}) } : null;
   let settingsFile = null;
-  if (off) {
-    settingsFile = writeSettingsFile(dir, off);
+  if (sessionSettings) {
+    settingsFile = writeSettingsFile(dir, sessionSettings);
     if (!settingsFile) return fail("플러그인 설정 파일을 쓰지 못했습니다. 폴더 권한을 확인하세요.");
   }
 
@@ -223,4 +246,4 @@ if (require.main === module) {
   process.stdout.write(`${JSON.stringify(out)}\n`);
 }
 
-module.exports = { shq, buildCommand, pluginOffSettings, settingsFileName, parseRunOutput, runArgs, staleTemplateFiles, templatesDir, accountDirOf, launch, runCommand, FIRST_MESSAGE_HINT, KEEP_PLUGIN };
+module.exports = { shq, buildCommand, pluginOffSettings, usageStatusLine, USAGE_WRITER, settingsFileName, parseRunOutput, runArgs, staleTemplateFiles, templatesDir, accountDirOf, launch, runCommand, FIRST_MESSAGE_HINT, KEEP_PLUGIN };

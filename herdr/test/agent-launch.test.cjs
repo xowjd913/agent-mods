@@ -44,6 +44,18 @@ test("pluginOffSettings: every plugin but effortless off, null when nothing to t
   assert.equal(L.pluginOffSettings("[]"), null);
 });
 
+test("usageStatusLine (#341): writer as the status line, the user's own one chained, nothing when absent or already ours", () => {
+  const w = "/h/mods/usage-status/usage-writer.cjs";
+  assert.equal(L.usageStatusLine(null, null, "/c.json"), null);
+  assert.deepEqual(L.usageStatusLine(null, w, "/c.json"), { statusLine: { type: "command", command: `node "${w}"` }, original: null });
+  assert.deepEqual(L.usageStatusLine("{ broken", w, "/c.json").statusLine.command, `node "${w}"`);
+  assert.deepEqual(L.usageStatusLine(JSON.stringify({ statusLine: { type: "command", command: "  " } }), w, "/c.json").original, null);
+  const mine = { type: "command", command: "sh ~/line.sh", padding: 1 };
+  assert.deepEqual(L.usageStatusLine(JSON.stringify({ statusLine: mine }), w, "/c.json"), { statusLine: { type: "command", command: `node "${w}" --chain "/c.json"` }, original: mine });
+  assert.equal(L.usageStatusLine(JSON.stringify({ statusLine: { type: "command", command: `node "/x/usage-writer.cjs" --chain "/y"` } }), w, "/c.json"), null);
+  assert.ok(fs.existsSync(L.USAGE_WRITER), "the writer sits next to the inbox in the repo too");
+});
+
 test("settingsFileName: same content gives the same name", () => {
   const a = L.settingsFileName({ enabledPlugins: { "a@x": false } });
   assert.match(a, /^settings-[0-9a-f]{12}\.json$/);
@@ -111,7 +123,7 @@ if (a[0] === "run") {
   const env = { ...process.env, HC_TERMINAL_ID: "w9.t9", HC_BIN: w.bin, HC_TEMPLATES_DIR: w.tdir, FAKE_CALLS: w.calls, ...over };
   delete env.XDG_CONFIG_HOME;
   w.env = env;
-  w.opts = { dir: w.dir, env, home: w.home, leaderRule: { kind: "private" } };
+  w.opts = { dir: w.dir, env, home: w.home, leaderRule: { kind: "private" }, usageWriter: null };
   w.tpl = (o = {}) => { const r = A.saveTemplate(w.dir, { name: "dev", role: "코드를 짠다", model: "opus", effort: "high", ...o }); assert.equal(r.ok, true, r.error); return r.item; };
   w.callsOf = (cmd) => (fs.existsSync(w.calls) ? fs.readFileSync(w.calls, "utf8").trim().split("\n").filter(Boolean).map((l) => JSON.parse(l)) : []).filter((c) => c[0] === cmd);
   return w;
@@ -245,6 +257,38 @@ test("launch: nothing to turn off, no settings file or a broken one -> no --sett
   fs.mkdirSync(path.join(w.home, ".claude", "settings.json"));
   w.tpl();
   assert.equal(L.launch(input({ cwd: "/c", space: "s", taken: [] }), w.opts).ok, true);
+});
+
+test("launch (#341): the usage writer goes into the session settings, the user's status line kept through a chain file", opt, () => {
+  const writer = "/h/mods/usage-status/usage-writer.cjs";
+  const cmdOf = (w) => fs.readFileSync(path.join(w.tdir, "agent-dev.md"), "utf8").split("\n").find((l) => l.startsWith("command: "));
+  const settingsOf = (w) => { const sdir = path.join(w.dir, "agent-launch"); const f = fs.readdirSync(sdir).find((n) => n.startsWith("settings-")); return { f: path.join(sdir, f), j: JSON.parse(fs.readFileSync(path.join(sdir, f), "utf8")) }; };
+  // plugins to turn off and no status line of the user's: both in one file, no chain file
+  let w = world();
+  fs.writeFileSync(path.join(w.home, ".claude", "settings.json"), JSON.stringify({ enabledPlugins: { "a@x": true } }));
+  w.tpl();
+  assert.equal(L.launch(input({ cwd: "/c", space: "s", taken: [] }), { ...w.opts, usageWriter: writer }).ok, true);
+  let s = settingsOf(w);
+  assert.deepEqual(s.j, { enabledPlugins: { "a@x": false }, statusLine: { type: "command", command: `node "${writer}"` } });
+  assert.ok(cmdOf(w).includes(`--settings '${s.f}'`));
+  assert.equal(fs.readdirSync(path.join(w.dir, "agent-launch")).some((n) => n.startsWith("chain-")), false);
+  // nothing to turn off: the writer alone still gives --settings; the user's status line goes to the chain file
+  w = world();
+  const mine = { type: "command", command: "sh ~/line.sh" };
+  fs.writeFileSync(path.join(w.home, ".claude", "settings.json"), JSON.stringify({ statusLine: mine }));
+  w.tpl();
+  assert.equal(L.launch(input({ cwd: "/c", space: "s", taken: [] }), { ...w.opts, usageWriter: writer }).ok, true);
+  s = settingsOf(w);
+  const chain = path.join(w.dir, "agent-launch", "chain-default.json");
+  assert.deepEqual(s.j, { statusLine: { type: "command", command: `node "${writer}" --chain "${chain}"` } });
+  assert.deepEqual(JSON.parse(fs.readFileSync(chain, "utf8")), { original: mine });
+  assert.equal(mode(chain), 0o600);
+  // the user's status line already runs the writer: nothing added
+  w = world();
+  fs.writeFileSync(path.join(w.home, ".claude", "settings.json"), JSON.stringify({ statusLine: { type: "command", command: `node "/z/usage-writer.cjs"` } }));
+  w.tpl();
+  assert.equal(L.launch(input({ cwd: "/c", space: "s", taken: [] }), { ...w.opts, usageWriter: writer }).ok, true);
+  assert.ok(!cmdOf(w).includes("--settings"));
 });
 
 test("launch: stale sweep removes our own gone templates, keeps foreign files", opt, () => {
