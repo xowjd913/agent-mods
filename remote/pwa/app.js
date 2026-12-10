@@ -295,11 +295,17 @@ function appBadge() {
 }
 const statusOf = (name) => A.meta.roster?.[name] ?? "";
 const seenAt = (key, d = A) => Math.max(d.seen[key] ?? 0, d.first);
+// #324 the service worker closes the notifications of leaders read since they came (sw.js closeRead), here or (through "seen") elsewhere.
+function swRead(d = A) {
+  const rd = {};
+  for (const [k, v] of Object.entries(d.seen ?? {})) if (k.startsWith("ag:")) rd[k.slice(3)] = v;
+  try { navigator.serviceWorker?.ready.then((g) => g.active?.postMessage({ t: "read", r: d.r, rd })).catch(() => {}); } catch {}
+}
 // #289 the bridge keeps what was read for the other phones of this desk (remote/seen.json); at most one post per conversation per 5 s.
 const seenPosted = new Map();
 function markSeen(key) {
   const at = Date.now();
-  A.seen[key] = at; save(dk(A, "seen"), A.seen);
+  A.seen[key] = at; save(dk(A, "seen"), A.seen); swRead(A);
   const pk = `${A.r}|${key}`;
   if (A.linked && A.desk && at - (seenPosted.get(pk) ?? 0) > 5000) { seenPosted.set(pk, at); post(A, { t: "seen", k: key, at }).catch(() => {}); }
 }
@@ -2090,7 +2096,7 @@ function onDesk(d, m) {
       if (!/^(ch|ag):[A-Za-z0-9._-]{1,64}$/.test(k) || !Number.isFinite(v) || v > Date.now() + 60000) continue;
       if (v > (d.seen[k] ?? 0)) { d.seen[k] = v; moved = true; }
     }
-    if (moved) { save(dk(d, "seen"), d.seen); touch(d); }
+    if (moved) { save(dk(d, "seen"), d.seen); touch(d); swRead(d); }
   } else if (m?.t === "usage") { d.usage = cleanUsage(m.list); d.usageAt = Date.now(); touch(d); }
   else if (m?.t === "deskmine") {
     const list = cleanDeskMine(m.list);
@@ -2212,7 +2218,7 @@ async function start(d) {
 document.addEventListener("visibilitychange", () => {
   if (document.visibilityState !== "visible") { noteAway(); return; }
   badgeN = -1; armNudge();
-  for (const d of S.desks) d.wake?.();
+  for (const d of S.desks) { d.wake?.(); swRead(d); }
   render();
 });
 // keep "데스크톱 꺼짐 · 3분 전" current without rebuilding the page
