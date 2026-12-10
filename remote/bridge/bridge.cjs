@@ -147,6 +147,20 @@ function readTemplates(dir) {
       .map((x) => ({ name: x.name, sub: String(x.title || x.role || "").trim().slice(0, 60) })).slice(0, 100);
   } catch { return []; }
 }
+// #324: the "/" commands the phone's channel box offers: the desk's slashCommands (#212) for the default Claude account folder, name and a short description.
+// Read again at most once a minute (skill folders are many small files); `read` is for the tests.
+const SLASH_TTL_MS = 60000;
+let slashAt = 0, slashList = [];
+function readSlash(now = Date.now(), read = () => desk().slashCommands("", "")) {
+  if (slashAt && now - slashAt < SLASH_TTL_MS) return slashList;
+  slashAt = now;
+  try {
+    const l = read();
+    slashList = (Array.isArray(l) ? l : []).filter((c) => c && typeof c.name === "string" && /^[^\s/]{1,64}$/.test(c.name)).slice(0, 300)
+      .map((c) => ({ name: c.name, desc: String(c.desc ?? "").replace(/\s+/g, " ").trim().slice(0, 60) }));
+  } catch { slashList = []; }
+  return slashList;
+}
 // #324: the archived ones (channels.json `archived`, the channels with no PO), for the phone's 보관됨 list and its 꺼내기.
 function readArchived(dir) {
   try {
@@ -972,13 +986,13 @@ async function run() {
   setInterval(poll, 2000).unref?.(); // fs.watch is best effort (missed events, new files)
 
   let channels = readChannels(dir), roster = {}, labels = {}, rosterSig = "";
-  const meta = () => send({ t: "meta", channels, archived: readArchived(dir), templates: readTemplates(dir), roster, names: labels, mute: readMute(dir), host: os.hostname().replace(/\.local$/i, "").slice(0, 64) }, false);
+  const meta = () => send({ t: "meta", channels, archived: readArchived(dir), templates: readTemplates(dir), slash: readSlash(), roster, names: labels, mute: readMute(dir), host: os.hostname().replace(/\.local$/i, "").slice(0, 64) }, false);
   const refresh = async (force) => {
     if (ws?.readyState !== 1) return;
     const chs = readChannels(dir);
     const r = await readRoster(names).catch(() => roster);
     const nm = readLeaderNames();
-    const sig = JSON.stringify([chs, r, nm, readMute(dir), readArchived(dir), readTemplates(dir)]); // a mute set on the desk reaches the phone here
+    const sig = JSON.stringify([chs, r, nm, readMute(dir), readArchived(dir), readTemplates(dir), readSlash()]); // a mute set on the desk reaches the phone here
     if (force || sig !== rosterSig) { channels = chs; roster = r; labels = nm; rosterSig = sig; meta(); }
   };
   setInterval(() => refresh(false), 10000).unref?.();
@@ -1278,7 +1292,7 @@ async function status(opts) {
   return 0;
 }
 
-module.exports = { readArchived, readTemplates, appendRemoteAct, actDone, deskSpaces, archRooms, readMute, writeMute, mutedRec, hcEnv, appendRemoteReact, myReacts, rxOf, hubMeRx, readShared, Tail, State, Uploads, toRecord, liveState, stepOf, deliver, threadQuote, poThreadLine, appendRemoteSent, configMoved, answerLine, loadNames, readChannels, readRoster, readLeaderNames, batches, cleanText, SAFE_TERM, SAFE_AGENT, CHUNK_MAX,
+module.exports = { readArchived, readTemplates, readSlash, appendRemoteAct, actDone, deskSpaces, archRooms, readMute, writeMute, mutedRec, hcEnv, appendRemoteReact, myReacts, rxOf, hubMeRx, readShared, Tail, State, Uploads, toRecord, liveState, stepOf, deliver, threadQuote, poThreadLine, appendRemoteSent, configMoved, answerLine, loadNames, readChannels, readRoster, readLeaderNames, batches, cleanText, SAFE_TERM, SAFE_AGENT, CHUNK_MAX,
   stripAnsi, screenLines, findTerm, phoneStop, phoneScreen, phonePrompt, phonePkey, phoneEnter, phoneTwrite, twriteAck, TWRITE_KEYS, readOlder, olderOf, searchInbox, searchSnip, writeSeen, readSeenFile, seenMap, deskDirect, usageInfo, readImage, imageFrames, rememberEnter,
   shouldNotify, deskUrl, takeLock, releaseLock, lockHolder, plistXml, launchEnv, launchPaths, install, uninstall, status, LABEL };
 

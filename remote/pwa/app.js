@@ -1830,7 +1830,36 @@ function knownLeaders(D = derive()) {
   return [...new Set([...(c?.leaders ?? []), ...Object.keys(A.meta.roster ?? {})])];
 }
 function hideMention() { const el = $("mention"); el.hidden = true; el.replaceChildren(); }
+// #324 the desk's "/" menu (#212): "/<query>" typed at the start of a channel's box (it goes to the 중재자 as typed) -> its commands, names that start
+// with the query first, then those that contain it. null when the box does not start with one.
+function slashAt(raw, cur) {
+  const m = /^(\s*)\/(\S*)$/.exec(String(raw ?? "").slice(0, cur));
+  return m ? { at: m[1].length, q: m[2].toLowerCase() } : null;
+}
+function slashRows(list, q, max = 8) {
+  const rows = (list ?? []).map((c) => ({ ...c, i: c.name.toLowerCase().indexOf(q) })).filter((r) => r.i >= 0);
+  return [...rows.filter((r) => r.i === 0), ...rows.filter((r) => r.i > 0)].slice(0, max);
+}
+function slashMenu() {
+  const sl = S.view.type === "chan" ? slashAt(text.value, text.selectionStart ?? text.value.length) : null;
+  const rows = sl ? slashRows(A.meta.slash, sl.q) : [];
+  if (!rows.length) return false;
+  $("mention").replaceChildren(...rows.map((c) => {
+    const b = h("button", "mchip slash", h("span", "avw", h("span", "tplic", "/")), h("span", "nm", c.name), h("small", "", c.desc || "명령"));
+    b.type = "button"; b.onpointerdown = (e) => e.preventDefault();
+    b.onclick = () => {
+      const end = text.selectionStart ?? text.value.length, ins = `/${c.name} `;
+      text.value = text.value.slice(0, sl.at) + ins + text.value.slice(end);
+      const pos = sl.at + ins.length; text.setSelectionRange(pos, pos); text.focus();
+      hideMention(); grow(); updateSend(); setDraft(A, viewKey(S.view), text.value);
+    };
+    return b;
+  }));
+  $("mention").hidden = false;
+  return true;
+}
 function mentionMenu() {
+  if (slashMenu()) return;
   const at = S.view.type === "chan" ? mentionAt(text.value, text.selectionStart ?? text.value.length) : null;
   if (!at) { hideMention(); return; }
   const q = at.q.toLowerCase(), leaders = knownLeaders(), list = leaders.filter((n) => !q || n.toLowerCase().includes(q) || short(n).toLowerCase().includes(q)).slice(0, 8);
@@ -2045,7 +2074,8 @@ function onDesk(d, m) {
     d.meta = { channels: Array.isArray(m.channels) ? m.channels : [], roster: m.roster && typeof m.roster === "object" ? m.roster : {},
       names: m.names && typeof m.names === "object" ? Object.fromEntries(Object.entries(m.names).filter(([, v]) => typeof v === "string").map(([k, v]) => [k, v.slice(0, 40)])) : {},
       mute: cleanMute(m.mute), archived: Array.isArray(m.archived) ? m.archived.filter((x) => x && typeof x.id === "string" && typeof x.name === "string").slice(0, 200).map((x) => ({ id: x.id.slice(0, 64), name: x.name.slice(0, 60) })) : [],
-      templates: Array.isArray(m.templates) ? m.templates.filter((x) => x && typeof x.name === "string" && /^[^\s@]{1,64}$/.test(x.name)).slice(0, 100).map((x) => ({ name: x.name, sub: String(x.sub ?? "").slice(0, 60) })) : [] };
+      templates: Array.isArray(m.templates) ? m.templates.filter((x) => x && typeof x.name === "string" && /^[^\s@]{1,64}$/.test(x.name)).slice(0, 100).map((x) => ({ name: x.name, sub: String(x.sub ?? "").slice(0, 60) })) : [],
+      slash: Array.isArray(m.slash) ? m.slash.filter((x) => x && typeof x.name === "string" && /^[^\s/]{1,64}$/.test(x.name)).slice(0, 300).map((x) => ({ name: x.name, desc: String(x.desc ?? "").slice(0, 60) })) : [] };
     // newer bridges may send the Mac's name; older ones do not, and the default "데스크톱 N" is used
     const host = typeof m.host === "string" ? m.host.trim().replace(/\.local$/i, "").slice(0, 40) : "";
     if (host) d.meta.host = host;
