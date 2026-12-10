@@ -5328,6 +5328,20 @@ function tlMarks(rows, since = null, now = Date.now()) {
   }
   return out;
 }
+// #324 (Slack presence, for AI sessions): a leader state worth flagging, from its terminal status ("" = no live terminal), when its current turn
+// began (`prompt`, ms) and its newest report (`last` = kind, `lastAt` = ms). -> {key, text} or null.
+//   gone: no live terminal while its work is unfinished (the newest report, within ALERT_RECENT_MS, is not 완료 / 멈춤): a red "꺼짐".
+//   long: working LONG_TURN_MS or more in one turn: "N분째 작업 중" (a turn that long may be stuck; the person decides).
+const LONG_TURN_MS = 30 * 60 * 1000, ALERT_RECENT_MS = 24 * 3600 * 1000;
+const ALERT_REPORTS = new Set(["start", "resume", "decision", "verify", "done", "stop"]);
+function leaderAlert({ status = "", prompt = 0, last = "", lastAt = 0, now = Date.now() } = {}) {
+  const s = String(status ?? "").trim().toLowerCase();
+  if (!s) return ALERT_REPORTS.has(last) && last !== "done" && last !== "stop" && now - (Number(lastAt) || 0) < ALERT_RECENT_MS ? { key: "gone", text: "꺼짐 · 완료 보고 없음" } : null;
+  const p = Number(prompt) || 0;
+  if (s !== "working" || p <= 0 || now - p < LONG_TURN_MS) return null;
+  const m = Math.floor((now - p) / 60000);
+  return { key: "long", text: m >= 120 ? `${Math.floor(m / 60)}시간째 작업 중` : `${m}분째 작업 중` };
+}
 // #219-threads:end
 // ---- #212: the "/" autocomplete list of the PO desk: Claude Code's commands and skills the PO can run, read from the Claude account folder.
 // Order = who wins a name clash: the project's own, the user's, an enabled plugin's, then the built-in commands.
@@ -5673,7 +5687,7 @@ module.exports = { REACT_SET, REACT_MAX, rxKey, reactToggle, reactMine, reactApp
   // #287: a mediator for a channel with none
   mediatorPlan, mediatorName, mediatorRunArgs, mediatorRunResult, mediatorBlock, MED_WATCH_MS, MED_WATCH_MIN_MS, MED_WATCH_QUIET, MED_NOTE_TRIES, mediatorLabels, mediatorLabelFix, mediatorLabelArgs, mediatorKeepLine, mediatorWatchStep, mediatorNoteAfter,
   // #219: leader threads in a channel
-  threadsOf, threadRows, threadSendText, threadCommand, threadsRetime, msgThreads, msgStatus, msgErr, msgReplyTo, poReplyLine, rootRows, rootKeyOf, isAuto, isRaw, rawFold, agentError, setAutoWaits, leaderWait, HUB_ROUTE_MS, RESTATE_MS, restatedSays, restates, restateCard, leadNames, reportWord, hcCopyOf, MSG_CHIP, MSG_ERR_HINT, inboxThreads, inboxRowsOf, inboxMentionsOf, inboxMentions, MENTION_MAX, inboxSearchOf, searchSnipOf, entrySearchText, SEARCH_MAX, dayLabelOf, tlMarks, inboxOrder, inboxSplit, INBOX_PAST_MAX, inboxLive, threadSource, threadSourceLine, threadPreview,
+  threadsOf, threadRows, threadSendText, threadCommand, threadsRetime, msgThreads, msgStatus, msgErr, msgReplyTo, poReplyLine, rootRows, rootKeyOf, isAuto, isRaw, rawFold, agentError, setAutoWaits, leaderWait, HUB_ROUTE_MS, RESTATE_MS, restatedSays, restates, restateCard, leadNames, reportWord, hcCopyOf, MSG_CHIP, MSG_ERR_HINT, inboxThreads, inboxRowsOf, inboxMentionsOf, inboxMentions, MENTION_MAX, inboxSearchOf, searchSnipOf, entrySearchText, SEARCH_MAX, dayLabelOf, tlMarks, leaderAlert, LONG_TURN_MS, inboxOrder, inboxSplit, INBOX_PAST_MAX, inboxLive, threadSource, threadSourceLine, threadPreview,
   // #219: the opened 완료 card without the repeated 핵심 line
   doneKey, doneParts,
   // #219: a renamed channel's name on every room title

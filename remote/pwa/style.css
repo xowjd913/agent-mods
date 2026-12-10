@@ -75,7 +75,8 @@ svg { fill: none; stroke: currentColor; stroke-width: 2; stroke-linecap: round; 
 .avw .dot { position: absolute; right: -2px; bottom: -2px; border: 2px solid var(--bg); width: 12px; height: 12px; }
 .dot { display: inline-block; width: 8px; height: 8px; border-radius: 50%; background: var(--mut); opacity: .7; flex: none; }
 .dot.working { background: var(--ok); opacity: 1; } .dot.blocked { background: var(--warn); opacity: 1; }
-.dot.idle { background: var(--blue); opacity: 1; } .dot.done { background: var(--mut); } .dot.off { background: transparent; border: 1.5px solid var(--mut); }
+.dot.idle { background: var(--blue); opacity: 1; } .dot.gone { background: var(--bad); border: 0; opacity: 1; }
+.alert.gone { color: var(--bad); font-weight: 700; } .alert.long { color: var(--warn); font-weight: 700; } .dot.done { background: var(--mut); } .dot.off { background: transparent; border: 1.5px solid var(--mut); }
 .pill { flex: none; font-size: 11px; font-weight: 650; padding: 1px 7px; border-radius: 6px; line-height: 17px; }
 .pill.blue { background: color-mix(in srgb, var(--blue) 15%, transparent); color: var(--blue); }
 .pill.green { background: color-mix(in srgb, var(--ok) 15%, transparent); color: var(--ok); }
@@ -460,6 +461,8 @@ body.termopen #toast { bottom: auto; top: calc(env(safe-area-inset-top) + 64px);
 .newline::before { flex: 0 0 12px; }
 .newline span { font-size: 11px; font-weight: 700; }
 #newpill { height: 32px; padding: 0 14px; }
+#newpill.round { width: 36px; height: 36px; padding: 0; display: grid; place-items: center; }
+#newpill.round svg { display: block; }
 @media (prefers-reduced-motion: reduce) {
   #tabs .ti, .sec .caret { transition: none; }
   #fab:active { transform: none; }
