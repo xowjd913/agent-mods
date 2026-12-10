@@ -284,7 +284,7 @@ test("relay: desk token is trusted on first use, then required", async () => {
   assert.equal(await room.deskAuth(null), false);
 });
 
-test("relay: push subscriptions are checked, capped at SUB_MAX, stored without keys", async () => {
+test("relay: push subscriptions are checked, capped at SUB_MAX, malformed keys not stored", async () => {
   const { Room, SUB_MAX, subEndpoint } = await relay_();
   const st = memStorage(), room = new Room(st);
   const sub = (i) => ({ endpoint: `https://push.example.com/s/${i}`, keys: { p256dh: "x", auth: "y" } });
@@ -326,6 +326,58 @@ test("relay: VAPID JWT verifies with the tool's public key; push request shape",
   assert.equal(init.headers.Authorization, `vapid t=${jwt}, k=${v.public}`);
   assert.equal(init.headers.TTL, "86400");
   assert.equal(init.body, ""); // empty payload (no encryption needed); the runtime sends Content-Length: 0
+});
+
+test("relay: a sub's payload keys are kept (and added to a known endpoint); a desk n:1 frame passes on its sealed preview", async () => {
+  const { Room, NOTE_MAX } = await relay_();
+  const st = memStorage(), room = new Room(st);
+  const keys = { p256dh: "B".repeat(87), auth: "A".repeat(22) }, e = "https://push.example.com/s/1";
+  assert.equal(await room.addSub({ endpoint: e }, 1), true);
+  assert.equal((await room.subs())[0][1].keys, undefined);
+  assert.equal(await room.addSub({ endpoint: e, keys }, 2), true); // the same endpoint now with keys: rewritten, its age kept
+  assert.deepEqual((await room.subs())[0][1], { endpoint: e, at: 1, keys });
+  const w = st.writes;
+  await room.addSub({ endpoint: e, keys }, 3); await room.addSub({ endpoint: e }, 4); // same keys / none given: no write
+  assert.equal(st.writes, w);
+  const fr = (x) => JSON.stringify({ iv: "a", ct: "b", ...x });
+  assert.deepEqual(await room.route("desk", fr({ n: 1, p: "sealed" })), { to: "phone", notify: true, note: "sealed" });
+  assert.deepEqual(await room.route("desk", fr({ n: 1, p: "x".repeat(NOTE_MAX + 1) })), { to: "phone", notify: true });
+  assert.deepEqual(await room.route("desk", fr({ p: "sealed" })), { to: "phone" }); // no push asked
+  assert.deepEqual(await room.route("phone", fr({ n: 1, p: "sealed" })), { to: "desk" });
+});
+
+test("relay: encryptPush matches the RFC 8291 example; pushInit marks an encrypted body", async () => {
+  const { encryptPush, pushInit } = await relay_();
+  const { subtle } = globalThis.crypto, b = (s) => Buffer.from(s, "base64url");
+  const asPub = b("BP4z9KsN6nGRTbVYI_c7VJSPQTBtkgcy27mlmlMoZIIgDll6e3vCYLocInmYWAmS6TlzAC8wEqKK6PBru3jl7A8");
+  const jwk = { kty: "EC", crv: "P-256", x: asPub.subarray(1, 33).toString("base64url"), y: asPub.subarray(33).toString("base64url"), d: "yfWPiYE-n46HLnH0KqZOF1fJJU3MYrct3AELtAQ-oRw" };
+  const asKeys = { privateKey: await subtle.importKey("jwk", jwk, { name: "ECDH", namedCurve: "P-256" }, true, ["deriveBits"]), publicKey: await subtle.importKey("raw", asPub, { name: "ECDH", namedCurve: "P-256" }, true, []) };
+  const out = await encryptPush("When I grow up, I want to be a watermelon",
+    { p256dh: "BCVxsr7N_eNgVRqvHtD0zTZsEc6-VV-JvLexhqUzORcxaOzi6-AYWXvTBHm4bjyPjs7Vd8pZGH6SRpkNtoIAiw4", auth: "BTBZMqHH6r4Tts7J_aSIgg" }, { salt: b("DGv6ra1nlYgDCS1FRnbzlw"), asKeys });
+  assert.equal(Buffer.from(out).toString("base64url"), "DGv6ra1nlYgDCS1FRnbzlwAAEABBBP4z9KsN6nGRTbVYI_c7VJSPQTBtkgcy27mlmlMoZIIgDll6e3vCYLocInmYWAmS6TlzAC8wEqKK6PBru3jl7A_yl95bQpu6cVPTpK4Mqgkf1CXztLVBSt2Ks3oZwbuwXPXLWyouBWLVWGNWQexSgSxsj_Qulcy4a-fN");
+  const fresh = await encryptPush("x", { p256dh: "BCVxsr7N_eNgVRqvHtD0zTZsEc6-VV-JvLexhqUzORcxaOzi6-AYWXvTBHm4bjyPjs7Vd8pZGH6SRpkNtoIAiw4", auth: "BTBZMqHH6r4Tts7J_aSIgg" });
+  assert.equal(fresh.length, 21 + 65 + 2 + 16); // header + a new sender key + "x" 0x02 + tag
+  await assert.rejects(encryptPush("x", { p256dh: "AAAA", auth: "BTBZMqHH6r4Tts7J_aSIgg" }));
+  const init = pushInit("j", "k", out);
+  assert.equal(init.body, out); assert.equal(init.headers["Content-Encoding"], "aes128gcm");
+  assert.equal(pushInit("j", "k").headers["Content-Encoding"], undefined);
+});
+
+test("crypto + bridge: the push preview is sealed apart from frames; noteOf names the leader and the first real line", async () => {
+  const c = await crypto_();
+  const key = await c.importKey(c.newKey()), other = await c.importKey(c.newKey());
+  const note = bridge.noteOf({ agent: "lead-a", file: "agent", rec: { kind: "verify", ts: "2026-01-01T00:00:00Z", title: "[lead-a] 최종 확인 요청", body: "**알림 내용** 준비됐습니다\n- 둘째 줄" } }, { "lead-a": "모바일 앱" });
+  assert.deepEqual(note, { t: "모바일 앱 · 확인 요청", b: "알림 내용 준비됐습니다", go: { type: "lead", name: "lead-a" }, ts: Date.parse("2026-01-01T00:00:00Z") });
+  assert.equal(bridge.noteOf({ agent: "lead-b", file: "agent", rec: { kind: "decision", ts: "", title: "결정 필요", body: "x".repeat(300) } }).b.length, 140);
+  assert.equal(bridge.noteOf({ agent: "lead-b", file: "agent", rec: { kind: "stop", ts: "" } }).t, "b · 멈춤");
+  const p = await c.sealNote(key, note);
+  assert.deepEqual(await c.openNote(key, p), note);
+  await assert.rejects(c.openNote(other, p));
+  const desk = new c.Channel(key, "desk"), phone = new c.Channel(key, "phone");
+  await assert.rejects(phone.open(p)); // a preview is not a frame
+  const f = JSON.parse(await desk.seal({ t: "rec" }, { notify: true, note: p }));
+  assert.equal(f.p, p);
+  assert.equal(JSON.parse(await desk.seal({ t: "rec" }, { note: p })).p, undefined); // only with a push
 });
 
 test("vapid-keys tool: writes 0600, prints only the public key, refuses to overwrite", () => {
