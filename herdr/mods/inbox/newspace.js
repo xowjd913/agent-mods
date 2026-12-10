@@ -5,16 +5,17 @@ export const PICK_FOLDER = ["-e", 'POSIX path of (choose folder with prompt "새
 // inbox.cjs/main.js의 MEDIATOR_MODEL·MEDIATOR_EFFORT를 함께 고친다(테스트가 둘이 같은지 확인한다). 플래그 없이 시작하면 계정 기본 모델로 뜬다.
 export const MEDIATOR_CLAUDE = { model: "claude-sonnet-5-5", effort: "medium" };
 // osascript 결과(exec 결과)에서 space.new 인자를 만든다. 취소·빈 출력이면 null. PO는 기존 `po` 실행 파일처럼 원격 제어를 켜고 /PO로 시작한다.
-export function newSpaceArgs(r) {
+export function newSpaceArgs(r, task = "/PO") {
   if (!r || r.code !== 0) return null;
-  return reopenSpaceArgs(String(r.stdout ?? ""));
+  return reopenSpaceArgs(String(r.stdout ?? ""), task);
 }
 // #192: the same space.new args for a known folder path (an off room's folder, no picker). Null for an empty or non-absolute path.
-export function reopenSpaceArgs(folder) {
+// #297: `task` is the 중재자 start line (main.js medLine: "/PO" with the private skill, else the bundled rules line).
+export function reopenSpaceArgs(folder, task = "/PO") {
   const path = String(folder ?? "").trim().replace(/[\\/]+$/, "");
   const name = path.split(/[\\/]/).filter(Boolean).pop();
   if (!/^(\/|[A-Za-z]:[\\/]|\\\\)/.test(path) || !name) return null; // "/x", "C:\x", "C:/x" or "\\server\x"
-  return { name, folder: path, tab: `PO · ${name}`, argv: ["claude", "--model", MEDIATOR_CLAUDE.model, "--effort", MEDIATOR_CLAUDE.effort, "--remote-control", "PO"], task: "/PO" };
+  return { name, folder: path, tab: `PO · ${name}`, argv: ["claude", "--model", MEDIATOR_CLAUDE.model, "--effort", MEDIATOR_CLAUDE.effort, "--remote-control", "PO"], task: String(task || "/PO") };
 }
 // #206: the same args started on a Claude account: with `dir` (a folder claudeAcctDir accepted: <home>/.claude-accounts/<id>) the argv becomes
 // ["env", "CLAUDE_CONFIG_DIR=<dir>", "claude", ...]. Herdr runs argv as words under `zsh -lic '"$@"; exec "$0" -li'` (each token is one word,

@@ -10,7 +10,11 @@ const fs = require("fs");
 const path = require("path");
 const { execFileSync } = require("child_process");
 
-const P = require("../mods/inbox/profile.cjs"); // the one profile loader (also read by the desk and the PO hook)
+// The one profile loader (also read by the desk and the PO hook). In the repository it is ../mods/inbox/profile.cjs; the installer copies this
+// file into the inbox mod folder (#297), where it sits next to profile.cjs.
+let P = null;
+for (const p of ["../mods/inbox/profile.cjs", "./profile.cjs"]) { try { P = require(p); break; } catch (e) { if (e.code !== "MODULE_NOT_FOUND") throw e; } }
+if (!P) throw new Error("profile.cjs not found next to inbox-write.cjs");
 const { KINDS, REPORT_KINDS, SAFE_NAME, DEFAULT_PROFILE, inboxDir } = P;
 const ASK_KINDS = ["decision", "verify"];
 const SAY_MAX = 2000;
@@ -24,6 +28,7 @@ const usage = `usage:
   inbox-write.cjs report --kind <${REPORT_KINDS.join("|")}> [--agent NAME] [--title T] [--body B | --file F|-] [--link URL] [--terminal ID] [--hub ID] [--no-label]
   inbox-write.cjs answered [--agent NAME] [--of decision|verify] [--link URL] [--terminal ID] [--hub ID] [--no-label]
   inbox-write.cjs say --hub <id> (--text T | --file F|-) [--to AGENT]
+  inbox-write.cjs say (--text T | --file F|-)   (a leader without a hub: the reply lands in its own inbox thread)
 --leader and --po are the same as --agent and --hub. Inbox dir: $HERDR_INBOX_DIR, else ~/.herdr-inbox.
 Names: --agent, else $HERDR_INBOX_AGENT (or $HERDR_INBOX_LEADER), else this terminal's name from \`hc get $HC_TERMINAL_ID\`.
 Profile (names and labels): $HERDR_INBOX_PROFILE, else <inbox dir>/profile.json, else the built-in default (docs/inbox-contract.md).`;
@@ -63,6 +68,9 @@ function hcGet(id, env) {
   } catch { return null; }
 }
 
+// The channel this terminal was started for (label `channel`), written into its records so the desk files them under it (#297).
+const channelOf = (id) => { const c = String(id.me?.labels?.channel ?? "").trim(); return SAFE_NAME.test(c) ? c : ""; };
+
 const agentOk = (profile, name) => SAFE_NAME.test(name) && profile.agentName.test(name);
 const hubOk = (profile, id) => SAFE_NAME.test(id) && profile.hubId.test(id);
 
@@ -93,10 +101,12 @@ function readContent(flags) {
 function reportRecord(profile, flags, env, hcLookup) {
   const kind = profile.kindMap[flags.kind] ?? flags.kind;
   if (!REPORT_KINDS.includes(kind)) throw new Fail(2, `--kind must be one of ${[...REPORT_KINDS, ...Object.keys(profile.kindMap)].join(", ")} (use the answered command for answered)`);
-  const id = identity(profile, flags, env, hcLookup);
+  const id = identity(profile, flags, env, hcLookup, true);
   const title = String(flags.title ?? "").replace(/\s*\n\s*/g, " ").trim() || `[${id.agent}] ${kind}`;
   const record = { v: 1, ts: nowIso(), leader: id.agent, terminal: id.terminal, kind, title, body: trimBlankLines(readContent(flags)), link: String(flags.link ?? "").trim() };
   if (id.hub) record.po = id.hub;
+  const channel = channelOf(id);
+  if (channel) record.channel = channel;
   return { record, id };
 }
 
@@ -124,6 +134,19 @@ function sayRecord(profile, flags) {
     record.to = flags.to;
   }
   return { record, hub };
+}
+
+// A leader's own chat reply (no hub): the same shape herdr-team.sh say writes into the leader's file, shown as a bubble of that leader's thread.
+function leaderSayRecord(profile, flags, env, hcLookup) {
+  const id = identity(profile, flags, env, hcLookup, true);
+  const text = trimBlankLines(readContent(flags));
+  if (!text.trim()) throw new Fail(2, "text is empty");
+  if (text.length > SAY_MAX) throw new Fail(2, `text is over ${SAY_MAX} characters (UTF-16 units; an emoji counts 2)`);
+  const record = { v: 1, ts: nowIso(), leader: id.agent, terminal: id.terminal, kind: "say", title: `[${id.agent}] 답`, body: text, link: "" };
+  if (id.hub) record.po = id.hub;
+  const channel = channelOf(id);
+  if (channel) record.channel = channel;
+  return { record, id };
 }
 
 // Appends one line; a half-written last line (no newline) is closed first so the new line stays whole. Files 0600, folders 0700.
@@ -166,6 +189,12 @@ function run(argv, env = process.env, hcLookup = hcGet) {
     if (!["report", "answered", "say"].includes(command)) throw new Fail(1, `unknown command: ${command}`);
     const dir = inboxDir(env);
     const profile = loadProfile(env);
+    if (command === "say" && flags.hub === undefined) {
+      const { record, id } = leaderSayRecord(profile, flags, env, hcLookup);
+      const file = path.join(dir, `${id.agent}.jsonl`);
+      appendRecord(file, record);
+      return { code: 0, out: `written ${file}\n`, err };
+    }
     if (command === "say") {
       const { record, hub } = sayRecord(profile, flags);
       const file = path.join(dir, profile.hubDir, `${hub}.jsonl`);
@@ -191,4 +220,4 @@ if (require.main === module) {
   process.exitCode = r.code;
 }
 
-module.exports = { run, parseArgs, loadProfile, identity, reportRecord, answeredRecord, sayRecord, appendRecord, labelArgs, inboxDir, DEFAULT_PROFILE, KINDS, REPORT_KINDS };
+module.exports = { run, parseArgs, loadProfile, identity, reportRecord, answeredRecord, sayRecord, leaderSayRecord, appendRecord, labelArgs, inboxDir, DEFAULT_PROFILE, KINDS, REPORT_KINDS };

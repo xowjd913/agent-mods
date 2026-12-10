@@ -587,10 +587,10 @@ const typed = (v, id, text) => v.ruleInputs[id].set_value(text);
 test("규칙 칸: 열면 프로필을 읽어 지금 쓰는 규칙·이유·파일을 보여 주고 이름 규칙을 공유값에 올린다", async () => {
   const { h, calls, file } = await rulesView(null);
   assert.deepEqual(calls, [["show"]]);
-  assert.ok(h.texts.includes("지금 쓰는 규칙: 규칙 없음"), h.texts.join("|"));
-  assert.ok(h.texts.some((x) => x.startsWith("이유: 프로필 파일이 없고")));
+  assert.ok(h.texts.includes("지금 쓰는 규칙: 리더·중재자 규칙"), h.texts.join("|"));
+  assert.ok(h.texts.some((x) => x.startsWith("이유: 프로필 파일과 팀 스크립트")));
   assert.ok(h.texts.some((x) => x.includes(file) && x.includes("없음")));
-  assert.equal(h.shared["inbox.names"].preset, "none");
+  assert.equal(h.shared["inbox.names"].preset, "po");
   assert.ok(["rules-save", "rules-preset-po", "rules-preset-none"].every((id) => h.clicks[id]), "저장과 규칙 고르기 버튼");
   assert.equal(h.clicks["rules-reset"], undefined, "파일이 없으면 되돌릴 것이 없다");
 });

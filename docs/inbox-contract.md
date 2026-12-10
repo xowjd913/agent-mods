@@ -252,6 +252,9 @@ node herdr/tools/inbox-write.cjs answered --agent lead-demo --of decision
 node herdr/tools/inbox-write.cjs say --hub main --to lead-demo --text "배포는 내일 합니다."
 ```
 
+- **설치 위치(#297)**: `inbox` 모드를 설치하면 이 도구가 `<앱 폴더>/mods/inbox/inbox-write.cjs`(`profile.cjs` 옆)에도 복사됩니다. 저장소를 받지 않은 사용자의 리더도 이 경로로 부를 수 있습니다. 기본 규칙 문서(`<앱 폴더>/mods/inbox/rules/{mediator,leader}.md`, [§9](#9-프로필))가 이 경로를 가리킵니다.
+- **리더의 `say`(#297)**: `--hub` 없이 `say`를 쓰면 `kind: "say"` 줄을 **그 에이전트 자신의 보고 파일**(`<인박스 폴더>/<에이전트>.jsonl`)에 씁니다. 제목은 `[<에이전트>] 답`이고, 허브가 없는 채널의 리더가 사용자에게 말하는 길입니다. `--hub`를 주면 예전처럼 허브 파일에 씁니다.
+- **`channel` 필드(#297)**: `report`·`say` 줄에 이 터미널의 `channel` 라벨 값이 있으면 `channel` 필드로 함께 적힙니다(§3). 라벨이 없으면 필드를 쓰지 않습니다.
 - 에이전트 이름: `--agent` → `HERDR_INBOX_AGENT` → 이 터미널의 이름(`hc get $HC_TERMINAL_ID`) 순서. 기본 프로필의 말인 `--leader`, `--po`, `HERDR_INBOX_LEADER`도 같은 뜻입니다.
 - 허브 id: `--hub`, 없으면 이 터미널의 부모가 `role=po` 라벨일 때 그 `po` 라벨. 둘 다 없으면 `po` 필드 없이 씁니다.
 - `answered`는 `--of`·`--link`를 안 주면 이 터미널의 `wait`·`wait-link` 라벨에서 읽습니다.
@@ -297,7 +300,7 @@ node herdr/tools/inbox-write.cjs say --hub main --to lead-demo --text "배포는
 
 | 키 | 기본값 | 뜻 |
 |---|---|---|
-| `preset` | 파일이 있으면 `po`, 파일이 없으면 자동 판별 | 기본 규칙 묶음: `po` 또는 `none` ([아래](#프리셋-preset-124)) |
+| `preset` | 파일이 있으면 `po`, 파일이 없으면 `po`(이유만 `script`/`builtin`) | 기본 규칙 묶음: `po` 또는 `none` ([아래](#프리셋-preset-124)) |
 | `arrangeScript` | `po`는 `~/.claude/skills/leader/herdr-team.sh`(파일이 있을 때만), `none`은 없음 | 리더 칸 정리 스크립트 경로. `~/`는 홈으로 풀립니다. `""`로 적으면 끕니다 |
 | `agent.name` | `^lead-[a-z0-9_-]+$` | 에이전트 이름 규칙(정규식). 파일 이름 안전 규칙(§2)은 이것과 별개로 항상 적용 |
 | `agent.role` | `leader` | 에이전트 터미널의 역할 라벨 값 |
@@ -308,6 +311,8 @@ node herdr/tools/inbox-write.cjs say --hub main --to lead-demo --text "배포는
 | `labels.role` | `role` | 역할을 적는 라벨 이름 |
 | `labels.wait` | `wait` | 대기 종류 라벨 이름 |
 | `labels.waitLink` | `wait-link` | 대기 링크 라벨 이름 |
+| `prompts.mediator` | 빈 값(자동) | 중재자에게 앱이 보내는 규칙 줄. `/`로 시작하면 슬래시 명령으로 그대로(예: `/PO`), 아니면 규칙 파일 경로(`~` 풀림)로 보고 `Read <절대 경로> and follow it as your role rules.`를 보냅니다. 비우면 아래 [규칙 줄 고르기](#규칙-줄-고르기-prompts-297) |
+| `prompts.leader` | 빈 값(자동) | 리더에게 주는 규칙 줄. 값의 모양은 `prompts.mediator`와 같습니다 |
 | `kinds` | `{}` | 별칭 → 계약 종류(`start` `done` `decision` `verify` `stop` `resume` `other`). 쓰기 도구가 별칭을 계약 종류로 바꿔 **파일에는 항상 계약 종류**가 적힙니다. |
 
 ### 프리셋 (`preset`, #124)
@@ -319,10 +324,20 @@ node herdr/tools/inbox-write.cjs say --hub main --to lead-demo --text "배포는
 | `po` | 지금까지의 기본값입니다: `lead-*` 이름, `role=po` 허브, "리더 · " 머리말, 리더 칸 정리 스크립트 |
 | `none` | 에이전트 이름·허브·머리말 규칙이 **하나도 없습니다.** 어떤 터미널도 리더나 허브로 알아보지 않습니다 |
 
-- **고르는 순서**: ① 프로필의 `preset` 값 → ② 프로필 파일은 있는데 `preset`이 없으면 `po`(예전 프로필이 그대로 동작) → ③ 프로필 파일이 없으면 `~/.claude/skills/leader/herdr-team.sh`가 있을 때 `po`, 없을 때 `none`. 모르는 `preset` 값은 오류입니다.
+- **고르는 순서**: ① 프로필의 `preset` 값 → ② 프로필 파일은 있는데 `preset`이 없으면 `po`(예전 프로필이 그대로 동작) → ③ 프로필 파일이 없으면 **언제나 `po`**(#297: 이제 `none`으로 떨어지지 않아 대화 모드가 설치만으로 동작합니다). 이유(why)는 `~/.claude/skills/leader/herdr-team.sh`가 있으면 `script`, 없으면 `builtin`입니다. `none`은 여전히 고를 수 있습니다. 모르는 `preset` 값은 오류입니다.
 - **`none`일 때 모드의 동작**: `agent-groups`는 `hc` 부모 관계로만 묶고(이슈 번호·`dev-N` 이름은 보지 않음), `leader-tabs`는 아무것도 보이지 않으며, `tabs-mine`은 이름과 상관없이 대기 라벨(`decision`·`verify`)이 붙은 터미널을 세고, `prs`는 칸 정리 기록을 쓰지 않으며, 인박스는 리더·허브를 알아보지 않습니다. 혼자 쓰는 데스크(#90)는 이 `none`에서 출발합니다.
 - **내 규칙에 맞추기**: `{ "preset": "none", "agent": { "name": "^bot-" }, "hub": { "role": "desk" } }`처럼 필요한 키만 적습니다. 정리 스크립트가 있으면 `arrangeScript`에 경로를 적습니다. 그 파일이 없으면 정리 기능은 보이지 않습니다(리더 한 명만 직접 둡니다).
 - `preset`이 `none`이면 `hub.role`을 비워 둘 수 있습니다. `po`에서 빈 `hub.role`은 예전처럼 오류입니다.
+
+### 규칙 줄 고르기 (`prompts`, #297)
+
+대화 모드에서 앱이 새 중재자·리더에게 "너의 역할 규칙은 이것"이라고 보내는 줄을 정합니다. 3단계입니다.
+
+1. **아무것도 설치하지 않은 사용자**: 앱이 함께 설치한 기본 규칙 문서(`<앱 폴더>/mods/inbox/rules/mediator.md`, `leader.md`)를 읽으라는 줄을 보냅니다. 문서는 `hc`와 쓰기 도구(§8)만 씁니다.
+2. **내 규칙을 쓰는 사용자**: 프로필(또는 설정 창의 `중재자 규칙`·`리더 규칙` 칸)에 `prompts.mediator`·`prompts.leader`를 적습니다. `/`로 시작하는 값(예: `/PO`)은 슬래시 명령으로 **그대로** 보내고, 그 밖의 값은 규칙 파일 경로(`~` 풀림)로 보고 `Read <절대 경로> and follow it as your role rules.`를 보냅니다.
+3. **비워 둠(자동)**: 중재자는 `~/.claude/skills/po/SKILL.md`가 있으면 `/PO`, 없으면 기본 `mediator.md` 줄을 받습니다. 리더는 `~/.claude/skills/leader/leader-start.sh`가 있으면 기존(비공개 규칙 저장소용) 문구를, 없으면 기본 `leader.md` 줄을 받습니다. 비공개 규칙을 쓰던 사용자는 아무것도 바꾸지 않아도 그대로 동작합니다.
+
+슬래시 명령이 아닌 중재자 줄(파일 경로·기본 문서)에는 **중재자가 띄울 리더를 위한 리더 규칙 줄**도 함께 실립니다. 중재자가 리더의 첫 메시지에 그 줄을 넣습니다.
 
 - 잘못된 프로필(JSON 오류, 모르는 버전, 깨진 정규식, 폴더 이름에 `/`나 `..`, 계약 종류를 별칭으로 덮어쓰기 등)은 **오류로 끝납니다.** 오타가 나도 조용히 기본 이름으로 쓰여 엉뚱한 파일이 생기는 일을 막습니다.
 - 모르는 키는 무시합니다.

@@ -12,6 +12,7 @@ const fs = require("fs");
 const os = require("os");
 const path = require("path");
 
+const PRIVATE_RULE = Object.freeze({ kind: "private" });
 const FILE = "agents.json";
 const VERSION = 1;
 const NAME_RE = /^[a-z][a-z0-9-]{0,23}$/; // 1-24 chars: lead-<name>-<n> must stay within hc's 32-char terminal name
@@ -285,29 +286,36 @@ function leaderName(template, taken) {
 // The text of the hc template file that starts the leader (frontmatter + body); hc types the body, a blank line and the task as the leader's first message. `command` is
 // the shell command line (see agent-launch.cjs). The framing is English; the role is the person's words, inserted as they are. The description is the marker that
 // lets the desk find its own files again (TEMPLATE_MARK).
-function hcTemplateText(template, command) {
+// `leaderRule` is prompts.cjs resolveLeaderRule's answer: "private" (the default here) keeps the private team texts; a "line" gives the generic text with that rule line.
+function hcTemplateText(template, command, leaderRule = PRIVATE_RULE) {
   const name = template.name;
+  const intro = leaderRule.kind === "private"
+    ? `You are a team leader started from the agent template @${name} by the user from a Herdr desk channel, mode 알아서해. This is Herdr. By default (style B) follow GLOBAL/AI/WORK_STYLE.md and create no sessions. Create every issue per GLOBAL/AI/ISSUE_SETUP_GUIDE.md (type, assignee, labels, milestone, project, dates, parent) and verify it with \`gh issue view <n> --json issueType,assignees,labels,milestone,projectItems\` before reporting.`
+    : `You are a team leader started from the agent template @${name} by the user from a Herdr desk channel (direct mode, no PO). This is Herdr. ${leaderRule.line}`;
   return [
     "---",
     `name: ${HC_FILE_PREFIX}${name}`,
     `description: ${TEMPLATE_MARK}${name} (#224)`,
     `command: ${command}`,
     "---",
-    `You are a team leader started from the agent template @${name} by the user from a Herdr desk channel, mode 알아서해. This is Herdr. By default (style B) follow GLOBAL/AI/WORK_STYLE.md and create no sessions. Create every issue per GLOBAL/AI/ISSUE_SETUP_GUIDE.md (type, assignee, labels, milestone, project, dates, parent) and verify it with \`gh issue view <n> --json issueType,assignees,labels,milestone,projectItems\` before reporting.`,
+    intro,
     "",
     `Role: ${template.role}`,
     "",
   ].join("\n");
 }
 // The task argument of `hc run` (hc puts it after the template body): the person's words as they are, then the channel.
-function taskText(task, channel) {
-  return `Request (original, not translated): ${task}\nChannel: ${channel.name ? `${channel.name} (${channel.id})` : channel.id}\nMode: direct (no PO). Start with leader-start.sh; report with herdr-team.sh report; reply to the user with herdr-team.sh say.`;
+function taskText(task, channel, leaderRule = PRIVATE_RULE) {
+  const head = `Request (original, not translated): ${task}\nChannel: ${channel.name ? `${channel.name} (${channel.id})` : channel.id}`;
+  if (leaderRule.kind === "private") return `${head}\nMode: direct (no PO). Start with leader-start.sh; report with herdr-team.sh report; reply to the user with herdr-team.sh say.`;
+  const writer = `node ${path.join(__dirname, "inbox-write.cjs")}`;
+  return `${head}\nMode: direct (no PO). Report to the desk with \`${writer} report --kind <start|done|decision|verify|stop> --title <title> --body <text>\`; reply to the user with \`${writer} say --text <text>\`.`;
 }
 // What starting a leader from `template` for `task` in `channel` needs: {name, session, model, effort, perm, env, labels, taskText} or {error}. Pure; throws nothing.
 // `taken` = names of the live leaders; `accountDir` = the config folder of template.account, resolved by the caller (CLAUDE_CONFIG_DIR is set only with both).
 function launchPlan(input) {
   try {
-    const { template, task, channel, taken, accountDir } = isObj(input) ? input : {};
+    const { template, task, channel, taken, accountDir, leaderRule } = isObj(input) ? input : {};
     if (!isObj(template) || !template.id || !template.name || !template.role || !template.model || !template.effort) return { error: "템플릿이 올바르지 않습니다" };
     const what = typeof task === "string" ? task.trim() : "";
     if (!what) return { error: NO_TASK };
@@ -321,7 +329,7 @@ function launchPlan(input) {
       perm: template.perm || null,
       env,
       labels: { role: "leader", "herdr.space": channel.space || "", channel: channel.id, template: template.id },
-      taskText: taskText(what, channel),
+      taskText: taskText(what, channel, isObj(leaderRule) ? leaderRule : PRIVATE_RULE),
     };
   } catch { return { error: "실행 계획을 만들지 못했습니다" }; }
 }

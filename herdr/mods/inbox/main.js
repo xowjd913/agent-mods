@@ -26,6 +26,7 @@ import { SpotifyCard, spotifyStyle } from "./spotifycard.js";
 import { settings, theme, exec, appHome, checking, window, run, hc, layout, terminals, panes, focused, setBadge, shared, layouts, setShared, props, openOverlay, closeOverlay, watchFolder, pickFiles, home, readTextFile, spaces, agents, machines } from "herdr";
 
 const HELPER = () => `${appHome()}/mods/inbox/inbox.cjs`;
+const PROMPTS = () => `${appHome()}/mods/inbox/prompts.cjs`; // #297: the line a new 중재자 gets ("/PO" when the private skill exists, else the bundled rules file)
 const ACCT = () => `${appHome()}/mods/inbox/claude-account.cjs`; // which Claude account a session runs on (#121); bundled by the installer
 const AGENTS = () => `${appHome()}/mods/inbox/agents.cjs`, LAUNCH = () => `${appHome()}/mods/inbox/agent-launch.cjs`; // #224: agent templates and their launch; bundled by the installer
 const ICON = (name) => `mods/workspace-chrome/${name}.svg`;
@@ -2646,7 +2647,7 @@ function handoffAsk(file) {
 function restartConfirm(decisions = 0, verifies = 0, hand = true) {
   const d = Math.max(0, Number(decisions) || 0), v = Math.max(0, Number(verifies) || 0);
   const wait = d + v ? `결정 대기 ${d}건 · 확인 대기 ${v}건이 있습니다(새로 시작해도 리더 쪽 대기는 그대로입니다).` : "결정·확인 대기는 없습니다.";
-  const what = hand ? "중재자에게 인수인계 노트를 쓰게 한 뒤 대화를 비우고(/clear) /PO로 다시 시작합니다." : "중재자의 대화를 비우고(/clear) /PO로 다시 시작합니다(대화 기록은 채널에 남습니다).";
+  const what = hand ? "중재자에게 인수인계 노트를 쓰게 한 뒤 대화를 비우고(/clear) 시작 줄로 다시 시작합니다." : "중재자의 대화를 비우고(/clear) 시작 줄로 다시 시작합니다(대화 기록은 채널에 남습니다).";
   return `${what} 중재자 입력칸은 비어 있어야 합니다(남은 글이 있으면 함께 보내집니다). ${wait}`;
 }
 // The steps for the room (four with the handoff note, `hand`, else two): `n` done, `fail` = the step at index n failed (so it shows as stopped).
@@ -2816,8 +2817,8 @@ function restartClaudeConfirm({ status = "", decisions = 0, verifies = 0, remote
   const busy = String(status ?? "").trim().toLowerCase() === "working" ? "중재자가 지금 일하는 중입니다 — 하던 작업은 먼저 멈춘(Esc) 뒤에 새로 시작합니다. " : "";
   const wait = d + v ? `결정 대기 ${d}건 · 확인 대기 ${v}건이 있습니다(새로 시작해도 리더 쪽 대기는 그대로입니다).` : "결정·확인 대기는 없습니다.";
   const rc = remote ? "원격 연결(Remote Control)이 켜져 있어 다시 켭니다." : "";
-  if (gone) return `Claude가 꺼진 이 터미널에서 Claude를 새로 실행한 뒤 /PO를 보냅니다. 이 방의 대화 기록은 그대로 두고 "새 세션 시작" 구분선 아래로 이어집니다. 역할 라벨(role=po)은 그대로 남습니다. ${rc ? `${rc} ` : ""}입력칸에 쓰던 글은 사라집니다. ${wait}`;
-  return `${busy}이 터미널의 Claude를 종료(/exit)하고, 같은 터미널에서 Claude를 새로 실행한 뒤 /PO를 보냅니다. 지금 대화는 이어지지 않고 새 대화로 시작합니다(맥락을 비우는 용도). 역할 라벨(role=po)은 그대로 남습니다. ${rc ? `${rc} ` : ""}입력칸에 쓰던 글은 사라집니다. ${wait}`;
+  if (gone) return `Claude가 꺼진 이 터미널에서 Claude를 새로 실행한 뒤 중재자 시작 줄을 보냅니다. 이 방의 대화 기록은 그대로 두고 "새 세션 시작" 구분선 아래로 이어집니다. 역할 라벨(role=po)은 그대로 남습니다. ${rc ? `${rc} ` : ""}입력칸에 쓰던 글은 사라집니다. ${wait}`;
+  return `${busy}이 터미널의 Claude를 종료(/exit)하고, 같은 터미널에서 Claude를 새로 실행한 뒤 중재자 시작 줄을 보냅니다. 지금 대화는 이어지지 않고 새 대화로 시작합니다(맥락을 비우는 용도). 역할 라벨(role=po)은 그대로 남습니다. ${rc ? `${rc} ` : ""}입력칸에 쓰던 글은 사라집니다. ${wait}`;
 }
 // The mediator (this terminal, role=po) runs on this model and effort; it follows agent-playbook MODEL_ASSIGNMENT (PO/mediator row). Keep it equal to MEDIATOR_CLAUDE in newspace.js
 // (a test checks that); a model change is one edit in each. Without these flags the app's claude would start on the account default model.
@@ -2846,10 +2847,10 @@ function claudeAcctDir(stdout, home) {
   }
   return null;
 }
-// The steps of the strip: Claude 종료 -> 새로 실행 -> (remote only) 원격 연결 확인 -> 중재자 시작(/PO). `n` done, `fail` = step n failed. Same shape as restartSteps.
+// The steps of the strip: Claude 종료 -> 새로 실행 -> (remote only) 원격 연결 확인 -> 중재자 시작. `n` done, `fail` = step n failed. Same shape as restartSteps.
 // `unsure` (remote only): the run went on, but the remote step could not be confirmed (it shows as failed although the later step ran).
 function restartClaudeSteps(n = 0, fail = false, remote = false, unsure = false) {
-  const labels = remote ? ["Claude 종료", "새로 실행", "원격 연결 확인", "중재자 시작(/PO)"] : ["Claude 종료", "새로 실행", "중재자 시작(/PO)"];
+  const labels = remote ? ["Claude 종료", "새로 실행", "원격 연결 확인", "중재자 시작"] : ["Claude 종료", "새로 실행", "중재자 시작"];
   const k = Math.max(0, Math.min(labels.length, Number(n) || 0));
   return labels.map((label, i) => ({ label, state: remote && unsure && i === 2 ? "fail" : i < k ? "done" : i === k ? (fail ? "fail" : "active") : "todo" }));
 }
@@ -6338,6 +6339,16 @@ export default class Inbox extends View {
         .child(this.button(t, "pp-reread", "다시 읽기", (c) => { this.prompt = null; this.promptBusy = false; c.notify(); }, { tip: soloWords("중재자 화면을 다시 읽습니다") })));
   }
 
+  // #297: the first line of a new 중재자. Falls back to "/PO" (today's behavior) when the helper cannot answer.
+  async medLine() {
+    try {
+      const r = await exec("node", [PROMPTS(), "mediator"], { timeout: 5000 });
+      const j = JSON.parse(String(r?.stdout ?? "").trim().split("\n").pop());
+      if (typeof j?.line === "string" && j.line.trim()) return j.line.trim();
+    } catch {}
+    return "/PO";
+  }
+
   // ---- "중재자 새로 시작" (per room): /clear, then /PO (#226: a channel's 중재자). A legacy /PO hub (`hand`) first gets a handoff note request and the run
   // waits for the note. State per room in this.rs[room] =
   // {phase: confirm | run | timeout | fail | done, hand, n (steps done, see restartSteps), gen, po, id, since (ms the request went in), path, note {text, ms}, quiet, why}.
@@ -6481,18 +6492,19 @@ export default class Inbox extends View {
       if (!alive()) return;
       const st = restartClearState(clr.turn, term);
       if (st === "done") break;
-      if (st === "gone") { this.restartFail(room, g, "/clear를 보낸 뒤 중재자 터미널이 실행 중이 아니라 /PO를 보내지 않았습니다", cx); return; }
-      if (Date.now() - t0 >= RESTART_CLEAR_MS) { this.diag(`restart /clear not confirmed: sent turn ${clr.turn}, now ${JSON.stringify(term)}`); this.restartFail(room, g, "/clear가 끝났는지 확인하지 못해 /PO를 보내지 않았습니다", cx); return; }
+      if (st === "gone") { this.restartFail(room, g, "/clear를 보낸 뒤 중재자 터미널이 실행 중이 아니라 시작 줄을 보내지 않았습니다", cx); return; }
+      if (Date.now() - t0 >= RESTART_CLEAR_MS) { this.diag(`restart /clear not confirmed: sent turn ${clr.turn}, now ${JSON.stringify(term)}`); this.restartFail(room, g, "/clear가 끝났는지 확인하지 못해 시작 줄을 보내지 않았습니다", cx); return; }
     }
     // /clear fires no UserPromptSubmit: any new "me" record since the send means it went to the model as text (a draft glued to it, or no command at all).
-    if (restartClearCheck(await this.poMe(id), clr.at) === "text") { this.diag(`restart: /clear reached the model as text (po ${po})`); this.restartFail(room, g, "/clear가 명령이 아니라 글로 중재자에게 들어간 것 같아 /PO를 보내지 않았습니다. 중재자 입력칸을 비운 뒤 다시 눌러 주세요", cx); return; }
+    if (restartClearCheck(await this.poMe(id), clr.at) === "text") { this.diag(`restart: /clear reached the model as text (po ${po})`); this.restartFail(room, g, "/clear가 명령이 아니라 글로 중재자에게 들어간 것 같아 시작 줄을 보내지 않았습니다. 중재자 입력칸을 비운 뒤 다시 눌러 주세요", cx); return; }
     if (!alive()) return;
     this.restartSet(room, g, { n: base + 1 }, cx);
-    const fin = await this.sendLine(po, "/PO", alive, room);
+    const mline = await this.medLine();
+    const fin = await this.sendLine(po, mline, alive, room);
     if (!alive()) return;
-    if (!fin.ok) { this.restartFail(room, g, `/PO를 보내지 못했습니다(${fin.why})`, cx); return; }
+    if (!fin.ok) { this.restartFail(room, g, `시작 줄을 보내지 못했습니다(${fin.why})`, cx); return; }
     // Report only (no step depends on it): did the hook see the /PO line?
-    try { await this.sleepOn(cx, 1500); this.diag(`restart /PO record: ${restartSubmitCheck(await this.poMe(id), fin.at, "/PO")}`); } catch {}
+    try { await this.sleepOn(cx, 1500); this.diag(`restart /PO record: ${restartSubmitCheck(await this.poMe(id), fin.at, mline)}`); } catch {}
     this.restartSet(room, g, { n: base + 2, phase: "done" }, cx);
     this.say("중재자를 새로 시작했습니다.");
   }
@@ -6562,11 +6574,11 @@ export default class Inbox extends View {
     }
     const k = this.restartCtx(v);
     if (!k || (!k.po && k.offRoom) || k.r || k.cr) return [];
-    const out = [icon("cr-open", "power", "Claude 새로 시작", "중재자 터미널의 Claude를 끄고 다시 실행한 뒤 /PO", "같은 터미널에서 새 대화로 다시 켭니다(맥락이 꼬였거나 커졌을 때, Claude가 꺼졌을 때. 역할 라벨·원격 연결 유지)", k.cwhy, (c) => this.claudeOpen(k.room, c), k.gone)];
+    const out = [icon("cr-open", "power", "Claude 새로 시작", "중재자 터미널의 Claude를 끄고 다시 실행한 뒤 중재자 시작 줄 보내기", "같은 터미널에서 새 대화로 다시 켭니다(맥락이 꼬였거나 커졌을 때, Claude가 꺼졌을 때. 역할 라벨·원격 연결 유지)", k.cwhy, (c) => this.claudeOpen(k.room, c), k.gone)];
     // #233: 터미널 보기 beside it, shown whenever it is; with no 중재자 terminal it is dim and does nothing
     out.push(icon("cr-term", "terminal", "터미널 보기", "중재자 터미널", "이 중재자 터미널의 화면 끝을 여기서 봅니다(보기만 합니다). /cost 같은 명령의 결과나 창이 떠 있는지 확인할 때 씁니다", k.po ? "" : "이 방의 중재자 터미널이 지금 없습니다", (c) => this.tpOpen(k.room, k.po, c)));
     const rsTip = k.hand ? "먼저 중재자에게 인수인계 노트를 쓰게 합니다. Claude는 끄지 않습니다" : "Claude는 끄지 않고 대화만 비웁니다(대화 기록은 채널에 남습니다)";
-    if (!k.gone) out.push(icon("rs-open", "eraser", "중재자 새로 시작", "중재자의 대화를 지움: /clear 뒤 /PO", rsTip, k.why, (c) => this.restartOpen(k.room, c, k.hand))); // #192: none in a gone room (no Claude to restart)
+    if (!k.gone) out.push(icon("rs-open", "eraser", "중재자 새로 시작", "중재자의 대화를 지움: /clear 뒤 시작 줄", rsTip, k.why, (c) => this.restartOpen(k.room, c, k.hand))); // #192: none in a gone room (no Claude to restart)
     return out;
   }
   restartRow(t, v, cx) {
@@ -6584,7 +6596,7 @@ export default class Inbox extends View {
       return box()
         .child(div().min_w(0).text_size(fz(11.5)).text_color(t.foreground).child(restartConfirm(waiting("decision"), waiting("verify"), r.hand)))
         .child(h_flex().min_w(0).gap(6).items_center().flex_wrap()
-          .child(this.button(t, "rs-go", "새로 시작", (c) => this.restartRun(room, po, room, c, r.hand), { primary: true, disabled: why, tip: r.hand ? "노트를 요청하고, 노트가 생기면 /clear 와 /PO 를 차례로 보냅니다" : "/clear 와 /PO 를 차례로 보냅니다" }))
+          .child(this.button(t, "rs-go", "새로 시작", (c) => this.restartRun(room, po, room, c, r.hand), { primary: true, disabled: why, tip: r.hand ? "노트를 요청하고, 노트가 생기면 /clear 와 시작 줄을 차례로 보냅니다" : "/clear 와 시작 줄을 차례로 보냅니다" }))
           .child(this.button(t, "rs-cancel", "취소", (c) => this.restartClose(room, c)))
           .when(Boolean(why), (el) => el.child(div().min_w(0).text_size(fz(10.5)).text_color(t.blocked).child(why))));
     }
@@ -6597,7 +6609,7 @@ export default class Inbox extends View {
       .when(r.phase === "timeout", (el) => el.child(div().min_w(0).text_size(fz(11)).text_color(t.blocked).child("노트가 제때 만들어지지 않았습니다. 아무것도 비우지 않았습니다.")))
       .when(r.phase === "fail", (el) => el.child(div().min_w(0).text_size(fz(11)).text_color(t.blocked).child(r.why)))
       .when(r.phase === "done", (el) => el.child(div().min_w(0).text_size(fz(11)).text_color(t.working).child(r.hand ? "중재자를 새로 시작했습니다. 노트는 위에 남겨 두었습니다." : "중재자를 새로 시작했습니다.")))
-      .when(r.phase === "run" || r.phase === "clear", (el) => el.child(div().min_w(0).text_size(fz(10.5)).text_color(t.dim).child(!r.hand ? "대화를 비운 뒤 /PO를 보냅니다…" : r.n < 2 ? "노트가 생길 때까지 기다리는 중입니다(최대 5분)…" : "중재자가 끝나기를 기다린 뒤 대화를 비웁니다…")))
+      .when(r.phase === "run" || r.phase === "clear", (el) => el.child(div().min_w(0).text_size(fz(10.5)).text_color(t.dim).child(!r.hand ? "대화를 비운 뒤 시작 줄을 보냅니다…" : r.n < 2 ? "노트가 생길 때까지 기다리는 중입니다(최대 5분)…" : "중재자가 끝나기를 기다린 뒤 대화를 비웁니다…")))
       .child(h_flex().min_w(0).gap(6).items_center().flex_wrap()
         .when(r.phase === "timeout", (el) => el.child(this.button(t, "rs-retry", "다시", (c) => this.restartRun(room, po, room, c, r.hand), { primary: true, disabled: why && !running ? why : "", tip: "노트를 다시 요청합니다" })))
         .child(this.button(t, "rs-close", r.phase === "run" || r.phase === "clear" || r.phase === "timeout" ? "취소" : "닫기", (c) => this.restartClose(room, c), { tip: r.phase === "run" || r.phase === "clear" ? "기다리기를 멈춥니다(이미 보낸 요청은 그대로입니다)" : "" })));
@@ -6713,9 +6725,9 @@ export default class Inbox extends View {
     if (!ready) {
       const last = await this.claudeTerm(po);
       if (!alive()) return;
-      if (last && last.status === "blocked") { this.diag("claude fresh start: new claude waits on a question"); fail("새로 실행한 Claude가 터미널에서 질문을 하고 있습니다(폴더 신뢰 확인 등). 터미널에서 답한 뒤 /PO를 직접 입력하세요"); return; }
+      if (last && last.status === "blocked") { this.diag("claude fresh start: new claude waits on a question"); fail("새로 실행한 Claude가 터미널에서 질문을 하고 있습니다(폴더 신뢰 확인 등). 터미널에서 답한 뒤 중재자 시작 줄을 직접 입력하세요"); return; }
       this.diag("claude fresh start: new claude not ready");
-      fail("새로 실행한 Claude가 준비되지 않아 /PO를 보내지 않았습니다. 터미널을 확인한 뒤 /PO를 직접 입력하세요");
+      fail("새로 실행한 Claude가 준비되지 않아 시작 줄을 보내지 않았습니다. 터미널을 확인한 뒤 중재자 시작 줄을 직접 입력하세요");
       return;
     }
     if (!this.claudeSet(room, g, { n: 2 }, cx)) return;
@@ -6745,13 +6757,14 @@ export default class Inbox extends View {
     } else await this.sleepOn(cx, 800); // the new claude draws its input box
     if (!alive()) return;
     // 6. /PO is a user-only skill: it goes in as typed text (sendLine), like the PO 새로 시작.
-    const fin = await this.sendLine(po, "/PO", alive, room);
+    const mline = await this.medLine();
+    const fin = await this.sendLine(po, mline, alive, room);
     if (!alive()) return;
-    if (!fin.ok) { fail(`/PO를 보내지 못했습니다(${fin.why}). Claude는 이미 새로 실행되어 있으니 터미널에서 /PO를 직접 입력하세요`); return; }
+    if (!fin.ok) { fail(`시작 줄을 보내지 못했습니다(${fin.why}). Claude는 이미 새로 실행되어 있으니 터미널에서 중재자 시작 줄을 직접 입력하세요`); return; }
     // Report only (no step depends on it): did the hook see the /PO line?
-    try { await this.sleepOn(cx, 1500); this.diag(`claude fresh start /PO record: ${restartSubmitCheck(await this.poMe(room), fin.at, "/PO")}`); } catch {}
+    try { await this.sleepOn(cx, 1500); this.diag(`claude fresh start /PO record: ${restartSubmitCheck(await this.poMe(room), fin.at, mline)}`); } catch {}
     this.claudeSet(room, g, { n: remote ? 4 : 3, phase: "done", unsure }, cx);
-    this.say(unsure ? "Claude를 새 대화로 시작했습니다(/PO 전달됨). 원격 연결이 켜졌는지는 확인하지 못했습니다." : `Claude를 새 대화로 시작했습니다(/PO 전달됨${remote ? ", 원격 연결 켜짐" : ""}).`);
+    this.say(unsure ? "Claude를 새 대화로 시작했습니다(시작 줄 전달됨). 원격 연결이 켜졌는지는 확인하지 못했습니다." : `Claude를 새 대화로 시작했습니다(시작 줄 전달됨${remote ? ", 원격 연결 켜짐" : ""}).`);
   }
   // The strip above the chat box during a Claude fresh start: the confirm line, the steps of the run and its result.
   claudeRow(t, room, po, cr, { st, cwhy, gone, decisions, verifies }) {
@@ -6760,7 +6773,7 @@ export default class Inbox extends View {
       return box()
         .child(div().min_w(0).text_size(fz(11.5)).text_color(t.foreground).child(restartClaudeConfirm({ status: st, decisions, verifies, remote: remoteRooms(this.rc).has(room), gone })))
         .child(h_flex().min_w(0).gap(6).items_center().flex_wrap()
-          .child(this.button(t, "cr-go", "새로 시작", (c) => this.claudeRun(room, po, c), { primary: true, disabled: cwhy, tip: "Claude를 종료(/exit)하고 같은 터미널에서 새 대화로 다시 실행한 뒤 /PO를 보냅니다" }))
+          .child(this.button(t, "cr-go", "새로 시작", (c) => this.claudeRun(room, po, c), { primary: true, disabled: cwhy, tip: "Claude를 종료(/exit)하고 같은 터미널에서 새 대화로 다시 실행한 뒤 시작 줄을 보냅니다" }))
           .child(this.button(t, "cr-cancel", "취소", (c) => this.claudeClose(room, c)))
           .when(Boolean(cwhy), (el) => el.child(div().min_w(0).text_size(fz(10.5)).text_color(t.blocked).child(cwhy))));
     }
@@ -6771,7 +6784,7 @@ export default class Inbox extends View {
         .children(restartClaudeSteps(cr.n, cr.phase === "fail", cr.remote, cr.unsure === true).map((s, i) => div().id(`cr-step-${i}`).flex_none().text_size(fz(11)).text_color(color(s.state)).child(`${mark(s.state)} ${s.label}`))))
       .when(cr.phase === "run", (el) => el.child(div().min_w(0).text_size(fz(10.5)).text_color(t.dim).child("Claude를 종료하고 새 대화로 다시 실행하는 중입니다…")))
       .when(cr.phase === "fail", (el) => el.child(div().min_w(0).text_size(fz(11)).text_color(t.blocked).child(cr.why)))
-      .when(cr.phase === "done", (el) => el.child(div().min_w(0).text_size(fz(11)).text_color(cr.unsure ? t.blocked : t.working).child(cr.unsure ? "Claude를 새 대화로 시작했습니다(/PO 전달됨). 원격 연결이 켜졌는지는 확인하지 못했습니다 — 터미널에서 확인하세요." : "Claude를 새 대화로 시작했습니다(/PO 전달됨)")))
+      .when(cr.phase === "done", (el) => el.child(div().min_w(0).text_size(fz(11)).text_color(cr.unsure ? t.blocked : t.working).child(cr.unsure ? "Claude를 새 대화로 시작했습니다(시작 줄 전달됨). 원격 연결이 켜졌는지는 확인하지 못했습니다 — 터미널에서 확인하세요." : "Claude를 새 대화로 시작했습니다(시작 줄 전달됨)")))
       .when(cr.phase !== "run", (el) => el.child(h_flex().min_w(0).gap(6).items_center().child(this.button(t, "cr-close", "닫기", (c) => this.claudeClose(room, c)))));
   }
   // "혼자 모드 켜기": the same flag file as `install.cjs hook --solo` (written by the helper: the desk cannot write files). It does not install the hook itself.
@@ -7953,7 +7966,7 @@ export default class Inbox extends View {
     if (this.pickingSpace) return;
     this.pickingSpace = true;
     try {
-      const args = newSpaceArgs(await exec("osascript", PICK_FOLDER, { timeout: 600000 }));
+      const args = newSpaceArgs(await exec("osascript", PICK_FOLDER, { timeout: 600000 }), await this.medLine());
       if (args) run("space.new", withAccount(args, await this.acctDirFor(args.folder)));
     } catch (e) { this.diag(`new space failed: ${cutHead(String(e?.message ?? e), 160)}`); }
     finally { this.pickingSpace = false; }
@@ -7964,7 +7977,7 @@ export default class Inbox extends View {
     if (this.pickingSpace) return;
     this.pickingSpace = true;
     try {
-      const args = reopenSpaceArgs(this.roomFolders.get(room)) ?? newSpaceArgs(await exec("osascript", PICK_FOLDER, { timeout: 600000 }));
+      const args = reopenSpaceArgs(this.roomFolders.get(room), await this.medLine()) ?? newSpaceArgs(await exec("osascript", PICK_FOLDER, { timeout: 600000 }), await this.medLine());
       if (args) run("space.new", withAccount(args, await this.acctDirFor(args.folder)));
     } catch (e) { this.diag(`reopen space failed: ${cutHead(String(e?.message ?? e), 160)}`); }
     finally { this.pickingSpace = false; }
@@ -9334,8 +9347,9 @@ export default class Inbox extends View {
       return last?.status === "blocked" ? "Claude가 터미널에서 질문을 하고 있습니다(폴더 신뢰 확인 등). 답한 뒤 다시 누르세요" : "Claude가 준비되지 않았습니다. 터미널을 확인한 뒤 다시 누르세요";
     }
     await this.sleepOn(cx, 800); // the new claude draws its input box
-    const fin = await this.sendLine(po, "/PO", () => true, "");
-    if (!fin.ok) return `/PO를 보내지 못했습니다(${fin.why}). 터미널에서 /PO를 입력한 뒤 다시 누르세요`;
+    const mline = await this.medLine();
+    const fin = await this.sendLine(po, mline, () => true, "");
+    if (!fin.ok) return `시작 줄을 보내지 못했습니다(${fin.why}). 터미널에서 시작 줄을 입력한 뒤 다시 누르세요`;
     // 4. Bind: channels.json gets the po (the helper refuses an id another channel took); the channel then shows the room.
     let out = {};
     try { const r = await exec("node", [HELPER(), "channel-edit", ch.id, JSON.stringify({ po: id })], { timeout: 8000 }); out = JSON.parse(r.stdout || "{}"); } catch (e) { out = { error: cutHead(String(e?.message ?? e), 100) }; }
@@ -9343,7 +9357,7 @@ export default class Inbox extends View {
     this.noteReq?.("channel");
     if (!out.channel) return `중재자는 켜졌지만 채널에 연결하지 못했습니다(${out.error || "알 수 없는 오류"}). 다시 누르면 이어서 연결합니다`;
     this.diag(`mediator start: bound ${id} to channel ${ch.id}`);
-    this.say("중재자를 켰습니다. /PO를 보냈고 이 채널에 연결했습니다.");
+    this.say("중재자를 켰습니다. 시작 줄을 보냈고 이 채널에 연결했습니다.");
     try { if (this.nav.channel === ch.id) this.pickPo(id, cx); this.load(cx); } catch {}
     // 5. The label watch (the run, and so this.med, lasts until it ends). A closed window ends it quietly: the mediator is bound already.
     try { await this.medWatch(ch, id, po, cx); } catch (e) { this.diag(`mediator watch: stopped (${cutHead(String(e?.message ?? e), 80)})`); }

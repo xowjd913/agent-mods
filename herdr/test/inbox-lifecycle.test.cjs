@@ -171,7 +171,7 @@ test("main.js wiring: closed off room gets the 새 세션 시작 row; a gone roo
   assert.match(row, /폴더: \$\{name\}에서 새로 엽니다/);
   const reopen = MAIN.slice(MAIN.indexOf("  async reopenSpace(room) {"), MAIN.indexOf("  // The button at the top of the room list"));
   assert.match(reopen, /if \(this\.pickingSpace\) return;/);
-  assert.match(reopen, /reopenSpaceArgs\(this\.roomFolders\.get\(room\)\) \?\? newSpaceArgs\(await exec\("osascript", PICK_FOLDER/);
+  assert.match(reopen, /reopenSpaceArgs\(this\.roomFolders\.get\(room\), await this\.medLine\(\)\) \?\? newSpaceArgs\(await exec\("osascript", PICK_FOLDER/);
   assert.match(reopen, /run\("space\.new", withAccount\(args, await this\.acctDirFor\(args\.folder\)\)\)/); // #206: the folder's account rule
   const fresh = MAIN.slice(MAIN.indexOf("  async newSpace() {"), MAIN.indexOf("  // #192: \"새 세션 시작\" of a closed off room"));
   assert.match(fresh, /run\("space\.new", withAccount\(args, await this\.acctDirFor\(args\.folder\)\)\)/);

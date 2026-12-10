@@ -142,8 +142,8 @@ test("main.js: the button is wired (mediatorBlock, medRun), the po is bound thro
   assert.match(MAIN, /"중재자를 켜는 중…"/);
   const flow = MAIN.slice(MAIN.indexOf("async medFlow("), MAIN.indexOf("// On load (the UI mode only)"));
   assert.ok(flow.indexOf("mediatorRunArgs(") > 0 && flow.indexOf("restartClaudeLine(") > flow.indexOf("mediatorRunArgs("));
-  assert.ok(flow.indexOf('sendLine(po, "/PO"') > flow.indexOf("restartClaudeLine("));
-  assert.ok(flow.indexOf('"channel-edit", ch.id, JSON.stringify({ po: id })') > flow.indexOf('sendLine(po, "/PO"'));
+  assert.ok(flow.indexOf("this.medLine()") > flow.indexOf("restartClaudeLine("));
+  assert.ok(flow.indexOf('"channel-edit", ch.id, JSON.stringify({ po: id })') > flow.indexOf("this.medLine()"));
   assert.ok(!/hc\(\["(run|label)"/.test(MAIN.replace(/hc\(mediatorRunArgs/g, "")));
   const mig = MAIN.slice(MAIN.indexOf("  chMigrate(cx) {"), MAIN.indexOf("// ---- parts"));
   assert.match(mig, /starting\.has\(x\.id\)/);

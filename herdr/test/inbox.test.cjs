@@ -2375,7 +2375,7 @@ test("handoffAsk: 표식으로 시작하고 노트 경로를 담는다(영어 �
 test("restartConfirm: 무엇이 일어나는지와 결정·확인 대기 수를 함께 보여 준다", () => {
   const c = I.restartConfirm(2, 1);
   assert.match(c, /\/clear/);
-  assert.match(c, /\/PO/);
+  assert.match(c, /\시작 줄/);
   assert.match(c, /결정 대기 2건/);
   assert.match(c, /확인 대기 1건/);
   assert.doesNotMatch(I.restartConfirm(0, 0), /대기 0건/);
@@ -2432,8 +2432,8 @@ test("main.js: PO 새로 시작 배선 — 방별 상태, 버튼은 막힌 이�
   const tl = src.slice(src.indexOf("  async sendLine("), src.indexOf("  // 새로 시작 / 다시"));
   assert.doesNotMatch(tl, /setShared|putShared|record\(/);
   const fl = src.slice(src.indexOf("  async restartFlow("), src.indexOf("  // The strip above the chat box"));
-  assert.ok(fl.indexOf("restartClearState(") < fl.indexOf('"/PO"'));
-  assert.match(fl, /\/PO를 보내지 않았습니다/);
+  assert.ok(fl.indexOf("restartClearState(") < fl.indexOf("this.medLine()"));
+  assert.match(fl, /시작 줄을 보내지 않았습니다/);
   assert.match(fl, /act === "timeout"/);
   // no callback chain after an await: no .then(, and the click's c is only used by restartRun before its spawn
   const rr = src.slice(src.indexOf("  sleepOn("), src.indexOf("  // The strip above the chat box"));
@@ -2646,7 +2646,7 @@ const restartWorld = ({ clearWorks = true, cols = 2, glue = "", noRecs = false, 
     },
   });
   const self = {
-    rs: new Map(), ss: new Map(), rgen: 0,
+    rs: new Map(), ss: new Map(), rgen: 0, medLine: async () => "/PO", // #297: the start line (prompts.cjs answers "/PO" with the private skill)
     liveTerms: () => [{ address: "t9", status: po.status }], isBlocked: () => po.status === "blocked",
     say: (m) => log.says.push(m), diag: (m) => log.diag.push(m),
   };
@@ -2902,7 +2902,7 @@ test("새로 시작: 재시작 길(sendLine·restartFlow)은 화면 읽기·클�
   }
   assert.match(flow, /hc\(\["send", "--json", "--", po, text\]\)/);
   assert.ok(!/"--if"/.test(flow), "no --if: it refuses a PO that is 'done'");
-  assert.ok(flow.indexOf("restartClearState(clr.turn") < flow.indexOf('sendLine(po, "/PO"'), "/PO only after the clear signal");
+  assert.ok(flow.indexOf("restartClearState(clr.turn") < flow.indexOf("this.medLine()"), "/PO only after the clear signal");
 });
 
 test("restartDraft: 이 방에 데스크가 붙여 넣기만 한 글(held/noenter)이 10분 안에 있으면 새로 시작을 막는다(hc send는 입력칸을 비우지 않는다)", () => {

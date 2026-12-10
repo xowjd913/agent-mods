@@ -111,7 +111,7 @@ if (a[0] === "run") {
   const env = { ...process.env, HC_TERMINAL_ID: "w9.t9", HC_BIN: w.bin, HC_TEMPLATES_DIR: w.tdir, FAKE_CALLS: w.calls, ...over };
   delete env.XDG_CONFIG_HOME;
   w.env = env;
-  w.opts = { dir: w.dir, env, home: w.home };
+  w.opts = { dir: w.dir, env, home: w.home, leaderRule: { kind: "private" } };
   w.tpl = (o = {}) => { const r = A.saveTemplate(w.dir, { name: "dev", role: "코드를 짠다", model: "opus", effort: "high", ...o }); assert.equal(r.ok, true, r.error); return r.item; };
   w.callsOf = (cmd) => (fs.existsSync(w.calls) ? fs.readFileSync(w.calls, "utf8").trim().split("\n").filter(Boolean).map((l) => JSON.parse(l)) : []).filter((c) => c[0] === cmd);
   return w;
