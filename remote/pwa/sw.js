@@ -1,6 +1,6 @@
 // Service worker: caches the app shell so the page opens offline (Add to Home Screen), and shows report notifications.
 // WebSockets and the relay's /vapid answer are never cached.
-const CACHE = "herdr-remote-v46";
+const CACHE = "herdr-remote-v47";
 const SHELL = ["./", "index.html", "app.js", "crypto.js", "chat.js", "style.css", "manifest.json", "icon.svg", "icon-180.png", "icon-192.png", "icon-512.png", "icon-maskable-512.png", "badge-96.png"];
 self.addEventListener("install", (e) => { e.waitUntil(caches.open(CACHE).then((c) => c.addAll(SHELL)).then(() => self.skipWaiting())); });
 self.addEventListener("activate", (e) => { e.waitUntil(caches.keys().then((ks) => Promise.all(ks.filter((k) => k !== CACHE).map((k) => caches.delete(k)))).then(() => self.clients.claim())); });
@@ -31,13 +31,22 @@ async function openPush(text) {
   return null;
 }
 const VIEW = (v) => (v?.type === "lead" && typeof v.name === "string" && v.name ? { type: "lead", name: v.name.slice(0, 64) } : v?.type === "chan" && typeof v.id === "string" && v.id ? { type: "chan", id: v.id.slice(0, 64) } : null);
+// Notifications of desk r whose conversation was read since they came (rd {<leader>: ms}) are closed; one without a time counts as old.
+async function closeRead(r, rd) {
+  for (const n of await self.registration.getNotifications()) {
+    const d = n.data, at = Number(d?.ts) || n.timestamp || 0, v = d?.go?.type === "lead" ? Number(rd[d.go.name]) : NaN;
+    if (d?.r === r && Number.isFinite(v) && v >= at) n.close();
+  }
+}
+self.addEventListener("message", (e) => { const m = e.data; if (m?.t === "read" && typeof m.r === "string" && m.rd && typeof m.rd === "object") e.waitUntil(closeRead(m.r, m.rd).catch(() => {})); });
 self.addEventListener("push", (e) => {
   e.waitUntil((async () => {
     let x = null;
     try { if (e.data) x = await openPush(e.data.text()); } catch {}
     const n = x?.n, go = VIEW(n?.go);
     const opts = { body: n ? String(n.b ?? "").slice(0, 200) : "확인이 필요한 보고가 있습니다", tag: go ? `herdr:${x.r}:${go.type}:${go.name ?? go.id}` : "herdr-report", renotify: true, icon: "icon-192.png", badge: "badge-96.png", data: x ? { r: x.r, go } : null };
-    if (Number.isFinite(n?.ts)) opts.timestamp = n.ts;
+    if (Number.isFinite(n?.ts)) { opts.timestamp = n.ts; if (opts.data) opts.data.ts = n.ts; }
+    if (x && n?.rd && typeof n.rd === "object") await closeRead(x.r, n.rd).catch(() => {});
     return self.registration.showNotification(typeof n?.t === "string" && n.t ? n.t.slice(0, 80) : "Herdr", opts);
   })());
 });

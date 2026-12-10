@@ -378,6 +378,13 @@ test("crypto + bridge: the push preview is sealed apart from frames; noteOf name
   const f = JSON.parse(await desk.seal({ t: "rec" }, { notify: true, note: p }));
   assert.equal(f.p, p);
   assert.equal(JSON.parse(await desk.seal({ t: "rec" }, { note: p })).p, undefined); // only with a push
+  // rd: the newest leader read marks, for the service worker to close read notifications; the worst case still fits the relay's NOTE_MAX
+  const seen = { "ch:c1": 99, "ag:lead-a": 50, "ag:lead-b": 70, ...Object.fromEntries(Array.from({ length: 12 }, (_, i) => [`ag:l${i}`, i])) };
+  assert.deepEqual(bridge.readMarks(seen), { "lead-b": 70, "lead-a": 50, l11: 11, l10: 10, l9: 9, l8: 8, l7: 7, l6: 6 });
+  assert.equal(bridge.noteOf({ agent: "lead-a", rec: { kind: "stop", ts: "" } }).rd, undefined);
+  const big = Object.fromEntries(Array.from({ length: 12 }, (_, i) => [`ag:${String(i).padEnd(64, "x")}`, 1.7e12 + i]));
+  const worst = bridge.noteOf({ agent: "lead-" + "x".repeat(59), rec: { kind: "verify", ts: "", body: "가".repeat(300) } }, { ["lead-" + "x".repeat(59)]: "나".repeat(80) }, big);
+  assert.ok((await c.sealNote(key, worst)).length <= 2048);
 });
 
 test("vapid-keys tool: writes 0600, prints only the public key, refuses to overwrite", () => {
