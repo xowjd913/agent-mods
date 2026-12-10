@@ -717,6 +717,162 @@ function rememberEnter(refs, id, res, now = Date.now()) {
   for (const [k, v] of refs) if (refs.size > ENTER_REFS || !(now - v.at <= desk().ENTER_TTL_MS)) refs.delete(k); else break;
 }
 
+// ---- PR review on the phone (#324) ---------------------------------------------------------------------------------------------------
+// {t:"pr", id, n, repo?, agent?} -> `gh pr view` + `gh pr diff` of that PR, the diff split per file and capped, in frames under BATCH_BYTES
+// ({t:"pr", id, ok, i, parts, pr (frame 0), files:[{path, add, del, patch, cut}]}); one frame {ok:false, msg} when it cannot be read.
+// No repo: the leader's own checkout says it (its terminal's cwd -> `git remote get-url origin`), so a bare "PR #12" in a report still opens.
+const SAFE_REPO = /^[A-Za-z0-9-]+\/[A-Za-z0-9._-]+$/;
+const okRepo = (r) => SAFE_REPO.test(String(r ?? "")) && !/\/\.+$/.test(String(r)); // "owner/.." would be a path, not a repo
+const PR_FIELDS = "number,title,state,url,headRefName,baseRefName,additions,deletions,changedFiles,mergeable,statusCheckRollup,files,isDraft";
+const PR_FILE_MAX = 40 * 1024, PR_TOTAL_MAX = 300 * 1024, PR_FILES_MAX = 300, PR_TIMEOUT = 20000;
+// A GitHub remote or web URL -> "owner/repo" ("" for anything else): https, ssh and scp forms, with or without .git, or a /pull/N link.
+function prRepoOf(url) {
+  const m = /^(?:https?:\/\/(?:[^@/\s]+@)?github\.com\/|(?:ssh:\/\/)?git@github\.com[:/])([A-Za-z0-9-]+)\/([A-Za-z0-9._-]+?)(?:\.git)?(?:\/.*)?$/.exec(String(url ?? "").trim());
+  const r = m ? `${m[1]}/${m[2]}` : "";
+  return okRepo(r) ? r : "";
+}
+// git quotes a path with spaces or non-ASCII bytes ("b/\355\225\234.md"): unquote it to the real UTF-8 name, so it matches gh's file list.
+function gitPath(s) {
+  s = String(s ?? "");
+  if (!(s.length > 1 && s.startsWith('"') && s.endsWith('"'))) return s;
+  const bytes = [], body = s.slice(1, -1), esc = { n: 10, t: 9, r: 13, '"': 34, "\\": 92, a: 7, b: 8, f: 12, v: 11 };
+  for (let i = 0; i < body.length; i++) {
+    const c = body[i];
+    if (c !== "\\") { bytes.push(...Buffer.from(c)); continue; }
+    const o = /^[0-7]{3}/.exec(body.slice(i + 1));
+    if (o) { bytes.push(parseInt(o[0], 8)); i += 3; } else { bytes.push(esc[body[i + 1]] ?? body.charCodeAt(i + 1)); i++; }
+  }
+  return Buffer.from(bytes).toString("utf8");
+}
+const stripAB = (p) => p.replace(/^[ab]\//, "");
+// `gh pr diff` text -> {files:[{path, patch, add, del, cut}], full}. The patch keeps the meta lines (new file mode, rename from, Binary files …)
+// and the hunks, not the index/---/+++ header the phone shows as the file row. Each patch stops at fileMax bytes and all of them at
+// totalMax (whole lines only, cut: true); a file after the total is listed with an empty patch, and full says the cap was hit.
+function splitDiff(text, { fileMax = PR_FILE_MAX, totalMax = PR_TOTAL_MAX } = {}) {
+  const files = []; let cur = null, total = 0, full = false;
+  for (const l of cleanText(text).split("\n")) {
+    if (l.startsWith("diff --git ")) {
+      const m = /^diff --git ("?a\/.*"?) ("?b\/.*"?)$/.exec(l);
+      cur = { path: m ? stripAB(gitPath(m[2])) : "", lines: [], bytes: 0, add: 0, del: 0, cut: full, hunk: false };
+      files.push(cur); continue;
+    }
+    if (!cur) continue;
+    if (!cur.hunk) {
+      let m;
+      if ((m = /^\+\+\+ (.*)$/.exec(l))) { const p = gitPath(m[1]); if (p !== "/dev/null") cur.path = stripAB(p); continue; }
+      if ((m = /^--- (.*)$/.exec(l))) { const p = gitPath(m[1]); if (p !== "/dev/null" && !cur.path) cur.path = stripAB(p); continue; }
+      if (l.startsWith("index ")) continue;
+      if ((m = /^rename to (.*)$/.exec(l))) cur.path = gitPath(m[1]);
+      if (l.startsWith("@@")) cur.hunk = true;
+    } else if (l[0] === "+") cur.add++; else if (l[0] === "-") cur.del++;
+    if (cur.cut) continue;
+    const b = Buffer.byteLength(l) + 1;
+    if (total + b > totalMax) { full = true; cur.cut = true; continue; }
+    if (cur.bytes + b > fileMax) { cur.cut = true; continue; }
+    cur.lines.push(l); cur.bytes += b; total += b;
+  }
+  return { files: files.map((f) => ({ path: f.path, patch: f.lines.join("\n").replace(/\n+$/, ""), add: f.add, del: f.del, cut: f.cut })), full };
+}
+// statusCheckRollup (CheckRun {name, status, conclusion} or StatusContext {context, state}) -> counts and the names that failed.
+const CHECK_FAIL = new Set(["FAILURE", "ERROR", "TIMED_OUT", "CANCELLED", "ACTION_REQUIRED", "STARTUP_FAILURE"]);
+function checkSummary(rollup) {
+  const r = { pass: 0, fail: 0, run: 0, skip: 0, total: 0, failed: [] };
+  for (const c of Array.isArray(rollup) ? rollup : []) {
+    if (!c || typeof c !== "object") continue;
+    let v;
+    if (c.__typename === "StatusContext" || (c.state !== undefined && c.status === undefined)) {
+      const s = String(c.state ?? "").toUpperCase();
+      v = s === "SUCCESS" ? "pass" : s === "PENDING" || s === "EXPECTED" ? "run" : "fail";
+    } else if (String(c.status ?? "").toUpperCase() !== "COMPLETED") v = "run";
+    else { const k = String(c.conclusion ?? "").toUpperCase(); v = k === "SUCCESS" ? "pass" : CHECK_FAIL.has(k) ? "fail" : "skip"; }
+    r[v]++; r.total++;
+    const name = cleanText(c.name ?? c.context ?? c.workflowName ?? "").trim().slice(0, 80);
+    if (v === "fail" && name && !r.failed.includes(name) && r.failed.length < 10) r.failed.push(name);
+  }
+  return r;
+}
+const prPick = (v, list, dflt) => (list.includes(v) ? v : dflt);
+const prNum = (v) => (Number.isFinite(Number(v)) ? Math.max(0, Math.trunc(Number(v))) : 0);
+// gh pr view --json -> what the phone's header shows; every field checked, nothing passed through as it came.
+function prSummary(j) {
+  return {
+    number: prNum(j?.number), title: cleanText(j?.title).slice(0, 300), state: prPick(j?.state, ["OPEN", "MERGED", "CLOSED"], ""), draft: j?.isDraft === true,
+    url: /^https:\/\/github\.com\/[^\s"<>]+$/.test(String(j?.url ?? "")) ? String(j.url).slice(0, 300) : "",
+    head: cleanText(j?.headRefName).slice(0, 120), base: cleanText(j?.baseRefName).slice(0, 120),
+    add: prNum(j?.additions), del: prNum(j?.deletions), changed: prNum(j?.changedFiles),
+    mergeable: prPick(j?.mergeable, ["MERGEABLE", "CONFLICTING"], "UNKNOWN"), checks: checkSummary(j?.statusCheckRollup),
+  };
+}
+// gh's file list (its +/- are exact) joined with the diff's patches by path; files only in the diff (gh lists the first 100) come after.
+// A listed file with no patch is cut when the diff was capped, else it simply has no text diff (binary, mode change).
+function prFiles(list, patches, full = false) {
+  const by = new Map((patches ?? []).map((p) => [p.path, p])), out = [], seen = new Set();
+  for (const f of Array.isArray(list) ? list : []) {
+    const p = cleanText(f?.path).slice(0, 400);
+    if (!p || seen.has(p)) continue;
+    seen.add(p); const d = by.get(p);
+    out.push({ path: p, add: prNum(f.additions), del: prNum(f.deletions), patch: d?.patch ?? "", cut: d ? d.cut : full });
+  }
+  for (const d of patches ?? []) if (d.path && !seen.has(d.path)) { seen.add(d.path); out.push({ path: d.path.slice(0, 400), add: d.add, del: d.del, patch: d.patch, cut: d.cut }); }
+  return out.slice(0, PR_FILES_MAX);
+}
+// The reply frames: files packed until a frame would pass `max` bytes of JSON (a file's patch is at most PR_FILE_MAX, so one always fits).
+function prFrames(id, res, max = BATCH_BYTES) {
+  if (!res?.ok) return [{ t: "pr", id, ok: false, msg: String(res?.msg ?? "PR을 읽지 못했습니다") }];
+  const room = max - Buffer.byteLength(JSON.stringify({ t: "pr", id, ok: true, i: 0, parts: 0, pr: res.pr, files: [] })) - 32;
+  const groups = []; let cur = [], size = 0;
+  for (const f of res.files) {
+    const b = Buffer.byteLength(JSON.stringify(f)) + 1;
+    if (cur.length && size + b > room) { groups.push(cur); cur = []; size = 0; }
+    cur.push(f); size += b;
+  }
+  groups.push(cur);
+  return groups.map((files, i) => ({ t: "pr", id, ok: true, i, parts: groups.length, ...(i === 0 ? { pr: res.pr } : {}), files }));
+}
+// gh's failure -> a Korean line for the phone (stderr itself may hold account names, so it never goes out as it is).
+function ghFail(err, stderr) {
+  const s = `${stderr ?? ""} ${err?.message ?? ""}`;
+  if (err?.code === "ENOENT") return "데스크톱에서 gh를 찾지 못했습니다";
+  if (err?.killed || err?.signal === "SIGTERM") return "GitHub 응답이 늦습니다. 잠시 뒤 다시 열어 주세요";
+  if (/auth login|not logged in|authentication|HTTP 401|Bad credentials/i.test(s)) return "데스크톱의 gh 로그인이 필요합니다";
+  if (/Could not resolve|not found|HTTP 404/i.test(s)) return "PR을 찾지 못했습니다";
+  if (/HTTP 403|rate limit/i.test(s)) return "GitHub가 요청을 거절했습니다 (권한이나 한도)";
+  if (/HTTP 406|too large|exceeded/i.test(s)) return "diff가 너무 커서 GitHub가 보내지 않았습니다";
+  if (/error connecting|dial tcp|network|timeout/i.test(s)) return "GitHub에 연결하지 못했습니다";
+  return "PR을 읽지 못했습니다";
+}
+// execFile, no shell. gh: the launchd PATH's gh (or HERDR_GH), never prompting, plain text; a maxBuffer overflow keeps what was read.
+const execRes = (bin, args, opt) => new Promise((resolve) => {
+  execFile(bin, args, { windowsHide: true, ...opt }, (err, stdout, stderr) => resolve({ err, stdout: String(stdout ?? ""), stderr: String(stderr ?? "") }));
+});
+const ghRun = (args, { maxBuffer = 4 << 20 } = {}) => execRes(process.env.HERDR_GH || "gh", args,
+  { env: { ...hcEnv(), GH_PROMPT_DISABLED: "1", GH_NO_UPDATE_NOTIFIER: "1", GH_SPINNER_DISABLED: "1", NO_COLOR: "1" }, timeout: PR_TIMEOUT, maxBuffer });
+const gitRun = (args) => execRes("git", args, { env: hcEnv(), timeout: 5000, maxBuffer: 1 << 16 });
+// A leader -> the GitHub repo of the checkout its terminal sits in ("" when it is not open or not a GitHub clone).
+async function agentRepo(agent, state, run = hcRun, git = gitRun) {
+  if (!SAFE_AGENT.test(String(agent ?? ""))) return "";
+  const addr = state?.last?.get(agent)?.terminal ?? "", all = await termsOf(run);
+  const t = (SAFE_TERM.test(String(addr)) ? all.find((x) => x?.address === addr) : null) ?? all.find((x) => x?.name === agent);
+  const cwd = String(t?.cwd ?? "");
+  if (!path.isAbsolute(cwd) || cwd.includes("\0")) return "";
+  const r = await git(["-C", cwd, "remote", "get-url", "origin"]);
+  return r.err ? "" : prRepoOf(r.stdout);
+}
+async function phonePr(m, state, { run = hcRun, gh = ghRun, git = gitRun } = {}) {
+  const n = Number(m?.n);
+  if (!Number.isInteger(n) || n < 1 || n > 1e7) return { ok: false, msg: "PR 번호가 올바르지 않습니다" };
+  const repo = m?.repo ? String(m.repo) : await agentRepo(m?.agent, state, run, git).catch(() => "");
+  if (!repo) return { ok: false, msg: "이 리더의 저장소를 알 수 없습니다" };
+  if (!okRepo(repo)) return { ok: false, msg: "저장소 이름이 올바르지 않습니다" };
+  const [v, d] = await Promise.all([gh(["pr", "view", String(n), "-R", repo, "--json", PR_FIELDS]),
+    gh(["pr", "diff", String(n), "-R", repo, "--color", "never"], { maxBuffer: 16 << 20 })]);
+  if (v.err) return { ok: false, msg: ghFail(v.err, v.stderr) };
+  const j = parseJson(v.stdout);
+  if (!j || typeof j !== "object") return { ok: false, msg: "PR 정보를 읽지 못했습니다" };
+  const over = d.err?.code === "ERR_CHILD_PROCESS_STDIO_MAXBUFFER", sd = d.err && !over ? { files: [], full: false } : splitDiff(d.stdout);
+  return { ok: true, pr: { ...prSummary(j), repo, ...(d.err && !over ? { nodiff: ghFail(d.err, d.stderr) } : {}) }, files: prFiles(j.files, sd.files, sd.full || over) };
+}
+
 // ---- what the phone sent, for the desk (docs/inbox-contract.md §2) ---------------------------------------------------------------
 // One line per delivered reply in <inbox>/remote/sent.jsonl; the desk only reads it and shows it as the person's own bubble. Only written after
 // `hc send` succeeded. The file is cut to its newer half past SENT_MAX_BYTES (the desk keeps the last 100 records anyway).
@@ -1171,6 +1327,11 @@ async function run() {
       const rec = res.ok ? appendRemoteSent(dir, res.sent) : null;
       rememberEnter(enterRefs, m.id, res); // its 'Enter 누르기' (the bubble of a pasted line that did not start, or the long-press menu)
       send({ t: "ack", id: String(m.id ?? ""), ok: res.ok, msg: res.msg, ...(rec ? { sid: rec.id } : {}), ...(res.noenter ? { noenter: true } : {}) }, false); // sid: the desk keys this message's reactions m:<sid>
+    } else if (m?.t === "pr") { // #324 the log names the repo and number, never the PR's text
+      const id = String(m.id ?? "").slice(0, 40);
+      const r = await phonePr(m, state).catch((e) => ({ ok: false, msg: String(e?.message ?? e).slice(0, 160) }));
+      log(`pr ${okRepo(m.repo) ? m.repo : SAFE_AGENT.test(String(m.agent ?? "")) ? `of ${m.agent}` : "?"}#${Number.isInteger(m.n) ? m.n : "?"}: ${r.ok ? `ok, ${r.files.length} files` : `no (${r.msg})`}`);
+      for (const f of prFrames(id, r)) send(f, false);
     } else if (["stop", "screen", "twrite", "prompt", "pkey", "enter", "older", "img"].includes(m?.t)) {
       // The desk's conversation-mode controls (#289). id: the phone's request id, echoed so it can match the answer.
       const id = String(m.id ?? "").slice(0, 40);
@@ -1270,6 +1431,7 @@ const xmlEsc = (s) => String(s).replace(/[\u0000-\u0008\u000b\u000c\u000e-\u001f
 function launchEnv(env, home) {
   const out = { PATH: env.PATH || "/usr/bin:/bin:/usr/sbin:/sbin", HOME: home };
   if (env.HERDR_HC) out.HERDR_HC = env.HERDR_HC;
+  if (env.HERDR_GH) out.HERDR_GH = env.HERDR_GH; // #324 the gh the phone's PR view runs (default: gh on PATH)
   for (const k of ["HERDR_INBOX_DIR", "HERDR_APP_HOME", "HERDR_REMOTE_CONFIG"]) if (env[k]) out[k] = path.resolve(env[k]);
   return out;
 }
@@ -1347,6 +1509,7 @@ async function status(opts) {
 
 module.exports = { readArchived, readTemplates, readSlash, appendRemoteAct, actDone, deskSpaces, archRooms, readMute, writeMute, mutedRec, readLoud, writeLevel, recIn, hcEnv, appendRemoteReact, myReacts, rxOf, hubMeRx, readShared, Tail, State, Uploads, toRecord, liveState, stepOf, deliver, threadQuote, poThreadLine, appendRemoteSent, configMoved, answerLine, loadNames, readChannels, readRoster, readLeaderNames, batches, cleanText, SAFE_TERM, SAFE_AGENT, CHUNK_MAX,
   stripAnsi, screenLines, findTerm, phoneStop, phoneScreen, phonePrompt, phonePkey, phoneEnter, phoneTwrite, twriteAck, TWRITE_KEYS, readOlder, olderOf, searchInbox, searchSnip, writeSeen, readSeenFile, seenMap, deskDirect, usageInfo, readImage, imageFrames, rememberEnter,
+  prRepoOf, gitPath, splitDiff, checkSummary, prSummary, prFiles, prFrames, ghFail, agentRepo, phonePr, SAFE_REPO,
   shouldNotify, noteOf, readMarks, deskUrl, takeLock, releaseLock, lockHolder, plistXml, launchEnv, launchPaths, install, uninstall, status, LABEL };
 
 if (require.main === module) {
