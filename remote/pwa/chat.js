@@ -482,3 +482,18 @@ export function hitParts(text, q, n = 120) {
   const re = new RegExp(`(${ws.map((w) => w.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")).join("|")})`, "gi");
   return t.split(re).filter(Boolean).map((p) => [p, ws.includes(p.toLowerCase())]);
 }
+
+// #324 (Slack presence, for AI sessions): a leader state worth flagging, from its terminal status ("" = no live terminal), when its current turn
+// began (`prompt`, ms) and its newest report (`last` = kind, `lastAt` = ms). -> {key, text} or null.
+//   gone: no live terminal while its work is unfinished (the newest report, within ALERT_RECENT_MS, is not 완료 / 멈춤): a red "꺼짐".
+//   long: working LONG_TURN_MS or more in one turn: "N분째 작업 중" (a turn that long may be stuck; the person decides).
+export const LONG_TURN_MS = 30 * 60 * 1000, ALERT_RECENT_MS = 24 * 3600 * 1000;
+const ALERT_REPORTS = new Set(["start", "resume", "decision", "verify", "done", "stop"]);
+export function leaderAlert({ status = "", prompt = 0, last = "", lastAt = 0, now = Date.now() } = {}) {
+  const s = String(status ?? "").trim().toLowerCase();
+  if (!s) return ALERT_REPORTS.has(last) && last !== "done" && last !== "stop" && now - (Number(lastAt) || 0) < ALERT_RECENT_MS ? { key: "gone", text: "꺼짐 · 완료 보고 없음" } : null;
+  const p = Number(prompt) || 0;
+  if (s !== "working" || p <= 0 || now - p < LONG_TURN_MS) return null;
+  const m = Math.floor((now - p) / 60000);
+  return { key: "long", text: m >= 120 ? `${Math.floor(m / 60)}시간째 작업 중` : `${m}분째 작업 중` };
+}

@@ -3870,6 +3870,20 @@ function tlMarks(rows, since = null, now = Date.now()) {
   }
   return out;
 }
+// #324 (Slack presence, for AI sessions): a leader state worth flagging, from its terminal status ("" = no live terminal), when its current turn
+// began (`prompt`, ms) and its newest report (`last` = kind, `lastAt` = ms). -> {key, text} or null.
+//   gone: no live terminal while its work is unfinished (the newest report, within ALERT_RECENT_MS, is not 완료 / 멈춤): a red "꺼짐".
+//   long: working LONG_TURN_MS or more in one turn: "N분째 작업 중" (a turn that long may be stuck; the person decides).
+const LONG_TURN_MS = 30 * 60 * 1000, ALERT_RECENT_MS = 24 * 3600 * 1000;
+const ALERT_REPORTS = new Set(["start", "resume", "decision", "verify", "done", "stop"]);
+function leaderAlert({ status = "", prompt = 0, last = "", lastAt = 0, now = Date.now() } = {}) {
+  const s = String(status ?? "").trim().toLowerCase();
+  if (!s) return ALERT_REPORTS.has(last) && last !== "done" && last !== "stop" && now - (Number(lastAt) || 0) < ALERT_RECENT_MS ? { key: "gone", text: "꺼짐 · 완료 보고 없음" } : null;
+  const p = Number(prompt) || 0;
+  if (s !== "working" || p <= 0 || now - p < LONG_TURN_MS) return null;
+  const m = Math.floor((now - p) / 60000);
+  return { key: "long", text: m >= 120 ? `${Math.floor(m / 60)}시간째 작업 중` : `${m}분째 작업 중` };
+}
 // #219-threads:end
 const REMOTE_RECHECK_MS = 60 * 1000; // #257: a room not known to be on is checked again this often (see remoteRecheck)
 const CLAUDE_STOP_MS = 15 * 1000, CLAUDE_EXIT_MS = 20 * 1000, CLAUDE_BACK_MS = 30 * 1000, CLAUDE_READY_MS = 30 * 1000, CLAUDE_POLL_MS = 500, CLAUDE_REMOTE_POLLS = 15; // #188: waits (Esc -> stopped, /exit -> shell, line -> claude back, back -> ready for /PO; the screen is read 1 s apart)
@@ -8778,8 +8792,16 @@ export default class Inbox extends View {
   }
   agentsHead(t, sel, n) { return this.navHead(t, sel ? `# ${sel.name}` : "에이전트", `에이전트 ${n}명`); }
   agentsExtra(t, v) { return null; }
+  // #324 (Slack presence for AI sessions): leaderAlert for one leader: its terminal (null = none), the start of its current turn, and its newest report in `items`.
+  leadAlert(lead, term, items = []) {
+    const addr = term?.address || (this.data?.leaders ?? []).find((l) => l.leader === lead)?.terminal || "";
+    let last = "", lastAt = 0;
+    for (let i = items.length - 1; i >= 0; i--) { const k = items[i]?.it?.kind; if (k && REPORT_WORD[k] && k !== "auto") { last = k; lastAt = Number(items[i].ms) || 0; break; } }
+    return leaderAlert({ status: term ? term.status : "", prompt: this.data?.turns?.[addr]?.prompt, last, lastAt });
+  }
   agentRow(t, a) {
-    const state = a.waiting ? this.tag(t, (KIND[a.waiting] ?? KIND.other)[0] + " 대기", "blocked") : a.working ? this.tag(t, "작업 중", "working") : this.tag(t, "쉬는 중", "dim");
+    const al = a.working ? this.leadAlert(a.id, { address: a.address, status: "working" }) : null;
+    const state = a.waiting ? this.tag(t, (KIND[a.waiting] ?? KIND.other)[0] + " 대기", "blocked") : a.working ? this.tag(t, al?.text ?? "작업 중", "working") : this.tag(t, "쉬는 중", "dim");
     return h_flex().id(`agent-${a.id}`).flex_none().min_h(fz(52)).px(10).py(8).gap(10).items_center().rounded(10).cursor_pointer().on_mouse_down("left", stop)
       .bg(t.raised).border(1).border_color(t.border).hover((s) => s.bg(t.hover)).on_click((_e, c) => { this.peek({ leader: a.id, terminal: a.address }); c.notify(); }).tooltip("눌러서 이 리더의 터미널 보기")
       .child(this.circle(t, tint(t, a.id), initial(a.label)))
@@ -10252,7 +10274,8 @@ export default class Inbox extends View {
     const th = (v.threads ?? []).find((x) => x.lead === lead);
     const s = (this.data?.leaders ?? []).find((l) => l.leader === lead) ?? { leader: lead };
     const term = (v.terms ?? []).find((x) => x.name === lead) ?? null;
-    const state = !term ? "연결 끊김" : isWorking(term) ? "작업 중" : th?.waiting ? `${(KIND[th.waiting] ?? KIND.other)[0]} 기다림` : "대기";
+    const alert = this.leadAlert(lead, term, th?.items ?? []); // #324: 꺼짐 (no 완료 report) in red, a long turn says how long
+    const state = alert ? alert.text : !term ? "연결 끊김" : isWorking(term) ? "작업 중" : th?.waiting ? `${(KIND[th.waiting] ?? KIND.other)[0]} 기다림` : "대기";
     const all = rawFold(th?.items ?? [], `t:${lead}`, this.foldOpen.has(`raw|t:${lead}`)); // #226 (F)
     const room = `${v.pick}\u0001t:${lead}`; // the "이전 보기" counter of this thread (like a room's)
     const cap = this.lastCap = MAX_ENTRIES + (this.moreN.get(room) ?? 0);
@@ -10281,7 +10304,7 @@ export default class Inbox extends View {
           .child(div().min_w(0).truncate().text_size(fz(12.5)).font_semibold().text_color(t.foreground).child(`스레드${chName ? ` · #${chName}` : ""}`))
           .child(h_flex().min_w(0).gap(6).items_center().text_size(fz(10.5))
             .child(div().flex_none().font_semibold().text_color(tint(t, lead)).child(shortName(lead)))
-            .child(div().min_w(0).truncate().text_color(t.dim).child(state))))
+            .child(div().min_w(0).truncate().text_color(alert?.key === "gone" ? t.blocked : t.dim).when(Boolean(alert), (el) => el.font_semibold()).child(state))))
         .child(this.button(t, "thread-peek", "들여다보기", () => this.peek(s), { tip: "그 리더 터미널 들여다보기", disabled: term ? "" : "그 리더 터미널이 지금 없습니다." }))
         .when(side, (el) => el.child(this.iconBtn(t, "thread-back", OWN("close"), "스레드 닫기", (c) => this.closeThread(c), { tier: "bar" }))))
       .child(this.threadBox(t, v_flex().id("thread-items").flex_1().min_h(0).overflow_y_scrollbar().pb(10).when(Boolean(this.tscroll), (el) => el.track_scroll(this.tscroll))

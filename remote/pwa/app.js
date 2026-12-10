@@ -3,7 +3,7 @@
 import { Channel, importKey, randomId, ROOM_RE, KEY_RE } from "./crypto.js";
 import { pairSays, reactModel, workLabel, stepLine, subLine, untag, mentionOf, mentionAt, decisionHints, poRecommend, noticeText, foldRuns, foldLabel,
   mentionPills, chatPills, pillRepo, pillRepos, PILL_BOT, cleanScreen, cleanPrompt, optionText, imgNameOf, imgPart, enterable, ENTER_TTL_MS,
-  TWRITE_MAX, TWRITE_KEYBAR, twriteLen, twriteMsg, cleanTwriteAck,
+  leaderAlert, TWRITE_MAX, TWRITE_KEYBAR, twriteLen, twriteMsg, cleanTwriteAck,
   isTab, shortcuts, firstUnread, ACT_FILTERS, activityPick, mentionRows, searchHits, hitParts, cleanSearch, mergeHits, stripPoCtx, poRootId, poThreads } from "./chat.js";
 
 // ---- small helpers ----------------------------------------------------------------------------------------------------------
@@ -210,6 +210,7 @@ function derive(d = A) {
     }
     const L = leader(r.agent);
     L.recs.push(r);
+    if (ALERT_KINDS.has(r.kind)) L.rep = r; // #324 the newest report, for leaderAlert
     if (!isNote(r)) L.last = r;
     const c = (r.channel && channels.get(r.channel)) || (r.po && hubChan(r.po)) || null;
     if (c) { L.chan = c.id; c.leaders.add(r.agent); }
@@ -240,6 +241,7 @@ function derive(d = A) {
   for (const [po, hub] of hubs) for (const r of hub) if (r.kind === "fwd") lastFwd.set(`${po}|${r.to}`, r);
   const D = { channels, leaders, hubs, ans, hcSays, placed, hcPlaced, lastFwd, pthOf, pthBy };
   D.rx = reactions(d, D, reacts);
+  if (d === A) lastD = D;
   return D;
 }
 // Emoji under the person's bubbles and who works on them (chat.js reactModel), from the leaders' and hubs' reactions and the desk's live state.
@@ -325,6 +327,15 @@ function avatar(name, cls = "") {
   return a;
 }
 const dot = (status) => h("span", `dot ${status || "off"}`);
+// #324 (Slack presence for AI sessions): a leader gone without a 완료 report gets a red dot; one working for a long time says how long (chat.js leaderAlert)
+const ALERT_KINDS = new Set(["start", "resume", "decision", "verify", "done", "stop"]);
+let lastD = null; // the newest derive() of the desktop on screen
+function alertOf(name) {
+  const r = lastD?.leaders.get(name)?.rep;
+  if (!A?.meta?.roster) return null; // no roster yet: nothing is known about terminals
+  return leaderAlert({ status: statusOf(name), prompt: A.live?.[name]?.p, last: r?.kind ?? "", lastAt: r?.at ?? 0 });
+}
+const ldot = (name) => { const a = alertOf(name); return a?.key === "gone" ? h("span", "dot gone") : dot(statusOf(name)); };
 const pill = (kind) => (KIND[kind] ? h("span", `pill ${KIND_CLS[kind] ?? "gray"}`, KIND[kind]) : null);
 
 // Inline: **bold**, `code`, [label](url) and bare links. A "`🤖 name`" code span is a leader pill (chat.js mentionPills / chatPills, like the desk).
@@ -885,8 +896,8 @@ function header(D) {
     sub.append(`# ${D.channels.get(v.id)?.name ?? v.id} · 중재자`);
   } else {
     t.textContent = short(v.name);
-    const st = statusOf(v.name);
-    sub.append(dot(st), " ", STATUS[st] ?? (st || "터미널 없음"));
+    const st = statusOf(v.name), al = alertOf(v.name);
+    sub.append(ldot(v.name), " ", al ? h("span", `alert ${al.key}`, al.text) : STATUS[st] ?? (st || "터미널 없음"));
   }
   sub.hidden = tab;
 }
@@ -994,7 +1005,7 @@ function chanRow(c, D) {
 function miniLeader(L) {
   const n = unreadLeader(L);
   const dr = hasDraft(`ag:${L.name}`);
-  const row = h("button", "crow" + (n ? " unread" : ""), h("span", "avw", avatar(L.name, "xs"), dot(statusOf(L.name))), h("span", "nm", short(L.name)),
+  const row = h("button", "crow" + (n ? " unread" : ""), h("span", "avw", avatar(L.name, "xs"), ldot(L.name)), h("span", "nm", short(L.name)),
     dr ? draftTag() : null, L.open ? pill(L.open.kind) : null, countBadge(n));
   row.onclick = () => go({ type: "lead", name: L.name });
   return { node: row, hot: n > 0 || Boolean(L.open) || dr };
@@ -1069,7 +1080,7 @@ function activityView(D) {
   if (!list.length) { box.append(h("div", "empty", S.act === "all" ? "아직 활동이 없습니다" : "이 조건에 맞는 활동이 없습니다")); return box; }
   box.append(h("div", "list", ...list.map((x) => {
     const where = x.po ? x.c.name : D.channels.get(x.chan)?.name;
-    const row = h("button", "arow" + (x.unread ? " unread" : ""), x.po ? avatar("중재자", "sm") : h("span", "avw", avatar(x.name, "sm"), dot(statusOf(x.name))),
+    const row = h("button", "arow" + (x.unread ? " unread" : ""), x.po ? avatar("중재자", "sm") : h("span", "avw", avatar(x.name, "sm"), ldot(x.name)),
       h("div", "col",
         h("div", "top", h("b", "", x.po ? "중재자" : short(x.name)), pill(x.kind), x.open ? h("span", "pill orange", "답 기다림") : null, h("time", "", ago(x.at))),
         h("div", "pre", oneLine(stripAttach(x.r.body) || x.r.title, 140)),
@@ -1106,7 +1117,7 @@ function mentionList(D) {
   return h("div", "list", ...rows.map((x) => {
     const [cls, word] = x.state === "sending" ? ["gray", x.status || "보내는 중"] : MENTION_STATE[x.state] ?? [];
     const st = STATUS[statusOf(x.to)];
-    const row = h("button", "arow mrow" + (x.unread ? " unread" : ""), h("span", "avw", avatar(x.to, "sm"), dot(statusOf(x.to))),
+    const row = h("button", "arow mrow" + (x.unread ? " unread" : ""), h("span", "avw", avatar(x.to, "sm"), ldot(x.to)),
       h("div", "col",
         h("div", "top", h("b", "", short(x.to)), st ? h("span", "mst", st) : null, h("time", "", ago(x.at))),
         h("div", "where", `${x.where ? `# ${x.where} · ` : ""}${x.src}에서`),
@@ -1230,7 +1241,7 @@ function draftSheet(D) {
 }
 function leaderRow(L) {
   const n = unreadLeader(L);
-  const row = h("button", "row" + (n ? " unread" : ""), h("span", "avw", avatar(L.name), dot(statusOf(L.name))), h("div", "col",
+  const row = h("button", "row" + (n ? " unread" : ""), h("span", "avw", avatar(L.name), ldot(L.name)), h("div", "col",
     h("div", "top", h("b", "", short(L.name)), hasDraft(`ag:${L.name}`) ? draftTag() : null, L.open ? pill(L.open.kind) : null, h("time", "", ago(L.last?.at))),
     h("div", "pre", L.last ? oneLine(stripAttach(L.last.body) || L.last.title) : STATUS[statusOf(L.name)] ?? "")),
     n ? h("span", "badge", n > 99 ? "99+" : String(n)) : null);
@@ -1246,7 +1257,7 @@ function chanView(D, id) {
   const { now: ls, past } = pastSplit([...(c?.leaders ?? [])].map((n) => D.leaders.get(n)).filter(Boolean));
   const chip = (L, cls = "") => {
     const n = unreadLeader(L);
-    const b = h("button", "lchip" + (L.open ? " ask" : "") + cls, h("span", "avw", avatar(L.name, "sm"), dot(statusOf(L.name))), h("span", "nm", short(L.name)), hasDraft(`ag:${L.name}`) ? draftTag(true) : null, n ? h("span", "badge sm", String(n)) : null);
+    const b = h("button", "lchip" + (L.open ? " ask" : "") + cls, h("span", "avw", avatar(L.name, "sm"), ldot(L.name)), h("span", "nm", short(L.name)), hasDraft(`ag:${L.name}`) ? draftTag(true) : null, n ? h("span", "badge sm", String(n)) : null);
     b.onclick = () => go({ type: "lead", name: L.name });
     return b;
   };
@@ -1419,7 +1430,7 @@ function threadChips(att, D) {
     const L = D.leaders.get(r.to);
     const replies = L ? L.recs.filter((x) => !isNote(x)) : [];
     const last = replies.at(-1);
-    const b = h("button", "thread", h("span", "avw", avatar(r.to, "xs"), dot(statusOf(r.to))), h("b", "", short(r.to)),
+    const b = h("button", "thread", h("span", "avw", avatar(r.to, "xs"), ldot(r.to)), h("b", "", short(r.to)),
       h("span", "n", replies.length ? `답글 ${replies.length}개 · ${ago(last.at)}` : "전달됨"), last ? pill(last.kind) : null, h("span", "go", "›"));
     b.onclick = () => go({ type: "lead", name: r.to });
     out.push(b);
@@ -1644,8 +1655,14 @@ $("back").onclick = () => (history.state?.type && !isTab(history.state.type) ? h
 // "새 메시지 ↓": new timeline rows arrived while the person was reading further up.
 const pillEl = $("newpill"), nearBottom = (el, px = 120) => el.scrollHeight - el.scrollTop - el.clientHeight < px;
 let tlCount = 0, tlView = "";
-pillEl.onclick = () => { pillEl.hidden = true; pillEl.textContent = "새 메시지 ↓"; const mn = $("main"); mn.scrollTo({ top: mn.scrollHeight, behavior: "smooth" }); };
-$("main").addEventListener("scroll", () => { if (!pillEl.hidden && nearBottom($("main"), 40)) pillEl.hidden = true; }, { passive: true });
+// #324: a plain round "↓" when the person has read more than a screen up (Slack's jump to the end), the same as the desk thread
+const pillSet = (t) => { pillEl.textContent = t; pillEl.classList.toggle("round", t === "↓"); pillEl.setAttribute("aria-label", t === "↓" ? "맨 아래로" : t); pillEl.hidden = false; };
+pillEl.onclick = () => { pillEl.hidden = true; const mn = $("main"); mn.scrollTo({ top: mn.scrollHeight, behavior: "smooth" }); };
+$("main").addEventListener("scroll", () => {
+  const mn = $("main");
+  if (nearBottom(mn, 40)) { pillEl.hidden = true; return; }
+  if (pillEl.hidden && A && !isTab(S.view.type) && mn.scrollHeight - mn.scrollTop - mn.clientHeight > mn.clientHeight) pillSet("↓");
+}, { passive: true });
 
 let raf = 0, jumpNext = false;
 let sentNext = false; // #331 a send scrolls to its own message at the end, never back up to the 새 메시지 line
@@ -1679,9 +1696,9 @@ function render(jump = false, sent = false) {
     if (nl) { const off = nl.getBoundingClientRect().top - main.getBoundingClientRect().top - 56; if (off < 0) main.scrollTop += off; }
     const pl = main.querySelector(".pp-l"); if (pl) pl.scrollTop = pl.scrollHeight; // the question panel shows the screen's end
     const n = main.querySelector(".tl")?.childElementCount ?? 0, vk = viewKey(v);
-    if (nl && !nearBottom(main, 40)) { pillEl.textContent = `↓ 새 메시지 ${divN}`; pillEl.hidden = false; }
+    if (nl && !nearBottom(main, 40)) pillSet(`↓ 새 메시지 ${divN}`);
     else if (stick || vk !== tlView) pillEl.hidden = true;
-    else if (n > tlCount) { pillEl.textContent = "새 메시지 ↓"; pillEl.hidden = false; }
+    else if (n > tlCount) pillSet("새 메시지 ↓");
     tlCount = n; tlView = vk;
     markSeenSoon();
   });
@@ -1706,7 +1723,7 @@ function mentionMenu() {
   if (!list.length) { hideMention(); return; }
   const el = $("mention");
   el.replaceChildren(...list.map((n) => {
-    const b = h("button", "mchip", h("span", "avw", avatar(n, "sm"), dot(statusOf(n))), h("span", "nm", short(n)), h("small", "", n));
+    const b = h("button", "mchip", h("span", "avw", avatar(n, "sm"), ldot(n)), h("span", "nm", short(n)), h("small", "", n));
     b.type = "button";
     b.onpointerdown = (e) => e.preventDefault(); // keep the keyboard up
     b.onclick = () => {
