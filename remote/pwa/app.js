@@ -2256,6 +2256,7 @@ const b64u = (s) => Uint8Array.from(atob(s.replace(/-/g, "+").replace(/_/g, "/")
 const granted = () => typeof Notification !== "undefined" && Notification.permission === "granted";
 const blocked = () => typeof Notification !== "undefined" && Notification.permission === "denied";
 const BLOCKED_HELP = "알림이 막혀 있습니다.\n\n폰 설정 > 애플리케이션 > Herdr > 알림 > 허용\n(목록에 Herdr가 없으면: Chrome > 설정 > 사이트 설정 > 알림 > 이 앱 주소 허용)\n\n그다음 앱을 껐다 켜고 메뉴에서 \"알림 켜기\"를 눌러 주세요.";
+const QUIET_HELP = "알림 허용 창이 뜨지 않았거나 닫혔습니다.\n(창을 몇 번 닫으면 Chrome이 한동안 창을 띄우지 않습니다)\n\n직접 허용하기:\n폰 설정 > 애플리케이션 > Herdr > 알림 > 허용\n(목록에 Herdr가 없으면: Chrome > 설정 > 사이트 설정 > 알림 > 이 앱 주소 허용)\n\n그다음 앱을 껐다 켜고 메뉴에서 \"알림 켜기\"를 다시 눌러 주세요.";
 // A failed "알림 켜기" says why in a box that stays until it is read (a toast behind the closing menu was easy to miss).
 const pushFail = (m) => { toast(m); setTimeout(() => alert(m), 50); };
 // A step that never settles (a browser without a working push service can leave subscribe() pending forever) fails with its own reason.
@@ -2280,7 +2281,9 @@ async function pushOn() {
   toast("알림 켜는 중…");
   // asked first, still inside the tap: iOS allows the permission prompt only from a user gesture
   const perm = await inTime(Promise.resolve(Notification.requestPermission()), 60000, "권한 창 응답 없음").catch(() => Notification.permission);
-  if (perm !== "granted") { pushFail(perm === "denied" ? BLOCKED_HELP : "알림을 허용하지 않았습니다"); return; }
+  // "default" with no prompt on screen: Android Chrome quietly blocks the prompt of a site whose prompt was closed a few times (for a while) or in its
+  // "조용한 알림 요청" mode, and a call outside a tap gets no prompt either. Only the settings below allow it then.
+  if (perm !== "granted") { pushFail(perm === "denied" ? BLOCKED_HELP : QUIET_HELP); return; }
   let step = "중계 서버 알림 키 받기";
   try {
     const res = await fetch("/vapid", { cache: "no-store" });
