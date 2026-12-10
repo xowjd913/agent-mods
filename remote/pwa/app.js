@@ -4,7 +4,7 @@ import { Channel, importKey, randomId, ROOM_RE, KEY_RE } from "./crypto.js";
 import { pairSays, reactModel, workLabel, stepLine, subLine, untag, mentionOf, mentionAt, decisionHints, poRecommend, noticeText, foldRuns, foldLabel,
   mentionPills, chatPills, pillRepo, pillRepos, PILL_BOT, cleanScreen, cleanPrompt, optionText, imgNameOf, imgPart, enterable, ENTER_TTL_MS,
   TWRITE_MAX, TWRITE_KEYBAR, twriteLen, twriteMsg, cleanTwriteAck,
-  isTab, shortcuts, firstUnread, ACT_FILTERS, activityPick, searchHits, hitParts, cleanSearch, mergeHits, stripPoCtx, poRootId, poThreads } from "./chat.js";
+  isTab, shortcuts, firstUnread, ACT_FILTERS, activityPick, mentionRows, searchHits, hitParts, cleanSearch, mergeHits, stripPoCtx, poRootId, poThreads } from "./chat.js";
 
 // ---- small helpers ----------------------------------------------------------------------------------------------------------
 const $ = (id) => document.getElementById(id);
@@ -143,7 +143,8 @@ const DESK_STATUS = { sending: "보내는 중", opening: "보내는 중", sent: 
 function cleanDeskMine(list) {
   if (!Array.isArray(list)) return [];
   return list.slice(-100).filter((x) => x && DESK_ID.test(String(x.id ?? "")) && AGENT_RE.test(String(x.to ?? "")) && typeof x.text === "string" && Number.isFinite(x.ms))
-    .map((x) => ({ id: x.id, ms: x.ms, text: x.text.slice(0, 4000), to: x.to, status: typeof x.status === "string" && x.status in DESK_STATUS ? x.status : "sent" }));
+    .map((x) => ({ id: x.id, ms: x.ms, text: x.text.slice(0, 4000), to: x.to, status: typeof x.status === "string" && x.status in DESK_STATUS ? x.status : "sent",
+      ...(/^[a-z0-9-]{1,40}$/.test(String(x.po ?? "")) ? { po: x.po } : {}) })); // #324 po: the channel it was typed in (멘션 rows show "# 채널")
 }
 // A desk record as a mineRow message: sid gives its emoji key m:<id> (the desk's own key for the record).
 const deskMsg = (x) => ({ text: x.text, at: x.ms, status: DESK_STATUS[x.status], failed: ["gone", "nopane", "failed"].includes(x.status), from: "데스크톱에서", sid: x.id, key: `ag:${x.to}`, desk: true });
@@ -719,7 +720,9 @@ function timeline(items) {
     if (dayKey(it.at) !== day) { day = dayKey(it.at); prev = null; out.push(h("div", "day", h("span", "", dayLabel(it.at)))); }
     if (i === fu.at) { out.push(h("div", "newline", h("span", "", "새 메시지"))); prev = null; }
     const head = !it.by || !prev || prev.by !== it.by || it.at - prev.at > 5 * 60e3;
-    out.push(it.node(head));
+    const el = it.node(head);
+    if (el?.dataset) el.dataset.at = String(it.at); // #324 a 멘션 row opens the thread at this time (focusAt)
+    out.push(el);
     prev = it;
   }
   return out;
@@ -1054,12 +1057,14 @@ function activityItems(D) {
 }
 function activityView(D) {
   const box = h("div", "home act");
+  if (S.act === "mention") box.dataset.act = "mention";
   box.append(h("div", "chips", ...ACT_FILTERS.map(([k, t]) => {
     const b = h("button", "chip" + (S.act === k ? " on" : ""), t); b.type = "button";
     b.setAttribute("aria-pressed", String(S.act === k));
     b.onclick = () => { S.act = k; render(); };
     return b;
   })));
+  if (S.act === "mention") { box.append(mentionList(D)); return box; }
   const list = activityPick(activityItems(D), S.act).slice(0, ACT_MAX);
   if (!list.length) { box.append(h("div", "empty", S.act === "all" ? "아직 활동이 없습니다" : "이 조건에 맞는 활동이 없습니다")); return box; }
   box.append(h("div", "list", ...list.map((x) => {
@@ -1074,6 +1079,44 @@ function activityView(D) {
     return row;
   })));
   return box;
+}
+// #324 멘션 (활동 tab chip, like Slack's mentions list): every line the person sent to one leader by "@<leader>", newest first:
+// from this phone, a channel line with an @ (A.mine: key ch:<id>, to.direct); from the desk, its direct records (A.deskmine: the desk's "@<leader>"
+// chat lines and a direct leader's card answers). Each row: the leader (status dot), # 채널, time, my words, then the leader's newest report after
+// it or a state. A tap opens that leader's thread at the line's time (focusAt).
+function mentionItems(D) {
+  const out = [], chanOfPo = (po) => [...D.channels.values()].find((c) => c.hub === po)?.name;
+  for (const m of A.mine) if (m.key.startsWith("ch:") && m.to?.direct && m.to.agent) {
+    out.push({ at: m.at, to: m.to.agent, text: stripAttach(m.text), files: m.files?.length ?? 0, src: "폰", failed: Boolean(m.failed),
+      pending: !m.failed && !String(m.status ?? "").startsWith("전달"), status: m.status, where: D.channels.get(m.key.slice(3))?.name });
+  }
+  for (const x of A.deskmine) {
+    const m = deskMsgOf(A, x);
+    out.push({ at: x.ms, to: x.to, text: stripAttach(x.text), src: "데스크톱", failed: m.failed, pending: !m.failed && x.status !== "sent", status: m.status,
+      where: (x.po && chanOfPo(x.po)) || D.channels.get(D.leaders.get(x.to)?.chan)?.name });
+  }
+  return out;
+}
+const MENTION_STATE = { failed: ["red", "보내지 못함"], wait: ["orange", "답 기다림"], none: ["gray", "아직 답 없음"] };
+function mentionList(D) {
+  const replies = new Map([...D.leaders].map(([n, L]) => [n, L.recs.filter((r) => !isNote(r))]));
+  const seen = new Map([...D.leaders.keys()].map((n) => [n, seenAt(`ag:${n}`)]));
+  const rows = mentionRows(mentionItems(D), replies, A.meta.roster ?? {}, seen, ACT_MAX);
+  if (!rows.length) return h("div", "empty", "아직 @리더로 보낸 글이 없습니다");
+  return h("div", "list", ...rows.map((x) => {
+    const [cls, word] = x.state === "sending" ? ["gray", x.status || "보내는 중"] : MENTION_STATE[x.state] ?? [];
+    const st = STATUS[statusOf(x.to)];
+    const row = h("button", "arow mrow" + (x.unread ? " unread" : ""), h("span", "avw", avatar(x.to, "sm"), dot(statusOf(x.to))),
+      h("div", "col",
+        h("div", "top", h("b", "", short(x.to)), st ? h("span", "mst", st) : null, h("time", "", ago(x.at))),
+        h("div", "where", `${x.where ? `# ${x.where} · ` : ""}${x.src}에서`),
+        h("div", "pre", h("span", "me", "나: "), oneLine(x.text, 140) || (x.files ? "📎 첨부" : "")),
+        x.reply ? h("div", "mre", avatar(x.to, "xs"), h("span", "", oneLine(stripAttach(x.reply.body) || x.reply.title, 120)), pill(x.reply.kind), h("time", "", ago(x.reply.at)))
+          : word ? h("div", "mre none", h("span", `pill ${cls}`, word)) : null),
+      x.unread ? h("span", "udot") : null);
+    row.onclick = () => { focusAt = x.at; go({ type: "lead", name: x.to }); };
+    return row;
+  }));
 }
 // 검색 tab: while the desktop is connected the bridge searches every inbox file ({t:"search"}) and this phone adds what it sent;
 // offline, the records this phone holds (leaders' reports, channel lines, what it sent).
@@ -1286,6 +1329,7 @@ function ctlBar(target, title) {
 // #289 이전 기록 더 보기: older records of this conversation's inbox file, a page at a time, merged like any other (addRecs).
 // Per desktop and view: where the desk's file read stopped (next) and whether its start was reached (done). In memory only.
 const OLDER = new Map();
+let focusAt = null; // #324 a 멘션 row: the next render of a leader's thread scrolls to the first row at or after this time
 let anchorNext = null; // the distance from the bottom to keep in the next render, so records added above do not move what is on screen
 function olderRow(vk, target, oldest) {
   const st = OLDER.get(`${A.r}|${vk}`) ?? {};
@@ -1628,7 +1672,10 @@ function render(jump = false, sent = false) {
     if (anchorNext !== null) { main.scrollTop = main.scrollHeight - anchorNext; anchorNext = null; } // 이전 기록 더 보기 (#289)
     else main.scrollTop = stick ? main.scrollHeight : prevTop;
     // #289: on opening, the 새 메시지 line is brought into sight when it is above the screen
-    const nl = j && !sj ? main.querySelector(".newline") : null;
+    const ft = focusAt !== null && v.type === "lead" ? [...main.querySelectorAll(".tl > [data-at]")].find((e) => Number(e.dataset.at) >= focusAt) : null;
+    focusAt = null;
+    if (ft) { ft.scrollIntoView({ block: "center" }); ft.classList.add("flash"); }
+    const nl = j && !sj && !ft ? main.querySelector(".newline") : null;
     if (nl) { const off = nl.getBoundingClientRect().top - main.getBoundingClientRect().top - 56; if (off < 0) main.scrollTop += off; }
     const pl = main.querySelector(".pp-l"); if (pl) pl.scrollTop = pl.scrollHeight; // the question panel shows the screen's end
     const n = main.querySelector(".tl")?.childElementCount ?? 0, vk = viewKey(v);
