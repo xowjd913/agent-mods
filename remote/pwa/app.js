@@ -1658,7 +1658,7 @@ $("menu").onclick = () => {
   sh.append(...[
     A.desk ? item("➕ 채널 추가", chanAdd) : null,
     item("🔄 대화 다시 받기", () => { A.recs = []; A.keys.clear(); save(dk(A, "recs"), []); requestSync(A, 0); render(); }),
-    pushable() || (isIOS && !standalone()) ? (S.pushOn ? item("🔕 알림 끄기", pushOff) : blocked() ? item("🚫 알림 차단됨 — 푸는 법 보기", () => alert(BLOCKED_HELP)) : item("🔔 알림 켜기", pushOn)) : null,
+    pushable() || (isIOS && !standalone()) ? (S.pushOn ? item("🔕 알림 끄기", pushOff) : blocked() ? item("🚫 알림 차단됨 — 푸는 법 보기", () => alert(SAMSUNG ? SAMSUNG_HELP : BLOCKED_HELP)) : item("🔔 알림 켜기", pushOn)) : null,
     item(multi ? "🔗 이 데스크톱 연결 링크 복사" : "🔗 연결 링크 복사 (다른 기기·홈 화면 앱용)", () => copyLink(h("button"))),
     multi ? item("✏️ 데스크톱 이름 바꾸기", renameDesk) : null,
     item("➕ 다른 데스크톱(맥) 추가", addSheet),
@@ -2256,7 +2256,10 @@ const b64u = (s) => Uint8Array.from(atob(s.replace(/-/g, "+").replace(/_/g, "/")
 const granted = () => typeof Notification !== "undefined" && Notification.permission === "granted";
 const blocked = () => typeof Notification !== "undefined" && Notification.permission === "denied";
 const BLOCKED_HELP = "알림이 막혀 있습니다.\n\n폰 설정 > 애플리케이션 > Herdr > 알림 > 허용\n(목록에 Herdr가 없으면: Chrome > 설정 > 사이트 설정 > 알림 > 이 앱 주소 허용)\n\n그다음 앱을 껐다 켜고 메뉴에서 \"알림 켜기\"를 눌러 주세요.";
-const QUIET_HELP = "알림 허용 창이 뜨지 않았거나 닫혔습니다.\n(창을 몇 번 닫으면 Chrome이 한동안 창을 띄우지 않습니다)\n\n직접 허용하기:\n폰 설정 > 애플리케이션 > Herdr > 알림 > 허용\n(목록에 Herdr가 없으면: Chrome > 설정 > 사이트 설정 > 알림 > 이 앱 주소 허용)\n\n그다음 앱을 껐다 켜고 메뉴에서 \"알림 켜기\"를 다시 눌러 주세요.";
+// Samsung Internet keeps its own per-site permission apart from the phone's app setting (the app can be allowed while the site is not).
+const SAMSUNG = /SamsungBrowser/i.test(navigator.userAgent);
+const SAMSUNG_HELP = "삼성 인터넷은 폰의 앱 알림과 따로, 브라우저 안에 사이트별 알림 권한이 있습니다.\n\n삼성 인터넷 > 메뉴(≡) > 설정 > 사이트 및 다운로드 > 알림 에서\n- 알림 요청 허용(묻기)이 켜져 있는지\n- 이 앱 주소(herdr-remote-relay…)가 차단 목록에 있으면 허용으로\n\n그다음 앱을 껐다 켜고 \"알림 켜기\"를 다시 눌러 주세요.\n그래도 안 되면 Chrome으로 이 앱을 설치해 켜 주세요.";
+const QUIET_HELP = SAMSUNG ? SAMSUNG_HELP : "알림 허용 창이 뜨지 않았거나 닫혔습니다.\n(창을 몇 번 닫으면 Chrome이 한동안 창을 띄우지 않습니다)\n\n직접 허용하기:\n폰 설정 > 애플리케이션 > Herdr > 알림 > 허용\n(목록에 Herdr가 없으면: Chrome > 설정 > 사이트 설정 > 알림 > 이 앱 주소 허용)\n\n그다음 앱을 껐다 켜고 메뉴에서 \"알림 켜기\"를 다시 눌러 주세요.";
 // A failed "알림 켜기" says why in a box that stays until it is read (a toast behind the closing menu was easy to miss).
 const pushFail = (m) => { toast(m); setTimeout(() => alert(m), 50); };
 // A step that never settles (a browser without a working push service can leave subscribe() pending forever) fails with its own reason.
@@ -2283,7 +2286,7 @@ async function pushOn() {
   const perm = await inTime(Promise.resolve(Notification.requestPermission()), 60000, "권한 창 응답 없음").catch(() => Notification.permission);
   // "default" with no prompt on screen: Android Chrome quietly blocks the prompt of a site whose prompt was closed a few times (for a while) or in its
   // "조용한 알림 요청" mode, and a call outside a tap gets no prompt either. Only the settings below allow it then.
-  if (perm !== "granted") { pushFail(perm === "denied" ? BLOCKED_HELP : QUIET_HELP); return; }
+  if (perm !== "granted") { pushFail(perm === "denied" && !SAMSUNG ? BLOCKED_HELP : QUIET_HELP); return; }
   let step = "중계 서버 알림 키 받기";
   try {
     const res = await fetch("/vapid", { cache: "no-store" });
