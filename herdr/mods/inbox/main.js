@@ -8357,11 +8357,11 @@ export default class Inbox extends View {
     const f = this.navFacts(v), sec = this.nav.section;
     const waitN = f.agents.filter((a) => a.waiting).length;
     const chanRow = (c, st, gone, extra = {}) => {
-      const on = sec === "channel" && f.sel?.id === c.id;
+      const on = sec === "channel" && f.sel?.id === c.id, mu = this.muted("channel", c.id);
       return this.navRow(t, {
-        id: `ch-${c.id}`, on, faded: st.off, icon: OWN("hash"), title: c.name, click: (cx) => this.openChannel(c, cx), badges: [...this.navDraft(t, c), ...this.navBadges(t, st), ...this.navRemote(t, st)], ...extra,
+        id: `ch-${c.id}`, on, faded: st.off || mu, icon: OWN("hash"), title: c.name, click: (cx) => this.openChannel(c, cx), badges: [...(mu ? [this.muteMark(t)] : []), ...this.navDraft(t, c), ...this.navBadges(t, st), ...this.navRemote(t, st)], ...extra,
         sub: gone ? this.tag(t, "스페이스 연결 안 됨", "dim") : null, menu: (cx) => this.openChMenu(c, cx),
-        tip: `# ${c.name}${c.desc ? `\n${c.desc}` : ""}${c.po ? ` · po=${c.po}` : " · 중재자 없음"}${st.remote ? " · 원격 연결 켜짐" : ""}${gone ? " · 스페이스가 열려 있지 않습니다(기록은 그대로 있습니다)" : ""}`,
+        tip: `# ${c.name}${c.desc ? `\n${c.desc}` : ""}${c.po ? ` · po=${c.po}` : " · 중재자 없음"}${st.remote ? " · 원격 연결 켜짐" : ""}${mu ? " · 알림 꺼짐" : ""}${gone ? " · 스페이스가 열려 있지 않습니다(기록은 그대로 있습니다)" : ""}`,
       });
     };
     const withMenu = (c, st, gone, extra) => { // the row and, right under it, its right-click menu when open
@@ -8427,7 +8427,7 @@ export default class Inbox extends View {
         badges: [waitN > 0 ? this.navPill(t, String(waitN), t.blocked) : null].filter(Boolean) }))
       .child(h_flex().flex_none().justify_center().child(this.iconBtn(t, "ch-add", ICON("plus"), "새 채널 만들기 (이름과 스페이스만 정합니다)", (c) => this.openChDlg(c), { tier: "bar" })))
       .children(f.chans.map(({ c, st, gone }) => this.navCell(t, {
-        id: `ch-${c.id}`, on: sec === "channel" && f.sel?.id === c.id, faded: st.off, title: c.name, letter: initial(c.name), color: st.off ? t.dim : tint(t, c.id),
+        id: `ch-${c.id}`, on: sec === "channel" && f.sel?.id === c.id, faded: st.off || this.muted("channel", c.id), title: c.name, letter: initial(c.name), color: st.off ? t.dim : tint(t, c.id),
         tip: `# ${c.name}${c.desc ? `\n${c.desc}` : ""}${c.po ? ` · po=${c.po}` : " · 중재자 없음"}${st.remote ? " · 원격 연결 켜짐" : ""}${gone ? " · 스페이스 연결 안 됨" : ""}\n우클릭: 편집`, click: (cx) => this.openChannel(c, cx), menu: (cx) => this.openChEdit(c, cx),
         badges: [...(gone ? [div().flex_none().text_size(fz(10)).text_color(t.dim).child("!")] : []), ...this.navDraft(t, c), ...this.navBadges(t, st), ...this.navRemote(t, st)] })))
       .when(f.nKept > 0, (el) => el.child(this.archiveBar(t, { n: f.nKept, open: f.archOpen }, "slim")))
@@ -9332,6 +9332,17 @@ export default class Inbox extends View {
     return v_flex().id("qs-layer").absolute().top(0).left(0).right(0).bottom(0).items_center().pt(70).px(14).bg(t.chrome + "99")
       .on_mouse_down("left", (_e, c) => { c.stop_propagation(); this.qs = null; c.notify(); }).child(card);
   }
+  // #324 mute (Slack's 알림 끄기): mute.json (inbox.cjs readMute / writeMute), shared with the phone through the bridge. A muted channel or leader
+  // sends no phone push and is dimmed here with a crossed bell; its unread count still shows.
+  muted(kind, id) { const m = this.data?.mute; return Boolean(id && (kind === "channel" ? m?.channels : m?.leads)?.includes(id)); }
+  setMute(kind, id, on, c) {
+    this.chRun(["mute", kind, id, on ? "1" : "0"], c, (out) => {
+      if (!out.mute) { this.say(String(out.error || "알림 설정을 저장하지 못했습니다."), true); return; }
+      this.data = { ...this.data, mute: out.mute };
+      this.say(on ? "알림을 껐습니다. 폰 알림도 오지 않습니다." : "알림을 다시 켰습니다.");
+    });
+  }
+  muteMark(t) { return svg(OWN("bell-off")).size(fz(12)).text_color(t.dim).flex_none(); }
   closeChDlg(c) {
     if (this.chDlg?.busy) return;
     this.chDlg = null;
@@ -9405,9 +9416,11 @@ export default class Inbox extends View {
   }
   // The small menu drawn under the row (inside the sidebar, not an overlay): 편집 / 보관 (꺼내기) / 삭제. A click outside it closes it.
   chMenuView(t, v, ch, st) {
+    const mu = this.muted("channel", ch.id);
     const items = channelMenuItems(ch, { live: st.live, canArchive: Boolean(v.tabs.find((x) => x.id === ch.po)?.canArchive) });
-    const act = { edit: (c) => this.openChEdit(ch, c), archive: (c) => this.chArchive(ch, true, c), restore: (c) => this.chArchive(ch, false, c), delete: (c) => this.openChDel(ch, c) };
-    const ico = { edit: "edit", archive: "archive", restore: "restore", delete: "trash" };
+    items.splice(1, 0, { id: "mute", label: mu ? "알림 다시 켜기" : "알림 끄기" }); // #324
+    const act = { mute: (c) => this.setMute("channel", ch.id, !mu, c), edit: (c) => this.openChEdit(ch, c), archive: (c) => this.chArchive(ch, true, c), restore: (c) => this.chArchive(ch, false, c), delete: (c) => this.openChDel(ch, c) };
+    const ico = { mute: mu ? "bell" : "bell-off", edit: "edit", archive: "archive", restore: "restore", delete: "trash" };
     const mark = (it, c) => svg(OWN(ico[it.id] ?? "more")).size(fz(ICON_TIER.row.size)).text_color(c).flex_none();
     return v_flex().id(`ch-menu-${ch.id}`).flex_none().mx(6).p(4).gap(1).rounded(8).bg(t.popover ?? t.raised).border(1).border_color(t.border).shadow_md()
       .on_mouse_down("left", stop).on_mouse_down_out((_e, c) => this.closeChMenu(c, ch.id))
@@ -10417,6 +10430,7 @@ export default class Inbox extends View {
     const cardAt = this.tCard ? items.findIndex((e) => e.key === this.tCard) : -1; // #324: a 멘션 row opened this thread at the person's line
     try { trows = items.map((e) => this.entryRow(t, e, v, cx)); } finally { this.inPane = false; this.noPics = false; }
     this.threadFollow(tlKey(`${v.pick}~t:${lead}`, all), cx, cardAt >= 0 ? cardAt : null);
+    const lmu = this.muted("lead", lead); // #324
     return v_flex().id("thread-view").flex_1().min_h(0).min_w(0)
       .on_drop((ev, c) => { try { c.stop_propagation(); } catch {} return this.dropPics(ev?.paths, c); }) // #253: a drop anywhere in an open thread joins its composer (the one chat box), like the room's chat area
       .child(h_flex().id("thread-head").flex_none().min_w(0).px(10).py(6).gap(8).items_center().border_b(1).border_color(t.border).when(side, (el) => el.h(fz(44)).py(0))
@@ -10427,7 +10441,9 @@ export default class Inbox extends View {
           .child(div().min_w(0).truncate().text_size(fz(12.5)).font_semibold().text_color(t.foreground).child(`스레드${chName ? ` · #${chName}` : ""}`))
           .child(h_flex().min_w(0).gap(6).items_center().text_size(fz(10.5))
             .child(div().flex_none().font_semibold().text_color(tint(t, lead)).child(shortName(lead)))
+            .when(lmu, (el) => el.child(this.muteMark(t)))
             .child(div().min_w(0).truncate().text_color(alert?.key === "gone" ? t.blocked : t.dim).when(Boolean(alert), (el) => el.font_semibold()).child(state))))
+        .child(this.iconBtn(t, "thread-mute", OWN(lmu ? "bell-off" : "bell"), lmu ? "이 리더 알림 꺼짐 · 눌러서 다시 켜기" : "이 리더 알림 끄기 (폰 알림이 오지 않습니다)", (c) => this.setMute("lead", lead, !lmu, c), { tier: "bar" }))
         .child(this.button(t, "thread-peek", "들여다보기", () => this.peek(s), { tip: "그 리더 터미널 들여다보기", disabled: term ? "" : "그 리더 터미널이 지금 없습니다." }))
         .when(side, (el) => el.child(this.iconBtn(t, "thread-back", OWN("close"), "스레드 닫기", (c) => this.closeThread(c), { tier: "bar" }))))
       .child(this.threadBox(t, v_flex().id("thread-items").flex_1().min_h(0).overflow_y_scrollbar().pb(10).when(Boolean(this.tscroll), (el) => el.track_scroll(this.tscroll))

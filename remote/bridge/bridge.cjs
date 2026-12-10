@@ -138,6 +138,36 @@ function readChannels(dir) {
       .map((c) => ({ id: c.id, name: String(c.name ?? c.id).slice(0, 60), po: SAFE_HUB.test(String(c.po ?? "")) ? c.po : c.id }));
   } catch { return []; }
 }
+// #324 mute (Slack's 알림 끄기): ~/.herdr-inbox/mute.json {v:1, channels: [channel id], leads: [leader name]}, written by the desk and by the
+// phone (through {t:"mute"}). A muted channel or leader never wakes the phone; both apps dim it and show 🔕.
+const MUTE_FILE = "mute.json", MUTE_MAX = 200;
+function readMute(dir) {
+  try {
+    const raw = JSON.parse(fs.readFileSync(path.join(dir, MUTE_FILE), "utf8"));
+    const ids = (a, re) => [...new Set((Array.isArray(a) ? a : []).map(String).filter((x) => re.test(x)))].slice(0, MUTE_MAX);
+    return { channels: ids(raw?.channels, SAFE_HUB), leads: ids(raw?.leads, SAFE_AGENT) };
+  } catch { return { channels: [], leads: [] }; }
+}
+// Turns one mute on or off; false when the kind or the id is not valid. The file is replaced whole (tmp + rename).
+function writeMute(dir, kind, id, on) {
+  const key = kind === "channel" ? "channels" : kind === "lead" ? "leads" : "";
+  if (!key || !(key === "channels" ? SAFE_HUB : SAFE_AGENT).test(String(id ?? ""))) return false;
+  const m = readMute(dir), set = new Set(m[key]);
+  if (on) set.add(String(id)); else set.delete(String(id));
+  m[key] = [...set].slice(0, MUTE_MAX);
+  const f = path.join(dir, MUTE_FILE), tmp = `${f}.${process.pid}.tmp`;
+  try { fs.writeFileSync(tmp, JSON.stringify({ v: 1, ...m }), { mode: 0o600 }); fs.renameSync(tmp, f); return true; } catch { return false; }
+}
+// Whether a record is muted: its leader, or the channel it belongs to (rec.channel, else the channel whose hub is rec.po, else the channel the
+// leader was last seen in: chanOf, a Map the caller keeps), like the phone's derive. Hub lines (file "po") never notify anyway.
+function mutedRec(mute, r, channels = [], chanOf = new Map()) {
+  if (r?.file !== "agent") return false;
+  const rec = r.rec ?? {};
+  const ch = (rec.channel && channels.find((c) => c.id === rec.channel)) || (rec.po && channels.find((c) => c.po === rec.po)) || null;
+  if (ch) chanOf.set(r.agent, ch.id);
+  const id = ch?.id ?? chanOf.get(r.agent);
+  return (mute?.leads ?? []).includes(r.agent) || Boolean(id && (mute?.channels ?? []).includes(id));
+}
 // The live leaders: {<name>: status} from `hc ls --json --label role=leader` (idle | working | blocked | done ...).
 async function readRoster(names, run = hcRun) {
   const ls = parseJson((await run(["ls", "--json", "--label", `${names.labelRole}=leader`])).stdout);
@@ -880,7 +910,8 @@ async function run() {
   // A typed hub line drawn by the desk as one of its records takes that record's id (hubMeRx); the records are read once per batch.
   const ownRecs = () => { const sh = readShared(); return [...(Array.isArray(sh[CHAT_KEY]) ? sh[CHAT_KEY] : []), ...desk().readRemoteSent(dir)]; };
   const withRx = (list) => { let recs = null; for (const r of list) if (r.file === "po" && r.rec.kind === "me" && !r.rec.hc) { const id = hubMeRx(r.rec, (recs ??= ownRecs())); if (id) r.rec.rx = id; } return list; };
-  const push = (r) => { state.add(r); remember(r); if (ws?.readyState === 1) send({ t: "rec", ...r }, true, shouldNotify(r)); else if (pending.push({ r, live: true }) > RELAY_BACKLOG) pending.shift(); };
+  const chanOf = new Map(), wake = (r) => { const mu = mutedRec(readMute(dir), r, channels, chanOf); return shouldNotify(r) && !mu; }; // mutedRec also learns the leader's channel
+  const push = (r) => { state.add(r); remember(r); if (ws?.readyState === 1) send({ t: "rec", ...r }, true, wake(r)); else if (pending.push({ r, live: true }) > RELAY_BACKLOG) pending.shift(); };
   const backlog = withRx(tail.init());
   for (const r of backlog) { state.add(r); remember(r); }
   pending.push(...backlog.slice(-RELAY_BACKLOG).map((r) => ({ r, live: false }))); // sent on the first connect, so the relay can show them while this desk is off
@@ -891,13 +922,13 @@ async function run() {
   setInterval(poll, 2000).unref?.(); // fs.watch is best effort (missed events, new files)
 
   let channels = readChannels(dir), roster = {}, labels = {}, rosterSig = "";
-  const meta = () => send({ t: "meta", channels, roster, names: labels, host: os.hostname().replace(/\.local$/i, "").slice(0, 64) }, false);
+  const meta = () => send({ t: "meta", channels, roster, names: labels, mute: readMute(dir), host: os.hostname().replace(/\.local$/i, "").slice(0, 64) }, false);
   const refresh = async (force) => {
     if (ws?.readyState !== 1) return;
     const chs = readChannels(dir);
     const r = await readRoster(names).catch(() => roster);
     const nm = readLeaderNames();
-    const sig = JSON.stringify([chs, r, nm]);
+    const sig = JSON.stringify([chs, r, nm, readMute(dir)]); // a mute set on the desk reaches the phone here
     if (force || sig !== rosterSig) { channels = chs; roster = r; labels = nm; rosterSig = sig; meta(); }
   };
   setInterval(() => refresh(false), 10000).unref?.();
@@ -986,6 +1017,10 @@ async function run() {
       if (op) phoneOps.push(op);
       send({ t: "reactack", id: String(m.id ?? ""), ok: Boolean(op), ...(op ? {} : { msg: "반응을 저장하지 못했습니다" }) }, false);
       reactTick(false);
+    } else if (m?.t === "mute") {
+      const ok = writeMute(dir, m.kind, m.target, m.on === true);
+      log(`mute ${ok ? "set" : "refused"}`);
+      if (ok) refresh(true);
     } else if (m?.t === "seen") {
       if (writeSeen(dir, m.k, Number(m.at))) deskTick(false);
     } else if (m?.t === "search") {
@@ -1070,7 +1105,7 @@ async function run() {
     sock.onopen = () => {
       heard = Date.now(); tries = 0; unopened = 0; opened = true; log("connected");
       send({ t: "hello", at: Date.now() });
-      for (const { r, live } of pending.splice(0)) send({ t: "rec", ...r }, true, live && shouldNotify(r)); // a phone that connects later gets these from the relay's buffer
+      for (const { r, live } of pending.splice(0)) send({ t: "rec", ...r }, true, live && wake(r)); // a phone that connects later gets these from the relay's buffer
       refresh(true);
       reactTick(true); // the phone gets the person's emoji again after a reconnect
       deskTick(true);
@@ -1187,7 +1222,7 @@ async function status(opts) {
   return 0;
 }
 
-module.exports = { hcEnv, appendRemoteReact, myReacts, rxOf, hubMeRx, readShared, Tail, State, Uploads, toRecord, liveState, stepOf, deliver, threadQuote, poThreadLine, appendRemoteSent, configMoved, answerLine, loadNames, readChannels, readRoster, readLeaderNames, batches, cleanText, SAFE_TERM, SAFE_AGENT, CHUNK_MAX,
+module.exports = { readMute, writeMute, mutedRec, hcEnv, appendRemoteReact, myReacts, rxOf, hubMeRx, readShared, Tail, State, Uploads, toRecord, liveState, stepOf, deliver, threadQuote, poThreadLine, appendRemoteSent, configMoved, answerLine, loadNames, readChannels, readRoster, readLeaderNames, batches, cleanText, SAFE_TERM, SAFE_AGENT, CHUNK_MAX,
   stripAnsi, screenLines, findTerm, phoneStop, phoneScreen, phonePrompt, phonePkey, phoneEnter, phoneTwrite, twriteAck, TWRITE_KEYS, readOlder, olderOf, searchInbox, searchSnip, writeSeen, readSeenFile, seenMap, deskDirect, usageInfo, readImage, imageFrames, rememberEnter,
   shouldNotify, deskUrl, takeLock, releaseLock, lockHolder, plistXml, launchEnv, launchPaths, install, uninstall, status, LABEL };
 

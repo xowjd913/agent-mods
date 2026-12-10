@@ -845,6 +845,26 @@ function readRemoteSent(dir = inboxDir()) {
 // it (never writes it, never copies it into its own marks) and lays it over its own marks at render time (phoneSeen, seenMax: the newer wins).
 const REMOTE_SEEN_FILE = "seen.json", REMOTE_SEEN_MAX = 500;
 const REMOTE_SEEN_K = /^(ch|ag):([A-Za-z0-9._-]{1,64})$/;
+// #324 mute (Slack's 알림 끄기): mute.json {v:1, channels: [channel id], leads: [leader name]} in the inbox folder, shared with the phone (the bridge
+// reads it before each push and writes it for the phone's {t:"mute"}). A muted channel or leader sends no push; both apps dim it with a crossed bell.
+const MUTE_FILE = "mute.json", MUTE_MAX = 200, MUTE_CH = /^[a-z0-9-]{1,40}$/, MUTE_LEAD = /^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/;
+function readMute(dir = inboxDir()) {
+  try {
+    const raw = JSON.parse(fs.readFileSync(path.join(dir, MUTE_FILE), "utf8"));
+    const ids = (a, re) => [...new Set((Array.isArray(a) ? a : []).map(String).filter((x) => re.test(x)))].slice(0, MUTE_MAX);
+    return { channels: ids(raw?.channels, MUTE_CH), leads: ids(raw?.leads, MUTE_LEAD) };
+  } catch { return { channels: [], leads: [] }; }
+}
+// One mute on or off (kind "channel" | "lead"); the new list, or null when the kind or the id is not valid or the write failed.
+function writeMute(dir, kind, id, on) {
+  const key = kind === "channel" ? "channels" : kind === "lead" ? "leads" : "";
+  if (!key || !(key === "channels" ? MUTE_CH : MUTE_LEAD).test(String(id ?? ""))) return null;
+  const m = readMute(dir), set = new Set(m[key]);
+  if (on) set.add(String(id)); else set.delete(String(id));
+  m[key] = [...set].slice(0, MUTE_MAX);
+  const f = path.join(dir, MUTE_FILE), tmp = `${f}.${process.pid}.tmp`;
+  try { fs.mkdirSync(dir, { recursive: true }); fs.writeFileSync(tmp, JSON.stringify({ v: 1, ...m }), { mode: 0o600 }); fs.renameSync(tmp, f); return m; } catch { return null; }
+}
 function readRemoteSeen(dir = inboxDir()) {
   let o = null;
   try { o = JSON.parse(fs.readFileSync(path.join(dir, REMOTE_SENT_DIR, REMOTE_SEEN_FILE), "utf8")); } catch { return {}; }
@@ -1336,7 +1356,7 @@ function collect(dir = inboxDir()) {
   const po = readPo(dir, poReacts);
   let turns = {};
   try { turns = require("./session.cjs").readTurns(dir); } catch {} // #237: when each terminal's session last began / ended a turn (the automatic 👀 / ✅)
-  return { at: new Date().toISOString(), dir, root: appRoot(), leaders, reacts, poReacts, turns, po, channels: readChannels(dir), solo: readSolo(dir), remoteSent: readRemoteSent(dir), remoteSeen: readRemoteSeen(dir), remoteReact: readRemoteReact(dir), soloOn: soloEnabled(dir), imgd: imageDims(), cost, models: md.models, poModels: md.poModels, names: plainNames(), profileError: PROFILE_ERROR };
+  return { at: new Date().toISOString(), dir, root: appRoot(), leaders, reacts, poReacts, turns, po, channels: readChannels(dir), solo: readSolo(dir), remoteSent: readRemoteSent(dir), remoteSeen: readRemoteSeen(dir), mute: readMute(dir), remoteReact: readRemoteReact(dir), soloOn: soloEnabled(dir), imgd: imageDims(), cost, models: md.models, poModels: md.poModels, names: plainNames(), profileError: PROFILE_ERROR };
 }
 
 // #308: a leader's log (<inbox dir>/<leader>.jsonl) stays after its session closes, so collect() read every one (200+) and the @ pill list grew with them.
@@ -5722,7 +5742,7 @@ module.exports = { REACT_SET, REACT_MAX, rxKey, reactToggle, reactMine, reactApp
   // #219 channels (the #219-nav block + channels.json)
   CHANNEL_NAME_MAX, channelName, cleanChannels, migrateChannels, createChannel, channelOfLeader, channelLeaders, inboxAll, spaceMissing, poSpaceId, channelRows, selectedChannel, channelStat, dedupeChannels, CHANNELS_FILE, channelsFile, readChannels, readChannelsState, writeChannels, withChannelsLock, migrateChannelsFile, addChannelFile,
   // #219: edit, delete and archive of a channel
-  CHANNEL_DESC_MAX, channelDesc, liveChannels, deletedRooms, updateChannel, channelMenuItems, updateChannelFile,
+  readMute, writeMute, CHANNEL_DESC_MAX, channelDesc, liveChannels, deletedRooms, updateChannel, channelMenuItems, updateChannelFile,
   // #287: a mediator for a channel with none
   mediatorPlan, mediatorName, mediatorRunArgs, mediatorRunResult, mediatorBlock, MED_WATCH_MS, MED_WATCH_MIN_MS, MED_WATCH_QUIET, MED_NOTE_TRIES, mediatorLabels, mediatorLabelFix, mediatorLabelArgs, mediatorKeepLine, mediatorWatchStep, mediatorNoteAfter,
   // #219: leader threads in a channel
@@ -5756,6 +5776,7 @@ if (require.main === module) {
   else if (cmd === "po-me") { let me = []; try { const f = poFile(inboxDir(), arg); if (f) me = parsePoLines(readTail(f)).filter((x) => x.me).slice(-20).map((x) => ({ ms: x.ms, text: x.text })); } catch {} process.stdout.write(JSON.stringify(me)); }
   else if (cmd === "solo-me") { let me = []; try { const f = soloFile(inboxDir(), arg); if (f) me = parsePoLines(readTail(f)).filter((x) => x.me).slice(-20).map((x) => ({ ms: x.ms, text: x.text })); } catch {} process.stdout.write(JSON.stringify(me)); } // a solo terminal's "me" records (what its hook saw submitted)
   else if (cmd === "solo-on") { let on = false, error = ""; try { on = setSolo(inboxDir(), true); } catch (e) { error = String(e?.message ?? e).slice(0, 120); } process.stdout.write(JSON.stringify({ on, error })); } // the same flag as `install.cjs hook --solo`
+  else if (cmd === "mute") { let mute = null; try { mute = writeMute(inboxDir(), arg, process.argv[4], process.argv[5] === "1"); } catch {} process.stdout.write(JSON.stringify(mute ? { mute } : { error: "알림 설정을 저장하지 못했습니다." })); } // #324
   else if (cmd === "handoff") process.stdout.write(JSON.stringify(readHandoff(inboxDir(), arg)));
   else if (cmd === "remote-check") { let r = { on: false, why: "error", url: "" }; try { r = checkRemote(inboxDir(), arg, Number(process.argv[4])); } catch {} process.stdout.write(JSON.stringify(r)); }
   else if (cmd === "remote-mark") { let ok = false; try { ok = markRemote(inboxDir(), arg, Number(process.argv[4]), { url: process.argv[5] ?? "" }); } catch {} process.stdout.write(JSON.stringify({ ok })); }

@@ -371,7 +371,7 @@ body.termopen #toast { bottom: auto; top: calc(env(safe-area-inset-top) + 64px);
 /* ===== #289 main screen: team-chat mobile layout (bottom tabs, desktop title, shortcut cards, folding sections, activity, search) ===== */
 /* title on the tabs: the desktop's name and ▾, a button that opens the desktop sheet */
 #title.desk { display: inline-flex; align-items: center; gap: 4px; max-width: 100%; cursor: pointer; border-radius: 8px; padding: 2px 6px; margin-left: -6px; }
-#title.desk:active { background: var(--hover); }
+#title.desk:active, #title[role=button]:active { background: var(--hover); }
 #title.desk .dn { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 #title.desk .caret { flex: none; font-size: 13px; color: var(--mut); }
 /* bottom tab bar: 56px plus the home indicator; the active tab's icon sits in a pill */
@@ -411,6 +411,8 @@ body.termopen #toast { bottom: auto; top: calc(env(safe-area-inset-top) + 64px);
 /* one-line rows of channels and leaders (44px) */
 .crow { display: flex; align-items: center; gap: 10px; width: 100%; min-height: 44px; padding: 6px 16px; color: var(--mut); }
 .crow:active { background: var(--hover); }
+.crow.muted { opacity: .6; } .crow.muted.unread .nm { font-weight: 400; } /* #324 알림 꺼짐: dimmed, never bold, like Slack */
+.mutem { flex: none; font-size: 12px; opacity: .8; }
 .crow .ch { flex: none; width: 20px; text-align: center; font-size: 17px; font-weight: 600; color: var(--dim); }
 .crow .avw { width: 20px; justify-content: center; }
 .crow .avw .dot { width: 9px; height: 9px; right: -3px; bottom: -3px; border-width: 1.5px; }
