@@ -10526,7 +10526,7 @@ export default class Inbox extends View {
         .text_size(fz(11.5)).font_semibold().on_mouse_down("left", stop).on_click((_e, c) => this.threadToEnd(c)).tooltip("새 메시지로(가장 아래로)").child(`↓ 새 메시지 ${n}`)
       : h_flex().id("thread-jump").absolute().bottom(12).right(18).w(32).h(32).rounded(16).items_center().justify_center().cursor_pointer()
         .bg(t.raised).border(1).border_color(t.border).text_color(t.muted).hover((x) => x.bg(t.hover).text_color(t.foreground))
-        .on_mouse_down("left", stop).on_click((_e, c) => this.threadToEnd(c)).tooltip("가장 아래(최신)로").child(div().text_size(fz(15)).child("↓"));
+        .on_mouse_down("left", stop).on_click((_e, c) => this.threadToEnd(c)).tooltip("가장 아래(최신)로").child(svg(OWN("arrow-down")).size(fz(16)).flex_none()); // an icon, not the "↓" glyph (its font metrics sat it off centre)
     return v_flex().id("thread-listbox").relative().flex_1().min_h(0).child(list).when(Boolean(btn), (el) => el.child(btn));
   }
   // #324: from pinTick: the thread's jump button follows its scroll position (a redraw only when it appears or goes away)
@@ -10900,7 +10900,7 @@ export default class Inbox extends View {
       ? h_flex().id("inbox-jump").absolute().bottom(12).right(18).w(32).h(32).rounded(16).items_center().justify_center().cursor_pointer()
         .bg(t.raised).border(1).border_color(t.border).text_color(t.muted).hover((x) => x.bg(t.hover).text_color(t.foreground))
         .on_mouse_down("left", stop).on_click((_e, c) => this.jumpToEnd(c)).tooltip("가장 아래(최신)로")
-        .child(div().text_size(fz(15)).child("↓"))
+        .child(svg(OWN("arrow-down")).size(fz(16)).flex_none())
       : null;
     const listBox = v_flex().id("inbox-listbox").relative().flex_1().min_h(0).child(lines).when(Boolean(jump), (el) => el.child(jump));
     this.step("list");

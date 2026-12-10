@@ -461,7 +461,8 @@ body.termopen #toast { bottom: auto; top: calc(env(safe-area-inset-top) + 64px);
 .newline::before { flex: 0 0 12px; }
 .newline span { font-size: 11px; font-weight: 700; }
 #newpill { height: 32px; padding: 0 14px; }
-#newpill.round { width: 36px; height: 36px; padding: 0; font-size: 17px; }
+#newpill.round { width: 36px; height: 36px; padding: 0; display: grid; place-items: center; }
+#newpill.round svg { display: block; }
 @media (prefers-reduced-motion: reduce) {
   #tabs .ti, .sec .caret { transition: none; }
   #fab:active { transform: none; }

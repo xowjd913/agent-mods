@@ -1656,7 +1656,8 @@ $("back").onclick = () => (history.state?.type && !isTab(history.state.type) ? h
 const pillEl = $("newpill"), nearBottom = (el, px = 120) => el.scrollHeight - el.scrollTop - el.clientHeight < px;
 let tlCount = 0, tlView = "";
 // #324: a plain round "↓" when the person has read more than a screen up (Slack's jump to the end), the same as the desk thread
-const pillSet = (t) => { pillEl.textContent = t; pillEl.classList.toggle("round", t === "↓"); pillEl.setAttribute("aria-label", t === "↓" ? "맨 아래로" : t); pillEl.hidden = false; };
+const ARROW_DOWN = '<svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 5v14"/><path d="m19 12-7 7-7-7"/></svg>'; // an icon, not the "↓" glyph (its font metrics sat it off centre)
+const pillSet = (t) => { if (t === "↓") pillEl.innerHTML = ARROW_DOWN; else pillEl.textContent = t; pillEl.classList.toggle("round", t === "↓"); pillEl.setAttribute("aria-label", t === "↓" ? "맨 아래로" : t); pillEl.hidden = false; };
 pillEl.onclick = () => { pillEl.hidden = true; const mn = $("main"); mn.scrollTo({ top: mn.scrollHeight, behavior: "smooth" }); };
 $("main").addEventListener("scroll", () => {
   const mn = $("main");
