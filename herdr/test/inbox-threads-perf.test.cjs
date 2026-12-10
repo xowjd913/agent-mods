@@ -29,7 +29,7 @@ const OLD_CODE = [
   ],
   [ // the pure inboxThreads()'s rows
     "    out.push(...inboxRowsOf(c, threadsOf(entries, (mine ?? []).filter((m) => m?.po === c.po), sn)));\n  }\n  return inboxOrder(out);",
-    "    for (const th of threadsOf(entries, (mine ?? []).filter((m) => m?.po === c.po), sn)) {\n      const newest = [...th.items].reverse().find((e) => !e.wait);\n      if (!newest) continue;\n      out.push({ key: `${c.id}|${th.lead}`, channel: c.id, lead: th.lead, source: threadSource(newest, th.lead), ms: th.last, preview: threadPreview(newest), unread: th.unread, waiting: th.waiting, replies: th.replies });\n    }\n  }\n  return out.map((r, i) => ({ r, i })).sort((a, b) => b.r.ms - a.r.ms || a.i - b.i).map((x) => x.r);",
+    "    for (const th of threadsOf(entries, (mine ?? []).filter((m) => m?.po === c.po), sn)) {\n      const newest = [...th.items].reverse().find((e) => !e.wait);\n      if (!newest) continue;\n      out.push({ key: `${c.id}|${th.lead}`, channel: c.id, lead: th.lead, source: threadSource(newest, th.lead), ms: th.last, preview: threadPreview(newest), unread: th.unread, since: th.since, waiting: th.waiting, replies: th.replies });\n    }\n  }\n  return out.map((r, i) => ({ r, i })).sort((a, b) => b.r.ms - a.r.ms || a.i - b.i).map((x) => x.r);",
   ]
 ];
 const OLD = (() => {
