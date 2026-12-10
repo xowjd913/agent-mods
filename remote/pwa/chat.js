@@ -497,3 +497,60 @@ export function leaderAlert({ status = "", prompt = 0, last = "", lastAt = 0, no
   const m = Math.floor((now - p) / 60000);
   return { key: "long", text: m >= 120 ? `${Math.floor(m / 60)}시간째 작업 중` : `${m}분째 작업 중` };
 }
+// ---- #324 PR review on the phone ----------------------------------------------------------------------------------------------
+// The PRs a record names: full /pull/N links (their own repo) and bare "PR #N" (the record's repo, else "" = the bridge asks the leader's
+// checkout). A bare number a link already named is the same PR. Unique, links first, at most PR_REFS.
+export const PR_REFS = 3;
+export const SAFE_REPO = /^[A-Za-z0-9-]+\/[A-Za-z0-9._-]+$/;
+const PR_URL = /https?:\/\/(?:www\.)?github\.com\/([A-Za-z0-9-]+\/[A-Za-z0-9._-]+)\/pull\/(\d{1,7})(?!\d)/gi;
+const PR_BARE = /(?<![\w/#])PR\s?#(\d{1,7})(?!\d)/gi;
+export function prRefs(text, repo = "") {
+  const out = [], s = String(text ?? ""), own = SAFE_REPO.test(String(repo ?? "")) ? String(repo) : "";
+  const add = (r, n) => { if (n > 0 && out.length < PR_REFS && !out.some((x) => x.n === n && (x.repo === r || !r))) out.push({ repo: r, n }); };
+  for (const m of s.matchAll(PR_URL)) add(m[1], Number(m[2]));
+  for (const m of s.matchAll(PR_BARE)) add(own, Number(m[1]));
+  return out;
+}
+export const prChipLabel = (refs, ref) => (refs.length > 1 ? `PR #${ref.n} 보기` : "PR 보기");
+// {t:"pr"} frames of one PR -> null while parts are missing, then {ok, pr, files} (or {ok:false, msg}). Every field re-checked: the
+// sheet only ever shows text from here.
+export const PR_PARTS_MAX = 40;
+const prN = (v) => (Number.isFinite(Number(v)) ? Math.max(0, Math.trunc(Number(v))) : 0);
+const PR_STATES = ["OPEN", "MERGED", "CLOSED"], PR_MERGE = ["MERGEABLE", "CONFLICTING", "UNKNOWN"];
+function cleanPr(p) {
+  const c = p?.checks ?? {};
+  return { number: prN(p?.number), title: str(p?.title, 300), state: PR_STATES.includes(p?.state) ? p.state : "", draft: p?.draft === true,
+    url: /^https:\/\/github\.com\/\S+$/.test(String(p?.url ?? "")) ? String(p.url).slice(0, 300) : "", repo: SAFE_REPO.test(String(p?.repo ?? "")) ? p.repo : "",
+    head: str(p?.head, 120), base: str(p?.base, 120), add: prN(p?.add), del: prN(p?.del), changed: prN(p?.changed),
+    mergeable: PR_MERGE.includes(p?.mergeable) ? p.mergeable : "UNKNOWN", nodiff: str(p?.nodiff, 200),
+    checks: { pass: prN(c.pass), fail: prN(c.fail), run: prN(c.run), skip: prN(c.skip), total: prN(c.total), failed: (Array.isArray(c.failed) ? c.failed : []).map((x) => str(x, 80)).filter(Boolean).slice(0, 10) } };
+}
+const cleanPrFile = (f) => (f && typeof f.path === "string" && f.path ? { path: f.path.slice(0, 400), add: prN(f.add), del: prN(f.del), patch: str(f.patch, 64 * 1024), cut: f.cut === true } : null);
+export function prPart(acc, m) {
+  if (m?.ok !== true) return { ok: false, msg: str(m?.msg, 200) || "PR을 읽지 못했습니다" };
+  const n = Number(m.parts), i = Number(m.i);
+  if (!Number.isInteger(n) || n < 1 || n > PR_PARTS_MAX || !Number.isInteger(i) || i < 0 || i >= n || !Array.isArray(m.files)) return { ok: false, msg: "PR을 읽지 못했습니다" };
+  if (!acc.parts || acc.n !== n) Object.assign(acc, { n, parts: new Array(n), got: 0, pr: null });
+  if (i === 0 && m.pr && typeof m.pr === "object") acc.pr = m.pr;
+  if (acc.parts[i] === undefined) { acc.parts[i] = m.files; acc.got++; }
+  if (acc.got < n) return null;
+  return acc.pr ? { ok: true, pr: cleanPr(acc.pr), files: acc.parts.flat().map(cleanPrFile).filter(Boolean) } : { ok: false, msg: "PR을 읽지 못했습니다" };
+}
+// Header words: state (a draft is 초안 while open), mergeable (only while open), and the CI line {cls, text}; failing names go apart.
+export function prStateLabel(pr) {
+  if (pr?.state === "OPEN") return pr.draft ? { cls: "draft", text: "초안" } : { cls: "open", text: "열림" };
+  return pr?.state === "MERGED" ? { cls: "merged", text: "병합됨" } : pr?.state === "CLOSED" ? { cls: "closed", text: "닫힘" } : { cls: "", text: "" };
+}
+export const mergeLabel = (pr) => (pr?.state !== "OPEN" ? "" : pr.mergeable === "MERGEABLE" ? "병합 가능" : pr.mergeable === "CONFLICTING" ? "충돌 있음" : "병합 여부 확인 중");
+export function prChecksText(c) {
+  if (!c?.total) return { cls: "none", text: "CI 없음" };
+  const skip = c.skip ? ` · 건너뜀 ${c.skip}` : "";
+  if (c.fail) return { cls: "bad", text: `CI 실패 ${c.fail}/${c.total}${c.run ? ` · 진행 ${c.run}` : ""}` };
+  if (c.run) return { cls: "run", text: `CI 진행 중 · 통과 ${c.pass}/${c.total}${skip}` };
+  return { cls: "ok", text: `CI 통과 ${c.pass}/${c.total}${skip}` };
+}
+// One file's patch -> rows for the diff view: hunk headers, added, removed, meta (mode/rename/binary/"\ No newline") and context.
+export function diffRows(patch) {
+  if (!patch) return [];
+  return String(patch).split("\n").map((t) => ({ cls: t.startsWith("@@") ? "hunk" : t[0] === "+" ? "add" : t[0] === "-" ? "del" : t === "" || t[0] === " " ? "ctx" : "meta", text: t }));
+}

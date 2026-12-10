@@ -495,3 +495,31 @@ body.termopen #toast { bottom: auto; top: calc(env(safe-area-inset-top) + 64px);
 .item.prim { margin: 14px 20px 4px; width: calc(100% - 40px); border-radius: 8px; background: var(--acc); color: var(--acc-fg); font-weight: 700; text-align: center; }
 .crow.add .ch, .crow.add .nm { color: var(--dim); }
 .mchip .tplic { display: inline-flex; width: 22px; height: 22px; align-items: center; justify-content: center; border-radius: 6px; background: var(--hover); color: var(--mut); font-weight: 700; }
+
+/* #324 PR view: chips on leader cards, then a full-screen sheet with header, CI, files and their unified diff (scrolls sideways) */
+.prchips { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 8px; }
+.prchip { height: 30px; padding: 0 12px; font-weight: 650; color: var(--blue); }
+.prview .prhead { display: flex; flex-direction: column; gap: 6px; padding-bottom: 12px; border-bottom: 1px solid var(--line); margin-bottom: 10px; }
+.prmeta { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; font-size: 13px; color: var(--mut); }
+.prstate { padding: 1px 8px; border-radius: 99px; font-size: 12px; font-weight: 700; color: #fff; background: var(--mut); }
+.prstate.open { background: var(--ok); } .prstate.merged { background: #8250df; } .prstate.closed { background: var(--bad); }
+.prbr { font-family: var(--mono); font-size: 12px; word-break: break-all; }
+.prview .add { color: var(--ok); font-weight: 650; } .prview .del { color: var(--bad); font-weight: 650; }
+.prci { font-size: 13.5px; font-weight: 650; } .prci.ok { color: var(--ok); } .prci.bad { color: var(--bad); } .prci.run { color: var(--warn); } .prci.none { color: var(--mut); font-weight: 500; }
+.prfail { font-size: 12px; font-weight: 500; color: var(--mut); word-break: break-word; }
+.prmerge { font-size: 13px; color: var(--mut); } .prmerge.bad { color: var(--bad); font-weight: 650; }
+.prview > .hint { margin: 6px 0; }
+.prfiles { display: flex; flex-direction: column; }
+.prfile { display: flex; align-items: center; gap: 8px; width: 100%; text-align: left; padding: 9px 2px; border-bottom: 1px solid var(--line); background: none; font-size: 13px; }
+.prfile .path { flex: 1; min-width: 0; font-family: var(--mono); font-size: 12px; word-break: break-all; }
+.prfile .add, .prfile .del { flex: none; font-size: 12px; }
+.prfile.open { background: var(--hover); }
+.prdiff { margin: 0 0 8px; border: 1px solid var(--line); border-top: 0; border-radius: 0 0 8px 8px; background: var(--code); overflow-x: auto; -webkit-overflow-scrolling: touch; }
+.prdiff > .hint { padding: 8px 10px; }
+.prdiff .lines { display: inline-block; min-width: 100%; font: 11.5px/1.45 var(--mono); white-space: pre; padding: 4px 0; }
+.prdiff .lines > div { padding: 0 10px; }
+.prdiff .lines .add { background: rgb(42 157 92 / .16); color: var(--fg); font-weight: 400; }
+.prdiff .lines .del { background: rgb(209 69 59 / .16); color: var(--fg); font-weight: 400; }
+.prdiff .lines .hunk { color: var(--blue); background: rgb(58 111 216 / .08); }
+.prdiff .lines .meta { color: var(--mut); font-style: italic; }
+.prview > .opt.wide { width: 100%; margin-top: 16px; }

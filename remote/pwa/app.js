@@ -4,7 +4,8 @@ import { Channel, importKey, randomId, ROOM_RE, KEY_RE } from "./crypto.js";
 import { pairSays, reactModel, workLabel, stepLine, subLine, untag, mentionOf, mentionAt, decisionHints, poRecommend, noticeText, foldRuns, foldLabel,
   mentionPills, chatPills, pillRepo, pillRepos, PILL_BOT, cleanScreen, cleanPrompt, optionText, imgNameOf, imgPart, enterable, ENTER_TTL_MS,
   leaderAlert, TWRITE_MAX, TWRITE_KEYBAR, twriteLen, twriteMsg, cleanTwriteAck,
-  isTab, shortcuts, firstUnread, ACT_FILTERS, activityPick, mentionRows, searchHits, hitParts, cleanSearch, mergeHits, stripPoCtx, poRootId, poThreads } from "./chat.js";
+  isTab, shortcuts, firstUnread, ACT_FILTERS, activityPick, mentionRows, searchHits, hitParts, cleanSearch, mergeHits, stripPoCtx, poRootId, poThreads,
+  prRefs, prChipLabel, prPart, prStateLabel, mergeLabel, prChecksText, diffRows } from "./chat.js";
 
 // ---- small helpers ----------------------------------------------------------------------------------------------------------
 const $ = (id) => document.getElementById(id);
@@ -1558,7 +1559,7 @@ function threadChips(att, D) {
 
 function leadView(D, name) {
   const L = D.leaders.get(name) ?? { name, recs: [], open: null };
-  const items = [];
+  const items = [], repo = pillRepo(L.recs.map((x) => x.link)); // #324 a bare "PR #N" belongs to the repo this leader's links name
   for (const r of L.recs) {
     if (r.kind === "answered") { items.push({ at: r.at, note: true, node: () => h("div", "sys", "✓ 답을 받았습니다") }); continue; }
     // a hook's raw 자동 전달: a quiet status line, never a card (the desk's autoRow); its words open in the reader
@@ -1578,7 +1579,8 @@ function leadView(D, name) {
       continue;
     }
     items.push({ at: r.at, by: name, fe, node: (hd) => msgRow({ who: name, label: short(name), at: r.at, kind: r.kind, title: r.title, body: r.body,
-      extra: h("div", "", r.link && !String(r.body ?? "").includes(r.link) ? inline(h("div", "link"), r.link) : null, isOpen ? decisionBox(L, r, false, D) : null),
+      extra: h("div", "", r.link && !String(r.body ?? "").includes(r.link) ? inline(h("div", "link"), r.link) : null,
+        prChips(name, `${r.link ?? ""}\n${r.title ?? ""}\n${r.body ?? ""}`, pillRepo([r.link]) || repo, isOpen && r.kind === "verify"), isOpen ? decisionBox(L, r, false, D) : null),
       rk: rxKeyOf(r), rxEl: rxRow(D, r, rxKeyOf(r), true) }, hd) });
   }
   // the person's channel messages that were handed to this leader
@@ -2057,6 +2059,71 @@ async function upload(d, f, progress) {
   return fid;
 }
 
+// ---- #324 PR review on the phone --------------------------------------------------------------------------------------------
+// A leader card that names a PR gets a "PR 보기" chip; it opens the PR (state, branch, +/-, CI, mergeable, files with their diff) read by
+// the bridge's gh in "pr" frames. A bare "PR #N" with no known repo goes as {agent} and the bridge asks that leader's checkout.
+// Opened from an open verify card, the sheet ends with the same ✅ 확인 완료 as the card. Nothing is kept: a new open reads again.
+const PR_WAIT_MS = 60000;
+const prWaits = new Map(); // request id -> {d, acc, done}
+function prChips(agent, text, repo, verify = false) {
+  const refs = prRefs(text, repo);
+  if (!refs.length) return null;
+  return h("div", "prchips", ...refs.map((ref) => { const b = h("button", "chip prchip", prChipLabel(refs, ref)); b.onclick = () => openPr(ref, { agent, verify }); return b; }));
+}
+function prDiff(f) {
+  const rows = diffRows(f.patch);
+  if (!rows.length) return h("div", "prdiff", h("div", "hint", f.cut ? "diff가 길어 여기서는 생략했습니다 · 데스크에서 전체 보기" : "글자 변경이 없습니다 (바이너리나 권한 변경)"));
+  return h("div", "prdiff", h("div", "lines", ...rows.map((x) => h("div", x.cls, x.text || " "))), f.cut ? h("div", "hint prcut", "… 데스크에서 전체 보기") : null);
+}
+function openPr(ref, { agent = "", verify = false } = {}) {
+  const d = A;
+  if (!(d.linked && d.desk)) { toast("데스크톱이 연결돼 있지 않습니다"); return; }
+  const body = h("div", "rbody prview"), sub = h("span", "", `${ref.repo ? `${ref.repo} ` : ""}#${ref.n}`);
+  let id = "", timer = null;
+  const stop = () => { clearTimeout(timer); if (id) prWaits.delete(id); };
+  const close = () => (history.state?.reader ? history.back() : closeReader());
+  const show = (r) => {
+    if (!r.ok) { body.replaceChildren(h("div", "empty", r.msg)); return; }
+    const p = r.pr, st = prStateLabel(p), ci = prChecksText(p.checks), mg = mergeLabel(p);
+    const ttl = readerEl?.querySelector(".ttl > b");
+    if (ttl && p.title) ttl.textContent = p.title;
+    sub.textContent = `${p.repo || ref.repo} #${p.number || ref.n}`;
+    let gh = null;
+    if (p.url) { gh = h("a", "linkish", "GitHub에서 열기 ↗"); gh.href = p.url; gh.target = "_blank"; gh.rel = "noopener noreferrer"; }
+    const files = h("div", "prfiles");
+    for (const f of r.files) {
+      const row = h("button", "prfile", h("span", "path", f.path), h("span", "add", `+${f.add}`), h("span", "del", `−${f.del}`));
+      let open = null;
+      row.onclick = () => { if (open) { open.remove(); open = null; } else row.after((open = prDiff(f))); row.classList.toggle("open", Boolean(open)); };
+      files.append(row);
+    }
+    let ok = null;
+    if (verify && agent) { ok = h("button", "opt wide", "✅ 확인 완료"); ok.onclick = () => { sendText({ agent }, "확인 완료"); close(); }; }
+    body.replaceChildren(
+      h("div", "prhead",
+        h("div", "prmeta", st.text ? h("span", `prstate ${st.cls}`, st.text) : null, p.head ? h("span", "prbr", `${p.head} → ${p.base}`) : null),
+        h("div", "prmeta", h("span", "add", `+${p.add}`), h("span", "del", `−${p.del}`), h("span", "", `파일 ${p.changed}개`)),
+        h("div", `prci ${ci.cls}`, ci.text, p.checks.failed.length ? h("div", "prfail", `실패: ${p.checks.failed.join(", ")}`) : null),
+        mg ? h("div", `prmerge${p.mergeable === "CONFLICTING" ? " bad" : ""}`, mg) : null, gh),
+      p.nodiff ? h("div", "hint", `diff를 받지 못했습니다: ${p.nodiff}`) : null,
+      r.files.length < p.changed ? h("div", "hint", `파일 ${p.changed}개 중 ${r.files.length}개만 보입니다 · 데스크에서 전체 보기`) : null,
+      r.files.length ? files : h("div", "empty", "바뀐 파일이 없습니다"), ok);
+  };
+  const load = () => {
+    stop();
+    if (!(d.linked && d.desk)) { body.replaceChildren(h("div", "empty", "데스크톱이 연결돼 있지 않습니다")); return; }
+    const my = (id = randomId(6));
+    body.replaceChildren(h("div", "empty", "PR을 읽는 중…"));
+    prWaits.set(my, { d, acc: {}, done: (r) => { if (my !== id) return; stop(); if (body.isConnected) show(r); } });
+    timer = setTimeout(() => prWaits.get(my)?.done({ ok: false, msg: "데스크톱이 답하지 않았습니다" }), PR_WAIT_MS);
+    post(d, { t: "pr", id: my, n: ref.n, ...(ref.repo ? { repo: ref.repo } : { agent }) }).catch(() => prWaits.get(my)?.done({ ok: false, msg: "연결이 끊겼습니다" }));
+  };
+  const again = h("button", "linkish", "다시 읽기");
+  again.onclick = load;
+  overlay(`PR #${ref.n}`, sub, body, [again], stop, "prsheet");
+  load();
+}
+
 // ---- connection -------------------------------------------------------------------------------------------------------------
 // Every paired desktop keeps its own socket, channel, keepalive and awaited replies, and all stay connected at once,
 // so the desktop sheet, the badge and push subscriptions cover every Mac while the screen shows one.
@@ -2133,6 +2200,7 @@ function onDesk(d, m) {
     const mn = $("main"), from = mn.scrollHeight - mn.scrollTop;
     if (addRecs(d, Array.isArray(m.list) ? m.list.slice(0, 2000) : [], true)) { if (d === A && !isTab(S.view.type) && anchorNext === null) anchorNext = from; touch(d); }
   } else if (m?.t === "imgpart" && typeof m.id === "string") { const w = d.imgWait.get(m.id); const r = w ? imgPart(w.acc, m) : null; if (r) w.done(r); }
+  else if (m?.t === "pr" && typeof m.id === "string") { const w = prWaits.get(m.id); const r = w?.d === d ? prPart(w.acc, m) : null; if (r) w.done(r); } // #324
 }
 // The desk's live state ({"po:<id>" | leader: {s, crew, p, e, m}}): only known fields of the expected types; kept in memory only (stale after a restart).
 function cleanLive(o) {
