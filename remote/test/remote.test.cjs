@@ -1070,3 +1070,25 @@ test("#324 pwa: a 중재자 bubble no line of the person's answers is a thread; 
   assert.equal(ans.get(ta), t1); // the 중재자's answer pairs with the thread reply (#259)
   assert.equal(c.poRootId(s1), "1|p0");
 });
+
+test("#324 mute: store, refuse bad ids, and match a record by leader or channel", () => {
+  const { readMute, writeMute, mutedRec } = require("../bridge/bridge.cjs");
+  const os = require("node:os"), fs = require("node:fs"), path = require("node:path");
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "mute-"));
+  assert.deepEqual(readMute(dir), { channels: [], leads: [] });
+  assert.equal(writeMute(dir, "channel", "herdr-mods", true), true);
+  assert.equal(writeMute(dir, "lead", "lead-a", true), true);
+  assert.equal(writeMute(dir, "lead", "../x", true), false);
+  assert.equal(writeMute(dir, "other", "a", true), false);
+  assert.deepEqual(readMute(dir), { channels: ["herdr-mods"], leads: ["lead-a"] });
+  const chs = [{ id: "herdr-mods", po: "hm" }, { id: "pub", po: "pub" }], chanOf = new Map(), m = readMute(dir);
+  const rec = (agent, x = {}) => ({ agent, file: "agent", rec: { kind: "verify", ...x } });
+  assert.equal(mutedRec(m, rec("lead-a"), chs, chanOf), true);
+  assert.equal(mutedRec(m, rec("lead-b", { po: "hm" }), chs, chanOf), true);
+  assert.equal(mutedRec(m, rec("lead-b"), chs, chanOf), true); // remembered channel
+  assert.equal(mutedRec(m, rec("lead-c", { channel: "pub" }), chs, chanOf), false);
+  assert.equal(mutedRec(m, { agent: "x", file: "po", rec: {} }, chs, chanOf), false);
+  writeMute(dir, "channel", "herdr-mods", false);
+  assert.equal(mutedRec(readMute(dir), rec("lead-b"), chs, chanOf), false);
+  fs.rmSync(dir, { recursive: true });
+});

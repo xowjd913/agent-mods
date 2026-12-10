@@ -312,11 +312,39 @@ function unreadChan(c, D, d = A) {
   for (const name of c.leaders) { const L = D.leaders.get(name); if (L) n += L.recs.filter((r) => r.at > Math.max(since, seenAt(`ag:${name}`, d)) && !isNote(r)).length; }
   return n;
 }
+// #324 mute (Slack's 알림 끄기): the bridge keeps ~/.herdr-inbox/mute.json, shared with the desk, and sends it in meta. A muted channel or leader
+// sends no push, is dimmed with 🔕 and leaves the unread dot alone; its own unread count still shows.
+const cleanMute = (m) => ({ channels: Array.isArray(m?.channels) ? m.channels.filter((x) => typeof x === "string").slice(0, 200) : [],
+  leads: Array.isArray(m?.leads) ? m.leads.filter((x) => typeof x === "string").slice(0, 200) : [] });
+const mutedChan = (id, d = A) => Boolean(d.meta.mute?.channels.includes(id));
+const mutedLead = (name, d = A) => Boolean(d.meta.mute?.leads.includes(name));
+const muteMark = () => { const t = h("span", "mutem", "🔕"); t.title = "알림 꺼짐"; return t; };
+function setMute(kind, target, on) {
+  if (!A.linked || !A.desk) { alert("데스크톱이 연결되어 있을 때 바꿀 수 있습니다"); return; }
+  const m = cleanMute(A.meta.mute), key = kind === "channel" ? "channels" : "leads";
+  m[key] = on ? [...new Set([...m[key], target])] : m[key].filter((x) => x !== target);
+  A.meta.mute = m; render(); // the bridge's next meta confirms it
+  post(A, { t: "mute", kind, target, on }).catch(() => {});
+}
+// The title of a channel or leader view opens its details, like Slack's channel name: what it is, and the mute switch.
+function detailSheet(D) {
+  const v = S.view, { sh, item } = sheet();
+  if (v.type === "chan" || v.type === "pthread") {
+    const c = D.channels.get(v.id), on = mutedChan(v.id);
+    sh.append(h("div", "shead", `# ${c?.name ?? v.id}`), h("div", "cinfo", h("p", "", `리더 ${c?.leaders.size ?? 0}명 · 중재자와 리더 대화`)));
+    sh.append(item(on ? "🔔 이 채널 알림 다시 켜기" : "🔕 이 채널 알림 끄기", () => setMute("channel", v.id, !on)));
+  } else if (v.type === "lead") {
+    const L = D.leaders.get(v.name), on = mutedLead(v.name), con = L?.chan && mutedChan(L.chan);
+    sh.append(h("div", "shead", short(v.name)), h("div", "cinfo", h("p", "", L?.chan ? `# ${D.channels.get(L.chan)?.name ?? L.chan} 채널의 리더` : "채널 밖 리더"),
+      con ? h("p", "", "채널 알림이 꺼져 있어 이 리더도 알리지 않습니다") : null));
+    sh.append(item(on ? "🔔 이 리더 알림 다시 켜기" : "🔕 이 리더 알림 끄기", () => setMute("lead", v.name, !on)));
+  }
+}
 // Everything unread on a desktop: its channels plus the leaders outside any channel (the desktop sheet's dot).
 function unreadAll(d, D) {
   let n = 0;
-  for (const c of D.channels.values()) n += unreadChan(c, D, d);
-  for (const L of D.leaders.values()) if (!L.chan) n += unreadLeader(L, d);
+  for (const c of D.channels.values()) if (!mutedChan(c.id, d)) n += unreadChan(c, D, d); // #324 muted ones never light the dot, like Slack
+  for (const L of D.leaders.values()) if (!L.chan && !mutedLead(L.name, d)) n += unreadLeader(L, d);
   return n;
 }
 
@@ -889,6 +917,7 @@ function header(D) {
   else if (v.type === "chan") {
     const c = D.channels.get(v.id);
     t.textContent = `# ${c?.name ?? v.id}`;
+    if (mutedChan(v.id)) t.append(" ", muteMark());
     const n = [...(c?.leaders ?? [])].filter((x) => statusOf(x) === "working").length, hubW = c ? workLabel(A.live?.[`po:${c.hub}`]) : "";
     sub.append(`리더 ${c?.leaders.size ?? 0}명${n ? ` · ${n}명 작업 중` : ""}${hubW ? ` · 중재자 ${hubW}` : ""}`);
   } else if (v.type === "pthread") { // #324
@@ -896,10 +925,12 @@ function header(D) {
     sub.append(`# ${D.channels.get(v.id)?.name ?? v.id} · 중재자`);
   } else {
     t.textContent = short(v.name);
+    if (mutedLead(v.name)) t.append(" ", muteMark());
     const st = statusOf(v.name), al = alertOf(v.name);
     sub.append(ldot(v.name), " ", al ? h("span", `alert ${al.key}`, al.text) : STATUS[st] ?? (st || "터미널 없음"));
   }
   sub.hidden = tab;
+  if (!tab) { t.setAttribute("role", "button"); t.tabIndex = 0; t.setAttribute("aria-label", "자세히 · 알림 설정"); }
 }
 
 // #289 home, laid out like a team-chat app's mobile home: shortcut cards, then folding one-line sections (답 기다림, 채널, 개별 리더).
@@ -997,16 +1028,18 @@ function section(key, title, rows, cnt = 0, cls = "") {
 const countBadge = (n) => (n ? h("span", "badge", n > 99 ? "99+" : String(n)) : null);
 function chanRow(c, D) {
   const n = unreadChan(c, D), working = [...c.leaders].filter((x) => statusOf(x) === "working").length, dr = chanDraft(c);
-  const row = h("button", "crow" + (n ? " unread" : ""), h("span", "ch", "#"), h("span", "nm", c.name), dr ? draftTag() : null,
+  const mu = mutedChan(c.id);
+  const row = h("button", "crow" + (n ? " unread" : "") + (mu ? " muted" : ""), h("span", "ch", "#"), h("span", "nm", c.name), mu ? muteMark() : null, dr ? draftTag() : null,
     working ? h("span", "work", dot("working"), String(working)) : null, countBadge(n));
   row.onclick = () => go({ type: "chan", id: c.id });
-  return { node: row, hot: n > 0 || dr };
+  return { node: row, hot: (n > 0 && !mu) || dr };
 }
 function miniLeader(L) {
   const n = unreadLeader(L);
   const dr = hasDraft(`ag:${L.name}`);
-  const row = h("button", "crow" + (n ? " unread" : ""), h("span", "avw", avatar(L.name, "xs"), ldot(L.name)), h("span", "nm", short(L.name)),
-    dr ? draftTag() : null, L.open ? pill(L.open.kind) : null, countBadge(n));
+  const mu = mutedLead(L.name);
+  const row = h("button", "crow" + (n ? " unread" : "") + (mu ? " muted" : ""), h("span", "avw", avatar(L.name, "xs"), ldot(L.name)), h("span", "nm", short(L.name)),
+    mu ? muteMark() : null, dr ? draftTag() : null, L.open ? pill(L.open.kind) : null, countBadge(n));
   row.onclick = () => go({ type: "lead", name: L.name });
   return { node: row, hot: n > 0 || Boolean(L.open) || dr };
 }
@@ -1640,8 +1673,9 @@ function tab(t, act) {
   history.replaceState({ type: t, room: A.r }, "");
 }
 for (const b of $("tabs").querySelectorAll("button[data-tab]")) b.onclick = () => tab(b.dataset.tab);
-$("title").onclick = () => { if (A && isTab(S.view.type)) deskSheet(); };
-$("title").onkeydown = (e) => { if ((e.key === "Enter" || e.key === " ") && A && isTab(S.view.type)) { e.preventDefault(); deskSheet(); } };
+const titleTap = () => { if (!A) return; if (isTab(S.view.type)) deskSheet(); else detailSheet(derive()); };
+$("title").onclick = titleTap;
+$("title").onkeydown = (e) => { if ((e.key === "Enter" || e.key === " ") && A) { e.preventDefault(); titleTap(); } };
 $("fab").onclick = () => composeSheet();
 // A history entry of another desktop (left from before a switch) leads to home.
 addEventListener("popstate", (e) => {
@@ -1908,7 +1942,8 @@ function onDesk(d, m) {
   else if (m?.t === "recs") { if (addRecs(d, Array.isArray(m.list) ? m.list : [])) touch(d); }
   else if (m?.t === "meta") {
     d.meta = { channels: Array.isArray(m.channels) ? m.channels : [], roster: m.roster && typeof m.roster === "object" ? m.roster : {},
-      names: m.names && typeof m.names === "object" ? Object.fromEntries(Object.entries(m.names).filter(([, v]) => typeof v === "string").map(([k, v]) => [k, v.slice(0, 40)])) : {} };
+      names: m.names && typeof m.names === "object" ? Object.fromEntries(Object.entries(m.names).filter(([, v]) => typeof v === "string").map(([k, v]) => [k, v.slice(0, 40)])) : {},
+      mute: cleanMute(m.mute) };
     // newer bridges may send the Mac's name; older ones do not, and the default "데스크톱 N" is used
     const host = typeof m.host === "string" ? m.host.trim().replace(/\.local$/i, "").slice(0, 40) : "";
     if (host) d.meta.host = host;
