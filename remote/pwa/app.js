@@ -58,7 +58,8 @@ const PLAIN_TITLE = /^(결정 필요|확인 요청|최종 확인 요청|완료|�
 // Global keys: the pairing list and the active room. Per-desktop data lives under "<key>:<room>".
 const K = { pairs: "herdr-remote-pairs", active: "herdr-remote-active", hide: "herdr-remote-install-hidden",
   recs: "herdr-remote-recs", mine: "herdr-remote-mine", seen: "herdr-remote-seen", meta: "herdr-remote-meta", first: "herdr-remote-first", myrx: "herdr-remote-myrx", rxsync: "herdr-remote-rxsync",
-  fold: "herdr-remote-fold", // #289 home sections the person folded {key: 1}
+  fold: "herdr-remote-fold", push: "herdr-remote-push", // #324 the person turned notifications on here (true) or off
+  // #289 home sections the person folded {key: 1}
   draft: "herdr-remote-draft", deskmine: "herdr-remote-deskmine" }; // #289 unsent text {conversation key: text}; direct messages typed at the desk
 const OLD_PAIR = "herdr-remote"; // the single pairing of earlier versions
 const PER = ["recs", "mine", "seen", "meta", "first", "myrx", "rxsync", "fold", "draft", "deskmine"];
@@ -1682,7 +1683,8 @@ function sheet() {
   return { sh, item };
 }
 const pushable = () => "serviceWorker" in navigator && "PushManager" in window;
-$("menu").onclick = () => {
+$("menu").onclick = async () => {
+  await Promise.race([refreshPush(), new Promise((r) => setTimeout(r, 800))]); // the notify item shows the state now, not the one at start
   const { sh, item } = sheet();
   if (!standalone()) sh.append(installCard(true));
   const multi = S.desks.length > 1;
@@ -2326,7 +2328,7 @@ async function start(d) {
 }
 document.addEventListener("visibilitychange", () => {
   if (document.visibilityState !== "visible") { noteAway(); return; }
-  badgeN = -1; armNudge();
+  badgeN = -1; armNudge(); refreshPush();
   for (const d of S.desks) { d.wake?.(); swRead(d); }
   render();
 });
@@ -2405,15 +2407,29 @@ async function pushSub() {
   const reg = await navigator.serviceWorker.getRegistration();
   return reg ? reg.pushManager.getSubscription() : null;
 }
-async function refreshPush() { try { const sub = await pushSub(); S.pushOn = Boolean(sub) && granted(); } catch {} }
-// On every (re)connect of a desktop: tell its relay room the subscription again, so it stays fresh there.
-async function resubscribe(d) {
-  try {
-    const sub = await pushSub();
-    S.pushOn = Boolean(sub) && granted();
-    if (S.pushOn) plain(d, { type: "push-sub", sub: sub.toJSON() });
-  } catch {}
+// #324 the Android app (TWA) reads the permission from the app late after a restart and can lose the subscription: the person's choice is kept
+// (K.push), a lost subscription is made again without a tap while the permission holds, and only a blocked permission shows the menu as off.
+async function ensureSub() {
+  const sub = await pushSub();
+  if (sub || !load(K.push, false) || !granted()) return sub;
+  const res = await fetch("/vapid", { cache: "no-store" });
+  const key = res.ok ? (await res.json().catch(() => null))?.key : null;
+  if (typeof key !== "string" || !key) return null;
+  const reg = await navigator.serviceWorker.ready;
+  return inTime(reg.pushManager.subscribe({ userVisibleOnly: true, applicationServerKey: b64u(key) }), 20000, "push timeout");
 }
+let pushing = null, pushEp = null;
+async function refreshPush() {
+  try {
+    pushing ??= ensureSub().finally(() => (pushing = null));
+    const sub = await pushing;
+    S.pushOn = Boolean(sub) && !blocked();
+    if (S.pushOn && sub.endpoint !== pushEp) { pushEp = sub.endpoint; for (const d of S.desks) if (d.ws?.readyState === 1) plain(d, { type: "push-sub", sub: sub.toJSON() }); }
+    return S.pushOn ? sub : null;
+  } catch { return null; }
+}
+// On every (re)connect of a desktop: tell its relay room the subscription again, so it stays fresh there.
+async function resubscribe(d) { const sub = await refreshPush(); if (sub) plain(d, { type: "push-sub", sub: sub.toJSON() }); }
 async function pushOn() {
   if (isIOS && !standalone()) { toast("홈 화면에 추가한 앱에서만 알림을 켤 수 있습니다 (iOS 16.4 이상)"); return; }
   if (!pushable() || typeof Notification === "undefined") { pushFail("이 브라우저는 알림을 지원하지 않습니다 (Chrome으로 설치한 앱에서 켜 주세요)"); return; }
@@ -2436,7 +2452,7 @@ async function pushOn() {
     if (sub && !same(sub.options?.applicationServerKey)) { await sub.unsubscribe().catch(() => {}); sub = null; } // the relay's key changed (unknown when the browser does not say: kept)
     step = "폰의 푸시 서비스에 등록";
     sub ??= await inTime(reg.pushManager.subscribe({ userVisibleOnly: true, applicationServerKey: app }), 20000, "20초 안에 응답이 없습니다 (폰의 Google Play 서비스나 브라우저 푸시가 막혔을 수 있음)");
-    S.pushOn = true;
+    S.pushOn = true; save(K.push, true); pushEp = sub.endpoint;
     for (const d of S.desks) plain(d, { type: "push-sub", sub: sub.toJSON() }); // every desktop's room, so each Mac can notify
     toast(S.desks.every((d) => d.ws?.readyState === 1) ? "알림을 켰습니다. 결정·확인 요청이 오면 알려 드립니다" : "알림을 켰습니다. 다시 연결되면 중계 서버에 등록합니다");
   } catch (e) { pushFail(`알림을 켜지 못했습니다 (${step} 단계)\n${e.name || ""} ${e.message}\n권한: ${Notification.permission}`); }
@@ -2445,7 +2461,7 @@ async function pushOff() {
   try {
     const sub = await pushSub();
     if (sub) { for (const d of S.desks) plain(d, { type: "push-unsub", endpoint: sub.endpoint }); await sub.unsubscribe(); }
-    S.pushOn = false; toast("알림을 껐습니다");
+    S.pushOn = false; save(K.push, false); pushEp = null; toast("알림을 껐습니다");
   } catch (e) { toast(`알림을 끄지 못했습니다: ${e.message}`); }
 }
 
