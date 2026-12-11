@@ -82,7 +82,8 @@ test("main.js: 스페이스 구역이 사이드바에 이어져 있다 (#241)", 
   const mj = fs.readFileSync(new URL("../mods/inbox/main.js", import.meta.url), "utf8");
   assert.match(mj, /from "\.\/spacelist\.js"/);
   assert.match(mj, /"sp-add"/);
-  assert.match(mj, /run\("space\.new", \{ machine: machine \?\? "" \}\)/); // #243: "" = this computer, else the machine sub-header's name
+  assert.match(mj, /make\(\{ machine: machine \?\? "" \}\)/); // #243: another machine's sub-header gives its name (no folder picker there)
+  assert.match(mj, /make\(\{ folder \}\)/); // #362: this computer's new space starts in the picked folder
   assert.match(mj, /run\("space\.select", \{ id: r\.id \}\)/);
   assert.match(mj, /child\("스페이스"\)/);
   assert.match(mj, /\.children\(this\.spSection\(t, f\)\)/); // wide sidebar
@@ -130,4 +131,26 @@ test("spaceMove / spaceDropSide: 같은 머신 안에서만, 대상의 목록 �
   assert.equal(spaceDropSide(spaces, "1", "c"), "bottom");
   assert.equal(spaceDropSide(spaces, "c", "b"), "top");
   assert.equal(spaceDropSide(spaces, "b", "r"), null);
+});
+
+test("#362 spaceFolder / spaceFolderPlan / spaceMade", async () => {
+  const { spaceFolder, spaceBusy, spaceFolderPlan, spaceMade } = await import("../mods/inbox/spacelist.js");
+  assert.equal(spaceFolder(" ~/a/ ", "/Users/me"), "/Users/me/a");
+  assert.equal(spaceFolder("~", "/Users/me"), "/Users/me");
+  assert.equal(spaceFolder("/"), "/");
+  assert.equal(spaceFolder("/a//"), "/a");
+  assert.equal(spaceFolder("rel"), "");
+  assert.equal(spaceFolder("/a\nb"), "");
+  assert.equal(spaceBusy({ status: "working" }) && spaceBusy({ status: "blocked" }) && !spaceBusy({ status: "done" }) && !spaceBusy(null), true);
+  const list = [S({ id: "s1", index: 0, name: "a", folder: "/a", status: "working" }), S({ id: "s2", index: 1, name: "b", named: false, folder: "" }), S({ id: "r", machine: "m2" })];
+  assert.deepEqual(spaceFolderPlan(list, "s1", "/b"), { from: list[0], folder: "/b", args: { folder: "/b", name: "a" }, busy: true });
+  assert.deepEqual(spaceFolderPlan(list, "s2", "/b", "/h").args, { folder: "/b" }, "an unnamed space keeps Herdr's own name");
+  assert.ok(spaceFolderPlan(list, "s1", "/a/").error);
+  assert.ok(spaceFolderPlan(list, "s2", "~", "/h").error, "home is its folder when empty");
+  assert.ok(spaceFolderPlan(list, "r", "/b").error);
+  assert.ok(spaceFolderPlan(list, "zz", "/b").error);
+  assert.ok(spaceFolderPlan(list, "s1", "b").error);
+  const after = [...list, S({ id: "n2", folder: "/c" }), S({ id: "n1", folder: "/b" })];
+  assert.equal(spaceMade(after, ["s1", "s2", "r"], "/b").id, "n1");
+  assert.equal(spaceMade(list, ["s1", "s2", "r"], "/b"), null);
 });

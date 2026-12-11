@@ -57,3 +57,23 @@ test("remoteActOp tpl: a template name with no space or @ and a non-blank task",
   assert.equal(I.remoteActOp(op({ kind: "tpl", tpl: "web", task: "x".repeat(4001) })), null);
   assert.match(MAIN, /o\.kind === "tpl"/);
 });
+
+test("#362 sp-add / sp-folder: a checked folder, sp-folder needs a space and on; moveChannelSpace moves one space's channels", () => {
+  const sp = (o) => op({ ch: undefined, ...o });
+  assert.deepEqual(I.remoteActOp(sp({ kind: "sp-add", folder: " /Users/me/repo ", name: " 앱 " })), { id: `a-${T0}-1`, ms: T0, kind: "sp-add", folder: "/Users/me/repo", name: "앱" });
+  assert.deepEqual(I.remoteActOp(sp({ kind: "sp-add", folder: "~/repo" })), { id: `a-${T0}-1`, ms: T0, kind: "sp-add", folder: "~/repo" });
+  for (const folder of ["", "repo", "/a\nb", "~x", "/" + "a".repeat(1024), 5]) assert.equal(I.remoteActOp(sp({ kind: "sp-add", folder })), null, String(folder));
+  assert.deepEqual(I.remoteActOp(sp({ kind: "sp-folder", space: "s1", folder: "/b", on: true })), { id: `a-${T0}-1`, ms: T0, kind: "sp-folder", space: "s1", folder: "/b", on: true });
+  assert.equal(I.remoteActOp(sp({ kind: "sp-folder", space: "s1", folder: "/b" })), null, "needs on");
+  assert.equal(I.remoteActOp(sp({ kind: "sp-folder", space: "s 1", folder: "/b", on: false })), null);
+  assert.equal(I.remoteActOp(sp({ kind: "sp-folder", folder: "/b", on: false })), null);
+  const chans = [{ id: "a", name: "a", space: "s1" }, { id: "b", name: "b", space: "s2" }, { id: "c", name: "c", space: "s1", deleted: true, po: "p" }];
+  const m = I.moveChannelSpace(chans, "s1", "s9");
+  assert.deepEqual(m.moved, ["a", "c"]);
+  assert.deepEqual(m.channels.map((c) => c.space), ["s9", "s2", "s9"]);
+  assert.equal(m.channels[2].po, "p");
+  assert.deepEqual(I.moveChannelSpace(chans, "s1", "s1").moved, []);
+  assert.deepEqual(I.moveChannelSpace(chans, "zz", "s9").moved, []);
+  assert.match(MAIN, /o\.kind === "sp-folder"/);
+  assert.match(MAIN, /o\.kind === "sp-add"/);
+});

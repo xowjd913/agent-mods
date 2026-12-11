@@ -407,6 +407,61 @@ function chanForm(title, init, onOk) {
   setTimeout(() => name.focus(), 50);
 }
 const chanAdd = () => chanForm("새 채널", {}, (f) => deskAct("ch-add", { name: f.name, ...(f.space ? { space: f.space } : {}) }, `#${f.name} 만들기`));
+// #362 스페이스: a new space in a folder typed here, or 폴더 바꾸기 of a space (the desk makes a space in the new folder, moves its channels, and closes
+// the old one when asked and no agent works there). The folder is a path on the desktop: "/..." or "~/..." (the desktop's home).
+const folderOk = (f) => /^(\/|~(\/|$))/.test(f) && !/[\x00-\x1f\x7f]/.test(f);
+function folderBox(init) {
+  const box = h("input", "fin"); box.placeholder = "/Users/나/repo 또는 ~/repo"; box.value = init ?? ""; box.maxLength = 1024;
+  box.autocapitalize = "off"; box.autocomplete = "off"; box.spellcheck = false;
+  const seen = [...new Set((A.spaces ?? []).map((x) => x.folder).filter(Boolean))].slice(0, 8);
+  const chips = h("div", "chips");
+  chips.append(...seen.map((f) => { const b = h("button", "chip", f.split("/").filter(Boolean).pop() || f); b.type = "button"; b.title = f; b.onclick = () => { box.value = f; box.focus(); }; return b; }));
+  return { box, chips: seen.length ? chips : null };
+}
+function spaceAdd() {
+  const { sh } = sheet();
+  const name = h("input", "fin"); name.placeholder = "비우면 폴더 이름"; name.maxLength = 80;
+  const { box, chips } = folderBox("");
+  sh.append(h("div", "shead", "새 스페이스"), h("label", "flab", "작업 폴더 (데스크톱 경로)"), box, ...(chips ? [h("p", "fnote", "지금 스페이스들의 폴더 (눌러서 채우기)"), chips] : []), h("label", "flab", "이름"), name);
+  const ok = h("button", "item prim", "만들기");
+  ok.onclick = () => {
+    const f = box.value.trim(), n = name.value.trim();
+    if (!folderOk(f)) { alert("폴더는 / 또는 ~ 로 시작하는 전체 경로로 쓰세요"); box.focus(); return; }
+    sh.closest(".sheet-bg")?.remove();
+    deskAct("sp-add", { folder: f, ...(n ? { name: n } : {}) }, `스페이스 만들기 (${f})`);
+  };
+  sh.append(ok);
+  setTimeout(() => box.focus(), 50);
+}
+function spaceFolderForm() {
+  const list = A.spaces ?? [];
+  if (!list.length) { alert("데스크톱에 이 컴퓨터의 스페이스가 없습니다"); return; }
+  const { sh } = sheet();
+  let pick = list[0];
+  const { box, chips } = folderBox(pick.folder ?? "");
+  const cur = h("p", "fnote", ""), busy = h("p", "fnote", "");
+  const close = h("input"); close.type = "checkbox"; close.checked = true;
+  const spChips = h("div", "chips");
+  const draw = () => {
+    spChips.replaceChildren(...list.map((x) => { const b = h("button", "chip" + (x.id === pick.id ? " on" : ""), x.name); b.type = "button"; b.onclick = () => { pick = x; box.value = x.folder ?? ""; draw(); }; return b; }));
+    cur.textContent = `지금 폴더: ${pick.folder || "홈"}`;
+    busy.textContent = pick.busy ? "⚠️ 지금 에이전트가 일하고 있어 예전 스페이스는 닫지 않고 남겨 둡니다" : "";
+  };
+  draw();
+  const closeRow = h("label", "fnote", close, " 옮긴 뒤 예전 스페이스 닫기 (에이전트가 일하지 않을 때만)");
+  sh.append(h("div", "shead", "스페이스 폴더 바꾸기"), h("label", "flab", "스페이스"), spChips, cur, h("label", "flab", "새 작업 폴더 (데스크톱 경로)"), box, ...(chips ? [chips] : []), closeRow, busy,
+    h("p", "fnote", "폴더는 만든 뒤 바꿀 수 없어, 새 폴더에 같은 이름의 스페이스를 만들고 채널을 그리로 옮깁니다. 중재자는 새 스페이스에서 다시 켜야 합니다."));
+  const ok = h("button", "item prim", "바꾸기");
+  ok.onclick = () => {
+    const f = box.value.trim();
+    if (!folderOk(f)) { alert("폴더는 / 또는 ~ 로 시작하는 전체 경로로 쓰세요"); box.focus(); return; }
+    if (f === (pick.folder ?? "")) { alert("지금과 같은 폴더입니다"); return; }
+    if (!confirm(`‘${pick.name}’ 스페이스를 ${f} 폴더로 바꿀까요?${close.checked ? " 예전 스페이스의 터미널은 닫힙니다." : ""}`)) return;
+    sh.closest(".sheet-bg")?.remove();
+    deskAct("sp-folder", { space: pick.id, folder: f, on: close.checked }, `‘${pick.name}’ 폴더 바꾸기`);
+  };
+  sh.append(ok);
+}
 const chanEdit = (c) => chanForm(`# ${c.name} 편집`, { edit: true, name: c.name, desc: c.desc ?? "" }, (f) => deskAct("ch-edit", { ch: c.id, name: f.name, desc: f.desc }, "채널 편집"));
 // The desk's answers: a toast for each one this phone asked for (an answer seen once is not shown again).
 function actAnswers(d, list) {
@@ -1690,6 +1745,8 @@ $("menu").onclick = () => {
   // DOM append turns null into the text "null": the items that do not apply are dropped first
   sh.append(...[
     A.desk ? item("➕ 채널 추가", chanAdd) : null,
+    A.desk ? item("🗂 스페이스 추가", spaceAdd) : null,
+    A.desk ? item("📁 스페이스 폴더 바꾸기", spaceFolderForm) : null,
     item("⏰ 예약", () => sched.open()),
     item("🔄 대화 다시 받기", () => { A.recs = []; A.keys.clear(); save(dk(A, "recs"), []); requestSync(A, 0); render(); }),
     pushable() || (isIOS && !standalone()) ? (S.pushOn ? item("🔕 알림 끄기", pushOff) : blocked() ? item("🚫 알림 차단됨 — 푸는 법 보기", () => alert(SAMSUNG ? SAMSUNG_HELP : BLOCKED_HELP)) : item("🔔 알림 켜기", pushOn)) : null,
@@ -2215,7 +2272,7 @@ function onDesk(d, m) {
     if (m.ok && typeof m.id === "string") d.actWait.add(m.id); else if (d === A) toast(`⚠️ ${what ?? "요청"}: ${typeof m.msg === "string" ? m.msg.slice(0, 80) : "거부됨"}`);
   } else if (m?.t === "deskact") {
     const list = (Array.isArray(m.list) ? m.list : []).filter((x) => x && typeof x.id === "string" && typeof x.text === "string").map((x) => ({ id: x.id, text: x.text.slice(0, 200), bad: x.bad === true }));
-    d.spaces = (Array.isArray(m.spaces) ? m.spaces : []).filter((x) => x && typeof x.id === "string").slice(0, 100).map((x) => ({ id: x.id, name: String(x.name ?? x.id).slice(0, 60) }));
+    d.spaces = (Array.isArray(m.spaces) ? m.spaces : []).filter((x) => x && typeof x.id === "string").slice(0, 100).map((x) => ({ id: x.id, name: String(x.name ?? x.id).slice(0, 60), folder: typeof x.folder === "string" ? x.folder.slice(0, 1024) : "", busy: x.busy === true }));
     const arch = (Array.isArray(m.arch) ? m.arch : []).filter((x) => typeof x === "string").slice(0, 200);
     const moved = JSON.stringify(arch) !== JSON.stringify(d.arch ?? []);
     d.arch = arch;

@@ -1197,7 +1197,8 @@ test("appendRemoteAct writes checked ops with rising times; actDone/deskSpaces/a
   assert.ok(rows[1].ms > rows[0].ms, "times rise even within one ms");
   assert.equal(rows[1].name, "새 채널"); assert.equal(rows[0].src, "phone");
   assert.deepEqual(bridge.actDone({ "inbox.actDone": [{ id: "a1", text: "완료", bad: false, at: 1 }, { id: 3 }, null] }).map((x) => x.id), ["a1"]);
-  assert.deepEqual(bridge.deskSpaces({ "inbox.spaces": [{ id: "s1", name: "일" }, { name: "x" }] }), [{ id: "s1", name: "일" }]);
+  assert.deepEqual(bridge.deskSpaces({ "inbox.spaces": [{ id: "s1", name: "일" }, { name: "x" }] }), [{ id: "s1", name: "일", folder: "", busy: false }]);
+  assert.deepEqual(bridge.deskSpaces({ "inbox.spaces": [{ id: "s2", name: "b", folder: "/r", busy: true }] }), [{ id: "s2", name: "b", folder: "/r", busy: true }]); // #362
   assert.deepEqual(bridge.archRooms({ "inbox.archive": { p1: 5, p2: -5, "../x": 9 } }), ["p1"]);
   assert.deepEqual(bridge.archRooms({}), []);
   fs.writeFileSync(path.join(dir, "channels.json"), JSON.stringify({ channels: [{ id: "c1", name: "열림" }, { id: "c2", name: "보관", archived: 1 }, { id: "c3", name: "지움", archived: 1, deleted: 1 }] }));
