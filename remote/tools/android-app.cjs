@@ -107,7 +107,11 @@ async function main() {
     "--ks-pass", "env:HERDR_KS", "--key-pass", "env:HERDR_KS", "--out", apk, unsigned], { env: { ...process.env, JAVA_HOME: javaHome, HERDR_KS: pw }, stdio: "ignore" });
   fs.writeFileSync(stateFile, JSON.stringify({ versionCode: twa.appVersionCode, fingerprint: fp }) + "\n");
 
-  console.log(`\nAPK: ${apk} (버전 ${twa.appVersionName})`);
+  // a copy where the person can find it (the work folder is hidden); HERDR_APK_OUT moves it
+  const out = process.env.HERDR_APK_OUT || path.join(os.homedir(), "Downloads", "herdr.apk");
+  let shown = apk;
+  try { fs.copyFileSync(apk, out); shown = out; } catch { /* no Downloads folder: the work-folder path is printed */ }
+  console.log(`\nAPK: ${shown} (버전 ${twa.appVersionName})`);
   console.log(`릴레이 비밀값 ANDROID_APP (처음 한 번, 키가 바뀌면 다시):\n  ${PACKAGE}:${fp}`);
   console.log("  cd remote/relay && npx wrangler secret put ANDROID_APP   # 위 값을 붙여 넣기");
 }

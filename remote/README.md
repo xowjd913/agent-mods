@@ -88,7 +88,7 @@ npx wrangler secret put VAPID_SUBJECT                    # 선택: mailto:주소
 데스크탑(맥)에서 한 번 빌드합니다. Android Studio(JDK, SDK)가 있어야 합니다:
 
 ```
-node remote/tools/android-app.cjs        # ~/.herdr-remote-android/herdr.apk 생성, 서명 키는 같은 폴더에 한 번만 만듦
+node remote/tools/android-app.cjs        # 다운로드 폴더에 herdr.apk 생성(서명 키는 ~/.herdr-remote-android/에 한 번만 만듦)
 cd remote/relay
 npx wrangler secret put ANDROID_APP      # 출력된 dev.herdr.remote:<지문> 값 붙여넣기
 ```
