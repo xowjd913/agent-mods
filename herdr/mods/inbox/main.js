@@ -2724,11 +2724,12 @@ function restartSendBlock(term) {
 // #133: Esc in the chat box stops the PO's running turn (the way Esc does in its terminal). One Esc only: a second one in a row opens Claude Code's rewind menu,
 // so a press locks the key and the button for STOP_LOCK_MS. Why no Esc goes out now ("" when one can): the terminal must be known, running and working.
 const STOP_LOCK_MS = 2500;
-function stopBlock(term) {
-  if (!term) return "중재자 터미널의 상태를 읽지 못해 Esc를 보내지 않았습니다";
-  if (!term.live) return "중재자 터미널이 실행 중이 아니라 Esc를 보내지 않았습니다";
-  if (term.status === "blocked") return "중재자가 질문 중이라 Esc를 보내지 않았습니다(질문 카드의 Esc를 쓰세요)";
-  if (term.status !== "working") return "중재자가 일하는 중이 아니라 Esc를 보내지 않았습니다";
+// #324: `who` names the terminal in the note ("중재자", or a leader in its own thread).
+function stopBlock(term, who = "중재자") {
+  if (!term) return `${who} 터미널의 상태를 읽지 못해 Esc를 보내지 않았습니다`;
+  if (!term.live) return `${who} 터미널이 실행 중이 아니라 Esc를 보내지 않았습니다`;
+  if (term.status === "blocked") return `${who}가 질문 중이라 Esc를 보내지 않았습니다(질문 카드의 Esc를 쓰세요)`;
+  if (term.status !== "working") return `${who}가 일하는 중이 아니라 Esc를 보내지 않았습니다`;
   return "";
 }
 const stopLocked = (at, now) => Number(at) > 0 && Number(now) - Number(at) >= 0 && Number(now) - Number(at) < STOP_LOCK_MS;
@@ -6689,7 +6690,15 @@ export default class Inbox extends View {
     return out;
   }
   // #226: 멈추기 is a small icon in the input's toolbar (no row of its own), shown while the room's 중재자 works (stopWorking), as the button was.
+  // #324: in a leader's thread it stops that leader instead (threadTermTarget), shown while that leader works.
   stopIcon(t, v) {
+    const k = this.nav?.thread ? this.threadTermTarget(v) : null;
+    if (k?.name) {
+      const working = Boolean(k.po) && String((v.terms ?? []).find((x) => x?.address === k.po)?.status ?? "").trim().toLowerCase() === "working";
+      if (!working) return null;
+      const who = `${k.who} 리더`;
+      return this.iconBtn(t, "chat-stop", OWN("stop"), `멈추기: ${who}의 지금 작업을 멈춥니다(터미널에서 Esc를 누르는 것과 같습니다)`, (c) => this.stopPo(c, { po: k.po, who }), { tier: "bar", color: t.blocked });
+    }
     if (!stopWorking(v.terms, v.pick)) return null;
     return this.iconBtn(t, "chat-stop", OWN("stop"), "멈추기: 중재자의 지금 작업을 멈춥니다(터미널에서 Esc를 누르는 것과 같습니다). 입력칸이 비어 있을 때 Esc 키로도 됩니다", (c) => this.stopPo(c), { tier: "bar", color: t.blocked });
   }
@@ -7822,21 +7831,23 @@ export default class Inbox extends View {
 
   // #133: one Esc to the room's PO terminal, only after its status is read again and is "working" (never when it cannot be read, is not working or is on a prompt: a short
   // note says why). The lock is taken before the first await, so a double press or a click on top of a key press sends one Esc; a refusal gives it back.
-  async stopPo(c) {
+  // #324: `to` = {po, who}: a leader in its own thread (stopIcon); without it the room's 중재자.
+  async stopPo(c, to = null) {
     const now = Date.now();
     if (stopLocked(this.stopAt, now)) return;
     const v = this.view();
-    const po = v.pick === PO_OTHER ? null : chatTarget(v.terms, [], v.pick).po;
+    const po = to ? to.po : v.pick === PO_OTHER ? null : chatTarget(v.terms, [], v.pick).po;
+    const who = to?.who || "중재자";
     const say = (text, bad = false) => { this.say(text, bad); try { c.notify(); } catch {} };
-    if (!po) { say("멈출 중재자를 찾지 못했습니다.", true); return; }
+    if (!po) { say(`멈출 ${who}를 찾지 못했습니다.`, true); return; }
     this.stopAt = now;
     const term = await this.poTerm(po);
-    const why = stopBlock(term);
+    const why = stopBlock(term, who);
     if (why) { this.stopAt = 0; say(why, true); return; }
     let k = null; try { k = await hc(["keys", po, "esc"]); } catch {}
     const ok = Boolean(k && k.code === 0);
     if (!ok) this.stopAt = 0;
-    say(ok ? `중재자(${po})에 Esc를 보냈습니다. 멈추는 데 잠시 걸릴 수 있습니다.` : `중재자(${po})에 Esc를 보내지 못했습니다.`, !ok);
+    say(ok ? `${who}(${po})에 Esc를 보냈습니다. 멈추는 데 잠시 걸릴 수 있습니다.` : `${who}(${po})에 Esc를 보내지 못했습니다.`, !ok);
   }
 
   // Keys the open menu handles stop here, so they do not also move the cursor, the focus or close the window.

@@ -482,20 +482,20 @@ async function findTerm({ agent, hub }, state, names, run = hcRun) {
   return { addr: String(t.address), who, status: String(t.status ?? "").toLowerCase() };
 }
 // 멈추기 (the desk's stopPo): ONE Esc to a channel's 중재자, only when its status, read again right before, is "working" (a second Esc in a row opens
-// Claude Code's rewind menu, so a terminal is locked for STOP_LOCK_MS after a press; the lock is given back on a refusal). Like the desk: 중재자 only.
+// Claude Code's rewind menu, so a terminal is locked for STOP_LOCK_MS after a press; the lock is given back on a refusal). #324: a leader too, from its
+// own conversation, like the desk's 멈추기 in a leader's thread.
 const stopLocks = new Map(); // address -> ms of the last press
 async function phoneStop(target, state, names, run = hcRun, now = Date.now(), locks = stopLocks) {
-  if (target.hub === undefined) return { ok: false, msg: "멈추기는 채널의 중재자에만 보냅니다" };
-  const f = await findTerm({ hub: target.hub }, state, names, run);
+  const f = await findTerm(target.hub !== undefined ? { hub: target.hub } : { agent: target.agent }, state, names, run);
   if (!f.addr) return { ok: false, msg: f.msg };
   if (desk().stopLocked(locks.get(f.addr), now)) return { ok: false, msg: "방금 Esc를 보냈습니다. 잠시 뒤에 다시 누르세요" };
   locks.set(f.addr, now); // taken before the status read, so two quick presses send one Esc
   if (locks.size > 50) locks.delete(locks.keys().next().value);
-  const no = desk().stopBlock(desk().restartTerm(await run(["get", f.addr, "--json"])));
+  const no = desk().stopBlock(desk().restartTerm(await run(["get", f.addr, "--json"])), f.who);
   if (no) { locks.delete(f.addr); return { ok: false, msg: no }; }
   const k = await run(["keys", f.addr, "esc"]);
   if (k.code !== 0) locks.delete(f.addr);
-  return k.code === 0 ? { ok: true, msg: "중재자에 Esc를 보냈습니다. 멈추는 데 잠시 걸릴 수 있습니다." } : { ok: false, msg: "중재자에 Esc를 보내지 못했습니다." };
+  return k.code === 0 ? { ok: true, msg: `${f.who}에 Esc를 보냈습니다. 멈추는 데 잠시 걸릴 수 있습니다.` } : { ok: false, msg: `${f.who}에 Esc를 보내지 못했습니다.` };
 }
 // 터미널 보기: the last lines of the screen, read only.
 async function phoneScreen(target, state, names, run = hcRun) {
@@ -1640,8 +1640,8 @@ async function run() {
       const who = m.hub !== undefined ? { hub: m.hub } : { agent: m.agent };
       const fail = (e) => ({ ok: false, msg: String(e?.message ?? e).slice(0, 160) });
       if (m.t === "stop") {
-        const r = await phoneStop({ hub: m.hub }, state, names).catch(fail);
-        log(`stop ${m.hub !== undefined ? `channel ${m.hub}` : m.agent}: ${r.ok ? "ok" : "no"} (${r.msg})`);
+        const r = await phoneStop(who, state, names).catch(fail);
+        log(`stop ${m.hub !== undefined ? `channel ${SAFE_HUB.test(String(m.hub)) ? m.hub : "?"}` : SAFE_AGENT.test(String(m.agent ?? "")) ? m.agent : "?"}: ${r.ok ? "ok" : "no"} (${r.msg})`);
         send({ t: "stopack", id, ok: r.ok, msg: r.msg }, false);
       } else if (m.t === "screen") send({ t: "screen", id, ...(await phoneScreen(who, state, names).catch(fail)) }, false);
       else if (m.t === "twrite") { // 터미널 쓰기: the log names the terminal and the text's length or the key, never the text
