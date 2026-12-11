@@ -110,6 +110,7 @@ function loadInbox(log, mode, terms = TERMS) {
       return Promise.resolve({ code: 0, stdout: execCut.n == null ? stdout : stdout.slice(0, execCut.n), stderr: "" }); // execCut: a stdout cut short (#226)
     }
     if (cmd === "git" && host.git) return host.git(args, opts); // #241: the 스페이스 rows' ahead/behind read
+    if (cmd === "osascript" && host.osa) return host.osa(args); // #362: the folder picker / the close question
     return Promise.resolve({ code: 1, stdout: "", stderr: "not in the test" });
   };
   const mods = {
@@ -1393,8 +1394,12 @@ test("#241 스페이스 section: the rows draw in the wide and the narrow sideba
     assert.deepEqual(host.runs.find((a) => a[0] === "space.select"), ["space.select", { id: SP }]);
     assert.equal(d.nav.section, "channel");
     assert.equal(d.nav.channel, "herdr-mods");
-    d.spaceNew();
-    assert.deepEqual(host.runs.find((a) => a[0] === "space.new"), ["space.new", { machine: "" }]);
+    host.osa = () => Promise.resolve({ code: 1, stdout: "", stderr: "User canceled." }); // #362: the picker cancelled makes nothing
+    await d.spaceNew();
+    assert.equal(host.runs.find((a) => a[0] === "space.new"), undefined);
+    host.osa = () => Promise.resolve({ code: 0, stdout: "/tmp/new-repo/\n", stderr: "" });
+    await d.spaceNew();
+    assert.deepEqual(host.runs.find((a) => a[0] === "space.new"), ["space.new", { folder: "/tmp/new-repo" }]);
     d.spFold = true;
     log.length = 0;
     d.render(cx);
@@ -1406,7 +1411,7 @@ test("#241 스페이스 section: the rows draw in the wide and the narrow sideba
     assert.deepEqual(drawn(), ["sp-add", `sp-${SP}`, "sp-sp-other", "sp-sp-remote"], "narrow: the + and one cell per space, a flat list");
     d.narrow = false;
   } finally {
-    host.spaces = null; host.git = null; host.runs = null;
+    host.spaces = null; host.git = null; host.runs = null; host.osa = null;
   }
 });
 
@@ -1468,7 +1473,7 @@ test("#243 스페이스 section: drag to reorder runs space.move; a release on t
     host.overlayFails = true;
     row(B)["on_mouse_down:right"]({}, cx);
     draw();
-    assert.deepEqual(drawn().filter((x) => x.startsWith("sp-menu")), [`sp-menu-${B}`, "sp-menu-rename", "sp-menu-close"]);
+    assert.deepEqual(drawn().filter((x) => x.startsWith("sp-menu")), [`sp-menu-${B}`, "sp-menu-rename", "sp-menu-folder", "sp-menu-close"]);
     host.runs.length = 0;
     d.spRun("space.rename", { id: B }, "x", cx);
     d.spRun("space.close", { id: B }, "x", cx);
@@ -1484,9 +1489,11 @@ test("#243 스페이스 section: drag to reorder runs space.move; a release on t
       "this computer first, then the machines by name; no + on a machine that is not connected");
     assert.ok(log.some((x) => (x.texts ?? []).includes("이 컴퓨터")) && log.some((x) => (x.texts ?? []).includes("mac-2")), "the sub-header names");
     host.runs.length = 0;
+    host.osa = () => Promise.resolve({ code: 0, stdout: "/repo/new/", stderr: "" }); // #362: this computer's + picks the folder first
     log.find((x) => x.id === "sp-add-r-mac-2").click({}, cx);
     log.find((x) => x.id === "sp-add-local").click({}, cx);
-    assert.deepEqual(host.runs.filter((a) => a[0] === "space.new"), [["space.new", { machine: "mac-2" }], ["space.new", { machine: "" }]], "each machine's + makes a space there");
+    await new Promise((res) => setImmediate(res));
+    assert.deepEqual(host.runs.filter((a) => a[0] === "space.new"), [["space.new", { machine: "mac-2" }], ["space.new", { folder: "/repo/new" }]], "each machine's + makes a space there");
     // a drag across machines has no drop target; a remote space's click only selects it
     row(A)["on_mouse_down:left"]({}, cx);
     row("sp-r").move({ pressed_button: "left" }, cx);
@@ -1505,7 +1512,53 @@ test("#243 스페이스 section: drag to reorder runs space.move; a release on t
     assert.match(d.spTip(d.spRows(d.navFacts(d.view())).find((r) => r.id === "sp-r"), "", false), /mac-3의 스페이스/);
     d.narrow = false;
   } finally {
-    host.spaces = null; host.runs = null; host.overlays = null; host.machines = null; host.overlayFails = false;
+    host.spaces = null; host.runs = null; host.overlays = null; host.machines = null; host.overlayFails = false; host.osa = null;
+  }
+});
+test("#362 폴더 바꾸기: a space in the new folder (same name), moved to the old place; the old space's channels move; the old one closes only when asked and no agent works there", async () => {
+  const A = "sp-a", B = "sp-b", NA = "sp-a2", NB = "sp-b2";
+  const sp = (id, index, name, folder, status = null) => ({ id, index, name, named: true, folder, machine: null, branch: "main", active: false, status, tabs: [] });
+  const base = [sp(A, 1, "a", "/repo/a"), sp(B, 2, "b", "/repo/b", "working")];
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "herdr-spfolder-"));
+  fs.writeFileSync(path.join(dir, "channels.json"), JSON.stringify({ channels: [{ id: "c1", name: "하나", space: A }, { id: "c2", name: "둘", space: B }] }));
+  host.spaces = base;
+  host.runs = [];
+  try {
+    const { d, cx } = await ready("main", WAITING);
+    cx.timer = { every() {}, after(_ms, f) { setImmediate(f); } };
+    execDir.dir = dir;
+    const out = [];
+    const fin = (text, bad = false) => out.push({ text, bad });
+    d.spaceFolderRun(A, "/repo/a", true, cx, fin);
+    assert.deepEqual(out, [{ text: "지금과 같은 폴더입니다", bad: true }], "the same folder: nothing runs");
+    assert.equal(host.runs.length, 0);
+    out.length = 0;
+    d.spaceFolderRun(A, "/repo/a2/", true, cx, fin, false);
+    assert.deepEqual(host.runs, [["space.new", { folder: "/repo/a2", name: "a", focus: false }]]);
+    host.spaces = [...base, sp(NA, 3, "a", "/repo/a2")];
+    await Promise.all(cx.jobs);
+    assert.deepEqual(host.runs.slice(1), [["space.move", { id: NA, index: 1 }], ["space.close", { id: A }]]);
+    assert.equal(out.length, 1); assert.equal(out[0].bad, false);
+    assert.match(out[0].text, /채널 1개를 옮겼습니다 · 예전 스페이스를 닫았습니다/);
+    const chans = () => JSON.parse(fs.readFileSync(path.join(dir, "channels.json"), "utf8")).channels;
+    assert.deepEqual(chans().map((c) => [c.id, c.space]), [["c1", NA], ["c2", B]]);
+    // an agent works in the old space: the new space is made and the channels move, but the old one stays open
+    host.runs.length = 0; out.length = 0;
+    host.spaces = base;
+    d.spaceFolderRun(B, "/repo/b2", true, cx, fin, false);
+    host.spaces = [...base, sp(NB, 3, "b", "/repo/b2")];
+    await Promise.all(cx.jobs);
+    assert.deepEqual(host.runs.map((a) => a[0]), ["space.new", "space.move"]);
+    assert.match(out[0].text, /에이전트가 일하고 있어 예전 스페이스는 닫지 않았습니다/);
+    assert.deepEqual(chans().map((c) => [c.id, c.space]), [["c1", NA], ["c2", NB]]);
+    // another machine's space cannot change its folder
+    out.length = 0;
+    host.spaces = [{ ...sp("sp-r", 1, "r", "/x"), machine: "mac-2" }];
+    d.spaceFolderRun("sp-r", "/y", true, cx, fin);
+    assert.deepEqual(out, [{ text: "다른 컴퓨터의 스페이스는 폴더를 바꿀 수 없습니다", bad: true }]);
+  } finally {
+    execDir.dir = null; host.spaces = null; host.runs = null;
+    fs.rmSync(dir, { recursive: true, force: true });
   }
 });
 

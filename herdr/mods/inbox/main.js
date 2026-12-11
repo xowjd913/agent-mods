@@ -20,7 +20,7 @@
 import { View, div, svg, image } from "gpui-kit";
 import { v_flex, h_flex, InputState, Input, TextareaState, Textarea, TextView, ScrollHandle } from "gpui-base";
 import { newSpaceArgs, reopenSpaceArgs, withAccount, PICK_FOLDER } from "./newspace.js";
-import { spaceRows, spaceGroups, spaceMove, spaceDropSide, anySpace, spaceBadge, gitTail, parseAheadBehind, spaceColor, spaceStatus, SP_GIT_MS, AHEAD_BEHIND } from "./spacelist.js";
+import { spaceRows, spaceGroups, spaceMove, spaceDropSide, anySpace, spaceBadge, gitTail, parseAheadBehind, spaceColor, spaceStatus, SP_GIT_MS, AHEAD_BEHIND, spaceFolder, spaceBusy, spaceFolderPlan, spaceMade } from "./spacelist.js";
 import { agentRows, agentGroups, agStamps, agAge, AG_STATUS_LABEL } from "./agenttree.js";
 import { SpotifyCard, spotifyStyle } from "./spotifycard.js";
 import { settings, theme, exec, appHome, checking, window, run, hc, layout, terminals, panes, focused, setBadge, shared, layouts, setShared, props, openOverlay, closeOverlay, watchFolder, pickFiles, home, readTextFile, spaces, agents, machines } from "herdr";
@@ -43,7 +43,7 @@ const REACT_KEY = "inbox.react"; // #237: the person's own reactions [{k: messag
 const REACT_PHONE_KEY = "inbox.reactPhone"; // #289: the ms of the newest phone reaction op (remote/react.jsonl) already applied to REACT_KEY; missing = 0
 const ACT_PHONE_KEY = "inbox.actPhone"; // #324: the ms of the newest phone desk-action op (remote/act.jsonl) already taken; missing = none taken yet (the first load only sets it)
 const ACT_DONE_KEY = "inbox.actDone"; // #324: what came of each phone desk action [{id, text, bad, at}] (the bridge tells the phone that sent it)
-const SPACES_KEY = "inbox.spaces"; // #324: the live spaces [{id, name}] for the phone's 새 채널 sheet
+const SPACES_KEY = "inbox.spaces"; // #324: the live spaces [{id, name, folder, busy}] for the phone's 새 채널 sheet (#362: and its 스페이스 sheets)
 const ACT_STALE_MS = 5 * 60 * 1000, ACT_WATCH_MS = 6 * 60 * 1000, ACT_DONE_MAX = 30;
 const CHAT_KEY = "inbox.chat"; // the lines the person sent through the chat box [{ts, ms, text, to, po}] (po: the PO id they went to)
 const MAX_CHAT = 100, MAX_ENTRIES = 12, MORE_STEP = 12; // MAX_ENTRIES: the newest timeline entries drawn per redraw (a waiting one is always drawn); "이전 보기" adds MORE_STEP. Every drawn bubble is rebuilt on each redraw (a keystroke, a click), and 80+ of them made the host cut the render off ("interrupted")
@@ -7185,6 +7185,13 @@ export default class Inbox extends View {
     const fin = (text, bad = false) => { this.actDone(o, text, bad); try { cx.notify(); } catch {} };
     let tabs = []; try { tabs = this.view().tabs ?? []; } catch {}
     const ch = o.ch ? (this.chans(terms).find((x) => x.id === o.ch) ?? file.find((x) => x.id === o.ch) ?? null) : null;
+    if (o.kind === "sp-add") { // #362 새 스페이스 from the phone: in the folder it gave ("~" = this computer's home), with its name when given
+      const folder = spaceFolder(o.folder, home());
+      if (!folder) return fin("폴더 경로가 올바르지 않습니다. /로 시작하는 전체 경로를 쓰세요", true);
+      try { run("space.new", { folder, ...(o.name ? { name: o.name } : {}), focus: false }); } catch (e) { return fin(`새 스페이스를 만들지 못했습니다: ${cutHead(String(e?.message ?? e), 120)}`, true); }
+      return fin(`${o.name ? `'${o.name}' ` : ""}스페이스를 ${folder} 폴더로 만들었습니다`);
+    }
+    if (o.kind === "sp-folder") return this.spaceFolderRun(o.space, o.folder, o.on, cx, fin, false); // #362 폴더 바꾸기 from the phone (o.on: close the old space when no agent works there)
     if (o.kind !== "ch-add" && !ch) return fin("그 채널을 찾지 못했습니다", true);
     if (o.kind === "ch-add") {
       const name = o.name.trim(), space = o.space || "";
@@ -8327,7 +8334,7 @@ export default class Inbox extends View {
   // ---- #219: the UI mode's navigation. A sidebar (Inbox, Agents, Channels) beside one body: a channel's room, the Agents panel or the Inbox view (this.nav).
   // The live (non-remote) spaces [{id, name}]; null when the host list cannot be read (then no channel is called disconnected).
   liveSpaces() {
-    try { return (spacesNow() ?? []).filter((s) => !s.machine).map((s) => ({ id: String(s.id), name: String(s.name ?? s.id) })); } catch { return null; }
+    try { return (spacesNow() ?? []).filter((s) => !s.machine).map((s) => ({ id: String(s.id), name: String(s.name ?? s.id), folder: String(s.folder ?? ""), busy: spaceBusy(s) })); } catch { return null; } // #362: folder and busy for the phone's 폴더 바꾸기
   }
   // The ids of every space the host lists (remote machines' too), for the "스페이스 연결 안 됨" mark; null when the list cannot be read, or when the channel's PO runs
   // on another machine (its space cannot be checked here, so it is never called missing).
@@ -8697,8 +8704,80 @@ export default class Inbox extends View {
     const ch = r.channel ? this.chCur(this.view()).rows.find((x) => x.id === r.channel.id) : null;
     if (ch?.po) this.openChannel(ch, c); else c.notify();
   }
-  // A new space on a machine ("" = this computer; #243: a machine sub-header's "+" gives its name).
-  spaceNew(machine = "") { try { run("space.new", { machine: machine ?? "" }); } catch (e) { this.say(`새 스페이스를 만들지 못했습니다: ${cutHead(String(e?.message ?? e), 120)}`, true); } }
+  // A new space on a machine ("" = this computer; #243: a machine sub-header's "+" gives its name). #362: on this computer (macOS) the folder
+  // picker comes first and the space starts in the chosen folder; cancelling makes nothing. Another machine's folders cannot be picked here.
+  async spaceNew(machine = "") {
+    const make = (args) => { try { run("space.new", args); } catch (e) { this.say(`새 스페이스를 만들지 못했습니다: ${cutHead(String(e?.message ?? e), 120)}`, true); } };
+    if (machine || !NEW_SPACE_OK()) return make({ machine: machine ?? "" });
+    if (this.pickingSpace) return;
+    this.pickingSpace = true;
+    try { const folder = await this.pickDir("새 스페이스로 열 폴더를 고르세요"); if (folder) make({ folder }); }
+    catch (e) { this.diag(`space new: picker failed: ${cutHead(String(e?.message ?? e), 160)}`); }
+    finally { this.pickingSpace = false; }
+  }
+  // #362: the macOS folder picker (osascript): the chosen folder, or "" when cancelled.
+  async pickDir(prompt) {
+    const r = await exec("osascript", ["-e", `POSIX path of (choose folder with prompt ${JSON.stringify(String(prompt))})`], { timeout: 600000 });
+    return r?.code === 0 ? spaceFolder(String(r.stdout ?? ""), home()) : "";
+  }
+  // #362 "폴더 바꾸기" of a space row (desktop): pick the folder, then (only when no agent works there) ask whether to close the old space, then spaceFolderRun.
+  async spaceFolderAsk(r, c) {
+    if (this.pickingSpace || !NEW_SPACE_OK()) return;
+    const s = this.spList()?.find((x) => x && String(x.id) === r.id);
+    if (!s || s.machine) { this.say("다른 컴퓨터의 스페이스는 폴더를 바꿀 수 없습니다", true); try { c.notify(); } catch {} return; }
+    this.pickingSpace = true;
+    let folder = "", close = false;
+    try {
+      folder = await this.pickDir(`'${String(s.name ?? s.id)}' 스페이스를 옮길 폴더를 고르세요`);
+      const busy = spaceBusy((spacesNow() ?? []).find((x) => x && String(x.id) === r.id) ?? s);
+      if (folder && !busy) {
+        const q = `'${String(s.name ?? s.id)}' 스페이스를 새 폴더에 다시 만들고 채널을 옮깁니다. 예전 스페이스(지금 열린 터미널 포함)를 닫을까요?`;
+        const a = await exec("osascript", ["-e", `button returned of (display dialog ${JSON.stringify(q)} buttons {"남겨두기", "닫기"} default button "닫기")`], { timeout: 600000 });
+        if (a?.code !== 0) folder = ""; // the dialog was dismissed: nothing changes
+        else close = String(a.stdout ?? "").trim() === "닫기";
+      }
+    } catch (e) { this.diag(`space folder: picker failed: ${cutHead(String(e?.message ?? e), 160)}`); folder = ""; }
+    finally { this.pickingSpace = false; }
+    if (!folder) return;
+    this.spaceFolderRun(r.id, folder, close, c, (text, bad) => { this.say(text, bad); try { c.notify(); } catch {} });
+  }
+  // #362 "폴더 바꾸기" (the PO's 1안; Herdr cannot change a space's folder): a space.new in `folder` (the old name when someone named it), moved to the
+  // old one's place; the old one's channels move to it (inbox.cjs channel-space); with `close`, the old one closes, only when its channels moved and
+  // no agent works there at that moment. fin(text, bad) gets the outcome; focus false keeps the desk on its space (the phone's). Used by the desk (spaceFolderAsk) and the phone (phoneAct sp-folder).
+  spaceFolderRun(id, folder, close, c, fin, focus = true) {
+    let sp = []; try { sp = spaces() ?? []; } catch {}
+    const plan = spaceFolderPlan(sp, id, folder, home());
+    if (plan.error) return fin(plan.error, true);
+    if (this.spMoving) return fin("다른 스페이스의 폴더를 바꾸는 중입니다. 끝난 뒤 다시 하세요", true);
+    const before = sp.map((s) => String(s?.id)), from = plan.from, name = String(from.name ?? from.id);
+    try { run("space.new", { ...plan.args, ...(focus ? {} : { focus: false }) }); } catch (e) { return fin(`새 스페이스를 만들지 못했습니다: ${cutHead(String(e?.message ?? e), 120)}`, true); }
+    this.spMoving = true;
+    c.spawn(async (cx) => {
+      try {
+        let made = null;
+        for (let i = 0; i < 40 && !made; i++) {
+          try { await this.sleepOn(cx, 250); } catch { return; }
+          try { made = spaceMade(spaces(), before, plan.folder, home()); } catch {}
+        }
+        if (!made) return fin(`새 스페이스가 목록에 나타나지 않았습니다. '${name}' 스페이스와 채널은 그대로입니다`, true);
+        try { if (Number.isInteger(from.index)) run("space.move", { id: made.id, index: from.index }); } catch {}
+        let out = {};
+        try { const r = await exec("node", [HELPER(), "channel-space", String(from.id), String(made.id)], { timeout: 8000 }); out = JSON.parse(r.stdout || "{}"); }
+        catch (e) { out = { error: `채널을 옮기지 못했습니다: ${cutHead(String(e?.message ?? e), 120)}` }; }
+        if (this.data && Array.isArray(out.channels)) { this.data = { ...this.data, channels: out.channels }; this.chTick++; }
+        this.noteReq?.("channel");
+        const n = Array.isArray(out.moved) ? out.moved.length : 0;
+        const head = `'${name}' 스페이스를 ${plan.folder} 폴더로 새로 만들었습니다${n ? ` · 채널 ${n}개를 옮겼습니다` : ""}`;
+        if (out.error) return fin(`${head} · ${out.error} 예전 스페이스는 남겨 두었습니다`, true);
+        if (!close) return fin(`${head} · 예전 스페이스는 남겨 두었습니다`);
+        let now = null; try { now = (spaces() ?? []).find((s) => s && String(s.id) === String(from.id)) ?? null; } catch {}
+        if (!now) return fin(head);
+        if (spaceBusy(now)) return fin(`${head} · 에이전트가 일하고 있어 예전 스페이스는 닫지 않았습니다`);
+        try { run("space.close", { id: now.id }); } catch (e) { return fin(`${head} · 예전 스페이스를 닫지 못했습니다: ${cutHead(String(e?.message ?? e), 100)}`, true); }
+        fin(`${head} · 예전 스페이스를 닫았습니다`);
+      } finally { this.spMoving = false; try { cx.notify(); } catch {} }
+    });
+  }
   // #243: the rule above a rail section: a thin line with room on both sides.
   navRule(t) { return div().flex_none().h(1).mx(8).mt(8).mb(2).bg(t.border); }
   // The round badge of a space: its emoji or first letter on a tint of its color.
@@ -8803,6 +8882,7 @@ export default class Inbox extends View {
     const id = this.spHostId(r);
     const items = [
       { id: "rename", label: "이름 바꾸기", act: (c) => this.spRun("space.rename", { id }, "이름을 바꾸지 못했습니다", c) },
+      ...(!r.machine && NEW_SPACE_OK() ? [{ id: "folder", label: "폴더 바꾸기…", act: (c) => { this.spaceFolderAsk(r, c); } }] : []), // #362
       { id: "close", label: "닫기", act: (c) => this.spRun("space.close", { id }, "스페이스를 닫지 못했습니다", c) },
     ];
     return v_flex().id(`sp-menu-${r.id}`).flex_none().mx(slim ? 0 : 6).p(4).gap(1).rounded(8).bg(t.popover ?? t.raised).border(1).border_color(t.border).shadow_md()
@@ -8824,6 +8904,7 @@ export default class Inbox extends View {
       .bg(this.spMenu?.id === r.id ? t.hover : t.chrome).hover((s) => s.bg(t.hover)).tooltip(this.spTip(r, tail, true))
       .on_mouse_down("left", (_e, c) => this.spDown(r, c)).on_mouse_move((e, c) => this.spMove(r, e, c)).on_mouse_up("left", (_e, c) => this.spUp(r, c))
       .on_mouse_down("right", (_e, c) => { c.stop_propagation(); this.spOpenMenu(r, c); })
+      .on_hover((on, c) => { const v = on ? r.id : this.spHov === r.id ? null : this.spHov; if (v !== this.spHov) { this.spHov = v; try { c.notify(); } catch {} } }) // #362: the 폴더 바꾸기 button shows on hover
       .when(dragged, (s) => s.opacity(0.5))
       .when(Boolean(side), (s) => s.child(div().absolute().left(0).right(0).h(2).bg(t.accent).when(side === "top", (l) => l.top(0)).when(side === "bottom", (l) => l.bottom(0))))
       .when(r.active, (s) => s.child(div().absolute().left(0).top(fz(tail ? 13 : 8)).w(3).h(fz(16)).rounded(2).bg(t.accent)))
@@ -8831,7 +8912,9 @@ export default class Inbox extends View {
       .child(v_flex().flex_1().min_w(0).gap(2)
         .child(div().min_w(0).truncate().text_size(fz(12.5)).when(r.active, (d) => d.font_semibold()).text_color(r.active ? t.foreground : t.muted).child(r.name))
         .when(Boolean(tail), (s) => s.child(div().min_w(0).truncate().text_size(fz(10.5)).text_color(t.dim).child(tail))))
-      .children(dot ? [dot] : []);
+      .children(dot ? [dot] : [])
+      .when(this.spHov === r.id && !r.machine && this.spPress == null && NEW_SPACE_OK(), (s) => s.child(this.iconBtn(t, `sp-folder-${r.id}`, ICON("folder"),
+        `폴더 바꾸기 (지금: ${r.folder || "홈"}) · 새 폴더에 같은 이름의 스페이스를 만들고 채널을 옮깁니다`, (c) => { this.spaceFolderAsk(r, c); }, { tier: "chip" })));
   }
   // The narrow section: a thin divider, the new-space "+", then one cell per space (badge and name; the tail in the tooltip).
   spSlim(t, f) {

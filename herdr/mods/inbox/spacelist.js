@@ -108,3 +108,37 @@ export function spaceStatus(status) {
   if (status === "done") return { key: "done", label: "완료" };
   return null;
 }
+
+// ---- #362 스페이스 폴더: Herdr sets a space's folder only in space.new, so "폴더 바꾸기" makes a space in the new folder (the old one's name when someone
+// named it), puts it in the old one's place, moves the old one's channels to it (inbox.cjs channel-space) and closes the old one only when no agent works there.
+// A folder typed or picked for a space: trimmed, a leading "~" made `home`, trailing separators dropped (a bare root stays). "" when it is not an absolute path.
+export function spaceFolder(folder, home = "") {
+  let f = String(folder ?? "").trim();
+  if (/^~([\\/]|$)/.test(f)) {
+    const h = String(home ?? "").trim().replace(/[\\/]+$/, "");
+    if (!/^(\/|[A-Za-z]:[\\/]?)/.test(h) && h !== "") return "";
+    f = (h || "") + f.slice(1);
+    if (!f) f = "/";
+  }
+  if (/[\x00-\x1f\x7f]/.test(f) || !/^(\/|[A-Za-z]:[\\/])/.test(f)) return "";
+  const t = f.replace(/[\\/]+$/, "");
+  return !t ? "/" : /^[A-Za-z]:$/.test(t) ? `${t}\\` : t;
+}
+// An agent works in the space (working, or waiting on the person mid-task): closing it would end that work.
+export const spaceBusy = (s) => s?.status === "working" || s?.status === "blocked";
+// What "폴더 바꾸기" of space `id` to `folder` does: {from (the space), folder, args (space.new's), busy} or {error} (a Korean reason). Pure.
+export function spaceFolderPlan(spaces, id, folder, home = "") {
+  const from = (Array.isArray(spaces) ? spaces : []).find((s) => s && id != null && String(s.id) === String(id)) ?? null;
+  if (!from) return { error: "그 스페이스를 찾지 못했습니다" };
+  if (from.machine) return { error: "다른 컴퓨터의 스페이스는 폴더를 바꿀 수 없습니다" };
+  const f = spaceFolder(folder, home);
+  if (!f) return { error: "폴더 경로가 올바르지 않습니다. /로 시작하는 전체 경로를 쓰세요" };
+  if (spaceFolder(from.folder || home, home) === f) return { error: "지금과 같은 폴더입니다" };
+  return { from, folder: f, args: { folder: f, ...(from.named && from.name ? { name: String(from.name) } : {}) }, busy: spaceBusy(from) };
+}
+// The space a space.new just made: a local one whose id is not in `before`, the one in `folder` first; null while none shows yet.
+export function spaceMade(spaces, before, folder, home = "") {
+  const had = new Set((before ?? []).map(String));
+  const fresh = (Array.isArray(spaces) ? spaces : []).filter((s) => s && s.id != null && !s.machine && !had.has(String(s.id)));
+  return fresh.find((s) => spaceFolder(s.folder, home) === folder) ?? fresh[0] ?? null;
+}

@@ -984,7 +984,7 @@ function actDone(sh) {
 }
 function deskSpaces(sh) {
   return (Array.isArray(sh?.[SPACES_KEY]) ? sh[SPACES_KEY] : []).filter((x) => x && typeof x.id === "string" && x.id.length <= 64)
-    .map((x) => ({ id: x.id, name: String(x.name ?? x.id).slice(0, 60) })).slice(0, 100);
+    .map((x) => ({ id: x.id, name: String(x.name ?? x.id).slice(0, 60), folder: typeof x.folder === "string" ? x.folder.slice(0, 1024) : "", busy: x.busy === true })).slice(0, 100); // #362: folder and busy for 폴더 바꾸기
 }
 // The rooms archived at the desk (ARCHIVE_KEY {po: ms}, a negative time = restored).
 function archRooms(sh) {
@@ -1586,7 +1586,7 @@ async function run() {
       log(`level ${ok ? "set" : "refused"}`);
       if (ok) refresh(true);
     } else if (m?.t === "act") {
-      const op = appendRemoteAct(dir, { kind: m.kind, ch: m.ch, name: m.name, desc: m.desc, space: m.space, on: m.on, tpl: m.tpl, task: m.task });
+      const op = appendRemoteAct(dir, { kind: m.kind, ch: m.ch, name: m.name, desc: m.desc, space: m.space, on: m.on, tpl: m.tpl, task: m.task, folder: m.folder });
       log(`act ${op ? op.kind : "refused"}`);
       send({ t: "actack", rid: String(m.rid ?? "").slice(0, 40), ok: Boolean(op), ...(op ? { id: op.id } : { msg: "요청이 올바르지 않습니다" }) }, false);
     } else if (m?.t === "seen") {
