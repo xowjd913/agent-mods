@@ -793,8 +793,15 @@ test("phone controls: screen reads are ANSI-free and capped; terminals only by h
 test("phone controls: 멈추기 is one Esc to a working 중재자, locked against a double press, refused otherwise", async () => {
   const names = bridge.loadNames("/nonexistent"), st = leadState(), locks = new Map();
   let hc = fakeHc();
-  assert.equal((await bridge.phoneStop({ agent: "lead-a" }, st, names, hc.run, 1000, locks)).ok, false);
-  let r = await bridge.phoneStop({ hub: "main" }, st, names, hc.run, 1000, locks);
+  // #324: a leader too (from its own conversation), on its own terminal and lock, named in the answer
+  let r = await bridge.phoneStop({ agent: "lead-a" }, st, names, hc.run, 1000, locks);
+  assert.deepEqual([r.ok, r.msg], [true, "lead-a 리더에 Esc를 보냈습니다. 멈추는 데 잠시 걸릴 수 있습니다."]);
+  assert.deepEqual(hc.keys(), [["keys", "t12", "esc"]]);
+  assert.equal((await bridge.phoneStop({ agent: "lead-zz" }, st, names, hc.run, 1000, locks)).ok, false); // no such leader terminal
+  assert.equal((await bridge.phoneStop({ agent: "../x" }, st, names, hc.run, 1000, locks)).ok, false);
+  assert.match((await bridge.phoneStop({ agent: "lead-a" }, st, names, fakeHc({ get: { state: "live", exit_code: null, status: { state: "idle" } } }).run, 9000, new Map())).msg, /^lead-a 리더가 일하는 중이 아니라/);
+  hc = fakeHc();
+  r = await bridge.phoneStop({ hub: "main" }, st, names, hc.run, 1000, locks);
   assert.equal(r.ok, true);
   assert.deepEqual(hc.keys(), [["keys", "t3", "esc"]]);
   assert.match((await bridge.phoneStop({ hub: "main" }, st, names, hc.run, 2000, locks)).msg, /방금 Esc/);

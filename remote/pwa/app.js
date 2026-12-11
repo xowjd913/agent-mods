@@ -938,29 +938,32 @@ async function pressEnter(m) {
 }
 // Who is working right now at the bottom of a conversation, like the desk's typing rows: name, 작업 중 / 팀원 작업 중 / 승인 대기, and what it says it does
 // (else its running subagents, like the desk's workStep || subSummary).
-function workRows(D, actors) {
+function workRows(D, actors, { lead = "" } = {}) {
   const live = A.live ?? {}, rows = [];
   for (const a of actors) {
     const t = live[a], what = workLabel(t);
     if (!what) continue;
     const who = a.startsWith("po:") ? "중재자" : a, step = t.s === "working" || t.s === "blocked" ? stepLine(t.m) || subLine(t) : "";
-    // #289 멈추기: like the desk, only for a channel's 중재자 while it works
+    // #289 멈추기: like the desk, for a channel's 중재자 while it works; #324: and for a leader in its own conversation (the desk's leader thread)
     let stop = null;
-    if (a.startsWith("po:") && t.s === "working") { stop = h("button", "stopbtn", "■ 멈추기"); stop.type = "button"; stop.onclick = () => stopHub(a.slice(3)); }
+    if (t.s === "working" && (a.startsWith("po:") || (lead && a === lead))) {
+      stop = h("button", "stopbtn", "■ 멈추기"); stop.type = "button";
+      stop.onclick = () => stopTerm(a.startsWith("po:") ? { hub: a.slice(3) } : { agent: a });
+    }
     rows.push(h("div", `working${what === "승인 대기" ? " ask" : ""}`, avatar(who, "sm"), h("div", "col",
       h("div", "wl", h("b", "", who === "중재자" ? who : short(who)), h("span", "", what), h("span", "dots", h("i"), h("i"), h("i"))),
       step ? h("div", "step", step) : null), stop));
   }
   return rows.length ? h("div", "workbox", ...rows) : null;
 }
-// #289 멈추기 (the desk's stopPo): one Esc to the channel's 중재자, which the desk sends only while it still works. Asked first.
-async function stopHub(hub) {
+// #289 멈추기 (the desk's stopPo): one Esc to the channel's 중재자 (or #324 a leader: {agent}), which the bridge sends only while it still works. Asked first.
+async function stopTerm(to) {
   const d = A;
   if (!(d.linked && d.desk)) { toast("데스크톱이 연결돼 있지 않습니다"); return; }
-  if (!confirm("중재자의 지금 작업을 멈출까요? (터미널에서 Esc를 누르는 것과 같습니다)")) return;
+  if (!confirm(`${to.agent ? `${short(to.agent)} 리더` : "중재자"}의 지금 작업을 멈출까요? (터미널에서 Esc를 누르는 것과 같습니다)`)) return;
   const id = randomId(6);
   try {
-    const r = await request(d, { t: "stop", id, hub }, "stopack", id, 20000);
+    const r = await request(d, { t: "stop", id, ...to }, "stopack", id, 20000);
     toast(typeof r.msg === "string" && r.msg ? r.msg.slice(0, 200) : r.ok ? "Esc를 보냈습니다" : "멈추지 못했습니다");
   } catch (e) { toast(`멈추지 못했습니다: ${e.message}`); }
 }
@@ -1601,7 +1604,7 @@ function leadView(D, name) {
   for (const s of D.hcSays.get(name) ?? []) items.push({ at: s.at, by: "po", node: (hd) => msgRow({ who: "중재자", label: "중재자", at: s.at, body: s.body, rk: rxKeyOf(s), rxEl: rxRow(D, s, rxKeyOf(s), true) }, hd) });
   const tl = h("div", "tl", ...timeline(foldItems(items)));
   if (!items.length) tl.append(h("div", "empty", "아직 보고가 없습니다"));
-  return h("div", "conv", ctlBar({ agent: name }, `${short(name)} 터미널`), olderRow(`ag:${name}`, { agent: name }, L.recs[0]?.at), tl, workRows(D, [name]));
+  return h("div", "conv", ctlBar({ agent: name }, `${short(name)} 터미널`), olderRow(`ag:${name}`, { agent: name }, L.recs[0]?.at), tl, workRows(D, [name], { lead: name }));
 }
 // Run folds (the desk's #171): 2+ older notices of a leader in a row become one "▸ 작업 N개 · 중간 메시지 M개" line; a tap opens them in place.
 const FOLDS = new Set();

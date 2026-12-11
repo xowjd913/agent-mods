@@ -4306,11 +4306,12 @@ function restartSendBlock(term) {
 // #133: Esc in the chat box stops the PO's running turn (the way Esc does in its terminal). One Esc only: a second one in a row opens Claude Code's rewind menu,
 // so a press locks the key and the button for STOP_LOCK_MS. Why no Esc goes out now ("" when one can): the terminal must be known, running and working.
 const STOP_LOCK_MS = 2500;
-function stopBlock(term) {
-  if (!term) return "중재자 터미널의 상태를 읽지 못해 Esc를 보내지 않았습니다";
-  if (!term.live) return "중재자 터미널이 실행 중이 아니라 Esc를 보내지 않았습니다";
-  if (term.status === "blocked") return "중재자가 질문 중이라 Esc를 보내지 않았습니다(질문 카드의 Esc를 쓰세요)";
-  if (term.status !== "working") return "중재자가 일하는 중이 아니라 Esc를 보내지 않았습니다";
+// #324: `who` names the terminal in the note ("중재자", or a leader in its own thread).
+function stopBlock(term, who = "중재자") {
+  if (!term) return `${who} 터미널의 상태를 읽지 못해 Esc를 보내지 않았습니다`;
+  if (!term.live) return `${who} 터미널이 실행 중이 아니라 Esc를 보내지 않았습니다`;
+  if (term.status === "blocked") return `${who}가 질문 중이라 Esc를 보내지 않았습니다(질문 카드의 Esc를 쓰세요)`;
+  if (term.status !== "working") return `${who}가 일하는 중이 아니라 Esc를 보내지 않았습니다`;
   return "";
 }
 const stopLocked = (at, now) => Number(at) > 0 && Number(now) - Number(at) >= 0 && Number(now) - Number(at) < STOP_LOCK_MS;
