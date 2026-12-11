@@ -1695,6 +1695,7 @@ $("menu").onclick = async () => {
     item("⏰ 예약", () => sched.open()),
     item("🔄 대화 다시 받기", () => { A.recs = []; A.keys.clear(); save(dk(A, "recs"), []); requestSync(A, 0); render(); }),
     pushable() || (isIOS && !standalone()) ? (S.pushOn ? item("🔕 알림 끄기", pushOff) : blocked() ? item("🚫 알림 차단됨 — 푸는 법 보기", () => alert(SAMSUNG ? SAMSUNG_HELP : BLOCKED_HELP)) : item("🔔 알림 켜기", pushOn)) : null,
+    pushable() && !S.pushOn && pushDiag ? h("div", "shead", pushDiag) : null,
     item(multi ? "🔗 이 데스크톱 연결 링크 복사" : "🔗 연결 링크 복사 (다른 기기·홈 화면 앱용)", () => copyLink(h("button"))),
     multi ? item("✏️ 데스크톱 이름 바꾸기", renameDesk) : null,
     item("➕ 다른 데스크톱(맥) 추가", addSheet),
@@ -2418,15 +2419,21 @@ async function ensureSub() {
   const reg = await navigator.serviceWorker.ready;
   return inTime(reg.pushManager.subscribe({ userVisibleOnly: true, applicationServerKey: b64u(key) }), 20000, "push timeout");
 }
-let pushing = null, pushEp = null;
+let pushing = null, pushEp = null, pushDiag = "";
+// #324 why the menu shows notifications off, in one line under "알림 켜기" (the Android app kept showing off after a restart).
+const pushWhy = (sub, err) => {
+  const br = SAMSUNG ? "삼성 인터넷" : (navigator.userAgent.match(/Chrome\/(\d+)/) || [])[0] || "기타";
+  pushDiag = `상태: 권한 ${typeof Notification === "undefined" ? "없음" : Notification.permission} · 구독 ${sub ? "있음" : "없음"} · 기억 ${load(K.push, null)} · ${br}${standalone() ? " · 앱" : ""}${err ? ` · 오류 ${err}` : ""}`;
+};
 async function refreshPush() {
   try {
     pushing ??= ensureSub().finally(() => (pushing = null));
     const sub = await pushing;
+    pushWhy(sub);
     S.pushOn = Boolean(sub) && !blocked();
     if (S.pushOn && sub.endpoint !== pushEp) { pushEp = sub.endpoint; for (const d of S.desks) if (d.ws?.readyState === 1) plain(d, { type: "push-sub", sub: sub.toJSON() }); }
     return S.pushOn ? sub : null;
-  } catch { return null; }
+  } catch (e) { pushWhy(null, e?.message || e); return null; }
 }
 // On every (re)connect of a desktop: tell its relay room the subscription again, so it stays fresh there.
 async function resubscribe(d) { const sub = await refreshPush(); if (sub) plain(d, { type: "push-sub", sub: sub.toJSON() }); }
