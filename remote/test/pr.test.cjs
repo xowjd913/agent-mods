@@ -186,7 +186,13 @@ test("chat prRefs: links and bare PR #N, deduped, capped", async () => {
   assert.deepEqual(prRefs("see PR #5", ""), [{ repo: "", n: 5 }]);
   assert.deepEqual(prRefs("PR #5", "bad repo"), [{ repo: "", n: 5 }]);
   assert.deepEqual(prRefs("issue #5, #6, xPR #7, https://github.com/o/r/issues/3"), []);
-  assert.equal(prRefs("PR #1 PR #2 PR #3 PR #4", "o/r").length, 3);
+  assert.equal(prRefs("PR #1 PR #2 PR #3 PR #4", "o/r").length, 4);
+  assert.equal(prRefs(Array.from({ length: 12 }, (_, i) => `PR #${i + 1}`).join(" "), "o/r").length, 10);
+  // a list after "PR": every #N is a PR, the (#N) after each is its issue
+  const card = "- PR: #1463(#1452), #1464(#1453), #1465 (#1454), #1466(#1455), 모두 담당자 지정\n- 링크: https://github.com/o/r/pull/1463\n이슈 #1452";
+  assert.deepEqual(prRefs(card, "o/r").map((x) => x.n), [1463, 1464, 1465, 1466]);
+  assert.deepEqual(prRefs("PRs #3, #4 및 #5와 #6 그리고 이슈 #7", "o/r").map((x) => x.n), [3, 4, 5, 6]);
+  assert.deepEqual(prRefs("PR #3 고침, 이슈 #7", "o/r").map((x) => x.n), [3]);
   assert.deepEqual(prRefs("https://github.com/a/b/pull/3 then PR #3 (other repo)", "o/r"), [{ repo: "a/b", n: 3 }, { repo: "o/r", n: 3 }]);
   assert.equal(prChipLabel([{ n: 1 }], { n: 1 }), "PR 보기");
   assert.equal(prChipLabel([{ n: 1 }, { n: 2 }], { n: 2 }), "PR #2 보기");

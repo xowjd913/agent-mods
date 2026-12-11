@@ -499,16 +499,18 @@ export function leaderAlert({ status = "", prompt = 0, last = "", lastAt = 0, no
 }
 // ---- #324 PR review on the phone ----------------------------------------------------------------------------------------------
 // The PRs a record names: full /pull/N links (their own repo) and bare "PR #N" (the record's repo, else "" = the bridge asks the leader's
-// checkout). A bare number a link already named is the same PR. Unique, links first, at most PR_REFS.
-export const PR_REFS = 3;
+// checkout). "PR #N" also starts a list ("PR: #1463(#1452), #1464(#1453) 및 #1465"): every #N of it is a PR, and the (#N) after each
+// one is its issue, so it is skipped. A bare number a link already named is the same PR. Unique, links first, at most PR_REFS.
+export const PR_REFS = 10;
 export const SAFE_REPO = /^[A-Za-z0-9-]+\/[A-Za-z0-9._-]+$/;
 const PR_URL = /https?:\/\/(?:www\.)?github\.com\/([A-Za-z0-9-]+\/[A-Za-z0-9._-]+)\/pull\/(\d{1,7})(?!\d)/gi;
-const PR_BARE = /(?<![\w/#])PR\s?#(\d{1,7})(?!\d)/gi;
+const PR_ONE = String.raw`#\d{1,7}(?!\d)(?:\s*\([^)\n]{0,40}\))?`;
+const PR_BARE = new RegExp(String.raw`(?<![\w/#])PRs?\s*[:：]?\s*(${PR_ONE}(?:\s*(?:,|、|/|및|와|과|and)\s*${PR_ONE})*)`, "gi");
 export function prRefs(text, repo = "") {
   const out = [], s = String(text ?? ""), own = SAFE_REPO.test(String(repo ?? "")) ? String(repo) : "";
   const add = (r, n) => { if (n > 0 && out.length < PR_REFS && !out.some((x) => x.n === n && (x.repo === r || !r))) out.push({ repo: r, n }); };
   for (const m of s.matchAll(PR_URL)) add(m[1], Number(m[2]));
-  for (const m of s.matchAll(PR_BARE)) add(own, Number(m[1]));
+  for (const m of s.matchAll(PR_BARE)) for (const k of m[1].replace(/\([^)]*\)/g, "").matchAll(/#(\d{1,7})/g)) add(own, Number(k[1]));
   return out;
 }
 export const prChipLabel = (refs, ref) => (refs.length > 1 ? `PR #${ref.n} 보기` : "PR 보기");
