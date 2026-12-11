@@ -64,7 +64,9 @@ async function main() {
   fs.mkdirSync(work, { recursive: true, mode: 0o700 });
   if (!fs.existsSync(path.join(work, "node_modules/@bubblewrap/core"))) {
     console.log(`${BUBBLEWRAP} 설치 중...`);
-    execFileSync("npm", ["i", "--silent", "--no-audit", "--no-fund", "--prefix", work, BUBBLEWRAP], { stdio: "inherit" });
+    execFileSync("npm", ["i", "--silent", "--no-audit", "--no-fund", "--prefix", work, BUBBLEWRAP], {
+      stdio: "inherit", env: { ...process.env, npm_config_cache: path.join(work, "npm-cache") }, // ~/.npm may hold root-owned dirs
+    });
   }
   const bw = require(path.join(work, "node_modules/@bubblewrap/core"));
 
