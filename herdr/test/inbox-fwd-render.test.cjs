@@ -45,7 +45,7 @@ test("entryRow draws the marks in the me branch, below the → to line and above
   const row = MAIN.slice(MAIN.indexOf("  entryRow(t, e, v, cx) {"), MAIN.indexOf("  render(cx) {"));
   const to = row.indexOf("→ ${shortName(e.to)}");
   const marks = row.indexOf("fwdMarks(e, v.who");
-  const bubble = row.indexOf("always the right edge");
+  const bubble = row.indexOf(".child(this.steadyText(");
   assert.ok(to > 0 && marks > to && bubble > marks);
 });
 

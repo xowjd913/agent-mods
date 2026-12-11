@@ -156,7 +156,7 @@ test("chatRecord keeps the pasted line whole at its 4000-char cut", () => {
 // main.js: the view must survive one bad entry, and what reaches TextView must be well-formed.
 test("main.js sanitizes ids/text and falls back to plain text when markdown throws", () => {
   const src = fs.readFileSync(path.join(__dirname, "../mods/inbox/main.js"), "utf8");
-  assert.match(src, /const vid = wellFormed\(vid0\), s = wellFormed\(s0\)/);
+  assert.match(src, /const p = this\.pillsOf\(wellFormed\(s0\), pillOpt\);[^\n]*\n\s*const vid = wellFormed\(vid0\), s = wellFormed\(p\.s\)/); // #226: the pills of a well-formed text, well-formed again
   assert.match(src, /id = wellFormed\(id\); html = wellFormed\(html\);/);
   const at = src.indexOf("const vid = wellFormed(vid0)");
   const near = src.slice(at, at + 1500);

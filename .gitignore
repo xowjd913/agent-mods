@@ -5,3 +5,5 @@ gpui-kit.d.ts
 jsconfig.json
 # 모드 상태 폴더(테스트·실행이 만드는 그림·진단 파일)
 herdr/data/
+# Cloudflare wrangler 로컬 상태(계정·위치 정보가 들어감)
+.wrangler/

@@ -124,8 +124,8 @@ test("#93 거절: 입력창에 글이 있으면, 입력창을 못 찾으면, 화
   await refused({ screen: "● working…\n" }, /입력창을 화면에서 찾지 못해/);
   await refused({ read: { code: 1, stdout: "", stderr: "x" } }, /화면을 읽지 못해/);
 });
-test("#93 거절: UI 모드·@멘션·그림·빈 명령·여러 줄·열린 칸 없음", async () => {
-  await refused({ mained: true }, /UI 모드/);
+test("#93 거절: 대화 화면·@멘션·그림·빈 명령·여러 줄·열린 칸 없음", async () => {
+  await refused({ mained: true }, /대화 화면/);
   await refused({}, /@멘션/, [{ text: "!ls", to: ["lead"] }]);
   await refused({}, /그림/, [{ text: "!ls", to: [] }, [{ path: "/x.png" }]]);
   await refused({ text: "!" }, /명령이 없어/, [{ text: "!", to: [] }]);
@@ -179,11 +179,11 @@ const resendRefused = async (opts, why, { read = true } = {}) => {
   return log;
 };
 
-test("#93 다시 보내기 거절: PO가 일하는 중·질문 중, 칸이 닫힘, UI 모드면 화면을 읽기 전에 막고 기록은 그대로", async () => {
+test("#93 다시 보내기 거절: PO가 일하는 중·질문 중, 칸이 닫힘, 대화 화면면 화면을 읽기 전에 막고 기록은 그대로", async () => {
   await resendRefused({ status: "working" }, /일하는 중이거나 질문 중/, { read: false });
   await resendRefused({ status: "blocked" }, /일하는 중이거나 질문 중/, { read: false });
   await resendRefused({ panes: [] }, /화면에 열려 있지 않아/, { read: false });
-  await resendRefused({ mained: true }, /UI 모드/, { read: false });
+  await resendRefused({ mained: true }, /대화 화면/, { read: false });
 });
 test("#93 다시 보내기 거절: 입력창에 글이 있거나 입력창이 없거나 화면을 못 읽으면 붙여 넣지 않고 상태를 되돌린다", async () => {
   const a = await resendRefused({ screen: TYPED }, /입력창이 비어 있지 않아/);
@@ -333,17 +333,17 @@ test("#93 parseMention: 처음의 '!' 는 글 그대로 남고, @멘션을 뺀 �
   assert.equal(I.parseMention("? 안녕").text, "안녕");
 });
 
-const realSend = (raw, { known = [] } = {}) => {
-  const log = { bang: [], deliver: [], say: [] };
+const realSend = (raw, { known = [], mained = false, cache = [] } = {}) => {
+  const log = { bang: [], deliver: [], say: [], tp: [] };
   const src = mainSrc();
   const globals = {
-    parseMention: I.parseMention, composeChat: I.composeChat, bangCommand: I.bangCommand, chatTarget: () => ({ po: "t1" }), imgLine: () => "", MAX_IMGS: 4, PO_OTHER: "__other", isAgentName: () => true, leaderOwner: () => "po-room",
+    parseMention: I.parseMention, composeChat: I.composeChat, bangCommand: I.bangCommand, shellIntent: I.shellIntent, slashNative: I.slashNative, chatTarget: () => ({ po: "t1" }), attachParts: I.attachParts, poReplyLine: I.poReplyLine, imgLine: () => "", MAX_IMGS: 4, PO_OTHER: "__other", isAgentName: () => true, leaderOwner: () => "po-room",
   };
   const m = runMethod(src, "  sendChat(c) {", "  // The chat footer", globals);
   const self = {
-    ...m, pics: [], menu: null,
+    ...m, pics: [], menu: null, mained, slashCache: new Map([["po-room", { at: Date.now(), list: cache }]]), wipe() {}, tpOpen: (room, po) => log.tp.push({ room, po }),
     chat: { content: () => ({ text: raw, tokens: [] }), set_value() {} },
-    view: () => ({ pick: "po-room", terms: [] }),
+    view: () => ({ pick: "po-room", terms: [], tabs: [] }),
     say: (t) => log.say.push(t),
     sendBang: (c, po, p, pics) => log.bang.push({ po, p, pics }),
     deliver: (po, line, c, rec) => { log.deliver.push({ po, line, rec }); return "sent"; },
@@ -351,6 +351,33 @@ const realSend = (raw, { known = [] } = {}) => {
   self.sendChat({ notify() {} });
   return { log, known };
 };
+
+test("#212 sendChat: /cost 같은 내장 명령도 막지 않고 deliver로 가며, 대화 화면에서는 터미널 보기를 연다", () => {
+  const ui = realSend("/cost", { mained: true });
+  assert.equal(ui.log.deliver.length, 1);
+  assert.equal(ui.log.deliver[0].line, "/cost");
+  assert.deepEqual(ui.log.tp, [{ room: "po-room", po: "t1" }]);
+  assert.deepEqual(ui.log.say, []);
+  const model = realSend("  /Model opus", { mained: true });
+  assert.equal(model.log.deliver.length, 1);
+  assert.equal(model.log.tp.length, 1);
+  const term = realSend("/cost", { mained: false }); // terminal mode: still sent, no preview of the desk
+  assert.equal(term.log.deliver.length, 1);
+  assert.equal(term.log.tp.length, 0);
+});
+
+test("#212 sendChat: 내장이 아닌 글·같은 이름의 방 명령·경로는 터미널 보기를 열지 않는다", () => {
+  for (const raw of ["안녕", "/리더 시작", "/Users/me/cost", "see /cost", "/costs"]) {
+    const r = realSend(raw, { mained: true });
+    assert.equal(r.log.deliver.length, 1, raw);
+    assert.equal(r.log.tp.length, 0, raw);
+  }
+  const own = realSend("/cost", { mained: true, cache: [{ name: "cost", desc: "mine", src: "user" }, { name: "clear", desc: "", src: "builtin" }] });
+  assert.equal(own.log.deliver.length, 1);
+  assert.equal(own.log.tp.length, 0);
+  const builtinOnly = realSend("/cost", { mained: true, cache: [{ name: "cost", desc: "", src: "builtin" }] });
+  assert.equal(builtinOnly.log.tp.length, 1);
+});
 
 test("#93 sendChat(실제 순서): '!cmd' 는 parseMention 을 거친 뒤에도 sendBang 으로 가고, 보통 글은 deliver 로 간다", () => {
   for (const raw of ["!ls -la", "! gh pr merge 1", "  !git status "]) {

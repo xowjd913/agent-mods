@@ -23,6 +23,7 @@ const empty = "● Done.\n╭────────────────╮
 const world = ({ me = [], rec = { text: TEXT, po: "devnotes", kind: "chat" } } = {}) => {
   const log = { marks: [], say: [], diag: [], oks: [], hc: [], poMe: 0 };
   const g = {
+    toLead: (r) => Boolean(r?.to && (r.kind === "chat" || r.direct)),
     restartSendResult: I.restartSendResult, inputHas: I.inputHas, PROMPT_LINES: 40, RESTART_REC_MS: 30, SEND_PROOF_BACK_MS: I.SEND_PROOF_BACK_MS, hookProved: I.hookProved,
     hc: async (a) => { log.hc.push(a[0]); if (a[0] === "send") return NOT_STARTED; if (a[0] === "read") return { code: 0, stdout: empty, stderr: "" }; return { code: 0, stdout: "", stderr: "" }; },
   };
@@ -112,6 +113,6 @@ test("#111 기록(rec)이 없으면 훅을 확인하지 않고 곧바로 failed(
 
 test("#111 main.js: 훅 확인은 시작하지 않은 경우(notStarted)에만 기다린다 — 차단·거절 같은 명확한 실패는 바로 알린다", () => {
   const src = methodOf(mainSrc(), "  deliverByAddress(po, text, c, rec, ok, id) {", "  // Gives the keyboard back after a send");
-  assert.match(src, /res\.notStarted && rec\?\.po && await this\.poSeen\(/);
+  assert.match(src, /res\.notStarted && !lead && rec\?\.po && await this\.poSeen\(/);
   assert.equal((src.match(/poSeen\(/g) ?? []).length, 1);
 });

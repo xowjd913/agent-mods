@@ -71,7 +71,7 @@ const wipeSrc = grab(MAIN, "  wipe(key, st) {", "  guard(key, st, value) {");
 const draftSrc = grab(MAIN, "  draftDirty() {", "  // Every box is looked at once per draw");
 const consts = grab(MAIN, "const DRAFT_TICK_MS", "const PIN_TICK_MS");
 const DeskClass = new Function("swapDraft", "editCore", "exec", "HELPER", "Date", "cutHead", `${consts}
-return class Desk {
+return class Desk { ownSet(st, v) { return st.set_value(v); }
   constructor(box) { this.chat = box; this.mirror = new Map(); this.roomDrafts = new Map(); this.picBusyBy = new Map(); this.picBusy = 0; this.draftRoom = null; this.pics = []; this.menu = null; this.heldAt = 0; this.lastValue = ""; this.core = ""; this.brk = null; this.log = [];
     this.chatFocus = false; this.draftDue = 0; this.draftSince = 0; this.draftSig = ""; this.draftWroteAt = 0; this.draftBusy = false; this.draftOwn = false; this.draftLoaded = false; this.draftReady = false; this.draftSaved = null; this.focusWant = 0; this.drawnAt = 0;
     box.on("focus", () => { this.chatFocus = true; this.draftDirty(); }); box.on("blur", () => { this.chatFocus = false; this.draftDirty(); }); box.on("change", () => this.draftDirty()); }
@@ -361,9 +361,9 @@ test("main.js: init이 focus/blur/change를 듣고 초안을 읽고 틱을 돌�
   assert.match(MAIN, /this\.chat\.on\("change", \(\) => this\.draftDirty\(\)\)/);
   assert.match(MAIN, /this\.load\(cx\);\n    this\.loadDraft\(\);\n    cx\.timer\.every\(DRAFT_TICK_MS, \(\) => this\.draftTick\(\)\);/);
   assert.match(grab(MAIN, "  wipe(key, st) {", "  guard(key, st, value) {"), /if \(key === "chat"\) this\.draftDue = 1;/);
-  assert.match(grab(MAIN, "  sendChat(c) {", "  chatBox(t, v) {"), /this\.wipe\("chat", this\.chat\)/);
+  assert.match(grab(MAIN, "  sendChat(c) {", "  chatBox(t, v, to = null) {"), /this\.wipe\("chat", this\.chat\)/);
   // the keyboard is taken in exactly one place besides the older ones (after a send, an "@" pick)
-  assert.equal(MAIN.split("\n").filter((l) => /this\.chat\.focus\(\)/.test(l)).length, 3);
+  assert.equal(MAIN.split("\n").filter((l) => /this\.chat\.focus\(\)/.test(l)).length, 4); // + the toolbar @ and / buttons (openMenu, #225)
   assert.equal(grab(MAIN, "  draftTick() {", "  saveDraft(").split("this.chat.focus()").length - 1, 1);
 });
 test("main.js: 필드 초기화(init)와 이 테스트의 가짜 Desk가 같다", () => {

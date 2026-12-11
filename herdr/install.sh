@@ -1,7 +1,7 @@
 #!/bin/sh
 # Herdr 모드를 설치·갱신한다(macOS·Linux). 다시 실행해도 된다.
 #   기본 모드: tabs-mine, settings, gh-accounts, work, prs, wt-menu, schedules
-#   추가 모드(--extras): usage-status, agent-groups, leader-tabs, path-menu, inbox, memo
+#   추가 모드(--extras): usage-status, resource-monitor, agent-groups, leader-tabs, path-menu, inbox, memo
 #   인자 없이 실행하면 설치된 모드만 갱신한다(처음이면 기본 모드를 설치한다).
 #   --only work,prs / --add usage-status / --remove leader-tabs / --list 로 모드를 고를 수 있다.
 #   --statusline / --statusline-wrap 은 usage-status 의 사용률 기록기(usage-writer)를 Claude Code 상태 줄(statusLine)에 등록한다(켜겠다고 한 때만, 다른 상태 줄은 --wrap 없이는 바꾸지 않는다).
@@ -105,13 +105,16 @@ if [ "$OPT" = "--list" ]; then
   exit 0
 fi
 if [ "$OPT" = "--remove" ]; then
-  node "$DIR/install.cjs" remove --home "$HOME_DIR" --mods "$VAL" || {
+  # 원격이면 받은 브랜치를 넘겨 설정 창의 출처 기록을 실제로 쓴 브랜치로 맞춘다.
+  REF_ARG=""
+  [ -n "$REMOTE" ] && REF_ARG="$BRANCH"
+  node "$DIR/install.cjs" remove --home "$HOME_DIR" --mods "$VAL" ${REF_ARG:+--ref "$REF_ARG"} || {
     CODE=$?
     [ "$CODE" -eq 2 ] && exit 2
     echo "모드를 지우지 못했습니다."
   }
   case ",$VAL," in
-    *,inbox,*) node "$DIR/install.cjs" hook --home "$HOME_DIR" --remove || echo "PO 훅을 설정에서 빼지 못했습니다." ;;
+    *,inbox,*) node "$DIR/install.cjs" hook --home "$HOME_DIR" --remove || echo "리더 보고 훅을 설정에서 빼지 못했습니다." ;;
   esac
   case ",$VAL," in
     *,usage-status,*) node "$DIR/install.cjs" statusline --home "$HOME_DIR" --remove || echo "상태 줄 기록기를 설정에서 빼지 못했습니다." ;;
@@ -150,10 +153,10 @@ node "$DIR/install.cjs" "$@" || {
   echo "모드를 복사하지 못했습니다."
   exit 0
 }
-# PO 훅(inbox): Claude Code 설정(~/.claude/settings.json, CLAUDE_CONFIG_DIR이 있으면 그 폴더)의 Stop·UserPromptSubmit에 한 줄을 넣는다.
+# 리더 보고 훅(inbox): Claude Code 설정(~/.claude/settings.json, CLAUDE_CONFIG_DIR이 있으면 그 폴더)의 Stop·UserPromptSubmit·SubagentStart·SubagentStop에 한 줄을 넣는다.
 # 다른 훅은 건드리지 않고 쓰기 전에 백업한다. 실패해도 설치는 계속한다.
 if [ -f "$HOME_DIR/mods/inbox/po-hook.cjs" ]; then
-  node "$DIR/install.cjs" hook --home "$HOME_DIR" || echo "PO 훅을 설정에 넣지 못했습니다(PO 답이 UI 모드에 자동으로 올라오지 않습니다)."
+  node "$DIR/install.cjs" hook --home "$HOME_DIR" || echo "리더 보고 훅을 설정에 넣지 못했습니다(리더·중재자 답이 대화 화면에 자동으로 올라오지 않습니다)."
 fi
 command -v gh >/dev/null 2>&1 || echo "gh가 없어 Work·PRs 패널은 GitHub 데이터를 불러오지 못합니다. GitHub CLI를 설치하고 로그인하세요."
 

@@ -10,7 +10,7 @@
 
 import { View, div, image, svg } from "gpui-kit";
 import { v_flex, h_flex } from "gpui-base";
-import { agents, terminals, panes, focused, spaces, run, theme, shared, setShared, setAgentOrder, openOverlay, closeOverlay, props, window, layout } from "herdr";
+import { agents, terminals, panes, focused, spaces, run, theme, shared, setShared, setAgentOrder, openOverlay, closeOverlay, props, window, layout, exec, appHome, checking, hc } from "herdr";
 
 function find(node, id) {
   if (node?.id === id) return node;
@@ -94,7 +94,8 @@ const SCHEDULE = "schedule";
 const SCHEDULED = "예약";
 // The label `herdr-team.sh spawn` puts on a team member is its Korean session name ("개발 · #351 ..."); its label name comes from the profile (labelSession).
 // A PO terminal's tab name starts with the hub name in capitals as a word ("PO · repo"), so "POLICY" doesn't count. Both come from the profile.
-const poTab = (name) => { const w = String(NAMES.hubRole ?? "").toUpperCase().replace(/[.*+?^${}()|[\]\\]/g, "\\$&"); return Boolean(w) && new RegExp(`^${w}(?:\\s|·|$)`).test(name ?? ""); };
+// A channel mediator's tab ("중재자 · repo", #226) counts too while a hub role is set.
+const poTab = (name) => { const w = String(NAMES.hubRole ?? "").toUpperCase().replace(/[.*+?^${}()|[\]\\]/g, "\\$&"); return Boolean(w) && new RegExp(`^(?:${w}|중재자)(?:\\s|·|$)`).test(name ?? ""); };
 // A leader's tab starts with the first word of the profile's title prefix ("리더").
 const leaderTab = (name) => { const w = String(NAMES.titlePrefixText ?? "").trim().split(/\s+/)[0]; return Boolean(w) && String(name ?? "").startsWith(w); };
 // Role label (its name and values come from the profile, default `role` = po / leader): the PO start flow sets the hub value on its own terminal and
@@ -102,6 +103,7 @@ const leaderTab = (name) => { const w = String(NAMES.titlePrefixText ?? "").trim
 const NAMES_KEY = "leader.names"; // {<hc name>: session name}, shared with the inbox
 const namesMemo = () => { try { return shared(NAMES_KEY) ?? {}; } catch { return {}; } };
 const roleOf = (t) => labelOf(t, "labelRole").toLowerCase();
+const SUB_POLL_MS = 5000; // how often the subagent files are read (a node run each; a start or stop shows within this)
 const SECTION = { 4: "Needs you", 3: "Done", 2: "Working", 1: "Idle" };
 const SECTION_STATUS = { 4: "blocked", 3: "done", 2: "working" };
 
@@ -111,6 +113,36 @@ function duration(ms) {
   if (m < 60) return `${m}m`;
   const h = Math.floor(m / 60);
   return h < 24 ? `${h}h` : `${Math.floor(h / 24)}d`;
+}
+
+// Subagents a leader runs itself (Agent tool: same claude process, no Herdr terminal; #160). The inbox's po-hook records Claude Code's SubagentStart / SubagentStop
+// per owning terminal (HC_TERMINAL_ID = the terminal address) and `node inbox.cjs subagents` prints {<address>: [{id, type, state, started, ended}]}.
+// subagentList turns one owner's records into the rows to draw: running first (newest start first), then the ones that finished a moment ago (shown
+// dimmed), the stale ones (a "running" nobody stopped for an hour, a "done" older than a few minutes) dropped. Pure: it takes the map and the clock.
+export const SUB_DONE_MS = 3 * 60000;
+export const SUB_RUN_TTL_MS = 60 * 60000;
+export const SUB_MAX = 10;
+export function subagentList(map, owner, now = Date.now()) {
+  const raw = map && typeof map === "object" && Object.prototype.hasOwnProperty.call(map, owner) && Array.isArray(map[owner]) ? map[owner] : [];
+  const num = (n) => (Number.isFinite(n) && n >= 0 ? n : 0);
+  const out = [];
+  for (const r of raw) {
+    if (!r || typeof r !== "object" || typeof r.id !== "string" || !r.id) continue;
+    const done = r.state === "done";
+    const started = num(r.started), ended = num(r.ended);
+    if (done ? now - (ended || started) > SUB_DONE_MS : now - started > SUB_RUN_TTL_MS) continue;
+    out.push({ id: r.id, type: String(r.desc ?? "").slice(0, 80) || String(r.type ?? "").slice(0, 60) || "subagent", state: done ? "done" : "running", started, ended });
+  }
+  const at = (x) => (x.state === "done" ? x.ended || x.started : x.started);
+  out.sort((x, y) => (x.state === y.state ? 0 : x.state === "running" ? -1 : 1) || at(y) - at(x) || (x.id < y.id ? -1 : 1));
+  return out.slice(0, SUB_MAX);
+}
+// The text on the right of a subagent row: how long it has run (running) or ran (done), in the same units as an agent row ("<1m", "4m", "2h").
+export const subagentTime = (r, now = Date.now()) => duration(Math.max(0, (r.state === "done" ? r.ended || now : now) - r.started));
+// The sub-entries withKids adds in front of an owner's real sub-terminals: same shape as tree() entries, so the fold count and chevron count them.
+// A running one counts as working, a finished one as idle (kidStatus). `others` = how many real sub-terminals follow: with none, the last one closes the tree line.
+export function subagentSubs(list, owner, others = 0) {
+  return list.map((r, i) => ({ sa: r, t: { address: `${owner}#${r.id}`, status: r.state === "done" ? "done" : "working" }, lines: [i === list.length - 1 && !others ? "└" : "├"] }));
 }
 
 // The agent's icon from the app's program table: a one-color glyph or a picture.
@@ -175,11 +207,11 @@ function answerLine(kind, leader, text, link) {
 // leaderName:begin
 // The name a person knows a leader by: its Herdr session name. ONE rule for the inbox (cards, rows), agent-groups (leader headers), leader-tabs (tab text) and work (session rows).
 // The mods cannot require a .cjs file, so this block is copied verbatim between the markers into inbox/main.js, agent-groups, leader-tabs and work
-// (a test keeps them identical). Order: the live terminal title -> the `session` label -> the last name remembered for that leader
+// (a test keeps them identical). Order: the `session` label -> the live terminal title -> the last name remembered for that leader
 // (`memo`, {<hc name>: name}) -> the hc name ("lead-po-inbox" -> "po inbox"). The "리더 · " prefix is dropped: the place already says
 // it is a leader, and the name then reads as its task.
 const sessionName = (s) => String(s ?? "").replace(/^[^\p{L}\p{N}\p{Ps}\p{Pi}]+/u, "").replace(NAMES.prefixRe ?? /$^/, "").trim();
-const liveName = (term) => [term?.title, labelOf(term, "labelSession")].map(sessionName).find((n) => n && n !== term?.name && n !== term?.address && n.toLowerCase() !== "claude") ?? "";
+const liveName = (term) => [labelOf(term, "labelSession"), term?.title].map(sessionName).find((n) => n && n !== term?.name && n !== term?.address && n.toLowerCase() !== "claude") ?? "";
 const leaderName = (leader, term, memo) => liveName(term) || sessionName(memo?.[leader]) || String(leader ?? "").replace(NAMES.stripRe ?? /$^/, "").replace(/-/g, " ").trim() || String(term?.address ?? "");
 // The memo with the live names of `terms` merged in; null when nothing changed. At most `max` leaders are kept (oldest dropped).
 function rememberNames(memo, terms, max = 60) {
@@ -296,7 +328,7 @@ export function taskPlan(agentList, all, tabNames = new Map(), memo = {}) {
     }
     const byRole = (x, y) => ROLE_ORDER[x.role] - ROLE_ORDER[y.role] || x.a.seq - y.a.seq;
     // Header title: the leader's tab name (not just a number, not the PO's own tab), else its session name
-    // (leaderName: live title, `session` label, remembered name, hc name).
+    // (leaderName: `session` label, live title, remembered name, hc name).
     const titleOf = (leader) => {
       const t = term.get(leader.address);
       const po = pos.find((p) => p.tab === leader.tab);
@@ -345,6 +377,41 @@ export function taskPlan(agentList, all, tabNames = new Map(), memo = {}) {
   return plan;
 }
 
+// ---- Claude account tags (#206): which Claude account each PO, leader and team member row runs on ("기본 계정", "개인"), a dim tag after its name.
+// Resolved off the render path (a timer): `hc get <address> --json` -> the CLAUDE_CONFIG_DIR= token of the argv env part and the foreground pid
+// (the same extraction as the inbox's acctInfo) -> claude-account.cjs (bundled next to this mod by the installer) `label --info`. Cached per
+// terminal: an answer for ACCT_TTL_MS, an unknown one is asked again after ACCT_RETRY_MS, and one request per terminal at a time.
+const ACCT = () => `${appHome()}/mods/agent-groups/claude-account.cjs`;
+export const ACCT_TTL_MS = 5 * 60 * 1000, ACCT_RETRY_MS = 60 * 1000, ACCT_BUSY_MS = 30000, ACCT_POLL_MS = 10000, ACCT_PER_TICK = 6;
+// What claude-account.cjs needs of a terminal: the single CLAUDE_CONFIG_DIR= token of its argv env part (nothing else) and its foreground pid.
+export function acctInfo(r) {
+  if (!r || Number(r.code) !== 0) return null;
+  let j = null;
+  try { j = JSON.parse(String(r.stdout ?? "")); } catch { return null; }
+  if (!j || typeof j !== "object" || j.state !== "live") return null;
+  const argv = [];
+  for (const t of Array.isArray(j.argv) ? j.argv : []) {
+    if (typeof t !== "string") continue;
+    if (t === "claude" || t.startsWith("-")) break; // the env part ends at the program
+    if (t.startsWith("CLAUDE_CONFIG_DIR=")) { argv.push(t.slice(0, 600)); break; }
+  }
+  const f = j.foreground, pid = Number(f?.pid);
+  return { argv, pid: Number.isInteger(pid) && pid > 1 ? pid : null };
+}
+// The label of a `label --info` answer, or null (unknown).
+export function acctLabel(stdout) {
+  try { const l = JSON.parse(String(stdout ?? "")).label; return typeof l === "string" && l.trim() ? l.trim() : null; } catch { return null; }
+}
+// Only the rows that run Claude get a tag: a PO, a leader, a team member (a plain shell's account would say nothing). Not a terminal on another
+// machine (`vps/t7`): its pid is not a process here, and the account folders are this machine's.
+export const acctWanted = (t, tabName) => Boolean(t) && t.state === "live" && Boolean(t.address) && !String(t.address).includes("/") && (isHubTerm(t) || isLeader(t) || Boolean(memberOf(t.name, tabName, t)));
+// Is the cached entry of this terminal due for a new request?
+export function acctDue(e, now) {
+  if (!e) return true;
+  if (e.busy) return now - e.at >= ACCT_BUSY_MS;
+  return now - e.at >= (e.label === null ? ACCT_RETRY_MS : ACCT_TTL_MS);
+}
+
 export default class Agents extends View {
   init(_props, cx) {
     if (props()?.sortMenu) return;
@@ -359,6 +426,67 @@ export default class Agents extends View {
     if (!this.pendingPins.length) localStorage.removeItem("pins");
     this.migratingPins = new Set();
     cx.timer.every(30000, (cx) => cx.notify());
+    // Subagents (#160): the hook's files are read through the inbox helper, since a mod cannot read the folder itself.
+    this.subs = {};
+    this.subSig = "{}";
+    this.accts = new Map(); // address -> {label, at, busy} (#206)
+    this.acctWant = new Map(); // address -> true, the rows the last render wants a tag for
+    if (typeof checking === "function" && checking()) return;
+    this.loadSubs(cx);
+    cx.timer.every(SUB_POLL_MS, (cx) => this.loadSubs(cx));
+    cx.timer.after(1500, (cx) => this.loadAccts(cx));
+    cx.timer.every(ACCT_POLL_MS, (cx) => this.loadAccts(cx));
+  }
+
+  // #206: asks the account of the wanted terminals that are due (a few per tick); a terminal no longer wanted is dropped from the cache.
+  loadAccts(cx) {
+    const want = this.acctWant ?? new Map();
+    for (const k of [...this.accts.keys()]) if (!want.has(k)) this.accts.delete(k);
+    const now = Date.now();
+    let n = 0;
+    for (const address of want.keys()) {
+      const e = this.accts.get(address);
+      if (!acctDue(e, now)) continue;
+      if (++n > ACCT_PER_TICK) break;
+      this.accts.set(address, { label: e?.label ?? null, at: now, busy: true });
+      cx.spawn(async (cx) => {
+        let label = null;
+        try {
+          const info = acctInfo(await hc(["get", address, "--json"]));
+          if (info) {
+            const r = await exec("node", [ACCT(), "label", "--info", JSON.stringify(info)], { timeout: 8000 });
+            if (r?.code === 0) label = acctLabel(r.stdout);
+          }
+        } catch {}
+        const prev = this.accts.get(address);
+        if (!this.acctWant?.has(address)) { this.accts.delete(address); return; }
+        this.accts.set(address, { label, at: Date.now(), busy: false });
+        if (label !== (prev?.label ?? null)) cx.notify();
+      });
+    }
+  }
+
+  // The account tag of a row (#206): nothing when unknown.
+  acctTag(t, address) {
+    const label = this.accts?.get(address)?.label;
+    return label ? div().id(`acct-${address}`).flex_none().max_w(72).truncate().text_size(10).text_color(t.dim).tooltip("이 세션이 쓰는 Claude 계정").child(label) : null;
+  }
+
+  // One read at a time; a failed or unreadable one keeps what was shown (the TTL in subagentList retires it).
+  loadSubs(cx) {
+    if (this.subBusy) return;
+    this.subBusy = true;
+    cx.spawn(async (cx) => {
+      try {
+        const r = await exec("node", [`${appHome()}/mods/inbox/inbox.cjs`, "subagents"], { timeout: 4000 });
+        const j = r?.code === 0 ? JSON.parse(String(r.stdout ?? "")) : null;
+        if (j && typeof j === "object" && !Array.isArray(j)) {
+          const sig = JSON.stringify(j);
+          if (sig !== this.subSig) { this.subSig = sig; this.subs = j; cx.notify(); }
+        }
+      } catch {}
+      finally { this.subBusy = false; }
+    });
   }
 
   // Stamps agents whose state changed. Done and idle count as one: looking at a
@@ -482,7 +610,30 @@ export default class Agents extends View {
         .when(l === "└" || l === "├", el => el.border_b(1.5).rounded_bl(6))))
       .when(Boolean(pic), el => el.child(div().mr(8).child(pic)))
       .child(div().flex_1().truncate().text_color(on ? t.foreground : t.muted).child(this.kidLabel?.(k) || k.name || k.template || k.program?.name || k.address))
+      .when(Boolean(this.accts?.get(k.address)?.label), (el) => el.child(div().mr(6).child(this.acctTag(t, k.address))))
       .child(this.status(t, { status: st }, compact));
+  }
+
+  // A subagent row (#160): a child of its owner's row, drawn like a sub-terminal but not clickable (there is no pane or terminal to go to).
+  // Running: the spinner and the agent_type; finished a moment ago: dimmed with a dot. The time on the right is how long it ran.
+  saRow(t, s, now, indent = 0) {
+    const r = s.sa;
+    const done = r.state === "done";
+    return h_flex()
+      .id(`sa-${s.t.address}`)
+      .pl(39 + indent)
+      .pr(8)
+      .h(26)
+      .flex_none()
+      .gap(0)
+      .items_center()
+      .text_size(12.5)
+      .children(s.lines.map(l => div().self_start().mt(-4).w(9).h(17).mr(4).flex_none()
+        .when(Boolean(l), el => el.border_l(1.5).border_color(t.input))
+        .when(l === "└" || l === "├", el => el.border_b(1.5).rounded_bl(6))))
+      .child(div().flex_1().min_w(0).truncate().text_color(done ? t.dim : t.muted).child(r.type))
+      .child(div().flex_none().mr(6).text_size(11).text_color(t.dim).child(`${done ? "done \u00b7 " : ""}${subagentTime(r, now)}`))
+      .child(this.status(t, { status: done ? "done" : "working" }, true));
   }
 
   paneless(real, all) {
@@ -525,6 +676,8 @@ export default class Agents extends View {
     for (const g of ghosts) this.tabNames.set(g.address, g.tab_name);
     this.migratePins(all);
     this.rememberLeaders(all);
+    // #206: the terminals whose account tag is shown (read by the account timer, not here); none in the narrow rail.
+    this.acctWant = new Map(collapsed ? [] : all.filter((x) => acctWanted(x, this.tabNames.get(x?.address))).map((x) => [x.address, true]));
     const shown = focused()?.agent;
     const now = Date.now();
     this.track([...list, ...ghosts], now);
@@ -550,10 +703,12 @@ export default class Agents extends View {
     setAgentOrder(list.filter((a) => !a.ghost).map((a) => a.address));
 
     const withKids = (a, i, indent = 0) => {
-      const subs = collapsed ? [] : this.tree(all, a.address);
+      const kids = collapsed ? [] : this.tree(all, a.address);
+      // Subagents the session runs itself come first (they are the live ones), then its real sub-terminals.
+      const subs = collapsed ? [] : [...subagentSubs(subagentList(this.subs, a.address, now), a.address, kids.length), ...kids];
       const r = row(a, i, subs, indent);
       if (this.folded.has(a.address)) return [r];
-      return [r, ...subs.map((s) => this.subRow(t, s, shown, byPriority, indent))];
+      return [r, ...subs.map((s) => (s.sa ? this.saRow(t, s, now, indent) : this.subRow(t, s, shown, byPriority, indent)))];
     };
 
     // The fold chevron; folded, the count too, colored by the most urgent one.
@@ -686,6 +841,7 @@ export default class Agents extends View {
           })).child(pic)))
         .child(h_flex().flex_1().min_w(0).gap(5).items_center()
           .child(div().min_w(0).max_w(full && more ? 120 : 200).truncate().text_color(idle ? t.muted : t.foreground).child(name))
+          .when(Boolean(this.accts?.get(a.address)?.label), el => el.child(this.acctTag(t, a.address)))
           .when(full && Boolean(more), el => el.child(div().flex_1().min_w(0).truncate().text_color(t.dim).child(`\u00b7 ${more}`))))
         .when(Boolean(machine), el => el.child(div().text_size(10).text_color(t.dim).child(machine)))
         .when(subs.length > 0, el => el.child(fold(a, subs)))

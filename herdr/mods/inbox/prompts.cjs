@@ -1,0 +1,50 @@
+// The rules the 중재자 and the leaders start with. A profile's `prompts.mediator` / `prompts.leader` pick them: a value starting with "/" is a slash command sent as it is
+// (e.g. "/PO"), any other value is a rules file path ("~" expanded). Empty = automatic: the private skills when this PC has them, else the rules bundled in ./rules.
+// Pure (paths and the existence check are injected). `node prompts.cjs mediator|leader` prints one JSON line {line, slash} for the desk (mods cannot require .cjs).
+"use strict";
+const os = require("os");
+const path = require("path");
+const fs = require("fs");
+
+const PRIVATE_MEDIATOR = "~/.claude/skills/po/SKILL.md";
+const PRIVATE_LEADER = "~/.claude/skills/leader/leader-start.sh";
+const BUNDLED = { mediator: "mediator.md", leader: "leader.md" };
+
+const expand = (p, home) => (/^~(?=$|[\\/])/.test(p) ? home + p.slice(1) : p);
+const fileLine = (file, home) => `Read ${path.resolve(home, expand(file, home))} and follow it as your role rules.`;
+const fileExists = (p) => { try { return fs.statSync(p).isFile(); } catch { return false; } };
+const defaults = (ctx = {}) => ({ home: ctx.home ?? os.homedir(), modDir: ctx.modDir ?? __dirname, exists: ctx.exists ?? fileExists });
+
+// -> {kind: "private"} (today's texts: herdr-team.sh and the leader skill) or {kind: "line", line}.
+function resolveLeaderRule(profile, ctx) {
+  const { home, modDir, exists } = defaults(ctx);
+  const value = String(profile?.promptLeader ?? "").trim();
+  if (value) return { kind: "line", line: value.startsWith("/") ? value : fileLine(value, home) };
+  if (exists(expand(PRIVATE_LEADER, home))) return { kind: "private" };
+  return { kind: "line", line: fileLine(path.join(modDir, "rules", BUNDLED.leader), home) };
+}
+
+// -> {line, slash}: the line sent to a new 중재자. A slash command is sent alone; a rules file line also tells the 중재자 to hand the leader rule to the leaders it starts.
+function resolveMediatorLine(profile, ctx) {
+  const { home, modDir, exists } = defaults(ctx);
+  const value = String(profile?.promptMediator ?? "").trim();
+  let line;
+  if (value) line = value.startsWith("/") ? value : fileLine(value, home);
+  else if (exists(expand(PRIVATE_MEDIATOR, home))) line = "/PO";
+  else line = fileLine(path.join(modDir, "rules", BUNDLED.mediator), home);
+  const slash = line.startsWith("/");
+  if (slash) return { line, slash };
+  const leader = resolveLeaderRule(profile, ctx);
+  return { line: leader.kind === "line" ? `${line} When you launch a leader, put this line in its first message: ${leader.line}` : line, slash };
+}
+
+if (require.main === module) {
+  let out = { line: "/PO", slash: true }; // a profile that cannot be read: today's behavior
+  try {
+    const profile = require("./profile.cjs").loadProfile();
+    out = process.argv[2] === "leader" ? resolveLeaderRule(profile) : resolveMediatorLine(profile);
+  } catch {}
+  process.stdout.write(`${JSON.stringify(out)}\n`);
+}
+
+module.exports = { resolveMediatorLine, resolveLeaderRule, PRIVATE_MEDIATOR, PRIVATE_LEADER };

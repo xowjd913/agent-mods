@@ -10,6 +10,8 @@ Herdr는 터미널 작업 공간 앱이고, 모드는 그 화면에 패널과 �
 
 ![에이전트 두 개가 도는 칸, 오른쪽 예약 패널, 아래 상태 줄의 Claude 사용률이 함께 보이는 Herdr 화면](docs/images/herdr-main.png)
 
+- **휴대폰 원격**: 리더 보고를 휴대폰 브라우저에서 읽고 답합니다 ([remote](remote/README.md)).
+
 ---
 
 ## 모드
@@ -19,17 +21,18 @@ Herdr는 터미널 작업 공간 앱이고, 모드는 그 화면에 패널과 �
 | 모드 | 한 줄 | 기본/추가 | 문서 |
 | --- | --- | --- | --- |
 | 패널 버튼 (`tabs-mine`) | 탭 줄에 Work·PRs·예약 버튼과 `설정` 버튼을 붙이고, 손봐야 할 PR 수를 띄웁니다 | 기본 | [tabs-mine](docs/mods/tabs-mine.md) |
-| 설정 (`settings`) | 탭 줄의 `설정` 버튼으로 여는 창입니다. GitHub·Claude 계정(아래 계정 패널 그대로), 이름 규칙(프로필), UI 모드 글자 크기, 설치된 모드를 한곳에서 봅니다 | 기본 | [settings](docs/mods/settings.md) |
+| 설정 (`settings`) | 탭 줄의 `설정` 버튼으로 여는 창입니다. GitHub·Claude 계정(아래 계정 패널 그대로), 이름 규칙(프로필), 대화 글자 크기, 설치된 모드를 한곳에서 봅니다 | 기본 | [settings](docs/mods/settings.md) |
 | Work (`work`) | 세션마다 맡은 이슈, 워크트리, PR, CI를 한 트리로 봅니다 | 기본 | [work](docs/mods/work.md) |
 | PRs (`prs`) | 저장소별 열린 PR과 리뷰 상태, 정리할 워크트리를 봅니다 | 기본 | [prs](docs/mods/prs.md) |
 | 예약 (`schedules`) | 정해진 시각에 Claude나 Codex 세션을 띄워 프롬프트를 보냅니다 | 기본 | [schedules](docs/mods/schedules.md) |
 | 워크트리 메뉴 (`wt-menu`) | 워크트리를 IDE, Herdr 공간, Finder·탐색기, GitHub로 바로 엽니다 | 기본 | [wt-menu](docs/mods/wt-menu.md) |
 | Claude 사용률 (`usage-status`) | 아래 상태 줄에 Claude 5시간·7일 사용률을 막대로 보여 줍니다 | 추가 | [usage-status](docs/mods/usage-status.md) |
+| 리소스 모니터 (`resource-monitor`) | 아래 상태 줄 오른쪽에 Herdr와 모든 터미널의 CPU·메모리 합계(PC 전체 대비)를 보여 주고, 누르면 프로젝트별 AI 세션으로 펼칩니다 | 추가 | [resource-monitor](docs/mods/resource-monitor.md) |
 | 작업별 묶음 (`agent-groups`) | 사이드바에서 터미널을 리더별로 묶고 리더 아래에 팀원을 둡니다 | 추가 | [agent-groups](docs/mods/agent-groups.md) |
 | 리더 탭 (`leader-tabs`) | 리더 세션이 둘 이상이면 칸 머리줄에 리더 탭을 띄웁니다 | 추가 | [leader-tabs](docs/mods/leader-tabs.md) |
 | 경로 메뉴 (`path-menu`) | 터미널의 파일 경로를 Cmd·Ctrl+클릭하면 폴더 열기·파일 열기·경로 복사 메뉴를 띄웁니다 | 추가 | [path-menu](docs/mods/path-menu.md) |
 | 계정 (`gh-accounts`) | 스페이스·저장소마다 쓸 GitHub 계정을 보고 고릅니다([gh-account](docs/gh-account.md) 도구 필요). 설정 창의 계정 칸으로 열립니다 | 기본 | [gh-accounts](docs/mods/gh-accounts.md) |
-| UI 모드 (`inbox`) | 리더 결과 보고를 채팅처럼 보여 주고, 결정이 필요한 보고에 답하거나 채팅칸에서 `@리더`로 말하면 PO 터미널에 입력으로 전해 줍니다 | 추가 | [inbox](docs/mods/inbox.md), [인박스 계약](docs/inbox-contract.md) |
+| 대화 (`inbox`) | 리더 결과 보고를 채팅처럼 보여 주고, 결정이 필요한 보고에 답하거나 채팅칸에서 `@리더`로 말하면 PO 터미널에 입력으로 전해 줍니다 | 추가 | [inbox](docs/mods/inbox.md), [인박스 계약](docs/inbox-contract.md) |
 | 메모 (`memo`) | 오른쪽 패널에서 폴더 안의 `.md` 파일로 메모를 쓰고, 버튼 하나로 PO 터미널에 보냅니다. Google Drive 동기화 폴더도 메모 폴더로 고를 수 있습니다 | 추가 | [memo](docs/mods/memo.md) |
 
 <!-- 새 모드: docs/mods/<모드>.md를 만들고 이 표와 herdr/README.md 모드 표에 한 줄씩 더합니다. -->
@@ -66,6 +69,8 @@ Claude Code(`claude/`)와 Orca(`orca/`)용은 계획 중입니다.
 3. **Herdr 확인**: 탭 줄에 `Work`·`PRs`·`예약` 버튼이 보이면 끝입니다.
    - 안 보이면 `ctrl-shift-l`로 레이아웃을 바꿨다 돌아옵니다.
    - 앱이 꺼져 있었다면 앱을 켜고 같은 명령을 한 번 더 실행합니다.
+
+**대화 모드(`inbox`) 쓰는 법**: 규칙 저장소나 `~/.claude/skills`가 없어도 설치만으로 대화 모드가 동작합니다. 기본 중재자·리더 규칙 문서가 함께 설치됩니다. 내 규칙이 있다면 설정 창 `규칙` 칸의 `중재자 규칙`·`리더 규칙`에 슬래시 명령(예: `/PO`)이나 규칙 파일 경로를 적으면 앱이 그것을 새 중재자·리더에게 보냅니다([대화 문서](docs/mods/inbox.md#내-규칙-저장소-없이-쓰기-297)).
 
 macOS에서 확인했습니다.
 Windows는 설치기가 있지만 실제 PC에서는 아직 확인하지 않았습니다.

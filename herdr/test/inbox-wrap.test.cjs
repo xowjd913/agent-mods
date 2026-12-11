@@ -7,6 +7,18 @@ const path = require("node:path");
 const I = require("../mods/inbox/inbox.cjs");
 
 const MAIN = fs.readFileSync(path.join(__dirname, "../mods/inbox/main.js"), "utf8").replace(/\r\n/g, "\n");
+// #241: the real spacelist.js (an ES module with no imports) for the main.js loaders below: its exports turned into one object
+const SPACELIST = (() => {
+  const s = fs.readFileSync(path.join(__dirname, "../mods/inbox/spacelist.js"), "utf8");
+  const names = [...s.matchAll(/^export (?:const|function) (\w+)/gm)].map((m) => m[1]);
+  return new Function(`"use strict";\n${s.replace(/^export /gm, "")}\nreturn { ${names.join(", ")} };`)();
+})();
+// #242: the real agenttree.js (an ES module with no imports), loaded the same way
+const AGENTTREE = (() => {
+  const s = fs.readFileSync(path.join(__dirname, "../mods/inbox/agenttree.js"), "utf8");
+  const names = [...s.matchAll(/^export (?:const|function) (\w+)/gm)].map((m) => m[1]);
+  return new Function(`"use strict";\n${s.replace(/^export /gm, "")}\nreturn { ${names.join(", ")} };`)();
+})();
 const ROOT = "/app";
 const PIC = `${ROOT}/data/inbox/img/ab12.png`;
 
@@ -149,7 +161,7 @@ test("B/D: the code draws a thumbnail from the app-relative path, and bubbles us
   assert.ok(!/image\(x\.path\)/.test(MAIN), "the chip must not pass an absolute path to image()");
   assert.match(MAIN, /TextView\.markdown\(vid, s\)\.raw_html\(false\)\.selectable\(true\)\.on_link_click/);
   assert.match(MAIN, /this\.mdFolded\(id, e\.text, t\)/);
-  assert.match(MAIN, /this\.md\(id, open \? src : lc\.text\)/); // #47: a long PO message is folded, still through md()
+  assert.match(MAIN, /mdFolded\(id, src, t\) \{\s+return this\.md\(id, src\);/); // #178: a PO message is drawn in full, still through md()
 });
 
 // ---- E: the "···" rows (round 14)
@@ -178,8 +190,9 @@ test("E: statusSig changes when a leader starts and stops working, so the 1.5 s 
 
 test("E: the typing rows are drawn in every filter (no 'all' gate) and after the last message", () => {
   assert.ok(!/v\.filter === "all"\)\s*for \(const x of this\.typing/.test(MAIN), "no filter gate on the typing rows");
-  assert.match(MAIN, /for \(const x of this\.typing\(v\)\) blocks\.push\(this\.typingRow\(t, x\)\)/);
-  const i = MAIN.indexOf("this.typing(v)");
+  // #226: only the thread-model channel (v.msgModel) leaves them out: they go to the open thread there
+  assert.match(MAIN, /const typers = this\.typing\(v\);\n    if \(!v\.msgModel\) for \(const x of typers\) blocks\.push\(this\.typingRow\(t, x\)\)/);
+  const i = MAIN.indexOf("if (!v.msgModel) for (const x of typers)"); // (liveOf and the thread view read this.typing(v) too)
   assert.ok(i > MAIN.indexOf("v.entries.forEach((e) => {"), "typing rows come after the entries");
 });
 
@@ -187,15 +200,15 @@ test("E: the typing rows are drawn in every filter (no 'all' gate) and after the
 // The picture methods are cut out of main.js and run against a fake exec, so the shared code is what is tested.
 function pictureDesk(execImpl) {
   const a = MAIN.indexOf("  picsOf(key = null)");
-  const b = MAIN.indexOf("  // The thumbnail chips of a box");
+  const b = MAIN.indexOf("  // The chips of a box");
   assert.ok(a > 0 && b > a, "the picture methods are found");
   const body = MAIN.slice(a, b);
-  const make = new Function("exec", "HELPER", "MAX_IMGS", "pickFiles", "cutHead", `return class Desk {
+  const make = new Function("exec", "HELPER", "MAX_IMGS", "pickFiles", "cutHead", "MAX_FILES", "IMG_EXT", `return class Desk { ownSet(st, v) { return st.set_value(v); }
     constructor() { this.pics = []; this.picBusy = 0; this.picBusyBy = new Map(); this.draftRoom = null; this.roomDrafts = new Map(); this.replyPics = new Map(); this.replyBusy = new Map(); this.imgd = new Map(); this.msg = "x"; this.said = []; }
     say(m, bad) { this.said.push([m, Boolean(bad)]); }
     ${body}
   }`);
-  return new (make(execImpl, () => "helper.cjs", 4, async () => ["/f/a.png"], I.cutHead))();
+  return new (make(execImpl, () => "helper.cjs", 4, async () => ["/f/a.png"], I.cutHead, I.MAX_FILES, /\.(png|jpe?g|gif|webp)$/i))();
 }
 const fakeCx = () => ({ notify() {} });
 const okExec = async (_cmd, args) => ({ code: 0, stdout: JSON.stringify({ path: `data/inbox/img/${args[args.length - 1].replace(/\W/g, "")}.png`, w: 10, h: 20 }), stderr: "" });
@@ -266,8 +279,9 @@ test("F: the answer box wires paste_other, the 그림 button, drop and the chip 
 test("F: the answer carries the pictures as Read-tool lines and in the bubble record; the option buttons carry none", () => {
   const send = MAIN.slice(MAIN.indexOf("  send(a, text, cx"), MAIN.indexOf("  clearBox(a, how"));
   assert.match(send, /kind === "answer" \? this\.picsOf\(a\.s\.leader\)/);
-  assert.match(send, /pics\.map\(\(x\) => imgLine\(x\.path\)\)/);
-  assert.match(send, /imgs: pics\.map\(\(x\) => x\.path\)/);
+  assert.match(send, /attachParts\(kind === "answer" \? this\.picsOf\(a\.s\.leader\) : \[\]\)/);
+  assert.match(send, /att\.lines/);
+  assert.match(send, /imgs: att\.imgs\.map\(\(x\) => x\.path\)/);
   assert.match(send, /!body && !pics\.length/, "a picture alone is an answer");
   const clear = MAIN.slice(MAIN.indexOf("  clearBox("), MAIN.indexOf("  box(leader, cx)"));
   assert.match(clear, /this\.setPics\(leader, /);
@@ -308,7 +322,7 @@ test("R16: the same closing-tag regex is in the mod copy, and the terminal-line 
 function replyDesk(store = {}) {
   const grab = (name, end) => { const a = MAIN.indexOf(name), b = MAIN.indexOf(end, a); assert.ok(a > 0 && b > a, name); return MAIN.slice(a, b); };
   const body = [grab("  picsOf(key = null)", "  bumpBusy("), grab("  pruneReply(asks)", "  pruneSent(asks)"), grab("  clearBox(a, how", "  box(leader, cx)"), grab("  // #74: the draft mirror.", "  // A held Enter whose second Enter")].join("\n");
-  const make = new Function("shared", "setShared", "SENT_KEY", "staleDrafts", "draftWiped", `return class Desk {
+  const make = new Function("shared", "putShared", "SENT_KEY", "staleDrafts", "draftWiped", `return class Desk { ownSet(st, v) { return st.set_value(v); }
     constructor() { this.pics = []; this.replyPics = new Map(); this.replyBusy = new Map(); this.inputs = new Map(); this.inputSeen = new Map(); this.writing = null; this.mirror = new Map(); this.keyAt = 0; this.chat = null; }
     diag() {}
     askKey(a) { return a.kind + "|" + a.link; }
@@ -376,7 +390,7 @@ test("R17: pruneReply also empties the reply text of a leader that is gone", () 
 
 function diagDesk(exec) {
   const body = MAIN.slice(MAIN.indexOf("  diag(msg, _cx) {"), MAIN.indexOf("  // A press the list itself got"));
-  const make = new Function("exec", "HELPER", `return class D { ${body} }`);
+  const make = new Function("exec", "HELPER", `return class D { ownSet(st, v) { return st.set_value(v); } ${body} }`);
   return new (make(exec, () => "inbox.cjs"))();
 }
 
@@ -418,13 +432,13 @@ test("R17: init starts the flush timer on the view's own cx and logs one init li
 });
 
 test("R17: each bubble has a 복사 chip that copies the unwrapped text; background redraws and the pin wait for a drag", () => {
-  const side = MAIN.slice(MAIN.indexOf("  sideTools(t, id, text, ms) {"), MAIN.indexOf("  codeBlock("));
+  const side = MAIN.slice(MAIN.indexOf("  sideTools(t, id, text, ms, lead = \"\", rxe = null) {"), MAIN.indexOf("  codeBlock("));
   assert.match(side, /this\.copy\(key, unwrapTags\(text\), cx\)/);
-  assert.match(side, /on_mouse_down\("left", stop\)/);
-  assert.equal((MAIN.match(/this\.sideTools\(t, id, e\.text, e\.ms\)/g) ?? []).length, 2, "mine and the PO's");
+  assert.match(MAIN.slice(MAIN.indexOf("  iconBtn("), MAIN.indexOf("  iconBtn(") + 900), /on_mouse_down\("left", stop\)/); // the copy button is an iconBtn, which stops the press
+  assert.equal((MAIN.match(/this\.sideTools\(t, id, e\.text, e\.head \? 0 : e\.ms, "", e\)/g) ?? []).length, 2, "mine and the PO's");
   // every background source goes through softNotify or the quiet check
-  assert.match(MAIN, /if \(!same\) this\.softNotify\(c2\);/);
-  assert.match(MAIN, /this\.narrow = n; this\.softNotify\(cx\)/, "a resize redraw goes through softNotify (onSize)");
+  assert.match(MAIN, /if \(!same\) this\.softNotify\(c2, "prompt"\);/);
+  assert.match(MAIN, /this\.narrow = n; this\.softNotify\(cx, "size"\)/, "a resize redraw goes through softNotify (onSize)");
   assert.match(MAIN, /if \(r\.go && quietNow\(this\.ui, Date\.now\(\)\)\) return;/);
   assert.doesNotMatch(MAIN, /!this\.ui\.press\) this\.scroll/);
   // TextView ids are the content-keyed timeline ids (or the same id + part index): they do not change between draws
@@ -443,11 +457,14 @@ function loadInbox(over = {}) {
   class View {}
   const mods = {
     "gpui-kit": { View, div: chain, svg: chain, image: chain },
+    "./spacelist.js": SPACELIST,
+    "./agenttree.js": AGENTTREE,
+    "./spotifycard.js": { SpotifyCard: class {}, spotifyStyle: {} },
     "./newspace.js": { newSpaceArgs: () => null, PICK_FOLDER: [] },
     "gpui-base": { v_flex: chain, h_flex: chain, InputState: chain, Input: chain, TextareaState: chain, Textarea: chain, TextView: chain, ScrollHandle: chain, ...over.base },
     herdr: { theme: () => ({}), exec: () => Promise.resolve({ code: 0, stdout: "" }), appHome: () => "/nonexistent-app-home", checking: () => false, window: chain, run: chain, hc: () => Promise.resolve({}),
       terminals: () => [], panes: () => [], focused: () => null, setBadge: () => {}, shared: () => undefined, setShared: () => {}, props: () => ({ mode: "window" }),
-      openOverlay: () => {}, closeOverlay: () => {}, watchFolder: () => {}, pickFiles: () => Promise.resolve([]), ...over.herdr },
+      openOverlay: () => {}, closeOverlay: () => {}, watchFolder: () => {}, pickFiles: () => Promise.resolve([]), spaces: () => [], machines: () => [], ...over.herdr },
   };
   let src = MAIN.replace(/^import \{([^}]*)\} from "([^"]+)";/gm, (_m, names, mod) => `const {${names}} = __mods[${JSON.stringify(mod)}];`);
   src = src.replace("export default class Inbox", "class Inbox") + "\nreturn Inbox;";
@@ -455,7 +472,7 @@ function loadInbox(over = {}) {
 }
 function initCx() {
   const timers = [];
-  const base = { timers, notify() {}, write_to_clipboard() {}, timer: { every: (ms, fn) => timers.push({ ms, fn }), after: () => {} } };
+  const base = { timers, bound: [], bind_keys(l) { this.bound.push(...l); return l.length; }, notify() {}, write_to_clipboard() {}, timer: { every: (ms, fn) => timers.push({ ms, fn }), after: () => {} } };
   return new Proxy(base, { get: (t, k) => (k in t ? t[k] : anyOf) }); // any other cx method is a no-op
 }
 const anyOf = new Proxy(function () {}, { get: () => anyOf, apply: () => anyOf });
@@ -467,13 +484,15 @@ test("R18: main.js loads and init() runs to the end: the flush timer is set and 
   d.init({}, cx);
   assert.ok(cx.timers.some((t) => t.ms === 2000), "the diag flush timer (2000 ms) is set");
   assert.ok(cx.timers.some((t) => t.ms === 250), "the pin tick is set");
-  assert.equal(d.diagQ.length, 1);
-  assert.match(d.diagQ[0], /init: window$/);
+  assert.ok(d.diagQ.some((l) => /init: window$/.test(l)), "the init line is queued");
+  assert.ok(d.diagQ.every((l) => /init: window$|menu keys: bind_keys installed 4 of 4$/.test(l)), "only the init line and the menu-keys line are queued");
+  assert.equal(cx.bound.length, 4, "the four menu key bindings are installed once at init");
 });
 
-test("R18: md() paints nothing behind bold (no highlight_range), and a line of only bold text gets the bold weight (#66)", () => {
+test("R18: md() paints nothing behind bold (no highlight_range at all), and a line of only bold text gets the bold weight (#66)", () => {
   assert.match(MAIN, /^const DIAG_FLUSH_MS = \d+/m);
-  assert.doesNotMatch(MAIN, /highlight_range|tintHex|boldRanges|BOLD_TINT|HL_ECHO_MS/, "no tint machinery is left");
+  assert.doesNotMatch(MAIN, /tintHex|boldRanges|BOLD_TINT|HL_ECHO_MS/, "no bold tint machinery is left");
+  assert.doesNotMatch(MAIN, /highlight_range/, "R18: no highlight_range anywhere in main.js");
   const views = [];
   const mk = (id, s) => { const v = { id, s, w: 0, raw_html() { return this; }, selectable() { return this; }, on_link_click() { return this; }, on_selection_change() { return this; }, font_weight(n) { this.w = n; return this; } }; views.push(v); return v; };
   const Inbox = loadInbox({ base: { TextView: { markdown: mk } } });
@@ -486,6 +505,15 @@ test("R18: md() paints nothing behind bold (no highlight_range), and a line of o
   views.length = 0;
   d.md("y", "【결과】\nfirst\n- a\n- b\n**끝**");
   assert.deepEqual(views.map((v) => [v.id, v.w, v.s]), [["y-0", 700, "【결과】"], ["y-1", 0, "first\n\n- a\n- b"], ["y-2", 700, "끝"]]);
+});
+
+test("#226: md() sets the pills as plain code spans (neutral gray box of the view) and calls no highlight_range", () => {
+  const views = [];
+  const mk = (id, s) => { const v = { id, s, hl: 0, raw_html() { return this; }, selectable() { return this; }, on_link_click() { return this; }, on_selection_change() { return this; }, font_weight() { return this; }, highlight_range() { this.hl++; return this; } }; views.push(v); return v; };
+  const d = new (loadInbox({ base: { TextView: { markdown: mk } } }))();
+  d.md("x", "#5 와 392a500ae, feature/a-b **굵게**");
+  assert.equal(views[0].s, "#5 와 `392a500ae`, `feature/a-b` **굵게**");
+  assert.equal(views[0].hl, 0);
 });
 
 test("R18: pinTick keeps the pin when a scroll is held back, so the view goes to the bottom after the release", () => {
@@ -811,14 +839,15 @@ test("R22 layout: a picture raises the cap only when it still fits beside the ch
 
 test("R21 layout: my bubble is pinned right and capped; the PO and leader bubbles are capped on the left; the cap follows resizes", () => {
   const row = MAIN.slice(MAIN.indexOf("  entryRow(t, e, v, cx) {"), MAIN.indexOf("  render(cx) {"));
-  assert.match(row, /h_flex\(\)\.w_full\(\)\.min_w\(0\)\.gap\(6\)\.items_end\(\)\.justify_end\(\)/, "own row: flush right");
-  assert.match(row, /const width = Math\.min\(Math\.max\(bubbleWidth\(words\), pics, 64\), cap \?\? Infinity\)/, "own width never above the cap (words: the folded text, #47)");
+  assert.match(row, /this\.flatRow\(t, id, top, e\.head, this\.msgAvatar\(t, t\.working, "나"\)/, "own row: the flat row (#225)");
+  assert.match(row, /const width = Math\.min\(Math\.max\(bubbleWidth\(words\), pics, bp\.files\.length \? 200 : 0, 64\), cap \?\? Infinity\)/, "own width never above the cap (words: the folded text, #47; a file chip needs 200, #179)");
   assert.match(row, /\.w\(width\)\.max_w\(cap \?\? "75%"\)\.min_w\(0\)/);
-  assert.match(row, /div\(\)\.flex_1\(\)\.min_w\(0\)\.max_w\(this\.capOf\(\) \?\? "75%"\)\.px\(12\)/, "PO bubble");
-  assert.match(row, /div\(\)\.flex_1\(\)\.min_w\(0\)\.max_w\(this\.capOf\(\) \?\? "75%"\)\.child\(this\.bubble\(/, "leader bubble");
-  assert.match(MAIN, /capOf\(minInner = 0\) \{[^}]*bubbleCap\(chatColW\(this\.winW, strip, this\.narrow, this\.roomWidthNow\(\), SLIM_W\), minInner\)/);
+  assert.match(row, /this\.flatRow\(t, `po-\$\{id\}`/, "PO row: flat, full column width");
+  assert.match(row, /div\(\)\.min_w\(0\)\.child\(this\.bubble\(/, "leader card");
+  assert.match(MAIN, /capOf\(minInner = 0\) \{[\s\S]*?bubbleCap\(col != null && this\.threadBeside\(\) \? Math\.max\(0, col - this\.threadWidthNow\(\)\) : col, minInner\)/); // #226: the pane's dragged width
+  assert.match(MAIN, /const col = chatColW\(this\.winW, strip, this\.narrow, this\.roomWidthNow\(\), SLIM_W\);/);
   const sz = MAIN.slice(MAIN.indexOf("on_size_change"), MAIN.indexOf("on_size_change") + 200);
-  assert.match(sz, /this\.onSize\(size\.width, c\)/, "the size event goes to onSize");
+  assert.match(sz, /this\.onSize\(size\.width( - 2 \* SHELL_PAD)?, c\)/, "the size event goes to onSize (the UI mode less its outer padding)");
 });
 
 test("R22 layout: the cap sits on the box only; the Markdown given to a TextView is the same string on a resize", () => {
@@ -959,7 +988,7 @@ test("R23 diag: a redraw while a selection is settled is counted and logged", ()
 
 test("R23: the held-Enter redraw timer respects the selection hold (it used to call notify directly under a selection)", () => {
   assert.doesNotMatch(MAIN, /this\.heldAt = 0; try \{ c\.notify\(\); \} catch \{\} \}/);
-  assert.match(MAIN, /heldTick\(c\) \{\s*if \(this\.heldAt && !holdShown\(this\.editAt, this\.heldAt\)\) \{ this\.heldAt = 0; this\.softNotify\(c\); \}/);
+  assert.match(MAIN, /heldTick\(c\) \{\s*if \(this\.heldAt && !holdShown\(this\.editAt, this\.heldAt\)\) \{ this\.heldAt = 0; this\.softNotify\(c, "held-enter"\); \}/);
   assert.match(MAIN, /on_window_mouse_up\("left", \(e, c\) => this\.pointerUp\(c, e\)\)/);
 });
 
@@ -1059,11 +1088,11 @@ test("long message: a huge paste is folded to its first lines and the timeline s
   assert.ok(Date.now() - t0 < 1000, "200 renders of a huge paste must stay under a second");
 });
 
-test("long message: main.js folds the person's and the PO's bubbles behind 더 보기", () => {
+test("long message: main.js draws the person's and the PO's bubbles in full, with no 더 보기 (#178)", () => {
   const src = fs.readFileSync(path.join(__dirname, "../mods/inbox/main.js"), "utf8");
-  assert.match(src, /clipLong\(bp\.text\)/);
+  assert.equal(/clipLong\(bp\.text\)/.test(src), false);
+  assert.equal(/moreToggle|moreLabel\(/.test(src), false);
   assert.match(src, /mdFolded\(id, e\.text, t\)/);
-  assert.match(src, /moreLabel\(lc\.more\)/);
 });
 
 // ---- #74: a draft in the chat box (and the answer boxes) survives every redraw
@@ -1095,7 +1124,7 @@ test("#74: draftWiped — empty box, text in the mirror, and no key press of the
 
 // Each path that redraws or rebuilds around the box: new message, room refresh, status/label, counts, typing line, mode switch, pin tick.
 // The box is wiped as a rebuilt view would wipe it; whichever path draws next (all of them go through full() or pinTick()) puts the draft back.
-for (const path of ["새 메시지(말풍선)", "방 목록 새로고침", "상태·라벨·배지 갱신", "개수 갱신", "입력 중 표시줄", "모드 전환(UI 모드·창·도크)", "pinTick 다시 그리기"]) {
+for (const path of ["새 메시지(말풍선)", "방 목록 새로고침", "상태·라벨·배지 갱신", "개수 갱신", "입력 중 표시줄", "모드 전환(대화 화면·창·도크)", "pinTick 다시 그리기"]) {
   test(`#74: ${path} 뒤에도 쓰던 글과 커서가 남는다`, () => {
     const chat = fakeBox("회의 전에 이거 확인해줘", { start: 4, end: 4 });
     const d = typingDesk(chat);
@@ -1158,15 +1187,15 @@ test("#74: 답변 상자의 글도 같은 방식으로 지켜진다", () => {
 
 test("#74: 소스 — 채팅 상자는 모든 방에서 같은 자리에 그려지고(id 고정), 상태는 한 번만 만들며, 다시 그리기 경로가 상자를 비우지 않는다", () => {
   assert.equal((MAIN.match(/TextareaState\.new\(/g) ?? []).length, 2); // the chat box and, since #110, the answer box of a card (made once per leader in box())
-  const box = MAIN.slice(MAIN.indexOf("  chatBox(t, v) {"), MAIN.indexOf("  poHint(t) {"));
+  const box = MAIN.slice(MAIN.indexOf("  chatBox(t, v, to = null) {"), MAIN.indexOf("  poHint(t) {"));
   assert.doesNotMatch(box, /chat-none/); // the "PO 모름" room no longer swaps the box out of the tree
   for (const id of ["chat-box", "chat-target", "chat-row", "chat-input"]) assert.match(box, new RegExp(`id\\("${id}"\\)`));
   assert.match(MAIN, /full\(cx\) \{\n    syncFont\(\);\n    this\.tvN = 0;\n    this\.noteRedraw\(cx\);\n    this\.guardAll\(\);/);
   assert.match(MAIN, /pinTick\(cx\) \{\n    this\.guardAll\(\);/);
-  // the only places that write into the box: our own clears (wipe), the guard's restore, the "@" pick, the held / stray line break (dropAt, dropBreak) and the restore of a selection an Enter swapped for a line break (putBack), the room switch (syncRoom, #66), the draft that comes back after a restart of the mod (applyDraft, #138)
+  // the only places that write into the box: our own clears (wipe), the guard's restore, the "@" pick, the held / stray line break (dropAt, dropBreak) and the restore of a selection an Enter swapped for a line break (putBack), the room switch (syncRoom, #66), the draft that comes back after a restart of the mod (applyDraft, #138), the rest of a mention chip a Backspace touched (chipCut, #226)
   const writers = MAIN.split("\n").map((l, i) => [i + 1, l]).filter(([, l]) => /this\.chat\.(set_value|replace)\(/.test(l));
   const where = (n) => { const head = MAIN.slice(0, MAIN.split("\n").slice(0, n).join("\n").length); return head.slice(head.lastIndexOf("\n  ") + 1).split("\n")[0]; };
-  for (const [n] of writers) assert.match(MAIN.split("\n").slice(0, n).reverse().find((l) => /^  [a-zA-Z]+\(.*\) \{$/.test(l)), /pickMenu|enterBox|dropBreak|dropAt|putBack|syncRoom|applyDraft/, `line ${n}`);
+  for (const [n] of writers) assert.match(MAIN.split("\n").slice(0, n).reverse().find((l) => /^  [a-zA-Z]+\(.*\) \{$/.test(l)), /pickMenu|openMenu|enterBox|dropBreak|dropAt|putBack|syncRoom|applyDraft|chipCut/, `line ${n}`);
 });
 
 test("#66 mdText: a numbered list stays compact even when the source has blank lines between its items, like the '-' list", () => {
@@ -1189,7 +1218,7 @@ test("#66 mdText: a first line '[이름] 종류' over more text is a bold header
 });
 
 test("#66 the person's own bubble draws through the same Markdown path as the PO bubbles (list, `code`, bold header)", () => {
-  assert.match(MAIN, /when\(Boolean\(bp\.text\), \(el\) => el\.child\(this\.md\(`\$\{id\}-t`, words\)\)\)/);
+  assert.match(MAIN, /when\(Boolean\(bp\.text\), \(el\) => el\.child\(this\.steadyText\(`\$\{id\}-t`, [^\n]*?, this\.md\(`\$\{id\}-t`, words\)\)\)\)/); // #208: in a box that keeps its height
   assert.ok(!/chatHtml\(words\)/.test(MAIN));
   assert.match(MAIN, /this\.mdFolded\(id, e\.text, t\)/);
 });

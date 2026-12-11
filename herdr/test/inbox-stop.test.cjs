@@ -50,7 +50,7 @@ const run = async (term, keysCode = 0, po = "t7") => {
     view() { return { pick: ${JSON.stringify(po ? "p1" : "__other__")}, terms: [] }; }
     say(t, bad) { this.msgs.push({ t, bad }); }
     async poTerm() { return ${JSON.stringify(term)}; }
-    ${cut("  async stopPo(c) {", "  // Keys the open menu handles stop here")}
+    ${cut("  async stopPo(c, to = null) {", "  // Keys the open menu handles stop here")}
   }`);
   const calls = [];
   const d = new (D(I.stopLocked, I.stopBlock, () => ({ po }), "__other__", async (a) => { calls.push(a); return { code: keysCode }; }))();
@@ -94,7 +94,25 @@ test("stopPo: hc keys가 실패하면 실패를 알리고 잠금을 돌려준다
 
 test("배선: 입력칸 Esc와 멈추기 버튼은 같은 stopPo로 가고, 글이 있으면 stopKey가 막는다", () => {
   assert.match(MAIN, /stopKey\(e\?\.key, \{ menu: false, text, working: stopWorking\(v\.terms, v\.pick\)/);
-  assert.match(MAIN, /"chat-stop", "멈추기", \(c\) => this\.stopPo\(c\)/);
-  assert.match(MAIN, /\.when\(stopWorking\(v\.terms, v\.pick\)/);
+  assert.match(MAIN, /"chat-stop", OWN\("stop"\), "멈추기: [^"]+", \(c\) => this\.stopPo\(c\)/);
+  assert.match(MAIN, /if \(!stopWorking\(v\.terms, v\.pick\)\) return null;\n    return this\.iconBtn\(t, "chat-stop"/); // #226: stopIcon (an icon in the input's toolbar)
+  assert.match(MAIN, /\.child\(h_flex\(\)\.flex_1\(\)\.min_w\(0\)\.pl\(6\)\.child\(tgt\)\)\n\s*\.when\(Boolean\(stopEl\), \(el\) => el\.child\(stopEl\)\)/); // by the send button, apart from the restart icons
   assert.equal((MAIN.match(/hc\(\["keys", po, "esc"\]\)/g) ?? []).length >= 2, true);
+});
+
+test("stopBlock / stopPo: #324 a leader in its own thread is named and stopped on its own terminal", async () => {
+  assert.match(I.stopBlock(live("idle"), "lead-x 리더"), /^lead-x 리더가 일하는 중이 아니라/);
+  assert.match(I.stopBlock(null, "lead-x 리더"), /^lead-x 리더 터미널의 상태를/);
+  const D = new Function("stopLocked", "stopBlock", "chatTarget", "PO_OTHER", "hc", `return class Desk {
+    constructor() { this.stopAt = 0; this.msgs = []; }
+    view() { return { pick: "p1", terms: [] }; }
+    say(t, bad) { this.msgs.push({ t, bad }); }
+    async poTerm() { return ${JSON.stringify(live("working"))}; }
+    ${cut("  async stopPo(c, to = null) {", "  // Keys the open menu handles stop here")}
+  }`);
+  const calls = [];
+  const d = new (D(I.stopLocked, I.stopBlock, () => ({ po: "t7" }), "__other__", async (a) => { calls.push(a); return { code: 0 }; }))();
+  await d.stopPo(c, { po: "t9", who: "lead-x 리더" });
+  assert.deepEqual(calls, [["keys", "t9", "esc"]]);
+  assert.match(d.msgs[0].t, /^lead-x 리더\(t9\)에 Esc를 보냈습니다/);
 });

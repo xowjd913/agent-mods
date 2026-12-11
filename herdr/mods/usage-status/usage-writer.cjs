@@ -5,7 +5,7 @@
 //     rate_limits.five_hour|seven_day.resets_at        Unix epoch seconds
 //     cost.total_cost_usd                              estimated session cost in USD
 //   `rate_limits` only exists for claude.ai Pro/Max/Ultra and only after the first API response, so a missing window writes nothing.
-// Output: ~/.claude/usage-limits.json, the same shape the private Claude Code mod writes, so both writers can coexist:
+// Output: $CLAUDE_CONFIG_DIR/usage-limits.json (~/.claude/usage-limits.json when it is unset, so each Claude account folder keeps its own), the same shape the private Claude Code mod writes, so both writers can coexist:
 //     { updatedAt, limits: [{ kind: "five_hour"|"seven_day", percentUsed, resetsAt (ISO) }], costUsd }
 //   The file is replaced atomically (temp file + rename), so a reader never sees half a file.
 // Usage: node usage-writer.cjs [--chain <file>]
@@ -22,7 +22,8 @@ const KINDS = ["five_hour", "seven_day"];
 const SHORT = { five_hour: "5h", seven_day: "7d" };
 const CHAIN_TIMEOUT_MS = 5000;
 
-const limitsFile = (home = os.homedir()) => path.join(home, ".claude", "usage-limits.json");
+// The account folder the status line runs in: CLAUDE_CONFIG_DIR when set, else ~/.claude. env is injectable for tests; limitsFile(home) alone ignores it.
+const limitsFile = (home = os.homedir(), env = {}) => path.join(env.CLAUDE_CONFIG_DIR || path.join(home, ".claude"), "usage-limits.json");
 
 // The usage object to write, or null when the input has no usable window (nothing is written then).
 // Windows that already reset (resets_at <= now) are dropped; Claude Code drops them too, this only guards a stale payload.
@@ -82,7 +83,7 @@ function main(argv, stdinText, env = {}) {
   let usage = null;
   try {
     usage = buildUsage(input);
-    if (usage) writeUsage(limitsFile(env.home), usage);
+    if (usage) writeUsage(limitsFile(env.home, env), usage);
   } catch {}
   const cmd = chainFile ? chainCommand(chainFile) : null;
   if (cmd) {
@@ -97,5 +98,5 @@ module.exports = { KINDS, limitsFile, buildUsage, writeUsage, chainCommand, summ
 if (require.main === module) {
   let text = "";
   try { text = fs.readFileSync(0, "utf8"); } catch {}
-  try { process.stdout.write(main(process.argv.slice(2), text)); } catch {}
+  try { process.stdout.write(main(process.argv.slice(2), text, { CLAUDE_CONFIG_DIR: process.env.CLAUDE_CONFIG_DIR })); } catch {}
 }

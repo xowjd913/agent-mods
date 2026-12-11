@@ -124,6 +124,8 @@ test("pinCall: no re-pin call unless the content grew and the view is not at its
   assert.equal(I.pinCall({ y: 8000, vh: 400, ch: 9000 }, 9000), false); // not at the end, but nothing grew since the last call
   assert.equal(I.pinCall({ y: 8000, vh: 400, ch: 9000 }, 8000), true); // grew, not at the end yet
   assert.equal(I.pinCall({ y: 8000, vh: 400, ch: 9000 }, 8999.5), false); // within the 1px of "same height"
+  assert.equal(I.pinCall({ y: 5000, vh: 400, ch: 9100 }, 9000), false); // #183: wheeled up since the last call (far above its end): no pull to the bottom
+  assert.equal(I.pinCall({ y: 8580, vh: 400, ch: 9100 }, 9000), true); // still within PIN_SLACK of the old end: follows
   assert.equal(I.pinCall(null, 0), false); // no numbers (before the first frame): nothing to do
   // A fake handle with scroll_to_item's "smallest scroll" rule on ONE row that is taller than the viewport (top above the view -> its top,
   // else bottom below the view -> its bottom): each unguarded call flips the view between the row's top and its bottom.
@@ -158,17 +160,14 @@ test("pinCall: no re-pin call unless the content grew and the view is not at its
   assert.ok(c.calls <= 1, `calls ${c.calls}`);
 });
 
-test("main.js (#54): the draw-time re-pin goes through pinGo/pinCall, and 더 보기 lets go of the bottom pin", () => {
+test("main.js (#54): the draw-time re-pin goes through pinGo/pinCall", () => {
   assert.match(MAIN, /pinGo\(last, "draw"\)/);
   assert.match(MAIN, /pinGo\(last, "follow"\)/);
   assert.match(MAIN, /pinCall\(m, this\.pinCh\)/);
   assert.match(MAIN, /if \(this\.reading\) \{/); // the poll right after a 더 보기 click does not restore the pin from the old layout...
   assert.match(MAIN, /Math\.abs\(ct\.height - this\.reading\.ch\) <= 1/); // ...until the new layout has landed (a different content height)
-  assert.match(MAIN, /this\.reading = \{ ch:/);
   // no bare scroll_to_item(last) left in a timer
   assert.equal(/cx\.timer\.after\([^\n]*scroll_to_item/.test(MAIN), false);
-  const more = MAIN.slice(MAIN.indexOf("moreToggle(t, id, lc, open) {"));
-  assert.match(more.slice(0, 900), /this\.pin = \{ pinned: false/);
 });
 
 test("pinStep: re-pin when pinned and content grew; keep the place when the user scrolled up", () => {
@@ -433,9 +432,9 @@ test("main.js: the pending-question card scrolls inside a max height; the pointe
   assert.match(MAIN, /console\.log\(`\[inbox\] selection/);
 });
 
-test("main.js: spacing between chat rows (same sender 8, new sender 18) and bubble padding 12x9", () => {
+test("main.js: spacing between chat rows (same sender 8, new sender 18) and card padding 12x8", () => {
   assert.match(MAIN, /const top = e\.head \? 18 : 8/);
-  assert.ok((MAIN.match(/px\(12\)\.py\(9\)\.gap\(6\)\.rounded\(12\)/g) || []).length >= 2);
+  assert.match(MAIN, /const box = v_flex\(\)\.min_w\(0\)\.px\(12\)\.py\(8\)\.gap\(6\)/); // #225: flat cards, padding 12x8
 });
 
 // diag.log: a small capped 0600 file of selection/pointer events for the leader (ids and lengths only).
@@ -518,14 +517,14 @@ test("#54 re-fix: a view reading higher up is never dragged by growth; the end s
   assert.equal(I.tlFollow(k1, k2, false), false); // a bubble of someone else, reading higher up: no follow
   assert.equal(I.tlFollow(k1, k2, true), true); // at the end: follows
   // (d) wiring: the sentinel is pushed after the typing rows, lastIdx points at it, every go targets it, own send arms sendFollow once
-  const iTyping = MAIN.indexOf("for (const x of this.typing(v)) blocks.push(this.typingRow(t, x));");
+  const iTyping = MAIN.indexOf("if (!v.msgModel) for (const x of typers) blocks.push(this.typingRow(t, x));");
   const iEnd = MAIN.indexOf('blocks.push(div().id("inbox-end").flex_none().h(8));');
   const iLast = MAIN.indexOf("this.lastIdx = Math.max(0, blocks.length - 1);");
   assert.ok(iTyping > 0 && iEnd > iTyping && iLast > iEnd, "sentinel after the typing rows, before lastIdx");
   assert.equal(/\.pb\(8\)\.overflow_y_scrollbar\(\)/.test(MAIN), false); // the 8px moved into the sentinel
   assert.match(MAIN, /const last = blocks\.length - 1; \/\/ the end sentinel/);
   assert.match(MAIN, /scroll_to_item\(this\.lastIdx\)/);
-  assert.equal((MAIN.match(/scroll_to_item\(/g) ?? []).length, 7); // 2 doc comments, pinTick, pinGo, follow, reveal(), jumpToEnd(): none aimed at a bubble
+  assert.equal((MAIN.match(/scroll_to_item\(/g) ?? []).length, 12); // 2 doc comments, pinTick, pinGo, follow, reveal(), jumpToEnd(): none aimed at a bubble; + the terminal preview list (tpPin, #212); + holdPick (end sentinel / thread end, #219); + threadFollow (thread end, #226); + threadToEnd x2 (thread end, #324)
   assert.match(MAIN, /this\.sentAt2 = Date\.now\(\);/);
   assert.match(MAIN, /if \(mine\) \{ this\.sentAt2 = 0;/); // once
 });

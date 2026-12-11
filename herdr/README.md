@@ -28,17 +28,18 @@
 | 모드 | 한 줄 | 기본/추가 | 문서 |
 | --- | --- | --- | --- |
 | 패널 버튼 (`tabs-mine`) | 탭 줄에 Work·PRs·예약 버튼과 `설정` 버튼을 붙이고, 손봐야 할 PR 수를 띄웁니다 | 기본 | [tabs-mine](../docs/mods/tabs-mine.md) |
-| 설정 (`settings`) | 탭 줄의 `설정` 버튼으로 여는 창입니다. GitHub·Claude 계정(아래 계정 패널 그대로), 이름 규칙(프로필), UI 모드 글자 크기, 설치된 모드를 한곳에서 봅니다 | 기본 | [settings](../docs/mods/settings.md) |
+| 설정 (`settings`) | 탭 줄의 `설정` 버튼으로 여는 창입니다. GitHub·Claude 계정(아래 계정 패널 그대로), 이름 규칙(프로필), 대화 글자 크기, 설치된 모드를 한곳에서 봅니다 | 기본 | [settings](../docs/mods/settings.md) |
 | Work (`work`) | 세션마다 맡은 이슈, 워크트리, PR, CI를 한 트리로 봅니다 | 기본 | [work](../docs/mods/work.md) |
 | PRs (`prs`) | 저장소별 열린 PR과 리뷰 상태, 정리할 워크트리를 봅니다 | 기본 | [prs](../docs/mods/prs.md) |
 | 예약 (`schedules`) | 정해진 시각에 Claude나 Codex 세션을 띄워 프롬프트를 보냅니다 | 기본 | [schedules](../docs/mods/schedules.md) |
 | 워크트리 메뉴 (`wt-menu`) | 워크트리를 IDE, Herdr 공간, Finder·탐색기, GitHub로 바로 엽니다 | 기본 | [wt-menu](../docs/mods/wt-menu.md) |
 | Claude 사용률 (`usage-status`) | 아래 상태 줄에 Claude 5시간·7일 사용률을 막대로 보여 줍니다 | 추가 | [usage-status](../docs/mods/usage-status.md) |
+| 리소스 모니터 (`resource-monitor`) | 아래 상태 줄 오른쪽에 Herdr와 모든 터미널의 CPU·메모리 합계(PC 전체 대비)를 보여 주고, 누르면 프로젝트별 AI 세션으로 펼칩니다 | 추가 | [resource-monitor](../docs/mods/resource-monitor.md) |
 | 작업별 묶음 (`agent-groups`) | 사이드바에서 터미널을 리더별로 묶고 리더 아래에 팀원을 둡니다 | 추가 | [agent-groups](../docs/mods/agent-groups.md) |
 | 리더 탭 (`leader-tabs`) | 리더 세션이 둘 이상이면 칸 머리줄에 리더 탭을 띄웁니다 | 추가 | [leader-tabs](../docs/mods/leader-tabs.md) |
 | 경로 메뉴 (`path-menu`) | 터미널의 파일 경로를 Cmd·Ctrl+클릭하면 폴더 열기·파일 열기·경로 복사 메뉴를 띄웁니다 | 추가 | [path-menu](../docs/mods/path-menu.md) |
 | 계정 (`gh-accounts`) | 스페이스·저장소마다 쓸 GitHub 계정을 보고 고릅니다([gh-account](../docs/gh-account.md) 도구 필요). 설정 창의 계정 칸으로 열립니다 | 기본 | [gh-accounts](../docs/mods/gh-accounts.md) |
-| UI 모드 (`inbox`) | 리더 결과 보고를 채팅처럼 보여 주고, 결정이 필요한 보고에 답하거나 채팅칸에서 `@리더`로 말하면 PO 터미널에 입력으로 전해 줍니다 | 추가 | [inbox](../docs/mods/inbox.md), [인박스 계약](../docs/inbox-contract.md) |
+| 대화 (`inbox`) | 리더 결과 보고를 채팅처럼 보여 주고, 결정이 필요한 보고에 답하거나 채팅칸에서 `@리더`로 말하면 PO 터미널에 입력으로 전해 줍니다 | 추가 | [inbox](../docs/mods/inbox.md), [인박스 계약](../docs/inbox-contract.md) |
 | 메모 (`memo`) | 오른쪽 패널에서 폴더 안의 `.md` 파일로 메모를 쓰고, 버튼 하나로 PO 터미널에 보냅니다. Google Drive 동기화 폴더도 메모 폴더로 고를 수 있습니다 | 추가 | [memo](../docs/mods/memo.md) |
 
 <!-- 새 모드: docs/mods/<모드>.md를 같은 틀(제목, 한 줄 소개, 스크린샷, 사용법, 필요한 것, 설치, 돌아가기 링크)로 만들고 위 표와 ../README.md 모드 표에 한 줄씩 더합니다. -->
@@ -179,6 +180,7 @@ $env:AGENT_MODS_REF = 'feature/x'
   - `memo`: `tabs-mine`
 - 남은 모드가 쓰는 모드는 지우지 않습니다.
   - 예: `work`가 설치돼 있으면 `--remove wt-menu`는 아무것도 지우지 않고, 함께 지울 이름을 알려 줍니다.
+  - 쓰는 모드를 같이 넘기면(`--remove wt-menu,work,prs`) 한 번에 모두 지웁니다. 설정 창의 `함께 제거`가 이렇게 돌립니다.
 - `--remove`(Windows는 `-Remove`)는 고른 모드 폴더를 지우고, 그 모드가 바꾼 레이아웃 블록을 되돌립니다.
   - 모드 폴더 밖의 예약 기록, PRs `옆에 열기` 기록, 캐시는 남습니다([데이터가 저장되는 곳](#데이터가-저장되는-곳)).
 
@@ -229,7 +231,7 @@ sh herdr/install.sh --gh-account-uninstall  # 제거
    - 예약과 실행 기록: `<설정 폴더>/schedules/`
    - 캐시: `<설정 폴더>/cache/collect.json`
    - PRs의 `옆에 열기` 기록: `<설정 폴더>/data/prs/`
-   - inbox를 `--remove`가 아니라 폴더로 지웠다면, Claude 설정(`~/.claude/settings.json`)의 `Stop`·`UserPromptSubmit`에서 `po-hook.cjs` 줄도 직접 지웁니다(없는 파일을 부르는 줄이 남으면 훅 오류 표시가 날 수 있습니다).
+   - inbox를 `--remove`가 아니라 폴더로 지웠다면, Claude 설정(`~/.claude/settings.json`)의 `Stop`·`UserPromptSubmit`·`SubagentStart`·`SubagentStop`에서 `po-hook.cjs` 줄도 직접 지웁니다(없는 파일을 부르는 줄이 남으면 훅 오류 표시가 날 수 있습니다).
 
 `<설정 폴더>`는 `HERDR_APP_HOME`이고, 지정하지 않았다면 `~/.config/herdr-app`입니다.
 
@@ -269,8 +271,8 @@ Get-ChildItem (Join-Path $H 'mods') -Directory |
 1. **모드 복사**: `herdr/mods/<모드>/`를 `<설정 폴더>/mods/<모드>/`에 복사합니다.
    - `.installed-by-herdr-installer` 표시 파일을 남깁니다.
    - 표시가 없는 같은 이름 폴더는 직접 만든 모드로 보고 덮어쓰지 않습니다.
-   - `settings`를 복사할 때 설치 출처를 `<설정 폴더>/mods/settings/.source.json`에 적습니다. 저장소에서 돌렸으면 `{"kind":"local","dir":"<저장소의 herdr 폴더>"}`, 원격 한 줄로 돌렸으면 `{"kind":"remote","ref":"<AGENT_MODS_REF>"}`입니다. 설정 창의 모드 칸이 이 출처의 설치기를 돌립니다(`main`으로 못 박지 않음). 원격 실행에서만 스크립트가 `--ref`를 `install.cjs`에 넘깁니다.
-   - `inbox`는 Claude Code 설정(`~/.claude/settings.json`)에 PO 답 훅 한 줄도 더합니다(다른 훅은 그대로 두고, 쓰기 전에 백업하며, `--remove inbox`가 우리 줄만 뺍니다). 이미 켜진 PO 세션은 다시 시작해야 합니다. 규칙은 [inbox](../docs/mods/inbox.md#po-답-훅)에 있습니다.
+   - `settings`를 복사할 때 설치 출처를 `<설정 폴더>/mods/settings/.source.json`에 적습니다. 저장소에서 돌렸으면 `{"kind":"local","dir":"<저장소의 herdr 폴더>"}`, 원격 한 줄로 돌렸으면 `{"kind":"remote","ref":"<AGENT_MODS_REF>"}`입니다. 설정 창의 모드 칸이 이 출처의 설치기를 돌립니다(`main`으로 못 박지 않음). 원격 실행에서만 스크립트가 `--ref`를 `install.cjs`에 넘깁니다. `--remove`도 원격 실행이면 `--ref`를 넘겨, 설정 창이 지워진 브랜치 대신 `main`으로 돌렸을 때 기록이 실제로 돌린 브랜치를 따릅니다(`settings`를 지우거나 막힌 제거면 적지 않음).
+   - `inbox`는 Claude Code 설정(`~/.claude/settings.json`)에 리더 보고 훅 한 줄도 더합니다(다른 훅은 그대로 두고, 쓰기 전에 백업하며, `--remove inbox`가 우리 줄만 뺍니다). 이미 켜진 중재자 세션은 다시 시작해야 합니다. 규칙은 [inbox](../docs/mods/inbox.md#리더-보고-훅)에 있습니다.
 2. **레이아웃 만들기**: `dashboard` 레이아웃이 없으면 실행 중인 앱에 `herdr-app do layout.clone`을 보냅니다.
    - `main`을 복제하고, 그 레이아웃으로 바꿉니다.
 3. **블록 넣기**: `dashboard`에 설치된 모드의 블록을 넣습니다.
@@ -292,8 +294,8 @@ Get-ChildItem (Join-Path $H 'mods') -Directory |
   - collect.cjs는 Herdr 터미널 목록, 각 저장소의 git 워크트리, Claude Code 세션 기록(`~/.claude`)을 로컬에서 읽습니다.
   - GitHub 이슈·PR·리뷰·CI는 `gh`로 GraphQL 한 번에 읽습니다. 쓰기는 하지 않습니다.
   - 캐시는 로컬 30초, GitHub 3분입니다. 처음 읽을 때는 5~15초쯤 걸립니다.
-- **UI 모드/터미널 모드(#59)**: `inbox`를 설치하면 `layout` 단계가 쓰던 레이아웃 옆에 `<이름>-ui.json`을 하나 더 만듭니다. 가운데 터미널 칸만 UI 모드 채팅(`mode: "main"`)으로 바뀐 레이아웃이고, 탭 줄 `전체 화면`/`터미널 모드` 버튼이나 `keys.json`의 `"cmd-shift-u": "tabs-mine.mode"`(직접 추가)로 `layout.switch`합니다. 직접 고친 `-ui` 파일은 덮어쓰지 않고, `--remove inbox`는 우리가 만든 파일만 지웁니다. UI 모드 전체 화면에서 보내는 글은 칸 없이 `hc send`로 PO 터미널 주소에 갑니다. 마지막 모드가 재시작 뒤에도 유지되는지와 숨겨진 터미널에 실제로 들어가는지는 실제 앱에서 확인하지 못했습니다. 자세한 규칙과 확인하지 못한 것은 [inbox](../docs/mods/inbox.md#ui-모드와-터미널-모드)에 있습니다.
-- UI 모드(`inbox`)는 리더가 `~/.herdr-inbox/<리더>.jsonl`에 남긴 보고를 `mods/inbox/inbox.cjs`가 **읽기만 해서** 메신저 화면으로 보여 줍니다(Dock 30초, 창·페인 5초, 앱 아이콘 숫자는 Dock이 맡음). 답과 채팅은 PO 터미널로 보내지고 PO의 말은 PO 답 훅이 `~/.herdr-inbox/po/<po id>.jsonl`에 남깁니다. 쓰는 법·채팅 필터·1:1 보기·답이 가는 곳·질문 패널·확인하지 못한 것은 모두 [inbox](../docs/mods/inbox.md)에, 파일 규칙은 [인박스 계약](../docs/inbox-contract.md)에 있습니다. 탭 줄 `UI 모드` 숫자·Dock `대기 n`·앱 아이콘 숫자는 **이름이 `lead-`로 시작하고 `wait=decision|verify` 라벨이 있는 터미널**을 같은 규칙으로 셉니다([이름 규칙과 프로필](../docs/mods/inbox.md#이름-규칙과-프로필)).
+- **대화/터미널 모드(#59)**: `inbox`를 설치하면 `layout` 단계가 쓰던 레이아웃 옆에 `<이름>-ui.json`을 하나 더 만듭니다. 가운데 터미널 칸만 대화 채팅(`mode: "main"`)으로 바뀐 레이아웃이고, 탭 줄 `전체 화면`/`터미널 모드` 버튼이나 `keys.json`의 `"cmd-shift-u": "tabs-mine.mode"`(직접 추가)로 `layout.switch`합니다. 직접 고친 `-ui` 파일은 덮어쓰지 않고, `--remove inbox`는 우리가 만든 파일만 지웁니다. 대화 전체 화면에서 보내는 글은 칸 없이 `hc send`로 PO 터미널 주소에 갑니다. 마지막 모드가 재시작 뒤에도 유지되는지와 숨겨진 터미널에 실제로 들어가는지는 실제 앱에서 확인하지 못했습니다. 자세한 규칙과 확인하지 못한 것은 [inbox](../docs/mods/inbox.md#대화-화면과-터미널-모드)에 있습니다.
+- 대화(`inbox`)는 리더가 `~/.herdr-inbox/<리더>.jsonl`에 남긴 보고를 `mods/inbox/inbox.cjs`가 **읽기만 해서** 메신저 화면으로 보여 줍니다(Dock 30초, 창·페인 5초, 앱 아이콘 숫자는 Dock이 맡음). 답과 채팅은 PO 터미널로 보내지고 PO의 말은 리더 보고 훅이 `~/.herdr-inbox/po/<po id>.jsonl`에 남깁니다. 쓰는 법·채팅 필터·1:1 보기·답이 가는 곳·질문 패널·확인하지 못한 것은 모두 [inbox](../docs/mods/inbox.md)에, 파일 규칙은 [인박스 계약](../docs/inbox-contract.md)에 있습니다. 탭 줄 `대화` 숫자·Dock `대기 n`·앱 아이콘 숫자는 **이름이 `lead-`로 시작하고 `wait=decision|verify` 라벨이 있는 터미널**을 같은 규칙으로 셉니다([이름 규칙과 프로필](../docs/mods/inbox.md#이름-규칙과-프로필)).
 - 예약 패널은 `mods/schedules/schedules.cjs`를 30초마다 불러 때가 된 예약을 실행합니다.
   - 실행은 `hc run --bg`로 세션을 띄운 뒤 `hc send`로 프롬프트를 보내는 방식입니다.
 
@@ -309,12 +311,13 @@ Get-ChildItem (Join-Path $H 'mods') -Directory |
 | `<설정 폴더>/schedules/` | 예약(`automations.json`)과 실행 기록(`runs.json`) | 지우면 예약이 사라집니다 |
 | `<설정 폴더>/data/prs/` | PRs `옆에 열기` 상태 | 언제든 |
 | `<설정 폴더>/memo/config.json` | memo가 고른 메모 폴더 | 지우면 기본 폴더(`~/Documents/Herdr Memos`)로 돌아갑니다. 메모 파일은 그 폴더에 있고 제거해도 남습니다 |
-| `~/.claude/settings.json` (또는 `$CLAUDE_CONFIG_DIR/settings.json`) | `inbox` 설치 때 `hook` 명령이 `Stop`·`UserPromptSubmit` 두 이벤트에 더하는 PO 답 훅 명령 하나(`po-hook.cjs`) | 설치기가 쓰기 전에 `settings.json.bak-herdr-<시각>`으로 백업합니다. `--remove inbox`나 `node install.cjs hook --remove`가 우리 줄만 뺍니다 |
+| `~/.claude/settings.json` (또는 `$CLAUDE_CONFIG_DIR/settings.json`) | `inbox` 설치 때 `hook` 명령이 `Stop`·`UserPromptSubmit`·`SubagentStart`·`SubagentStop` 네 이벤트에 더하는 훅 명령 하나(`po-hook.cjs`: PO 답, 서브에이전트 시작·끝 기록) | 설치기가 쓰기 전에 `settings.json.bak-herdr-<시각>`으로 백업합니다. `--remove inbox`나 `node install.cjs hook --remove`가 우리 줄만 뺍니다 |
 | `<설정 폴더>/gh-accounts.json` | gh-account 저장소별 계정 매핑 | 지우면 매핑이 사라집니다. 제거해도 남습니다 |
 | `<설정 폴더>/gh-account/` | gh-account 프로그램, 설치 상태, 계정별 커밋 신원 파일 | gh-account 제거할 때 지웁니다 |
-| `~/.claude/usage-limits.json` | usage-status가 읽는 파일. 기록기(`usage-writer.cjs`)를 켰으면 Claude Code 상태 줄이 쓰고, 아니면 다른 도구가 씁니다 | 언제든. 기록기가 다시 만듭니다 |
+| `~/.claude/usage-limits.json` (계정 폴더는 `$CLAUDE_CONFIG_DIR/usage-limits.json`) | usage-status가 읽는 파일(기본 계정). 기록기(`usage-writer.cjs`)를 켰으면 Claude Code 상태 줄이 그 세션의 `CLAUDE_CONFIG_DIR`(없으면 `~/.claude`) 아래에 쓰고, 아니면 다른 도구가 씁니다 | 언제든. 기록기가 다시 만듭니다 |
+| `~/.herdr-inbox/claude-accounts.json` | Claude 계정 이름·폴더·선택과 폴더·저장소별 계정 규칙(`rules`). `mods` 설치 때마다 등록된 계정 폴더의 공통 설정 링크도 다시 맞춥니다 | 지우면 계정 목록과 규칙이 사라집니다(계정 폴더 `~/.claude-accounts/`는 남습니다) |
 | `~/.claude/settings.json`의 `statusLine` (또는 `$CLAUDE_CONFIG_DIR/settings.json`) | `--statusline`을 줬을 때만 `statusline` 명령이 usage-writer 한 줄을 넣습니다. `--statusline-wrap`이면 있던 상태 줄은 같은 폴더의 `usage-writer-chain.json`에 보관합니다 | 설치기가 쓰기 전에 `settings.json.bak-herdr-<시각>`으로 백업합니다. `--statusline-remove`나 `--remove usage-status`가 우리 줄만 빼고 보관해 둔 상태 줄을 되돌립니다 |
 | `~/.herdr-inbox/<리더>.jsonl` | inbox가 읽는 리더 보고 기록(`report`가 씀, 규칙은 [인박스 계약](../docs/inbox-contract.md)) | 이 저장소의 `tools/inbox-write.cjs`로 쓸 수 있습니다(설치기는 만들지 않음). 지우면 그 리더의 보고가 사라집니다 |
-| `~/.herdr-inbox/po/<po id>.jsonl` | UI 모드가 읽는 그 PO의 말 기록(PO 답 훅이나 쓰기 도구의 `say`가 씀. 프롬프트 글이 들어가므로 `0600`). UI 모드가 붙인 그림은 앱 폴더 `data/inbox/img/`에 저장됩니다 | 이 저장소가 만들지 않습니다. 없으면 PO의 말이 없는 것으로 봅니다. 규칙은 [인박스 계약](../docs/inbox-contract.md), 훅은 [inbox](../docs/mods/inbox.md#po-답-훅) |
+| `~/.herdr-inbox/po/<po id>.jsonl` | 대화 화면이 읽는 그 PO의 말 기록(리더 보고 훅이나 쓰기 도구의 `say`가 씀. 프롬프트 글이 들어가므로 `0600`). 대화 화면이 붙인 그림은 앱 폴더 `data/inbox/img/`에 저장됩니다 | 이 저장소가 만들지 않습니다. 없으면 PO의 말이 없는 것으로 봅니다. 규칙은 [인박스 계약](../docs/inbox-contract.md), 훅은 [inbox](../docs/mods/inbox.md#리더-보고-훅) |
 
 패널 선택이나 토글 같은 화면 설정은 Herdr가 모드마다 따로 보관합니다.

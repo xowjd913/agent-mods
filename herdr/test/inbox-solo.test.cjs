@@ -104,12 +104,12 @@ test("install hook --solo turns the flag on (and --remove --solo off); without -
   r = run();
   assert.equal(I.soloEnabled(inbox), true); // a plain re-run does not switch it off
   const ours = () => JSON.stringify(JSON.parse(fs.readFileSync(settings, "utf8"))).split("po-hook.cjs").length - 1;
-  assert.equal(ours(), 2); // Stop + UserPromptSubmit
+  assert.equal(ours(), 4); // Stop + UserPromptSubmit + SubagentStart + SubagentStop
   r = run("--remove", "--solo");
   assert.equal(r.status, 0, r.stdout + r.stderr);
   assert.match(r.stdout, /혼자 모드 기록을 껐습니다/);
   assert.equal(I.soloEnabled(inbox), false);
-  assert.equal(ours(), 2); // --remove --solo only turns solo off: the PO hook is still there
+  assert.equal(ours(), 4); // --remove --solo only turns solo off: the PO hook is still there
   r = run("--remove");
   assert.equal(ours(), 0); // a plain --remove still takes the PO hook out
 });
@@ -171,10 +171,9 @@ test("main.js: solo mode hides every leader part (chips, @ menu, cards, permissi
   assert.match(view, /solo \? soloRooms\(/); // rooms come from the solo data only in solo mode
   assert.match(view, /const asks = solo \? \[\] : all/);
   assert.match(src, /q && !soloMode\(this\.liveTerms\(\)\) \? leaderMenu\(/); // no @ menu
-  assert.match(src, /if \(v\.solo \|\| !v\.pick \|\| !v\.raw\.length\) return null;/); // the filter chips
   assert.match(src, /if \(v\.solo\) return v\.pick \? this\.soloRow\(t, v\) : null;/); // the restart row: a solo room gets its own (just /clear)
   assert.match(src, /const po = v\.pick && v\.pick !== PO_OTHER \? chatTarget\(v\.terms, \[\], v\.pick\)\.po : \"\";/); // the permission-question panel works in a solo room too (the room is its terminal)
-  assert.match(src, /child\(soloWords\(\"PO가 질문 중입니다 — 화면 끝\"\)\)/); // and says 터미널
+  assert.match(src, /child\(soloWords\(\"중재자가 질문 중입니다 — 화면 끝\"\)\)/); // and says 터미널
   assert.match(src, /const rpo = v\.pick && v\.pick !== PO_OTHER \? chatTarget/); // the remote button works in a solo room too (chatTarget gives the room's terminal)
   assert.match(src, /soloWords\(this\.msg\.text\)/); // notices say 터미널, not PO
   assert.equal(/\bsolo\b/.test(src.slice(src.indexOf("  badge() {"), src.indexOf("  // The \"pasted into the PO\""))), false); // the badge counts leaders as before
@@ -183,24 +182,24 @@ test("main.js: solo mode hides every leader part (chips, @ menu, cards, permissi
 test("soloWords: PO(x) becomes 터미널(x) in notices only while solo", () => {
   const src = fs.readFileSync(path.join(__dirname, "../mods/inbox/main.js"), "utf8");
   const fn = src.slice(src.indexOf("const soloWords = "), src.indexOf("// The pending-question card"));
-  const make = (solo) => new Function("soloMode", "terminals", `${fn}; return soloWords;`)(() => solo, () => []);
-  assert.equal(make(true)("PO(abc)에 붙여넣었어요"), "터미널(abc)에 붙여넣었어요");
-  assert.equal(make(false)("PO(abc)에 붙여넣었어요"), "PO(abc)에 붙여넣었어요");
+  const make = (solo) => new Function("soloMode", "terminals", "termsNow", `${fn}; return soloWords;`)(() => solo, () => [], () => []);
+  assert.equal(make(true)("중재자(abc)에 붙여넣었어요"), "터미널(abc)에 붙여넣었어요");
+  assert.equal(make(false)("중재자(abc)에 붙여넣었어요"), "중재자(abc)에 붙여넣었어요");
 });
 
 test("soloWords: the fixed phrases of the shared blocks read 터미널 in a solo room", () => {
   const src = fs.readFileSync(path.join(__dirname, "../mods/inbox/main.js"), "utf8");
   const fn = src.slice(src.indexOf("const soloWords = "), src.indexOf("// The pending-question card"));
-  const make = (solo) => new Function("soloMode", "terminals", `${fn}; return soloWords;`)(() => solo, () => []);
+  const make = (solo) => new Function("soloMode", "terminals", "termsNow", `${fn}; return soloWords;`)(() => solo, () => [], () => []);
   const sw = make(true), po = make(false);
-  for (const [a, b] of [["PO 터미널을 찾지 못했습니다", "터미널을 찾지 못했습니다"], ["이 PO를 새로 시작하는 중입니다", "이 터미널을 새로 시작하는 중입니다"], ["PO가 작업 중입니다 — 끝난 뒤에 누르세요", "터미널이 작업 중입니다 — 끝난 뒤에 누르세요"], ["이 PO의 화면을 엽니다", "이 터미널의 화면을 엽니다"], ["PO 화면을 다시 읽습니다", "터미널 화면을 다시 읽습니다"]]) {
+  for (const [a, b] of [["중재자 터미널을 찾지 못했습니다", "터미널을 찾지 못했습니다"], ["이 중재자를 새로 시작하는 중입니다", "이 터미널을 새로 시작하는 중입니다"], ["중재자가 작업 중입니다 — 끝난 뒤에 누르세요", "터미널이 작업 중입니다 — 끝난 뒤에 누르세요"], ["이 중재자의 화면을 엽니다", "이 터미널의 화면을 엽니다"], ["중재자 화면을 다시 읽습니다", "터미널 화면을 다시 읽습니다"]]) {
     assert.equal(sw(a), b); assert.equal(po(a), a);
   }
 });
 
 test("remoteRestore: in a solo room it reads the screens of the solo terminals (the rooms), not the PO list", async () => {
   const src = fs.readFileSync(path.join(__dirname, "../mods/inbox/main.js"), "utf8");
-  const a = src.indexOf("  remoteRestore(cx, force = false) {"), b = src.indexOf("  // The claude process of a PO terminal", a);
+  const a = src.indexOf("  remoteRestore(cx, force = false) {"), b = src.indexOf("  // #257: the launch flag", a);
   const body = src.slice(a, b);
   const reads = [];
   const make = new Function("soloMode", "soloRooms", "poList", `return { ${body.replace(/^\s+remoteRestore\(/, "remoteRestore(")} };`);
@@ -262,9 +261,9 @@ test("main.js: the solo 새로 시작 sends only /clear, the enable button confi
   assert.equal(/\/PO|RESTART_MARK|handoff/.test(flow), false, "no note, no /PO");
   assert.match(flow, /restartClearState\(/);
   assert.match(flow, /restartClearCheck\(await this\.soloMe\(room\), clr\.at\) === "text"/);
-  const row = src.slice(src.indexOf("  soloRow(t, v) {"), src.indexOf("  // ---- \"원격 연결 켜기\""));
+  const row = src.slice(src.indexOf("  soloCtx(v) {"), src.indexOf("  // ---- \"원격 연결 켜기\""));
   assert.match(row, /restartBlock\(\{ po, status: st, running: r\?\.phase === "run" \}\)/); // greyed with a reason while working / blocked
-  assert.match(row, /disabled: why/);
+  assert.match(src, /"ss-open", "eraser", "새로 시작", "[^"]+", "[^"]+", k\.why, \(c\) => this\.soloOpen\(k\.room, c\)/); // #226: a toolbar icon, dim with the reason
   assert.match(row, /"ss-go", "비우기"/);
   const hint = src.slice(src.indexOf("  poHint(t, v = null) {"), src.indexOf("  // #69: the \"working\" dot"));
   assert.match(hint, /모든 Claude 터미널의 프롬프트가 이 컴퓨터에 저장됩니다/);

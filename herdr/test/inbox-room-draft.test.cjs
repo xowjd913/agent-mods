@@ -94,7 +94,7 @@ test("swapDraft는 main.js와 inbox.cjs가 같다", () => {
 const keepSrc = grab(MAIN, "  keep(key, st, value) {", "  // #66: the chat box holds");
 const syncSrc = grab(MAIN, "  syncRoom(pick) {", "  wipe(key, st) {");
 const wipeSrc = grab(MAIN, "  wipe(key, st) {", "  guard(key, st, value) {");
-const DeskClass = new Function("swapDraft", "editCore", `return class Desk {
+const DeskClass = new Function("swapDraft", "editCore", `return class Desk { ownSet(st, v) { return st.set_value(v); }
   constructor(box) { this.chat = box; this.mirror = new Map(); this.roomDrafts = new Map(); this.picBusyBy = new Map(); this.picBusy = 0; this.draftRoom = null; this.pics = []; this.menu = null; this.heldAt = 0; this.lastValue = ""; this.core = ""; this.brk = null; this.log = []; }
   diag(m) { this.log.push(m); }
   ${keepSrc}
@@ -167,6 +167,6 @@ test("방 전환: 같은 방을 다시 알려도(그리기마다) 아무 일도 
   assert.equal(d.chat.v, "쓰는 중");
 });
 test("방 전환은 pickPo와 그리기(view의 자동 방)에서 호출된다", () => {
-  assert.match(grab(MAIN, "  pickPo(id, c) {", "setShared(PICK_KEY, id)"), /this\.syncRoom\(id\)/);
-  assert.match(MAIN, /const v = this\.view\(\);\n    this\.syncRoom\(v\.pick\);/);
+  assert.match(grab(MAIN, "  pickPo(id, c) {", "putShared(PICK_KEY, id)"), /this\.syncRoom\(id\)/);
+  assert.match(MAIN, /const v = this\.view\(\);\n    this\.viewNote\(v\);[^\n]*\n    this\.syncRoom\(v\.pick\);/);
 });
