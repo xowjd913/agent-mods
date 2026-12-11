@@ -1,7 +1,7 @@
 // Cloudflare Worker + one Durable Object per room (WebSocket Hibernation API). Static files (the PWA) come from `assets`, which answers first:
-// this code only sees the misses (/ws/<room>, /vapid). Only ciphertext passes through; the key lives in the pairing link and never reaches this code.
-// Env (secrets): VAPID_PUBLIC (65-byte P-256 point, base64url), VAPID_PRIVATE_JWK (JSON P-256 JWK), VAPID_SUBJECT (optional mailto:/https: URL).
-import { Room, ROOM_RE, presence, importVapidKey, vapidJwt, pushInit, encryptPush } from "./room.js";
+// this code only sees the misses (/ws/<room>, /vapid, /.well-known/assetlinks.json). Only ciphertext passes through; the key lives in the pairing link and never reaches this code.
+// Env (secrets): ANDROID_APP (see assetLinks in room.js), VAPID_PUBLIC (65-byte P-256 point, base64url), VAPID_PRIVATE_JWK (JSON P-256 JWK), VAPID_SUBJECT (optional mailto:/https: URL).
+import { Room, ROOM_RE, presence, importVapidKey, vapidJwt, pushInit, encryptPush, assetLinks } from "./room.js";
 
 const ALARM_MS = 30000, STALE_MS = 75000, PUSH_WINDOW_MS = 60000, PUSH_MAX = 8;
 const att = (ws) => { try { return ws.deserializeAttachment() ?? {}; } catch { return {}; } };
@@ -9,6 +9,7 @@ const att = (ws) => { try { return ws.deserializeAttachment() ?? {}; } catch { r
 export default {
   async fetch(req, env) {
     const url = new URL(req.url);
+    if (url.pathname === "/.well-known/assetlinks.json") { const a = assetLinks(env.ANDROID_APP); return a ? Response.json(a, { headers: { "cache-control": "max-age=300" } }) : new Response("not found", { status: 404 }); }
     if (url.pathname === "/vapid") return env.VAPID_PUBLIC ? Response.json({ key: env.VAPID_PUBLIC }, { headers: { "cache-control": "no-store" } }) : new Response("not found", { status: 404 });
     const m = /^\/ws\/([^/]+)$/.exec(url.pathname);
     if (!m) return new Response("not found", { status: 404 });
