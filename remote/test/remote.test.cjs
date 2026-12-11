@@ -1249,3 +1249,35 @@ test("deliver: a /command line goes to the terminal as typed (no @ head, card an
   r = await bridge.deliver({ agent: "lead-demo", text: "/a/b 경로" }, st, names, run); // a path, not a command
   assert.match(calls.at(-1)[4], /^Panel answer/);
 });
+
+test("android app (#324): relay assetlinks from ANDROID_APP, build fields, fingerprint and host parsing, local icon server", async () => {
+  const { assetLinks } = await relay_();
+  const fp = Array.from({ length: 32 }, (_, i) => i.toString(16).padStart(2, "0")).join(":");
+  const a = assetLinks(`dev.herdr.remote:${fp}`);
+  assert.deepEqual(a, [{ relation: ["delegate_permission/common.handle_all_urls"], target: { namespace: "android_app", package_name: "dev.herdr.remote", sha256_cert_fingerprints: [fp.toUpperCase()] } }]);
+  assert.equal(assetLinks(` dev.herdr.remote:${fp}, ${fp} `)[0].target.sha256_cert_fingerprints.length, 2);
+  for (const bad of [undefined, "", "dev.herdr.remote", `nodots:${fp}`, "dev.herdr.remote:AB:CD", `dev.herdr.remote:${fp},`, `<x>.y:${fp}`]) assert.equal(assetLinks(bad), null, String(bad));
+
+  const app = require("../tools/android-app.cjs");
+  const f1 = app.twaFields(null, "/k/herdr.keystore"), f2 = app.twaFields({ versionCode: 7 }, "/k/herdr.keystore");
+  assert.deepEqual([f1.packageId, f1.enableNotifications, f1.appVersionCode, f1.appVersionName, f1.signingKey], ["dev.herdr.remote", true, 1, "1.0.1", { path: "/k/herdr.keystore", alias: "herdr" }]);
+  assert.deepEqual([f2.appVersionCode, f2.appVersionName], [8, "1.0.8"]); // every build installs over the last
+  assert.equal(app.sha256Of(`Certificate fingerprints:\n\t SHA1: 00:11\n\t SHA256: ${fp}\n`), fp.toUpperCase());
+  assert.equal(app.sha256Of("no fingerprint"), null);
+  const d = tmpDir(), cfg = path.join(d, "remote.json");
+  fs.writeFileSync(cfg, JSON.stringify({ host: "relay.example.dev", room: "r", key: "k" }));
+  assert.equal(app.hostOf(["node", "x"], cfg), "relay.example.dev");
+  assert.equal(app.hostOf(["node", "x", "--host", "other.example"], cfg), "other.example");
+  assert.equal(app.hostOf(["node", "x"], path.join(d, "missing.json")), null);
+
+  const pwa = path.join(d, "pwa"); fs.mkdirSync(pwa);
+  fs.writeFileSync(path.join(pwa, "i.png"), "PNG"); fs.writeFileSync(path.join(pwa, "m.json"), "{}"); fs.writeFileSync(path.join(pwa, "s.js"), "x");
+  const srv = await app.serveIcons(pwa), base = `http://127.0.0.1:${srv.address().port}`;
+  try {
+    const got = async (p) => { const r = await fetch(base + p); return [r.status, r.status === 200 ? await r.text() : ""]; };
+    assert.deepEqual(await got("/i.png"), [200, "PNG"]);
+    assert.deepEqual(await got("/m.json"), [200, "{}"]);
+    assert.equal((await got("/s.js"))[0], 404); // only icons and the manifest
+    assert.equal((await got("/..%2Fremote.json"))[0], 404); // never outside the folder
+  } finally { srv.close(); }
+});

@@ -81,6 +81,22 @@ npx wrangler secret put VAPID_SUBJECT                    # 선택: mailto:주소
 - iPhone은 iOS 16.4 이상에서, 홈 화면에 추가한 앱으로 열었을 때만 알림을 받을 수 있습니다(사파리 탭에서는 안 됩니다).
 - 방 하나에 알림 받을 기기는 5대까지입니다(넘으면 가장 오래된 것이 빠집니다).
 
+## 안드로이드 앱 (선택)
+
+휴대폰 앱을 크롬 바로가기 대신 안드로이드 앱(TWA)으로 설치합니다. 알림이 크롬이 아니라 앱 이름으로 뜨고, 스토어 없이 APK로 설치합니다. 앱 안의 화면은 지금 쓰는 웹 앱과 같습니다.
+
+데스크탑(맥)에서 한 번 빌드합니다. Android Studio(JDK, SDK)가 있어야 합니다:
+
+```
+node remote/tools/android-app.cjs        # ~/.herdr-remote-android/herdr.apk 생성, 서명 키는 같은 폴더에 한 번만 만듦
+cd remote/relay
+npx wrangler secret put ANDROID_APP      # 출력된 dev.herdr.remote:<지문> 값 붙여넣기
+```
+
+- APK를 휴대폰으로 옮겨(USB, 드라이브 등) 열고 "출처를 알 수 없는 앱 설치"를 허용합니다.
+- `ANDROID_APP`을 넣어야 주소창 없이 열리고 알림이 앱으로 옵니다. 서명 키(`~/.herdr-remote-android/`)를 지우면 새 키로 다시 넣어야 하고, 앱을 지웠다 다시 설치해야 합니다.
+- 다시 빌드하면 버전이 올라가므로 같은 키로 덮어 설치됩니다. 크롬 바로가기 앱은 지워도 됩니다.
+
 ## 보안
 
 - 링크의 `k=`가 키입니다. **링크를 가진 사람은 누구나 읽고 답할 수 있습니다.** 채팅방에 남기지 마세요.
