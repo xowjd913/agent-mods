@@ -523,7 +523,7 @@ function cleanPr(p) {
   const c = p?.checks ?? {};
   return { number: prN(p?.number), title: str(p?.title, 300), state: PR_STATES.includes(p?.state) ? p.state : "", draft: p?.draft === true,
     url: /^https:\/\/github\.com\/\S+$/.test(String(p?.url ?? "")) ? String(p.url).slice(0, 300) : "", repo: SAFE_REPO.test(String(p?.repo ?? "")) ? p.repo : "",
-    head: str(p?.head, 120), base: str(p?.base, 120), add: prN(p?.add), del: prN(p?.del), changed: prN(p?.changed),
+    head: str(p?.head, 120), base: str(p?.base, 120), sha: /^[0-9a-f]{40}$/.test(String(p?.sha ?? "")) ? p.sha : "", add: prN(p?.add), del: prN(p?.del), changed: prN(p?.changed),
     mergeable: PR_MERGE.includes(p?.mergeable) ? p.mergeable : "UNKNOWN", nodiff: str(p?.nodiff, 200),
     checks: { pass: prN(c.pass), fail: prN(c.fail), run: prN(c.run), skip: prN(c.skip), total: prN(c.total), failed: (Array.isArray(c.failed) ? c.failed : []).map((x) => str(x, 80)).filter(Boolean).slice(0, 10) } };
 }
@@ -544,6 +544,14 @@ export function prStateLabel(pr) {
   return pr?.state === "MERGED" ? { cls: "merged", text: "병합됨" } : pr?.state === "CLOSED" ? { cls: "closed", text: "닫힘" } : { cls: "", text: "" };
 }
 export const mergeLabel = (pr) => (pr?.state !== "OPEN" ? "" : pr.mergeable === "MERGEABLE" ? "병합 가능" : pr.mergeable === "CONFLICTING" ? "충돌 있음" : "병합 여부 확인 중");
+// #324 머지 on the phone: only an open, non-draft, mergeable PR whose head commit the bridge sent; the question names the target and the CI state.
+export const canMerge = (p) => p?.state === "OPEN" && !p.draft && p.mergeable === "MERGEABLE" && /^[0-9a-f]{40}$/.test(String(p.sha ?? "")) && SAFE_REPO.test(String(p.repo ?? "")) && p.number > 0;
+export function mergeAsk(p) {
+  const c = p?.checks ?? {}, warn = [];
+  if (c.fail) warn.push(`CI 실패 ${c.fail}건${c.failed?.length ? ` (${c.failed.slice(0, 3).join(", ")})` : ""}이 있습니다.`);
+  if (c.run) warn.push(`CI ${c.run}건이 아직 진행 중입니다.`);
+  return [`${p.repo} PR #${p.number}을 ${p.base || "기본 브랜치"}에 머지할까요?`, ...warn, "머지 커밋으로 합치고 브랜치는 남겨 둡니다."].join("\n");
+}
 export function prChecksText(c) {
   if (!c?.total) return { cls: "none", text: "CI 없음" };
   const skip = c.skip ? ` · 건너뜀 ${c.skip}` : "";

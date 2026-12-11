@@ -233,3 +233,71 @@ test("chat labels and diff rows", async () => {
   assert.deepEqual(diffRows("@@ -1 +1 @@\n ctx\n-a\n+b\n\\ No newline at end of file\nnew file mode 100644\n").map((x) => x.cls), ["hunk", "ctx", "del", "add", "meta", "meta", "ctx"]);
   assert.deepEqual(diffRows(""), []);
 });
+
+// ---- 머지 from the phone -------------------------------------------------------------------------------------------------------
+const SHA = "a".repeat(40);
+const mergeFakes = (o = {}) => {
+  const calls = [];
+  const gh = async (args, opt) => {
+    calls.push({ args, cwd: opt?.cwd });
+    if (args[1] === "view") return o.view ?? { err: null, stdout: JSON.stringify({ state: "OPEN", isDraft: false, mergeable: "MERGEABLE", headRefOid: SHA, baseRefName: "main", ...(o.pr ?? {}) }), stderr: "" };
+    return o.merge ?? { err: null, stdout: "", stderr: "" };
+  };
+  return { calls, gh };
+};
+
+test("phonePrMerge: re-reads the PR, merges with --merge on the shown head commit, outside any checkout", async () => {
+  const f = mergeFakes();
+  const r = await bridge.phonePrMerge({ n: 12, repo: "o/r", sha: SHA }, { gh: f.gh, locks: new Set() });
+  assert.deepEqual(r, { ok: true, merged: true, msg: "PR #12을 main에 머지했습니다" });
+  assert.deepEqual(f.calls[1].args, ["pr", "merge", "12", "-R", "o/r", "--merge", "--match-head-commit", SHA]);
+  assert.ok(f.calls.every((c) => c.cwd && !c.cwd.includes("herdr-mods")));
+  assert.ok(!f.calls[1].args.includes("--delete-branch") && !f.calls[1].args.includes("--admin"));
+});
+
+test("phonePrMerge: refusals never reach gh pr merge", async () => {
+  const cases = [
+    [{ pr: { headRefOid: "b".repeat(40) } }, "PR에 새 커밋이 올라왔습니다. 다시 읽고 확인해 주세요"],
+    [{ pr: { state: "MERGED" } }, "이미 머지된 PR입니다"],
+    [{ pr: { state: "CLOSED" } }, "열려 있는 PR이 아닙니다"],
+    [{ pr: { isDraft: true } }, "초안 PR은 머지하지 않습니다"],
+    [{ pr: { mergeable: "CONFLICTING" } }, "충돌이 있어 머지할 수 없습니다"],
+    [{ pr: { mergeable: "UNKNOWN" } }, "GitHub가 아직 머지 가능 여부를 계산 중입니다. 잠시 뒤에 다시 해 주세요"],
+    [{ view: { err: { code: 1 }, stdout: "", stderr: "HTTP 404: Not Found" } }, "PR을 찾지 못했습니다"],
+  ];
+  for (const [o, msg] of cases) {
+    const f = mergeFakes(o);
+    const r = await bridge.phonePrMerge({ n: 12, repo: "o/r", sha: SHA }, { gh: f.gh, locks: new Set() });
+    assert.equal(r.msg, msg); assert.equal(r.ok, false);
+    assert.ok(!f.calls.some((c) => c.args[1] === "merge"), msg);
+  }
+  for (const m of [{ n: 0, repo: "o/r", sha: SHA }, { n: 1, repo: "o/..", sha: SHA }, { n: 1, repo: "o/r;x", sha: SHA }, { n: 1, repo: "o/r", sha: "abc" }, { n: 1, repo: "o/r" }]) {
+    const f = mergeFakes();
+    assert.equal((await bridge.phonePrMerge(m, { gh: f.gh, locks: new Set() })).ok, false, JSON.stringify(m));
+    assert.equal(f.calls.length, 0);
+  }
+  // one merge per PR at a time
+  const locks = new Set(["o/r#12"]), f = mergeFakes();
+  assert.equal((await bridge.phonePrMerge({ n: 12, repo: "o/r", sha: SHA }, { gh: f.gh, locks })).msg, "이 PR을 머지하는 중입니다");
+  // gh merge failures -> Korean, and the lock is given back
+  const fl = new Set();
+  const g = mergeFakes({ merge: { err: { code: 1 }, stdout: "", stderr: "GraphQL: Required status check \"ci\" is expected. (mergePullRequest)" } });
+  assert.equal((await bridge.phonePrMerge({ n: 12, repo: "o/r", sha: SHA }, { gh: g.gh, locks: fl })).msg, "브랜치 보호 규칙(필수 CI나 리뷰) 때문에 머지되지 않았습니다");
+  assert.equal(fl.size, 0);
+  assert.equal(bridge.mergeFail({ code: 1 }, "Head branch was modified. Review and try the merge again."), "PR에 새 커밋이 올라왔습니다. 다시 읽고 확인해 주세요");
+  assert.equal(bridge.mergeFail({ code: 1 }, "something else"), "머지하지 못했습니다");
+});
+
+test("phone 머지: shown only for an open mergeable PR with its head commit; the question warns about CI", async () => {
+  const { canMerge, mergeAsk, prPart } = await chat_();
+  const p = { state: "OPEN", draft: false, mergeable: "MERGEABLE", sha: SHA, repo: "o/r", number: 12, base: "main", checks: { fail: 0, run: 0, failed: [] } };
+  assert.equal(canMerge(p), true);
+  for (const x of [{ state: "MERGED" }, { draft: true }, { mergeable: "CONFLICTING" }, { mergeable: "UNKNOWN" }, { sha: "" }, { repo: "" }]) assert.equal(canMerge({ ...p, ...x }), false, JSON.stringify(x));
+  assert.equal(mergeAsk(p), "o/r PR #12을 main에 머지할까요?\n머지 커밋으로 합치고 브랜치는 남겨 둡니다.");
+  assert.match(mergeAsk({ ...p, checks: { fail: 1, run: 2, failed: ["test"] } }), /CI 실패 1건 \(test\)이 있습니다\.\nCI 2건이 아직 진행 중입니다\./);
+  // the head commit survives the bridge -> phone frames
+  const frames = bridge.prFrames("q", { ok: true, pr: bridge.prSummary({ ...VIEW, headRefOid: SHA }), files: [] });
+  const got = prPart({}, JSON.parse(JSON.stringify(frames[0])));
+  assert.equal(got.pr.sha, SHA);
+  assert.equal(bridge.prSummary({ ...VIEW, headRefOid: "zz" }).sha, "");
+});

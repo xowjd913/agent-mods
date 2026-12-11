@@ -723,7 +723,8 @@ function rememberEnter(refs, id, res, now = Date.now()) {
 // No repo: the leader's own checkout says it (its terminal's cwd -> `git remote get-url origin`), so a bare "PR #12" in a report still opens.
 const SAFE_REPO = /^[A-Za-z0-9-]+\/[A-Za-z0-9._-]+$/;
 const okRepo = (r) => SAFE_REPO.test(String(r ?? "")) && !/\/\.+$/.test(String(r)); // "owner/.." would be a path, not a repo
-const PR_FIELDS = "number,title,state,url,headRefName,baseRefName,additions,deletions,changedFiles,mergeable,statusCheckRollup,files,isDraft";
+const PR_FIELDS = "number,title,state,url,headRefName,baseRefName,headRefOid,additions,deletions,changedFiles,mergeable,statusCheckRollup,files,isDraft";
+const PR_SHA = /^[0-9a-f]{40}$/;
 const PR_FILE_MAX = 40 * 1024, PR_TOTAL_MAX = 300 * 1024, PR_FILES_MAX = 300, PR_TIMEOUT = 20000;
 // A GitHub remote or web URL -> "owner/repo" ("" for anything else): https, ssh and scp forms, with or without .git, or a /pull/N link.
 function prRepoOf(url) {
@@ -798,7 +799,7 @@ function prSummary(j) {
   return {
     number: prNum(j?.number), title: cleanText(j?.title).slice(0, 300), state: prPick(j?.state, ["OPEN", "MERGED", "CLOSED"], ""), draft: j?.isDraft === true,
     url: /^https:\/\/github\.com\/[^\s"<>]+$/.test(String(j?.url ?? "")) ? String(j.url).slice(0, 300) : "",
-    head: cleanText(j?.headRefName).slice(0, 120), base: cleanText(j?.baseRefName).slice(0, 120),
+    head: cleanText(j?.headRefName).slice(0, 120), base: cleanText(j?.baseRefName).slice(0, 120), sha: PR_SHA.test(String(j?.headRefOid ?? "")) ? j.headRefOid : "",
     add: prNum(j?.additions), del: prNum(j?.deletions), changed: prNum(j?.changedFiles),
     mergeable: prPick(j?.mergeable, ["MERGEABLE", "CONFLICTING"], "UNKNOWN"), checks: checkSummary(j?.statusCheckRollup),
   };
@@ -845,8 +846,8 @@ function ghFail(err, stderr) {
 const execRes = (bin, args, opt) => new Promise((resolve) => {
   execFile(bin, args, { windowsHide: true, ...opt }, (err, stdout, stderr) => resolve({ err, stdout: String(stdout ?? ""), stderr: String(stderr ?? "") }));
 });
-const ghRun = (args, { maxBuffer = 4 << 20 } = {}) => execRes(process.env.HERDR_GH || "gh", args,
-  { env: { ...hcEnv(), GH_PROMPT_DISABLED: "1", GH_NO_UPDATE_NOTIFIER: "1", GH_SPINNER_DISABLED: "1", NO_COLOR: "1" }, timeout: PR_TIMEOUT, maxBuffer });
+const ghRun = (args, { maxBuffer = 4 << 20, cwd } = {}) => execRes(process.env.HERDR_GH || "gh", args,
+  { ...(cwd ? { cwd } : {}), env: { ...hcEnv(), GH_PROMPT_DISABLED: "1", GH_NO_UPDATE_NOTIFIER: "1", GH_SPINNER_DISABLED: "1", NO_COLOR: "1" }, timeout: PR_TIMEOUT, maxBuffer });
 const gitRun = (args) => execRes("git", args, { env: hcEnv(), timeout: 5000, maxBuffer: 1 << 16 });
 // A leader -> the GitHub repo of the checkout its terminal sits in ("" when it is not open or not a GitHub clone).
 async function agentRepo(agent, state, run = hcRun, git = gitRun) {
@@ -871,6 +872,50 @@ async function phonePr(m, state, { run = hcRun, gh = ghRun, git = gitRun } = {})
   if (!j || typeof j !== "object") return { ok: false, msg: "PR 정보를 읽지 못했습니다" };
   const over = d.err?.code === "ERR_CHILD_PROCESS_STDIO_MAXBUFFER", sd = d.err && !over ? { files: [], full: false } : splitDiff(d.stdout);
   return { ok: true, pr: { ...prSummary(j), repo, ...(d.err && !over ? { nodiff: ghFail(d.err, d.stderr) } : {}) }, files: prFiles(j.files, sd.files, sd.full || over) };
+}
+
+// 머지 (#324): the person merges a PR from its sheet. The phone sends the head commit it showed; the bridge reads the PR again and merges only
+// while it is still open, not a draft, mergeable and on that commit (gh --match-head-commit holds GitHub to it too), with a merge commit like
+// `gh pr merge N --merge` on the desk. Failing CI is the person's call (the sheet warns); GitHub's branch protection still applies.
+// The branch is kept, gh runs outside any checkout so it touches no local branch, and one merge per PR runs at a time.
+function mergeBlock(j, sha) {
+  if (j?.state === "MERGED") return "이미 머지된 PR입니다";
+  if (j?.state !== "OPEN") return "열려 있는 PR이 아닙니다";
+  if (j?.isDraft === true) return "초안 PR은 머지하지 않습니다";
+  if (j?.headRefOid !== sha) return "PR에 새 커밋이 올라왔습니다. 다시 읽고 확인해 주세요";
+  if (j?.mergeable === "CONFLICTING") return "충돌이 있어 머지할 수 없습니다";
+  if (j?.mergeable !== "MERGEABLE") return "GitHub가 아직 머지 가능 여부를 계산 중입니다. 잠시 뒤에 다시 해 주세요";
+  return "";
+}
+function mergeFail(err, stderr) {
+  const s = `${stderr ?? ""} ${err?.message ?? ""}`;
+  if (/head branch was modified|expected head|match-head-commit|Head sha/i.test(s)) return "PR에 새 커밋이 올라왔습니다. 다시 읽고 확인해 주세요";
+  if (/required status check|review(?:s)? required|approving review|protected branch|base branch policy|branch protection/i.test(s)) return "브랜치 보호 규칙(필수 CI나 리뷰) 때문에 머지되지 않았습니다";
+  if (/not mergeable|merge conflict/i.test(s)) return "충돌이 있어 머지할 수 없습니다";
+  const g = ghFail(err, stderr);
+  return g === "PR을 읽지 못했습니다" ? "머지하지 못했습니다" : g;
+}
+const mergeLocks = new Set();
+async function phonePrMerge(m, { gh = ghRun, locks = mergeLocks } = {}) {
+  const n = Number(m?.n), repo = String(m?.repo ?? ""), sha = String(m?.sha ?? "");
+  if (!Number.isInteger(n) || n < 1 || n > 1e7) return { ok: false, msg: "PR 번호가 올바르지 않습니다" };
+  if (!okRepo(repo)) return { ok: false, msg: "저장소 이름이 올바르지 않습니다" };
+  if (!PR_SHA.test(sha)) return { ok: false, msg: "PR을 다시 읽고 머지해 주세요" };
+  const key = `${repo}#${n}`;
+  if (locks.has(key)) return { ok: false, msg: "이 PR을 머지하는 중입니다" };
+  locks.add(key);
+  try {
+    const v = await gh(["pr", "view", String(n), "-R", repo, "--json", "state,isDraft,mergeable,headRefOid,baseRefName"], { cwd: os.tmpdir() });
+    if (v.err) return { ok: false, msg: ghFail(v.err, v.stderr) };
+    const j = parseJson(v.stdout);
+    if (!j || typeof j !== "object") return { ok: false, msg: "PR 정보를 읽지 못했습니다" };
+    const no = mergeBlock(j, sha);
+    if (no) return { ok: false, msg: no, ...(j.state === "MERGED" ? { merged: true } : {}) };
+    const r = await gh(["pr", "merge", String(n), "-R", repo, "--merge", "--match-head-commit", sha], { cwd: os.tmpdir() });
+    if (r.err) return { ok: false, msg: mergeFail(r.err, r.stderr) };
+    const base = cleanText(j.baseRefName).slice(0, 120);
+    return { ok: true, merged: true, msg: `PR #${n}을 ${base || "기본 브랜치"}에 머지했습니다` };
+  } finally { locks.delete(key); }
 }
 
 // ---- what the phone sent, for the desk (docs/inbox-contract.md §2) ---------------------------------------------------------------
@@ -1584,6 +1629,11 @@ async function run() {
       const r = await phonePr(m, state).catch((e) => ({ ok: false, msg: String(e?.message ?? e).slice(0, 160) }));
       log(`pr ${okRepo(m.repo) ? m.repo : SAFE_AGENT.test(String(m.agent ?? "")) ? `of ${m.agent}` : "?"}#${Number.isInteger(m.n) ? m.n : "?"}: ${r.ok ? `ok, ${r.files.length} files` : `no (${r.msg})`}`);
       for (const f of prFrames(id, r)) send(f, false);
+    } else if (m?.t === "prmerge") { // #324 머지: the log names the repo, number and outcome
+      const id = String(m.id ?? "").slice(0, 40);
+      const r = await phonePrMerge(m).catch((e) => ({ ok: false, msg: String(e?.message ?? e).slice(0, 160) }));
+      log(`merge ${okRepo(m.repo) ? m.repo : "?"}#${Number.isInteger(m.n) ? m.n : "?"}: ${r.ok ? "ok" : `no (${r.msg})`}`);
+      send({ t: "prmergeack", id, ok: r.ok, msg: r.msg, ...(r.merged ? { merged: true } : {}) }, false);
     } else if (["stop", "screen", "twrite", "prompt", "pkey", "enter", "older", "img"].includes(m?.t)) {
       // The desk's conversation-mode controls (#289). id: the phone's request id, echoed so it can match the answer.
       const id = String(m.id ?? "").slice(0, 40);
@@ -1761,7 +1811,7 @@ async function status(opts) {
 
 module.exports = { schedCli, schedExec, schedRequest, schedSpec, schedItem, schedFit, schedAnswer, transcriptAnswer, runResult, SCHED_PROMPT_MAX, BATCH_BYTES, readArchived, readTemplates, readSlash, appendRemoteAct, actDone, deskSpaces, archRooms, readMute, writeMute, mutedRec, readLoud, writeLevel, recIn, hcEnv, appendRemoteReact, myReacts, rxOf, hubMeRx, readShared, Tail, State, Uploads, toRecord, liveState, stepOf, deliver, threadQuote, poThreadLine, appendRemoteSent, configMoved, answerLine, loadNames, readChannels, readRoster, readLeaderNames, batches, cleanText, SAFE_TERM, SAFE_AGENT, CHUNK_MAX,
   stripAnsi, screenLines, findTerm, phoneStop, phoneScreen, phonePrompt, phonePkey, phoneEnter, phoneTwrite, twriteAck, TWRITE_KEYS, readOlder, olderOf, searchInbox, searchSnip, writeSeen, readSeenFile, seenMap, deskDirect, usageInfo, readImage, imageFrames, rememberEnter,
-  prRepoOf, gitPath, splitDiff, checkSummary, prSummary, prFiles, prFrames, ghFail, agentRepo, phonePr, SAFE_REPO,
+  prRepoOf, gitPath, splitDiff, checkSummary, prSummary, prFiles, prFrames, ghFail, agentRepo, phonePr, mergeBlock, mergeFail, phonePrMerge, SAFE_REPO,
   shouldNotify, noteOf, readMarks, deskUrl, takeLock, releaseLock, lockHolder, plistXml, launchEnv, launchPaths, install, uninstall, status, LABEL };
 
 if (require.main === module) {
