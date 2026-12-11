@@ -2408,17 +2408,8 @@ async function pushSub() {
   const reg = await navigator.serviceWorker.getRegistration();
   return reg ? reg.pushManager.getSubscription() : null;
 }
-// #324 the Android app (TWA) reads the permission from the app late after a restart and can lose the subscription: the person's choice is kept
-// (K.push), a lost subscription is made again without a tap while the permission holds, and only a blocked permission shows the menu as off.
-async function ensureSub() {
-  const sub = await pushSub();
-  if (sub || !load(K.push, false) || !granted()) return sub;
-  const res = await fetch("/vapid", { cache: "no-store" });
-  const key = res.ok ? (await res.json().catch(() => null))?.key : null;
-  if (typeof key !== "string" || !key) return null;
-  const reg = await navigator.serviceWorker.ready;
-  return inTime(reg.pushManager.subscribe({ userVisibleOnly: true, applicationServerKey: b64u(key) }), 20000, "push timeout");
-}
+// #324 the Android app (TWA) showed notifications off after every restart. Subscribing again at launch (without a tap) left that app on a white
+// screen, so the state is only read here; the person's choice is kept (K.push) and the menu shows why it reads off (pushWhy).
 let pushing = null, pushEp = null, pushDiag = "";
 // #324 why the menu shows notifications off, in one line under "알림 켜기" (the Android app kept showing off after a restart).
 const pushWhy = (sub, err) => {
@@ -2427,7 +2418,7 @@ const pushWhy = (sub, err) => {
 };
 async function refreshPush() {
   try {
-    pushing ??= ensureSub().finally(() => (pushing = null));
+    pushing ??= pushSub().finally(() => (pushing = null));
     const sub = await pushing;
     pushWhy(sub);
     S.pushOn = Boolean(sub) && !blocked();
