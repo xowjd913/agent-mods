@@ -5,7 +5,7 @@ import { pairSays, reactModel, workLabel, stepLine, subLine, untag, mentionOf, m
   mentionPills, chatPills, pillRepo, pillRepos, PILL_BOT, cleanScreen, cleanPrompt, optionText, imgNameOf, imgPart, enterable, ENTER_TTL_MS,
   leaderAlert, TWRITE_MAX, TWRITE_KEYBAR, twriteLen, twriteMsg, cleanTwriteAck,
   isTab, shortcuts, firstUnread, ACT_FILTERS, activityPick, mentionRows, searchHits, hitParts, cleanSearch, mergeHits, stripPoCtx, poRootId, poThreads,
-  prRefs, prChipLabel, prPart, prStateLabel, mergeLabel, prChecksText, diffRows } from "./chat.js";
+  prRefs, prChipLabel, prPart, prStateLabel, mergeLabel, prChecksText, diffRows, canMerge, mergeAsk } from "./chat.js";
 import { initSched } from "./sched.js";
 
 // ---- small helpers ----------------------------------------------------------------------------------------------------------
@@ -2084,6 +2084,18 @@ function prDiff(f) {
   if (!rows.length) return h("div", "prdiff", h("div", "hint", f.cut ? "diff가 길어 여기서는 생략했습니다 · 데스크에서 전체 보기" : "글자 변경이 없습니다 (바이너리나 권한 변경)"));
   return h("div", "prdiff", h("div", "lines", ...rows.map((x) => h("div", x.cls, x.text || " "))), f.cut ? h("div", "hint prcut", "… 데스크에서 전체 보기") : null);
 }
+// #324 머지: confirm (CI failures and runs named), then {t:"prmerge"} with the head commit this sheet showed; the bridge reads the PR again.
+async function mergePr(d, p, btn, reload) {
+  if (!confirm(mergeAsk(p))) return;
+  btn.disabled = true; btn.textContent = "머지하는 중…";
+  const id = randomId(6);
+  try {
+    const r = await request(d, { t: "prmerge", id, n: p.number, repo: p.repo, sha: p.sha }, "prmergeack", id, PR_WAIT_MS);
+    toast(typeof r.msg === "string" && r.msg ? r.msg.slice(0, 200) : r.ok ? "머지했습니다" : "머지하지 못했습니다");
+    if (r.ok || r.merged || !btn.isConnected) { if (btn.isConnected) reload(); return; }
+  } catch (e) { toast(`머지하지 못했습니다: ${e.message}`); }
+  btn.disabled = false; btn.textContent = "⤵️ 머지";
+}
 function openPr(ref, { agent = "", verify = false } = {}) {
   const d = A;
   if (!(d.linked && d.desk)) { toast("데스크톱이 연결돼 있지 않습니다"); return; }
@@ -2108,6 +2120,8 @@ function openPr(ref, { agent = "", verify = false } = {}) {
     }
     let ok = null;
     if (verify && agent) { ok = h("button", "opt wide", "✅ 확인 완료"); ok.onclick = () => { sendText({ agent }, "확인 완료"); close(); }; }
+    // 머지: the person's own merge, when no leader waits for its 확인 완료 (that leader merges after it). Asked first, with the CI state.
+    else if (canMerge(p)) { ok = h("button", "opt wide", "⤵️ 머지"); ok.onclick = () => mergePr(d, p, ok, load); }
     body.replaceChildren(...[ // replaceChildren writes a null as the text "null": drop the parts that are not there
       h("div", "prhead",
         h("div", "prmeta", st.text ? h("span", `prstate ${st.cls}`, st.text) : null, p.head ? h("span", "prbr", `${p.head} → ${p.base}`) : null),
@@ -2203,7 +2217,7 @@ function onDesk(d, m) {
   else if (m?.t === "reactack") { if (m.ok) d.rxPend.delete(m.id); else rxFail(d, m.id, typeof m.msg === "string" ? m.msg.slice(0, 80) : "거부됨"); }
   else if (m?.t === "ack" || m?.t === "fileack") d.waiters.get(`${m.t}:${m.t === "ack" ? m.id : m.fid}`)?.(m);
   // #289: the answers to the conversation-mode controls, matched by the request id this phone gave
-  else if (["stopack", "screen", "twriteack", "prompt", "pkeyack", "enterack", "older", "search", "sched"].includes(m?.t) && typeof m.id === "string") d.waiters.get(`${m.t}:${m.id}`)?.(m);
+  else if (["stopack", "screen", "twriteack", "prompt", "pkeyack", "enterack", "older", "search", "sched", "prmergeack"].includes(m?.t) && typeof m.id === "string") d.waiters.get(`${m.t}:${m.id}`)?.(m);
   else if (m?.t === "oldrecs") {
     // older records above what is on screen: keep the person's place (its distance from the bottom) in the next render
     const mn = $("main"), from = mn.scrollHeight - mn.scrollTop;
