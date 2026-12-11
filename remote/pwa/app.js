@@ -2,7 +2,7 @@
 // Text from reports is never parsed as HTML: everything is built with DOM nodes and textContent.
 import { Channel, importKey, randomId, ROOM_RE, KEY_RE } from "./crypto.js";
 import { pairSays, reactModel, workLabel, stepLine, subLine, untag, mentionOf, mentionAt, decisionHints, poRecommend, noticeText, foldRuns, foldLabel,
-  mentionPills, chatPills, pillRepo, pillRepos, PILL_BOT, cleanScreen, tidyScreen, cleanPrompt, optionText, imgNameOf, imgPart, enterable, ENTER_TTL_MS,
+  mentionPills, chatPills, pillRepo, pillRepos, PILL_BOT, cleanScreen, tidyScreen, screenKinds, cleanPrompt, optionText, imgNameOf, imgPart, enterable, ENTER_TTL_MS,
   leaderAlert, TWRITE_MAX, TWRITE_KEYBAR, twriteLen, twriteMsg, cleanTwriteAck,
   isTab, shortcuts, firstUnread, ACT_FILTERS, activityPick, mentionRows, searchHits, hitParts, cleanSearch, mergeHits, stripPoCtx, poRootId, poThreads,
   prRefs, prChipLabel, prPart, prStateLabel, mergeLabel, prChecksText, diffRows, canMerge, mergeAsk } from "./chat.js";
@@ -607,7 +607,12 @@ function openScreen(target, title) {
   const stamp = () => { sub.textContent = `${who}${status ? ` · ${STATUS[status] ?? status}` : ""} · ${hm(Date.now())} 기준`; };
   // the newest answer wins (a read or a write's fresh read), and the output stays scrolled to its end
   // lines wrap to the phone width; tidyScreen drops the desk-wide layout (padding, box borders, long bars, block banners) so nothing wraps into noise
-  const show = (lines) => { body.replaceChildren(h("pre", "", tidyScreen(lines).join("\n") || "(빈 화면)")); body.scrollTop = body.scrollHeight; };
+  // each row is its own block so the person's prompts (me), the session's answers (ai) and tool rows (dim) can look different
+  const show = (lines) => {
+    const t = tidyScreen(lines), kinds = screenKinds(t);
+    body.replaceChildren(t.length ? h("pre", "", ...t.map((l, i) => h("span", `tl${kinds[i] ? ` ${kinds[i]}` : ""}`, l || " "))) : h("pre", "", "(빈 화면)"));
+    body.scrollTop = body.scrollHeight;
+  };
   const read = async () => {
     if (!(d.linked && d.desk)) { body.replaceChildren(h("div", "empty", "데스크톱이 연결돼 있지 않습니다")); return; }
     again.disabled = true; sub.textContent = "읽는 중…";

@@ -1262,3 +1262,11 @@ test("tidyScreen (#324): phone terminal view keeps the text, drops the desk layo
   assert.deepEqual(tidyScreen(null), []);
   assert.deepEqual(tidyScreen(["  ⏵⏵ auto mode", "a - b"]), ["  ⏵⏵ auto mode", "a - b"]); // a short indent and a lone dash stay
 });
+
+test("screenKinds (#324): the person's prompts, answers and tool rows are told apart", async () => {
+  const { screenKinds } = await import(pathToFileURL(path.join(__dirname, "../pwa/chat.js")).href);
+  assert.deepEqual(screenKinds([
+    "❯ @lead 긴 질문", "  이어지는 줄", "", "  Ran 2 shell commands", "  ⎿  $ ls", "⏺ 답입니다", "  - 항목", "Cooked 8s ✦ Medium · cache 59m", "❯",
+  ]), ["me", "me", "", "dim", "dim", "ai", "", "dim", "me"]);
+  assert.deepEqual(screenKinds(null), []);
+});

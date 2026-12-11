@@ -585,3 +585,17 @@ export function tidyScreen(lines) {
   while (out.length && out.at(-1) === "") out.pop();
   return out;
 }
+
+// #324 터미널 보기: which tidied line is what, so the person's own prompts stand out from the session's answers.
+// "me": a "❯ " prompt and its indented continuation rows; "ai": a "⏺" answer's first row; "dim": tool summaries ("  Ran 2 shell commands",
+// "  ⎿ …") and the turn-time footer ("Cooked 8s ✦ Medium · …"); "" for the rest.
+const TOOL_ROW = /^ {2}(⎿|Ran \d|Read \d|Wrote |Edited |Searched |Listed |Called |Fetched |Did not run|did not run)/, TIME_ROW = /^\S+ \d+(\.\d+)?(ms|s|m)\b.*✦/;
+export function screenKinds(lines) {
+  const out = []; let me = false;
+  for (const l of Array.isArray(lines) ? lines : []) {
+    if (l.startsWith("❯")) me = true;
+    else if (me && !(l.startsWith("  ") && l.trim())) me = false;
+    out.push(me ? "me" : l.startsWith("⏺") ? "ai" : TOOL_ROW.test(l) || TIME_ROW.test(l) ? "dim" : "");
+  }
+  return out;
+}
