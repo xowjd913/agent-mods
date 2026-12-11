@@ -1249,3 +1249,16 @@ test("deliver: a /command line goes to the terminal as typed (no @ head, card an
   r = await bridge.deliver({ agent: "lead-demo", text: "/a/b 경로" }, st, names, run); // a path, not a command
   assert.match(calls.at(-1)[4], /^Panel answer/);
 });
+// #324 터미널 보기 on a phone: the desk-wide layout (padding, box sides, long bars, block banners, right-aligned indent) does not wrap into noise
+test("tidyScreen (#324): phone terminal view keeps the text, drops the desk layout", async () => {
+  const { tidyScreen } = await import(pathToFileURL(path.join(__dirname, "../pwa/chat.js")).href);
+  const pad = (s) => s + " ".repeat(80);
+  const out = tidyScreen([
+    pad("╭────────────────────────╮"), pad("│ 이번 턴 총 시간") + "│", "│ █▀█ ▄ ▀█  ▀▀█", "│ ▀▀▀  ▀▀▀ ▀▀▀", "│", "│",
+    "│ ✓ 파일 읽기 · a.jpg            ━━━━━━━━━━━━━━━━━━━━━━━━━━━──────────    214ms      │",
+    "╰────────────────────────╯", "", "", " ".repeat(120) + "15% until auto-compact", "❯ 한글  두 칸", "   ", "",
+  ]);
+  assert.deepEqual(out, ["이번 턴 총 시간", "", "✓ 파일 읽기 · a.jpg  ━━━━━━━━━━━━  214ms", "", "15% until auto-compact", "❯ 한글  두 칸"]);
+  assert.deepEqual(tidyScreen(null), []);
+  assert.deepEqual(tidyScreen(["  ⏵⏵ auto mode", "a - b"]), ["  ⏵⏵ auto mode", "a - b"]); // a short indent and a lone dash stay
+});

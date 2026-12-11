@@ -564,3 +564,24 @@ export function diffRows(patch) {
   if (!patch) return [];
   return String(patch).split("\n").map((t) => ({ cls: t.startsWith("@@") ? "hunk" : t[0] === "+" ? "add" : t[0] === "-" ? "del" : t === "" || t[0] === " " ? "ctx" : "meta", text: t }));
 }
+
+// #324 터미널 보기 on a phone: a desk screen is ~100 columns wide, padded with spaces to the edge and boxed with │, so on a narrow phone each line
+// wraps and leaves the right border and the padding as stray rows. The phone shows the text, not the layout: trailing padding and the box's
+// side borders go, runs of alignment spaces shrink to two, long bars are cut, rows that are only box edges become one blank, and a right-aligned part loses its indent, and a big
+// block-letter banner (▀▄█) is left out.
+const SIDE = "│┃║", EDGE_ONLY = /^[\s─━═│┃║╭╮╰╯┌┐└┘├┤┬┴┼╔╗╚╝╠╣]*$/, BLOCKS = /^[\s▀▄█▌▐▖▗▘▙▚▛▜▝▞▟■▬]+$/;
+export function tidyScreen(lines) {
+  const out = [];
+  for (const raw of Array.isArray(lines) ? lines : []) {
+    let l = String(raw ?? "").replace(/\s+$/, "");
+    while (l.length && SIDE.includes(l.at(-1))) l = l.slice(0, -1).replace(/\s+$/, "");
+    l = l.replace(new RegExp(`^(\\s*[${SIDE}])+ ?`), "").replace(/^ {6,}/, ""); // a right-aligned part keeps no desk-wide indent
+    if (BLOCKS.test(l)) continue;
+    l = l.replace(/[─━═▰▱\-]{13,}/g, (m) => m.slice(0, 12)).replace(/(\S) {3,}(?=\S)/g, "$1  ");
+    if (EDGE_ONLY.test(l)) l = "";
+    if (l === "" && (out.length === 0 || out.at(-1) === "")) continue;
+    out.push(l);
+  }
+  while (out.length && out.at(-1) === "") out.pop();
+  return out;
+}
