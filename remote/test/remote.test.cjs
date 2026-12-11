@@ -1249,6 +1249,27 @@ test("deliver: a /command line goes to the terminal as typed (no @ head, card an
   r = await bridge.deliver({ agent: "lead-demo", text: "/a/b 경로" }, st, names, run); // a path, not a command
   assert.match(calls.at(-1)[4], /^Panel answer/);
 });
+// #324 터미널 보기 on a phone: the desk-wide layout (padding, box sides, long bars, block banners, right-aligned indent) does not wrap into noise
+test("tidyScreen (#324): phone terminal view keeps the text, drops the desk layout", async () => {
+  const { tidyScreen } = await import(pathToFileURL(path.join(__dirname, "../pwa/chat.js")).href);
+  const pad = (s) => s + " ".repeat(80);
+  const out = tidyScreen([
+    pad("╭────────────────────────╮"), pad("│ 이번 턴 총 시간") + "│", "│ █▀█ ▄ ▀█  ▀▀█", "│ ▀▀▀  ▀▀▀ ▀▀▀", "│", "│",
+    "│ ✓ 파일 읽기 · a.jpg            ━━━━━━━━━━━━━━━━━━━━━━━━━━━──────────    214ms      │",
+    "╰────────────────────────╯", "", "", " ".repeat(120) + "15% until auto-compact", "❯ 한글  두 칸", "   ", "",
+  ]);
+  assert.deepEqual(out, ["이번 턴 총 시간", "", "✓ 파일 읽기 · a.jpg  ━━━━━━━━━━━━  214ms", "", "15% until auto-compact", "❯ 한글  두 칸"]);
+  assert.deepEqual(tidyScreen(null), []);
+  assert.deepEqual(tidyScreen(["  ⏵⏵ auto mode", "a - b"]), ["  ⏵⏵ auto mode", "a - b"]); // a short indent and a lone dash stay
+});
+
+test("screenKinds (#324): the person's prompts, answers and tool rows are told apart", async () => {
+  const { screenKinds } = await import(pathToFileURL(path.join(__dirname, "../pwa/chat.js")).href);
+  assert.deepEqual(screenKinds([
+    "❯ @lead 긴 질문", "  이어지는 줄", "", "  Ran 2 shell commands", "  ⎿  $ ls", "⏺ 답입니다", "  - 항목", "Cooked 8s ✦ Medium · cache 59m", "❯",
+  ]), ["me", "me", "", "dim", "dim", "ai", "", "dim", "me"]);
+  assert.deepEqual(screenKinds(null), []);
+});
 
 test("android app (#324): relay assetlinks from ANDROID_APP, build fields, fingerprint and host parsing, local icon server", async () => {
   const { assetLinks } = await relay_();

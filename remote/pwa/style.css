@@ -334,12 +334,16 @@ svg { fill: none; stroke: currentColor; stroke-width: 2; stroke-linecap: round; 
 .pp { margin: 8px 14px; padding: 10px 12px; border-radius: 12px; background: var(--card); border: 1px solid var(--line); border-left: 4px solid var(--warn); display: flex; flex-direction: column; gap: 8px; }
 .pp-t { font-size: 13.5px; font-weight: 700; color: var(--warn); }
 .pp-n { font-size: 12.5px; color: var(--mut); }
-.pp-l { margin: 0; max-height: 40vh; overflow: auto; font-size: 11.5px; line-height: 1.35; white-space: pre-wrap; overflow-wrap: anywhere; word-break: break-all; background: var(--code); padding: 8px; border-radius: 8px; }
+.pp-l { margin: 0; max-height: 40vh; overflow: auto; font-size: 11.5px; line-height: 1.35; white-space: pre-wrap; overflow-wrap: anywhere; word-break: keep-all; /* wrap between words; only a token wider than the phone breaks */ background: var(--code); padding: 8px; border-radius: 8px; }
 .pp-k { display: flex; flex-wrap: wrap; gap: 6px; }
 .pk { padding: 6px 12px; border-radius: 99px; border: 1px solid var(--line); background: var(--bg); color: var(--fg); font: inherit; font-size: 13px; max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .pk.on { border-color: var(--acc); font-weight: 700; }
 .pk:disabled { opacity: .5; }
-.termview .rbody pre { margin: 0; font-size: 11.5px; line-height: 1.35; white-space: pre-wrap; overflow-wrap: anywhere; word-break: break-all; overflow-x: hidden; background: none; }
+.termview .rbody pre { margin: 0; font-size: 11.5px; line-height: 1.35; white-space: pre-wrap; overflow-wrap: anywhere; word-break: keep-all; /* wrap between words; only a token wider than the phone breaks */ overflow-x: hidden; background: none; }
+.termview .rbody pre .trow { display: block; }
+.termview .rbody pre .trow.me { background: color-mix(in srgb, var(--blue) 14%, transparent); color: var(--fg); font-weight: 700; border-left: 3px solid var(--blue); padding: 1px 6px; margin: 2px 0; border-radius: 4px; }
+.termview .rbody pre .trow.ai { font-weight: 600; }
+.termview .rbody pre .trow.dim { color: var(--dim); }
 /* 터미널 쓰기: the view is sized to the visual viewport (--vh) so the composer stays above the on-screen keyboard; it covers the tab bar */
 .termview { bottom: auto; height: var(--vh, 100dvh); }
 .termview .rbody { padding-bottom: 10px; }
