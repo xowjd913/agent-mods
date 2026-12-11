@@ -340,10 +340,10 @@ svg { fill: none; stroke: currentColor; stroke-width: 2; stroke-linecap: round; 
 .pk.on { border-color: var(--acc); font-weight: 700; }
 .pk:disabled { opacity: .5; }
 .termview .rbody pre { margin: 0; font-size: 11.5px; line-height: 1.35; white-space: pre-wrap; overflow-wrap: anywhere; word-break: keep-all; /* wrap between words; only a token wider than the phone breaks */ overflow-x: hidden; background: none; }
-.termview .rbody pre .tl { display: block; }
-.termview .rbody pre .tl.me { background: color-mix(in srgb, var(--blue) 14%, transparent); color: var(--fg); font-weight: 700; border-left: 3px solid var(--blue); padding: 2px 6px; margin: 4px 0; border-radius: 4px; }
-.termview .rbody pre .tl.ai { font-weight: 600; }
-.termview .rbody pre .tl.dim { color: var(--dim); }
+.termview .rbody pre .trow { display: block; }
+.termview .rbody pre .trow.me { background: color-mix(in srgb, var(--blue) 14%, transparent); color: var(--fg); font-weight: 700; border-left: 3px solid var(--blue); padding: 1px 6px; margin: 2px 0; border-radius: 4px; }
+.termview .rbody pre .trow.ai { font-weight: 600; }
+.termview .rbody pre .trow.dim { color: var(--dim); }
 /* 터미널 쓰기: the view is sized to the visual viewport (--vh) so the composer stays above the on-screen keyboard; it covers the tab bar */
 .termview { bottom: auto; height: var(--vh, 100dvh); }
 .termview .rbody { padding-bottom: 10px; }

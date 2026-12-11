@@ -610,7 +610,7 @@ function openScreen(target, title) {
   // each row is its own block so the person's prompts (me), the session's answers (ai) and tool rows (dim) can look different
   const show = (lines) => {
     const t = tidyScreen(lines), kinds = screenKinds(t);
-    body.replaceChildren(t.length ? h("pre", "", ...t.map((l, i) => h("span", `tl${kinds[i] ? ` ${kinds[i]}` : ""}`, l || " "))) : h("pre", "", "(빈 화면)"));
+    body.replaceChildren(t.length ? h("pre", "", ...t.map((l, i) => h("span", `trow${kinds[i] ? ` ${kinds[i]}` : ""}`, l || " "))) : h("pre", "", "(빈 화면)"));
     body.scrollTop = body.scrollHeight;
   };
   const read = async () => {
