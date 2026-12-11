@@ -152,3 +152,15 @@ export async function encryptPush(plain, keys, opts = {}) {
 }
 // body: the encrypted payload (encryptPush), or none: "" -> the runtime sends Content-Length: 0
 export const pushInit = (jwt, pub, body = null) => ({ method: "POST", body: body ?? "", headers: { TTL: "86400", Urgency: "high", Authorization: `vapid t=${jwt}, k=${pub}`, ...(body ? { "Content-Encoding": "aes128gcm", "Content-Type": "application/octet-stream" } : {}) } });
+
+// #324: Digital Asset Links for the Android app (TWA) built by remote/tools/android-app.cjs, so it opens without a URL bar and
+// its notifications show under the app. ANDROID_APP (a secret, set per relay): "<package>:<sha256 fingerprint>[,<fingerprint>...]".
+// Returns the JSON body, or null when unset or malformed (then /.well-known/assetlinks.json answers 404).
+const PKG_RE = /^[a-zA-Z][a-zA-Z0-9_]*(\.[a-zA-Z][a-zA-Z0-9_]*)+$/, FP_RE = /^([0-9A-F]{2}:){31}[0-9A-F]{2}$/;
+export function assetLinks(spec) {
+  const m = /^([^:]+):(.+)$/.exec(String(spec ?? "").trim());
+  if (!m || !PKG_RE.test(m[1])) return null;
+  const fps = m[2].split(",").map((f) => f.trim().toUpperCase());
+  if (!fps.length || !fps.every((f) => FP_RE.test(f))) return null;
+  return [{ relation: ["delegate_permission/common.handle_all_urls"], target: { namespace: "android_app", package_name: m[1], sha256_cert_fingerprints: fps } }];
+}
