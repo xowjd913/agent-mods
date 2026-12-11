@@ -1062,7 +1062,7 @@ function hubMeRx(rec, recs) {
 // The phone never sends a whole schedule: the bridge builds it here, from checked fields only. A new one runs in a folder an
 // existing schedule already uses (the CLI's `options` list); an edit keeps every other field of the stored schedule
 // (folder, model, account, the desk's pre-check command), so nothing the phone sends reaches a shell.
-const SCHED_OPS = new Set(["list", "runs", "toggle", "run", "validate", "save", "delete", "options"]);
+const SCHED_OPS = new Set(["list", "runs", "result", "toggle", "run", "validate", "save", "delete", "options"]);
 const SCHED_ID = /^[0-9a-f]{8}$/; // schedules.cjs newId(): 4 random bytes in hex
 const SCHED_PRESETS = new Set(["hourly", "daily", "weekdays", "weekly"]);
 const SCHED_TIME = /^([01]\d|2[0-3]):[0-5]\d$/;
@@ -1100,9 +1100,13 @@ function schedRequest(m) {
   const op = m?.op;
   if (!SCHED_OPS.has(op)) return { ok: false, msg: "알 수 없는 예약 요청입니다" };
   const req = { op };
-  if (["runs", "toggle", "run", "delete"].includes(op) || ((op === "save" || op === "validate") && m.sid !== undefined)) {
+  if (["runs", "result", "toggle", "run", "delete"].includes(op) || ((op === "save" || op === "validate") && m.sid !== undefined)) {
     if (typeof m.sid !== "string" || !SCHED_ID.test(m.sid)) return { ok: false, msg: "예약 id가 올바르지 않습니다" };
     req.sid = m.sid;
+  }
+  if (op === "result") {
+    if (typeof m.rid !== "string" || !SCHED_ID.test(m.rid)) return { ok: false, msg: "실행 id가 올바르지 않습니다" };
+    req.rid = m.rid;
   }
   if (op === "toggle") {
     if (typeof m.on !== "boolean") return { ok: false, msg: "켜기·끄기 값이 올바르지 않습니다" };
@@ -1147,9 +1151,60 @@ function schedSpec(req, stored) {
   return { name: req.name, enabled: true, program: req.program, prompt: req.prompt, model: "", effort: "", account: "", schedule: req.schedule,
     notify: "problems", precheck: null, folder: { mode: "existing", path: req.folder }, reuseSession: false };
 }
+// What a run's agent answered (#324): the schedules mod records the terminal it ran in and when it sent the prompt; the po-hook's
+// session record (<inbox>/session/<terminal>.json, herdr/mods/inbox/session.cjs) names that terminal's Claude transcript. The answer
+// is the last assistant text after that prompt and before the next one typed in the same session (a reused session's next run).
+// A Codex run, a record since replaced by another session on the same terminal, or a transcript outside ~/.claude/projects gives null.
+const SCHED_RESULT_MAX = 60000, SCHED_RESULT_PEEK = 1200, TRANSCRIPT_TAIL = 16 * 1024 * 1024, SCHED_SLACK_MS = 10000, SCHED_LATE_MS = 120000;
+const SAFE_TID = /^[A-Za-z0-9][A-Za-z0-9._-]{0,79}$/;
+const isPrompt = (c) => (typeof c === "string" ? c.trim() !== "" : Array.isArray(c) && c.some((b) => b?.type === "text") && !c.some((b) => b?.type === "tool_result"));
+function transcriptAnswer(text, from) {
+  let started = false, last = null, lastId = null;
+  for (const line of String(text).split("\n")) {
+    if (!line.includes('"type":"user"') && !line.includes('"type":"assistant"')) continue;
+    let e;
+    try { e = JSON.parse(line); } catch { continue; }
+    if (!e || e.isSidechain || (e.type !== "user" && e.type !== "assistant")) continue;
+    const c = e.message?.content;
+    if (e.type === "user") {
+      if (e.isMeta || e.isCompactSummary || e.isVisibleInTranscriptOnly || !isPrompt(c)) continue; // a compaction summary is not a new prompt
+      if (started) break;
+      const t = Date.parse(e.timestamp);
+      if (t > from + SCHED_LATE_MS) break; // the first prompt after this run's is far later: another session now owns the terminal
+      if (t >= from - SCHED_SLACK_MS) started = true;
+      continue;
+    }
+    if (!started) continue;
+    const txt = (typeof c === "string" ? [c] : Array.isArray(c) ? c.filter((b) => b?.type === "text" && typeof b.text === "string").map((b) => b.text) : []).join("\n").trim();
+    if (!txt) continue;
+    const id = typeof e.message?.id === "string" ? e.message.id : null;
+    if (id && id === lastId) last += "\n\n" + txt; else { last = txt; lastId = id; }
+  }
+  return last;
+}
+const resultCache = new Map();
+async function runResult(r, dir = inboxDir(), home = os.homedir()) {
+  try {
+    if (!r || typeof r.terminal !== "string" || !SAFE_TID.test(r.terminal) || !Number.isFinite(r.sentAt)) return null;
+    const rec = JSON.parse(await fs.promises.readFile(path.join(dir, "session", `${r.terminal}.json`), "utf8"));
+    const p = rec?.path;
+    if (typeof p !== "string" || !path.isAbsolute(p) || !p.endsWith(".jsonl") || p.includes("\0")) return null;
+    const real = await fs.promises.realpath(p), root = await fs.promises.realpath(path.join(home, ".claude", "projects"));
+    if (!real.startsWith(root + path.sep)) return null;
+    const st = await fs.promises.stat(real);
+    const key = `${real}|${st.size}|${st.mtimeMs}|${r.sentAt}`;
+    if (resultCache.has(key)) return resultCache.get(key);
+    const len = Math.min(st.size, TRANSCRIPT_TAIL), buf = Buffer.alloc(len), fh = await fs.promises.open(real, "r");
+    try { await fh.read(buf, 0, len, st.size - len); } finally { await fh.close(); }
+    const out = transcriptAnswer(buf.toString("utf8"), r.sentAt);
+    if (resultCache.size >= 50) resultCache.delete(resultCache.keys().next().value);
+    resultCache.set(key, out);
+    return out;
+  } catch { return null; }
+}
 // One run as the phone shows it.
 const schedRun = (r) => (r && typeof r === "object" ? {
-  status: schedStr(r.status, 20), trigger: schedStr(r.trigger, 20),
+  id: schedStr(r.id, 16), status: schedStr(r.status, 20), trigger: schedStr(r.trigger, 20),
   ...Object.fromEntries(["scheduledAt", "startedAt", "finishedAt"].filter((k) => Number.isFinite(r[k])).map((k) => [k, r[k]])),
   ...(r.error ? { error: schedStr(String(r.error), 300) } : {}),
 } : null);
@@ -1175,12 +1230,16 @@ function schedFit(res) {
     if (size(res) <= BATCH_BYTES) return res;
   }
   while (res.list?.length && size(res) > BATCH_BYTES) res = { ...res, list: res.list.slice(0, Math.floor(res.list.length * 0.8)), more: true };
+  for (const n of [400, 120]) {
+    if (!res.runs?.length || size(res) <= BATCH_BYTES) break;
+    res = { ...res, runs: res.runs.map((x) => (typeof x.result === "string" && x.result.length > n ? { ...x, result: x.result.slice(0, n), resultCut: true } : x)) };
+  }
   while (res.runs?.length && size(res) > BATCH_BYTES) res = { ...res, runs: res.runs.slice(0, -1) };
   return res;
 }
 const schedErr = (out, dflt) => ({ ok: false, msg: schedStr(out?.error || (Array.isArray(out?.errors) && out.errors[0]) || dflt, 300) });
 // Runs one checked request through the CLI. `exec` is schedExec (a test passes its own).
-async function schedAnswer(m, exec = schedExec) {
+async function schedAnswer(m, exec = schedExec, result = runResult) {
   const chk = schedRequest(m);
   if (!chk.ok) return { ok: false, msg: chk.msg };
   const q = chk.req;
@@ -1194,7 +1253,21 @@ async function schedAnswer(m, exec = schedExec) {
     const [r, o] = await Promise.all([exec(["runs", q.sid]), listed()]);
     if (!r?.ok) return schedErr(r, "실행 기록을 읽지 못했습니다");
     const a = o?.automations.find((x) => x.id === q.sid);
-    return schedFit({ ok: true, ...(a ? { item: schedItem(a) } : {}), runs: (Array.isArray(r.runs) ? r.runs : []).slice(0, SCHED_RUNS_MAX).map(schedRun).filter(Boolean) });
+    const raw = (Array.isArray(r.runs) ? r.runs : []).slice(0, SCHED_RUNS_MAX).filter((x) => x && typeof x === "object");
+    const runs = await Promise.all(raw.map(async (x) => {
+      const t = await result(x);
+      return { ...schedRun(x), ...(typeof t === "string" && t ? { result: t.slice(0, SCHED_RESULT_PEEK), ...(t.length > SCHED_RESULT_PEEK ? { resultCut: true } : {}) } : {}) };
+    }));
+    return schedFit({ ok: true, ...(a ? { item: schedItem(a) } : {}), runs });
+  }
+  if (q.op === "result") {
+    const r = await exec(["runs", q.sid]);
+    if (!r?.ok) return schedErr(r, "실행 기록을 읽지 못했습니다");
+    const run = (Array.isArray(r.runs) ? r.runs : []).find((x) => x?.id === q.rid);
+    if (!run) return { ok: false, msg: "실행 기록을 찾지 못했습니다" };
+    const t = await result(run);
+    if (typeof t !== "string" || !t) return { ok: false, msg: "이 실행의 결과를 찾지 못했습니다. 데스크 터미널에서 확인하세요" };
+    return schedFit({ ok: true, text: t.slice(0, SCHED_RESULT_MAX), ...(t.length > SCHED_RESULT_MAX ? { cut: true } : {}) });
   }
   if (q.op === "toggle") { const o = await exec(["toggle", q.sid, q.on ? "on" : "off"]); return o?.ok ? { ok: true, enabled: o.enabled === true } : schedErr(o, "바꾸지 못했습니다"); }
   if (q.op === "run") { const o = await exec(["run", q.sid, "--manual"]); return o?.ok ? { ok: true, runId: schedStr(o.runId, 40) } : schedErr(o, "실행하지 못했습니다"); }
@@ -1686,7 +1759,7 @@ async function status(opts) {
   return 0;
 }
 
-module.exports = { schedCli, schedExec, schedRequest, schedSpec, schedItem, schedFit, schedAnswer, SCHED_PROMPT_MAX, BATCH_BYTES, readArchived, readTemplates, readSlash, appendRemoteAct, actDone, deskSpaces, archRooms, readMute, writeMute, mutedRec, readLoud, writeLevel, recIn, hcEnv, appendRemoteReact, myReacts, rxOf, hubMeRx, readShared, Tail, State, Uploads, toRecord, liveState, stepOf, deliver, threadQuote, poThreadLine, appendRemoteSent, configMoved, answerLine, loadNames, readChannels, readRoster, readLeaderNames, batches, cleanText, SAFE_TERM, SAFE_AGENT, CHUNK_MAX,
+module.exports = { schedCli, schedExec, schedRequest, schedSpec, schedItem, schedFit, schedAnswer, transcriptAnswer, runResult, SCHED_PROMPT_MAX, BATCH_BYTES, readArchived, readTemplates, readSlash, appendRemoteAct, actDone, deskSpaces, archRooms, readMute, writeMute, mutedRec, readLoud, writeLevel, recIn, hcEnv, appendRemoteReact, myReacts, rxOf, hubMeRx, readShared, Tail, State, Uploads, toRecord, liveState, stepOf, deliver, threadQuote, poThreadLine, appendRemoteSent, configMoved, answerLine, loadNames, readChannels, readRoster, readLeaderNames, batches, cleanText, SAFE_TERM, SAFE_AGENT, CHUNK_MAX,
   stripAnsi, screenLines, findTerm, phoneStop, phoneScreen, phonePrompt, phonePkey, phoneEnter, phoneTwrite, twriteAck, TWRITE_KEYS, readOlder, olderOf, searchInbox, searchSnip, writeSeen, readSeenFile, seenMap, deskDirect, usageInfo, readImage, imageFrames, rememberEnter,
   prRepoOf, gitPath, splitDiff, checkSummary, prSummary, prFiles, prFrames, ghFail, agentRepo, phonePr, SAFE_REPO,
   shouldNotify, noteOf, readMarks, deskUrl, takeLock, releaseLock, lockHolder, plistXml, launchEnv, launchPaths, install, uninstall, status, LABEL };

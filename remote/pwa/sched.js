@@ -58,12 +58,13 @@ export function presetOf(s) {
 // validate / save with a sid edit that schedule (name, prompt and time only); without one they make a new schedule.
 export function schedReq(op, f = {}) {
   const bad = (msg) => ({ ok: false, msg });
-  if (!["list", "runs", "toggle", "run", "validate", "save", "delete", "options"].includes(op)) return bad("알 수 없는 예약 요청입니다");
+  if (!["list", "runs", "result", "toggle", "run", "validate", "save", "delete", "options"].includes(op)) return bad("알 수 없는 예약 요청입니다");
   const m = { op }, form = op === "validate" || op === "save", edit = form && f.sid !== undefined && f.sid !== "";
-  if (["runs", "toggle", "run", "delete"].includes(op) || edit) {
+  if (["runs", "result", "toggle", "run", "delete"].includes(op) || edit) {
     if (typeof f.sid !== "string" || !SID_RE.test(f.sid)) return bad("예약 id가 올바르지 않습니다");
     m.sid = f.sid;
   }
+  if (op === "result") { if (typeof f.rid !== "string" || !SID_RE.test(f.rid)) return bad("실행 id가 올바르지 않습니다"); m.rid = f.rid; }
   if (op === "toggle") { if (typeof f.on !== "boolean") return bad("켜기·끄기 값이 올바르지 않습니다"); m.on = f.on; }
   if (!form) return { ok: true, m };
   if (!edit || f.name !== undefined) {
@@ -96,8 +97,11 @@ export function schedReq(op, f = {}) {
 export function cleanRun(r) {
   if (!r || typeof r !== "object") return null;
   const o = { status: str(r.status, 20), trigger: str(r.trigger, 20) };
+  if (typeof r.id === "string" && SID_RE.test(r.id)) o.id = r.id;
   for (const k of ["scheduledAt", "startedAt", "finishedAt"]) if (Number.isFinite(r[k])) o[k] = r[k];
   if (typeof r.error === "string" && r.error) o.error = r.error.slice(0, 300);
+  // What the agent answered (the bridge reads it from the run's transcript): a preview here, the whole text through op "result".
+  if (typeof r.result === "string" && r.result.trim()) { o.result = r.result.slice(0, 2000); if (r.resultCut === true || r.result.length > 2000) o.resultCut = true; }
   return o;
 }
 export function cleanItem(x) {
@@ -239,9 +243,28 @@ export function initSched(ctx) {
     else if (!runs.length) box.append(h("p", "fnote", "아직 실행한 적이 없습니다"));
     else box.append(h("div", "list", ...runs.map((r) => {
       const [tone, word] = statusLabel(r.status);
-      return h("div", "schrun", h("div", "top", h("span", `pill ${tone}`, word), h("span", "", r.trigger || ""), h("time", "", whenText(runAt(r)))), r.error ? h("p", "", r.error) : "");
+      const row = h("div", "schrun", h("div", "top", h("span", `pill ${tone}`, word), h("span", "", r.trigger || ""), h("time", "", whenText(runAt(r)))), r.error ? h("p", "", r.error) : "",
+        r.result ? h("div", "schres", h("div", "peek", r.result), h("span", "more", "결과 보기 ›")) : "");
+      if (r.result) { row.classList.add("tap"); row.onclick = () => showResult(it, r); }
+      return row;
     })));
     return box;
+  }
+
+  // One run's answer in a sheet: the preview at once, then the whole text from the desk when the preview was cut.
+  function showResult(it, r) {
+    const { sh } = ctx.sheet();
+    const body = h("div", "schresult"), note = h("p", "fnote", r.resultCut ? "전체 결과를 불러오는 중…" : "");
+    let text = r.result;
+    const copy = h("button", "chip", "복사"); copy.type = "button"; copy.onclick = () => ctx.copy(text, copy);
+    const draw = () => body.replaceChildren(ctx.md(text));
+    sh.append(h("div", "shead", h("b", "", it.name), ` · ${r.status || ""} · ${whenText(runAt(r))}`), h("div", "schbtns", copy), note, body);
+    draw();
+    if (!r.resultCut || !r.id) { if (r.resultCut) note.textContent = "길어서 앞부분만 보입니다"; return; }
+    call("result", { sid: it.id, rid: r.id }, 30000).then((o) => {
+      if (typeof o.text === "string" && o.text) { text = o.text; draw(); }
+      note.textContent = o.cut ? "너무 길어서 앞부분만 보입니다. 나머지는 데스크 터미널에서 확인하세요" : "";
+    }).catch((e) => { note.textContent = `${e.message} · 앞부분만 보입니다`; });
   }
 
   // 새 예약 / 편집: 확인 asks the desk to check it and shows the next 3 runs; then the same button saves.

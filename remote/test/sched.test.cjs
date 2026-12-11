@@ -241,3 +241,90 @@ test("bridge sched: a CLI that is missing or answers nonsense gives a Korean mes
   assert.equal(r.ok, false);
   assert.ok(r.msg);
 });
+
+// A run's answer (#324): the last assistant text after the run's prompt, read from the transcript the session record names.
+const T0 = Date.parse("2026-12-11T00:09:34.229Z");
+const iso = (ms) => new Date(ms).toISOString();
+const tline = (type, at, content, more = {}) => JSON.stringify({ type, timestamp: iso(at), isSidechain: false, message: { role: type, content, ...(more.id ? { id: more.id } : {}) }, ...more.top });
+const transcript = () => [
+  tline("assistant", T0 - 60000, [{ type: "text", text: "an earlier session's answer" }], { id: "m0" }),
+  tline("user", T0 - 12, "예약 프롬프트"),
+  tline("assistant", T0 + 2000, [{ type: "thinking", thinking: "..." }], { id: "m1" }),
+  tline("assistant", T0 + 2100, [{ type: "text", text: "확인합니다." }], { id: "m1" }),
+  tline("assistant", T0 + 2200, [{ type: "tool_use", id: "x", name: "Bash", input: {} }], { id: "m1" }),
+  tline("user", T0 + 3000, [{ type: "tool_result", tool_use_id: "x", content: "ok" }]),
+  tline("user", T0 + 4000, "This session is being continued from a previous conversation", { top: { isCompactSummary: true, isVisibleInTranscriptOnly: true } }),
+  tline("assistant", T0 + 5000, [{ type: "text", text: "sub" }], { id: "s1", top: { isSidechain: true } }),
+  JSON.stringify({ type: "api-request-blob", content: [{ type: "text", text: '"type":"assistant"' }] }),
+  "{broken",
+  tline("assistant", T0 + 6000, [{ type: "text", text: "# 결과\n완료했습니다." }], { id: "m2" }),
+  tline("assistant", T0 + 6100, [{ type: "text", text: "- 항목 하나" }], { id: "m2" }),
+  tline("user", T0 + 90000, "사람이 나중에 친 말"),
+  tline("assistant", T0 + 91000, [{ type: "text", text: "later answer" }], { id: "m3" }),
+].join("\n");
+
+test("transcriptAnswer: the last assistant text of the run's turn, past compaction and subagents", () => {
+  assert.equal(bridge.transcriptAnswer(transcript(), T0), "# 결과\n완료했습니다.\n\n- 항목 하나");
+  // a prompt long after the run's: another session owns the terminal now
+  assert.equal(bridge.transcriptAnswer(transcript(), T0 - 3600000), null);
+  assert.equal(bridge.transcriptAnswer("", T0), null);
+  // no answer yet: only the prompt
+  assert.equal(bridge.transcriptAnswer(tline("user", T0, "p"), T0), null);
+});
+
+test("runResult: reads the session record's transcript, only under ~/.claude/projects", async () => {
+  const home = fs.mkdtempSync(path.join(TMP, "home-")), inbox = fs.mkdtempSync(path.join(TMP, "inbox-"));
+  const proj = path.join(home, ".claude", "projects", "p");
+  fs.mkdirSync(proj, { recursive: true });
+  fs.mkdirSync(path.join(inbox, "session"));
+  const tr = path.join(proj, "s.jsonl");
+  fs.writeFileSync(tr, transcript());
+  fs.writeFileSync(path.join(inbox, "session", "t1ab.json"), JSON.stringify({ path: tr, sid: "s", at: iso(T0) }));
+  const run = { id: "0123abcd", terminal: "t1ab", sentAt: T0 };
+  assert.equal(await bridge.runResult(run, inbox, home), "# 결과\n완료했습니다.\n\n- 항목 하나");
+  assert.equal(await bridge.runResult(run, inbox, home), "# 결과\n완료했습니다.\n\n- 항목 하나"); // cached
+  assert.equal(await bridge.runResult({ ...run, sentAt: undefined }, inbox, home), null);
+  assert.equal(await bridge.runResult({ ...run, terminal: "../x" }, inbox, home), null);
+  assert.equal(await bridge.runResult({ ...run, terminal: "t1zz" }, inbox, home), null); // no record
+  const out = path.join(home, "elsewhere.jsonl");
+  fs.writeFileSync(out, transcript());
+  fs.writeFileSync(path.join(inbox, "session", "t1cd.json"), JSON.stringify({ path: out, sid: "s", at: iso(T0) }));
+  assert.equal(await bridge.runResult({ ...run, terminal: "t1cd" }, inbox, home), null);
+  fs.symlinkSync(out, path.join(proj, "link.jsonl"));
+  fs.writeFileSync(path.join(inbox, "session", "t1ef.json"), JSON.stringify({ path: path.join(proj, "link.jsonl"), sid: "s", at: iso(T0) }));
+  assert.equal(await bridge.runResult({ ...run, terminal: "t1ef" }, inbox, home), null); // a link out of the projects folder
+});
+
+test("bridge sched: runs carry a preview of each answer; op result gives the whole text", async () => {
+  const long = "가".repeat(5000);
+  const runs = [{ id: "0000aaaa", status: "완료", trigger: "예약", startedAt: 1 }, { id: "0000bbbb", status: "완료", trigger: "수동", startedAt: 2 }, { id: "0000cccc", status: "실패", error: "e" }];
+  const exec = async (args) => (args[0] === "runs" ? { ok: true, runs } : { ok: true, automations: [] });
+  const result = async (r) => ({ "0000aaaa": "짧은 결과", "0000bbbb": long })[r.id] ?? null;
+  const sid = "1234abcd";
+  let r = await bridge.schedAnswer({ op: "runs", sid }, exec, result);
+  assert.equal(r.ok, true);
+  assert.deepEqual(r.runs.map((x) => [x.id, x.result?.length ?? 0, x.resultCut === true]), [["0000aaaa", 5, false], ["0000bbbb", 1200, true], ["0000cccc", 0, false]]);
+  r = await bridge.schedAnswer({ op: "result", sid, rid: "0000bbbb" }, exec, result);
+  assert.deepEqual(r, { ok: true, text: long });
+  r = await bridge.schedAnswer({ op: "result", sid, rid: "0000cccc" }, exec, result);
+  assert.equal(r.ok, false);
+  assert.match(r.msg, /데스크 터미널/);
+  assert.equal((await bridge.schedAnswer({ op: "result", sid, rid: "0000dddd" }, exec, result)).ok, false);
+  assert.equal((await bridge.schedAnswer({ op: "result", sid, rid: "../x" }, exec, result)).msg, "실행 id가 올바르지 않습니다");
+  // many long answers still fit one frame
+  const many = Array.from({ length: 20 }, (_, i) => ({ id: `0000${String(i).padStart(4, "0")}`, status: "완료" }));
+  r = await bridge.schedAnswer({ op: "runs", sid }, async (a) => (a[0] === "runs" ? { ok: true, runs: many } : { ok: true, automations: [] }), async () => "😀".repeat(3000));
+  assert.ok(Buffer.byteLength(JSON.stringify(r)) <= bridge.BATCH_BYTES);
+  assert.equal(r.runs.length, 20);
+});
+
+test("pwa sched: result requests and run previews", async () => {
+  const { schedReq, cleanRun } = await sched_();
+  const sid = "1234abcd";
+  assert.deepEqual(schedReq("result", { sid, rid: "0000aaaa" }), { ok: true, m: { op: "result", sid, rid: "0000aaaa" } });
+  assert.equal(schedReq("result", { sid }).ok, false);
+  assert.deepEqual(cleanRun({ id: "0000aaaa", status: "완료", trigger: "예약", result: "답", resultCut: true }), { id: "0000aaaa", status: "완료", trigger: "예약", result: "답", resultCut: true });
+  assert.deepEqual(cleanRun({ id: "x", status: "완료", result: "  " }), { status: "완료", trigger: "" });
+  assert.equal(cleanRun({ status: "완료", result: "a".repeat(3000) }).result.length, 2000);
+  assert.equal(cleanRun({ status: "완료", result: "a".repeat(3000) }).resultCut, true);
+});

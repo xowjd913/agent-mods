@@ -967,7 +967,7 @@ async function stopHub(hub) {
 
 // ---- views ------------------------------------------------------------------------------------------------------------------
 // #324 desk schedules (예약): the list and pages live in sched.js
-const sched = initSched({ h, sheet, toast, request, randomId, getA: () => A, go, render, back: () => $("back").onclick() });
+const sched = initSched({ h, sheet, toast, request, randomId, md, copy: copyText, getA: () => A, go, render, back: () => $("back").onclick() });
 const connCls = (d) => (!d.linked ? "wait" : d.desk ? "on" : "off");
 function header(D) {
   const v = S.view, tab = isTab(v.type);
@@ -2108,7 +2108,7 @@ function openPr(ref, { agent = "", verify = false } = {}) {
     }
     let ok = null;
     if (verify && agent) { ok = h("button", "opt wide", "✅ 확인 완료"); ok.onclick = () => { sendText({ agent }, "확인 완료"); close(); }; }
-    body.replaceChildren(
+    body.replaceChildren(...[ // replaceChildren writes a null as the text "null": drop the parts that are not there
       h("div", "prhead",
         h("div", "prmeta", st.text ? h("span", `prstate ${st.cls}`, st.text) : null, p.head ? h("span", "prbr", `${p.head} → ${p.base}`) : null),
         h("div", "prmeta", h("span", "add", `+${p.add}`), h("span", "del", `−${p.del}`), h("span", "", `파일 ${p.changed}개`)),
@@ -2116,7 +2116,7 @@ function openPr(ref, { agent = "", verify = false } = {}) {
         mg ? h("div", `prmerge${p.mergeable === "CONFLICTING" ? " bad" : ""}`, mg) : null, gh),
       p.nodiff ? h("div", "hint", `diff를 받지 못했습니다: ${p.nodiff}`) : null,
       r.files.length < p.changed ? h("div", "hint", `파일 ${p.changed}개 중 ${r.files.length}개만 보입니다 · 데스크에서 전체 보기`) : null,
-      r.files.length ? files : h("div", "empty", "바뀐 파일이 없습니다"), ok);
+      r.files.length ? files : h("div", "empty", "바뀐 파일이 없습니다"), ok].filter(Boolean));
   };
   const load = () => {
     stop();
