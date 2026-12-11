@@ -1,7 +1,7 @@
 // Clone of Herdr's shipped `tabs` mod. The PRs button shows a count of PRs needing my action (collect.cjs `attention`: my open PRs with failing CI or changes requested, plus open PRs asking me to review). The layout blocks are "work-board" (mod work) and "pr-board" (mod prs); the id "work" is already a layout column. Changed: the right-panel buttons are Files, Changes, then Work and PRs (added after the stock ones). A 설정 button opens the settings window (mods/settings); the 계정 panel button moved into it.
 import { View, div, svg, image } from "gpui-kit";
 import { h_flex, ScrollHandle } from "gpui-base";
-import { spaces, panes, terminals, focused, run, notify, openOverlay, theme, window, shared, setShared, layout, settings, exec, appHome, checking, layouts, nextCommand } from "herdr";
+import { spaces, panes, terminals, focused, run, notify, openOverlay, theme, window, shared, setShared, layout, settings, exec, appHome, checking, layouts, nextCommand, updates } from "herdr";
 
 function find(node, id) {
   if (node?.id === id) return node;
@@ -32,7 +32,7 @@ function label(tab, lead) {
 // 설정 창의 모양. tabs-mine/main.js와 settings/main.js에 이 블록을 그대로 복사해 둔다(모드끼리 파일을 불러올 수 없다. 테스트가 둘이 같은지 본다).
 // 칸을 바꾸면 SETTINGS_BODY와 settings/main.js의 SECTIONS를 함께 고친다.
 const SETTINGS_SHARED = "settings.section"; // 마지막으로 본 칸. 버튼으로 다시 열면 그 칸으로 연다
-const SETTINGS_BODY = { accounts: { mod: "gh-accounts" }, mods: { mod: "settings", props: { part: "mods" } }, rules: { mod: "settings", props: { part: "rules" } }, fontsize: { mod: "settings", props: { part: "fontsize" } } };
+const SETTINGS_BODY = { accounts: { mod: "gh-accounts" }, mods: { mod: "settings", props: { part: "mods" } }, rules: { mod: "settings", props: { part: "rules" } }, fontsize: { mod: "settings", props: { part: "fontsize" } }, resources: { mod: "settings", props: { part: "resources" } } };
 const settingsWindow = (section) => {
   const id = SETTINGS_BODY[section] ? section : "accounts"; // 옛 이름(github)이 기억돼 있어도 계정 칸으로 간다
   return { kind: "window", key: "settings", width: 900, height: 720, layout: { id: "settings", type: "column", children: [
@@ -105,7 +105,7 @@ function answerLine(kind, leader, text, link) {
 // Which terminal is a waiting leader. Copied verbatim from inbox/inbox.cjs (a test keeps them identical).
 const waitingKind = (t) => (isAgentName(t?.name) ? (["decision", "verify"].find((k) => k === labelOf(t, "labelWait").toLowerCase()) ?? "") : "");
 
-// UI 모드/터미널 모드: 설치기가 터미널 모드 레이아웃(<이름>)에서 만든 `<이름>-ui`와 서로 바꾼다. 짝이 없으면 null.
+// 대화/터미널 모드: 설치기가 터미널 모드 레이아웃(<이름>)에서 만든 `<이름>-ui`와 서로 바꾼다. 짝이 없으면 null.
 function modeTarget() {
   try {
     const cur = String(shared("layout") ?? "");
@@ -289,7 +289,7 @@ export default class Tabs extends View {
     });
   }
 
-  // 답을 기다리는 리더 수: 대기 라벨(decision|verify)이 붙은 에이전트 이름(기본 lead-*)의 터미널(UI 모드 요약 칸과 같은 규칙, inbox.cjs의 waitingKind). UI 모드 칸이 닫혀 있어도 터미널 라벨만 보므로 늘 맞다.
+  // 답을 기다리는 리더 수: 대기 라벨(decision|verify)이 붙은 에이전트 이름(기본 lead-*)의 터미널(대화 요약 칸과 같은 규칙, inbox.cjs의 waitingKind). 대화 칸이 닫혀 있어도 터미널 라벨만 보므로 늘 맞다.
   // syncNames: the profile the desk published. With the "none" preset (#124) no name marks a leader, so any terminal carrying the wait label counts.
   inboxWaiting() { syncNames(); const any = NAMES.preset === "none"; return (terminals() ?? []).filter((t) => (any ? ["decision", "verify"].includes(labelOf(t, "labelWait").toLowerCase()) : waitingKind(t))).length; }
 
@@ -350,7 +350,9 @@ export default class Tabs extends View {
     const shown = space?.tabs ?? [];
     const active = shown.findIndex(tab => tab.active);
     const selected = shown[active]?.id;
-    if (selected !== this.selected || active !== this.selectedIndex) {
+    // Chat view hides the tab list (#290); leaving this.selected stale makes terminal mode scroll the active tab into view again.
+    const chat = Boolean(modeTarget()?.ui);
+    if (!chat && (selected !== this.selected || active !== this.selectedIndex)) {
       this.selected = selected;
       this.selectedIndex = active;
       if (active >= 0) this.scroll.scroll_to_item(active);
@@ -402,29 +404,41 @@ export default class Tabs extends View {
           else { run("layout.select", { stack: "panel-body", child: id }); run("layout.show", { id: "panel" }); }
         }).child(svg(icon).size(14)).child(label)
         .when(badge > 0, (el) => el.child(div().flex_none().min_w(16).h(16).px(4).rounded(8).bg(t.blocked).flex().items_center().justify_center().text_size(10.5).font_semibold().text_color("#ffffff")
-          .tooltip("알림 수: PRs는 내 확인이 필요한 PR(내 PR 중 CI 실패·수정 요청, 내게 온 리뷰 요청), UI 모드는 답을 기다리는 리더").child(String(badge))));
+          .tooltip("알림 수: PRs는 내 확인이 필요한 PR(내 PR 중 CI 실패·수정 요청, 내게 온 리뷰 요청), 대화 화면은 답을 기다리는 리더").child(String(badge))));
     };
     return h_flex().size_full().min_w(0).px(10).pl(lightsPadding).gap(3).items_center().bg(t.chrome).border_b(1).border_color(t.border)
       .on_mouse_up("left", () => { this.pressed = null; })
-      .on_scroll_wheel(e => this.wheel(e))
-      .child(h_flex().id("tab-scroll").flex_1().min_w(0).h_full().items_center().gap(3).overflow_x_scrollbar().track_scroll(this.scroll)
-        .on_size_change((_size, cx) => { if (active >= 0) { this.scroll.scroll_to_item(active); cx.notify(); } })
-        .children(shown.map(item)))
-      .child(button("tab-new", "+", () => openOverlay({ mod: "new-menu", kind: "popup", width: 250, height: 512 })))
+      .when(!chat, el => el.on_scroll_wheel(e => this.wheel(e)))
+      .child(chat ? div().id("tab-spacer").flex_1().min_w(0).h_full()
+        : h_flex().id("tab-scroll").flex_1().min_w(0).h_full().items_center().gap(3).overflow_x_scrollbar().track_scroll(this.scroll)
+          .on_size_change((_size, cx) => { if (active >= 0) { this.scroll.scroll_to_item(active); cx.notify(); } })
+          .children(shown.map(item)))
+      .when(!chat, el => el.child(button("tab-new", "+", () => openOverlay({ mod: "new-menu", kind: "popup", width: 250, height: 512 }))))
       .when(enabled.includes("files"), el => el.child(panelButton("files", "Files", "mods/files/file.svg")))
       .when(enabled.includes("changes"), el => el.child(panelButton("changes", "Changes", "mods/changes/changes.svg")))
       .when(enabled.includes("work-board"), el => el.child(panelButton("work-board", "Work", "mods/workspace-chrome/layers.svg")))
       .when(enabled.includes("pr-board"), el => el.child(panelButton("pr-board", "PRs", "mods/workspace-chrome/git-compare.svg", this.attention)))
       .when(enabled.includes("schedules-board"), el => el.child(panelButton("schedules-board", "예약", "mods/workspace-chrome/clock.svg")))
       .when(enabled.includes("memo-board"), el => el.child(panelButton("memo-board", "메모", "mods/workspace-chrome/file-text.svg")))
-      .when(enabled.includes("inbox-board"), el => el.child(panelButton("inbox-board", "UI 모드", "mods/workspace-chrome/archive.svg", this.inboxWaiting())))
+      // #225: one entry for the chat. With a <name>-ui layout the "대화" button switches to the full chat view (the mode-switch below); without one it opens the Dock panel.
+      .when(enabled.includes("inbox-board") && !modeTarget(), el => el.child(panelButton("inbox-board", "대화", "mods/workspace-chrome/archive.svg", this.inboxWaiting())))
+      .when(Boolean(modeTarget()), el => el.child(h_flex().id("mode-switch").h(26).px(8).gap(5).flex_none().items_center().rounded(6).text_size(12)
+        .bg(modeTarget()?.ui ? t.selected : t.chrome).text_color(modeTarget()?.ui ? t.foreground : t.muted)
+        .hover(s => s.bg(t.hover)).on_mouse_down("left", stop).on_click(() => { const m = modeTarget(); if (m) run("layout.switch", { name: m.name }); })
+        .tooltip(modeTarget()?.ui ? "터미널 화면으로 돌아갑니다. 터미널은 꺼지지 않습니다" : "대화 화면을 전체 화면으로 씁니다. 터미널은 숨겨질 뿐 계속 돕니다")
+        .when(!modeTarget()?.ui, (el) => el.child(svg("mods/workspace-chrome/archive.svg").size(14)))
+        .child(modeTarget()?.ui ? "터미널 모드" : "대화")
+        .when(!modeTarget()?.ui && this.inboxWaiting() > 0, (el) => el.child(div().flex_none().min_w(16).h(16).px(4).rounded(8).bg(t.blocked).flex().items_center().justify_center().text_size(10.5).font_semibold().text_color("#ffffff")
+          .child(String(this.inboxWaiting()))))))
+      // #240: with Herdr's sidebar hidden (the chat layout) or absent, its brand row and footer entries live here: search, Herdr settings (update dot), add machine.
+      .when(!sidebar || Boolean(sidebar.hidden), el => el
+        .child(button("sidebar-search", svg("mods/workspace-chrome/search.svg").size(15), () => run("mod.open", { name: "picker" })).tooltip("검색"))
+        .child(button("herdr-settings", svg("mods/workspace-chrome/settings.svg").size(15), () => run("app.settings")).relative().tooltip("Herdr 설정")
+          .when(Boolean(updates()?.app?.ready), b => b.child(div().absolute().top(4).right(4).size(6).rounded_full().bg(t.accent))))
+        .child(button("machine-add", svg("mods/workspace-chrome/server.svg").size(15), () => run("mod.open", { name: "machine-add" })).tooltip("기계 추가")))
       .child(h_flex().id("settings-open").h(26).px(8).gap(5).flex_none().items_center().rounded(6).text_size(12).bg(t.chrome).text_color(t.muted)
         .hover(s => s.bg(t.hover)).on_mouse_down("left", stop).tooltip("설정 창: GitHub 계정, 설치된 모드")
         .on_click(() => { try { openOverlay(settingsWindow(shared(SETTINGS_SHARED))); } catch {} }).child(svg("mods/workspace-chrome/settings.svg").size(14)).child("설정"))
-      .when(Boolean(modeTarget()), el => el.child(h_flex().id("mode-switch").h(26).px(8).flex_none().items_center().rounded(6).text_size(12).bg(t.selected).text_color(t.foreground)
-        .hover(s => s.bg(t.hover)).on_mouse_down("left", stop).on_click(() => { const m = modeTarget(); if (m) run("layout.switch", { name: m.name }); })
-        .tooltip(modeTarget()?.ui ? "터미널 화면으로 돌아갑니다. 터미널은 꺼지지 않습니다" : "UI 모드를 전체 화면으로 씁니다. 터미널은 숨겨질 뿐 계속 돕니다")
-        .child(modeTarget()?.ui ? "터미널 모드" : "전체 화면")))
       .when(w?.buttons, el => el.child(button("minimize", w.platform === "windows" ? svg("mods/tabs/win-min.svg").size(16) : "−", () => run("window.minimize")))
         .child(button("maximize", w.platform === "windows" ? svg(`mods/tabs/${w.maximized ? "win-restore" : "win-max"}.svg`).size(16) : "□", () => run("window.maximize")))
         .child(button("close-window", w.platform === "windows" ? svg("mods/tabs/win-close.svg").size(16) : svg("mods/pane/close.svg").size(13), () => run("window.close"))));

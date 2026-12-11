@@ -1,0 +1,59 @@
+"use strict";
+// #324 desk actions asked from the phone (remote/act.jsonl): the op check (remoteActOp), the reader (readRemoteAct) and which ops a desk
+// load runs (remoteActPick: the first load only marks, old ones are answered as stale).
+const test = require("node:test");
+const assert = require("node:assert/strict");
+const fs = require("node:fs");
+const os = require("node:os");
+const path = require("node:path");
+const I = require("../mods/inbox/inbox.cjs");
+
+const MAIN = fs.readFileSync(path.join(__dirname, "../mods/inbox/main.js"), "utf8");
+const T0 = Date.parse("2026-12-10T03:00:00.000Z");
+const op = (o = {}) => ({ v: 1, id: `a-${T0}-1`, ms: T0, kind: "med-on", ch: "c1", src: "phone", ...o });
+
+test("remoteActOp keeps only well-formed ops of a known kind", () => {
+  assert.equal(I.remoteActOp(op()).kind, "med-on");
+  assert.equal(I.remoteActOp(op({ kind: "rm-rf" })), null);
+  assert.equal(I.remoteActOp(op({ id: "" })), null);
+  assert.equal(I.remoteActOp(op({ ch: "../x" })), null);
+  assert.equal(I.remoteActOp(op({ kind: "ch-add", ch: undefined, name: "  " })), null);
+  const add = I.remoteActOp(op({ kind: "ch-add", ch: undefined, name: "디자인", space: "s1" }));
+  assert.equal(add.name, "디자인"); assert.equal(add.space, "s1");
+  assert.equal(I.remoteActOp(op({ kind: "ch-arch" })), null, "보관 needs on");
+  assert.equal(I.remoteActOp(op({ kind: "ch-arch", on: false })).on, false);
+  assert.equal(I.remoteActOp(op({ kind: "ch-edit", name: "a", desc: "x".repeat(301) })), null);
+  for (const k of I.ACT_KINDS) assert.ok(typeof k === "string");
+});
+
+test("remoteActPick: the first load marks only; later ones run new ops and answer old ones as stale", () => {
+  const ops = [op({ id: "a1", ms: T0 }), op({ id: "a2", ms: T0 + 1000 })];
+  assert.deepEqual(I.remoteActPick(ops, null, T0 + 2000), { mark: T0 + 1000, run: [], stale: [] });
+  const r = I.remoteActPick([...ops, op({ id: "a3", ms: T0 + 2000 })], T0 + 1000, T0 + 3000);
+  assert.deepEqual(r.run.map((x) => x.id), ["a3"]); assert.equal(r.mark, T0 + 2000);
+  const late = I.remoteActPick([op({ id: "a4", ms: T0 })], T0 - 1, T0 + 10 * 60 * 1000);
+  assert.deepEqual(late.stale.map((x) => x.id), ["a4"]); assert.deepEqual(late.run, []);
+});
+
+test("readRemoteAct reads act.jsonl once per id, oldest first, skipping bad lines", () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "inbox-act-"));
+  fs.mkdirSync(path.join(dir, "remote"));
+  const ls = [op({ id: "b", ms: T0 + 5 }), op({ id: "a", ms: T0 }), op({ id: "b", ms: T0 + 5 }), op({ kind: "nope", id: "c" })].map((x) => JSON.stringify(x));
+  fs.writeFileSync(path.join(dir, "remote", "act.jsonl"), [...ls, "{broken"].join("\n") + "\n");
+  assert.deepEqual(I.readRemoteAct(dir).map((x) => x.id), ["a", "b"]);
+  assert.deepEqual(I.readRemoteAct(path.join(dir, "missing")), []);
+});
+
+test("main.js keeps its own copy of remoteActPick and runs phone ops on load", () => {
+  assert.match(MAIN, /function remoteActPick\(/);
+  assert.match(MAIN, /this\.phoneActs\(cx\)/);
+});
+
+test("remoteActOp tpl: a template name with no space or @ and a non-blank task", () => {
+  assert.deepEqual(I.remoteActOp(op({ kind: "tpl", tpl: "web", task: "로그인 고치기" })), { id: `a-${T0}-1`, ms: T0, kind: "tpl", ch: "c1", tpl: "web", task: "로그인 고치기" });
+  assert.equal(I.remoteActOp(op({ kind: "tpl", tpl: "web", task: "  " })), null);
+  assert.equal(I.remoteActOp(op({ kind: "tpl", tpl: "a b", task: "x" })), null);
+  assert.equal(I.remoteActOp(op({ kind: "tpl", tpl: "@web", task: "x" })), null);
+  assert.equal(I.remoteActOp(op({ kind: "tpl", tpl: "web", task: "x".repeat(4001) })), null);
+  assert.match(MAIN, /o\.kind === "tpl"/);
+});

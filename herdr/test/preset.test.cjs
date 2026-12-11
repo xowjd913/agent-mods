@@ -27,7 +27,8 @@ const load = (o) => P.loadProfile(envOf(o));
 
 test("자동 판별: 프로필 파일이 없으면 arrange 스크립트가 있을 때 po, 없을 때 none", () => {
   assert.equal(load({ script: true }).preset, "po");
-  assert.equal(load({ script: false }).preset, "none");
+  assert.equal(load({ script: false }).preset, "po", "no file, no script: the bundled rules (#297)");
+  assert.equal(load({ script: false, profile: { preset: "none" } }).preset, "none");
 });
 
 test("자동 판별: preset 키 없는 프로필 파일은 예전처럼 po 기본값 위에 덮는다(스크립트가 없어도)", () => {
@@ -58,7 +59,7 @@ test("po preset은 지금의 기본 프로필과 같다: 이름·라벨·허브 
 });
 
 test("none preset: 에이전트 이름·허브·접두어 규칙이 하나도 없다", () => {
-  const p = load({ script: false });
+  const p = load({ script: false, profile: { preset: "none" } });
   assert.equal(p.agentName.test("lead-demo"), false);
   assert.equal(p.agentName.test(""), false);
   assert.equal(p.agentRole, "");
@@ -110,7 +111,7 @@ test("namesOf: po 기본값은 데스크 사본(DEFAULT_NAMES)과 같고 none은
 
 // ---- none일 때 모드 도우미 ----
 
-const NONE = () => P.namesOf(load({ script: false }));
+const NONE = () => P.namesOf(load({ script: false, profile: { preset: "none" } }));
 test("inbox.cjs: none이면 리더도 허브도 알아보지 못하고, 기본값으로 되돌리면 그대로다", () => {
   I.setNames(NONE());
   try {

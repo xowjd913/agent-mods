@@ -64,24 +64,33 @@ Claude 계정을 여럿 쓰는 사람을 위한 칸입니다. GitHub 칸과 따�
 - **새 세션에 사용**: 줄 앞의 동그라미로 고릅니다. 지금 돌고 있는 세션은 그대로이고, **새로 여는 세션부터** 적용됩니다. `기본 계정`을 고르면 `CLAUDE_CONFIG_DIR`를 정하지 않은 평소 상태입니다. 아직 로그인되지 않은 계정을 고르면 "새 세션이 로그인 화면에서 멈출 수 있습니다"라는 경고를 함께 보여 줍니다.
 - **계정 추가…**:
   0. `계정 추가…`를 누르면 이름 칸이 **Claude 계정 제목 바로 아래**(계정 줄보다 위)에 열리고 글자 입력이 그 칸으로 갑니다. 진행 중에는 버튼이 `추가 중…`·`로그인 중…`으로 바뀌어 꺼진 이유를 알려 주고, `취소`나 로그인이 끝나면 다시 켜집니다. 확인·로그인 카드도 같은 자리에 뜹니다(목록 맨 끝에 열려 스크롤 밖에 숨던 문제, #126).
-  1. 이름(예: 회사, 개인)을 적고 `추가`를 누릅니다. `~/.claude-accounts/<id>` 폴더를 만들고(권한 0700), `CLAUDE.md`·`settings.json`·`skills`·`hooks`·`plugins`·`output-styles`·`keybindings.json`·`my-mods`·`dev-mods`·`po-slack-webhook`을 `~/.claude`에서 링크해 둡니다(없는 것은 건너뜀). `.claude.json`·`projects`·`sessions`·캐시·`usage-limits.json`은 공유하지 않습니다.
+  1. 이름(예: 회사, 개인)을 적고 `추가`를 누릅니다. `~/.claude-accounts/<id>` 폴더를 만들고(권한 0700), `CLAUDE.md`·`settings.json`·`skills`·`hooks`·`plugins`·`output-styles`·`themes`·`keybindings.json`·`my-mods`·`dev-mods`·`po-slack-webhook`을 `~/.claude`에서 링크해 둡니다(없는 것은 건너뜀). `.claude.json`·`projects`·`sessions`·캐시·`usage-limits.json`은 공유하지 않습니다.
   2. 백그라운드 터미널에서 `claude auth login --claudeai`가 돕니다. 로그인 주소가 보이면 `주소 복사`를 누르고 **시크릿 창(Cmd+Shift+N, Windows는 Ctrl+Shift+N)에서** 엽니다. 기본 브라우저 창은 이미 다른 계정으로 로그인돼 있을 수 있기 때문입니다.
   3. 끝나면 `성공`·`실패`를 보여 줍니다. `그만두기`로 멈출 수 있고, 15분이 지나면 저절로 멈춥니다.
   4. 새 계정이 기본 계정이나 이미 등록한 계정과 같은 계정이면 `이미 등록된 계정과 같음`이라고만 알립니다. 같은 계정인지 확인하려고 계정 ID를 읽어 해시로만 비교합니다. 저장하거나 보여 주지 않습니다(각 폴더의 `.claude.json`에서 `oauthAccount.accountUuid` 한 칸만 메모리에서 읽고 바로 해시하며, 다른 값은 읽지 않습니다).
 - **로그아웃…**: 그 계정 폴더로 `claude auth logout`을 실행합니다. 눌러야 합니다.
 - **목록에서 빼기…**: 목록에서만 뺍니다. 폴더(`~/.claude-accounts/<id>`)는 지우지 않습니다. 로그인 중인 계정은 뺄 수 없습니다.
-- 사용량 위치가 계정마다 다릅니다. 그 폴더의 `usage-limits.json`이 있고 10분 안에 갱신됐을 때만 보입니다.
+- 사용량 위치가 계정마다 다릅니다. 그 폴더의 `usage-limits.json`이 있고 10분 안에 갱신됐을 때만 보입니다. 사용률 기록기(`usage-writer.cjs`)는 상태 줄이 도는 세션의 `CLAUDE_CONFIG_DIR`(없으면 `~/.claude`) 아래 `usage-limits.json`에 쓰므로, 계정마다 따로 쓰이고 서로 덮어쓰지 않습니다.
+- **Claude 계정 규칙**: 목록 아래 `Claude 계정 규칙` 칸에서 폴더나 저장소마다 새 세션이 쓸 계정을 정합니다. 대상 칸에 폴더 경로(`/`, `~`, 드라이브 글자로 시작) 또는 `owner`·`owner/repo`를 적고, 계정(또는 `기본 계정`)을 골라 `추가`를 누릅니다. 같은 대상에 다시 추가하면 계정만 바뀝니다. `✕`로 지웁니다. 맞는 규칙이 없으면 위의 `새 세션에 사용` 계정을 씁니다.
+  - **우선순위**: (1) 경로 규칙 중 가장 긴 접두사(구분자 경계에서만 맞습니다: `/a/b` 규칙은 `/a/bc`에 맞지 않습니다), (2) `owner/repo` 저장소 규칙, (3) `owner` 저장소 규칙, (4) `새 세션에 사용` 계정. 경로는 `~`를 풀고 실제 경로로 바꿔 비교하며 macOS·Windows에서는 대소문자를 가리지 않습니다. 저장소는 폴더의 `git config remote.origin.url`(https, ssh, `git@별칭:owner/repo` 모두, 대소문자 무시, 네트워크 없음)으로 알아냅니다.
+  - 목록에 없는 계정을 가리키는 규칙은 건너뜁니다. 계정을 목록에서 빼면 그 계정의 규칙도 함께 지워집니다. 규칙의 계정이 `기본 계정`이면 `CLAUDE_CONFIG_DIR`를 정하지 않습니다.
+  - 명령줄: `node claude-account.cjs rule add (--path <경로> | --repo <owner[/repo]>) --account <id|default>`, `rule remove (--path|--repo)`, `resolve --cwd <경로>`(JSON 한 줄: `{ok,matched,source:"rule"|"selected",rule,id,dir,label}`, `dir`이 null이면 기본 계정이라 `CLAUDE_CONFIG_DIR`를 정하지 않음), `list`(`rules` 포함).
+- **공통 설정 연결(`sync`)**: 설치 명령(`install.sh`·`install.ps1`)이 mods 를 설치할 때마다, 등록된 모든 계정 폴더에 공통 설정 링크가 있는지 확인해 빠진 것을 만듭니다(`node claude-account.cjs sync` 로 따로 실행해도 됩니다. 결과: `{ok, accounts:[{id,linked,diverged,missing}]}`). 계정 폴더에 이미 진짜 파일·폴더가 있거나 다른 곳을 가리키는 링크는 덮어쓰지 않고 `diverged`로 알립니다(Claude Code가 `settings.json`을 일반 파일로 다시 쓰는 경우 등). 끊어진 링크는 `~/.claude`를 가리키던 것만 고칩니다. 설치가 끝나면 "Claude 계정 폴더 N개에 공통 설정을 연결했습니다" 한 줄을 보여 주고, 연결에 실패해도 설치는 실패하지 않습니다.
 - 한도에 닿아도 계정을 **저절로 바꾸지 않습니다**. 바꾸는 것은 항상 위의 `새 세션에 사용`입니다.
 - Windows에서는 폴더 링크가 막혀 있으면 폴더는 정션, 파일은 복사로 대신합니다(복사한 파일은 `~/.claude` 쪽을 고쳐도 따라가지 않습니다). Windows에서는 Claude 계정의 `새 세션에 사용`, `계정 추가`, `로그인`을 막고 "Windows에서는 아직 지원하지 않습니다(이슈 #121 후속)"라고 안내합니다(기본 계정으로 되돌리기만 됩니다). 예약 실행도 Windows에서는 고른 계정을 적용하지 않고, 적용하지 못했다는 경고를 기록에 남깁니다.
 
-계정 정보는 `~/.herdr-inbox/claude-accounts.json`(`{accounts:[{id,label,dir}], selected}`)에 이름·폴더·선택만 저장합니다. 토큰, 이메일, 계정 ID와 그 해시는 저장하지 않습니다. 로그인 중에만 `~/.herdr-inbox/claude-login.json`(권한 0600)에 로그인 주소와 진행 상태를 두고, 로그인이 끝나거나 취소되면 지웁니다.
+계정 정보는 `~/.herdr-inbox/claude-accounts.json`(`{accounts:[{id,label,dir}], selected, rules:[{path|repo, account}]}`)에 이름·폴더·선택만 저장합니다. 토큰, 이메일, 계정 ID와 그 해시는 저장하지 않습니다. 로그인 중에만 `~/.herdr-inbox/claude-login.json`(권한 0600)에 로그인 주소와 진행 상태를 두고, 로그인이 끝나거나 취소되면 지웁니다.
 
 **어디에 적용되나요**
 
 - **새 팀원**: `herdr-team.sh spawn`은 부르는 리더 자신의 `CLAUDE_CONFIG_DIR`가 있으면 그것을, 없으면 책상에서 고른 계정을 따릅니다(agent-playbook 쪽 변경, 별도 PR). 리더의 값은 한 글자도 바꾸지 않고 그대로 넘깁니다(macOS 키체인 이름이 그 문자열로 정해지기 때문입니다). 규칙은 이 패치 한 곳에만 있고, 값이 `~/.claude-accounts/<id>` 꼴이 아니거나 `..`이 들어 있거나 선택 파일을 읽지 못하면 기본 계정으로 시작하며 "계정 선택을 읽지 못해 기본 계정으로 시작합니다"를 한 줄 출력합니다. 예약 실행도 같은 이유로 기록의 메모에 같은 줄을 남깁니다.
-- **스케줄**: 새로 시작하는 claude 스케줄 세션은 책상에서 고른 계정으로 시작합니다.
-- **받은 글 카드**: `이 세션 계정: 회사`처럼 그 세션의 계정을 보여 줍니다(기본은 `기본`). 알 수 없는 폴더는 폴더 이름만 보여 줍니다.
-- **아직 따라가지 않는 것**: 손으로 시작한 PO·claude는 `CLAUDE_CONFIG_DIR`를 직접 주지 않으면 기본 계정을 씁니다. 받은 글의 사용률 줄, `usage-status`, `leader-tabs`, `work`의 `collect.cjs`는 아직 `~/.claude`만 읽습니다.
+- **스케줄**: 새로 시작하는 claude 스케줄 세션은 그 세션을 여는 폴더에 맞는 규칙의 계정으로, 맞는 규칙이 없으면 책상에서 고른 계정으로 시작합니다.
+- **PO 다시 켜기 버튼**: 받은 글의 `Claude 새로 시작`·`새 세션 시작`·`새 스페이스`는 그 폴더에 `resolve --cwd`를 물어 같은 규칙의 계정으로 PO를 시작합니다(`Claude 새로 시작`은 `CLAUDE_CONFIG_DIR='<폴더>' claude`, 나머지 둘은 실행 인자 `env CLAUDE_CONFIG_DIR=<폴더> claude …`). 폴더가 `~/.claude-accounts/<id>` 꼴이 아니거나 찾기에 실패하면 기본 계정입니다. `PO 새로 시작`(`/clear`)은 같은 프로세스라 계정이 바뀌지 않습니다.
+- **받은 글 카드**: `이 세션 계정: 회사`처럼 그 세션의 계정을 보여 줍니다(기본은 `기본 계정`). 알 수 없는 폴더는 폴더 이름만 보여 줍니다.
+- **받은 글 사용률 줄**: 고른 PO의 계정을 `PO 계정: 개인`으로 붙이고, 계정을 더했으면 `기본 5h 2%·7d 25% | 개인 5h 4%·7d 10%`처럼 모든 계정의 사용률을 한 칸씩 보여 줍니다(고른 PO의 계정을 강조). 숫자가 없는 계정은 `로그인 필요`(이 패널의 로그인 캐시 기준) 또는 `사용률 없음`입니다.
+- **아래 상태 줄(`usage-status`)**: 계정을 더했으면 막대 없이 숫자만 같은 모양으로 보여 주고, 새 세션에 쓰는 계정을 강조합니다.
+- **작업별 묶음(`agent-groups`)**: PO·리더·팀원 행의 이름 뒤에 그 세션의 계정을 흐린 작은 글자로 붙입니다(좁은 줄과 모를 때는 숨김).
+- **아직 따라가지 않는 것**: 손으로 시작한 PO·claude(받은 글 버튼 밖)는 `CLAUDE_CONFIG_DIR`를 직접 주지 않으면 기본 계정을 씁니다. `leader-tabs`, `work`의 `collect.cjs`는 아직 `~/.claude`(기본 계정)만 읽습니다.
 
 ### 규칙
 

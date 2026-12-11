@@ -65,7 +65,7 @@ test("설정 창은 키 하나, 제목 줄·칸 목록·내용 블록으로 이�
   // 블록 안의 settingsWindow를 꺼내 쓴다.
   const code = block(SRC.settings).replace(/^\/\/.*$/gm, "");
   const settingsWindow = new Function(`${code}\nreturn settingsWindow;`)();
-  for (const [section, body] of [["accounts", { mod: "gh-accounts" }], ["github", { mod: "gh-accounts" }], ["mods", { mod: "settings", props: { part: "mods" } }], ["rules", { mod: "settings", props: { part: "rules" } }], ["fontsize", { mod: "settings", props: { part: "fontsize" } }], ["nope", { mod: "gh-accounts" }], [undefined, { mod: "gh-accounts" }]]) {
+  for (const [section, body] of [["accounts", { mod: "gh-accounts" }], ["github", { mod: "gh-accounts" }], ["mods", { mod: "settings", props: { part: "mods" } }], ["rules", { mod: "settings", props: { part: "rules" } }], ["fontsize", { mod: "settings", props: { part: "fontsize" } }], ["resources", { mod: "settings", props: { part: "resources" } }], ["nope", { mod: "gh-accounts" }], [undefined, { mod: "gh-accounts" }]]) {
     const w = settingsWindow(section);
     assert.equal(w.kind, "window");
     assert.equal(w.key, "settings");
@@ -89,10 +89,10 @@ test("제목 줄의 닫기는 이 창의 overlay로 closeOverlay를 부른다", 
   assert.deepEqual(h.closed, ["ov-1"]);
 });
 
-test("칸 목록: 계정·모드·규칙·UI 모드 글자 크기가 모두 눌러지고 준비 중인 칸은 없다. Claude 계정 줄은 없다(계정 칸에 들어 있다)", () => {
+test("칸 목록: 계정·모드·규칙·대화 글자 크기·리소스 모니터가 모두 눌러지고 준비 중인 칸은 없다. Claude 계정 줄은 없다(계정 칸에 들어 있다)", () => {
   const { h } = make("nav", { section: "accounts" });
-  assert.deepEqual(Object.keys(h.clicks).sort(), ["settings-nav-accounts", "settings-nav-fontsize", "settings-nav-mods", "settings-nav-rules"]);
-  for (const s of ["규칙", "UI 모드 글자 크기", "계정", "모드"]) assert.ok(h.texts.includes(s), s);
+  assert.deepEqual(Object.keys(h.clicks).sort(), ["settings-nav-accounts", "settings-nav-fontsize", "settings-nav-mods", "settings-nav-resources", "settings-nav-rules"]);
+  for (const s of ["규칙", "대화 글자 크기", "계정", "모드", "리소스 모니터"]) assert.ok(h.texts.includes(s), s);
   assert.ok(!h.texts.includes("Claude 계정"));
   assert.equal(h.texts.filter((x) => x === "준비 중").length, 0);
   const sections = new Function(`${SRC.settings.match(/const SECTIONS = \[[\s\S]*?\n\];/)[0]}\nreturn SECTIONS;`)();
@@ -162,6 +162,12 @@ async function mods(over = {}, extra = REMOTE("main")) {
   return { h, v, c };
 }
 const tick = () => new Promise((r) => setTimeout(r, 5));
+// 원격 실행의 exec 인자: 셸 조각(a[3])에 브랜치·설치기 인자를 넘긴다. 조각은 curl을 sh에 바로 잇지 않는다.
+const remoteArgs = (a, ref, flag, list) => {
+  assert.deepEqual([...a.slice(0, 3), ...a.slice(4)], ["HERDR_APP_HOME=/app", "sh", "-c", "sh", ref, flag, list]);
+  assert.ok(!/\|\s*sh\b/.test(a[3]), "curl | sh 가 아니다");
+  assert.ok(a[3].includes(`${RAW("$ref")}/install.sh`) && a[3].includes(`${RAW()}/install.sh`), "기록된 브랜치를 먼저, 못 받으면 main");
+};
 const ask = (h, v, c, id) => { h.clicks[id]({}, c); h.texts.length = 0; v.render(c); };
 
 test("모드 칸: 모드 폴더의 mod.json 유무로 설치 여부를 보여 주고, 설정 창이 기대는 모드에만 제거 버튼이 없다", async () => {
@@ -182,21 +188,48 @@ test("모드 칸: 모드 폴더의 mod.json 유무로 설치 여부를 보여 �
   assert.deepEqual(h.execs, []);
 });
 
-test("다른 설치된 모드가 쓰는 모드는 제거 버튼 대신 먼저 지울 모드를 알려 준다", async () => {
+test("다른 설치된 모드가 쓰는 모드도 제거 버튼이 있고, 확인에서 쓰는 모드까지 함께 지운다고 알린 뒤 한 번에 지운다", async () => {
   const extra = { ...REMOTE("main"), "/app/mods/prs/mod.json": "{}", "/app/mods/schedules/mod.json": "{}", "/app/mods/wt-menu/mod.json": "{}" };
-  const { h, v } = await mods({}, extra);
-  assert.ok(!h.clicks["mod-remove-work"] && !h.clicks["mod-remove-wt-menu"], "prs가 남아 있으면 work·wt-menu는 못 지운다");
-  assert.ok(h.texts.some((x) => x.startsWith("prs 모드를 먼저 지우세요")), "work 줄");
-  assert.ok(h.texts.some((x) => x.startsWith("work, prs 모드를 먼저 지우세요")), "wt-menu 줄은 쓰는 모드를 모두 적는다");
-  assert.ok(h.clicks["mod-remove-prs"] && h.clicks["mod-remove-schedules"], "아무도 쓰지 않는 prs·schedules는 지울 수 있다");
+  const { h, v, c } = await mods({}, extra);
+  assert.ok(h.clicks["mod-remove-work"] && h.clicks["mod-remove-wt-menu"] && h.clicks["mod-remove-prs"]);
+  assert.ok(!h.texts.some((x) => x.includes("먼저 지우세요")));
+  ask(h, v, c, "mod-remove-work");
+  assert.ok(h.texts.includes("work을(를) 지우면 이 모드를 쓰는 prs도 함께 지웁니다. 함께 제거할까요? (설치기 출처: 원격 main)"));
+  assert.ok(h.texts.includes("함께 제거"));
   assert.deepEqual(h.execs, []);
-  // prs를 지우고 나면 work가 풀린다
-  delete h.files["/app/mods/prs/mod.json"];
-  v.load({ notify() {} });
+  h.clicks["mod-remove-no-work"]({}, c);
+  ask(h, v, c, "mod-remove-wt-menu");
+  assert.ok(h.texts.some((x) => x.startsWith("wt-menu을(를) 지우면 이 모드를 쓰는 work, prs도 함께 지웁니다.")), "쓰는 모드를 모두 적는다");
+  for (const m of ["wt-menu", "work", "prs"]) delete h.files[`/app/mods/${m}/mod.json`]; // 설치기가 지운 것처럼
+  h.clicks["mod-remove-yes-wt-menu"]({}, c);
   await tick();
-  h.texts.length = 0; v.render(cx());
-  assert.ok(h.clicks["mod-remove-work"]);
-  assert.ok(h.texts.some((x) => x.startsWith("work 모드를 먼저 지우세요")), "wt-menu는 work가 남아 있어 아직 막힌다");
+  assert.equal(h.execs.length, 1, "설치기는 한 번만 돈다");
+  remoteArgs(h.execs[0].a, "main", "--remove", "wt-menu,work,prs");
+  assert.equal(v.result["wt-menu"].ok, true);
+  assert.match(v.result["wt-menu"].text, /^제거했습니다\(wt-menu, work, prs\)\. 적용하려면 Herdr를 다시 시작하세요/);
+});
+
+test("함께 지우기에서 끝난 뒤 하나라도 남으면 남은 모드를 적고 제거했다고 하지 않는다", async () => {
+  const { h, v, c } = await mods({}, { ...REMOTE("main"), "/app/mods/prs/mod.json": "{}" });
+  delete h.files["/app/mods/work/mod.json"];
+  v.run(c, "remove", "work", ["work", "prs"]);
+  await tick();
+  assert.equal(v.result.work.ok, false);
+  assert.match(v.result.work.text, /^제거되지 않았습니다: prs이\(가\) 그대로 있습니다/);
+});
+
+test("지울 수 없는 모드(KEEP)가 쓰는 모드는 막고 그 모드 이름을 까닭에 적는다", () => {
+  // 지금 deps에서는 KEEP 모드가 KEEP 아닌 모드를 쓰지 않으므로, 같은 함수를 가짜 deps로 돌려 본다.
+  const code = ["usersOf", "removePlan"].map((n) => SRC.settings.match(new RegExp(`const ${n} = [\\s\\S]*?\\n\\};`))[0]).join("\n");
+  const plan = new Function("MODS", "DEPS", "KEEP", `${code}\nreturn removePlan;`)(
+    ["tabs-mine", "lib", "extra", "app"].map((name) => ({ name })),
+    { "tabs-mine": ["lib"], app: ["extra"] },
+    { "tabs-mine": "설정 창을 여는 버튼이 여기 있습니다" },
+  );
+  const installed = { "tabs-mine": true, lib: true, extra: true, app: true };
+  assert.deepEqual(plan("lib", installed), { users: ["tabs-mine"], keep: "tabs-mine이(가) 이 모드를 씁니다. 설정 창을 여는 버튼이 여기 있습니다" });
+  assert.deepEqual(plan("extra", installed), { users: ["app"], keep: null });
+  assert.deepEqual(plan("tabs-mine", installed), { users: [], keep: "설정 창을 여는 버튼이 여기 있습니다" });
 });
 
 test("settings와 gh-accounts도 설치돼 있으면 제거할 수 없고 까닭을 보여 준다", async () => {
@@ -232,15 +265,17 @@ test("종료 코드 0에 한국어 줄이 깨져도 mod.json이 남아 있으면
   v.run(c, "remove", "work");
   await tick();
   assert.equal(v.result.work.ok, false);
-  assert.match(v.result.work.text, /^제거되지 않았습니다/);
+  assert.match(v.result.work.text, /^제거되지 않았습니다: work이\(가\) 그대로 있습니다/);
+  assert.ok(!v.result.work.text.includes("쓰는 모드"), "까닭을 짐작하지 않는다");
 });
 
-test("제거할 수 없는 모드와 다른 모드가 쓰는 모드에는 제거 명령 복사 버튼을 주지 않는다", async () => {
-  const { h } = await mods({}, { "/app/mods/settings/mod.json": "{}", "/app/mods/prs/mod.json": "{}" });
+test("제거할 수 없는 모드에는 제거 명령 복사 버튼을 주지 않고, 다른 모드가 쓰는 모드는 함께 지우는 명령을 복사한다", async () => {
+  const { h, c } = await mods({}, { "/app/mods/settings/mod.json": "{}", "/app/mods/prs/mod.json": "{}" });
   assert.ok(!h.clicks["mod-copy-tabs-mine"]); // 제거 불가
   assert.ok(!h.clicks["mod-copy-settings"]); // 제거 불가
-  assert.ok(!h.clicks["mod-copy-work"]); // prs가 씀
   assert.ok(h.clicks["mod-copy-prs"] && h.clicks["mod-copy-inbox"]);
+  h.clicks["mod-copy-work"]({}, c); // prs가 써서 함께 지운다
+  assert.deepEqual(c.clip, [`curl -fsSL ${RAW()}/install.sh | sh -s -- --remove work,prs`]);
 });
 
 test("막힘이 아닌 다른 종료 코드 2(잘못된 인자 등)는 기존처럼 실패로 보여 준다", async () => {
@@ -267,7 +302,7 @@ test("제거는 확인을 한 번 거친 뒤에야 설치기를 돌리고, 취�
   await tick();
   assert.equal(h.execs.length, 1);
   assert.equal(h.execs[0].c, "env");
-  assert.deepEqual(h.execs[0].a, ["HERDR_APP_HOME=/app", "AGENT_MODS_REF=main", "sh", "-c", `curl -fsSL ${RAW()}/install.sh | sh -s -- --remove inbox`]);
+  remoteArgs(h.execs[0].a, "main", "--remove", "inbox");
   assert.equal(h.shared["settings.busy"], null);
   assert.equal(v.result.inbox.ok, true);
   assert.match(v.result.inbox.text, /다시 시작/);
@@ -284,7 +319,7 @@ test("설치는 설치된 모드 전체를 출처에서 다시 복사한다고 �
   assert.equal(h.shared["settings.busy"].action, "add");
   v.run(c, "add", "path-menu"); // 도는 중에는 무시
   assert.equal(h.execs.length, 1);
-  assert.deepEqual(h.execs[0].a.slice(-1), [`curl -fsSL ${RAW()}/install.sh | sh -s -- --add usage-status`]);
+  remoteArgs(h.execs[0].a, "main", "--add", "usage-status");
   h.texts.length = 0; v.render(c);
   assert.ok(h.texts.includes("설치하는 중…"));
   release(); await tick();
@@ -292,12 +327,46 @@ test("설치는 설치된 모드 전체를 출처에서 다시 복사한다고 �
   assert.equal(v.result["usage-status"].ok, true);
 });
 
-test("원격 출처는 기록된 브랜치의 주소와 AGENT_MODS_REF로 돌리고 main을 못 박지 않는다", async () => {
+test("원격 출처는 기록된 브랜치를 먼저 받아 돌린다(main은 그 브랜치를 못 받았을 때만)", async () => {
   const { h, v, c } = await mods({}, REMOTE("feature/126-settings"));
   v.run(c, "add", "usage-status");
   await tick();
-  assert.deepEqual(h.execs[0].a, ["HERDR_APP_HOME=/app", "AGENT_MODS_REF=feature/126-settings", "sh", "-c", `curl -fsSL ${RAW("feature/126-settings")}/install.sh | sh -s -- --add usage-status`]);
-  assert.ok(!h.execs[0].a.join(" ").includes("/main/"));
+  remoteArgs(h.execs[0].a, "feature/126-settings", "--add", "usage-status");
+  assert.equal(v.result["usage-status"].text.includes("main에서"), false, "받았으면 main 이야기를 하지 않는다");
+});
+
+test("기록된 브랜치를 못 받아 main에서 돌렸으면(제거·설치) 성공으로 보이고 그 까닭을 알린다", async () => {
+  const fell = { code: 0, stdout: "[installer] fallback-main feature/gone\n모드 제거: /app/mods/inbox", stderr: "curl: (22) The requested URL returned error: 404" };
+  for (const [action, name] of [["remove", "inbox"], ["add", "usage-status"]]) {
+    const { h, v, c } = await mods({ execResult: fell }, REMOTE("feature/gone"));
+    delete h.files["/app/mods/inbox/mod.json"];
+    v.run(c, action, name);
+    await tick();
+    remoteArgs(h.execs[0].a, "feature/gone", `--${action}`, name);
+    assert.equal(v.result[name].ok, true, action);
+    assert.match(v.result[name].text, /feature\/gone 브랜치를 받지 못해 main에서 돌렸습니다/, action);
+    assert.ok(!v.result[name].text.includes("[installer]"), "표시 줄은 보이지 않는다");
+  }
+});
+
+test("브랜치와 main을 모두 못 받으면 내려받지 못했다고 마지막 줄과 함께 알린다(막힘이나 남음으로 오해하지 않는다)", async () => {
+  const r = { code: 3, stdout: "[installer] download-failed feature/gone", stderr: "curl: (22) The requested URL returned error: 404\ncurl: (6) Could not resolve host" };
+  const { v, c } = await mods({ execResult: r }, REMOTE("feature/gone"));
+  v.run(c, "remove", "work");
+  await tick();
+  assert.equal(v.result.work.ok, false);
+  assert.equal(v.result.work.text, "설치기를 내려받지 못했습니다(feature/gone 브랜치와 main 모두). 네트워크를 확인하세요: curl: (6) Could not resolve host");
+  // main 출처면 main만 말한다. 설치기가 저장소 압축 파일을 못 받고 0으로 끝나도 같은 까닭이다.
+  const main = await mods({ execResult: { code: 3, stdout: "[installer] download-failed main", stderr: "" } });
+  main.v.run(main.c, "remove", "inbox");
+  await tick();
+  assert.match(main.v.result.inbox.text, /^설치기를 내려받지 못했습니다\(main 브랜치\)/);
+  const archive = await mods({ execResult: { code: 0, stdout: "내려받는 중: x (dev)\n저장소를 내려받지 못했습니다. 네트워크를 확인한 뒤 다시 실행하세요.", stderr: "" } }, REMOTE("dev"));
+  delete archive.h.files["/app/mods/inbox/mod.json"];
+  archive.v.run(archive.c, "remove", "inbox");
+  await tick();
+  assert.equal(archive.v.result.inbox.ok, false);
+  assert.match(archive.v.result.inbox.text, /^설치기를 내려받지 못했습니다\(dev 브랜치의 저장소\)/);
 });
 
 test("복제본 출처는 그 폴더의 install.sh를 직접 돌린다(내려받지 않는다)", async () => {
@@ -310,10 +379,25 @@ test("복제본 출처는 그 폴더의 install.sh를 직접 돌린다(내려받
   assert.ok(h.texts.some((x) => x.includes("설치 출처: 로컬 /Users/me/agent-mods/herdr")));
 });
 
-test("출처 기록이 없거나 복제본이 사라졌거나 깨졌으면 직접 돌리지 않고 명령 복사만 보여 준다", async () => {
+test("복제본 폴더가 없어졌으면 원격 main에서 돌려 설치·제거하고, 그렇게 했다고 알린다", async () => {
+  const { h, v, c } = await mods({}, { "/app/mods/settings/.source.json": JSON.stringify({ kind: "local", dir: "/gone/herdr" }) });
+  assert.equal(v.source.kind, "gone");
+  assert.ok(h.texts.some((x) => x.includes("설치 출처 폴더(/gone/herdr)가 없어져 원격 main 브랜치에서 돌립니다")));
+  assert.ok(h.clicks["mod-remove-inbox"] && h.clicks["mod-add-usage-status"]);
+  assert.ok(!h.clicks["mod-copy-inbox"]);
+  ask(h, v, c, "mod-remove-inbox");
+  assert.ok(h.texts.some((x) => x.includes("설치기 출처: 원격 main")));
+  delete h.files["/app/mods/inbox/mod.json"];
+  h.clicks["mod-remove-yes-inbox"]({}, c);
+  await tick();
+  remoteArgs(h.execs[0].a, "main", "--remove", "inbox");
+  assert.equal(v.result.inbox.ok, true);
+  assert.match(v.result.inbox.text, /출처 폴더가 없어 main에서 돌렸습니다/);
+});
+
+test("출처 기록이 없거나 깨졌으면 직접 돌리지 않고 명령 복사만 보여 준다", async () => {
   const cases = [
     ["기록 없음", {}, /기록\(\.source\.json\)이 없어/],
-    ["복제본 사라짐", { "/app/mods/settings/.source.json": JSON.stringify({ kind: "local", dir: "/gone/herdr" }) }, /설치 스크립트가 없어/],
     ["깨진 JSON", { "/app/mods/settings/.source.json": "{oops" }, /기록\(\.source\.json\)이 없어/],
     ["위험한 브랜치", REMOTE("main; rm -rf ~"), /기록\(\.source\.json\)이 없어/],
   ];
@@ -389,16 +473,60 @@ test("Windows에서는 PowerShell로 같은 출처의 설치기를 돌린다", a
   await tick();
   assert.equal(remote.h.execs[0].c, "powershell.exe");
   assert.deepEqual(remote.h.execs[0].a.slice(0, 2), ["-NoProfile", "-Command"]);
-  assert.equal(remote.h.execs[0].a[2], `$env:HERDR_APP_HOME='/app'; $env:AGENT_MODS_REF='feature/x'; & ([scriptblock]::Create((irm ${RAW("feature/x")}/install.ps1))) -Remove inbox`);
+  const ps = remote.h.execs[0].a[2];
+  assert.ok(ps.startsWith("$env:HERDR_APP_HOME='/app'; $ref='feature/x'; $u='https://raw.githubusercontent.com/xowjd913/agent-mods'; "));
+  // 기록된 브랜치를 먼저 irm으로 받고, 못 받으면 main, 둘 다 못 받으면 3으로 끝낸다. 실제로 쓴 브랜치를 AGENT_MODS_REF로 넘긴다.
+  const first = ps.indexOf(`irm "$u/$ref/herdr/install.ps1" -ErrorAction Stop`), second = ps.indexOf(`irm "$u/main/herdr/install.ps1" -ErrorAction Stop`);
+  assert.ok(first > 0 && second > first);
+  assert.ok(ps.includes(`Write-Output "[installer] fallback-main $ref"; $ref = 'main'`) && ps.includes(`Write-Output "[installer] download-failed $ref"; Write-Output $e; exit 3`));
+  assert.ok(ps.endsWith(`$env:AGENT_MODS_REF=$ref; & ([scriptblock]::Create($s)) -Remove 'inbox'`));
+  const many = await mods({ platform: "windows" }, REMOTE("feature/x"));
+  many.v.run(many.c, "remove", "work", ["work", "prs"]);
+  await tick();
+  assert.ok(many.h.execs[0].a[2].endsWith(`-Remove 'work','prs'`), "여러 모드는 배열로 넘긴다");
   const local = await mods({ platform: "windows" }, LOCAL("C:\\src\\herdr"));
   local.v.run(local.c, "add", "usage-status");
   await tick();
-  assert.deepEqual(local.h.execs[0].a, ["-NoProfile", "-ExecutionPolicy", "Bypass", "-Command", `$env:HERDR_APP_HOME='/app'; & 'C:\\src\\herdr\\install.ps1' -Add usage-status`]);
+  assert.deepEqual(local.h.execs[0].a, ["-NoProfile", "-ExecutionPolicy", "Bypass", "-Command", `$env:HERDR_APP_HOME='/app'; & 'C:\\src\\herdr\\install.ps1' -Add 'usage-status'`]);
 });
 
-test("실행 경로에 main 브랜치를 못 박은 곳이 없다", () => {
-  const code = SRC.settings.match(/const REPO_RAW[\s\S]*?const setBusy/)[0];
-  assert.ok(!/\/main\/|"main"|'main'/.test(code.replace(/\/\/.*$/gm, "").replace(/const ref = src\?\.kind === "remote" \? src\.ref : "main";/, "")), "복사 안내의 main 한 줄 말고는 없다");
+test("원격 셸 조각을 실제로 돌리면 브랜치를 못 받을 때 main을 받아 돌리고, 둘 다 못 받으면 3으로 끝난다(curl | sh 아님)", { skip: process.platform === "win32" }, async () => {
+  const { h, v, c } = await mods({}, REMOTE("feature/gone"));
+  v.run(c, "remove", "work", ["work", "prs"]);
+  await tick();
+  const a = h.execs[0].a;
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "settings-fetch-"));
+  const log = path.join(dir, "curl.log");
+  // 가짜 curl: main 주소만 받아 지고(받은 설치기는 넘겨받은 브랜치와 인자를 찍는다), 나머지는 404로 끝난다. NO_MAIN이면 main도 못 받는다.
+  fs.writeFileSync(path.join(dir, "curl"), [
+    "#!/bin/sh",
+    `echo "$@" >> '${log}'`,
+    'url=""; out=""; while [ $# -gt 0 ]; do case "$1" in -o) out=$2; shift ;; http*) url=$1 ;; esac; shift; done',
+    'case "$url" in */main/herdr/install.sh) [ -z "$NO_MAIN" ] && { printf \'echo "ref=$AGENT_MODS_REF home=$HERDR_APP_HOME args=$*"\\n\' > "$out"; exit 0; } ;; esac',
+    'echo "curl: (22) The requested URL returned error: 404" >&2; exit 22',
+  ].join("\n"), { mode: 0o755 });
+  const env = { ...process.env, PATH: `${dir}:${process.env.PATH}` };
+  const ok = spawnSync("env", a, { env, encoding: "utf8" });
+  assert.equal(ok.status, 0, ok.stderr);
+  assert.equal(ok.stdout, "[installer] fallback-main feature/gone\nref=main home=/app args=--remove work,prs\n");
+  assert.match(ok.stderr, /404/);
+  const urls = fs.readFileSync(log, "utf8");
+  assert.ok(urls.indexOf("/feature/gone/herdr/install.sh") < urls.indexOf("/main/herdr/install.sh"), "기록된 브랜치를 먼저 받는다");
+  const bad = spawnSync("env", a, { env: { ...env, NO_MAIN: "1" }, encoding: "utf8" });
+  assert.equal(bad.status, 3);
+  assert.equal(bad.stdout, "[installer] download-failed feature/gone\n");
+  fs.rmSync(dir, { recursive: true, force: true });
+});
+
+test("실행 경로에서 main은 대신 쓰는 브랜치로만 나온다(복사 안내·출처 폴더 없음·받기 실패)", () => {
+  const code = SRC.settings.match(/const REPO_RAW[\s\S]*?const setBusy/)[0].replace(/^\s*\/\/.*$/gm, "");
+  const fallback = code.match(/const FETCH_SH[\s\S]*?\n\]\.join\("; "\);/)[0]; // 셸·PowerShell 조각: 브랜치를 못 받았을 때만 main
+  const rest = code.replace(fallback, "").split("\n").filter((l) => /\bmain\b/.test(l));
+  assert.deepEqual(rest.map((l) => l.trim()), [
+    'const sourceText = (src) => (src?.kind === "local" ? `로컬 ${src.dir}` : src?.kind === "remote" ? `원격 ${src.ref}` : src?.kind === "gone" ? "원격 main" : "알 수 없음");',
+    'const remoteRef = (src) => (src?.kind === "remote" ? src.ref : "main");',
+    'const ref = src?.kind === "remote" ? src.ref : "main";',
+  ]);
 });
 
 test("여백 칸은 비어 있는 배경만 그린다", () => {
@@ -459,15 +587,15 @@ const typed = (v, id, text) => v.ruleInputs[id].set_value(text);
 test("규칙 칸: 열면 프로필을 읽어 지금 쓰는 규칙·이유·파일을 보여 주고 이름 규칙을 공유값에 올린다", async () => {
   const { h, calls, file } = await rulesView(null);
   assert.deepEqual(calls, [["show"]]);
-  assert.ok(h.texts.includes("지금 쓰는 규칙: 규칙 없음"), h.texts.join("|"));
-  assert.ok(h.texts.some((x) => x.startsWith("이유: 프로필 파일이 없고")));
+  assert.ok(h.texts.includes("지금 쓰는 규칙: 리더·중재자 규칙"), h.texts.join("|"));
+  assert.ok(h.texts.some((x) => x.startsWith("이유: 프로필 파일과 팀 스크립트")));
   assert.ok(h.texts.some((x) => x.includes(file) && x.includes("없음")));
-  assert.equal(h.shared["inbox.names"].preset, "none");
+  assert.equal(h.shared["inbox.names"].preset, "po");
   assert.ok(["rules-save", "rules-preset-po", "rules-preset-none"].every((id) => h.clicks[id]), "저장과 규칙 고르기 버튼");
   assert.equal(h.clicks["rules-reset"], undefined, "파일이 없으면 되돌릴 것이 없다");
 });
 
-test("규칙 칸: PO 규칙을 골라 저장하면 도우미로 쓰고, 결과·재시작 안내를 보이고, 공유 이름 규칙과 바쁨 표시를 정리한다", async () => {
+test("규칙 칸: 리더·중재자 규칙을 골라 저장하면 도우미로 쓰고, 결과·재시작 안내를 보이고, 공유 이름 규칙과 바쁨 표시를 정리한다", async () => {
   const { h, v, c, file, calls } = await rulesView(null);
   h.clicks["rules-preset-po"]({}, c);
   assert.equal(v.ruleInputs["agent.name"].value(), "^lead-[a-z0-9_-]+$", "고른 규칙의 기본값으로 칸이 채워진다");
@@ -485,7 +613,7 @@ test("규칙 칸: PO 규칙을 골라 저장하면 도우미로 쓰고, 결과·
   assert.equal(h.shared["inbox.names"].strip, "^boss-");
   redraw(h, v, c);
   assert.ok(h.texts.some((x) => x.startsWith("저장했습니다") && x.includes("다시 시작")), h.texts.join("|"));
-  assert.ok(h.texts.includes("지금 쓰는 규칙: PO 규칙"));
+  assert.ok(h.texts.includes("지금 쓰는 규칙: 리더·중재자 규칙"));
   assert.ok(h.clicks["rules-reset"], "파일이 생겼으니 되돌리기가 보인다");
 });
 
@@ -555,15 +683,15 @@ test("tabs-mine은 아직 아무도 이름 규칙을 올리지 않았을 때만 
   assert.match(src, /import \{[^}]*\bsetShared\b[^}]*\} from "herdr"/);
 });
 
-// ---- UI 모드 글자 크기 칸(#126) ----
+// ---- 대화 글자 크기 칸(#126) ----
 const KEY = "settings.uiFontSize";
 const has = (h, re) => h.texts.some((x) => re.test(x));
 
-test("글자 크기 칸: 기본은 Herdr 글자 크기를 따르고, 지금 Herdr 크기와 UI 모드 크기를 보여 준다(직접 정하는 줄은 없다)", () => {
+test("글자 크기 칸: 기본은 Herdr 글자 크기를 따르고, 지금 Herdr 크기와 대화 크기를 보여 준다(직접 정하는 줄은 없다)", () => {
   const { h } = make("fontsize", {}, { settings: { font_size: 16 } });
-  assert.ok(h.texts.includes("UI 모드 글자 크기"));
-  assert.ok(h.texts.includes("Herdr 글자 크기 따르기") && h.texts.includes("UI 모드만 따로 정하기"));
-  assert.ok(has(h, /^UI 모드 글자 크기: 16px \(Herdr 글자 크기를 따르는 중\)$/), h.texts.join(" | "));
+  assert.ok(h.texts.includes("대화 글자 크기"));
+  assert.ok(h.texts.includes("Herdr 글자 크기 따르기") && h.texts.includes("대화만 따로 정하기"));
+  assert.ok(has(h, /^대화 글자 크기: 16px \(Herdr 글자 크기를 따르는 중\)$/), h.texts.join(" | "));
   assert.ok(h.texts.includes("지금 Herdr 글자 크기: 16px"));
   assert.ok(h.texts.includes("미리보기 (16px)"));
   assert.ok(has(h, /미리보기|리더 보고/));
@@ -574,7 +702,7 @@ test("글자 크기 칸: 기본은 Herdr 글자 크기를 따르고, 지금 Herd
 
 test("글자 크기 칸: 직접 정한 크기는 Herdr 값을 이기고, 거기서 -/+로 10~24px 안에서만 움직인다", () => {
   const { h, v, c } = make("fontsize", {}, { settings: { font_size: 16 }, shared: { [KEY]: 18 } });
-  assert.ok(has(h, /^UI 모드 글자 크기: 18px \(직접 정한 크기\)$/), h.texts.join(" | "));
+  assert.ok(has(h, /^대화 글자 크기: 18px \(직접 정한 크기\)$/), h.texts.join(" | "));
   assert.ok(h.texts.includes("지금 Herdr 글자 크기: 16px"));
   assert.ok(h.texts.includes("18px") && h.texts.includes("미리보기 (18px)"));
   h.clicks["font-plus"]({}, c);
@@ -615,7 +743,7 @@ test("글자 크기 칸: 정하기는 지금 크기로 시작하고(10~24로 맞
 test("글자 크기 칸: 잘못된 값은 무시한다(저장된 값이 깨졌으면 따르기로 본다, 입력은 받지 않는다)", () => {
   for (const bad of ["18", "x", 99, 9, 0, -3, NaN, {}, true]) {
     const { h } = make("fontsize", {}, { settings: { font_size: 20 }, shared: { [KEY]: bad } });
-    assert.ok(has(h, /^UI 모드 글자 크기: 20px \(Herdr 글자 크기를 따르는 중\)$/), `bad: ${JSON.stringify(bad)}`);
+    assert.ok(has(h, /^대화 글자 크기: 20px \(Herdr 글자 크기를 따르는 중\)$/), `bad: ${JSON.stringify(bad)}`);
     assert.equal(h.clicks["font-plus"], undefined);
   }
   const { h, v, c } = make("fontsize", {}, { shared: { [KEY]: 15 } });
@@ -630,7 +758,7 @@ test("글자 크기 칸: 잘못된 값은 무시한다(저장된 값이 깨졌�
 test("글자 크기 칸: Herdr 글자 크기를 못 읽어도 그린다(알 수 없음, 13px 기준)", () => {
   const { h } = make("fontsize", {}, { settings: "boom" });
   assert.ok(h.texts.includes("지금 Herdr 글자 크기: 알 수 없음"));
-  assert.ok(has(h, /^UI 모드 글자 크기: 13px/));
+  assert.ok(has(h, /^대화 글자 크기: 13px/));
 });
 
 test("글자 크기 칸: Herdr 글자 크기는 몇 초마다 다시 읽고 달라졌을 때만 다시 그린다", () => {
@@ -670,4 +798,39 @@ test("오른쪽 여백: 모드·규칙·글자 크기 칸의 목록·폼·줄이
   // 본문 칸(스크롤 목록 밖 한 줄짜리)에 14 로 굳은 좌우 여백이 남아 있지 않다.
   const body = SRC.settings.slice(SRC.settings.indexOf("modsBody(t) {"), SRC.settings.indexOf("  render(cx) {"));
   assert.equal([...body.matchAll(/\.px\(14\)/g)].length, [...body.matchAll(/h\(38\)\.px\(14\)/g)].length, "제목 줄(h(38)) 말고는 px(14)를 쓰지 않는다");
+});
+
+// ---- 리소스 모니터 칸(#214) ----
+const RKEY = "settings.resourceRefreshSec";
+const flush = () => new Promise((r) => setTimeout(r, 0));
+
+test("리소스 모니터 칸: 기본 10초가 골라져 있고, 누르면 공유 값에 올리며 설치 여부를 보여 준다", async () => {
+  const { h, v, c } = make("resources", {}, { files: { "/app/mods/resource-monitor/mod.json": "{}" } });
+  assert.ok(h.texts.includes("리소스 모니터"));
+  for (const s of ["5초", "10초 (기본)", "30초", "60초"]) assert.ok(h.texts.includes(s), s);
+  await flush(); await flush();
+  h.texts = [];
+  v.render(c);
+  assert.ok(h.texts.includes("설치됨 · 10초마다 갱신"), h.texts.join(" | "));
+  h.clicks["res-refresh-30"]({}, c);
+  assert.equal(h.shared[RKEY], 30);
+  h.texts = [];
+  v.render(c);
+  assert.ok(h.texts.includes("설치됨 · 30초마다 갱신"));
+});
+
+test("리소스 모니터 칸: 설치돼 있지 않으면 모드 칸에서 설치하라고 알리고, 모르는 값은 기본 10초로 본다", async () => {
+  const { h, v, c } = make("resources", {}, { shared: { [RKEY]: 7 } });
+  await flush(); await flush();
+  h.texts = [];
+  v.render(c);
+  assert.ok(has(h, /설치돼 있지 않습니다/), h.texts.join(" | "));
+  assert.ok(!has(h, /초마다 갱신/));
+});
+
+test("리소스 모니터 칸의 갱신 간격 규칙은 resource-monitor와 같다", () => {
+  const rm = fs.readFileSync(new URL("../mods/resource-monitor/main.js", import.meta.url), "utf8");
+  assert.ok(rm.includes(`"${RKEY}"`), "같은 공유 값 이름");
+  assert.match(SRC.settings, /const REFRESH_CHOICES = \[5, 10, 30, 60\];/);
+  assert.match(SRC.settings, /const REFRESH_DEFAULT = 10;/);
 });

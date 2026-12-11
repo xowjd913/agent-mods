@@ -118,11 +118,11 @@ function answerLine(kind, leader, text, link) {
 // leaderName:begin
 // The name a person knows a leader by: its Herdr session name. ONE rule for the inbox (cards, rows), agent-groups (leader headers), leader-tabs (tab text) and work (session rows).
 // The mods cannot require a .cjs file, so this block is copied verbatim between the markers into inbox/main.js, agent-groups, leader-tabs and work
-// (a test keeps them identical). Order: the live terminal title -> the `session` label -> the last name remembered for that leader
+// (a test keeps them identical). Order: the `session` label -> the live terminal title -> the last name remembered for that leader
 // (`memo`, {<hc name>: name}) -> the hc name ("lead-po-inbox" -> "po inbox"). The "리더 · " prefix is dropped: the place already says
 // it is a leader, and the name then reads as its task.
 const sessionName = (s) => String(s ?? "").replace(/^[^\p{L}\p{N}\p{Ps}\p{Pi}]+/u, "").replace(NAMES.prefixRe ?? /$^/, "").trim();
-const liveName = (term) => [term?.title, labelOf(term, "labelSession")].map(sessionName).find((n) => n && n !== term?.name && n !== term?.address && n.toLowerCase() !== "claude") ?? "";
+const liveName = (term) => [labelOf(term, "labelSession"), term?.title].map(sessionName).find((n) => n && n !== term?.name && n !== term?.address && n.toLowerCase() !== "claude") ?? "";
 const leaderName = (leader, term, memo) => liveName(term) || sessionName(memo?.[leader]) || String(leader ?? "").replace(NAMES.stripRe ?? /$^/, "").replace(/-/g, " ").trim() || String(term?.address ?? "");
 // The memo with the live names of `terms` merged in; null when nothing changed. At most `max` leaders are kept (oldest dropped).
 function rememberNames(memo, terms, max = 60) {
@@ -143,7 +143,7 @@ function rememberNames(memo, terms, max = 60) {
 const NAMES_KEY = "leader.names"; // written by the inbox / agent-groups; read-only here
 const namesMemo = () => { try { return shared(NAMES_KEY) ?? {}; } catch { return {}; } };
 
-// The tab's text is the leader's session name (the shared rule: live title without "리더 · ", the `session` label, the remembered name,
+// The tab's text is the leader's session name (the shared rule: the `session` label, the live title without "리더 · ", the remembered name,
 // then the hc name made readable) -- never the raw "lead-x".
 function leaderLabel(term) {
   return leaderName(term.name, term, namesMemo());

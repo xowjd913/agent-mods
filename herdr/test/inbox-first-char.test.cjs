@@ -10,7 +10,7 @@ const I = require("../mods/inbox/inbox.cjs");
 
 const MAIN = fs.readFileSync(path.join(__dirname, "../mods/inbox/main.js"), "utf8");
 const cut = (a, b) => { const i = MAIN.indexOf(a), j = MAIN.indexOf(b, i + 1); assert.ok(i >= 0 && j > i, a); return MAIN.slice(i, j); };
-const Desk = new Function("draftWiped", "DRAFT_KEY_MS", `return class Desk {
+const Desk = new Function("draftWiped", "DRAFT_KEY_MS", `return class Desk { ownSet(st, v) { return st.set_value(v); }
   constructor() { this.mirror = new Map(); this.keyAt = 0; this.diag = () => {}; }
   ${cut("  keep(key, st, value) {", "  // #66: the chat box holds the draft")}
   ${cut("  wipe(key, st) {", "  // Every box is looked at once per draw")}
@@ -43,4 +43,23 @@ test("#112 회귀: 두 글자 이상 쓰던 글이 키 없이 비워지면 여�
   st.v = "";
   assert.equal(d.guard("chat", st, ""), true);
   assert.equal(st.v, "쓰던 글");
+});
+
+// #162: select-all (Cmd+A) then Backspace could not clear the box: the key press was older than DRAFT_KEY_MS (or an IME took it), so the emptied box looked wiped.
+test("#162 draftWiped: 전체가 선택돼 있던 글이 비워지면(키가 오래됐어도) 지운 것으로 본다", () => {
+  assert.equal(I.draftWiped({ text: "쓰던 글", range: { start: 0, end: 4 } }, "", 0, 10_000), false);
+  assert.equal(I.draftWiped({ text: "쓰던 글", range: { start: 4, end: 0 } }, "", 0, 10_000), false, "reversed selection");
+  assert.equal(I.draftWiped({ text: "쓰던 글", range: { start: 4, end: 4 } }, "", 0, 10_000), true, "cursor only: still a wipe");
+  assert.equal(I.draftWiped({ text: "쓰던 글", range: { start: 1, end: 4 } }, "", 0, 10_000), true, "partial selection: still a wipe");
+});
+
+test("#162 재현: Cmd+A를 누르고 1초 넘게 있다가 지우는 키가 안 잡혀도 지워진 채로 남는다", () => {
+  const d = new Desk(), st = fake("");
+  d.keyAt = Date.now() - 60_000;
+  st.v = "쓰던 글"; d.keep("chat", st, "쓰던 글");
+  st.selected_range = () => ({ start: 0, end: 4 }); // Cmd+A: no change event
+  assert.equal(d.guard("chat", st), false); // the next draw / poll look remembers the selection
+  st.v = ""; // Backspace
+  assert.equal(d.guard("chat", st, ""), false, "no restore");
+  assert.equal(st.v, "");
 });

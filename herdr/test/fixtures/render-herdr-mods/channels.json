@@ -1,0 +1,12 @@
+{
+  "v": 1,
+  "channels": [
+    {
+      "id": "herdr-mods",
+      "name": "herdr-mods",
+      "space": "sp0000000000000000000000000000test",
+      "po": "herdr-mods",
+      "created": "2026-12-07T08:29:47.153Z"
+    }
+  ]
+}

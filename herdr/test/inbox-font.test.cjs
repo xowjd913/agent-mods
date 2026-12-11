@@ -33,7 +33,7 @@ test("main.js: no bare text_size(<number>) or fixed text height is left outside 
 test("main.js: the factor is read at draw and by a timer that redraws only when it moved", () => {
   assert.match(MAIN, /import \{ settings,/);
   assert.match(MAIN, /full\(cx\) \{\n\s*syncFont\(\);/);
-  assert.match(MAIN, /cx\.timer\.every\(FONT_POLL_MS, \(cx\) => \{ if \(syncFont\(true\)\) this\.softNotify\(cx\); \}\);/);
+  assert.match(MAIN, /cx\.timer\.every\(FONT_POLL_MS, \(cx\) => \{ if \(syncFont\(true\)\) this\.softNotify\(cx, "font"\); \}\);/);
 });
 
 test("fontScale: the settings window's fixed size (#126) wins over Herdr's value, follow (no value) falls back to Herdr's", () => {

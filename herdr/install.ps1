@@ -1,6 +1,6 @@
 ﻿# Herdr 모드를 설치·갱신한다(Windows). 다시 실행해도 된다. install.sh의 Windows 버전이다.
 #   기본 모드: tabs-mine, settings, gh-accounts, work, prs, wt-menu, schedules
-#   추가 모드(-Extras): usage-status, agent-groups, leader-tabs, path-menu, inbox, memo
+#   추가 모드(-Extras): usage-status, resource-monitor, agent-groups, leader-tabs, path-menu, inbox, memo
 #   인자 없이 실행하면 설치된 모드만 갱신한다(처음이면 기본 모드를 설치한다).
 #   -Only work,prs / -Add usage-status / -Remove leader-tabs / -List 로 모드를 고를 수 있다.
 #   -StatusLine / -StatusLineWrap 은 usage-status 의 사용률 기록기(usage-writer)를 Claude Code 상태 줄(statusLine)에 등록한다(켜겠다고 한 때만, 다른 상태 줄은 -StatusLineWrap 없이는 바꾸지 않는다).
@@ -80,7 +80,10 @@ try {
     return
   }
   if ($Remove) {
-    $R = Invoke-Helper @('remove', '--home', $AppHome, '--mods', ($Remove -join ','))
+    # 원격이면 받은 브랜치를 넘겨 설정 창의 출처 기록을 실제로 쓴 브랜치로 맞춘다.
+    $RemoveArgs = @('remove', '--home', $AppHome, '--mods', ($Remove -join ','))
+    if ($Remote) { $RemoveArgs += @('--ref', $Branch) }
+    $R = Invoke-Helper $RemoveArgs
     Write-Host -NoNewline $R.Out
     if ($R.Code -ne 0 -and $R.Code -ne 2) { Write-Host '모드를 지우지 못했습니다.' }
     # PO 훅(inbox): Claude Code 설정의 한 줄을 뺀다. 다른 훅은 건드리지 않는다.
@@ -130,7 +133,7 @@ try {
   if (Test-Path (Join-Path $AppHome 'mods\inbox\po-hook.cjs')) {
     $H = Invoke-Helper @('hook', '--home', $AppHome)
     Write-Host -NoNewline $H.Out
-    if ($H.Code -ne 0) { Write-Host 'PO 훅을 설정에 넣지 못했습니다(PO 답이 UI 모드에 자동으로 올라오지 않습니다).' }
+    if ($H.Code -ne 0) { Write-Host 'PO 훅을 설정에 넣지 못했습니다(PO 답이 대화 화면에 자동으로 올라오지 않습니다).' }
   }
   if (-not (Get-Command gh -ErrorAction SilentlyContinue)) { Write-Host 'gh가 없어 Work·PRs 패널은 GitHub 데이터를 불러오지 못합니다. GitHub CLI를 설치하고 로그인하세요.' }
 

@@ -87,12 +87,12 @@ test("main.js와 inbox.cjs의 새 글 규칙은 한 글자도 다르지 않다",
 });
 
 test("말풍선: 선택지가 읽히는 결정 보고만 구조로 그리고 접지 않으며, 읽히지 않으면 지금 그림 그대로", () => {
-  const b = MAIN.slice(MAIN.indexOf("  bubble(t, s, it, accent, a) {"), MAIN.indexOf("  decisionBody("));
+  const b = MAIN.slice(MAIN.indexOf("  bubble(t, s, it, accent, a, poRec = 0) {"), MAIN.indexOf("  decisionBody("));
   assert.match(b, /const view = it\.kind === "decision" \? decisionView\(it\.body\) : null/);
   assert.match(b, /const open = it\.long && !view && this\.isOpen/);
   assert.match(b, /const toggle = it\.long && !view/);
-  assert.match(b, /if \(view\) box\.child\(this\.decisionBody\(t, s, it, view, id, a\)\);\s*\n\s*else if \(!open\)/);
-  assert.match(MAIN, /this\.bubble\(t, e\.s, wait, e\.waiting \? t\.blocked : null, a\)/);
+  assert.match(b, /if \(view\) box\.child\(this\.decisionBody\(t, s, it, view, id, a, poRec\)\);\s*\n\s*else if \(!open\)/);
+  assert.match(MAIN, /this\.bubble\(t, e\.s, wait, e\.waiting \? t\.blocked : null, a, poRec\)/);
 });
 
 test("선택지 카드: 열린 질문에서만 눌리고, 한 질문은 '선택' 한 길로, 여러 질문은 pickGroup으로 보내며 PO가 없으면 막는다", () => {
@@ -119,4 +119,65 @@ test("decisionLayout: 추천과 같은 번호의 추천 줄이 여러 번 와도
   const v = I.decisionLayout("질문?\n1안: A\n2안: B\n추천: 2안 — 이유1\n추천: 2안 — 이유2");
   assert.ok(v);
   assert.ok(v.reason.includes("이유1") && v.reason.includes("이유2"), v.reason);
+});
+
+// #157: PO 추천 배지 — PO 채팅 글에서 추천한 안을 읽는다(없으면 0, 추측하지 않는다).
+const po = (ms, text, extra = {}) => ({ who: "po", ms, text, ...extra });
+test("poRecommend: 보고 뒤 PO 글에서 한 안만 말한 추천 문장을 읽는다", () => {
+  const L = "l1";
+  assert.equal(I.poRecommend([po(20, "저는 2안을 추천합니다.")], L, 10, [1, 2], true), 2);
+  assert.equal(I.poRecommend([po(20, "추천: 1안 — 빠릅니다")], L, 10, [1, 2], true), 1);
+  assert.equal(I.poRecommend([po(20, "1안 추천\n그래도 2안도 괜찮습니다")], L, 10, [1, 2], true), 1);
+});
+test("poRecommend: 부정·여러 안이 섞인 문장·없는 안·보고 이전 글은 0", () => {
+  const L = "l1";
+  assert.equal(I.poRecommend([po(20, "2안은 비추천입니다")], L, 10, [1, 2], true), 0);
+  assert.equal(I.poRecommend([po(20, "1안보다 2안을 추천합니다")], L, 10, [1, 2], true), 0);
+  assert.equal(I.poRecommend([po(20, "3안을 추천합니다")], L, 10, [1, 2], true), 0);
+  assert.equal(I.poRecommend([po(5, "2안을 추천합니다")], L, 10, [1, 2], true), 0);
+  assert.equal(I.poRecommend([{ who: "me", ms: 20, text: "2안 추천" }], L, 10, [1, 2], true), 0);
+  assert.equal(I.poRecommend([], L, 10, [1, 2], true), 0);
+});
+test("poRecommend: 다른 리더에게 간 글은 제외하고, 가장 최근 글을 쓴다", () => {
+  assert.equal(I.poRecommend([po(20, "2안 추천", { to: "l2" })], "l1", 10, [1, 2], true), 0);
+  assert.equal(I.poRecommend([po(20, "2안 추천", { about: "l1" })], "l1", 10, [1, 2], true), 2);
+  assert.equal(I.poRecommend([po(20, "1안 추천"), po(30, "생각해 보니 2안을 추천합니다")], "l1", 10, [1, 2], true), 1 + 1);
+});
+test("poRecommend: main.js의 사본이 inbox.cjs와 같고, 카드가 배지를 그린다", () => {
+  assert.equal(cut(MAIN, "poRecommend"), cut(CJS, "poRecommend"));
+  assert.match(MAIN, /"중재자 추천"/);
+  assert.match(MAIN, /poRec === o\.n/);
+});
+
+test("poRecommend(R1): 리더 보고 전달·수신자 없는 글·부정/질문/철회", () => {
+  const O = [1, 2];
+  for (const t of ["리더 보고:\n1안: 병합 (추천)\n2안: 대기", "리더는 1안을 추천했습니다. 선택해 주세요.", "리더 보고:\n1안: 가\n2안: 나\n추천: 1안", "1안은 추천이 아닙니다", "1안을 추천해 드릴까요?"]) assert.equal(I.poRecommend([po(20, t)], "l1", 10, O, true), 0, t);
+  assert.equal(I.poRecommend([po(20, "2안 추천")], "l1", 10, O), 0); // no recipient, not the only open decision
+  assert.equal(I.poRecommend([po(20, "2안 추천")], "l1", 10, O, true), 2);
+  assert.equal(I.poRecommend([po(20, "1안 추천"), po(30, "추천 취소합니다, 1안은 보류")], "l1", 10, O, true), 0);
+  assert.equal(I.poRecommend([po(20, "1안 추천"), po(30, "추천 취소합니다, 1안은 보류"), po(40, "다시 보니 2안을 추천합니다")], "l1", 10, O, true), 2);
+  assert.equal(I.poRecommend([po(20, "저는 2안을 추천합니다.")], "l1", 10, O), 0);
+  assert.equal(I.poRecommend([po(20, "저는 2안을 추천합니다.", { to: "l1" })], "l1", 10, O), 2);
+});
+
+// 결정 필요 보고를 최종 확인 요청처럼 제목 + 번호 붙은 절로 쓴다: 질문 · 배경 · 선택지 · 추천이 그대로 카드(선택지 칸)로 읽힌다.
+test("decisionView: 제목+번호 절(# / ## 1. 질문 …) 형식도 선택지 칸·추천 표시로 읽는다", () => {
+  const I = require("../mods/inbox/inbox.cjs");
+  const body = "# 병합 방법 결정 (2026-11-30)\n\n## 1. 질문\n- 어떻게 병합할까요?\n\n## 2. 배경\n- 보호 규칙이 막고 있습니다.\n\n## 3. 선택지\n- 1안: 터미널에서 병합\n  - 명령은 아래에 있습니다.\n- 2안: GitHub 화면에서 병합\n\n## 4. 추천\n- 추천: 1안 — 한 번에 끝납니다.\n\n## 5. 실행할 명령\n```\ngh pr merge 172 --merge\n```";
+  assert.deepEqual(I.decisionOptions(body), { options: [1, 2], recommended: 1 });
+  const g = I.decisionView(body).groups[0];
+  assert.match(g.question, /^# 병합 방법 결정/);
+  assert.match(g.question, /## 2\. 배경/);
+  assert.deepEqual(g.options.map((o) => [o.n, o.text, o.recommended]), [[1, "터미널에서 병합", true], [2, "GitHub 화면에서 병합", false]]);
+  assert.equal(g.reason, "한 번에 끝납니다.");
+  assert.ok(!/## 4\. 추천/.test(g.rest), "빈 추천 제목은 남기지 않는다");
+  assert.match(g.rest, /## 5\. 실행할 명령[\s\S]*gh pr merge 172/);
+});
+
+test("decisionView: 같은 본문은 다시 해석하지 않고 같은 결과를 돌려준다(다시 그릴 때마다 모든 말풍선을 쪼개지 않는다)", () => {
+  const body = "질문: 어느 쪽?\n1안: 작게\n2안: 크게\n추천: 1안";
+  const a = I.decisionView(body);
+  assert.ok(a && a.groups[0].options.length === 2);
+  assert.equal(I.decisionView(body), a);
+  assert.equal(I.decisionView("다른 본문"), null);
 });
