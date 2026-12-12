@@ -385,13 +385,29 @@ class State { // the newest record per agent, and whether its latest decision/ve
   add({ agent, file, rec }) {
     if (file !== "agent") return;
     const st = this.last.get(agent) ?? { open: null, terminal: "", po: "" };
-    if (rec.kind === "decision" || rec.kind === "verify") st.open = { kind: rec.kind, link: rec.link };
+    const ms = tsMs(rec.ts);
+    // #368 a card the person already answered from the phone (close) stays closed when the record is read again (a restart replays the files), until a NEWER one
+    if (rec.kind === "decision" || rec.kind === "verify") { if (!(ms > 0 && ms <= (st.closedAt ?? 0))) st.open = { kind: rec.kind, link: rec.link, ms }; }
     else if (rec.kind === "answered") st.open = null;
     if (rec.terminal) st.terminal = rec.terminal;
     if (rec.po) st.po = rec.po;
     if (rec.channel) st.channel = rec.channel;
     this.last.set(agent, st);
   }
+  // #368 the person answered `agent`'s open card at `ms` (a phone answer that reached the 중재자): the card counts as answered now, like the desk's waitAnswered
+  // (a later line of the person to that leader), so the next phone message goes to the leader as a plain line, not as a second "Panel answer". The
+  // leader's own `answered` line may come much later (or never). A card newer than `ms` is left open.
+  close(agent, ms) {
+    const st = this.last.get(agent);
+    if (!st || !(ms > 0)) return;
+    if (st.open && !(st.open.ms > ms)) st.open = null;
+    st.closedAt = Math.max(st.closedAt ?? 0, ms);
+  }
+}
+
+// #368 the card answers this phone sent before this start (remote/sent.jsonl) close their cards, even when the leader's files are read again from the start
+function closeSent(state, dir) {
+  for (const x of desk().readRemoteSent(dir)) if (x.to && (x.kind === "verify" || x.kind === "answer")) state.close(x.to, x.ms);
 }
 
 // #324 a phone reply in a 중재자 bubble's thread carries that bubble's text as quote (hub only). -> "" (no thread), the cleaned quote, or null (bad: refuse).
@@ -415,6 +431,7 @@ async function deliver({ agent, hub, text, lines = [], direct = false, chan = ""
   // keep Claude Code from running it. To a leader it goes to that leader's own terminal, like a direct line.
   const slash = !lines.length && /^\/[^\s/]+(?:\s|$)/.test(text);
   let target = "", line = "", via = "", sent = null;
+  const startedAt = Date.now(); // #368 before the send: a card the leader writes after this is a new one
   if (hub !== undefined) {
     if (!SAFE_HUB.test(String(hub))) return { ok: false, msg: "알 수 없는 채널" };
     target = await hubTerm(hub); line = slash ? text : (quote ? poThreadLine(quote, text) : text) + tail; via = "hub"; sent = { to: "", po: String(hub), kind: "chat" }; // #324 sent.text keeps only the reply
@@ -439,6 +456,7 @@ async function deliver({ agent, hub, text, lines = [], direct = false, chan = ""
   if (String(t.status ?? "").toLowerCase() === "blocked") return { ok: false, msg: "그 터미널이 질문에 답을 기다리는 중이라 보내지 않았습니다" }; // desk: isBlocked()
   const r = await run(["send", "--json", "--", target, line]);
   if (r.code !== 0) return { ok: false, msg: `보내지 못했습니다: ${r.stderr.trim().slice(0, 120)}` };
+  if (sent?.to && (sent.kind === "verify" || sent.kind === "answer")) state.close(agent, startedAt); // #368
   const who = via === "hub" ? "중재자" : `${agent} 리더`, out = { ok: true, msg: via === "hub" ? "중재자에게 보냈습니다" : "에이전트에게 보냈습니다", sent: { ...sent, text: text + tail, line }, addr: target, who };
   // Like the desk (restartSendResult + its screen read): exit 0 and started:false with no error means no turn started. When the line is still in the
   // input box it only needs Enter (the phone offers 'Enter 누르기'); else it may be queued behind a running turn, so it still counts as sent.
@@ -1471,6 +1489,7 @@ async function run() {
   const push = (r) => { state.add(r); remember(r); if (ws?.readyState === 1) { const n = wake(r); send({ t: "rec", ...r }, true, n, n ? noteOf(r, labels, marks()) : null); } else if (pending.push({ r, live: true }) > RELAY_BACKLOG) pending.shift(); };
   const backlog = withRx(tail.init());
   for (const r of backlog) { state.add(r); remember(r); }
+  closeSent(state, dir); // #368
   pending.push(...backlog.slice(-RELAY_BACKLOG).map((r) => ({ r, live: false }))); // sent on the first connect, so the relay can show them while this desk is off
   const poll = () => { try { for (const r of withRx(tail.poll())) push(r); } catch (e) { logErr("poll:", e.message); } };
   let deb = null; const kick = () => { clearTimeout(deb); deb = setTimeout(poll, 100); };
@@ -1479,7 +1498,7 @@ async function run() {
   setInterval(poll, 2000).unref?.(); // fs.watch is best effort (missed events, new files)
 
   let channels = readChannels(dir), roster = {}, labels = {}, rosterSig = "";
-  const meta = () => send({ t: "meta", channels, archived: readArchived(dir), templates: readTemplates(dir), slash: readSlash(), roster, names: labels, mute: readMute(dir), loud: readLoud(dir), host: os.hostname().replace(/\.local$/i, "").slice(0, 64) }, false);
+  const meta = () => send({ t: "meta", channels, archived: readArchived(dir), templates: readTemplates(dir), slash: readSlash(), roster, names: labels, answerLine: names.answerLine, mute: readMute(dir), loud: readLoud(dir), host: os.hostname().replace(/\.local$/i, "").slice(0, 64) }, false);
   const refresh = async (force) => {
     if (ws?.readyState !== 1) return;
     const chs = readChannels(dir);
@@ -1809,7 +1828,7 @@ async function status(opts) {
   return 0;
 }
 
-module.exports = { schedCli, schedExec, schedRequest, schedSpec, schedItem, schedFit, schedAnswer, transcriptAnswer, runResult, SCHED_PROMPT_MAX, BATCH_BYTES, readArchived, readTemplates, readSlash, appendRemoteAct, actDone, deskSpaces, archRooms, readMute, writeMute, mutedRec, readLoud, writeLevel, recIn, hcEnv, appendRemoteReact, myReacts, rxOf, hubMeRx, readShared, Tail, State, Uploads, toRecord, liveState, stepOf, deliver, threadQuote, poThreadLine, appendRemoteSent, configMoved, answerLine, loadNames, readChannels, readRoster, readLeaderNames, batches, cleanText, SAFE_TERM, SAFE_AGENT, CHUNK_MAX,
+module.exports = { schedCli, schedExec, schedRequest, schedSpec, schedItem, schedFit, schedAnswer, transcriptAnswer, runResult, SCHED_PROMPT_MAX, BATCH_BYTES, readArchived, readTemplates, readSlash, appendRemoteAct, actDone, deskSpaces, archRooms, readMute, writeMute, mutedRec, readLoud, writeLevel, recIn, hcEnv, appendRemoteReact, myReacts, rxOf, hubMeRx, readShared, Tail, State, closeSent, Uploads, toRecord, liveState, stepOf, deliver, threadQuote, poThreadLine, appendRemoteSent, configMoved, answerLine, loadNames, readChannels, readRoster, readLeaderNames, batches, cleanText, SAFE_TERM, SAFE_AGENT, CHUNK_MAX,
   stripAnsi, screenLines, findTerm, phoneStop, phoneScreen, phonePrompt, phonePkey, phoneEnter, phoneTwrite, twriteAck, TWRITE_KEYS, readOlder, olderOf, searchInbox, searchSnip, writeSeen, readSeenFile, seenMap, deskDirect, usageInfo, readImage, imageFrames, rememberEnter,
   prRepoOf, gitPath, splitDiff, checkSummary, prSummary, prFiles, prFrames, ghFail, agentRepo, phonePr, mergeBlock, mergeFail, phonePrMerge, SAFE_REPO,
   shouldNotify, noteOf, readMarks, deskUrl, takeLock, releaseLock, lockHolder, plistXml, launchEnv, launchPaths, install, uninstall, status, LABEL };
