@@ -4,7 +4,7 @@ import { Channel, importKey, randomId, ROOM_RE, KEY_RE } from "./crypto.js";
 import { pairSays, reactModel, workLabel, stepLine, subLine, untag, mentionOf, mentionAt, decisionHints, poRecommend, noticeText, foldRuns, foldLabel,
   mentionPills, chatPills, pillRepo, pillRepos, PILL_BOT, cleanScreen, tidyScreen, screenKinds, cleanPrompt, optionText, imgNameOf, imgPart, enterable, ENTER_TTL_MS,
   leaderAlert, TWRITE_MAX, TWRITE_KEYBAR, twriteLen, twriteMsg, cleanTwriteAck,
-  isTab, shortcuts, firstUnread, ACT_FILTERS, activityPick, mentionRows, searchHits, hitParts, cleanSearch, mergeHits, stripPoCtx, poRootId, poThreads,
+  isTab, shortcuts, firstUnread, ACT_FILTERS, activityPick, mentionRows, searchHits, hitParts, cleanSearch, mergeHits, stripPoCtx, answerParse, foldWs, poRootId, poThreads,
   prRefs, prChipLabel, prPart, prStateLabel, mergeLabel, prChecksText, diffRows, canMerge, mergeAsk } from "./chat.js";
 import { initSched } from "./sched.js";
 
@@ -283,6 +283,11 @@ function deskMsgOf(d, x) {
 function mineMatched(D, m) {
   const c = D.channels.get(m.key.slice(3)), t = String(m.text ?? "").trim();
   return (D.hubs.get(c?.hub) ?? []).some((r) => r.kind === "me" && !r.hc && r.at >= m.at - 60e3 && stripAttach(r.body) === t);
+}
+// #368 does the person's own bubble for `name` (sent from this phone, or from the desk) already carry this answer text (an attachment line aside)? `at`: when the hub wrote it.
+function ownAnswer(name, text, at) {
+  const t = foldWs(stripAttach(text)), near = (ms) => at >= ms - 60e3 && at - ms <= 11 * 60e3, same = (x) => foldWs(stripAttach(x ?? "")) === t;
+  return A.mine.some((m) => m.key === `ag:${name}` && near(m.at) && same(m.text)) || A.deskmine.some((x) => x.to === name && near(x.ms) && same(x.text));
 }
 // Leaders with an open decision or verify from the last 7 days: the home "답 기다림" list and the app badge.
 const waitingOf = (D) => [...D.leaders.values()].filter((L) => L.open && Date.now() - L.open.at < 7 * 86400e3).sort((a, b) => b.open.at - a.open.at);
@@ -1656,7 +1661,13 @@ function leadView(D, name) {
   // the person's channel messages that were handed to this leader
   for (const hub of D.hubs.values()) {
     const fw = new Set(hub.filter((r) => r.kind === "fwd" && r.to === name).map((r) => r.pid));
-    if (fw.size) for (const r of hub) if (r.kind === "me" && !r.hc && fw.has(r.pid)) items.push({ at: r.at, by: "me", node: (hd) => mineRow({ text: stripPoCtx(r.body), at: r.at, rx: r.rx, from: "채널에서" }, hd, rxRow(D, r)) });
+    if (fw.size) for (const r of hub) if (r.kind === "me" && !r.hc && fw.has(r.pid)) {
+      // #368 the desk's "Panel answer (…) for …" wrapper is how an answer reaches the 중재자, not what the person wrote: shown as their words only, and not at
+      // all when this phone (or the desk) already shows the same answer as its own bubble
+      const a = answerParse(A.meta?.answerLine, stripPoCtx(r.body));
+      if (a?.agent === name && ownAnswer(name, a.text, r.at)) continue;
+      items.push({ at: r.at, by: "me", node: (hd) => mineRow({ text: a?.agent === name ? a.text : stripPoCtx(r.body), at: r.at, rx: r.rx, from: "채널에서" }, hd, rxRow(D, r)) });
+    }
   }
   for (const m of A.mine.filter((x) => x.key === `ag:${name}`)) items.push({ at: m.at, by: "me", node: (hd) => mineRow(m, hd, rxRow(D, m)) });
   for (const x of A.deskmine.filter((y) => y.to === name)) { const m = deskMsgOf(A, x); items.push({ at: m.at, by: "me", node: (hd) => mineRow(m, hd, rxRow(D, m)) }); }

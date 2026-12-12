@@ -32,6 +32,29 @@ export function poCtx(body) {
   return m ? { quote: m[1], text: s.slice(m[0].length) } : null;
 }
 export const stripPoCtx = (body) => poCtx(body)?.text ?? String(body ?? "");
+// #368 the desk's answer line as it reaches the hub terminal (inbox.cjs answerLine): `Panel answer (verify) for lead-x: "확인 완료". Target: <link>`, the
+// template coming from the bridge (meta.answerLine; this default is the bridge's own). Read it back with the same template. A `{… {link} …}` group of the
+// template is optional. Only the first line is the wrapper; the lines after it (attachment lines) stay with the text.
+// -> { kind, agent, text, link } or null (not such a line)
+export const ANSWER_LINE = 'Panel answer ({kind}) for {agent}: "{text}".{ Target: {link}}';
+const reEsc = (t) => t.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+export function answerParse(tpl, body) {
+  const lines = String(body ?? "").trim().split("\n"), first = lines.shift().trim(), rest = lines.join("\n").trim();
+  const order = [], parts = String(typeof tpl === "string" && tpl ? tpl : ANSWER_LINE).split(/\{([^{}]*)\{link\}([^{}]*)\}|\{(kind|agent|text|link)\}/);
+  const cap = { kind: "([A-Za-z_-]+)", agent: "([A-Za-z0-9._-]+)", text: "(.+?)", link: "(\\S+)" };
+  let src = "";
+  for (let i = 0; i < parts.length; i += 4) { // literal, then (before, after) of an optional link group or one placeholder
+    src += reEsc(parts[i]);
+    if (i + 1 >= parts.length) break;
+    if (parts[i + 3]) { src += cap[parts[i + 3]]; order.push(parts[i + 3]); } else { src += `(?:${reEsc(parts[i + 1])}${cap.link}${reEsc(parts[i + 2])})?`; order.push("link"); }
+  }
+  const m = new RegExp(`^${src}$`).exec(first);
+  if (!m) return null;
+  const v = {};
+  order.forEach((k, i) => { v[k] = m[i + 1] ?? ""; });
+  if (!v.text || !v.agent || !v.kind) return null;
+  return { kind: v.kind, agent: v.agent, text: rest ? `${v.text}\n${rest}` : v.text, link: v.link ?? "" };
+}
 // Does a context line's quote stand for this bubble? The whole text, or its first 160 characters and "…".
 export function quoteFits(quote, body) {
   const q = foldWs(quote), k = foldWs(body);

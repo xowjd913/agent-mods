@@ -1303,3 +1303,70 @@ test("android app (#324): relay assetlinks from ANDROID_APP, build fields, finge
     assert.equal((await got("/..%2Fremote.json"))[0], 404); // never outside the folder
   } finally { srv.close(); }
 });
+
+// ---- #368 an answer sent from the phone closes its card; the 중재자's "Panel answer" wrapper is not shown again -------------------------------
+const hcAnswerRun = (calls) => async (args) => {
+  calls.push(args);
+  if (args[0] === "ls" && args.includes("--label")) return { code: 0, stdout: JSON.stringify({ terminals: [{ address: "t3" }] }), stderr: "" };
+  if (args[0] === "ls") return { code: 0, stdout: JSON.stringify({ terminals: [{ address: "t3", status: "idle" }, { address: "t12", status: "idle" }] }), stderr: "" };
+  return { code: 0, stdout: "{}", stderr: "" };
+};
+const openCard = (st, kind, ts) => st.add({ agent: "lead-demo", file: "agent", rec: { ts, kind, link: "https://x/y/pull/2", terminal: "t12", po: "main" } });
+
+test("#368 deliver: a phone answer closes its card, so the next message is a plain line to the leader", async () => {
+  const names = bridge.loadNames("/nonexistent"), st = new bridge.State(), calls = [];
+  const run = hcAnswerRun(calls);
+  openCard(st, "verify", "2026-12-12T01:00:00.000Z");
+  let r = await bridge.deliver({ agent: "lead-demo", text: "확인 완료" }, st, names, run);
+  assert.equal(r.sent.kind, "verify");
+  assert.match(calls.at(-1)[4], /^Panel answer \(verify\) for lead-demo: "확인 완료"/);
+  assert.equal(st.last.get("lead-demo").open, null);
+  r = await bridge.deliver({ agent: "lead-demo", text: "다음 건 해줘" }, st, names, run); // no `answered` line yet
+  assert.deepEqual(calls.at(-1), ["send", "--json", "--", "t12", "@lead-demo 다음 건 해줘"]);
+  assert.equal(r.sent.kind, "chat");
+  // the leader's old card read again (a restart replays the files) stays closed; a newer one opens again
+  openCard(st, "verify", "2026-12-12T01:00:00.000Z");
+  assert.equal(st.last.get("lead-demo").open, null);
+  openCard(st, "decision", new Date(Date.now() + 60000).toISOString());
+  assert.equal(st.last.get("lead-demo").open.kind, "decision");
+  r = await bridge.deliver({ agent: "lead-demo", text: "1안" }, st, names, run);
+  assert.match(calls.at(-1)[4], /^Panel answer \(decision\) for lead-demo: "1안"/);
+});
+
+test("#368 deliver: a failed send keeps the card open; State.close leaves a newer card alone", async () => {
+  const names = bridge.loadNames("/nonexistent"), st = new bridge.State(), calls = [];
+  const run = hcAnswerRun(calls);
+  openCard(st, "decision", "2026-12-12T01:00:00.000Z");
+  const bad = await bridge.deliver({ agent: "lead-demo", text: "1안" }, st, names, async (a) => (a[0] === "send" ? { code: 1, stdout: "", stderr: "no" } : run(a)));
+  assert.equal(bad.ok, false);
+  assert.equal(st.last.get("lead-demo").open.kind, "decision");
+  st.close("lead-demo", Date.parse("2026-12-12T00:59:00.000Z")); // answered before the card was written
+  assert.equal(st.last.get("lead-demo").open.kind, "decision");
+  st.close("lead-demo", Date.parse("2026-12-12T01:05:00.000Z"));
+  assert.equal(st.last.get("lead-demo").open, null);
+  st.close("lead-none", Date.now()); // unknown agent: nothing happens
+});
+
+test("#368 answerParse reads the answer line back with the bridge's template; anything else is not one", async () => {
+  const { answerParse, ANSWER_LINE } = await import(pathToFileURL(path.join(__dirname, "../pwa/chat.js")).href);
+  const names = bridge.loadNames("/nonexistent");
+  assert.equal(ANSWER_LINE, names.answerLine); // the phone's fallback is the bridge's default
+  const line = bridge.answerLine(names.answerLine, "verify", "lead-demo", "확인 완료", "https://x/y/pull/2");
+  assert.deepEqual(answerParse(names.answerLine, line), { kind: "verify", agent: "lead-demo", text: "확인 완료", link: "https://x/y/pull/2" });
+  assert.deepEqual(answerParse(undefined, bridge.answerLine(names.answerLine, "decision", "lead-a", '"1안" 으로.  진행', "")), { kind: "decision", agent: "lead-a", text: '"1안" 으로.  진행', link: "" });
+  assert.equal(answerParse(names.answerLine, `${line}\n[file: /x/a.txt]`).text, "확인 완료\n[file: /x/a.txt]"); // attachment lines stay with the words
+  assert.equal(answerParse(names.answerLine, "Panel answer (verify) for lead-demo: 확인 완료"), null);
+  assert.equal(answerParse(names.answerLine, "확인 완료"), null);
+  const other = '답({kind}) {agent} -> "{text}"{ / {link}}'; // a profile's own template
+  assert.deepEqual(answerParse(other, bridge.answerLine(other, "answer", "lead-b", "네", "")), { kind: "answer", agent: "lead-b", text: "네", link: "" });
+});
+
+test("#368 the bridge replays the phone's own answers (sent.jsonl) so a restart keeps their cards closed", () => {
+  const dir = tmpDir(), st = new bridge.State();
+  assert.ok(bridge.appendRemoteSent(dir, { to: "lead-demo", po: "main", kind: "verify", text: "확인 완료", line: "x" }, Date.parse("2026-12-12T01:30:00.000Z")));
+  openCard(st, "verify", "2026-12-12T01:00:00.000Z");
+  bridge.closeSent(st, dir);
+  assert.equal(st.last.get("lead-demo").open, null);
+  openCard(st, "decision", "2026-12-12T02:00:00.000Z"); // a card written after the answer is open
+  assert.equal(st.last.get("lead-demo").open.kind, "decision");
+});
