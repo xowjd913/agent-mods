@@ -3646,3 +3646,18 @@ test("#226 wire: 큰 받은함도 WIRE_LIMIT 아래의 온전한 JSON이고, 쉬
   assert.deepEqual(none.leaders, []);
   assert.equal(none.wireCut, true);
 });
+
+test("#366: <agent-message> 서브에이전트 결과 틀은 훅이 기록하지 않고, 이미 기록된 me 줄도 parsePoLines가 숨긴다", () => {
+  const frame = '<agent-message from="a7b4490fb58370105">\n[Subagent hand-back] The text below is the final report of a subagent.';
+  assert.equal(I.hookLine({ hook_event_name: "UserPromptSubmit", prompt: frame, prompt_id: "p1" }), null);
+  assert.equal(I.hookLine({ hook_event_name: "UserPromptSubmit", prompt: `<pasted_content id="1">${frame}`, prompt_id: "p1" }), null);
+  const t = [
+    { ts: "2026-01-01T00:00:00Z", kind: "me", text: frame, pid: "p1" },
+    { ts: "2026-01-01T00:00:01Z", kind: "say", text: "reply", pid: "p1" },
+    { ts: "2026-01-01T00:00:02Z", kind: "me", text: "hello", pid: "p2" },
+    { ts: "2026-01-01T00:00:03Z", kind: "me", text: '<hc from="lead-a">hi', pid: "p3" },
+  ].map((o) => JSON.stringify(o)).join("\n");
+  const out = I.parsePoLines(t);
+  assert.deepEqual(out.map((x) => [x.me === true, x.text]), [[false, "reply"], [true, "hello"], [true, "hi"]]);
+  assert.equal(out[2].from, "lead-a");
+});

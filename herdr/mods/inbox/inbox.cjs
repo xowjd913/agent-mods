@@ -382,6 +382,7 @@ function parsePoLines(text) {
       continue;
     }
     if (!o || (o.kind !== "say" && o.kind !== "me") || typeof o.text !== "string") continue;
+    if (o.kind === "me" && HARNESS_PROMPT.test(o.text.trim())) continue; // #366: a harness frame the hook recorded as the person's line
     const body = unwrapTags(o.text); // no <hc ...> / <pasted_content ...> wrapper tags in what the desk draws or compares
     if (!body.trim()) continue;
     const ms = Date.parse(o.ts);
@@ -736,8 +737,9 @@ function pendingImagePids(file) {
 //   Stop (the PO's final reply, `last_assistant_message`; not when a Stop hook keeps the turn going) -> {ts, kind:"say", text, src:"hook", pid}
 //   UserPromptSubmit (what was typed or pasted) -> {ts, kind:"me", text, src:"hook", pid}
 // `pid` is the prompt id that pairs a prompt with its reply. Control and bidi characters are dropped; a text longer than MAX_PO_TEXT ends
-// in "…" (the desk shows at most that much). A prompt that is a harness message (<task-notification>, <system-reminder>, ...) is skipped.
-const HARNESS_PROMPT = /^<(system-reminder|task-notification|command-name|command-message|command-args|local-command-stdout|local-command-stderr|user-prompt-submit-hook|bash-input|bash-stdout|bash-stderr)[\s>]/i;
+// in "…" (the desk shows at most that much). A prompt that is a harness message (<task-notification>, <system-reminder>, <agent-message>, ...) is skipped.
+// #366: parsePoLines applies the same test to `me` lines, so a frame recorded before this rule existed is hidden too.
+const HARNESS_PROMPT = /^(?:<[\\/]{0,2}pasted_content\b[^<>\n]*>\s*)?<(system-reminder|task-notification|agent-message|command-name|command-message|command-args|local-command-stdout|local-command-stderr|user-prompt-submit-hook|bash-input|bash-stdout|bash-stderr)[\s>]/i;
 function hookLine(payload, now = Date.now()) {
   const ev = payload?.hook_event_name;
   const stop = ev === "Stop";
