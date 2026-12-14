@@ -709,8 +709,8 @@ test("reactions of the person: phone ops go to react.jsonl the desk reads; myRea
   assert.equal(bridge.hubMeRx({ ts, hub: "main", body: "다른 말" }, recs), "");
 });
 
-// #374 the Herdroom app's own lines (src:"app") reach the phone without the Herdr desk: its reaction ops above the desk mark, its direct messages
-test("app sync: react.jsonl app ops laid on the desk list with the phone's; sent.jsonl app direct messages merged into deskmine", () => {
+// #374 the Herdroom app's own lines reach the phone without the Herdr desk: every op in react.jsonl above the desk mark, its direct messages
+test("app sync: react.jsonl ops (phone and app) laid on the desk list; sent.jsonl app direct messages merged into deskmine", () => {
   const dir = tmpDir(), rd = path.join(dir, "remote");
   const phone = bridge.appendRemoteReact(dir, { k: "m:r-1", e: "👍", on: true }, 1000);
   const w = (name, ls) => fs.writeFileSync(path.join(rd, name), ls.map((o) => (typeof o === "string" ? o : JSON.stringify(o))).join("\n") + "\n");
@@ -718,17 +718,28 @@ test("app sync: react.jsonl app ops laid on the desk list with the phone's; sent
   w("react.jsonl", [JSON.stringify(phone), app({ id: "x-2000-app", ms: 2000, k: "m:r-1", e: "🎉", on: true }), app({ id: "x-2000-app", ms: 2001, k: "m:r-1", e: "❤️", on: true }),
     app({ id: "x-500-app", ms: 500, k: "abc", e: "👍", on: true }), app({ id: "x-2100-app", ms: 2100, k: "abc", e: "🤖", on: true }), app({ id: "x-2200-app", ms: 2200, k: "", e: "👍", on: true }),
     app({ id: "x-2300-app", ms: 2300, v: 2, k: "abc", e: "👍", on: true }), "not json", app({ id: "x-2400-app", ms: 2400, k: "zz", e: "👍", on: true })]);
-  const ops = bridge.appReacts(dir);
-  assert.deepEqual(ops.map((o) => o.id), ["x-500-app", "x-2000-app", "x-2400-app"]); // only app lines, well-formed, the first of a repeated id
-  assert.equal(bridge.appReacts(dir), ops); // unchanged file: the cached list
+  assert.ok(phone.ms > 500 && phone.ms < 2000);
+  const ops = bridge.fileReacts(dir);
+  assert.deepEqual(ops.map((o) => o.id), ["x-500-app", phone.id, "x-2000-app", "x-2400-app"]); // well-formed lines of both, the first of a repeated id, ms order
+  assert.equal(bridge.fileReacts(dir), ops); // unchanged file: the cached list
   const sh = { "inbox.react": [{ k: "abc", e: ["❤️"], at: 1 }], "inbox.reactPhone": 900 };
-  assert.deepEqual(bridge.myReacts(sh, [phone, ...ops]), { abc: ["❤️"], "m:r-1": ["👍", "🎉"], zz: ["👍"] }); // the app op at 500 is the desk's already
+  assert.deepEqual(bridge.myReacts(sh, ops), { abc: ["❤️"], "m:r-1": ["👍", "🎉"], zz: ["👍"] }); // the app op at 500 is the desk's already
   fs.appendFileSync(path.join(rd, "react.jsonl"), JSON.stringify(app({ id: "x-2500-app", ms: 2500, k: "zz", e: "👍", on: false })) + "\n");
-  assert.deepEqual(bridge.myReacts(sh, [phone, ...bridge.appReacts(dir)]), { abc: ["❤️"], "m:r-1": ["👍", "🎉"] }); // a changed file is read again
+  assert.deepEqual(bridge.myReacts(sh, bridge.fileReacts(dir)), { abc: ["❤️"], "m:r-1": ["👍", "🎉"] }); // a changed file is read again
+
+  // app ON at t1, then the phone OFF with an older clock: the phone op lands after the app's (the file's newest ms), and a fresh bridge (nothing in
+  // memory, the desk off) still shows OFF
+  const d2 = tmpDir();
+  fs.mkdirSync(path.join(d2, "remote"));
+  fs.writeFileSync(path.join(d2, "remote", "react.jsonl"), JSON.stringify(app({ id: "x-900000-app", ms: 900000, k: "m:r-2", e: "👍", on: true })) + "\n");
+  const off = bridge.appendRemoteReact(d2, { k: "m:r-2", e: "👍", on: false }, 5000);
+  assert.equal(off.ms, 900001);
+  assert.deepEqual(bridge.myReacts({}, bridge.fileReacts(d2)), {});
 
   bridge.appendRemoteSent(dir, { text: "폰에서", line: "@lead-a 폰에서", to: "lead-a", kind: "chat", direct: true }, 1500);
   fs.appendFileSync(path.join(rd, "sent.jsonl"), [
-    app({ id: "r-app-3000-1", ts: "x", ms: 3000, text: "앱에서", line: "@lead-a 앱에서", to: "lead-a", po: "main", kind: "chat", direct: true }),
+    app({ id: "r-app-3000-1", ts: "x", ms: 3000, text: " 앱에서\u0007\r\n", line: "@lead-a 앱에서", to: "lead-a", po: "main", kind: "chat", direct: true }),
+    app({ id: "r-app-3000-1", ms: 3050, text: "같은 id 둘째", to: "lead-a", direct: true }), app({ id: "r-app-3060-9", ms: 3060, text: "\u0001 ", to: "lead-a", direct: true }),
     app({ id: "r-app-3100-2", ms: 3100, text: "채널 글", line: "채널 글", to: "", po: "main", kind: "chat" }),
     app({ id: "r-app-3200-3", ms: 3200, text: "bad to", to: "../x", direct: true }), app({ id: "bad id!", ms: 3300, text: "x", to: "lead-a", direct: true }),
     app({ id: "r-app-3400-4", ms: "3400", text: "x", to: "lead-a", direct: true }), app({ id: "r-app-3500-5", ms: 3500, text: "x".repeat(5000), to: "lead-b", po: "BAD", direct: true }),

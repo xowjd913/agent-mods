@@ -967,14 +967,11 @@ function appendRemoteSent(dir, s, now = Date.now()) {
 // (REACT_PHONE_KEY) on its next load. The phone is shown the desk's list (read-only from shared.json) with the lines the desk has not applied yet on top.
 const REACT_KEY = "inbox.react", REACT_PHONE_KEY = "inbox.reactPhone", CHAT_KEY = "inbox.chat";
 const RX_K = /^[\x21-\x7e]{1,80}$/;
-let reactLast = -1, reactSeq = 0;
+let reactLast = 0, reactSeq = 0;
 function appendRemoteReact(dir, x, now = Date.now()) {
   if (!x || typeof x.k !== "string" || !RX_K.test(x.k) || !desk().REACT_SET.includes(x.e) || typeof x.on !== "boolean") return null;
-  if (reactLast < 0) { // after a restart: past the newest line already written (the desk skips a line at or below its mark)
-    reactLast = 0;
-    try { const ls = fs.readFileSync(path.join(dir, "remote", "react.jsonl"), "utf8").trim().split("\n"); for (const l of ls.slice(-20)) { const m = Number(parseJson(l)?.ms); if (m > reactLast) reactLast = m; } } catch {}
-  }
-  const ms = Math.max(Math.floor(now), reactLast + 1);
+  // past the newest line in the file (#374: the Herdroom app appends too, and the desk skips a line at or below its mark); the read is cached (fileReacts)
+  const ms = Math.max(Math.floor(now), reactLast + 1, (fileReacts(dir).at(-1)?.ms ?? 0) + 1);
   reactLast = ms;
   return appendCapped(dir, "react.jsonl", { v: 1, id: `x-${ms}-${++reactSeq}`, ms, k: x.k, e: x.e, on: x.on, src: "phone" });
 }
@@ -1111,8 +1108,9 @@ function appFile(dir, name, parse) {
   appCache.set(f, { sig, parse, val });
   return val;
 }
-// The app's SET ops [{id, ms, k, e, on}], checked like the desk's remoteReactOp (inbox.cjs readRemoteReact): a repeated id keeps its first line; ms order, the last REMOTE_REACT_MAX.
-function appReactsOf(ls) {
+// Every SET op [{id, ms, k, e, on}] in react.jsonl (this bridge's, and #374 the app's), checked like the desk's remoteReactOp (inbox.cjs readRemoteReact):
+// a repeated id keeps its first line; ms order, the last REMOTE_REACT_MAX. The file is the truth, so a newer op wins after a bridge restart too.
+function fileReactsOf(ls) {
   const out = [], seen = new Set();
   for (const o of ls) {
     if (!o || typeof o !== "object" || Array.isArray(o) || (o.v !== undefined && o.v !== 1)) continue;
@@ -1120,18 +1118,21 @@ function appReactsOf(ls) {
     if (!id || typeof o.ms !== "number" || !Number.isFinite(o.ms) || o.ms <= 0 || typeof o.k !== "string" || !o.k || o.k.length > 80 || !desk().REACT_SET.includes(o.e) || typeof o.on !== "boolean") continue;
     if (seen.has(id)) continue;
     seen.add(id);
-    if (o.src === "app") out.push({ id, ms: o.ms, k: o.k, e: o.e, on: o.on });
+    out.push({ id, ms: o.ms, k: o.k, e: o.e, on: o.on });
   }
   return out.sort((a, b) => a.ms - b.ms).slice(-desk().REMOTE_REACT_MAX);
 }
-const appReacts = (dir) => appFile(dir, "react.jsonl", appReactsOf);
+const fileReacts = (dir) => appFile(dir, "react.jsonl", fileReactsOf);
 // The app's direct messages to a leader, in deskDirect's shape; status "sent" (the app writes a line only once it was delivered).
+// Text cleaned like the desk's remoteSentRecord; a repeated id keeps its first line (like readRemoteSent).
 function appDirectOf(ls) {
-  const out = [];
+  const out = [], seen = new Set();
   for (const r of ls) {
-    if (!r || r.src !== "app" || r.direct !== true || typeof r.id !== "string" || !SAFE_ID.test(r.id) || !SAFE_AGENT.test(String(r.to ?? "")) || typeof r.text !== "string" || !r.text.trim()) continue;
-    if (typeof r.ms !== "number" || !Number.isFinite(r.ms) || r.ms <= 0) continue;
-    out.push({ id: r.id, ms: r.ms, text: r.text.slice(0, TEXT_MAX), to: r.to, po: SAFE_HUB.test(String(r.po ?? "")) ? r.po : "", status: "sent" });
+    if (!r || r.src !== "app" || r.direct !== true || typeof r.id !== "string" || !SAFE_ID.test(r.id) || !SAFE_AGENT.test(String(r.to ?? "")) || typeof r.text !== "string") continue;
+    const text = desk().cleanText(r.text).trim().slice(0, TEXT_MAX);
+    if (!text || typeof r.ms !== "number" || !Number.isFinite(r.ms) || r.ms <= 0 || seen.has(r.id)) continue;
+    seen.add(r.id);
+    out.push({ id: r.id, ms: r.ms, text, to: r.to, po: SAFE_HUB.test(String(r.po ?? "")) ? r.po : "", status: "sent" });
   }
   return out;
 }
@@ -1143,7 +1144,7 @@ function directAll(sh, app = [], n = DESK_DIRECT_MAX) {
   return out.sort((a, b) => a.ms - b.ms).slice(-n);
 }
 
-// {k: [emoji]}: the desk's list with the ops it has not applied yet (ms above its mark: this bridge's, and #374 the app's) laid on top, in ms order.
+// {k: [emoji]}: the desk's list with the ops it has not applied yet (ms above its mark; #374 every op in react.jsonl, fileReacts) laid on top, in ms order.
 function myReacts(sh, ops = []) {
   const out = desk().reactMine(sh?.[REACT_KEY]), mark = Number(sh?.[REACT_PHONE_KEY]) || 0;
   for (const o of [...ops].filter((x) => x.ms > mark).sort((a, b) => a.ms - b.ms)) {
@@ -1595,14 +1596,11 @@ async function run() {
 
   // The person's own reactions: sent on connect / sync and whenever the desk's list (or an op of the phone) changes it ({t:"myreact", map}).
   const enterRefs = new Map(); // phone message id -> {addr, line, who, at} of a line this bridge pasted (rememberEnter)
-  const phoneOps = []; // the ops this bridge wrote, until the desk applied them (its mark passed them)
   let rxSig = "";
   const reactTick = (force) => {
     if (ws?.readyState !== 1) return;
     try {
-      const sh = readShared(), mark = Number(sh[REACT_PHONE_KEY]) || 0;
-      while (phoneOps.length && (phoneOps[0].ms <= mark || phoneOps.length > 200)) phoneOps.shift();
-      const map = myReacts(sh, [...phoneOps, ...appReacts(dir)]), sig = JSON.stringify(map); // #374 the Herdroom app's ops too
+      const sh = readShared(), map = myReacts(sh, fileReacts(dir)), sig = JSON.stringify(map); // #374 the file's ops (this bridge's and the Herdroom app's)
       if (force || sig !== rxSig) { rxSig = sig; send({ t: "myreact", map }, false); }
     } catch (e) { logErr("react:", e.message); }
   };
@@ -1644,7 +1642,6 @@ async function run() {
       for (const f of batches(recent.filter((r) => tsMs(r.rec.ts) > since))) send(f, false);
     } else if (m?.t === "react") {
       const op = appendRemoteReact(dir, { k: m.k, e: m.e, on: m.on });
-      if (op) phoneOps.push(op);
       send({ t: "reactack", id: String(m.id ?? ""), ok: Boolean(op), ...(op ? {} : { msg: "반응을 저장하지 못했습니다" }) }, false);
       reactTick(false);
     } else if (m?.t === "mute") {
@@ -1880,7 +1877,7 @@ async function status(opts) {
 }
 
 module.exports = { schedCli, schedExec, schedRequest, schedSpec, schedItem, schedFit, schedAnswer, transcriptAnswer, runResult, SCHED_PROMPT_MAX, BATCH_BYTES, readArchived, readTemplates, readSlash, appendRemoteAct, actDone, deskSpaces, archRooms, readMute, writeMute, mutedRec, readLoud, writeLevel, recIn, hcEnv, appendRemoteReact, myReacts, rxOf, hubMeRx, readShared, Tail, State, closeSent, Uploads, toRecord, liveState, stepOf, deliver, threadQuote, poThreadLine, appendRemoteSent, configMoved, answerLine, loadNames, readChannels, readRoster, readLeaderNames, batches, cleanText, SAFE_TERM, SAFE_AGENT, CHUNK_MAX,
-  stripAnsi, screenLines, findTerm, phoneStop, phoneScreen, phonePrompt, phonePkey, phoneEnter, phoneTwrite, twriteAck, TWRITE_KEYS, readOlder, olderOf, searchInbox, searchSnip, writeSeen, readSeenFile, seenMap, deskDirect, appReacts, appDirect, directAll, usageInfo, readImage, imageFrames, rememberEnter,
+  stripAnsi, screenLines, findTerm, phoneStop, phoneScreen, phonePrompt, phonePkey, phoneEnter, phoneTwrite, twriteAck, TWRITE_KEYS, readOlder, olderOf, searchInbox, searchSnip, writeSeen, readSeenFile, seenMap, deskDirect, fileReacts, appDirect, directAll, usageInfo, readImage, imageFrames, rememberEnter,
   prRepoOf, gitPath, splitDiff, checkSummary, prSummary, prFiles, prFrames, ghFail, agentRepo, phonePr, mergeBlock, mergeFail, phonePrMerge, SAFE_REPO,
   shouldNotify, noteOf, readMarks, deskUrl, takeLock, releaseLock, lockHolder, plistXml, launchEnv, launchPaths, install, uninstall, status, LABEL };
 
