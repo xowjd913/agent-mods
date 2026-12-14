@@ -6,16 +6,17 @@
 #   -StatusLine / -StatusLineWrap 은 usage-status 의 사용률 기록기(usage-writer)를 Claude Code 상태 줄(statusLine)에 등록한다(켜겠다고 한 때만, 다른 상태 줄은 -StatusLineWrap 없이는 바꾸지 않는다).
 #     -Only usage-status 처럼 모드 옵션과 함께 쓰거나 혼자 쓸 수 있고, -StatusLineRemove 는 등록을 뺀다.
 # 저장소를 받지 않고 바로 실행할 수도 있다.
-#   & ([scriptblock]::Create((irm <저장소 raw 주소>/main/herdr/install.ps1)))
-#   & ([scriptblock]::Create((irm <저장소 raw 주소>/main/herdr/install.ps1))) -Extras
+#   & ([scriptblock]::Create((irm <저장소 raw 주소>/HEAD/herdr/install.ps1)))
+#   & ([scriptblock]::Create((irm <저장소 raw 주소>/HEAD/herdr/install.ps1))) -Extras
+# 기본은 저장소의 기본 브랜치(HEAD)를 받는다. 다른 브랜치에서 받으려면 AGENT_MODS_REF=<브랜치> 를 줄 수 있다.
 # Herdr 설정 폴더는 HERDR_APP_HOME, 없으면 ~\.config\herdr-app 이다(Windows 경로는 실기 미확인: 다르면 HERDR_APP_HOME을 지정한다).
 # Herdr가 없거나 실행 중이 아니거나 레이아웃 단계가 실패해도 안내만 출력하고 끝난다.
 # irm으로 실행해도 창이 닫히지 않도록 exit 대신 return을 쓴다.
 param([switch]$Extras, [string[]]$Only, [string[]]$Add, [string[]]$Remove, [switch]$List, [switch]$StatusLine, [switch]$StatusLineWrap, [switch]$StatusLineRemove)
 $ErrorActionPreference = 'Stop'
 $RepoUrl = 'https://github.com/xowjd913/agent-mods'
-# 받을 브랜치. 설정 창이 설치한 출처와 같은 브랜치로 다시 돌리도록 AGENT_MODS_REF로 바꿀 수 있다(기본 main).
-$Branch = if ($env:AGENT_MODS_REF) { $env:AGENT_MODS_REF } else { 'main' }
+# 받을 브랜치. 설정 창이 설치한 출처와 같은 브랜치로 다시 돌리도록 AGENT_MODS_REF로 바꿀 수 있다(기본 HEAD: 저장소 기본 브랜치).
+$Branch = if ($env:AGENT_MODS_REF) { $env:AGENT_MODS_REF } else { 'HEAD' }
 if ($Branch -notmatch '^[A-Za-z0-9][A-Za-z0-9._/-]*$') {
   Write-Host "AGENT_MODS_REF($Branch)는 브랜치 이름(영문·숫자·. _ / -)이어야 합니다."
   return
@@ -46,10 +47,19 @@ if (-not $Dir -or -not (Test-Path (Join-Path $Dir 'install.cjs'))) {
   $Remote = $true
   $Tmp = Join-Path ([IO.Path]::GetTempPath()) ([IO.Path]::GetRandomFileName())
   New-Item -ItemType Directory -Force -Path $Tmp | Out-Null
+  # HEAD(기본 브랜치)는 archive/HEAD 로만 받을 수 있다(refs/heads/HEAD 는 없다).
+  $ZipUrl = { param($B) if ($B -eq 'HEAD') { "$RepoUrl/archive/HEAD.zip" } else { "$RepoUrl/archive/refs/heads/$B.zip" } }
   Write-Host "내려받는 중: $RepoUrl ($Branch)"
   try {
     $Zip = Join-Path $Tmp 'src.zip'
-    Invoke-WebRequest -UseBasicParsing -Uri "$RepoUrl/archive/refs/heads/$Branch.zip" -OutFile $Zip
+    try { Invoke-WebRequest -UseBasicParsing -Uri (& $ZipUrl $Branch) -OutFile $Zip }
+    catch {
+      # 기본 브랜치를 못 받으면 main 으로 한 번 더 받아 본다.
+      if ($Branch -ne 'HEAD') { throw }
+      # 받는 것만 main 으로 바꾸고 기록할 ref 는 HEAD 로 둔다: 다음 업데이트도 기본 브랜치를 따른다.
+      Write-Host '기본 브랜치를 받지 못해 main 으로 다시 받습니다.'
+      Invoke-WebRequest -UseBasicParsing -Uri (& $ZipUrl 'main') -OutFile $Zip
+    }
     Expand-Archive -Path $Zip -DestinationPath $Tmp -Force
   } catch {
     Write-Host "저장소를 내려받지 못했습니다: $($_.Exception.Message) 네트워크를 확인한 뒤 다시 실행하세요."

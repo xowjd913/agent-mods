@@ -75,18 +75,18 @@ macOS·Linux:
 
 ```sh
 # 기본 모드
-curl -fsSL https://raw.githubusercontent.com/xowjd913/agent-mods/main/herdr/install.sh | sh
+curl -fsSL https://raw.githubusercontent.com/xowjd913/agent-mods/HEAD/herdr/install.sh | sh
 # 추가 모드까지
-curl -fsSL https://raw.githubusercontent.com/xowjd913/agent-mods/main/herdr/install.sh | sh -s -- --extras
+curl -fsSL https://raw.githubusercontent.com/xowjd913/agent-mods/HEAD/herdr/install.sh | sh -s -- --extras
 ```
 
 Windows(PowerShell):
 
 ```powershell
 # 기본 모드
-& ([scriptblock]::Create((irm https://raw.githubusercontent.com/xowjd913/agent-mods/main/herdr/install.ps1)))
+& ([scriptblock]::Create((irm https://raw.githubusercontent.com/xowjd913/agent-mods/HEAD/herdr/install.ps1)))
 # 추가 모드까지
-& ([scriptblock]::Create((irm https://raw.githubusercontent.com/xowjd913/agent-mods/main/herdr/install.ps1))) -Extras
+& ([scriptblock]::Create((irm https://raw.githubusercontent.com/xowjd913/agent-mods/HEAD/herdr/install.ps1))) -Extras
 ```
 
 저장소를 받아서 실행해도 됩니다.
@@ -130,32 +130,32 @@ macOS·Linux 예:
 
 ```sh
 # Claude 사용률(usage-status)만 설치
-curl -fsSL https://raw.githubusercontent.com/xowjd913/agent-mods/main/herdr/install.sh | sh -s -- --only usage-status
+curl -fsSL https://raw.githubusercontent.com/xowjd913/agent-mods/HEAD/herdr/install.sh | sh -s -- --only usage-status
 
 # PRs 패널 더하기 (work, tabs-mine, wt-menu도 함께 들어감)
-curl -fsSL https://raw.githubusercontent.com/xowjd913/agent-mods/main/herdr/install.sh | sh -s -- --add prs
+curl -fsSL https://raw.githubusercontent.com/xowjd913/agent-mods/HEAD/herdr/install.sh | sh -s -- --add prs
 
 # 리더 탭 빼기
-curl -fsSL https://raw.githubusercontent.com/xowjd913/agent-mods/main/herdr/install.sh | sh -s -- --remove leader-tabs
+curl -fsSL https://raw.githubusercontent.com/xowjd913/agent-mods/HEAD/herdr/install.sh | sh -s -- --remove leader-tabs
 
 # 설치 상태 보기
-curl -fsSL https://raw.githubusercontent.com/xowjd913/agent-mods/main/herdr/install.sh | sh -s -- --list
+curl -fsSL https://raw.githubusercontent.com/xowjd913/agent-mods/HEAD/herdr/install.sh | sh -s -- --list
 ```
 
 Windows(PowerShell) 예:
 
 ```powershell
 # Claude 사용률(usage-status)만 설치
-& ([scriptblock]::Create((irm https://raw.githubusercontent.com/xowjd913/agent-mods/main/herdr/install.ps1))) -Only usage-status
+& ([scriptblock]::Create((irm https://raw.githubusercontent.com/xowjd913/agent-mods/HEAD/herdr/install.ps1))) -Only usage-status
 
 # 설치 상태 보기
-& ([scriptblock]::Create((irm https://raw.githubusercontent.com/xowjd913/agent-mods/main/herdr/install.ps1))) -List
+& ([scriptblock]::Create((irm https://raw.githubusercontent.com/xowjd913/agent-mods/HEAD/herdr/install.ps1))) -List
 ```
 
 저장소를 받았다면 `sh agent-mods/herdr/install.sh --only usage-status`처럼 씁니다.
 Windows는 `.\agent-mods\herdr\install.ps1 -Only usage-status`입니다.
 
-`main`이 아닌 가지·태그에서 받으려면 환경 변수 `AGENT_MODS_REF`를 줍니다(기본 `main`). 영문자·숫자·`.`·`_`·`/`·`-`만 허용하고 맨 앞은 영문자나 숫자여야 합니다.
+설치기는 저장소의 기본 가지(`HEAD`)를 받고, 받지 못하면 `main`으로 한 번 더 받습니다. 다른 가지에서 받으려면 환경 변수 `AGENT_MODS_REF`를 줍니다(기본 `HEAD`). 영문자·숫자·`.`·`_`·`/`·`-`만 허용하고 맨 앞은 영문자나 숫자여야 합니다.
 
 ```sh
 curl -fsSL https://raw.githubusercontent.com/xowjd913/agent-mods/feature/x/herdr/install.sh | AGENT_MODS_REF=feature/x sh -s -- --add prs

@@ -48,11 +48,11 @@
 ## 설치
 
 ```sh
-curl -fsSL https://raw.githubusercontent.com/xowjd913/agent-mods/main/herdr/install.sh | sh -s -- --add prs
+curl -fsSL https://raw.githubusercontent.com/xowjd913/agent-mods/HEAD/herdr/install.sh | sh -s -- --add prs
 ```
 
 ```powershell
-& ([scriptblock]::Create((irm https://raw.githubusercontent.com/xowjd913/agent-mods/main/herdr/install.ps1))) -Add prs
+& ([scriptblock]::Create((irm https://raw.githubusercontent.com/xowjd913/agent-mods/HEAD/herdr/install.ps1))) -Add prs
 ```
 
 빼는 방법과 다른 옵션은 [모드 골라 설치](../../herdr/README.md#모드-골라-설치)에 있습니다.

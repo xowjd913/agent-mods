@@ -53,11 +53,11 @@ Claude Code처럼 화면 안에서 스스로 줄을 바꾸는 앱은 긴 경로�
 추가 모드라 기본 설치에는 들어가지 않습니다.
 
 ```sh
-curl -fsSL https://raw.githubusercontent.com/xowjd913/agent-mods/main/herdr/install.sh | sh -s -- --add path-menu
+curl -fsSL https://raw.githubusercontent.com/xowjd913/agent-mods/HEAD/herdr/install.sh | sh -s -- --add path-menu
 ```
 
 ```powershell
-& ([scriptblock]::Create((irm https://raw.githubusercontent.com/xowjd913/agent-mods/main/herdr/install.ps1))) -Add path-menu
+& ([scriptblock]::Create((irm https://raw.githubusercontent.com/xowjd913/agent-mods/HEAD/herdr/install.ps1))) -Add path-menu
 ```
 
 - 설치하면 레이아웃 맨 위 `link_handlers`에 `path-menu`를 더합니다.

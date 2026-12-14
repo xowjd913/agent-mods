@@ -15,11 +15,11 @@
 추가 모드라 기본 설치에는 들어가지 않습니다.
 
 ```sh
-curl -fsSL https://raw.githubusercontent.com/xowjd913/agent-mods/main/herdr/install.sh | sh -s -- --add inbox
+curl -fsSL https://raw.githubusercontent.com/xowjd913/agent-mods/HEAD/herdr/install.sh | sh -s -- --add inbox
 ```
 
 ```powershell
-& ([scriptblock]::Create((irm https://raw.githubusercontent.com/xowjd913/agent-mods/main/herdr/install.ps1))) -Add inbox
+& ([scriptblock]::Create((irm https://raw.githubusercontent.com/xowjd913/agent-mods/HEAD/herdr/install.ps1))) -Add inbox
 ```
 
 - 오른쪽 패널에 `inbox-board`가 더해지고, 패널 버튼용 `tabs-mine`도 함께 설치됩니다.

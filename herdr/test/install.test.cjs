@@ -924,6 +924,9 @@ test("출처 기록: 저장소 복제본에서 돌리면 그 herdr 폴더가, --
   assert.deepEqual(sourceOf(home), { kind: "local", dir: path.join(__dirname, "..") });
   assert.equal(cli("mods", "--home", home, "--only", "inbox", "--ref", "feature/126-settings").status, 0);
   assert.deepEqual(sourceOf(home), { kind: "remote", ref: "feature/126-settings" });
+  // 가지를 주지 않은 원격 설치는 HEAD(저장소 기본 브랜치)로 남는다(#372)
+  assert.equal(cli("mods", "--home", home, "--only", "inbox", "--ref", "HEAD").status, 0);
+  assert.deepEqual(sourceOf(home), { kind: "remote", ref: "HEAD" });
   // 다시 복제본에서 갱신하면 복제본으로 돌아온다
   assert.equal(cli("mods", "--home", home).status, 0);
   assert.equal(sourceOf(home).kind, "local");
@@ -977,8 +980,53 @@ test("install.sh는 AGENT_MODS_REF를 받고 이상한 값은 거절하며, 복�
   const ok = run({ AGENT_MODS_REF: "feature/x" }, "--only", "work");
   assert.equal(ok.status, 0);
   assert.deepEqual(sourceOf(home), { kind: "local", dir: path.join(__dirname, "..") }, "복제본에서 돌렸으니 브랜치 환경 변수와 상관없이 복제본이 출처다");
-  assert.ok(/BRANCH="\$\{AGENT_MODS_REF:-main\}"/.test(fs.readFileSync(sh, "utf8")));
-  assert.match(fs.readFileSync(path.join(__dirname, "..", "install.ps1"), "utf8"), /\$env:AGENT_MODS_REF/);
+  // 기본은 HEAD(저장소 기본 브랜치)이고, HEAD 압축 파일은 archive/HEAD 로 받으며, 못 받으면 main 으로 한 번 더 받는다(#372).
+  const shText = fs.readFileSync(sh, "utf8");
+  assert.ok(/BRANCH="\$\{AGENT_MODS_REF:-HEAD\}"/.test(shText));
+  assert.ok(shText.includes('HEAD) url="$REPO_URL/archive/HEAD.tar.gz"') && shText.includes('url="$REPO_URL/archive/refs/heads/$1.tar.gz"'));
+  assert.ok(shText.includes("if ! fetch main; then") && !shText.includes("BRANCH=main"), "main 으로 받아도 기록할 ref 는 HEAD 로 둔다");
+  const ps = fs.readFileSync(path.join(__dirname, "..", "install.ps1"), "utf8");
+  assert.match(ps, /\$env:AGENT_MODS_REF/);
+  assert.match(ps, /else \{ 'HEAD' \}/);
+  assert.ok(ps.includes('"$RepoUrl/archive/HEAD.zip"') && ps.includes("(& $ZipUrl 'main')") && !ps.includes("$Branch = 'main'"));
+});
+
+test("원격 install.sh는 기본 브랜치(HEAD)를 archive/HEAD 로 받고, 못 받으면 main 으로 한 번 더 받고 출처는 HEAD 로 남긴다(#372)", { skip: process.platform === "win32" }, () => {
+  const home = tempHome();
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "herdr-remote-"));
+  // 저장소 밖에서 돌리도록 install.sh만 복사하고, 받은 압축 파일의 install.cjs는 넘겨받은 인자만 찍는다.
+  const sh = path.join(tmp, "install.sh");
+  fs.copyFileSync(path.join(__dirname, "..", "install.sh"), sh);
+  const src = path.join(tmp, "src", "agent-mods-x", "herdr");
+  fs.mkdirSync(src, { recursive: true });
+  fs.writeFileSync(path.join(src, "install.cjs"), "console.log('args=' + process.argv.slice(2).join(' '));\n");
+  const tgz = path.join(tmp, "src.tgz");
+  assert.equal(spawnSync("tar", ["-czf", tgz, "-C", path.join(tmp, "src"), "agent-mods-x"]).status, 0);
+  // 가짜 curl(curl -fsSL <주소> -o <파일>): 받은 주소를 적고, OK_URL에 맞는 주소만 압축 파일을 내준다.
+  const bin = path.join(tmp, "bin");
+  fs.mkdirSync(bin);
+  fs.writeFileSync(path.join(bin, "curl"), `#!/bin/sh\nurl=$2; out=$4\necho "$url" >> "${tmp}/urls"\ncase "$url" in $OK_URL) cp "${tgz}" "$out"; exit 0 ;; esac\nexit 22\n`, { mode: 0o755 });
+  const run = (env) => {
+    fs.rmSync(path.join(tmp, "urls"), { force: true });
+    const r = spawnSync("sh", [sh, "--remove", "memo"], { encoding: "utf8", env: { ...process.env, PATH: `${bin}:${process.env.PATH}`, HERDR_APP_HOME: home, AGENT_MODS_REF: "", ...env } });
+    return { ...r, urls: fs.readFileSync(path.join(tmp, "urls"), "utf8").trim().split("\n") };
+  };
+  const head = run({ OK_URL: "*/archive/HEAD.tar.gz" });
+  assert.equal(head.status, 0, head.stdout + head.stderr);
+  assert.deepEqual(head.urls, ["https://github.com/xowjd913/agent-mods/archive/HEAD.tar.gz"]);
+  assert.match(head.stdout, /args=remove --home \S+ --mods memo --ref HEAD/);
+  const fell = run({ OK_URL: "*/archive/refs/heads/main.tar.gz" });
+  assert.equal(fell.status, 0, fell.stdout + fell.stderr);
+  assert.deepEqual(fell.urls, ["https://github.com/xowjd913/agent-mods/archive/HEAD.tar.gz", "https://github.com/xowjd913/agent-mods/archive/refs/heads/main.tar.gz"]);
+  assert.match(fell.stdout, /기본 브랜치를 받지 못해 main 으로 다시 받습니다/);
+  // 받기만 main 으로 하고 기록은 HEAD 로 남겨 다음 업데이트도 기본 브랜치를 따른다.
+  assert.match(fell.stdout, /--ref HEAD/);
+  // 이름을 준 브랜치는 main 으로 넘어가지 않는다.
+  const named = run({ OK_URL: "none", AGENT_MODS_REF: "feature/x" });
+  assert.deepEqual(named.urls, ["https://github.com/xowjd913/agent-mods/archive/refs/heads/feature/x.tar.gz"]);
+  assert.match(named.stdout, /저장소를 내려받지 못했습니다/);
+  assert.doesNotMatch(named.stdout, /args=/);
+  fs.rmSync(tmp, { recursive: true, force: true });
 });
 
 test("syncClaudeAccounts: claude-account 를 복사한 모드를 깔면 등록된 계정 폴더에 공통 설정을 연결하고 한 줄로 알린다", { skip: process.platform === "win32" && "계정 추가는 윈도우를 지원하지 않는다" }, () => {

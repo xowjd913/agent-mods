@@ -55,13 +55,13 @@ Claude Code(`claude/`)와 Orca(`orca/`)용은 계획 중입니다.
    macOS·Linux:
 
    ```sh
-   curl -fsSL https://raw.githubusercontent.com/xowjd913/agent-mods/main/herdr/install.sh | sh
+   curl -fsSL https://raw.githubusercontent.com/xowjd913/agent-mods/HEAD/herdr/install.sh | sh
    ```
 
    Windows(PowerShell):
 
    ```powershell
-   & ([scriptblock]::Create((irm https://raw.githubusercontent.com/xowjd913/agent-mods/main/herdr/install.ps1)))
+   & ([scriptblock]::Create((irm https://raw.githubusercontent.com/xowjd913/agent-mods/HEAD/herdr/install.ps1)))
    ```
 
    추가 모드까지 모두 넣으려면 [설치 안내](herdr/README.md#설치-명령)의 `--extras` 명령을 씁니다.
@@ -84,21 +84,21 @@ Windows는 설치기가 있지만 실제 PC에서는 아직 확인하지 않았�
 
 ```sh
 # Claude 사용률(usage-status)만 설치(--statusline을 붙이면 사용률 기록기도 Claude Code 상태 줄에 켭니다)
-curl -fsSL https://raw.githubusercontent.com/xowjd913/agent-mods/main/herdr/install.sh | sh -s -- --only usage-status --statusline
+curl -fsSL https://raw.githubusercontent.com/xowjd913/agent-mods/HEAD/herdr/install.sh | sh -s -- --only usage-status --statusline
 
 # 설치된 모드에 작업별 묶음(agent-groups) 더하기
-curl -fsSL https://raw.githubusercontent.com/xowjd913/agent-mods/main/herdr/install.sh | sh -s -- --add agent-groups
+curl -fsSL https://raw.githubusercontent.com/xowjd913/agent-mods/HEAD/herdr/install.sh | sh -s -- --add agent-groups
 
 # 리더 탭(leader-tabs) 빼기
-curl -fsSL https://raw.githubusercontent.com/xowjd913/agent-mods/main/herdr/install.sh | sh -s -- --remove leader-tabs
+curl -fsSL https://raw.githubusercontent.com/xowjd913/agent-mods/HEAD/herdr/install.sh | sh -s -- --remove leader-tabs
 
 # 모드별 설치 상태 보기
-curl -fsSL https://raw.githubusercontent.com/xowjd913/agent-mods/main/herdr/install.sh | sh -s -- --list
+curl -fsSL https://raw.githubusercontent.com/xowjd913/agent-mods/HEAD/herdr/install.sh | sh -s -- --list
 ```
 
 - Windows는 `-Only`, `-Add`, `-Remove`, `-List`를 붙입니다.
 - 필요한 모드는 함께 설치됩니다. 예를 들어 `prs`를 고르면 `work`, `tabs-mine`, `wt-menu`도 들어갑니다.
-- `main`이 아닌 가지에서 받으려면 `AGENT_MODS_REF=<가지>`를 주고, 설정 창의 모드 칸은 설치할 때 기록된 같은 출처의 설치기를 돌립니다. 자세한 내용은 [herdr/README.md](herdr/README.md)에 있습니다.
+- 설치기는 저장소의 기본 가지를 받습니다. 다른 가지에서 받으려면 `AGENT_MODS_REF=<가지>`를 주고, 설정 창의 모드 칸은 설치할 때 기록된 같은 출처의 설치기를 돌립니다. 자세한 내용은 [herdr/README.md](herdr/README.md)에 있습니다.
 - 옵션은 한 번에 하나만 씁니다.
 - 자세한 동작과 Windows 예시는 [모드 골라 설치](herdr/README.md#모드-골라-설치)에 있습니다.
 

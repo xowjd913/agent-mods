@@ -8,15 +8,15 @@
 #     --only usage-status 처럼 모드 옵션과 함께 쓰거나 혼자 쓸 수 있고, --statusline-remove 는 등록을 뺀다.
 #   --gh-account / --gh-account-uninstall 은 모드가 아니라 저장소별 GitHub 계정 도구(gh-account)를 설치·제거한다.
 # 저장소를 받지 않고 바로 실행할 수도 있다.
-#   curl -fsSL <저장소 raw 주소>/main/herdr/install.sh | sh
-#   curl -fsSL <저장소 raw 주소>/main/herdr/install.sh | sh -s -- --extras
-# 다른 브랜치에서 받으려면 AGENT_MODS_REF=<브랜치> 를 줄 수 있다(설정 창이 설치한 출처 그대로 돌릴 때 쓴다).
+#   curl -fsSL <저장소 raw 주소>/HEAD/herdr/install.sh | sh
+#   curl -fsSL <저장소 raw 주소>/HEAD/herdr/install.sh | sh -s -- --extras
+# 기본은 저장소의 기본 브랜치(HEAD)를 받는다. 다른 브랜치에서 받으려면 AGENT_MODS_REF=<브랜치> 를 줄 수 있다(설정 창이 설치한 출처 그대로 돌릴 때 쓴다).
 # Herdr 설정 폴더는 HERDR_APP_HOME, 없으면 ~/.config/herdr-app 이다.
 # Herdr가 없거나 실행 중이 아니거나 레이아웃 단계가 실패해도 안내만 출력하고 0으로 끝난다.
 set -e
 REPO_URL="https://github.com/xowjd913/agent-mods"
-# 받을 브랜치. 설정 창이 설치한 출처와 같은 브랜치로 다시 돌리도록 AGENT_MODS_REF로 바꿀 수 있다(기본 main).
-BRANCH="${AGENT_MODS_REF:-main}"
+# 받을 브랜치. 설정 창이 설치한 출처와 같은 브랜치로 다시 돌리도록 AGENT_MODS_REF로 바꿀 수 있다(기본 HEAD: 저장소 기본 브랜치).
+BRANCH="${AGENT_MODS_REF:-HEAD}"
 case "$BRANCH" in
   ""|-*|*[!A-Za-z0-9._/-]*) echo "AGENT_MODS_REF($BRANCH)는 브랜치 이름(영문·숫자·. _ / -)이어야 합니다."; exit 2 ;;
 esac
@@ -79,10 +79,25 @@ if [ -z "$DIR" ] || [ ! -f "$DIR/install.cjs" ]; then
   REMOTE=1
   TMP="$(mktemp -d)"
   trap 'rm -rf "$TMP"' EXIT
+  # HEAD(기본 브랜치)는 archive/HEAD 로만 받을 수 있다(refs/heads/HEAD 는 없다).
+  # 파일로 받은 뒤 푼다: curl 을 tar 에 바로 이으면 받기 실패를 놓친다(macOS tar 는 빈 입력도 0으로 끝난다).
+  fetch() {
+    case "$1" in HEAD) url="$REPO_URL/archive/HEAD.tar.gz" ;; *) url="$REPO_URL/archive/refs/heads/$1.tar.gz" ;; esac
+    curl -fsSL "$url" -o "$TMP/src.tar.gz" && tar -xzf "$TMP/src.tar.gz" -C "$TMP"
+  }
   echo "내려받는 중: $REPO_URL ($BRANCH)"
-  if ! curl -fsSL "$REPO_URL/archive/refs/heads/$BRANCH.tar.gz" | tar -xz -C "$TMP"; then
-    echo "저장소를 내려받지 못했습니다. 네트워크를 확인한 뒤 다시 실행하세요."
-    exit 0
+  if ! fetch "$BRANCH"; then
+    # 기본 브랜치를 못 받으면 main 으로 한 번 더 받아 본다.
+    if [ "$BRANCH" != "HEAD" ]; then
+      echo "저장소를 내려받지 못했습니다. 네트워크를 확인한 뒤 다시 실행하세요."
+      exit 0
+    fi
+    # 받는 것만 main 으로 바꾸고 기록할 ref 는 HEAD 로 둔다: 다음 업데이트도 기본 브랜치를 따른다.
+    echo "기본 브랜치를 받지 못해 main 으로 다시 받습니다."
+    if ! fetch main; then
+      echo "저장소를 내려받지 못했습니다. 네트워크를 확인한 뒤 다시 실행하세요."
+      exit 0
+    fi
   fi
   DIR="$(find "$TMP" -mindepth 2 -maxdepth 2 -type d -name herdr | head -n 1)"
   if [ -z "$DIR" ] || [ ! -f "$DIR/install.cjs" ]; then

@@ -8,7 +8,7 @@
 // `리소스 모니터` 칸(#214)은 상태 줄 resource-monitor의 갱신 간격(5·10·30·60초, 기본 10초)을 공유 값(settings.resourceRefreshSec)에 올린다.
 // 설치·제거는 `모드` 칸에서 한다.
 // `모드` 칸은 설치기(install.sh, Windows는 install.ps1)를 herdr `exec`로 돌려 설치·제거한다(기본 모드는 제거하지 않는다).
-// 원격 설치기는 임시 파일로 받아 돌리고, 기록된 브랜치를 못 받으면 main에서 돌린다(#238). 다른 모드가 쓰는 모드는 쓰는 모드까지 함께 지운다.
+// 원격 설치기는 임시 파일로 받아 돌리고, 기록된 브랜치를 못 받으면 main에서 돌린다(#238). HEAD는 저장소 기본 브랜치다(#372). 다른 모드가 쓰는 모드는 쓰는 모드까지 함께 지운다.
 import { View, div, svg } from "gpui-kit";
 import { v_flex, h_flex, InputState, Input } from "gpui-base";
 import { theme, props, openOverlay, closeOverlay, setShared, appHome, readTextFile, exec, window, shared, settings } from "herdr";
@@ -96,8 +96,8 @@ const removePlan = (name, installed) => {
 // 설치기가 막았을 때 남기는 "A 이(가) B 을(를) 씁니다." 줄에서 막은 모드 이름들을 꺼낸다(Windows는 막아도 종료 코드가 0이라 출력으로 본다).
 const blockedBy = (r) => [...new Set(`${r.stdout ?? ""}\n${r.stderr ?? ""}`.split("\n").map((l) => l.trim().match(/^(\S+) 이\(가\) .+ 을\(를\) 씁니다\.$/)?.[1]).filter(Boolean))];
 // 설치기 출처. install.cjs가 설치할 때 settings 모드 폴더의 .source.json에 남긴다.
-//   원격(curl|sh, irm): { kind: "remote", ref }  /  저장소 복제본: { kind: "local", dir }
-//   복제본 폴더가 없어짐: { kind: "gone", dir } → 원격 main에서 돌린다  /  기록 없음: 직접 돌리지 않는다(명령 복사만).
+//   원격(curl|sh, irm): { kind: "remote", ref }(ref HEAD는 저장소 기본 브랜치)  /  저장소 복제본: { kind: "local", dir }
+//   복제본 폴더가 없어짐: { kind: "gone", dir } → 원격 기본 브랜치(HEAD)에서 돌린다  /  기록 없음: 직접 돌리지 않는다(명령 복사만).
 const REPO_RAW = "https://raw.githubusercontent.com/xowjd913/agent-mods";
 const REF_RE = /^[A-Za-z0-9][A-Za-z0-9._/-]{0,99}$/;
 const isWin = () => { try { return window()?.platform === "windows"; } catch { return false; } };
@@ -117,14 +117,17 @@ const readSource = async (home) => {
   return null;
 };
 const canRun = (src) => src?.kind === "local" || src?.kind === "remote" || src?.kind === "gone";
-const sourceText = (src) => (src?.kind === "local" ? `로컬 ${src.dir}` : src?.kind === "remote" ? `원격 ${src.ref}` : src?.kind === "gone" ? "원격 main" : "알 수 없음");
-// 원격으로 돌릴 때 먼저 받아 볼 브랜치. 복제본 폴더가 없어졌으면 main이다.
-const remoteRef = (src) => (src?.kind === "remote" ? src.ref : "main");
-// 터미널에서 직접 돌릴 한 줄. 출처를 모르면 README의 main 한 줄이다(어느 버전이 깔릴지 모르는 줄이라 직접 돌리지 않는다).
+// 브랜치를 화면에 쓰는 이름. HEAD는 "기본 가지"로 보인다.
+const refName = (ref) => (ref === "HEAD" ? "기본 가지" : ref);
+const refLabel = (ref) => (ref === "HEAD" ? "기본 가지" : `${ref} 브랜치`);
+const sourceText = (src) => (src?.kind === "local" ? `로컬 ${src.dir}` : src?.kind === "remote" ? `원격 ${refName(src.ref)}` : src?.kind === "gone" ? "원격 기본 가지" : "알 수 없음");
+// 원격으로 돌릴 때 먼저 받아 볼 브랜치. 복제본 폴더가 없어졌으면 기본 브랜치(HEAD)다.
+const remoteRef = (src) => (src?.kind === "remote" ? src.ref : "HEAD");
+// 터미널에서 직접 돌릴 한 줄. 출처를 모르면 README의 기본 브랜치(HEAD) 한 줄이다(어느 버전이 깔릴지 모르는 줄이라 직접 돌리지 않는다).
 const copyCmd = (src, action, mod) => {
   const flag = (action === "remove" ? "Remove" : "Add");
   if (src?.kind === "local") return isWin() ? `& ${psq(src.script)} -${flag} ${mod}` : `sh ${shq(src.script)} --${action} ${mod}`;
-  const ref = src?.kind === "remote" ? src.ref : "main";
+  const ref = src?.kind === "remote" ? src.ref : "HEAD";
   const raw = rawOf(ref);
   if (isWin()) return `${src?.kind === "remote" ? `$env:AGENT_MODS_REF=${psq(ref)}; ` : ""}& ([scriptblock]::Create((irm ${raw}/install.ps1))) -${flag} ${mod}`;
   return `curl -fsSL ${raw}/install.sh | ${src?.kind === "remote" ? `AGENT_MODS_REF=${ref} ` : ""}sh -s -- --${action} ${mod}`;
@@ -223,14 +226,14 @@ const resultOf = ({ action, src, mods, r, stuck = [], left = [] }) => {
   const fellBack = /^\[installer\] fallback-main\b/m.test(all);
   const noScript = /^\[installer\] download-failed\b/m.test(all);
   if (noScript || all.includes("저장소를 내려받지 못했습니다")) {
-    const what = noScript ? (ref === "main" ? "main 브랜치" : `${ref} 브랜치와 main 모두`) : `${fellBack ? "main" : ref} 브랜치의 저장소`;
+    const what = noScript ? (ref === "main" ? "main 브랜치" : `${refLabel(ref)}와 main 모두`) : `${refLabel(fellBack ? "main" : ref)}의 저장소`;
     return { ok: false, text: `설치기를 내려받지 못했습니다(${what}). 네트워크를 확인하세요${out ? `: ${out.slice(0, 100)}` : ""}` };
   }
   if (stuck.length) return { ok: false, text: `이 모드를 쓰는 모드가 있어 아무것도 지우지 않았습니다. ${stuck.join(", ")} 모드를 먼저 지우세요.` };
   if (left.length) return { ok: false, text: `제거되지 않았습니다: ${left.join(", ")}이(가) 그대로 있습니다${out ? ` (${out.slice(0, 100)})` : ""}` };
   if (r.code === 0) {
     const done = action === "remove" ? `제거했습니다${mods.length > 1 ? `(${mods.join(", ")})` : ""}` : "설치했습니다";
-    const why = fellBack ? `${ref} 브랜치를 받지 못해 main에서 돌렸습니다. ` : src?.kind === "gone" ? "출처 폴더가 없어 main에서 돌렸습니다. " : "";
+    const why = fellBack ? `${refLabel(ref)}를 받지 못해 main에서 돌렸습니다. ` : src?.kind === "gone" ? "출처 폴더가 없어 기본 가지에서 돌렸습니다. " : "";
     return { ok: true, text: `${done}. ${why}적용하려면 Herdr를 다시 시작하세요.${out ? ` (${out.slice(0, 90)})` : ""}` };
   }
   return { ok: false, text: `실패했습니다(${r.code}): ${out.slice(0, 140) || "출력 없음"}` };
@@ -414,9 +417,9 @@ export default class Settings extends View {
     const src = this.source;
     if (src === undefined) return "설치 출처 확인 중…";
     if (src?.kind === "local") return `설치 출처: 로컬 ${src.dir}. 설치는 설치된 모드 전체를 여기서 다시 복사합니다.`;
-    if (src?.kind === "remote") return `설치 출처: 원격 ${src.ref} 브랜치. 설치는 설치된 모드 전체를 그 브랜치에서 다시 복사합니다(그 브랜치를 받지 못하면 main에서 돌립니다).`;
-    if (src?.kind === "gone") return `설치 출처 폴더(${src.dir})가 없어져 원격 main 브랜치에서 돌립니다. 설치는 설치된 모드 전체를 main에서 다시 복사합니다.`;
-    return "설치 출처 기록(.source.json)이 없어 직접 돌리지 않습니다. 아래 명령 복사로 터미널에서 돌리면 기록이 남습니다(main 기준 한 줄입니다).";
+    if (src?.kind === "remote") return `설치 출처: 원격 ${refLabel(src.ref)}. 설치는 설치된 모드 전체를 그 가지에서 다시 복사합니다(그 가지를 받지 못하면 main에서 돌립니다).`;
+    if (src?.kind === "gone") return `설치 출처 폴더(${src.dir})가 없어져 원격 기본 가지에서 돌립니다. 설치는 설치된 모드 전체를 기본 가지에서 다시 복사합니다.`;
+    return "설치 출처 기록(.source.json)이 없어 직접 돌리지 않습니다. 아래 명령 복사로 터미널에서 돌리면 기록이 남습니다(기본 가지 기준 한 줄입니다).";
   }
 
   modsBody(t) {
