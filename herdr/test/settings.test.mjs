@@ -509,7 +509,7 @@ test("Windows에서는 PowerShell로 같은 출처의 설치기를 돌린다", a
   // 기록된 브랜치를 먼저 irm으로 받고, 못 받으면 main, 둘 다 못 받으면 3으로 끝낸다. 실제로 쓴 브랜치를 AGENT_MODS_REF로 넘긴다.
   const first = ps.indexOf(`irm "$u/$ref/herdr/install.ps1" -ErrorAction Stop`), second = ps.indexOf(`irm "$u/main/herdr/install.ps1" -ErrorAction Stop`);
   assert.ok(first > 0 && second > first);
-  assert.ok(ps.includes(`Write-Output "[installer] fallback-main $ref"; $ref = 'main'`) && ps.includes(`Write-Output "[installer] download-failed $ref"; Write-Output $e; exit 3`));
+  assert.ok(ps.includes(`Write-Output "[installer] fallback-main $ref"; if ($ref -ne 'HEAD') { $ref = 'main' }`) && ps.includes(`Write-Output "[installer] download-failed $ref"; Write-Output $e; exit 3`));
   assert.ok(ps.endsWith(`$env:AGENT_MODS_REF=$ref; & ([scriptblock]::Create($s)) -Remove 'inbox'`));
   const many = await mods({ platform: "windows" }, REMOTE("feature/x"));
   many.v.run(many.c, "remove", "work", ["work", "prs"]);
@@ -546,6 +546,11 @@ test("원격 셸 조각을 실제로 돌리면 브랜치를 못 받을 때 main�
   const bad = spawnSync("env", a, { env: { ...env, NO_MAIN: "1" }, encoding: "utf8" });
   assert.equal(bad.status, 3);
   assert.equal(bad.stdout, "[installer] download-failed feature/gone\n");
+  // HEAD는 설치기만 main에서 받고 AGENT_MODS_REF=HEAD 로 돌려 출처가 HEAD로 남는다(#372).
+  const headArgs = a.map((x) => (x === "feature/gone" ? "HEAD" : x));
+  const head = spawnSync("env", headArgs, { env, encoding: "utf8" });
+  assert.equal(head.status, 0, head.stderr);
+  assert.equal(head.stdout, "[installer] fallback-main HEAD\nref=HEAD home=/app args=--remove work,prs\n");
   fs.rmSync(dir, { recursive: true, force: true });
 });
 

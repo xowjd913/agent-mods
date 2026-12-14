@@ -134,12 +134,13 @@ const copyCmd = (src, action, mod) => {
 };
 // 원격 설치기를 임시 파일로 받아 돌리는 셸 조각(인자: 브랜치, 설치기 인자들). curl을 sh에 바로 잇지 않는다:
 // 이으면 내려받기가 실패해도 sh가 0으로 끝나 성공처럼 보였다(#238). 브랜치를 못 받으면 main을 받고, 둘 다 못 받으면 3으로 끝낸다.
+// HEAD는 받기만 main으로 하고 AGENT_MODS_REF=HEAD 는 그대로 둔다: 출처가 HEAD로 남아 다음에도 기본 가지를 따른다(#372).
 // [installer]로 시작하는 줄은 설정 창이 읽는 표시다(영문이라 Windows에서 글자가 깨지지 않는다).
 const FETCH_SH = [
   `d=$(mktemp -d) || exit 1; trap 'rm -rf "$d"' EXIT; ref=$1; shift`,
   `if ! curl -fsSL "${REPO_RAW}/$ref/herdr/install.sh" -o "$d/run.sh"; then`,
   `  if [ "$ref" = main ] || ! curl -fsSL "${REPO_RAW}/main/herdr/install.sh" -o "$d/run.sh"; then echo "[installer] download-failed $ref"; exit 3; fi`,
-  `  echo "[installer] fallback-main $ref"; ref=main`,
+  `  echo "[installer] fallback-main $ref"; [ "$ref" = HEAD ] || ref=main`,
   `fi`,
   `AGENT_MODS_REF=$ref sh "$d/run.sh" "$@"`,
 ].join("\n");
@@ -147,7 +148,7 @@ const FETCH_SH = [
 const fetchPs = (home, ref, flag, names) => [
   `$env:HERDR_APP_HOME=${psq(home)}`, `$ref=${psq(ref)}`, `$u=${psq(REPO_RAW)}`, `$s=$null`, `$e=''`,
   `try { $s = irm "$u/$ref/herdr/install.ps1" -ErrorAction Stop } catch { $e = $_.Exception.Message }`,
-  `if ($null -eq $s -and $ref -ne 'main') { try { $s = irm "$u/main/herdr/install.ps1" -ErrorAction Stop; Write-Output "[installer] fallback-main $ref"; $ref = 'main' } catch { $e = $_.Exception.Message } }`,
+  `if ($null -eq $s -and $ref -ne 'main') { try { $s = irm "$u/main/herdr/install.ps1" -ErrorAction Stop; Write-Output "[installer] fallback-main $ref"; if ($ref -ne 'HEAD') { $ref = 'main' } } catch { $e = $_.Exception.Message } }`,
   `if ($null -eq $s) { Write-Output "[installer] download-failed $ref"; Write-Output $e; exit 3 }`,
   `$env:AGENT_MODS_REF=$ref`,
   `& ([scriptblock]::Create($s)) -${flag} ${names}`,
