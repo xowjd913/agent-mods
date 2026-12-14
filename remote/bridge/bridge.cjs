@@ -48,6 +48,7 @@ function toRecord(file, line) {
     const rec = { ts: s(o.ts, 40), kind: o.kind, hub: file.hub, pid: s(o.pid, 80) };
     if (o.kind === "say" || o.kind === "me") {
       if (typeof o.text !== "string" || !o.text.trim()) return null;
+      if (o.kind === "me" && desk().HARNESS_PROMPT.test(o.text.trim())) return null; // #370: a harness frame (<agent-message>, ...) the hook recorded as the person's line, as parsePoLines drops it
       rec.body = o.text.slice(0, BODY_MAX);
       if (o.kind === "me") { const hc = desk().hcSender(o.text); if (hc) rec.hc = hc.slice(0, 64); } // a leader's report pasted into the hub, not the person's words
     } else if (o.kind === "react") { // the mediator's one-emoji answer (po-hook), on the `me` line with the same pid
