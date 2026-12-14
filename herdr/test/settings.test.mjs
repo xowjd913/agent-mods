@@ -275,7 +275,7 @@ test("제거할 수 없는 모드에는 제거 명령 복사 버튼을 주지 �
   assert.ok(!h.clicks["mod-copy-settings"]); // 제거 불가
   assert.ok(h.clicks["mod-copy-prs"] && h.clicks["mod-copy-inbox"]);
   h.clicks["mod-copy-work"]({}, c); // prs가 써서 함께 지운다
-  assert.deepEqual(c.clip, [`curl -fsSL ${RAW()}/install.sh | sh -s -- --remove work,prs`]);
+  assert.deepEqual(c.clip, [`curl -fsSL ${RAW("HEAD")}/install.sh | sh -s -- --remove work,prs`]);
 });
 
 test("막힘이 아닌 다른 종료 코드 2(잘못된 인자 등)는 기존처럼 실패로 보여 준다", async () => {
@@ -335,6 +335,37 @@ test("원격 출처는 기록된 브랜치를 먼저 받아 돌린다(main은 �
   assert.equal(v.result["usage-status"].text.includes("main에서"), false, "받았으면 main 이야기를 하지 않는다");
 });
 
+test("기본 브랜치(HEAD) 출처는 HEAD로 다시 돌리고, 화면에는 HEAD 대신 기본 가지로 보인다(#372)", async () => {
+  const { h, v, c } = await mods({}, REMOTE("HEAD"));
+  assert.deepEqual(v.source, { kind: "remote", ref: "HEAD" });
+  assert.ok(h.texts.some((x) => x.startsWith("설치 출처: 원격 기본 가지.")));
+  ask(h, v, c, "mod-remove-inbox");
+  assert.ok(h.texts.includes("inbox을(를) 제거할까요? (설치기 출처: 원격 기본 가지)"));
+  assert.ok(!h.texts.some((x) => /HEAD/.test(x)), "HEAD를 그대로 보이지 않는다");
+  delete h.files["/app/mods/inbox/mod.json"];
+  h.clicks["mod-remove-yes-inbox"]({}, c);
+  await tick();
+  remoteArgs(h.execs[0].a, "HEAD", "--remove", "inbox");
+  assert.equal(v.result.inbox.ok, true);
+  // 기본 가지를 못 받아 main에서 돌렸거나, 둘 다 못 받았을 때도 기본 가지로 말한다.
+  const fell = await mods({ execResult: { code: 0, stdout: "[installer] fallback-main HEAD", stderr: "" } }, REMOTE("HEAD"));
+  fell.v.run(fell.c, "add", "usage-status");
+  await tick();
+  assert.match(fell.v.result["usage-status"].text, /기본 가지를 받지 못해 main에서 돌렸습니다/);
+  const failed = await mods({ execResult: { code: 3, stdout: "[installer] download-failed HEAD", stderr: "" } }, REMOTE("HEAD"));
+  failed.v.run(failed.c, "remove", "work");
+  await tick();
+  assert.match(failed.v.result.work.text, /^설치기를 내려받지 못했습니다\(기본 가지와 main 모두\)/);
+  failed.h.texts.length = 0; failed.v.render(failed.c);
+  failed.h.clicks["mod-copy-work"]({}, failed.c);
+  assert.deepEqual(failed.c.clip, [`curl -fsSL ${RAW("HEAD")}/install.sh | AGENT_MODS_REF=HEAD sh -s -- --remove work`]);
+  // Windows도 HEAD를 먼저 받는다
+  const win = await mods({ platform: "windows" }, REMOTE("HEAD"));
+  win.v.run(win.c, "remove", "inbox");
+  await tick();
+  assert.ok(win.h.execs[0].a[2].includes("$ref='HEAD'"));
+});
+
 test("기록된 브랜치를 못 받아 main에서 돌렸으면(제거·설치) 성공으로 보이고 그 까닭을 알린다", async () => {
   const fell = { code: 0, stdout: "[installer] fallback-main feature/gone\n모드 제거: /app/mods/inbox", stderr: "curl: (22) The requested URL returned error: 404" };
   for (const [action, name] of [["remove", "inbox"], ["add", "usage-status"]]) {
@@ -379,20 +410,20 @@ test("복제본 출처는 그 폴더의 install.sh를 직접 돌린다(내려받
   assert.ok(h.texts.some((x) => x.includes("설치 출처: 로컬 /Users/me/agent-mods/herdr")));
 });
 
-test("복제본 폴더가 없어졌으면 원격 main에서 돌려 설치·제거하고, 그렇게 했다고 알린다", async () => {
+test("복제본 폴더가 없어졌으면 원격 기본 가지(HEAD)에서 돌려 설치·제거하고, 그렇게 했다고 알린다", async () => {
   const { h, v, c } = await mods({}, { "/app/mods/settings/.source.json": JSON.stringify({ kind: "local", dir: "/gone/herdr" }) });
   assert.equal(v.source.kind, "gone");
-  assert.ok(h.texts.some((x) => x.includes("설치 출처 폴더(/gone/herdr)가 없어져 원격 main 브랜치에서 돌립니다")));
+  assert.ok(h.texts.some((x) => x.includes("설치 출처 폴더(/gone/herdr)가 없어져 원격 기본 가지에서 돌립니다")));
   assert.ok(h.clicks["mod-remove-inbox"] && h.clicks["mod-add-usage-status"]);
   assert.ok(!h.clicks["mod-copy-inbox"]);
   ask(h, v, c, "mod-remove-inbox");
-  assert.ok(h.texts.some((x) => x.includes("설치기 출처: 원격 main")));
+  assert.ok(h.texts.some((x) => x.includes("설치기 출처: 원격 기본 가지")));
   delete h.files["/app/mods/inbox/mod.json"];
   h.clicks["mod-remove-yes-inbox"]({}, c);
   await tick();
-  remoteArgs(h.execs[0].a, "main", "--remove", "inbox");
+  remoteArgs(h.execs[0].a, "HEAD", "--remove", "inbox");
   assert.equal(v.result.inbox.ok, true);
-  assert.match(v.result.inbox.text, /출처 폴더가 없어 main에서 돌렸습니다/);
+  assert.match(v.result.inbox.text, /출처 폴더가 없어 기본 가지에서 돌렸습니다/);
 });
 
 test("출처 기록이 없거나 깨졌으면 직접 돌리지 않고 명령 복사만 보여 준다", async () => {
@@ -410,7 +441,7 @@ test("출처 기록이 없거나 깨졌으면 직접 돌리지 않고 명령 복
     assert.ok(h.texts.some((x) => text.test(x)), name);
     assert.ok(h.clicks["mod-copy-inbox"] && h.clicks["mod-copy-usage-status"], name);
     h.clicks["mod-copy-inbox"]({}, c);
-    assert.equal(c.clip[0], `curl -fsSL ${RAW()}/install.sh | sh -s -- --remove inbox`, name);
+    assert.equal(c.clip[0], `curl -fsSL ${RAW("HEAD")}/install.sh | sh -s -- --remove inbox`, name);
   }
 });
 const canRunButtons = (h) => Object.keys(h.clicks).some((k) => /^mod-(add|remove)(-yes)?-/.test(k));
@@ -478,7 +509,7 @@ test("Windows에서는 PowerShell로 같은 출처의 설치기를 돌린다", a
   // 기록된 브랜치를 먼저 irm으로 받고, 못 받으면 main, 둘 다 못 받으면 3으로 끝낸다. 실제로 쓴 브랜치를 AGENT_MODS_REF로 넘긴다.
   const first = ps.indexOf(`irm "$u/$ref/herdr/install.ps1" -ErrorAction Stop`), second = ps.indexOf(`irm "$u/main/herdr/install.ps1" -ErrorAction Stop`);
   assert.ok(first > 0 && second > first);
-  assert.ok(ps.includes(`Write-Output "[installer] fallback-main $ref"; $ref = 'main'`) && ps.includes(`Write-Output "[installer] download-failed $ref"; Write-Output $e; exit 3`));
+  assert.ok(ps.includes(`Write-Output "[installer] fallback-main $ref"; if ($ref -ne 'HEAD') { $ref = 'main' }`) && ps.includes(`Write-Output "[installer] download-failed $ref"; Write-Output $e; exit 3`));
   assert.ok(ps.endsWith(`$env:AGENT_MODS_REF=$ref; & ([scriptblock]::Create($s)) -Remove 'inbox'`));
   const many = await mods({ platform: "windows" }, REMOTE("feature/x"));
   many.v.run(many.c, "remove", "work", ["work", "prs"]);
@@ -515,18 +546,21 @@ test("원격 셸 조각을 실제로 돌리면 브랜치를 못 받을 때 main�
   const bad = spawnSync("env", a, { env: { ...env, NO_MAIN: "1" }, encoding: "utf8" });
   assert.equal(bad.status, 3);
   assert.equal(bad.stdout, "[installer] download-failed feature/gone\n");
+  // HEAD는 설치기만 main에서 받고 AGENT_MODS_REF=HEAD 로 돌려 출처가 HEAD로 남는다(#372).
+  const headArgs = a.map((x) => (x === "feature/gone" ? "HEAD" : x));
+  const head = spawnSync("env", headArgs, { env, encoding: "utf8" });
+  assert.equal(head.status, 0, head.stderr);
+  assert.equal(head.stdout, "[installer] fallback-main HEAD\nref=HEAD home=/app args=--remove work,prs\n");
   fs.rmSync(dir, { recursive: true, force: true });
 });
 
-test("실행 경로에서 main은 대신 쓰는 브랜치로만 나온다(복사 안내·출처 폴더 없음·받기 실패)", () => {
+test("실행 경로에서 main은 대신 쓰는 브랜치로만 나온다(복사 안내·출처 폴더 없음은 기본 브랜치 HEAD)", () => {
   const code = SRC.settings.match(/const REPO_RAW[\s\S]*?const setBusy/)[0].replace(/^\s*\/\/.*$/gm, "");
   const fallback = code.match(/const FETCH_SH[\s\S]*?\n\]\.join\("; "\);/)[0]; // 셸·PowerShell 조각: 브랜치를 못 받았을 때만 main
   const rest = code.replace(fallback, "").split("\n").filter((l) => /\bmain\b/.test(l));
-  assert.deepEqual(rest.map((l) => l.trim()), [
-    'const sourceText = (src) => (src?.kind === "local" ? `로컬 ${src.dir}` : src?.kind === "remote" ? `원격 ${src.ref}` : src?.kind === "gone" ? "원격 main" : "알 수 없음");',
-    'const remoteRef = (src) => (src?.kind === "remote" ? src.ref : "main");',
-    'const ref = src?.kind === "remote" ? src.ref : "main";',
-  ]);
+  assert.deepEqual(rest.map((l) => l.trim()), []);
+  assert.ok(code.includes('const remoteRef = (src) => (src?.kind === "remote" ? src.ref : "HEAD");'));
+  assert.ok(code.includes('const ref = src?.kind === "remote" ? src.ref : "HEAD";'));
 });
 
 test("여백 칸은 비어 있는 배경만 그린다", () => {

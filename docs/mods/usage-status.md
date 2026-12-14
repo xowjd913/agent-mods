@@ -63,21 +63,21 @@ Claude Code는 상태 줄 명령에 사용률을 JSON으로 넘겨 줍니다(`ra
 추가 모드라 기본 설치에는 들어가지 않습니다.
 
 ```sh
-curl -fsSL https://raw.githubusercontent.com/xowjd913/agent-mods/main/herdr/install.sh | sh -s -- --add usage-status
+curl -fsSL https://raw.githubusercontent.com/xowjd913/agent-mods/HEAD/herdr/install.sh | sh -s -- --add usage-status
 ```
 
 ```powershell
-& ([scriptblock]::Create((irm https://raw.githubusercontent.com/xowjd913/agent-mods/main/herdr/install.ps1))) -Add usage-status
+& ([scriptblock]::Create((irm https://raw.githubusercontent.com/xowjd913/agent-mods/HEAD/herdr/install.ps1))) -Add usage-status
 ```
 
 사용률 기록기까지 한 번에 켜려면 `--statusline`을 붙입니다(Windows는 `-StatusLine`). 이미 쓰는 상태 줄을 이어서 쓰려면 `--statusline-wrap`(`-StatusLineWrap`)입니다.
 
 ```sh
-curl -fsSL https://raw.githubusercontent.com/xowjd913/agent-mods/main/herdr/install.sh | sh -s -- --only usage-status --statusline
+curl -fsSL https://raw.githubusercontent.com/xowjd913/agent-mods/HEAD/herdr/install.sh | sh -s -- --only usage-status --statusline
 ```
 
 ```powershell
-& ([scriptblock]::Create((irm https://raw.githubusercontent.com/xowjd913/agent-mods/main/herdr/install.ps1))) -Only usage-status -StatusLine
+& ([scriptblock]::Create((irm https://raw.githubusercontent.com/xowjd913/agent-mods/HEAD/herdr/install.ps1))) -Only usage-status -StatusLine
 ```
 
 이미 설치했다면 `--statusline`만 따로 줄 수 있고, `--statusline-remove`(`-StatusLineRemove`)나 `--remove usage-status`가 등록을 뺍니다.

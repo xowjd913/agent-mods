@@ -102,10 +102,10 @@ function parseArgs(argv) {
   return out;
 }
 
-// 내려받은 브랜치로 쓸 수 있는 글자(셸·주소에 그대로 넣어도 안전한 것만)
+// 내려받은 브랜치로 쓸 수 있는 글자(셸·주소에 그대로 넣어도 안전한 것만). HEAD(저장소 기본 브랜치)도 받는다.
 const REF_RE = /^[A-Za-z0-9][A-Za-z0-9._\/-]{0,99}$/;
 // 설정 창이 모드를 설치·제거할 때 어느 설치기를 돌릴지 알도록, 설치한 출처를 settings 모드 폴더에 남긴다.
-//   원격(curl|sh, irm): { kind: "remote", ref: <브랜치> }  /  저장소 복제본에서 실행: { kind: "local", dir: <그 herdr 폴더> }
+//   원격(curl|sh, irm): { kind: "remote", ref: <브랜치 또는 HEAD> }  /  저장소 복제본에서 실행: { kind: "local", dir: <그 herdr 폴더> }
 const SOURCE_FILE = ".source.json";
 const modDir = (home, mod) => path.join(home, "mods", mod);
 const ours = (dir) => fs.existsSync(path.join(dir, MARK)) || fs.existsSync(path.join(dir, LEGACY_MARK));
