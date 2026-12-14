@@ -152,6 +152,17 @@ test("hub records: me / say / fwd / img kept, junk dropped", () => {
   assert.equal(agent.rec.channel, "ch1");
 });
 
+test("hub records: a harness frame recorded as the person's line is dropped (#370)", () => {
+  const f = { hub: "main" };
+  const frame = '<agent-message from="ad418c1905c63ebbf">\n[Subagent hand-back] The text below is the final report of a subagent ...';
+  assert.equal(bridge.toRecord(f, JSON.stringify({ ts: "t", kind: "me", text: frame, pid: "p1" })), null);
+  assert.equal(bridge.toRecord(f, JSON.stringify({ ts: "t", kind: "me", text: "<task-notification>\n<task-id>x</task-id>", pid: "p2" })), null);
+  // the person's own words and a leader's <hc> message still come through; a mediator reply that quotes the tag is not a frame
+  assert.equal(bridge.toRecord(f, JSON.stringify({ ts: "t", kind: "me", text: "왜 <agent-message> 가 보여?", pid: "p3" })).rec.body, "왜 <agent-message> 가 보여?");
+  assert.equal(bridge.toRecord(f, JSON.stringify({ ts: "t", kind: "me", text: '<hc from="t1ab">보고</hc>', pid: "p4" })).rec.hc, "t1ab");
+  assert.ok(bridge.toRecord(f, JSON.stringify({ ts: "t", kind: "say", text: "<agent-message from=x> 는 내부 틀입니다" })));
+});
+
 test("channels, batches", () => {
   const d = tmpInbox();
   assert.deepEqual(bridge.readChannels(d), []);
