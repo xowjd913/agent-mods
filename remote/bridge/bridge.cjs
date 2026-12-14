@@ -1092,8 +1092,58 @@ function deskDirect(sh, n = DESK_DIRECT_MAX) {
   }
   return out.sort((a, b) => a.ms - b.ms).slice(-n);
 }
+// #374 what the Herdroom desktop app wrote itself (src:"app"): its reaction ops in remote/react.jsonl and its direct messages in remote/sent.jsonl,
+// for the phone even while the Herdr desk is off. Each file is read again (its last TAIL_BYTES) only when its mtime or size changed.
+const appCache = new Map(); // file -> {sig, val}
+function appFile(dir, name, parse) {
+  const f = path.join(dir, "remote", name);
+  let st;
+  try { st = fs.statSync(f); } catch { appCache.delete(f); return []; }
+  const sig = `${st.mtimeMs}|${st.size}`, c = appCache.get(f);
+  if (c?.sig === sig && c.parse === parse) return c.val;
+  let raw = "";
+  try {
+    const fd = fs.openSync(f, "r");
+    try { const len = Math.min(st.size, TAIL_BYTES), buf = Buffer.alloc(len), got = fs.readSync(fd, buf, 0, len, st.size - len); raw = buf.subarray(0, got).toString("utf8"); if (st.size > len) raw = raw.slice(raw.indexOf("\n") + 1); }
+    finally { fs.closeSync(fd); }
+  } catch { return []; }
+  const val = parse(raw.split("\n").filter((l) => l.trim()).map(parseJson));
+  appCache.set(f, { sig, parse, val });
+  return val;
+}
+// The app's SET ops [{id, ms, k, e, on}], checked like the desk's remoteReactOp (inbox.cjs readRemoteReact): a repeated id keeps its first line; ms order, the last REMOTE_REACT_MAX.
+function appReactsOf(ls) {
+  const out = [], seen = new Set();
+  for (const o of ls) {
+    if (!o || typeof o !== "object" || Array.isArray(o) || (o.v !== undefined && o.v !== 1)) continue;
+    const id = typeof o.id === "string" && o.id.length <= 64 ? o.id : "";
+    if (!id || typeof o.ms !== "number" || !Number.isFinite(o.ms) || o.ms <= 0 || typeof o.k !== "string" || !o.k || o.k.length > 80 || !desk().REACT_SET.includes(o.e) || typeof o.on !== "boolean") continue;
+    if (seen.has(id)) continue;
+    seen.add(id);
+    if (o.src === "app") out.push({ id, ms: o.ms, k: o.k, e: o.e, on: o.on });
+  }
+  return out.sort((a, b) => a.ms - b.ms).slice(-desk().REMOTE_REACT_MAX);
+}
+const appReacts = (dir) => appFile(dir, "react.jsonl", appReactsOf);
+// The app's direct messages to a leader, in deskDirect's shape; status "sent" (the app writes a line only once it was delivered).
+function appDirectOf(ls) {
+  const out = [];
+  for (const r of ls) {
+    if (!r || r.src !== "app" || r.direct !== true || typeof r.id !== "string" || !SAFE_ID.test(r.id) || !SAFE_AGENT.test(String(r.to ?? "")) || typeof r.text !== "string" || !r.text.trim()) continue;
+    if (typeof r.ms !== "number" || !Number.isFinite(r.ms) || r.ms <= 0) continue;
+    out.push({ id: r.id, ms: r.ms, text: r.text.slice(0, TEXT_MAX), to: r.to, po: SAFE_HUB.test(String(r.po ?? "")) ? r.po : "", status: "sent" });
+  }
+  return out;
+}
+const appDirect = (dir) => appFile(dir, "sent.jsonl", appDirectOf);
+// The desk's direct messages with the app's (#374): one entry per id (the desk's first), ms order, the newest n.
+function directAll(sh, app = [], n = DESK_DIRECT_MAX) {
+  const out = deskDirect(sh, Infinity), ids = new Set(out.map((x) => x.id));
+  for (const x of Array.isArray(app) ? app : []) if (x && !ids.has(x.id)) { ids.add(x.id); out.push(x); }
+  return out.sort((a, b) => a.ms - b.ms).slice(-n);
+}
 
-// {k: [emoji]}: the desk's list with the phone's ops it has not applied yet (ms above its mark) laid on top, in ms order.
+// {k: [emoji]}: the desk's list with the ops it has not applied yet (ms above its mark: this bridge's, and #374 the app's) laid on top, in ms order.
 function myReacts(sh, ops = []) {
   const out = desk().reactMine(sh?.[REACT_KEY]), mark = Number(sh?.[REACT_PHONE_KEY]) || 0;
   for (const o of [...ops].filter((x) => x.ms > mark).sort((a, b) => a.ms - b.ms)) {
@@ -1552,7 +1602,7 @@ async function run() {
     try {
       const sh = readShared(), mark = Number(sh[REACT_PHONE_KEY]) || 0;
       while (phoneOps.length && (phoneOps[0].ms <= mark || phoneOps.length > 200)) phoneOps.shift();
-      const map = myReacts(sh, phoneOps), sig = JSON.stringify(map);
+      const map = myReacts(sh, [...phoneOps, ...appReacts(dir)]), sig = JSON.stringify(map); // #374 the Herdroom app's ops too
       if (force || sig !== rxSig) { rxSig = sig; send({ t: "myreact", map }, false); }
     } catch (e) { logErr("react:", e.message); }
   };
@@ -1562,7 +1612,7 @@ async function run() {
   const deskTick = (force) => {
     if (ws?.readyState !== 1) return;
     try {
-      const sh = readShared(), map = seenMap(sh, channels, readSeenFile(dir)), list = deskDirect(sh);
+      const sh = readShared(), map = seenMap(sh, channels, readSeenFile(dir)), list = directAll(sh, appDirect(dir)); // #374 with the Herdroom app's
       const a = JSON.stringify(map), b = JSON.stringify(list);
       if (force || a !== seenSig) { seenSig = a; send({ t: "seen", map }, false); }
       if (force || b !== dmSig) { dmSig = b; send({ t: "deskmine", list }, false); }
@@ -1830,7 +1880,7 @@ async function status(opts) {
 }
 
 module.exports = { schedCli, schedExec, schedRequest, schedSpec, schedItem, schedFit, schedAnswer, transcriptAnswer, runResult, SCHED_PROMPT_MAX, BATCH_BYTES, readArchived, readTemplates, readSlash, appendRemoteAct, actDone, deskSpaces, archRooms, readMute, writeMute, mutedRec, readLoud, writeLevel, recIn, hcEnv, appendRemoteReact, myReacts, rxOf, hubMeRx, readShared, Tail, State, closeSent, Uploads, toRecord, liveState, stepOf, deliver, threadQuote, poThreadLine, appendRemoteSent, configMoved, answerLine, loadNames, readChannels, readRoster, readLeaderNames, batches, cleanText, SAFE_TERM, SAFE_AGENT, CHUNK_MAX,
-  stripAnsi, screenLines, findTerm, phoneStop, phoneScreen, phonePrompt, phonePkey, phoneEnter, phoneTwrite, twriteAck, TWRITE_KEYS, readOlder, olderOf, searchInbox, searchSnip, writeSeen, readSeenFile, seenMap, deskDirect, usageInfo, readImage, imageFrames, rememberEnter,
+  stripAnsi, screenLines, findTerm, phoneStop, phoneScreen, phonePrompt, phonePkey, phoneEnter, phoneTwrite, twriteAck, TWRITE_KEYS, readOlder, olderOf, searchInbox, searchSnip, writeSeen, readSeenFile, seenMap, deskDirect, appReacts, appDirect, directAll, usageInfo, readImage, imageFrames, rememberEnter,
   prRepoOf, gitPath, splitDiff, checkSummary, prSummary, prFiles, prFrames, ghFail, agentRepo, phonePr, mergeBlock, mergeFail, phonePrMerge, SAFE_REPO,
   shouldNotify, noteOf, readMarks, deskUrl, takeLock, releaseLock, lockHolder, plistXml, launchEnv, launchPaths, install, uninstall, status, LABEL };
 

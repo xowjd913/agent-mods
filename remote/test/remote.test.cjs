@@ -709,6 +709,42 @@ test("reactions of the person: phone ops go to react.jsonl the desk reads; myRea
   assert.equal(bridge.hubMeRx({ ts, hub: "main", body: "다른 말" }, recs), "");
 });
 
+// #374 the Herdroom app's own lines (src:"app") reach the phone without the Herdr desk: its reaction ops above the desk mark, its direct messages
+test("app sync: react.jsonl app ops laid on the desk list with the phone's; sent.jsonl app direct messages merged into deskmine", () => {
+  const dir = tmpDir(), rd = path.join(dir, "remote");
+  const phone = bridge.appendRemoteReact(dir, { k: "m:r-1", e: "👍", on: true }, 1000);
+  const w = (name, ls) => fs.writeFileSync(path.join(rd, name), ls.map((o) => (typeof o === "string" ? o : JSON.stringify(o))).join("\n") + "\n");
+  const app = (o) => ({ v: 1, src: "app", ...o });
+  w("react.jsonl", [JSON.stringify(phone), app({ id: "x-2000-app", ms: 2000, k: "m:r-1", e: "🎉", on: true }), app({ id: "x-2000-app", ms: 2001, k: "m:r-1", e: "❤️", on: true }),
+    app({ id: "x-500-app", ms: 500, k: "abc", e: "👍", on: true }), app({ id: "x-2100-app", ms: 2100, k: "abc", e: "🤖", on: true }), app({ id: "x-2200-app", ms: 2200, k: "", e: "👍", on: true }),
+    app({ id: "x-2300-app", ms: 2300, v: 2, k: "abc", e: "👍", on: true }), "not json", app({ id: "x-2400-app", ms: 2400, k: "zz", e: "👍", on: true })]);
+  const ops = bridge.appReacts(dir);
+  assert.deepEqual(ops.map((o) => o.id), ["x-500-app", "x-2000-app", "x-2400-app"]); // only app lines, well-formed, the first of a repeated id
+  assert.equal(bridge.appReacts(dir), ops); // unchanged file: the cached list
+  const sh = { "inbox.react": [{ k: "abc", e: ["❤️"], at: 1 }], "inbox.reactPhone": 900 };
+  assert.deepEqual(bridge.myReacts(sh, [phone, ...ops]), { abc: ["❤️"], "m:r-1": ["👍", "🎉"], zz: ["👍"] }); // the app op at 500 is the desk's already
+  fs.appendFileSync(path.join(rd, "react.jsonl"), JSON.stringify(app({ id: "x-2500-app", ms: 2500, k: "zz", e: "👍", on: false })) + "\n");
+  assert.deepEqual(bridge.myReacts(sh, [phone, ...bridge.appReacts(dir)]), { abc: ["❤️"], "m:r-1": ["👍", "🎉"] }); // a changed file is read again
+
+  bridge.appendRemoteSent(dir, { text: "폰에서", line: "@lead-a 폰에서", to: "lead-a", kind: "chat", direct: true }, 1500);
+  fs.appendFileSync(path.join(rd, "sent.jsonl"), [
+    app({ id: "r-app-3000-1", ts: "x", ms: 3000, text: "앱에서", line: "@lead-a 앱에서", to: "lead-a", po: "main", kind: "chat", direct: true }),
+    app({ id: "r-app-3100-2", ms: 3100, text: "채널 글", line: "채널 글", to: "", po: "main", kind: "chat" }),
+    app({ id: "r-app-3200-3", ms: 3200, text: "bad to", to: "../x", direct: true }), app({ id: "bad id!", ms: 3300, text: "x", to: "lead-a", direct: true }),
+    app({ id: "r-app-3400-4", ms: "3400", text: "x", to: "lead-a", direct: true }), app({ id: "r-app-3500-5", ms: 3500, text: "x".repeat(5000), to: "lead-b", po: "BAD", direct: true }),
+    app({ id: "100-1", ms: 3600, text: "같은 id", to: "lead-a", direct: true }),
+  ].map((o) => JSON.stringify(o)).join("\n") + "\n");
+  const dm = bridge.appDirect(dir);
+  assert.deepEqual(dm.map((x) => x.id), ["r-app-3000-1", "r-app-3500-5", "100-1"]);
+  assert.deepEqual(dm[0], { id: "r-app-3000-1", ms: 3000, text: "앱에서", to: "lead-a", po: "main", status: "sent" });
+  assert.equal(dm[1].text.length, 4000); assert.equal(dm[1].po, "");
+  const desk = { "inbox.chat": [{ id: "100-1", ms: 100, direct: true, to: "lead-b", text: "데스크", status: "sent" }, { id: "4000-1", ms: 4000, direct: true, to: "lead-a", text: "나중", status: "failed" }] };
+  assert.deepEqual(bridge.directAll(desk, dm).map((x) => [x.id, x.text.slice(0, 3)]), [["100-1", "데스크"], ["r-app-3000-1", "앱에서"], ["r-app-3500-5", "xxx"], ["4000-1", "나중"]]);
+  assert.deepEqual(bridge.directAll(desk, dm, 2).map((x) => x.id), ["r-app-3500-5", "4000-1"]);
+  assert.deepEqual(bridge.directAll({}, []), []);
+  assert.deepEqual(bridge.appDirect(tmpDir()), []);
+});
+
 // #289: the desk conversation-mode helpers ported to the phone (chat.js) give the same answers as the desk's (inbox.cjs)
 test("chat: desk parity for pills, 답 buttons, 중재자 추천, notices and run folds", async () => {
   const c = await import(pathToFileURL(path.join(__dirname, "../pwa/chat.js")).href);
