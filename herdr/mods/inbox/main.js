@@ -7768,7 +7768,7 @@ export default class Inbox extends View {
         .on_click((_e, c) => this.poChoice(v, `${o.n}안 선택`, c));
     };
     const card = e.card?.parts?.length ? e.card : null; // the collector's card has the text without the option lines
-    const intro = card ? "" : String(dv.intro ?? "").trim(), q = String(g.question ?? "").trim(), rest = card ? "" : String(g.rest ?? "").trim();
+    const intro = card ? "" : String(dv.intro ?? "").trim(), q = card ? "" : String(g.question ?? "").trim(), rest = card ? "" : String(g.rest ?? "").trim();
     return v_flex().id(`po-dec-${id}`).min_w(0).gap(6)
       .when(Boolean(card), (el) => el.child(this.poCard(t, id, card)))
       .when(Boolean(intro), (el) => el.child(div().min_w(0).text_size(fz(12.5)).text_color(t.foreground).child(this.mdFolded(`${id}-intro`, intro, t))))
