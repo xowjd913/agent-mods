@@ -69,13 +69,13 @@ test("workerReport: the report format's first line and fields", () => {
   assert.equal(C.workerReport('<hc from="t2 dev-3-x">[dev-3-x] 완료했다는 말</hc>', opt), null);
 });
 
-test("coordinatorPlan: a new repository gets its folder name; a resume takes the older coordinator's id and channel", () => {
+test("coordinatorPlan: a new repository gets its folder name; a resume takes the older coordinator's id", () => {
   const valid = (id) => /^[a-z0-9-]{1,40}$/.test(id);
   const repoOf = (c) => (c.startsWith("/r/app") ? "/r/app" : c.startsWith("/r/web") ? "/r/web" : "");
   const base = { me: "t9", cwd: "/r/app", repo: "/r/app", repoOf, names: NAMES, valid };
   assert.deepEqual(C.coordinatorPlan({ ...base, terms: [] }), { id: "app", channel: "", old: [] });
-  const old = { address: "t1", cwd: "/r/app", labels: { role: "coordinator", coordinator: "app-main", channel: "c7" } };
-  assert.deepEqual(C.coordinatorPlan({ ...base, terms: [old, { address: "t9", cwd: "/r/app", labels: {} }] }), { id: "app-main", channel: "c7", old: ["t1"] });
+  const old = { address: "t1", cwd: "/r/app", labels: { role: "coordinator", coordinator: "app-main" } };
+  assert.deepEqual(C.coordinatorPlan({ ...base, terms: [old, { address: "t9", cwd: "/r/app", labels: {} }] }), { id: "app-main", channel: "", old: ["t1"] });
   const other = { address: "t2", cwd: "/r/web", labels: { role: "coordinator", coordinator: "app" } }; // another repository took the name
   assert.deepEqual(C.coordinatorPlan({ ...base, terms: [other] }), { id: "app-2", channel: "", old: [] });
   assert.equal(C.coordinatorPlan({ ...base, cwd: "/x/My Repo!", repo: "", terms: [] }).id, "my-repo");
@@ -85,30 +85,30 @@ test("claimCoordinator: labels only an unlabelled terminal, and clears the older
   I.setNames({ ...I.DEFAULT_NAMES, hubRole: "coordinator", hubIdLabel: "coordinator" });
   try {
     const runs = [];
-    const terms = { terminals: [{ address: "t1", cwd: "/r/app/sub", labels: { role: "coordinator", coordinator: "app", channel: "c1" } }, { address: "t9", cwd: "/r/app", labels: {} }] };
-    const plan = C.claimCoordinator({ me: "t9", terminal: { labels: {} }, cwd: "/r/app", I, names: NAMES, json: () => terms, run: (a) => runs.push(a), repoOf: () => "/r/app", channels: [], folders: {} });
-    assert.deepEqual(plan, { id: "app", channel: "c1", old: ["t1"] });
-    assert.deepEqual(runs, [["label", "t1", "role=", "coordinator="], ["label", "t9", "role=coordinator", "coordinator=app", "channel=c1"]]);
+    const terms = { terminals: [{ address: "t1", cwd: "/r/app/sub", labels: { role: "coordinator", coordinator: "app" } }, { address: "t9", cwd: "/r/app", labels: {} }] };
+    const plan = C.claimCoordinator({ me: "t9", terminal: { labels: {} }, cwd: "/r/app", I, names: NAMES, json: () => terms, run: (a) => runs.push(a), repoOf: () => "/r/app", channels: [] });
+    assert.deepEqual(plan, { id: "app", channel: "", old: ["t1"] });
+    assert.deepEqual(runs, [["label", "t1", "role=", "coordinator="], ["label", "t9", "role=coordinator", "coordinator=app"]]);
     assert.equal(C.claimCoordinator({ me: "t9", terminal: { labels: { role: "coordinator" } }, cwd: "/r/app", I, names: NAMES, json: () => terms, run: () => assert.fail("no label") }), null);
     assert.equal(C.claimCoordinator({ me: "t9", terminal: { labels: {} }, I, names: NAMES, json: () => { throw new Error("no hc"); }, run: () => {} }), null);
   } finally { I.setNames(null); }
 });
 
-test("#411 coordinatorPlan: a deleted channel's id is never taken; the folder's live channel is", () => {
+test("#411 coordinatorPlan: the mediator keeps its labels, only older coordinators are cleared, a deleted channel's id is never taken", () => {
   const valid = (id) => /^[a-z0-9-]{1,40}$/.test(id);
   const repoOf = (c) => (c.startsWith("/r/herdr-mods") ? "/r/herdr-mods" : "");
   const base = { me: "t9", cwd: "/r/herdr-mods", repo: "/r/herdr-mods", repoOf, names: NAMES, valid };
   const channels = [{ id: "herdr-mods", name: "herdr-mods", po: "herdr-mods", deleted: true }, { id: "ch-new", name: "Herdr 마개조", po: "ch-new" }];
-  const folders = { "herdr-mods": "/r/herdr-mods", "ch-new": "/r/herdr-mods" };
-  // no live hub: the live channel of this folder, not the deleted folder-name room
-  assert.deepEqual(C.coordinatorPlan({ ...base, terms: [], channels, folders }), { id: "ch-new", channel: "ch-new", old: [] });
-  // no channel of this folder: the folder name is a deleted channel's id, so the next free one
-  assert.equal(C.coordinatorPlan({ ...base, terms: [], channels: channels.slice(0, 1), folders }).id, "herdr-mods-2");
-  // an older coordinator still on the deleted id and the channel's hub both run: the channel's id is taken and both are cleared
+  const mediator = { address: "t2", cwd: "/r/herdr-mods", labels: { role: "coordinator", coordinator: "ch-new", channel: "ch-new" } };
   const oldCoord = { address: "t1", cwd: "/r/herdr-mods", labels: { role: "coordinator", coordinator: "herdr-mods" } };
-  const hub = { address: "t2", cwd: "/r/herdr-mods", labels: { role: "coordinator", coordinator: "ch-new", channel: "ch-new" } };
-  assert.deepEqual(C.coordinatorPlan({ ...base, terms: [oldCoord, hub], channels, folders }), { id: "ch-new", channel: "ch-new", old: ["t1", "t2"] });
-  assert.deepEqual(C.coordinatorPlan({ ...base, terms: [oldCoord], channels, folders }), { id: "ch-new", channel: "ch-new", old: ["t1"] });
+  // an older coordinator on the deleted id beside the channel's mediator: a fresh id, only the coordinator cleared
+  assert.deepEqual(C.coordinatorPlan({ ...base, terms: [mediator, oldCoord], channels }), { id: "herdr-mods-2", channel: "", old: ["t1"] });
+  // nobody runs: still not the deleted id, nor the channel's room
+  assert.deepEqual(C.coordinatorPlan({ ...base, terms: [], channels }), { id: "herdr-mods-2", channel: "", old: [] });
+  // the next handoff carries the coordinator's own room over, the mediator untouched
+  const coord2 = { address: "t3", cwd: "/r/herdr-mods", labels: { role: "coordinator", coordinator: "herdr-mods-2" } };
+  const later = [...channels, { id: "herdr-mods-2", name: "herdr-mods-2", po: "herdr-mods-2" }];
+  assert.deepEqual(C.coordinatorPlan({ ...base, terms: [mediator, coord2], channels: later }), { id: "herdr-mods-2", channel: "", old: ["t3"] });
 });
 
 test("#410 claimCoordinator: reads hub labels with hc get (hc ls prints none), so the older coordinator is cleared and the id carried over", () => {
@@ -122,7 +122,7 @@ test("#410 claimCoordinator: reads hub labels with hc get (hc ls prints none), s
       return { address: a[1], labels: labels[a[1]] };
     };
     const repoOf = (c) => c;
-    const plan = C.claimCoordinator({ me: "t9", terminal: { labels: {} }, cwd: "/r/devnotes", I, names: NAMES, json, run: (a) => runs.push(a), repoOf, channels: [], folders: {} });
+    const plan = C.claimCoordinator({ me: "t9", terminal: { labels: {} }, cwd: "/r/devnotes", I, names: NAMES, json, run: (a) => runs.push(a), repoOf, channels: [] });
     assert.equal(calls[0], "ls --json --label role=coordinator");
     assert.deepEqual(plan, { id: "devnotes", channel: "", old: ["t1"] });
     assert.deepEqual(runs, [["label", "t1", "role=", "coordinator="], ["label", "t9", "role=coordinator", "coordinator=devnotes"]]);
