@@ -3158,6 +3158,11 @@ function dedupeChannels(channels, alias) {
 // The channels to show: the ones not deleted (a tombstone stays in the file, see updateChannel).
 const liveChannels = (channels) => (channels ?? []).filter((c) => !c?.deleted);
 // The room ids a deleted channel keeps hidden: its PO (through the #192 alias) while that room is off or gone. A room whose PO runs is never hidden (its reports must stay visible).
+// The archived rooms the 보관함 shows: not one whose channel was deleted (its tombstone hides the room, as deletedRooms does for the live list).
+function keptRooms(tabs, channels, alias) {
+  const gone = new Set(deletedRooms(channels, alias, tabs));
+  return (tabs ?? []).filter((x) => x?.archived && !gone.has(x.id));
+}
 function deletedRooms(channels, alias, tabs) {
   const al = alias ?? {}, out = [];
   for (const c of channels ?? []) {
@@ -8742,7 +8747,7 @@ export default class Inbox extends View {
     const chans = rows.map((c) => ({ c, st: channelStat(c, v.tabs), gone: spaceMissing(c, this.spaceIds(c, v.terms)) }));
     const total = chans.reduce((a, x) => ({ unread: a.unread + x.st.unread, n: a.n + x.st.n }), { unread: 0, n: 0 });
     const agents = sel ? channelLeaders(sel, v.terms, this.data?.leaders, namesMemo(), this.roomAlias(v.terms), v.inb?.mineIn) : [];
-    const kept = v.tabs.filter((x) => x.archived);
+    const kept = keptRooms(v.tabs, cleanChannels(this.data?.channels), this.roomAlias(v.terms));
     const keptCh = this.chans(v.terms).filter((c) => c.archived && !c.po); // #219: channels with no PO put in the 보관함 (their row is the same as a kept room's)
     const nKept = kept.length + keptCh.length;
     const inbox = this.inboxThreads(v); // #219: the 받은함 pill counts only what its rows show (a finished thread's unread stays on its channel)
