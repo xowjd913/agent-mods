@@ -508,6 +508,16 @@ body.termopen #toast { bottom: auto; top: calc(env(safe-area-inset-top) + 64px);
 .ubar i { display: block; height: 100%; background: var(--blue); }
 .ubar.warn i { background: var(--warn); }
 .uold { margin-top: 2px; font-size: 11px; color: var(--dim); }
+.ucard { margin: 6px 16px 10px; padding: 12px 14px; border: 1px solid var(--line); border-radius: 12px; display: flex; flex-direction: column; gap: 10px; font-size: 13.5px; }
+.uhead { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+.uhead b { font-size: 15px; margin-right: auto; }
+.uplan { font-size: 11.5px; padding: 1px 8px; border-radius: 9px; border: 1px solid var(--line); color: var(--mut); }
+.uitem { display: flex; flex-direction: column; gap: 4px; }
+.umut, .usub { color: var(--mut); } .usub { font-size: 12px; }
+.uerr { color: var(--warn); } .upad { padding: 0 20px 10px; margin: 0; }
+.ubig { height: 6px; border-radius: 3px; background: var(--hover); overflow: hidden; }
+.ubig i { display: block; height: 100%; background: var(--blue); }
+.ubig.warn i { background: var(--warn); }
 
 /* #329 the 터미널 보기 bar and the leader chips stick together, so neither covers the other */
 .stick { position: sticky; top: 0; z-index: 3; background: var(--bg); }

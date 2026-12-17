@@ -1103,12 +1103,23 @@ const chanDraft = (c) => hasDraft(`ch:${c.id}`) || [...c.leaders].some((n) => ha
 const draftTag = (small = false) => { const t = h("span", "dtag", small ? "✏️" : "✏️ 작성 중"); t.title = "보내지 않은 글이 남아 있습니다"; return t; };
 // #327 the desk's Claude usage (sent by the bridge; kept in memory only): one segment per logged-in account
 const USE_STATE = { login: "로그인 필요", none: "사용률 없음" };
+const ustr = (v, n = 80) => (typeof v === "string" ? v.replace(/[\u0000-\u001f\u007f]/g, "").trim().slice(0, n) : "");
+const unum = (v) => (Number.isFinite(v) ? v : null);
+// The usage panel's detail of one account (plan, account, per-model weekly rows, extra usage, error code); null when the desk sent none.
+function cleanDetail(x) {
+  if (!x || typeof x !== "object") return null;
+  const models = Array.isArray(x.models) ? x.models.slice(0, 6).filter((m) => m && typeof m.name === "string" && Number.isFinite(m.percent))
+    .map((m) => ({ name: ustr(m.name, 40), percent: Math.max(0, Math.min(999, Math.round(m.percent))), resetsAt: unum(m.resetsAt) ?? 0 })) : [];
+  const e = x.extra && typeof x.extra === "object" ? { enabled: x.extra.enabled === true, used: unum(x.extra.used), limit: unum(x.extra.limit), percent: unum(x.extra.percent) } : null;
+  return { plan: ustr(x.plan, 30), account: ustr(x.account), models, extra: e, error: ustr(x.error, 30), fetchedAt: unum(x.fetchedAt) ?? 0 };
+}
 function cleanUsage(list) {
   if (!Array.isArray(list)) return null;
   return list.slice(0, 8).filter((g) => g && typeof g.name === "string").map((g) => ({
     name: g.name.replace(/[\u0000-\u001f\u007f]/g, "").slice(0, 40), selected: g.selected === true, state: USE_STATE[g.state] ? g.state : "ok",
     rows: Array.isArray(g.rows) ? g.rows.slice(0, 4).filter((r) => r && /^(5h|7d)$/.test(r.label) && Number.isFinite(r.percent))
       .map((r) => ({ label: r.label, percent: Math.max(0, Math.min(999, Math.round(r.percent))), resetsAt: Number.isFinite(r.resetsAt) ? r.resetsAt : 0 })) : [],
+    detail: cleanDetail(g.detail),
   }));
 }
 function usageLeft(ms, now = Date.now()) {
@@ -1131,14 +1142,46 @@ function usageBox() {
     box.append(line);
   }
   if (old) box.append(h("div", "uold", `데스크톱 꺼짐 · ${ago(A.usageAt)} 값`));
-  box.onclick = () => {
-    const { sh } = sheet();
-    sh.append(h("div", "shead", "Claude 남은 사용량"));
-    for (const g of list) sh.append(h("div", "cinfo", h("b", "", g.name + (g.selected && list.length > 1 ? " (새 세션에 사용)" : "")),
-      ...(g.rows.length ? g.rows.map((r) => { const left = usageLeft(r.resetsAt); return h("p", "", `${r.label} ${r.percent}% 사용 · 남은 양 ${Math.max(0, 100 - r.percent)}%${left ? ` · 초기화까지 ${left}` : ""}`); })
-        : [h("p", "", g.state === "login" ? "로그인되지 않은 계정입니다" : "사용률을 알 수 없습니다 (이 계정 세션이 아직 기록하지 않았거나 10분 넘게 갱신되지 않음)")])));
-  };
+  box.onclick = () => usageSheet(list);
   return box;
+}
+// The reset as the desk's usage panel words it: "4시간 47분 후 재설정 · 오후 5:00" ("월 오후 10:00" on another day).
+function usageClock(ms, now = Date.now()) {
+  if (!ms) return "";
+  const d = new Date(ms), n = new Date(now), hr = d.getHours();
+  const hm = `${hr < 12 ? "오전" : "오후"} ${hr % 12 || 12}:${String(d.getMinutes()).padStart(2, "0")}`;
+  return d.toDateString() === n.toDateString() ? hm : `${"일월화수목금토"[d.getDay()]} ${hm}`;
+}
+function usageReset(ms, now = Date.now()) { const l = usageLeft(ms, now); return l ? `${l} 후 재설정 · ${usageClock(ms, now)}` : ""; }
+const USE_ERR = { login: "이 계정의 Claude Code 로그인을 찾지 못했습니다.", token: "로그인이 만료됐습니다. Claude Code를 한 번 쓰면 다시 받아 옵니다.", network: "사용량 API에 연결하지 못했습니다." };
+const usd = (n) => `US$${n.toFixed(2)}`;
+// The usage sheet: one card per account like the desk's usage panel (session/weekly bars, per-model weekly, extra usage, plan, account).
+function usageSheet(list) {
+  const { sh } = sheet();
+  sh.append(h("div", "shead", "사용량"));
+  const bar = (name, right, pct, sub) => {
+    const b = h("div", "ubig" + (pct >= 80 ? " warn" : ""), h("i", "", ""));
+    b.firstChild.style.width = `${Math.max(0, Math.min(100, pct || 0))}%`;
+    return h("div", "uitem", h("div", "uhead", h("span", "", name), h("span", "umut", right)), b, sub ? h("div", "usub", sub) : null);
+  };
+  for (const g of list) {
+    const x = g.detail;
+    const card = h("div", "ucard", h("div", "uhead", h("b", "", list.length > 1 ? `Claude · ${g.name}` : "Claude"), x?.plan ? h("span", "uplan", x.plan) : null));
+    const rows = g.rows.length && !g.rows.some((r) => r.label === "5h") ? [{ label: "5h", percent: 0, resetsAt: 0 }, ...g.rows] : g.rows;
+    if (rows.length) for (const r of rows) card.append(bar(r.label === "5h" ? "세션" : "주간", `${r.percent}% 사용됨`, r.percent, usageReset(r.resetsAt) || (r.label === "5h" && !r.resetsAt ? "이번 5시간 창은 아직 시작되지 않았습니다" : "")));
+    else card.append(h("p", "usub", g.state === "login" ? "로그인되지 않은 계정입니다" : "5h·7d 사용률이 10분 넘게 갱신되지 않았습니다"));
+    for (const m of x?.models ?? []) card.append(bar(`Weekly · ${m.name}`, `${m.percent}% 사용됨`, m.percent, usageReset(m.resetsAt)));
+    const e = x?.extra;
+    if (e && (e.enabled || e.used !== null)) {
+      const pct = e.percent ?? (e.used !== null && e.limit > 0 ? (e.used / e.limit) * 100 : 0);
+      card.append(bar("Extra usage", e.used === null ? "" : e.limit !== null ? `${usd(e.used)} / ${usd(e.limit)}` : usd(e.used), pct, ""));
+    }
+    if (e) card.append(h("div", "uhead usub", h("span", "", "Extra usage"), h("span", "", e.enabled ? "Enabled" : "Disabled")));
+    if (x?.account) card.append(h("div", "usub", x.account));
+    if (x?.error) card.append(h("div", "usub uerr", USE_ERR[x.error] ?? `상세 정보를 받지 못했습니다(${x.error}).`));
+    sh.append(card);
+  }
+  if (!list.some((g) => g.detail)) sh.append(h("p", "usub upad", "모델별·추가 사용량·플랜은 데스크톱 사용량 패널에서 상세 조회를 켜면 보입니다."));
 }
 function homeView(D) {
   const box = h("div", "home");

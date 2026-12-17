@@ -1113,6 +1113,41 @@ test("#327 usageInfo: the desk's usage file as rows, stale or missing as none", 
   } finally { fs.rmSync(home, { recursive: true, force: true }); }
 });
 
+test("usage panel: usageInfo adds the detail (plan, account, models, extra) but no token, and a 7d-only file shows 5h as 0%", () => {
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), "usage-"));
+  try {
+    fs.mkdirSync(path.join(home, ".claude"));
+    const now = Date.parse("2026-12-17T03:00:00Z"), reset = "2026-12-21T13:00:00.000Z";
+    fs.writeFileSync(path.join(home, ".claude", "usage-limits.json"), JSON.stringify({ updatedAt: "2026-12-17T02:58:00Z", limits: [{ kind: "seven_day", percentUsed: 30, resetsAt: reset }],
+      detail: { plan: "Team 5x", account: "a@b.c", models: [{ name: "Fable", percentUsed: 0, resetsAt: reset }], extra: { enabled: true, usedUsd: 49.98, limitUsd: 50, percentUsed: 100 }, fetchedAt: "2026-12-17T02:59:00Z", shape: { five_hour: "window" } } }));
+    const [g] = bridge.usageInfo(home, now);
+    assert.deepEqual(g.rows.map((r) => [r.label, r.percent]), [["5h", 0], ["7d", 30]]);
+    assert.deepEqual(g.detail, { plan: "Team 5x", account: "a@b.c", models: [{ name: "Fable", percent: 0, resetsAt: Date.parse(reset) }], extra: { enabled: true, used: 49.98, limit: 50, percent: 100 }, error: "", fetchedAt: Date.parse("2026-12-17T02:59:00Z") });
+    assert.doesNotMatch(JSON.stringify(g), /shape|accessToken/);
+  } finally { fs.rmSync(home, { recursive: true, force: true }); }
+});
+
+test("usage panel: usageKick starts the detail fetch only when the detail is on, once per account", () => {
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), "usage-"));
+  try {
+    const calls = [], start = (...a) => { calls.push(a); return { unref() {} }; };
+    assert.equal(bridge.usageKick(home, start), 0);
+    fs.mkdirSync(path.join(home, ".herdr-inbox"), { recursive: true });
+    fs.mkdirSync(path.join(home, ".claude"), { recursive: true });
+    fs.writeFileSync(path.join(home, ".herdr-inbox", "usage-detail.json"), '{"enabled":true}');
+    assert.equal(bridge.usageKick(home, start), 1);
+    assert.equal(bridge.usageKick(home, start), 0, "lock held");
+    assert.equal(calls[0][2].env.CLAUDE_CONFIG_DIR, process.env.CLAUDE_CONFIG_DIR);
+  } finally { fs.rmSync(home, { recursive: true, force: true }); }
+});
+
+test("usage panel: the phone's usage box opens the detail sheet and keeps only known detail fields", () => {
+  const app = fs.readFileSync(path.join(__dirname, "..", "pwa", "app.js"), "utf8");
+  assert.match(app, /box\.onclick = \(\) => usageSheet\(list\);/);
+  assert.match(app, /detail: cleanDetail\(g\.detail\),/);
+  assert.match(app, /`Weekly · \$\{m\.name\}`/);
+});
+
 test("#329 hc runs without the starting terminal's identity", () => {
   const keep = { ...process.env };
   try {

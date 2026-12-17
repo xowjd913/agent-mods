@@ -1094,14 +1094,39 @@ function seenMap(sh, channels = [], own = {}) {
 // "데스크톱에서": the last DESK_DIRECT_MAX, only known fields. Channel messages are not here: they reach the phone as the hub's "me" lines.
 const DESK_DIRECT_MAX = 100;
 // #327 the desk's Claude usage line for the phone ({t:"usage", list}): the same files and parsing as the desk (inbox.cjs usageLine), file reads only.
-// One entry per logged-in account ({name, selected, state, rows:[{label, percent, resetsAt}]}); folders and file names never leave the desktop.
+// One entry per logged-in account ({name, selected, state, rows:[{label, percent, resetsAt}], detail?}); folders and file names never leave the desktop.
+// `detail` (the usage panel): plan, account e-mail, per-model weekly rows, extra usage and the fetch error code, as usage-status/usage-detail.cjs
+// left them in the same file (inbox.cjs usageDetail). Never a token: the file holds none.
+function usageDetailOf(d, raw, now) {
+  const x = raw ? d.usageDetail(raw, now) : null;
+  if (!x || !(x.plan || x.account || x.models.length || x.extra || x.error)) return null;
+  return { plan: x.plan, account: x.account, models: x.models.map((m) => ({ name: m.name.replace(/^Weekly · /, ""), percent: m.percent, resetsAt: m.resetsAt })), extra: x.extra, error: x.error, fetchedAt: x.fetchedAt };
+}
 function usageInfo(home = os.homedir(), now = Date.now()) {
   const d = desk(), rd = (f) => { try { return fs.readFileSync(f, "utf8"); } catch { return null; } };
   const raw = rd(path.join(home, d.USAGE_FILE)), accts = d.usageAccounts(rd(path.join(home, d.USAGE_STORE)), home);
-  if (!accts.length) { const rows = d.parseUsage(raw, now); return [{ name: "Claude", selected: true, state: rows ? "ok" : "none", rows }]; }
+  const withDetail = (g, r) => { const det = usageDetailOf(d, r, now); return det ? { ...g, detail: det } : g; };
+  if (!accts.length) { const rows = d.usageWith5h(d.parseUsage(raw, now)); return [withDetail({ name: "Claude", selected: true, state: rows ? "ok" : "none", rows }, raw)]; }
   const logins = d.usageLogins(rd(path.join(home, d.USAGE_LOGIN_CACHE)));
-  return accts.map((a) => d.usageSegment(a, a.id ? rd(path.join(a.dir, "usage-limits.json")) : raw, logins, now))
-    .map((g) => ({ name: g.name, selected: g.selected, state: g.state, rows: g.rows }));
+  return accts.map((a) => { const r = a.id ? rd(path.join(a.dir, "usage-limits.json")) : raw; return [d.usageSegment(a, r, logins, now), r]; })
+    .map(([g, r]) => withDetail({ name: g.name, selected: g.selected, state: g.state, rows: d.usageWith5h(g.rows) }, r));
+}
+// With the usage panel's detail turned on (~/.herdr-inbox/usage-detail.json), the bridge also starts the detail fetch for every account (usage-detail.cjs kick:
+// at most once per 5 minutes per account, detached), so the numbers stay fresh while no Claude Code status line is running. Off: kick does nothing.
+function usageKick(home = os.homedir(), start) {
+  let D = null;
+  try { D = require(path.join(__dirname, "..", "..", "herdr", "mods", "usage-status", "usage-detail.cjs")); } catch { return 0; }
+  if (!D.enabled(home)) return 0;
+  const d = desk(), rd = (f) => { try { return JSON.parse(fs.readFileSync(f, "utf8")); } catch { return null; } };
+  let accts = [];
+  try { accts = d.usageAccounts(fs.readFileSync(path.join(home, d.USAGE_STORE), "utf8"), home); } catch {}
+  const dirs = accts.length ? accts.map((a) => (a.id ? a.dir : null)) : [null];
+  let n = 0;
+  for (const dir of dirs) {
+    const env = { home, ...(dir ? { CLAUDE_CONFIG_DIR: dir } : {}) };
+    try { if (D.kick(rd(path.join(dir ?? path.join(home, ".claude"), "usage-limits.json")), env, Date.now(), start)) n++; } catch {}
+  }
+  return n;
 }
 function deskDirect(sh, n = DESK_DIRECT_MAX) {
   const l = Array.isArray(sh?.[CHAT_KEY]) ? sh[CHAT_KEY] : [];
@@ -1651,6 +1676,7 @@ async function run() {
   const usageTick = (force) => {
     if (ws?.readyState !== 1) return;
     try {
+      try { usageKick(); } catch {}
       const list = usageInfo(), sig = JSON.stringify(list);
       if (force || sig !== useSig) { useSig = sig; send({ t: "usage", list, at: Date.now() }, false); }
     } catch (e) { logErr("usage:", e.message); }
@@ -1904,7 +1930,7 @@ async function status(opts) {
 }
 
 module.exports = { schedCli, schedExec, schedRequest, schedSpec, schedItem, schedFit, schedAnswer, transcriptAnswer, runResult, SCHED_PROMPT_MAX, BATCH_BYTES, readArchived, readTemplates, readSlash, appendRemoteAct, actDone, deskSpaces, archRooms, readMute, writeMute, mutedRec, readLoud, writeLevel, recIn, hcEnv, appendRemoteReact, myReacts, rxOf, hubMeRx, readShared, Tail, State, closeSent, Uploads, toRecord, liveState, stepOf, deliver, threadQuote, poThreadLine, appendRemoteSent, configMoved, answerLine, loadNames, readChannels, readGone, readRoster, readRosterHubs, readLeaderNames, batches, cleanText, SAFE_TERM, SAFE_AGENT, CHUNK_MAX,
-  stripAnsi, screenLines, findTerm, phoneStop, phoneScreen, phonePrompt, phonePkey, phoneEnter, phoneTwrite, twriteAck, TWRITE_KEYS, readOlder, olderOf, searchInbox, searchSnip, writeSeen, readSeenFile, seenMap, deskDirect, fileReacts, appDirect, directAll, usageInfo, readImage, imageFrames, rememberEnter,
+  stripAnsi, screenLines, findTerm, phoneStop, phoneScreen, phonePrompt, phonePkey, phoneEnter, phoneTwrite, twriteAck, TWRITE_KEYS, readOlder, olderOf, searchInbox, searchSnip, writeSeen, readSeenFile, seenMap, deskDirect, fileReacts, appDirect, directAll, usageInfo, usageKick, readImage, imageFrames, rememberEnter,
   prRepoOf, gitPath, splitDiff, checkSummary, prSummary, prFiles, prFrames, ghFail, agentRepo, phonePr, mergeBlock, mergeFail, phonePrMerge, SAFE_REPO,
   shouldNotify, noteOf, readMarks, deskUrl, takeLock, releaseLock, lockHolder, plistXml, launchEnv, launchPaths, install, uninstall, status, LABEL };
 
