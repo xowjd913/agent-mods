@@ -367,13 +367,14 @@ const MAX_PO_TEXT = 2000;
 // with that `pid` is dropped, and the same pid + agent counts once (a resend).
 const fwdHash = (text) => require("crypto").createHash("sha256").update(String(text ?? "").replace(/[ \t\r\n]+/g, " ").replace(/^ | $/g, ""), "utf8").digest("hex").slice(0, 16);
 // A coordinator reply drawn as a report card (the leader cards' look): "# 제목" or a lone "**제목**" first line is the title; "## 라벨" and the project's
-// "- **라벨**" outer bullets are section headings (their indented bullets move up one level); beside a choice card (2+ "N안:" lines) the option and 추천 lines go.
+// "- **라벨**" outer bullets are section headings (their indented bullets move up one level); beside a choice card (one question with 2+ "N안:" lines; otherwise the lines stay in the text) the option and 추천 lines go.
 // -> { title, body, links } or null for a plain chat line (no title and no heading).
 function poCardText(text) {
   const OPT = /^\s*(?:[-*]\s*)?(?:\*\*)?[1-3]안(?:\*\*)?\s*(?:[(（\[［][^)）\]］\n]{0,24}[)）\]］])?\s*(?:\*\*)?\s*[:：)]\s*\S/;
   const REC = /^\s*(?:[-*]\s*)?(?:\*\*)?추천(?:\*\*)?\s*[:：]/;
   let lines = String(text ?? "").replace(/\r/g, "").split("\n");
-  if (lines.filter((l) => OPT.test(l)).length >= 2) lines = lines.filter((l) => !OPT.test(l) && !REC.test(l));
+  const view = decisionView(String(text ?? ""));
+  if (view?.groups?.length === 1 && view.groups[0].options.length >= 2) lines = lines.filter((l) => !OPT.test(l) && !REC.test(l)); // only when poDecision draws buttons
   let title = "";
   const first = lines.findIndex((l) => l.trim());
   const tm = first >= 0 ? /^\s*(?:#\s+(.+?)|\*\*([^*\n]+)\*\*)\s*$/.exec(lines[first]) : null;

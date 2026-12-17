@@ -641,12 +641,16 @@ export function workerCard(body) {
 export function poChoices(body) {
   const lines = String(body ?? "").split(/\r?\n/), opts = [], intro = [];
   let rec = 0, why = "";
-  for (const l of lines) {
+  let last = -1;
+  lines.forEach((l, i) => { if (OPT_LINE.test(l)) last = i; });
+  if (lines.filter((l) => /^\s*(?:[-*#>]+\s*)?(?:\*\*)?[①②③④⑤⑥⑦⑧⑨⑩]/.test(l)).length >= 2) return null; // several questions: the desk draws no choice card either
+  for (const [i, l] of lines.entries()) {
     const o = OPT_LINE.exec(l);
-    if (o) { const n = Number(o[1]); if (!opts.some((x) => x.n === n)) opts.push({ n, text: o[3].replace(/\*\*/g, "").trim() }); continue; }
+    if (o) { const n = Number(o[1]); if (opts.some((x) => x.n === n)) return null; opts.push({ n, text: o[3].replace(/\*\*/g, "").trim() }); continue; }
     const r = /^\s*(?:[-*]\s*)?(?:\*\*)?추천(?:\*\*)?\s*[:：]\s*(.*)$/.exec(l);
     if (r) { const n = /([1-3])\s*안/.exec(r[1]); if (n) rec = Number(n[1]); why = r[1].replace(/^[1-3]\s*안\s*[,.·:-]?\s*/, "").replace(/\*\*/g, "").trim(); continue; }
-    if (!opts.length) intro.push(l);
+    if (!opts.length) { intro.push(l); continue; }
+    if (i < last && l.trim() && !/^(?:\t|\s{2,})\S/.test(l)) return null; // a plain line between the options
   }
   if (opts.length < 2) return null;
   return { intro: intro.join("\n").trim(), opts, rec: opts.some((x) => x.n === rec) ? rec : 0, why };
@@ -659,7 +663,7 @@ export function poCardText(text) {
   const OPT = /^\s*(?:[-*]\s*)?(?:\*\*)?[1-3]안(?:\*\*)?\s*(?:[(（\[［][^)）\]］\n]{0,24}[)）\]］])?\s*(?:\*\*)?\s*[:：)]\s*\S/;
   const REC = /^\s*(?:[-*]\s*)?(?:\*\*)?추천(?:\*\*)?\s*[:：]/;
   let lines = String(text ?? "").replace(/\r/g, "").split("\n");
-  if (lines.filter((l) => OPT.test(l)).length >= 2) lines = lines.filter((l) => !OPT.test(l) && !REC.test(l));
+  if (poChoices(String(text ?? ""))) lines = lines.filter((l) => !OPT.test(l) && !REC.test(l));
   let title = "";
   const first = lines.findIndex((l) => l.trim());
   const tm = first >= 0 ? /^\s*(?:#\s+(.+?)|\*\*([^*\n]+)\*\*)\s*$/.exec(lines[first]) : null;
