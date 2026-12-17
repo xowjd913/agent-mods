@@ -3166,7 +3166,7 @@ test("remoteBlock: 새로 시작과 같은 이유로 막고, 보내는 중이면
 test("원격 연결 켜기: main.js는 /remote-control 한 줄만 sendLine 길로 보내고, 방 머리말에 놓이며, 터미널 주소만 받아 다른 방에서도 쓸 수 있다", () => {
   const src = mainSrc();
   const on = methodOf(src, "  remoteOn(room, po, c) {", "  // The button and, beside it");
-  assert.match(on, /this\.sendLine\(po, REMOTE_CMD, /);
+  assert.match(on, /this\.sendLine\(po, remoteCmd\(/);
   assert.match(on, /remoteBlock\(/);
   assert.doesNotMatch(on, /hc\(\["send"/);
   assert.doesNotMatch(methodOf(src, "  async remoteClose(po, cx) {", "  remoteSet(room"), /"enter"|"down"|"up"/); // the menu is closed with Esc only: never Enter on an option (Disconnect) // only through sendLine (its checks: running, not on a prompt, no held draft)
@@ -3229,7 +3229,7 @@ const rcRun = async ({ pre, afterSend = [], status = "idle", statusAfterSend = s
     if (a[0] === "keys") { log.keys.push(a[2]); if (esc !== null) queue = [esc]; return { code: 0, stdout: "" }; }
     return { code: 1, stdout: "" };
   };
-  const g = { hc, PROMPT_LINES: 40, REMOTE_CMD: "/remote-control", REMOTE_POLLS: 3, REMOTE_POLL_MS: 0, remoteScreen: I.remoteScreen, remoteNote: I.remoteNote, remoteBlock: I.remoteBlock, soloWords: (x) => x };
+  const g = { hc, PROMPT_LINES: 40, REMOTE_CMD: "/remote-control", remoteCmd: () => "/remote-control", REMOTE_POLLS: 3, REMOTE_POLL_MS: 0, remoteScreen: I.remoteScreen, remoteNote: I.remoteNote, remoteBlock: I.remoteBlock, soloWords: (x) => x };
   const self = {
     rc: new Map(), rs: new Map(), st: status, liveTerms() { return [{ address: "t9", status: this.st }]; }, poTerm: async function () { return { live: true, status: self.st }; }, say: (m, bad) => log.says.push({ m, bad: Boolean(bad) }),
     sleepOn: async () => {}, remoteMark: async () => {}, remoteHelper: async () => null, sendLine: async function (po, text) { log.sends.push(text); self.st = statusAfterSend; queue = afterSend.length ? afterSend : [pre]; return send; },

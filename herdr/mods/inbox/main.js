@@ -2614,6 +2614,9 @@ function restartBlock({ po = "", status = "", running = false } = {}) {
 // ---- "원격 연결 켜기" (#79): one click sends `/remote-control` to the room's terminal through the same `hc send` path as 새로 시작 (sendLine). The desk cannot
 // press it for the person any other way (a skill cannot run the command). Pure part: why it cannot be pressed now ("" when it can).
 const REMOTE_CMD = "/remote-control";
+// The Remote Control title: without a name Claude Code titles the session from its prompts ("Coordinator session for …"), so a coordinator gets `코디네이터 · <folder>`.
+const rcName = (cwd) => { if (hubWord() === "PO") return "PO"; const f = String(cwd ?? "").split(/[\\/]/).filter(Boolean).pop(); return f ? `코디네이터 · ${f}` : "코디네이터"; };
+const remoteCmd = (cwd) => (hubWord() === "PO" ? REMOTE_CMD : `${REMOTE_CMD} ${rcName(cwd)}`);
 function remoteBlock({ po = "", status = "", running = false, sending = false } = {}) {
   if (sending) return "원격 연결 명령을 보내는 중입니다";
   return restartBlock({ po, status, running });
@@ -2838,7 +2841,7 @@ function restartClaudeLine({ cwd = "", remote = false, dir = null } = {}) {
   if (!claudeCwdOk(cwd)) return "";
   const q = (s) => `'${s.replace(/'/g, "'\\''")}'`;
   const env = typeof dir === "string" && claudeCwdOk(dir) ? `CLAUDE_CONFIG_DIR=${q(dir)} ` : "";
-  return `cd ${q(cwd)} && ${env}claude --model ${MEDIATOR_MODEL} --effort ${MEDIATOR_EFFORT}${remote ? ` --remote-control ${hubWord() === "PO" ? "PO" : q(`코디네이터 · ${cwd.split(/[\\/]/).filter(Boolean).pop() ?? ""}`)}` : ""}`;
+  return `cd ${q(cwd)} && ${env}claude --model ${MEDIATOR_MODEL} --effort ${MEDIATOR_EFFORT}${remote ? ` --remote-control ${hubWord() === "PO" ? "PO" : q(rcName(cwd))}` : ""}`;
 }
 // #206: the account folder a new PO session should use, from the answer of `claude-account.cjs resolve --cwd <folder>` (its stdout): the dir only when it is exactly
 // <home>/.claude-accounts/<id> with a valid id (the same check as `herdr-team.sh spawn`), else null = the default account (also for a broken or failed answer).
@@ -7103,7 +7106,7 @@ export default class Inbox extends View {
           done("already", "already", { url: pre.url });
           return;
         }
-        const res = await this.sendLine(po, REMOTE_CMD, () => true, room);
+        const res = await this.sendLine(po, remoteCmd(this.liveTerms().find((t) => t.address === po)?.cwd), () => true, room);
         if (!res.ok) { done("fail", "fail", { why: soloWords(res.why) }); return; }
         if (pre === null) { done("unknown", "unknown"); return; }
         for (let i = 0; i < REMOTE_POLLS; i++) {

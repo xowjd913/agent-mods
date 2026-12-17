@@ -167,3 +167,14 @@ test("workerReport: the card body is one short line per field", () => {
   assert.ok(lines[1].endsWith("…"));
   assert.equal([...lines[2]].length, 240);
 });
+
+test("Remote Control name: a coordinator is titled 코디네이터 · <folder> (원격 연결 켜기 and 새로 시작), PO stays bare", () => {
+  I.setNames({ ...I.DEFAULT_NAMES, preset: "coordinator", hubRole: "coordinator", hubIdLabel: "coordinator" });
+  try {
+    assert.equal(I.remoteCmd("/Volumes/SSD/herdr-mods"), "/remote-control 코디네이터 · herdr-mods");
+    assert.equal(I.remoteCmd(""), "/remote-control 코디네이터");
+    assert.match(I.restartClaudeLine({ cwd: "/Users/me/herdr-mods", remote: true }), / --remote-control '코디네이터 · herdr-mods'$/);
+  } finally { I.setNames(null); }
+  assert.equal(I.remoteCmd("/x/y"), "/remote-control");
+  assert.equal(I.rcName("/x/y"), "PO");
+});
