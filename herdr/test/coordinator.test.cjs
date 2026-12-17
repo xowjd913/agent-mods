@@ -278,10 +278,11 @@ function threads() { // the coordinator preset is loaded (the hook run above)
   const rep = (ms, kind) => ({ key: `l|dev-7-dot|${ms}|${kind}`, who: "l:dev-7-dot", ms, ts: String(ms), leader: "dev-7-dot", it: { kind, ms, ts: String(ms), title: kind } });
   const msg = { key: "me|10|개발 진행하자", who: "me", id: "10-", ms: 10, at: 10, text: "개발 진행하자", to: "", kind: "chat", status: "sent" };
   const late = 10 + 2 * 60 * 60 * 1000; // a worker the coordinator started long after the message still lands there
-  let [th] = I.msgThreads([msg, rep(late, "start")]);
-  assert.deepEqual([th.items.length, th.holds.includes("dev-7-dot")], [2, true]);
+  const own = (list) => I.msgThreads(list).find((t) => t.key === "lead:dev-7-dot"); // #382: the worker's own thread, the message is its origin
+  let th = own([msg, rep(late, "start")]);
+  assert.deepEqual([th.items.length, th.holds.includes("dev-7-dot"), th.origin === msg], [1, true, true]);
   assert.equal(I.msgStatus(th, { working: new Set(["dev-7-dot"]) }), "work");
-  [th] = I.msgThreads([msg, rep(late, "start"), rep(late + 5, "done")]);
+  th = own([msg, rep(late, "start"), rep(late + 5, "done")]);
   assert.equal(I.msgStatus(th, { working: new Set() }), "done");
 }
 
