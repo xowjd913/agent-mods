@@ -1505,18 +1505,19 @@ async function schedAnswer(m, exec = schedExec, result = runResult) {
 // ---- pairing / running ----------------------------------------------------------------------------------------------------------
 // #400 the thread list of one channel for the phone ({t:"threads"}): the desk's own pipeline (collect -> timeline -> msgThreads -> threadList) on the same files, so the
 // 진행 중 / 유휴 / 해결됨 rows and counts are the desk's. // data = desk().collect(dir); terms = `hc ls --json`; shared = readShared(); seen = {"ch:<id>": ms}.
-// #404 `hide` tells which hub lines the desk's channel body leaves out (a thread's replies): ms = the times of the 코디네이터's lines and a leader's <hc> lines, pid = the prompt ids of the person's lines.
-const THREAD_ROWS = 100, THREAD_BYTES = 150 * 1024, HIDE_MS_MAX = 3000, HIDE_PID_MAX = 1000; // the relay drops a frame over 256 KB: rows are cut (newest kept) until the answer fits
-function hiddenLines(D, raw, roots, says) {
-  const shown = new Set(D.rootRows(raw, roots).map((e) => e.key)), gone = (e) => !shown.has(e.key), ms = new Set(), pid = new Set();
-  for (const e of raw) {
-    if (!gone(e)) continue;
-    if (e.who === "me" && e.pid) pid.add(e.pid);
-    else if (e.who === "po" || e.hc || (e.who === "me" && e.typed)) ms.add(e.ms);
+// #404 `hide` tells which hub lines sit in a worker's thread on the desk (the person's line typed there and the 코디네이터's answer to it), so the phone's channel body leaves them out
+// and that worker's thread screen shows them: ms = {<line time>: worker} for the 코디네이터's lines, pid = {<prompt id>: worker} for the person's lines.
+const THREAD_ROWS = 100, THREAD_BYTES = 150 * 1024; // the relay drops a frame over 256 KB: rows are cut (newest kept) until the answer fits
+function hiddenLines(roots) {
+  const ms = {}, pid = {};
+  for (const th of roots ?? []) {
+    if (th.kind !== "lead") continue;
+    for (const e of th.items) {
+      if (e.who === "me" && e.pid) pid[e.pid] = th.lead;
+      else if (e.who === "po" || (e.who === "me" && e.typed)) ms[e.ms] = th.lead;
+    }
   }
-  const reps = raw.filter((e) => e.it && !e.hc).map((e) => ({ leader: e.leader, ms: e.ms, it: e.it, e }));
-  for (const [n, rep] of D.hcCopyOf(reps, says)) if (gone(rep.e)) ms.add(says[n].ms); // a report's <hc> copy in the hub goes with the report
-  return { ms: [...ms].sort((a, b) => a - b).slice(-HIDE_MS_MAX), pid: [...pid].slice(-HIDE_PID_MAX) };
+  return { ms, pid }; // the desk reads the newest 100 hub lines (MAX_PO), so this stays small
 }
 function phoneRoom(chId, { data, terms = [], channels = [], alias = {}, shared = {}, seen = {}, now = Date.now() }) {
   const D = desk(), ch = channels.find((c) => c.id === chId);
@@ -1536,12 +1537,12 @@ function phoneRoom(chId, { data, terms = [], channels = [], alias = {}, shared =
   const says = D.mergePoData(data?.po ?? {}, alias)[room] ?? [];
   const raw = D.timeline(room, leaders, says, mine, waits, now);
   const mark = Math.max(Number(seen[`ch:${chId}`]) || 0, Number(seen[`ch:${room}`]) || 0);
-  return { ok: true, room, raw, roots: D.msgThreads(raw, mine.filter((m) => m?.po === room), { "*": mark }), says };
+  return { ok: true, room, raw, roots: D.msgThreads(raw, mine.filter((m) => m?.po === room), { "*": mark }) };
 }
 function phoneThreads(chId, args) {
   const m = phoneRoom(chId, args);
   if (!m.ok) return m;
-  const { terms = [], live = {}, steps = new Map(), now = Date.now() } = args, { room, raw, roots, says } = m, D = desk();
+  const { terms = [], live = {}, steps = new Map(), now = Date.now() } = args, { room, raw, roots } = m, D = desk();
   const working = new Set(), err = new Map(); // like the desk's liveOf: a working terminal or team, and an agent's error line
   for (const t of terms) {
     const name = D.poId(t) === room ? "po" : t.name;
@@ -1554,7 +1555,7 @@ function phoneThreads(chId, args) {
   const row = (r) => ({ key: r.key, kind: r.kind, lead: r.lead, workers: r.workers.slice(0, 8), status: r.status, title: String(r.title ?? "").slice(0, 200), task: String(r.task ?? "").slice(0, 120),
     summary: String(r.summary ?? "").slice(0, 200), ms: r.ms, unread: r.unread });
   const out = { ok: true, open: list.open.slice(0, THREAD_ROWS).map(row), idle: list.idle.slice(0, THREAD_ROWS).map(row), done: list.done.slice(0, THREAD_ROWS).map(row),
-    counts: { open: list.open.length, idle: list.idle.length, done: list.done.length }, hide: hiddenLines(D, raw, roots, says) };
+    counts: { open: list.open.length, idle: list.idle.length, done: list.done.length }, hide: hiddenLines(roots) };
   while (Buffer.byteLength(JSON.stringify(out)) > THREAD_BYTES) {
     const k = ["done", "idle", "open"].find((x) => out[x].length > 1) ?? "";
     if (!k) break;

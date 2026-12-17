@@ -5,7 +5,7 @@ import { pairSays, reactModel, workLabel, stepLine, subLine, untag, mentionOf, m
   mentionPills, chatPills, pillRepo, pillRepos, PILL_BOT, cleanScreen, tidyScreen, screenKinds, cleanPrompt, optionText, imgNameOf, imgPart, enterable, ENTER_TTL_MS,
   leaderAlert, TWRITE_MAX, TWRITE_KEYBAR, twriteLen, twriteMsg, cleanTwriteAck,
   isTab, shortcuts, firstUnread, ACT_FILTERS, activityPick, mentionRows, searchHits, hitParts, cleanSearch, mergeHits, stripPoCtx, answerParse, foldWs, poRootId, poThreads, workerCard, poChoices, poCardText, linkRefsMd,
-  prRefs, prChipLabel, prPart, prStateLabel, mergeLabel, prChecksText, diffRows, canMerge, mergeAsk, cleanThreads, cleanHide, lineHidden, threadSearch } from "./chat.js";
+  prRefs, prChipLabel, prPart, prStateLabel, mergeLabel, prChecksText, diffRows, canMerge, mergeAsk, cleanThreads, cleanHide, lineHome, threadSearch } from "./chat.js";
 import { initSched } from "./sched.js";
 
 // The build the phone runs: the same name as sw.js CACHE (a test keeps them equal), shown in the desktop sheet.
@@ -1583,7 +1583,7 @@ function deskThreads(id, lines) { // lines: how many hub lines the channel view 
     }, () => { if (!cur.data) { cur.st = "fail"; cur.msg = "응답이 없습니다. 데스크톱의 원격 연결(브리지)을 새 버전으로 다시 켜 주세요"; } }).finally(() => {
       cur.busy = false; cur.at = Date.now();
       if (thr === cur && A === d && S.view.type === "threads" && S.view.id === id) { const res = $("main").querySelector(".thl"); if (res) fillThreads(res, derive(), id); }
-      else if (thr === cur && A === d && S.view.type === "chan" && S.view.id === id) render(); // #404 the channel draws again without the thread lines
+      else if (thr === cur && A === d && (S.view.type === "chan" || S.view.type === "lead")) render(); // #404 the channel and the worker's thread draw again with the thread lines moved
     });
   }
   return cur;
@@ -1646,7 +1646,7 @@ function chanView(D, id) {
   for (const r of hub) if (r.pid && (r.kind === "fwd" || r.kind === "img")) (byPid.get(r.pid) ?? byPid.set(r.pid, []).get(r.pid)).push(r);
   const items = [], usedPid = new Set(), hide = c ? deskThreads(id, hub.length).hide : null; // #404 the desk's channel body leaves a thread's replies out
   for (const r of hub) {
-    if (lineHidden(hide, r)) { if (r.kind === "me" && !r.hc) usedPid.add(r.pid); continue; }
+    if (lineHome(hide, r)) { if (r.kind === "me" && !r.hc) usedPid.add(r.pid); continue; }
     if (r.kind === "me" && !r.hc && D.pthOf.has(r)) { usedPid.add(r.pid); continue; } // #324 a reply in a 코디네이터 bubble's thread shows in that thread
     if (r.kind === "me" && !r.hc) {
       const att = byPid.get(r.pid) ?? []; usedPid.add(r.pid);
@@ -1878,7 +1878,8 @@ function leadView(D, name) {
         prChips(name, `${r.link ?? ""}\n${r.title ?? ""}\n${r.body ?? ""}`, pillRepo([r.link]) || repo, isOpen && r.kind === "verify"), isOpen ? decisionBox(L, r, false, D) : null),
       rk: rxKeyOf(r), rxEl: rxRow(D, r, rxKeyOf(r), true) }, hd) });
   }
-  // the person's channel messages that were handed to this leader
+  // the person's channel messages that were handed to this leader, and (#404) the lines typed in this thread and answered there, which the channel body leaves out
+  const hide = L.chan && D.channels.get(L.chan) ? deskThreads(L.chan, (D.hubs.get(D.channels.get(L.chan).hub) ?? []).length).hide : null;
   for (const hub of D.hubs.values()) {
     const fw = new Set(hub.filter((r) => r.kind === "fwd" && r.to === name).map((r) => r.pid));
     if (fw.size) for (const r of hub) if (r.kind === "me" && !r.hc && fw.has(r.pid)) {
@@ -1887,6 +1888,11 @@ function leadView(D, name) {
       const a = answerParse(A.meta?.answerLine, stripPoCtx(r.body));
       if (a?.agent === name && ownAnswer(name, a.text, r.at)) continue;
       items.push({ at: r.at, by: "me", node: (hd) => mineRow({ text: a?.agent === name ? a.text : stripPoCtx(r.body), at: r.at, rx: r.rx, from: "채널에서" }, hd, rxRow(D, r)) });
+    }
+    for (const r of hub) {
+      if (lineHome(hide, r) !== name || (r.kind === "me" && fw.has(r.pid))) continue;
+      if (r.kind === "me") items.push({ at: r.at, by: "me", node: (hd) => mineRow({ text: stripPoCtx(r.body), at: r.at, rx: r.rx }, hd, rxRow(D, r)) });
+      else items.push({ at: r.at, by: "po", node: (hd) => msgRow({ who: "코디네이터", label: "코디네이터", at: r.at, body: r.body, rk: rxKeyOf(r), rxEl: rxRow(D, r, rxKeyOf(r), true) }, hd) });
     }
   }
   for (const m of A.mine.filter((x) => x.key === `ag:${name}`)) items.push({ at: m.at, by: "me", node: (hd) => mineRow(m, hd, rxRow(D, m)) });
