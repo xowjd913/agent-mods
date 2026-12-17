@@ -77,3 +77,13 @@ test("#362 sp-add / sp-folder: a checked folder, sp-folder needs a space and on;
   assert.match(MAIN, /o\.kind === "sp-folder"/);
   assert.match(MAIN, /o\.kind === "sp-add"/);
 });
+
+test("#427 remoteActOp ch-stop needs a channel id and carries nothing else; a desk without the kind drops the line", () => {
+  assert.deepEqual(I.remoteActOp(op({ kind: "ch-stop", on: true, name: "x" })), { id: `a-${T0}-1`, ms: T0, kind: "ch-stop", ch: "c1" });
+  assert.equal(I.remoteActOp(op({ kind: "ch-stop", ch: undefined })), null);
+  assert.equal(I.remoteActOp(op({ kind: "ch-stop", ch: "../x" })), null);
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "inbox-act-"));
+  fs.mkdirSync(path.join(dir, "remote"));
+  fs.writeFileSync(path.join(dir, "remote", "act.jsonl"), JSON.stringify(op({ id: "s", kind: "ch-stop" })) + "\n");
+  assert.deepEqual(I.readRemoteAct(dir).map((x) => x.kind), ["ch-stop"]);
+});
