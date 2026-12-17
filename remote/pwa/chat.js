@@ -669,6 +669,8 @@ export function poCardText(text) {
   for (const l of lines) {
     const lab = /^[-*]\s+\*\*([^*\n]+)\*\*\s*[:：]?\s*(.*)$/.exec(l);
     if (lab) { heads++; inSec = true; out.push(`## ${lab[1].trim()}`); if (lab[2]) out.push(lab[2]); continue; }
+    const lone = /^\s*\*\*([^*\n]+?)\*\*\s*[:：]?\s*$/.exec(l); // a bold line of its own ("**방법 두 가지**") is a section head too
+    if (lone) { heads++; inSec = false; out.push(`## ${lone[1].trim()}`); continue; }
     if (/^#{2,3}\s+\S/.test(l)) { heads++; inSec = false; out.push(l.replace(/^###/, "##")); continue; }
     if (inSec && /^ {2,4}\S/.test(l)) { out.push(l.replace(/^ {2,4}/, "")); continue; }
     if (/^\S/.test(l)) inSec = false;
