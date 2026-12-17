@@ -139,9 +139,9 @@ function readChannels(dir) {
       .map((c) => ({ id: c.id, name: String(c.name ?? c.id).slice(0, 60), po: SAFE_HUB.test(String(c.po ?? "")) ? c.po : c.id, ...(typeof c.desc === "string" && c.desc.trim() ? { desc: c.desc.slice(0, 300) } : {}) }));
   } catch { return []; }
 }
-// The rooms of channels deleted at the desk ({deleted, po} tombstones): the phone hides their records too, as the desk does while the room is off (deletedRooms).
+// The rooms of channels deleted at the desk ({deleted, po} tombstones): the phone hides their records too, as the desk does (deletedRooms).
 // The desk merges the rooms of one folder into one (#192 roomAlias), so a room id that shares a deleted room's last folder (MascozPublisher's
-// "mascozpublisher" beside the deleted "publisher") is gone too; the phone still keeps any room a live channel names or whose coordinator runs.
+// "mascozpublisher" beside the deleted "publisher") is gone too; the phone still keeps any room a live channel names.
 function readGone(dir, folders = null) {
   try {
     const raw = JSON.parse(fs.readFileSync(path.join(dir, "channels.json"), "utf8"));

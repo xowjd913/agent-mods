@@ -205,8 +205,8 @@ function derive(d = A) {
     return c;
   };
   const leaders = new Map(), hubs = new Map();
-  // a channel deleted at the desk: its room's records stay hidden while its coordinator is off (the desk's deletedRooms)
-  const gone = new Set((d.meta.gone ?? []).filter((po) => !byPo.has(po) && !(d.live ?? A.live)?.[`po:${po}`]));
+  // a channel deleted at the desk: its room's records stay hidden, even when its coordinator runs again (the desk's deletedRooms)
+  const gone = new Set((d.meta.gone ?? []).filter((po) => !byPo.has(po)));
   const al = d.meta.alias ?? {}, room = (po) => (po && Object.hasOwn(al, po) ? al[po] : po); // #192 a merged-away room's records go to its target, as on the desk
   const leader = (name) => { let L = leaders.get(name); if (!L) leaders.set(name, (L = { name, recs: [], chan: null, open: null, last: null })); return L; };
   const reacts = [];
