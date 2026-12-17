@@ -8930,6 +8930,7 @@ export default class Inbox extends View {
   }
   // A click on a channel row: select it and (when it has a PO) make that PO the room on screen.
   openChannel(ch, c) {
+    this.thMore = false;
     this.nav = { section: "channel", channel: ch.id, thread: null };
     if (ch.po) this.pickPo(ch.po, c); else { this.menu = null; c.notify(); }
   }
@@ -9522,7 +9523,7 @@ export default class Inbox extends View {
     return v_flex().id("thread-list").flex_1().min_h(0).min_w(0)
       .child(h_flex().id("thl-head").flex_none().h(fz(44)).px(10).gap(8).items_center().border_b(1).border_color(t.border)
         .child(div().flex_1().min_w(0).text_size(fz(12.5)).font_semibold().text_color(t.foreground).child("스레드"))
-        .child(this.iconBtn(t, "thl-close", OWN("close"), "스레드 목록 닫기", (c) => { this.thList = false; c.notify(); }, { tier: "bar" })))
+        .child(this.iconBtn(t, "thl-close", OWN("close"), "스레드 목록 닫기", (c) => { this.thList = false; this.thMore = false; c.notify(); }, { tier: "bar" })))
       .when(Boolean(this.thQS), (el) => el.child(h_flex().flex_none().mx(10).mt(8).h(fz(28)).px(8).rounded(8).bg(t.background).border(1).border_color(t.input).items_center()
         .child(div().flex_1().min_w(0).child(Input.new(this.thQS).text_size(fz(12)).text_color(t.foreground)))))
       .child(v_flex().id("thl-items").flex_1().min_h(0).overflow_y_scrollbar().px(4).pb(10)

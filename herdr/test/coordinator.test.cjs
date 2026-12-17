@@ -318,6 +318,10 @@ test("thread list: resolved rows are capped at 20 until 더 보기, a search wor
   assert.equal(I.threadDoneShown(done, true).length, 25);
   assert.equal(I.threadDoneShown(done, false, "k24").length, 25);
   assert.equal(I.threadDoneShown(done.slice(0, 5)).length, 5);
+  assert.equal(I.threadDoneShown(done.slice(0, 20)).length, 20);
+  assert.equal(I.threadDoneShown(done.slice(0, 21)).length, 20);
+  assert.equal(I.threadDoneShown(done, false, "  ").length, 20);
+  assert.deepEqual(I.threadDoneShown(done)[19], done[19]);
 });
 
 test("markdown in a card: a bold line of its own is a section head, **bold** inside a line is never raw stars (desk and phone)", async () => {
