@@ -202,10 +202,13 @@ function derive(d = A) {
     return c;
   };
   const leaders = new Map(), hubs = new Map();
+  // a channel deleted at the desk: its room's records stay hidden while its coordinator is off (the desk's deletedRooms)
+  const gone = new Set((d.meta.gone ?? []).filter((po) => !byPo.has(po) && !(d.live ?? A.live)?.[`po:${po}`]));
   const leader = (name) => { let L = leaders.get(name); if (!L) leaders.set(name, (L = { name, recs: [], chan: null, open: null, last: null })); return L; };
   const reacts = [];
   for (const r of d.recs) {
     if (r.kind === "react") { if (r.emoji || r.op === "clear") reacts.push({ actor: r.agent, at: r.at, emoji: r.emoji, op: r.op, pid: r.file === "po" ? r.pid : undefined }); continue; }
+    if (r.file === "po" && gone.has(r.agent.slice(3))) continue;
     if (r.file === "po") {
       const po = r.agent.slice(3), c = hubChan(po);
       (hubs.get(po) ?? hubs.set(po, []).get(po)).push(r);
@@ -217,12 +220,12 @@ function derive(d = A) {
     L.recs.push(r);
     if (ALERT_KINDS.has(r.kind)) L.rep = r; // #324 the newest report, for leaderAlert
     if (!isNote(r)) L.last = r;
-    const c = (r.channel && channels.get(r.channel)) || (r.po && hubChan(r.po)) || null;
+    const c = (r.channel && channels.get(r.channel)) || (r.po && !gone.has(r.po) && hubChan(r.po)) || null;
     if (c) { L.chan = c.id; c.leaders.add(r.agent); }
     if (r.kind === "decision" || r.kind === "verify") L.open = r; else if (r.kind === "answered") L.open = null;
   }
   for (const name of Object.keys(d.meta.roster ?? {})) {
-    const L = leader(name), po = d.meta.hubOf?.[name];
+    const L = leader(name), po = gone.has(d.meta.hubOf?.[name]) ? "" : d.meta.hubOf?.[name];
     if (po && !L.chan) { const c = hubChan(po); L.chan = c.id; c.leaders.add(name); }
   }
   // #329 like the desk (waitAnswered): a later line of the person to that leader closes its wait (확인 완료, a choice, any chat line;

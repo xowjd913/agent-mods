@@ -139,6 +139,13 @@ function readChannels(dir) {
       .map((c) => ({ id: c.id, name: String(c.name ?? c.id).slice(0, 60), po: SAFE_HUB.test(String(c.po ?? "")) ? c.po : c.id, ...(typeof c.desc === "string" && c.desc.trim() ? { desc: c.desc.slice(0, 300) } : {}) }));
   } catch { return []; }
 }
+// The rooms of channels deleted at the desk ({deleted, po} tombstones): the phone hides their records too, as the desk does while the room is off (deletedRooms).
+function readGone(dir) {
+  try {
+    const raw = JSON.parse(fs.readFileSync(path.join(dir, "channels.json"), "utf8"));
+    return [...new Set((Array.isArray(raw?.channels) ? raw.channels : []).filter((c) => c?.deleted && SAFE_HUB.test(String(c.po ?? ""))).map((c) => c.po))].slice(0, 200);
+  } catch { return []; }
+}
 // #324: the agent templates (agents.json, written by agents.cjs) the phone's "@" menu offers in a channel: name and its title or role only.
 function readTemplates(dir) {
   try {
@@ -1561,7 +1568,7 @@ async function run() {
   setInterval(poll, 2000).unref?.(); // fs.watch is best effort (missed events, new files)
 
   let channels = readChannels(dir), roster = {}, labels = {}, hubOf = {}, repos = {}, rosterSig = "";
-  const meta = () => send({ t: "meta", channels, archived: readArchived(dir), templates: readTemplates(dir), slash: readSlash(), roster, names: labels, answerLine: names.answerLine, preset: names.preset, strip: names.strip, hubOf, repos, mute: readMute(dir), loud: readLoud(dir), host: os.hostname().replace(/\.local$/i, "").slice(0, 64) }, false);
+  const meta = () => send({ t: "meta", channels, gone: readGone(dir), archived: readArchived(dir), templates: readTemplates(dir), slash: readSlash(), roster, names: labels, answerLine: names.answerLine, preset: names.preset, strip: names.strip, hubOf, repos, mute: readMute(dir), loud: readLoud(dir), host: os.hostname().replace(/\.local$/i, "").slice(0, 64) }, false);
   const refresh = async (force) => {
     if (ws?.readyState !== 1) return;
     const chs = readChannels(dir);
@@ -1889,7 +1896,7 @@ async function status(opts) {
   return 0;
 }
 
-module.exports = { schedCli, schedExec, schedRequest, schedSpec, schedItem, schedFit, schedAnswer, transcriptAnswer, runResult, SCHED_PROMPT_MAX, BATCH_BYTES, readArchived, readTemplates, readSlash, appendRemoteAct, actDone, deskSpaces, archRooms, readMute, writeMute, mutedRec, readLoud, writeLevel, recIn, hcEnv, appendRemoteReact, myReacts, rxOf, hubMeRx, readShared, Tail, State, closeSent, Uploads, toRecord, liveState, stepOf, deliver, threadQuote, poThreadLine, appendRemoteSent, configMoved, answerLine, loadNames, readChannels, readRoster, readRosterHubs, readLeaderNames, batches, cleanText, SAFE_TERM, SAFE_AGENT, CHUNK_MAX,
+module.exports = { schedCli, schedExec, schedRequest, schedSpec, schedItem, schedFit, schedAnswer, transcriptAnswer, runResult, SCHED_PROMPT_MAX, BATCH_BYTES, readArchived, readTemplates, readSlash, appendRemoteAct, actDone, deskSpaces, archRooms, readMute, writeMute, mutedRec, readLoud, writeLevel, recIn, hcEnv, appendRemoteReact, myReacts, rxOf, hubMeRx, readShared, Tail, State, closeSent, Uploads, toRecord, liveState, stepOf, deliver, threadQuote, poThreadLine, appendRemoteSent, configMoved, answerLine, loadNames, readChannels, readGone, readRoster, readRosterHubs, readLeaderNames, batches, cleanText, SAFE_TERM, SAFE_AGENT, CHUNK_MAX,
   stripAnsi, screenLines, findTerm, phoneStop, phoneScreen, phonePrompt, phonePkey, phoneEnter, phoneTwrite, twriteAck, TWRITE_KEYS, readOlder, olderOf, searchInbox, searchSnip, writeSeen, readSeenFile, seenMap, deskDirect, fileReacts, appDirect, directAll, usageInfo, readImage, imageFrames, rememberEnter,
   prRepoOf, gitPath, splitDiff, checkSummary, prSummary, prFiles, prFrames, ghFail, agentRepo, phonePr, mergeBlock, mergeFail, phonePrMerge, SAFE_REPO,
   shouldNotify, noteOf, readMarks, deskUrl, takeLock, releaseLock, lockHolder, plistXml, launchEnv, launchPaths, install, uninstall, status, LABEL };

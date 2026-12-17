@@ -1460,3 +1460,11 @@ test("coordinator preset (phone): a worker's hc report is one line, a single N�
     { intro: "무엇부터 할까요?", opts: [{ n: 1, text: "앱부터" }, { n: 2, text: "문서부터" }], rec: 1, why: "지금 앱을 보고 있음" });
   assert.equal(poChoices("1안: 하나뿐"), null);
 });
+
+test("deleted channels: the bridge tells the phone their rooms (gone), and leaves them out of the channel list", () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "rc-gone-"));
+  fs.writeFileSync(path.join(dir, "channels.json"), JSON.stringify({ channels: [{ id: "a", name: "a", po: "a" }, { id: "pub", name: "publisher", po: "publisher", deleted: true }, { id: "x", deleted: true }] }));
+  assert.deepEqual(bridge.readChannels(dir).map((c) => c.id), ["a"]);
+  assert.deepEqual(bridge.readGone(dir), ["publisher"]);
+  assert.deepEqual(bridge.readGone("/nonexistent"), []);
+});
