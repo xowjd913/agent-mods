@@ -1076,6 +1076,8 @@ function appendRemoteAct(dir, x, now = Date.now()) {
   actLast = ms; actSeq++;
   return appendCapped(dir, "act.jsonl", { v: 1, ...op, src: "phone" });
 }
+// Did the desk's answers change since the last tick (not the first one)? Then what they did (a session left, a channel moved) is read again at once.
+const actNews = (prevSig, sig) => Boolean(prevSig) && prevSig !== sig;
 // The phone's view of the desk's answers: only well-formed rows, newest last.
 function actDone(sh) {
   return (Array.isArray(sh?.[ACT_DONE_KEY]) ? sh[ACT_DONE_KEY] : [])
@@ -1789,7 +1791,10 @@ async function run() {
       if (force || a !== seenSig) { seenSig = a; send({ t: "seen", map }, false); }
       if (force || b !== dmSig) { dmSig = b; send({ t: "deskmine", list }, false); }
       const c = JSON.stringify([actDone(sh), deskSpaces(sh), archRooms(sh)]);
-      if (force || c !== actSig) { actSig = c; send({ t: "deskact", list: actDone(sh), spaces: deskSpaces(sh), arch: archRooms(sh) }, false); }
+      if (force || c !== actSig) {
+        if (actNews(actSig, c)) refresh(false).catch(() => {}); // #421 a desk answer (a session left, a channel moved): the phone's lists change now, not at the next 10 s refresh
+        actSig = c; send({ t: "deskact", list: actDone(sh), spaces: deskSpaces(sh), arch: archRooms(sh) }, false);
+      }
     } catch (e) { logErr("desk state:", e.message); }
   };
   setInterval(() => deskTick(false), 2000).unref?.();
@@ -2062,7 +2067,7 @@ async function status(opts) {
   return 0;
 }
 
-module.exports = { phoneThreads, phoneRoom, schedCli, schedExec, schedRequest, schedSpec, schedItem, schedFit, schedAnswer, transcriptAnswer, runResult, SCHED_PROMPT_MAX, BATCH_BYTES, readArchived, readLeft, readTemplates, readSlash, appendRemoteAct, actDone, deskSpaces, archRooms, readMute, writeMute, mutedRec, readLoud, writeLevel, recIn, hcEnv, appendRemoteReact, myReacts, rxOf, hubMeRx, readShared, Tail, State, closeSent, Uploads, toRecord, liveState, stepOf, deliver, threadQuote, poThreadLine, appendRemoteSent, configMoved, answerLine, loadNames, readChannels, readGone, mergedChannels, phoneChannels, readRoster, readRosterHubs, readSessionLabels, readLeaderNames, batches, cleanText, SAFE_TERM, SAFE_AGENT, CHUNK_MAX,
+module.exports = { phoneThreads, phoneRoom, schedCli, schedExec, schedRequest, schedSpec, schedItem, schedFit, schedAnswer, transcriptAnswer, runResult, SCHED_PROMPT_MAX, BATCH_BYTES, readArchived, readLeft, actNews, readTemplates, readSlash, appendRemoteAct, actDone, deskSpaces, archRooms, readMute, writeMute, mutedRec, readLoud, writeLevel, recIn, hcEnv, appendRemoteReact, myReacts, rxOf, hubMeRx, readShared, Tail, State, closeSent, Uploads, toRecord, liveState, stepOf, deliver, threadQuote, poThreadLine, appendRemoteSent, configMoved, answerLine, loadNames, readChannels, readGone, mergedChannels, phoneChannels, readRoster, readRosterHubs, readSessionLabels, readLeaderNames, batches, cleanText, SAFE_TERM, SAFE_AGENT, CHUNK_MAX,
   stripAnsi, screenLines, findTerm, phoneStop, phoneScreen, phonePrompt, phonePkey, phoneEnter, phoneTwrite, twriteAck, TWRITE_KEYS, readOlder, olderOf, searchInbox, searchSnip, writeSeen, readSeenFile, seenMap, deskDirect, fileReacts, appDirect, directAll, usageInfo, usageKick, readImage, imageFrames, rememberEnter,
   prRepoOf, gitPath, splitDiff, checkSummary, prSummary, prFiles, prFrames, ghFail, agentRepo, phonePr, mergeBlock, mergeFail, phonePrMerge, SAFE_REPO,
   shouldNotify, noteOf, readMarks, deskUrl, takeLock, releaseLock, lockHolder, plistXml, launchEnv, launchPaths, install, uninstall, status, LABEL };

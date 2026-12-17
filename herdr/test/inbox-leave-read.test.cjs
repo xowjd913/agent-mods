@@ -75,3 +75,24 @@ test("an unread thread counts nothing once allReadMarks has run (the 받은함 r
   assert.equal(rows(m.tseen, m.seen)[0].unread, 0);
   assert.equal(I.roomUnread("A", leaders, [], m.seen.A), 0);
 });
+
+test("archiveOne checks the log it moved: one that waits on an answer goes back (a decision written after leaveLeader's own check)", () => {
+  const dir = tmpDir();
+  put(dir, "lead-r", report("lead-r", NOW - 60e3) + report("lead-r", NOW, "decision"));
+  assert.equal(I.archiveOne(dir, "lead-r"), "open");
+  assert.ok(live(dir, "lead-r"));
+  assert.equal(fs.readFileSync(path.join(dir, "lead-r.jsonl"), "utf8"), report("lead-r", NOW - 60e3) + report("lead-r", NOW, "decision"));
+  assert.ok(!fs.existsSync(path.join(dir, I.LEADER_ARCHIVE_DIR, "lead-r.jsonl")));
+  assert.deepEqual(fs.readdirSync(dir).filter((n) => n.includes("claim")), []);
+  assert.equal(I.archiveOne(dir, "lead-none"), "gone");
+});
+
+test("a left session that reports again shows its earlier lines with the new ones (the archive is read with the live log)", () => {
+  const dir = tmpDir();
+  put(dir, "lead-c", report("lead-c", NOW - 60e3, "done", { title: "old" }));
+  I.leaveLeader(dir, "lead-c");
+  put(dir, "lead-c", report("lead-c", NOW, "done", { title: "new" }));
+  const s = I.collect(dir).leaders.find((x) => x.leader === "lead-c");
+  assert.deepEqual(s.items.map((it) => it.ms), [NOW, NOW - 60e3]);
+  assert.deepEqual(I.collect(dir).left, []);
+});

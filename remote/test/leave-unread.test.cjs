@@ -34,6 +34,20 @@ test("hiddenLeads: the live sessions' rooms (hubOf) and the sessions left (meta.
   assert.deepEqual([...hiddenLeads([lead("lead-a", "old")])], [], "no deleted room, nothing left: nothing hidden");
 });
 
+test("hiddenLeads keeps a deleted channel's session that still works or waits on an answer (its card stays reachable)", async () => {
+  const { hiddenLeads } = await chat_();
+  const recs = [lead("lead-wait", "old", { kind: "decision" }), lead("lead-run", "old"), lead("lead-done", "old", { kind: "verify" }), lead("lead-done", "old", { kind: "answered", at: T0 + 1 }),
+    lead("lead-left", "main", { kind: "decision" })];
+  const hide = hiddenLeads(recs, { gone: new Set(["old"]), roster: { "lead-run": "working", "lead-done": "idle" }, left: ["lead-left", "lead-gone"] });
+  assert.deepEqual([...hide].sort(), ["lead-done", "lead-gone"]);
+});
+
+test("the bridge reads the meta again once the desk's answers change (not on its first look)", () => {
+  assert.equal(bridge.actNews("", "[[]]"), false);
+  assert.equal(bridge.actNews("[[]]", "[[]]"), false);
+  assert.equal(bridge.actNews("[[]]", '[[{"id":"a-1"}]]'), true);
+});
+
 test("the bridge tells the phone which sessions were left (the desk's archive with no live log)", () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "phone-left-"));
   const line = (leader) => JSON.stringify({ v: 1, ts: new Date(T0).toISOString(), leader, terminal: "t1", kind: "done", title: "t", body: "b" }) + "\n";

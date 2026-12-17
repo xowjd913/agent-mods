@@ -210,7 +210,7 @@ function derive(d = A) {
   const al = d.meta.alias ?? {}, room = (po) => (po && Object.hasOwn(al, po) ? al[po] : po); // #192 a merged-away room's records go to its target, as on the desk
   const leader = (name) => { let L = leaders.get(name); if (!L) leaders.set(name, (L = { name, recs: [], chan: null, open: null, last: null })); return L; };
   const reacts = [];
-  const hide = hiddenLeads(d.recs, { left: d.meta.left, gone, live: new Set(channels.keys()), hubOf: d.meta.hubOf }); // #420/#421
+  const hide = hiddenLeads(d.recs, { left: d.meta.left, gone, live: new Set(channels.keys()), hubOf: d.meta.hubOf, roster: d.meta.roster }); // #420/#421
   for (const r of d.recs) {
     if (r.kind === "react") { if (r.emoji || r.op === "clear") reacts.push({ actor: r.agent, at: r.at, emoji: r.emoji, op: r.op, pid: r.file === "po" ? r.pid : undefined }); continue; }
     if (r.file === "po" && gone.has(r.agent.slice(3))) continue;
