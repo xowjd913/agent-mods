@@ -5,7 +5,7 @@ import { pairSays, reactModel, workLabel, stepLine, subLine, untag, mentionOf, m
   mentionPills, chatPills, pillRepo, pillRepos, PILL_BOT, cleanScreen, tidyScreen, screenKinds, cleanPrompt, optionText, imgNameOf, imgPart, enterable, ENTER_TTL_MS,
   leaderAlert, TWRITE_MAX, TWRITE_KEYBAR, twriteLen, twriteMsg, cleanTwriteAck,
   isTab, shortcuts, firstUnread, ACT_FILTERS, activityPick, mentionRows, searchHits, hitParts, cleanSearch, mergeHits, stripPoCtx, answerParse, foldWs, poRootId, poThreads, workerCard, poChoices, poCardText, linkRefsMd,
-  prRefs, prChipLabel, prPart, prStateLabel, mergeLabel, prChecksText, diffRows, canMerge, mergeAsk, cleanThreads, threadSearch } from "./chat.js";
+  prRefs, prChipLabel, prPart, prStateLabel, mergeLabel, prChecksText, diffRows, canMerge, mergeAsk, cleanThreads, cleanHide, lineHidden, threadSearch } from "./chat.js";
 import { initSched } from "./sched.js";
 
 // The build the phone runs: the same name as sw.js CACHE (a test keeps them equal), shown in the desktop sheet.
@@ -1570,18 +1570,20 @@ function leaderRow(L) {
 const TH_ICON = { err: "⚠️", decision: "🙋", verify: "🙋", ask: "🙋", work: "🔄", eyes: "👀", done: "✓", "": "✓" };
 let thr = null, thDone = false, thIdle = false; // thr: {r, id, st: "wait" | "ok" | "fail", data, msg, at, busy, q}
 const THR_STALE_MS = 15000;
-function deskThreads(id) {
+function deskThreads(id, lines) { // lines: how many hub lines the channel view has now (a change asks again, #404)
   const d = A;
   if (!thr || thr.r !== d.r || thr.id !== id) { thr = { r: d.r, id, st: "wait", data: null, msg: "", at: 0, busy: false, q: "" }; thDone = false; thIdle = false; }
   const cur = thr;
-  if (!cur.busy && Date.now() - cur.at > THR_STALE_MS) {
-    cur.busy = true; cur.at = Date.now();
+  const idle = Date.now() - cur.at;
+  if (!cur.busy && (idle > THR_STALE_MS || (lines !== undefined && lines !== cur.lines && idle > 2000))) {
+    cur.busy = true; cur.at = Date.now(); cur.lines = lines;
     const rid = randomId(6);
     request(d, { t: "threads", id: rid, ch: id }, "threads", rid, 20000).then((m) => {
-      if (m.ok) { cur.st = "ok"; cur.data = cleanThreads(m); } else if (!cur.data) { cur.st = "fail"; cur.msg = typeof m.msg === "string" ? m.msg.slice(0, 80) : ""; }
+      if (m.ok) { cur.st = "ok"; cur.data = cleanThreads(m); cur.hide = cleanHide(m); } else if (!cur.data) { cur.st = "fail"; cur.msg = typeof m.msg === "string" ? m.msg.slice(0, 80) : ""; }
     }, () => { if (!cur.data) { cur.st = "fail"; cur.msg = "응답이 없습니다. 데스크톱의 원격 연결(브리지)을 새 버전으로 다시 켜 주세요"; } }).finally(() => {
       cur.busy = false; cur.at = Date.now();
       if (thr === cur && A === d && S.view.type === "threads" && S.view.id === id) { const res = $("main").querySelector(".thl"); if (res) fillThreads(res, derive(), id); }
+      else if (thr === cur && A === d && S.view.type === "chan" && S.view.id === id) render(); // #404 the channel draws again without the thread lines
     });
   }
   return cur;
@@ -1642,8 +1644,9 @@ function chanView(D, id) {
   } else if (ctl) box.append(ctl);
   const byPid = new Map();
   for (const r of hub) if (r.pid && (r.kind === "fwd" || r.kind === "img")) (byPid.get(r.pid) ?? byPid.set(r.pid, []).get(r.pid)).push(r);
-  const items = [], usedPid = new Set();
+  const items = [], usedPid = new Set(), hide = c ? deskThreads(id, hub.length).hide : null; // #404 the desk's channel body leaves a thread's replies out
   for (const r of hub) {
+    if (lineHidden(hide, r)) { if (r.kind === "me" && !r.hc) usedPid.add(r.pid); continue; }
     if (r.kind === "me" && !r.hc && D.pthOf.has(r)) { usedPid.add(r.pid); continue; } // #324 a reply in a 코디네이터 bubble's thread shows in that thread
     if (r.kind === "me" && !r.hc) {
       const att = byPid.get(r.pid) ?? []; usedPid.add(r.pid);

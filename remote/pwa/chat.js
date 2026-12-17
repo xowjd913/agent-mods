@@ -734,6 +734,12 @@ export function cleanThreads(m) {
   }));
   return { open: rows(m?.open), idle: rows(m?.idle), done: rows(m?.done) };
 }
+// #404 the bridge's `hide` (bridge.cjs hiddenLines): the hub lines the desk's channel body leaves out because they are replies inside a thread. A bridge that sends none hides nothing.
+export function cleanHide(m) {
+  const list = (a, ok, n) => new Set((Array.isArray(a) ? a : []).filter(ok).slice(-n));
+  return { ms: list(m?.hide?.ms, Number.isFinite, 3000), pid: list(m?.hide?.pid, (x) => typeof x === "string" && x && x.length <= 80, 1000) };
+}
+export const lineHidden = (hide, r) => Boolean(hide) && (r.kind === "say" || r.hc ? hide.ms.has(r.at) : r.kind === "me" && (Boolean(r.pid && hide.pid.has(r.pid)) || hide.ms.has(r.at)));
 // The desk's search (inbox.cjs threadList `q`): the words, case ignored, in the title, the task, the summary or a worker's name.
 export function threadSearch(rows, q) {
   const want = String(q ?? "").trim().toLowerCase();

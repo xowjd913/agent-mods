@@ -1504,9 +1504,21 @@ async function schedAnswer(m, exec = schedExec, result = runResult) {
 
 // ---- pairing / running ----------------------------------------------------------------------------------------------------------
 // #400 the thread list of one channel for the phone ({t:"threads"}): the desk's own pipeline (collect -> timeline -> msgThreads -> threadList) on the same files, so the
-// 진행 중 / 유휴 / 해결됨 rows and counts are the desk's. // channel lines belong to the thread (not sent yet: #404 will ask for what it needs). data = desk().collect(dir); terms = `hc ls --json`; shared = readShared(); seen = {"ch:<id>": ms}.
-const THREAD_ROWS = 100, THREAD_BYTES = 150 * 1024; // the relay drops a frame over 256 KB: rows are cut (newest kept) until the answer fits
-function phoneThreads(chId, { data, terms = [], channels = [], alias = {}, shared = {}, seen = {}, live = {}, steps = new Map(), now = Date.now() }) {
+// 진행 중 / 유휴 / 해결됨 rows and counts are the desk's. // data = desk().collect(dir); terms = `hc ls --json`; shared = readShared(); seen = {"ch:<id>": ms}.
+// #404 `hide` tells which hub lines the desk's channel body leaves out (a thread's replies): ms = the times of the 코디네이터's lines and a leader's <hc> lines, pid = the prompt ids of the person's lines.
+const THREAD_ROWS = 100, THREAD_BYTES = 150 * 1024, HIDE_MS_MAX = 3000, HIDE_PID_MAX = 1000; // the relay drops a frame over 256 KB: rows are cut (newest kept) until the answer fits
+function hiddenLines(D, raw, roots, says) {
+  const shown = new Set(D.rootRows(raw, roots).map((e) => e.key)), gone = (e) => !shown.has(e.key), ms = new Set(), pid = new Set();
+  for (const e of raw) {
+    if (!gone(e)) continue;
+    if (e.who === "me" && e.pid) pid.add(e.pid);
+    else if (e.who === "po" || e.hc || (e.who === "me" && e.typed)) ms.add(e.ms);
+  }
+  const reps = raw.filter((e) => e.it && !e.hc).map((e) => ({ leader: e.leader, ms: e.ms, it: e.it, e }));
+  for (const [n, rep] of D.hcCopyOf(reps, says)) if (gone(rep.e)) ms.add(says[n].ms); // a report's <hc> copy in the hub goes with the report
+  return { ms: [...ms].sort((a, b) => a - b).slice(-HIDE_MS_MAX), pid: [...pid].slice(-HIDE_PID_MAX) };
+}
+function phoneRoom(chId, { data, terms = [], channels = [], alias = {}, shared = {}, seen = {}, now = Date.now() }) {
   const D = desk(), ch = channels.find((c) => c.id === chId);
   if (!ch) return { ok: false, msg: "알 수 없는 채널" };
   const room = ch.po || ch.id, owner = (s) => { const o = D.leaderOwner(terms, s.leader, s.terminal, s.po, s.channel); return Object.hasOwn(alias, o) ? alias[o] : o; };
@@ -1524,7 +1536,12 @@ function phoneThreads(chId, { data, terms = [], channels = [], alias = {}, share
   const says = D.mergePoData(data?.po ?? {}, alias)[room] ?? [];
   const raw = D.timeline(room, leaders, says, mine, waits, now);
   const mark = Math.max(Number(seen[`ch:${chId}`]) || 0, Number(seen[`ch:${room}`]) || 0);
-  const roots = D.msgThreads(raw, mine.filter((m) => m?.po === room), { "*": mark });
+  return { ok: true, room, raw, roots: D.msgThreads(raw, mine.filter((m) => m?.po === room), { "*": mark }), says };
+}
+function phoneThreads(chId, args) {
+  const m = phoneRoom(chId, args);
+  if (!m.ok) return m;
+  const { terms = [], live = {}, steps = new Map(), now = Date.now() } = args, { room, raw, roots, says } = m, D = desk();
   const working = new Set(), err = new Map(); // like the desk's liveOf: a working terminal or team, and an agent's error line
   for (const t of terms) {
     const name = D.poId(t) === room ? "po" : t.name;
@@ -1537,7 +1554,7 @@ function phoneThreads(chId, { data, terms = [], channels = [], alias = {}, share
   const row = (r) => ({ key: r.key, kind: r.kind, lead: r.lead, workers: r.workers.slice(0, 8), status: r.status, title: String(r.title ?? "").slice(0, 200), task: String(r.task ?? "").slice(0, 120),
     summary: String(r.summary ?? "").slice(0, 200), ms: r.ms, unread: r.unread });
   const out = { ok: true, open: list.open.slice(0, THREAD_ROWS).map(row), idle: list.idle.slice(0, THREAD_ROWS).map(row), done: list.done.slice(0, THREAD_ROWS).map(row),
-    counts: { open: list.open.length, idle: list.idle.length, done: list.done.length } };
+    counts: { open: list.open.length, idle: list.idle.length, done: list.done.length }, hide: hiddenLines(D, raw, roots, says) };
   while (Buffer.byteLength(JSON.stringify(out)) > THREAD_BYTES) {
     const k = ["done", "idle", "open"].find((x) => out[x].length > 1) ?? "";
     if (!k) break;
@@ -2021,7 +2038,7 @@ async function status(opts) {
   return 0;
 }
 
-module.exports = { phoneThreads, schedCli, schedExec, schedRequest, schedSpec, schedItem, schedFit, schedAnswer, transcriptAnswer, runResult, SCHED_PROMPT_MAX, BATCH_BYTES, readArchived, readTemplates, readSlash, appendRemoteAct, actDone, deskSpaces, archRooms, readMute, writeMute, mutedRec, readLoud, writeLevel, recIn, hcEnv, appendRemoteReact, myReacts, rxOf, hubMeRx, readShared, Tail, State, closeSent, Uploads, toRecord, liveState, stepOf, deliver, threadQuote, poThreadLine, appendRemoteSent, configMoved, answerLine, loadNames, readChannels, readGone, mergedChannels, phoneChannels, readRoster, readRosterHubs, readLeaderNames, batches, cleanText, SAFE_TERM, SAFE_AGENT, CHUNK_MAX,
+module.exports = { phoneThreads, phoneRoom, schedCli, schedExec, schedRequest, schedSpec, schedItem, schedFit, schedAnswer, transcriptAnswer, runResult, SCHED_PROMPT_MAX, BATCH_BYTES, readArchived, readTemplates, readSlash, appendRemoteAct, actDone, deskSpaces, archRooms, readMute, writeMute, mutedRec, readLoud, writeLevel, recIn, hcEnv, appendRemoteReact, myReacts, rxOf, hubMeRx, readShared, Tail, State, closeSent, Uploads, toRecord, liveState, stepOf, deliver, threadQuote, poThreadLine, appendRemoteSent, configMoved, answerLine, loadNames, readChannels, readGone, mergedChannels, phoneChannels, readRoster, readRosterHubs, readLeaderNames, batches, cleanText, SAFE_TERM, SAFE_AGENT, CHUNK_MAX,
   stripAnsi, screenLines, findTerm, phoneStop, phoneScreen, phonePrompt, phonePkey, phoneEnter, phoneTwrite, twriteAck, TWRITE_KEYS, readOlder, olderOf, searchInbox, searchSnip, writeSeen, readSeenFile, seenMap, deskDirect, fileReacts, appDirect, directAll, usageInfo, usageKick, readImage, imageFrames, rememberEnter,
   prRepoOf, gitPath, splitDiff, checkSummary, prSummary, prFiles, prFrames, ghFail, agentRepo, phonePr, mergeBlock, mergeFail, phonePrMerge, SAFE_REPO,
   shouldNotify, noteOf, readMarks, deskUrl, takeLock, releaseLock, lockHolder, plistXml, launchEnv, launchPaths, install, uninstall, status, LABEL };
