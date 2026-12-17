@@ -721,3 +721,22 @@ export function linkRefsMd(text, repo) {
   return String(text ?? "").split(/(`[^`\n]*`|\[[^\]\n]*\]\([^)\n]*\)|https?:\/\/\S+)/).map((seg, i) => (i % 2 ? seg
     : seg.replace(REF_NUM, (_, p, n) => `${p}[#${n}](${base}/issues/${n})`).replace(REF_SHA, (s) => `[${s.slice(0, 7)}](${base}/commit/${s})`))).join("");
 }
+
+// ---- #400 the channel's thread list (the desk's 스레드 panel) -----------------------------------------------------------------------------
+// The bridge answers {t:"threads"} with the desk's own rows: {open, idle, done: [row], counts}, row = {key, kind, lead, workers, status, title, task, summary, ms,
+// unread, lines: [[who, ms]]}. cleanThreads keeps only the fields the list reads (a newer bridge may add more, an older one sends none).
+const TH_STATUS = new Set(["", "err", "decision", "verify", "ask", "work", "done", "eyes"]);
+const thText = (s, n) => (typeof s === "string" ? s.slice(0, n) : "");
+export function cleanThreads(m) {
+  const rows = (a) => (Array.isArray(a) ? a : []).filter((r) => r && typeof r.key === "string" && typeof r.lead === "string" && Array.isArray(r.workers)).slice(0, 200).map((r) => ({
+    key: r.key.slice(0, 120), kind: r.kind === "m" ? "m" : "lead", lead: r.lead.slice(0, 64), workers: r.workers.filter((w) => typeof w === "string").slice(0, 8).map((w) => w.slice(0, 64)),
+    status: TH_STATUS.has(r.status) ? r.status : "", title: thText(r.title, 200), task: thText(r.task, 120), summary: thText(r.summary, 200), ms: Number(r.ms) || 0, unread: Math.max(0, Number(r.unread) || 0),
+  }));
+  return { open: rows(m?.open), idle: rows(m?.idle), done: rows(m?.done) };
+}
+// The desk's search (inbox.cjs threadList `q`): the words, case ignored, in the title, the task, the summary or a worker's name.
+export function threadSearch(rows, q) {
+  const want = String(q ?? "").trim().toLowerCase();
+  if (!want) return rows;
+  return rows.filter((r) => [r.title, r.task, r.summary, ...r.workers].some((x) => String(x).toLowerCase().includes(want)));
+}

@@ -5,11 +5,11 @@ import { pairSays, reactModel, workLabel, stepLine, subLine, untag, mentionOf, m
   mentionPills, chatPills, pillRepo, pillRepos, PILL_BOT, cleanScreen, tidyScreen, screenKinds, cleanPrompt, optionText, imgNameOf, imgPart, enterable, ENTER_TTL_MS,
   leaderAlert, TWRITE_MAX, TWRITE_KEYBAR, twriteLen, twriteMsg, cleanTwriteAck,
   isTab, shortcuts, firstUnread, ACT_FILTERS, activityPick, mentionRows, searchHits, hitParts, cleanSearch, mergeHits, stripPoCtx, answerParse, foldWs, poRootId, poThreads, workerCard, poChoices, poCardText, linkRefsMd,
-  prRefs, prChipLabel, prPart, prStateLabel, mergeLabel, prChecksText, diffRows, canMerge, mergeAsk } from "./chat.js";
+  prRefs, prChipLabel, prPart, prStateLabel, mergeLabel, prChecksText, diffRows, canMerge, mergeAsk, cleanThreads, threadSearch } from "./chat.js";
 import { initSched } from "./sched.js";
 
 // The build the phone runs: the same name as sw.js CACHE (a test keeps them equal), shown in the desktop sheet.
-const APP_VERSION = "herdr-remote-v69";
+const APP_VERSION = "herdr-remote-v70";
 
 // ---- small helpers ----------------------------------------------------------------------------------------------------------
 const $ = (id) => document.getElementById(id);
@@ -1133,6 +1133,9 @@ function header(D) {
     if (mutedChan(v.id)) t.append(" ", muteMark());
     const n = [...(c?.leaders ?? [])].filter((x) => statusOf(x) === "working").length, hubW = c ? workLabel(A.live?.[`po:${c.hub}`]) : "";
     sub.append(`워커 ${c?.leaders.size ?? 0}명${n ? ` · ${n}명 작업 중` : ""}${hubW ? ` · 코디네이터 ${hubW}` : ""}`);
+  } else if (v.type === "threads") { // #400
+    t.textContent = "스레드";
+    sub.append(`# ${D.channels.get(v.id)?.name ?? v.id}`);
   } else if (v.type === "pthread") { // #324
     t.textContent = "스레드";
     sub.append(`# ${D.channels.get(v.id)?.name ?? v.id} · 코디네이터`);
@@ -1563,10 +1566,66 @@ function leaderRow(L) {
   return row;
 }
 
+// ---- #400 the channel's thread list (the desk's 스레드 panel): the bridge answers with the desk's own rows (진행 중 / 유휴 / 해결됨) ----------------------
+const TH_ICON = { err: "⚠️", decision: "🙋", verify: "🙋", ask: "🙋", work: "🔄", eyes: "👀", done: "✓", "": "✓" };
+let thr = null, thDone = false, thIdle = false; // thr: {r, id, st: "wait" | "ok" | "fail", data, msg, at, busy, q}
+const THR_STALE_MS = 15000;
+function deskThreads(id) {
+  const d = A;
+  if (!thr || thr.r !== d.r || thr.id !== id) { thr = { r: d.r, id, st: "wait", data: null, msg: "", at: 0, busy: false, q: "" }; thDone = false; thIdle = false; }
+  const cur = thr;
+  if (!cur.busy && Date.now() - cur.at > THR_STALE_MS) {
+    cur.busy = true; cur.at = Date.now();
+    const rid = randomId(6);
+    request(d, { t: "threads", id: rid, ch: id }, "threads", rid, 20000).then((m) => {
+      if (m.ok) { cur.st = "ok"; cur.data = cleanThreads(m); } else if (!cur.data) { cur.st = "fail"; cur.msg = typeof m.msg === "string" ? m.msg.slice(0, 80) : ""; }
+    }, () => { if (!cur.data) { cur.st = "fail"; cur.msg = "응답이 없습니다. 데스크톱의 원격 연결(브리지)을 새 버전으로 다시 켜 주세요"; } }).finally(() => {
+      cur.busy = false; cur.at = Date.now();
+      if (thr === cur && A === d && S.view.type === "threads" && S.view.id === id) { const res = $("main").querySelector(".thl"); if (res) fillThreads(res, derive(), id); }
+    });
+  }
+  return cur;
+}
+function threadRow(r, resting = false) {
+  const row = h("button", "crow th" + (r.unread ? " unread" : ""), h("span", "avw", avatar(r.lead, "xs"), ldot(r.lead)),
+    h("span", "col", h("span", "nm", r.task || r.workers.map(short).join(", ")), h("span", "sum", oneLine((r.task ? `${r.workers.map(short).join(", ")} · ` : "") + (r.summary || r.title || "(내용 없음)"), 90))),
+    h("span", "ti", resting ? "💤" : TH_ICON[r.status] ?? "·"), h("time", "", ago(r.ms)), r.unread ? h("span", "udot") : null);
+  row.onclick = () => go({ type: "lead", name: r.kind === "lead" ? r.lead : r.workers[0] ?? r.lead });
+  return row;
+}
+function fillThreads(res, D, id) {
+  const st = deskThreads(id);
+  if (!st.data) { res.replaceChildren(h("div", "hint", st.st === "fail" ? st.msg || "스레드 목록을 불러오지 못했습니다" : "스레드 목록을 불러오는 중…")); return; }
+  const open = threadSearch(st.data.open, st.q), idle = threadSearch(st.data.idle, st.q), done = threadSearch(st.data.done, st.q);
+  const ih = h("button", "sec fold" + (thIdle ? "" : " shut"), h("span", "caret", "▾"), h("span", "", `유휴 · ${idle.length}`));
+  ih.type = "button"; ih.setAttribute("aria-expanded", String(thIdle));
+  ih.onclick = () => { thIdle = !thIdle; fillThreads(res, D, id); };
+  const dh = h("button", "sec fold" + (thDone ? "" : " shut"), h("span", "caret", "▾"), h("span", "", `해결됨 · ${done.length}`));
+  dh.type = "button"; dh.setAttribute("aria-expanded", String(thDone));
+  dh.onclick = () => { thDone = !thDone; fillThreads(res, D, id); };
+  res.replaceChildren(h("div", "sec", `진행 중 · ${open.length}`),
+    ...(open.length ? open.map(threadRow) : [h("div", "hint", st.q ? "찾는 스레드가 없습니다" : "진행 중인 스레드가 없습니다")]),
+    ...(idle.length ? [ih, ...(thIdle ? idle.map((r) => threadRow(r, true)) : [])] : []),
+    ...(done.length ? [dh, ...(thDone ? done.map(threadRow) : [])] : []));
+}
+function threadsView(D, id) {
+  if (thr?.id === id) thr.at = 0; // coming back to the list asks again: the read marks moved
+  const st = deskThreads(id);
+  const input = h("input", "search"); input.type = "search"; input.placeholder = "스레드 검색"; input.value = st.q; input.autocomplete = "off"; input.enterKeyHint = "search";
+  input.setAttribute("aria-label", "스레드 검색");
+  const res = h("div", "results thl");
+  input.oninput = () => { st.q = input.value; fillThreads(res, D, id); };
+  input.onkeydown = (e) => { if (e.key === "Enter") input.blur(); };
+  fillThreads(res, D, id);
+  const box = h("div", "home srch", h("div", "sbox", input), res);
+  box.dataset.view = "threads";
+  return box;
+}
 function chanView(D, id) {
   const c = D.channels.get(id);
   const hub = c ? D.hubs.get(c.hub) ?? [] : [];
   const ctl = c ? ctlBar({ hub: c.hub }, "코디네이터 터미널") : null, box = h("div", "conv");
+  if (c) { const tb = h("button", "thbtn", h("span", "", "🧵 스레드 목록"), h("span", "go", "›")); tb.onclick = () => go({ type: "threads", id }); box.append(tb); } // #400
   // this channel's leaders, like the desk's member strip
   const { now: ls, past } = pastSplit([...(c?.leaders ?? [])].map((n) => D.leaders.get(n)).filter(Boolean));
   const chip = (L, cls = "") => {
@@ -2042,12 +2101,13 @@ function render(jump = false, sent = false) {
     const D = derive(), v = S.view, main = $("main");
     pillCtx(D); header(D); appBadge();
     const stick = j || nearBottom(main), prevTop = main.scrollTop, tabV = isTab(v.type);
-    $("composer").hidden = tabV || v.type === "sched";
+    $("composer").hidden = tabV || v.type === "sched" || v.type === "threads";
     if (v.type === "sched") { pillEl.hidden = true; hideMention(); main.replaceChildren(sched.view(v)); main.scrollTop = j ? 0 : prevTop; return; } // #324
     // the search tab keeps its box (and the keyboard) while records arrive: only its results are drawn again
     if (v.type === "search" && !j && main.firstElementChild?.dataset.view === "search") { fillSearch(main.querySelector(".results"), D); return; }
+    if (v.type === "threads" && !j && main.firstElementChild?.dataset.view === "threads") { fillThreads(main.querySelector(".results"), D, v.id); return; } // #400 keeps the search box (and the keyboard)
     main.replaceChildren(v.type === "home" ? homeView(D) : v.type === "leaders" ? leadersView(D) : v.type === "activity" ? activityView(D)
-      : v.type === "search" ? searchView(D) : v.type === "chan" ? chanView(D, v.id) : v.type === "pthread" ? pthreadView(D, v) : leadView(D, v.name));
+      : v.type === "search" ? searchView(D) : v.type === "chan" ? chanView(D, v.id) : v.type === "pthread" ? pthreadView(D, v) : v.type === "threads" ? threadsView(D, v.id) : leadView(D, v.name));
     if (tabV) { if (j) main.scrollTop = 0; else main.scrollTop = prevTop; return; }
     text.placeholder = v.type === "chan" ? `#${D.channels.get(v.id)?.name ?? v.id}에 메시지 · @로 워커에게` : v.type === "pthread" ? "스레드에 답하기" : "답장 보내기";
     if (v.type !== "chan") hideMention();
@@ -2459,7 +2519,7 @@ function onDesk(d, m) {
   else if (m?.t === "reactack") { if (m.ok) d.rxPend.delete(m.id); else rxFail(d, m.id, typeof m.msg === "string" ? m.msg.slice(0, 80) : "거부됨"); }
   else if (m?.t === "ack" || m?.t === "fileack") d.waiters.get(`${m.t}:${m.t === "ack" ? m.id : m.fid}`)?.(m);
   // #289: the answers to the conversation-mode controls, matched by the request id this phone gave
-  else if (["stopack", "screen", "twriteack", "prompt", "pkeyack", "enterack", "older", "search", "sched", "prmergeack"].includes(m?.t) && typeof m.id === "string") d.waiters.get(`${m.t}:${m.id}`)?.(m);
+  else if (["stopack", "screen", "twriteack", "prompt", "pkeyack", "enterack", "older", "search", "sched", "prmergeack", "threads"].includes(m?.t) && typeof m.id === "string") d.waiters.get(`${m.t}:${m.id}`)?.(m);
   else if (m?.t === "oldrecs") {
     // older records above what is on screen: keep the person's place (its distance from the bottom) in the next render
     const mn = $("main"), from = mn.scrollHeight - mn.scrollTop;
