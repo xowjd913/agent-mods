@@ -68,3 +68,14 @@ test("Inbox: 카드는 init에서 한 번 만들고 render에서는 만들지 �
   assert.match(main, /id\("nav-rail"\)[^\n]*\n\s*\.child\(list\)\n\s*\.when\(Boolean\(this\.spotify\)[^\n]*el\.child\(this\.spotify\)/);
   assert.doesNotMatch(main, /\.children\(this\.agSection\(t\)\)[^\n]*\n\s*\.when\(Boolean\(this\.spotify\)/);
 });
+
+test("readPoll: 결과 없음·실패·권한 거부를 나눈다", async () => {
+  const { readPoll } = await import("../mods/inbox/spotify.js");
+  assert.equal(readPoll({ code: 0, stdout: `playing|a|b|1|2000|${ART}` }).info.name, "a");
+  assert.deepEqual(readPoll({ code: 0, stdout: "off" }), { info: null, err: null, denied: false });
+  assert.equal(readPoll(null).err.startsWith("no result"), true);
+  const d = readPoll({ code: 1, stderr: "execution error: Not authorized to send Apple events to Spotify. (-1743)\n" });
+  assert.equal(d.denied, true);
+  assert.equal(d.info, null);
+  assert.equal(readPoll({ code: 1, stderr: "execution error: Spotify got an error: (-1728)" }).denied, false);
+});

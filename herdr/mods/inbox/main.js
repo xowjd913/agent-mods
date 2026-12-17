@@ -4029,6 +4029,7 @@ const syncFont = (force = false) => {
 
 // The pending-question card: the screen lines scroll inside it (all options stay reachable), the buttons stay under them.
 const PROMPT_LINES_H = 240, PROMPT_MAX_H = 340;
+const SP_SHOWN_MS = 1000; // #299: the sidebar is redrawn when the Spotify card appears or goes
 const DIAG_FLUSH_MS = 2000; // the diag queue is written out this often (one timer started in init)
 const NOTICE_TOP = 44; // just under the 38px header
 const NOTICE_MAX_W = 560;
@@ -4601,6 +4602,8 @@ export default class Inbox extends View {
     this.at = new Map(); // spot key -> index of that child in the window's list, rebuilt on every frame
     if (checking()) return;
     this.spotify = null; // #299: the Spotify now-playing card under the agents list: a retained view that polls and redraws itself (macOS only)
+    spotifyStyle.log = (m) => this.diag(m);
+    this.spShown = false; // spotifyStyle.shown when the sidebar was last asked to redraw for it
     if (NEW_SPACE_OK()) { try { this.spotify = cx.new(SpotifyCard); } catch (e) { this.diag(`spotify card: ${cutHead(String(e?.message ?? e), 120)}`); } }
     this.watch = null; // the pending watchFolder call on the inbox folder (null: not watching)
     this.watchGen = 0;
@@ -4631,6 +4634,7 @@ export default class Inbox extends View {
     cx.timer.every(AG_POLL_MS, (cx) => { this.hostPoll(cx); this.agPoll(cx); }); // #250: the agent rows are read here, not in render (see agRows)
     cx.timer.every(MSG_TICK_MS, (cx) => { if (this.msg && Date.now() - this.msg.at >= MSG_MS) { this.msg = null; this.softNotify(cx, "msg"); } });
     cx.timer.every(DIAG_FLUSH_MS, () => this.flushDiag());
+    cx.timer.every(SP_SHOWN_MS, (cx) => { if (this.spotify && spotifyStyle.shown !== this.spShown) { this.spShown = spotifyStyle.shown; this.softNotify(cx, "spotify"); } });
     try { // #219: Up/Down for the open "@" / "/" menu through host key bindings (see MENU_BINDINGS); once per process, never from render
       if (!globalThis.__inboxMenuKeys && typeof cx.bind_keys === "function") {
         globalThis.__inboxMenuKeys = true;

@@ -4,26 +4,32 @@
 import { View, div, svg, image } from "gpui-kit";
 import { v_flex, h_flex } from "gpui-base";
 import { exec, appHome, window } from "herdr";
-import { NOW_PLAYING_SCRIPT, controlScript, parseNowPlaying, fmtElapsed, fmtRemaining, progressPct, artFile } from "./spotify.js";
+import { NOW_PLAYING_SCRIPT, controlScript, readPoll, fmtElapsed, fmtRemaining, progressPct, artFile } from "./spotify.js";
 
 const FAST_MS = 1000; // a card being drawn that plays
 const SLOW_MS = 4000; // hidden, paused, or not mounted (nobody sees a change)
 const SEEN_MS = 3500; // the card counts as mounted when it drew this lately
 const REPOLL_MS = 300; // after a control press
 const ART_RETRY_MS = 30000;
+const HUNG_MS = 8000; // exec's own timeout is not trusted: a run that never settles would stop the card for good
 const IMG_SUB = "data/inbox/img/";
 // Fetches the picture to <dir>/<file> through a .part file, then drops the older sp-*.jpg. Arguments, never text spliced into the script.
 const ART_SH = 'umask 077; d="$1"; f="$2"; mkdir -p "$d" && curl -fsSL --max-time 5 -o "$d/$f.part" "$3" && mv -f "$d/$f.part" "$d/$f" && find "$d" -maxdepth 1 -name "sp-*.jpg" ! -name "$f" -delete || { rm -f "$d/$f.part"; exit 1; }';
 
 // The Inbox hands its palette and size function over here from its own render (a plain object, no bridge call): the card reads them when it draws.
-export const spotifyStyle = { t: null, fz: (n) => n };
+// `log` is the Inbox's diag; `shown` is whether the card has something to draw, which the Inbox compares with its last draw to redraw the
+// sidebar when the card appears or goes (the card's own notify does not always give it room in the sidebar).
+export const spotifyStyle = { t: null, fz: (n) => n, log: null, shown: false };
+const log = (msg) => { try { spotifyStyle.log?.(`spotify: ${msg}`); } catch {} };
 
 let flight = null; // one osascript at a time, shared by every copy of the card
 function nowPlaying() {
   if (!flight) {
-    flight = exec("osascript", ["-e", NOW_PLAYING_SCRIPT], { timeout: 5000 })
-      .then((r) => (r?.code === 0 ? parseNowPlaying(r.stdout) : null), () => null)
-      .finally(() => { flight = null; });
+    let timer = null;
+    const hung = new Promise((ok) => { timer = setTimeout(() => ok(null), HUNG_MS); });
+    flight = Promise.race([Promise.resolve(exec("osascript", ["-e", NOW_PLAYING_SCRIPT], { timeout: 5000 })).catch(() => null), hung])
+      .then(readPoll)
+      .finally(() => { clearTimeout(timer); flight = null; });
   }
   return flight;
 }
@@ -37,6 +43,9 @@ export class SpotifyCard extends View {
     this.polling = false;
     this.art = null; // {file, ready, at} of the picture being fetched or fetched
     this.artBusy = false;
+    this.denied = false; // macOS refused the Apple Event: the card says so instead of staying empty
+    this.logged = ""; // the last state written to the log
+    log("card created");
     cx.timer.every(FAST_MS, (c) => this.tick(c));
   }
 
@@ -53,8 +62,12 @@ export class SpotifyCard extends View {
     this.polling = true;
     this.pollAt = Date.now();
     try {
-      const info = await nowPlaying();
+      const { info, err, denied } = await nowPlaying();
       this.info = info;
+      this.denied = denied;
+      spotifyStyle.shown = Boolean(info || denied);
+      const state = err ? `error ${err}` : info ? `${info.state} ${info.name}` : "nothing playing";
+      if (state !== this.logged) { this.logged = state; log(state); }
       if (info) this.fetchArt(info.art, cx);
       const sig = this.sigOf(info);
       if (sig !== this.sig) { this.sig = sig; cx.notify(); }
@@ -63,7 +76,7 @@ export class SpotifyCard extends View {
 
   sigOf(info) {
     const { t, fz } = spotifyStyle;
-    return [info?.state, info?.name, info?.artist, Math.floor(info?.position ?? 0), info?.duration, this.art?.ready, t?.foreground, t?.raised, t?.accent, fz(100)].join("\u0001");
+    return [this.denied, info?.state, info?.name, info?.artist, Math.floor(info?.position ?? 0), info?.duration, this.art?.ready, t?.foreground, t?.raised, t?.accent, fz(100)].join("\u0001");
   }
 
   fetchArt(url, cx) {
@@ -93,7 +106,14 @@ export class SpotifyCard extends View {
   render(_cx) {
     this.drawnAt = Date.now();
     const info = this.info, { t, fz } = spotifyStyle;
-    if (!info || !t) return div().flex_none().h(0);
+    if (!t) return div().flex_none().h(0);
+    if (!info && this.denied) {
+      return v_flex().id("sp-card").flex_none().m(6)
+        .child(div().flex_none().p(8).rounded(10).bg(t.raised).border(1).border_color(t.border).text_size(fz(10.5)).text_color(t.muted)
+          .tooltip("시스템 설정 > 개인정보 보호 및 보안 > 자동화에서 Herdr 아래 Spotify를 켜세요")
+          .child("Spotify 제어 권한이 없어 재생 카드를 못 띄웁니다. 시스템 설정 > 개인정보 보호 및 보안 > 자동화에서 Herdr의 Spotify를 켜세요."));
+    }
+    if (!info) return div().flex_none().h(0);
     const side = fz(42);
     const art = this.art?.ready ? image(`${IMG_SUB}${this.art.file}`).w(side).h(side) : div().size_full().bg(t.chrome);
     return v_flex().id("sp-card").flex_none().m(6)
