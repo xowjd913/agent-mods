@@ -94,3 +94,23 @@ test("phone thread list: a team member working or an error line keeps the thread
   assert.ok(Buffer.byteLength(JSON.stringify(big)) <= 150 * 1024);
   assert.equal(big.counts.open + big.counts.idle + big.counts.done, 300);
 }));
+
+test("phone 해결됨: the newest 20 until 더 보기, a search word shows every match — the same as the desk's threadDoneShown", async () => {
+  const { threadDoneShown, THREAD_DONE_MAX } = await chat_();
+  const rows = Array.from({ length: 35 }, (_, i) => ({ key: `k${i}` }));
+  assert.equal(THREAD_DONE_MAX, desk.THREAD_DONE_MAX);
+  for (const [more, q] of [[false, ""], [true, ""], [false, "  "], [false, "x"]]) assert.deepEqual(threadDoneShown(rows, more, q), desk.threadDoneShown(rows, more, q));
+  assert.equal(threadDoneShown(rows).length, 20);
+  assert.equal(threadDoneShown(rows, true).length, 35);
+});
+
+test("phone thread button shows the open count like the desk header; the 워커 tab lists the channels that hold past workers", async () => {
+  const { threadsBtnText, pastChannels } = await chat_();
+  assert.equal(threadsBtnText(0), "🧵 스레드");
+  assert.equal(threadsBtnText(3), "🧵 스레드 3");
+  const channels = new Map([["a", { id: "a", name: "개발" }], ["b", { id: "b", name: "문서" }], ["c", { id: "c", name: "빈 채널" }]]);
+  const past = [{ name: "w1", chan: "a" }, { name: "w2", chan: "a" }, { name: "w3", chan: "b" }, { name: "w4", chan: "" }, { name: "w5", chan: "gone" }];
+  const r = pastChannels(past, channels);
+  assert.deepEqual(r.chans.map((c) => c.id), ["a", "b"]);
+  assert.deepEqual(r.loose.map((L) => L.name), ["w4", "w5"]);
+});

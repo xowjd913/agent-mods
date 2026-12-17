@@ -5,11 +5,11 @@ import { pairSays, choicePressed, reactModel, workLabel, stepLine, subLine, unta
   hiddenLeads, mentionPills, chatPills, pillRepo, pillRepos, PILL_BOT, cleanScreen, tidyScreen, screenKinds, cleanPrompt, optionText, imgNameOf, imgPart, enterable, ENTER_TTL_MS,
   leaderAlert, TWRITE_MAX, TWRITE_KEYBAR, twriteLen, twriteMsg, cleanTwriteAck,
   isTab, shortcuts, firstUnread, ACT_FILTERS, activityRows, mentionRows, searchHits, hitParts, cleanSearch, mergeHits, stripPoCtx, answerParse, foldWs, poRootId, poThreads, workerCard, poChoices, poCardText, reportCardText, linkRefsMd,
-  prChipRefs, prChipLabel, prPart, prStateLabel, mergeLabel, prChecksText, diffRows, canMerge, mergeAsk, cleanThreads, cleanHide, lineHome, threadSearch } from "./chat.js";
+  threadDoneShown, threadsBtnText, pastChannels, THREAD_DONE_MAX, prChipRefs, prChipLabel, prPart, prStateLabel, mergeLabel, prChecksText, diffRows, canMerge, mergeAsk, cleanThreads, cleanHide, lineHome, threadSearch } from "./chat.js";
 import { initSched } from "./sched.js";
 
 // The build the phone runs: the same name as sw.js CACHE (a test keeps them equal), shown in the desktop sheet.
-const APP_VERSION = "herdr-remote-v73";
+const APP_VERSION = "herdr-remote-v74";
 
 // ---- small helpers ----------------------------------------------------------------------------------------------------------
 const $ = (id) => document.getElementById(id);
@@ -1390,9 +1390,11 @@ function leadersView(D) {
   const { now, past } = pastSplit([...D.leaders.values()]);
   if (!now.length && !past.length) { box.append(h("div", "empty", h("div", "big", "🧑‍💻"), "아직 워커가 없습니다")); return box; }
   box.append(h("div", "sec", `워커 ${now.length}명`), h("div", "list", ...now.map(leaderRow)));
-  if (past.length) {
-    box.append(pastToggle("leaders", past.length));
-    if (PAST.has("leaders")) box.append(h("div", "list past", ...past.map(leaderRow)));
+  const { chans, loose } = pastChannels(past, D.channels);
+  if (chans.length) box.append(h("div", "sec", "스레드 목록"), h("div", "list", ...chans.map((c) => threadsBtn(c.id, `# ${c.name}`))));
+  if (loose.length) {
+    box.append(pastToggle("leaders", loose.length));
+    if (PAST.has("leaders")) box.append(h("div", "list past", ...loose.map(leaderRow)));
   }
   return box;
 }
@@ -1596,11 +1598,11 @@ function leaderRow(L) {
 
 // ---- #400 the channel's thread list (the desk's 스레드 panel): the bridge answers with the desk's own rows (진행 중 / 유휴 / 해결됨) ----------------------
 const TH_ICON = { err: "⚠️", decision: "🙋", verify: "🙋", ask: "🙋", work: "🔄", eyes: "👀", done: "✓", "": "✓" };
-let thr = null, thDone = false, thIdle = false; // thr: {r, id, st: "wait" | "ok" | "fail", data, msg, at, busy, q}
+let thr = null, thDone = false, thIdle = false, thMore = false; // thr: {r, id, st: "wait" | "ok" | "fail", data, msg, at, busy, q}
 const THR_STALE_MS = 15000;
 function deskThreads(id, lines) { // lines: how many hub lines the channel view has now (a change asks again, #404)
   const d = A;
-  if (!thr || thr.r !== d.r || thr.id !== id) { thr = { r: d.r, id, st: "wait", data: null, msg: "", at: 0, busy: false, q: "" }; thDone = false; thIdle = false; }
+  if (!thr || thr.r !== d.r || thr.id !== id) { thr = { r: d.r, id, st: "wait", data: null, msg: "", at: 0, busy: false, q: "" }; thDone = false; thIdle = false; thMore = false; }
   const cur = thr;
   const idle = Date.now() - cur.at;
   if (!cur.busy && (idle > THR_STALE_MS || (lines !== undefined && lines !== cur.lines && idle > 2000))) {
@@ -1615,6 +1617,11 @@ function deskThreads(id, lines) { // lines: how many hub lines the channel view 
     });
   }
   return cur;
+}
+function threadsBtn(id, text) {
+  const b = h("button", "thbtn", h("span", "", text), h("span", "go", "›"));
+  b.onclick = () => go({ type: "threads", id });
+  return b;
 }
 function threadRow(r, resting = false) {
   const row = h("button", "crow th" + (r.unread ? " unread" : ""), h("span", "avw", avatar(r.lead, "xs"), ldot(r.lead)),
@@ -1633,10 +1640,13 @@ function fillThreads(res, D, id) {
   const dh = h("button", "sec fold" + (thDone ? "" : " shut"), h("span", "caret", "▾"), h("span", "", `해결됨 · ${done.length}`));
   dh.type = "button"; dh.setAttribute("aria-expanded", String(thDone));
   dh.onclick = () => { thDone = !thDone; fillThreads(res, D, id); };
+  const shown = threadDoneShown(done, thMore, st.q), more = h("button", "thmore", `더 보기 · ${done.length - THREAD_DONE_MAX}개`);
+  more.type = "button"; more.onclick = () => { thMore = true; fillThreads(res, D, id); };
   res.replaceChildren(h("div", "sec", `진행 중 · ${open.length}`),
     ...(open.length ? open.map(threadRow) : [h("div", "hint", st.q ? "찾는 스레드가 없습니다" : "진행 중인 스레드가 없습니다")]),
     ...(idle.length ? [ih, ...(thIdle ? idle.map((r) => threadRow(r, true)) : [])] : []),
-    ...(done.length ? [dh, ...(thDone ? done.map(threadRow) : [])] : []));
+    ...(done.length ? [dh, ...(thDone ? shown.map(threadRow) : [])] : []),
+    ...(thDone && shown.length < done.length ? [more] : []));
 }
 function threadsView(D, id) {
   if (thr?.id === id) thr.at = 0; // coming back to the list asks again: the read marks moved
@@ -1655,21 +1665,17 @@ function chanView(D, id) {
   const c = D.channels.get(id);
   const hub = c ? D.hubs.get(c.hub) ?? [] : [];
   const ctl = c ? ctlBar({ hub: c.hub }, "코디네이터 터미널") : null, box = h("div", "conv");
-  if (c) { const tb = h("button", "thbtn", h("span", "", "🧵 스레드 목록"), h("span", "go", "›")); tb.onclick = () => go({ type: "threads", id }); box.append(tb); } // #400
+  if (c) box.append(threadsBtn(id, threadsBtnText(deskThreads(id, hub.length).data?.open.length ?? 0))); // #400 the desk's 스레드 button of the channel header
   // this channel's leaders, like the desk's member strip
-  const { now: ls, past } = pastSplit([...(c?.leaders ?? [])].map((n) => D.leaders.get(n)).filter(Boolean));
-  const chip = (L, cls = "") => {
+  const { now: ls } = pastSplit([...(c?.leaders ?? [])].map((n) => D.leaders.get(n)).filter(Boolean));
+  const chip = (L) => {
     const n = unreadLeader(L);
-    const b = h("button", "lchip" + (L.open ? " ask" : "") + cls, h("span", "avw", avatar(L.name, "sm"), ldot(L.name)), h("span", "nm", short(L.name)), hasDraft(`ag:${L.name}`) ? draftTag(true) : null, n ? h("span", "badge sm", String(n)) : null);
+    const b = h("button", "lchip" + (L.open ? " ask" : ""), h("span", "avw", avatar(L.name, "sm"), ldot(L.name)), h("span", "nm", short(L.name)), hasDraft(`ag:${L.name}`) ? draftTag(true) : null, n ? h("span", "badge sm", String(n)) : null);
     b.onclick = () => go({ type: "lead", name: L.name });
     return b;
   };
-  if (ls.length || past.length) {
-    const pk = `ch:${id}`;
-    // #329 one sticky block: the 터미널 보기 bar no longer covers the leader chips under it
-    box.append(h("div", "stick", ctl, h("div", "strip", ...ls.map((L) => chip(L)), past.length ? pastToggle(pk, past.length, "lchip pastchip") : null,
-      ...(PAST.has(pk) ? past.map((L) => chip(L, " past")) : []))));
-  } else if (ctl) box.append(ctl);
+  if (ls.length) box.append(h("div", "stick", ctl, h("div", "strip", ...ls.map((L) => chip(L))))); // #329 one sticky block: the 터미널 보기 bar no longer covers the leader chips under it
+  else if (ctl) box.append(ctl);
   const byPid = new Map();
   for (const r of hub) if (r.pid && (r.kind === "fwd" || r.kind === "img")) (byPid.get(r.pid) ?? byPid.set(r.pid, []).get(r.pid)).push(r);
   const items = [], usedPid = new Set(), hide = c ? deskThreads(id, hub.length).hide : null; // #404 the desk's channel body leaves a thread's replies out

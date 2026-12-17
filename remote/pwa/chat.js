@@ -807,3 +807,13 @@ export function threadSearch(rows, q) {
   if (!want) return rows;
   return rows.filter((r) => [r.title, r.task, r.summary, ...r.workers].some((x) => String(x).toLowerCase().includes(want)));
 }
+// The desk's resolved rows (inbox.cjs threadDoneShown): the newest THREAD_DONE_MAX until "더 보기", a search word shows every match.
+export const THREAD_DONE_MAX = 20;
+export const threadDoneShown = (done, more = false, q = "") => (more || String(q ?? "").trim() ? done : done.slice(0, THREAD_DONE_MAX));
+// The thread button's text, like the desk's channel header: the open count after it when there is one.
+export const threadsBtnText = (open) => `🧵 스레드${open > 0 ? ` ${open}` : ""}`;
+// 지난 워커 of a desktop split for the 워커 tab: the channels whose thread list holds them, and the ones with no channel (no list to reach them from).
+export function pastChannels(past, channels) {
+  const chans = [...channels.values()].filter((c) => past.some((L) => L.chan === c.id));
+  return { chans, loose: past.filter((L) => !channels.has(L.chan)) };
+}
