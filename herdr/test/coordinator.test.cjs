@@ -312,6 +312,14 @@ test("thread list: worker threads only, open ones (🔄 / 🙋) apart from resol
   assert.equal(I.threadList(ths, {}, "표시점").done.length + I.threadList(ths, {}, "표시점").open.length, 1);
 });
 
+test("thread list: resolved rows are capped at 20 until 더 보기, a search word shows every match", () => {
+  const done = Array.from({ length: 25 }, (_, i) => ({ key: `k${i}` }));
+  assert.equal(I.threadDoneShown(done).length, I.THREAD_DONE_MAX);
+  assert.equal(I.threadDoneShown(done, true).length, 25);
+  assert.equal(I.threadDoneShown(done, false, "k24").length, 25);
+  assert.equal(I.threadDoneShown(done.slice(0, 5)).length, 5);
+});
+
 test("markdown in a card: a bold line of its own is a section head, **bold** inside a line is never raw stars (desk and phone)", async () => {
   const text = "# 워크트리 정리\n## 핵심\n- 지금은 둘 다 됩니다\n\n**방법 두 가지**\n\n## 워크트리에서 바로\n- 이 방법은 **빠르지만** 브랜치가 남습니다";
   const c = I.poCardText(text);
