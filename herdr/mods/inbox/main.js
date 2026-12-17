@@ -478,9 +478,11 @@ function termViewPlan(terms, po, room = "", caps = {}) {
 // address, which changes on a restart). Everything in the window is for the one picked PO.
 const PO_OTHER = "~"; // the pick that holds leaders and reports no live PO owns ("코디네이터 모름"); not a valid id, so it never clashes
 // The project a PO terminal is for: its tab's name "PO · <project>" (`where` is "<space> / <tab>"), else "" (the caller falls back to the id).
+// The word a hub's tab and row start with: "코디네이터" in the coordinator preset, else "PO".
+const hubWord = () => (NAMES.preset === "coordinator" ? "코디네이터" : "PO");
 const poProject = (t) => {
   const tab = String(t?.where ?? "").split(" / ").slice(1).join(" / ").trim();
-  const m = /^PO\s*[·:\-]?\s*(\S.*)$/.exec(tab);
+  const m = /^(?:PO|코디네이터)\s*[·:\-]?\s*(\S.*)$/.exec(tab);
   return m ? m[1].trim() : "";
 };
 // The live PO terminals that have a po id, in terminal order: [{id, address, label, n}]. `label` is the terminal title ("PO · DevNotes"),
@@ -730,7 +732,8 @@ function leaderMenu(terms, memo, query = "", limit = 8, pick = "") {
 }
 // #90 solo mode: with NO live PO and NO live lead-* leader, every plain Claude terminal the hook has written lines for is a room of its own (the room id
 // is the terminal's address). One PO or one leader anywhere and the desk is the PO structure again (solo rooms are hidden, nothing else changes).
-const soloMode = (terms) => drawMemo(DRAW.solo, terms, () => { const l = terms ?? []; return poList(l).length === 0 && !l.some((t) => isAgentName(t?.name)); });
+// The coordinator preset never is a solo desk: no coordinator running yet keeps the channels.
+const soloMode = (terms) => drawMemo(DRAW.solo, terms, () => { const l = terms ?? []; if (NAMES.preset === "coordinator") return false; return poList(l).length === 0 && !l.some((t) => isAgentName(t?.name)); });
 // A terminal the solo hook records: no agent name, no parent, no role label (the same test the hook makes).
 const soloTerm = (t) => Boolean(t?.address) && !isAgentName(t.name) && !t.parent && !t.labels?.role;
 // The solo rooms, in terminal order, as poList's rows ({id, address, label, title, n}): a live plain terminal with at least one recorded line
@@ -2835,7 +2838,7 @@ function restartClaudeLine({ cwd = "", remote = false, dir = null } = {}) {
   if (!claudeCwdOk(cwd)) return "";
   const q = (s) => `'${s.replace(/'/g, "'\\''")}'`;
   const env = typeof dir === "string" && claudeCwdOk(dir) ? `CLAUDE_CONFIG_DIR=${q(dir)} ` : "";
-  return `cd ${q(cwd)} && ${env}claude --model ${MEDIATOR_MODEL} --effort ${MEDIATOR_EFFORT}${remote ? " --remote-control PO" : ""}`;
+  return `cd ${q(cwd)} && ${env}claude --model ${MEDIATOR_MODEL} --effort ${MEDIATOR_EFFORT}${remote ? ` --remote-control ${hubWord() === "PO" ? "PO" : "coordinator"}` : ""}`;
 }
 // #206: the account folder a new PO session should use, from the answer of `claude-account.cjs resolve --cwd <folder>` (its stdout): the dir only when it is exactly
 // <home>/.claude-accounts/<id> with a valid id (the same check as `herdr-team.sh spawn`), else null = the default account (also for a broken or failed answer).
@@ -8191,7 +8194,7 @@ export default class Inbox extends View {
             .child(this.button(t, "solo-no", "취소", (c) => { this.soloAsk = false; try { c.notify(); } catch {} }))));
     }
     return div().id("po-hint").flex_none().px(this.compact ? 10 : 14).pb(6).text_size(fz(11)).text_color(t.muted)
-      .child(`코디네이터 터미널에 ${hubTag()}, ${NAMES.hubIdLabel}=<id> 라벨을 달면 채널별로 나뉩니다. 지금은 코디네이터가 없어 채팅을 보낼 수 없습니다.`);
+      .child(NAMES.preset === "coordinator" ? "켜진 코디네이터가 없습니다. 왼쪽 + 새 스페이스로 저장소 폴더를 열거나, 저장소 폴더의 터미널에서 /coordinator를 실행하면 그 저장소의 방이 생깁니다." : `코디네이터 터미널에 ${hubTag()}, ${NAMES.hubIdLabel}=<id> 라벨을 달면 채널별로 나뉩니다. 지금은 코디네이터가 없어 채팅을 보낼 수 없습니다.`);
   }
 
   // #69: the "working" dot of a room: a small accent dot, always in the layout (clear when idle) so the name does not move when it comes and goes.
@@ -8284,7 +8287,7 @@ export default class Inbox extends View {
     if (this.pickingSpace) return;
     this.pickingSpace = true;
     try {
-      const args = newSpaceArgs(await exec("osascript", PICK_FOLDER, { timeout: 600000 }), await this.medLine());
+      const args = newSpaceArgs(await exec("osascript", PICK_FOLDER, { timeout: 600000 }), await this.medLine(), hubWord());
       if (args) run("space.new", withAccount(args, await this.acctDirFor(args.folder)));
     } catch (e) { this.diag(`new space failed: ${cutHead(String(e?.message ?? e), 160)}`); }
     finally { this.pickingSpace = false; }
@@ -8295,7 +8298,7 @@ export default class Inbox extends View {
     if (this.pickingSpace) return;
     this.pickingSpace = true;
     try {
-      const args = reopenSpaceArgs(this.roomFolders.get(room), await this.medLine()) ?? newSpaceArgs(await exec("osascript", PICK_FOLDER, { timeout: 600000 }), await this.medLine());
+      const args = reopenSpaceArgs(this.roomFolders.get(room), await this.medLine(), hubWord()) ?? newSpaceArgs(await exec("osascript", PICK_FOLDER, { timeout: 600000 }), await this.medLine(), hubWord());
       if (args) run("space.new", withAccount(args, await this.acctDirFor(args.folder)));
     } catch (e) { this.diag(`reopen space failed: ${cutHead(String(e?.message ?? e), 160)}`); }
     finally { this.pickingSpace = false; }
@@ -8459,7 +8462,8 @@ export default class Inbox extends View {
       .child(v_flex().flex_1().min_h(0).p(14).gap(6).items_start()
         .child(div().text_size(fz(12)).text_color(t.muted).child(!ch ? "채널이 없습니다." : off ? "이 채널의 코디네이터가 꺼져 있습니다." : "이 채널에는 아직 연결된 코디네이터가 없습니다."))
         .child(div().text_size(fz(11)).text_color(t.dim).child(off ? "코디네이터가 켜지면 대화와 에이전트의 보고가 여기에 나타납니다. 지금은 대화를 보낼 수 없어 입력칸도 없습니다." : "코디네이터가 연결되면 대화와 에이전트의 보고가 여기에 나타납니다. 지금은 대화를 보낼 수 없어 입력칸도 없습니다."))
-        .when(Boolean(medBtn), (el) => el.child(medBtn)));
+        .when(Boolean(medBtn), (el) => el.child(medBtn))
+        .when(Boolean(medBtn) && Boolean(medWhy) && !running, (el) => el.child(div().text_size(fz(11)).text_color(t.blocked).child(medWhy))));
   }
   navSection(section, c) {
     this.nav = { ...this.nav, section, thread: null };
@@ -8982,7 +8986,7 @@ export default class Inbox extends View {
       agents: ag, panes: pn, stamps: this.agStampM, now,
       isAgent: (t) => t?.program?.agent === true || Boolean(t?.report) || isHubTerm(t) || isAgentTerm(t) || isAgentName(t?.name),
       isHub: (t) => isHubTerm(t),
-      label: (t) => (isHubTerm(t) ? (poId(t) ? `PO · ${poId(t)}` : "PO") : isAgentName(t?.name) || isAgentTerm(t) ? leaderName(t?.name, t, memo) : liveName(t) || String(t?.name ?? "") || String(t?.program?.name ?? "")),
+      label: (t) => (isHubTerm(t) ? (poId(t) ? `${hubWord()} · ${poId(t)}` : hubWord()) : isAgentName(t?.name) || isAgentTerm(t) ? leaderName(t?.name, t, memo) : liveName(t) || String(t?.name ?? "") || String(t?.program?.name ?? "")),
       acct: (t) => this.accts?.get(isAgentName(t?.name) ? t.name : isHubTerm(t) ? acctHubKey(t.address) : "")?.label ?? "",
     });
   }
@@ -10779,7 +10783,7 @@ export default class Inbox extends View {
     const st = msgStatus(th, live), err = st === "err" ? msgErr(th, live) : "";
     let chip = st ? MSG_CHIP[st] : null;
     const n = th?.replies ?? 0;
-    const mini = (w) => { const po = w === "po"; const col = po ? t.working : tint(t, w); return div().flex_none().size(fz(16)).rounded(4).bg(col + "33").flex().items_center().justify_center().text_size(fz(9.5)).font_semibold().text_color(col).child(po ? "중" : initial(shortName(w))); };
+    const mini = (w) => { const po = w === "po"; const col = po ? t.working : tint(t, w); return div().flex_none().size(fz(16)).rounded(4).bg(col + "33").flex().items_center().justify_center().text_size(fz(9.5)).font_semibold().text_color(col).child(po ? "코" : initial(shortName(w))); };
     const when = th?.last && n ? clock(th.last) : "";
     // the live work of the agents holding this message, while its thread is closed (an open thread shows their "···" rows at its end instead)
     const open = this.nav?.threadKind === "m" && this.nav?.thread === th?.key;
@@ -11022,7 +11026,7 @@ export default class Inbox extends View {
           .when(Boolean(e.to), (x) => x.child(div().min_w(0).truncate().text_size(fz(10.5)).text_color(t.dim).child(`→ ${shortName(e.to)}`)))))
         .child(div().min_w(0).text_size(fz(12.5)).text_color(t.foreground).child(this.mdFolded(id, e.text, t)))
         .when(Boolean(rxb), (el) => el.child(rxb));
-      return this.flatRow(t, `po-${id}`, top, e.head, this.msgAvatar(t, t.working, "중"), col, this.sideTools(t, id, e.text, e.head ? 0 : e.ms, "", e), e);
+      return this.flatRow(t, `po-${id}`, top, e.head, this.msgAvatar(t, t.working, "코"), col, this.sideTools(t, id, e.text, e.head ? 0 : e.ms, "", e), e);
     }
     if (e.it?.kind === "say" && String(e.who ?? "").startsWith("l:")) { // #226: a leader's own chat line is a plain bubble from the leader (not a report card)
       this.pillV = v; // #226: the mdFolded below draws @leader pills (md)
