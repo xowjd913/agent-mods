@@ -557,6 +557,8 @@ export function prRefs(text, repo = "") {
   for (const m of s.matchAll(PR_BARE)) for (const k of m[1].replace(/\([^)]*\)/g, "").matchAll(/#(\d{1,7})/g)) add(own, Number(k[1]));
   return out;
 }
+// A bare "PR #N" needs a repo: the record's own, or a leader to ask. A coordinator card has neither unless its room's repo is known: no chip then.
+export const prChipRefs = (text, repo = "", agent = "") => prRefs(text, repo).filter((ref) => ref.repo || agent);
 export const prChipLabel = (refs, ref) => (refs.length > 1 ? `PR #${ref.n} 보기` : "PR 보기");
 // {t:"pr"} frames of one PR -> null while parts are missing, then {ok, pr, files} (or {ok:false, msg}). Every field re-checked: the
 // sheet only ever shows text from here.

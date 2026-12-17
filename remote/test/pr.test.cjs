@@ -180,6 +180,15 @@ test("launchEnv passes HERDR_GH", () => {
   assert.equal(bridge.launchEnv({ PATH: "/p" }, "/h").HERDR_GH, undefined);
 });
 
+test("chat prChipRefs: a coordinator card opens its PR in its room's repo, or shows no chip", async () => {
+  const { prChipRefs } = await chat_();
+  const card = "**#404 데스크 수정(PR #407)을 병합했고** 이슈 #411, #410";
+  assert.deepEqual(prChipRefs(card, "xowjd913/agent-mods", ""), [{ repo: "xowjd913/agent-mods", n: 407 }]);
+  assert.deepEqual(prChipRefs(card, "", ""), [], "no repo and no leader to ask: no chip");
+  assert.deepEqual(prChipRefs(card, "", "lead-a"), [{ repo: "", n: 407 }], "a leader card asks its checkout");
+  assert.deepEqual(prChipRefs("https://github.com/o/r/pull/9 와 PR #407", "", ""), [{ repo: "o/r", n: 9 }]);
+});
+
 test("chat prRefs: links and bare PR #N, deduped, capped", async () => {
   const { prRefs, prChipLabel } = await chat_();
   assert.deepEqual(prRefs("https://github.com/o/r/pull/12 and PR #12, PR#7, pr #8", "o/r"), [{ repo: "o/r", n: 12 }, { repo: "o/r", n: 7 }, { repo: "o/r", n: 8 }]);
