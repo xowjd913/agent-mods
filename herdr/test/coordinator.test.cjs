@@ -229,3 +229,16 @@ test("account groups: channels under the Claude account their coordinator uses, 
   const body = (s) => s.slice(s.indexOf("function acctGroups("), s.indexOf("\n}\n", s.indexOf("function acctGroups(")));
   assert.equal(body(src("main.js")), body(src("inbox.cjs")), "the desk and the helper group the same way");
 });
+
+test("account of an off room: the config folder of its last session's transcript, and the login mail the settings list shows", () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "roomcfg-"));
+  fs.mkdirSync(path.join(dir, I.PO_SESSION_DIR), { recursive: true });
+  fs.writeFileSync(path.join(dir, I.PO_SESSION_DIR, "a.json"), JSON.stringify({ sid: "s", path: "/Users/me/.claude-accounts/acct-1/projects/-p-x/s.jsonl" }));
+  fs.writeFileSync(path.join(dir, I.PO_SESSION_DIR, "b.json"), JSON.stringify({ sid: "s", path: "/Users/me/.claude/projects/-p-y/s.jsonl" }));
+  assert.deepEqual(I.roomConfigDirs(dir), { a: "/Users/me/.claude-accounts/acct-1", b: "/Users/me/.claude" });
+  const CA = require("../claude-account/claude-account.cjs");
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), "cahome-"));
+  fs.writeFileSync(path.join(home, ".claude.json"), JSON.stringify({ oauthAccount: { emailAddress: "me@example.com" } }));
+  assert.equal(CA.emailOf({ home, env: {} }, null), "me@example.com");
+  assert.equal(CA.emailOf({ home, env: {} }, path.join(home, "nope")), null);
+});

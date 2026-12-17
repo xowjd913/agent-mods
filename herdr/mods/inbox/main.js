@@ -4245,6 +4245,7 @@ function usageWith5h(rows) {
 // The detail fetch's error code -> what the panel says.
 const USAGE_DETAIL_ERR = { login: "이 계정의 Claude Code 로그인을 찾지 못했습니다.", token: "로그인이 만료됐습니다. Claude Code를 한 번 쓰면 다시 받아 옵니다.", network: "사용량 API에 연결하지 못했습니다." };
 // usageLine:end
+const USAGE_PANEL_FETCH_MS = 2 * 60 * 1000, USAGE_IDLE_FETCH_MS = 6 * 60 * 1000;
 
 // costLine:begin
 // One PO's current-session cost, shown after the usage line: "이 세션 약 4,300원". The numbers come from inbox.cjs (poCosts: the usage fields of the
@@ -4745,8 +4746,8 @@ export default class Inbox extends View {
     for (const k of [...this.accts.keys()]) if (k.startsWith("hub:") && !hubs.has(k)) this.accts.delete(k); // a PO that is gone: its usage file is no longer read
   }
 
-  // Which Claude account a channel's coordinator uses, as the account list names it (usageSegs): the live coordinator's own (loadAccounts), else the account a new one in the
-  // room's last folder would start on (claude-account.cjs resolve, cached per folder by loadChAccts), else null (acctGroups puts it under the account new sessions use).
+  // Which Claude account a channel's coordinator uses, as the account list names it (usageSegs): the live coordinator's own (loadAccounts), else the one its last session
+  // ran on (roomCfg), else the account a new one in the room's last folder would start on (claude-account.cjs resolve, cached per folder by loadChAccts), else null (acctGroups puts it under the account new sessions use).
   chAcct(c, terms) {
     const segs = this.usageSegs ?? [];
     if (segs.length < 2 || !c?.po) return null;
@@ -4754,6 +4755,8 @@ export default class Inbox extends View {
     const p = poList(terms ?? []).find((x) => x.id === c.po);
     const e = p ? this.accts?.get(acctHubKey(p.address)) : null;
     if (e?.label) return byDir(e.dir ?? null) ?? e.label;
+    const cfg = String(this.roomCfg?.get(c.po) ?? "").replace(/[\\/]+$/, ""); // an off coordinator: the account its last session ran on
+    if (cfg) { const s = segs.find((x) => String(x.dir).replace(/[\\/]+$/, "") === cfg); if (s) return s.label; }
     const f = this.roomFolders?.get(c.po);
     const r = f ? this.chDirs?.get(f) : null;
     return r?.known ? byDir(r.dir) : null;
@@ -4776,6 +4779,25 @@ export default class Inbox extends View {
       });
     }
     this.pushChAccts(cx);
+  }
+  // With the detail on, an account no session runs on is never asked by the status line writer, so after a re-login its file kept the old numbers:
+  // each account whose detail is older than USAGE_IDLE_FETCH_MS is asked here (usage-detail.cjs --fetch --dir), at most once per that time per account.
+  fetchIdle(cx, accts, detailOf) {
+    if (!accts.length) return;
+    this.idleFetch ??= new Map();
+    cx.spawn(async (cx) => {
+      let on = false;
+      try { on = JSON.parse(await readTextFile(`${home()}/.herdr-inbox/usage-detail.json`))?.enabled === true; } catch {}
+      if (!on) return;
+      let ran = false;
+      for (const a of accts) {
+        const now = Date.now();
+        if (now - (detailOf(a)?.fetchedAt || 0) < USAGE_IDLE_FETCH_MS || now - (this.idleFetch.get(a.dir) ?? 0) < USAGE_IDLE_FETCH_MS) continue;
+        this.idleFetch.set(a.dir, now);
+        try { await exec("node", [`${appHome()}/mods/usage-status/usage-detail.cjs`, "--fetch", "--dir", a.dir], { timeout: 15000 }); ran = true; } catch {}
+      }
+      if (ran) this.loadUsage(cx);
+    });
   }
   // The phone draws the same account groups: {order, by: {channel id: label}} written to channel-accounts.json (removed with one account), only when it changed.
   pushChAccts(cx) {
@@ -4826,12 +4848,13 @@ export default class Inbox extends View {
         by.set(dir, parseUsage(r, now));
       }
       const logins = usageLogins(cache);
-      const segs = accts.map((a) => usageSegment(a, a.id ? raws.get(a.dir) : raw, logins, now));
+      const segs = accts.map((a) => { const r = a.id ? raws.get(a.dir) : raw; return { ...usageSegment(a, r, logins, now), account: usageDetail(r, now)?.account || "" }; });
       const sig = JSON.stringify([rows, usageTip(rows, Date.now()), [...by].map(([d, r]) => [d, r, usageTip(r, Date.now())]), segs, usageAccountsTip(segs, now)]);
       this.usage = rows;
       this.usageBy = by;
       this.usageSegs = segs;
       this.loadChAccts(cx);
+      this.fetchIdle(cx, accts, (a) => usageDetail(a.id ? raws.get(a.dir) : raw, now));
       if (sig === this.usageSig) return;
       this.usageSig = sig;
       this.softNotify(cx, "usage");
@@ -4899,21 +4922,35 @@ export default class Inbox extends View {
     this.loadUsagePanel(c);
     c.notify();
   }
-  loadUsagePanel(c) {
+  // `fetch`: with the detail on, each account whose detail is older than USAGE_PANEL_FETCH_MS (any age when forced by 다시 읽기) is asked again first
+  // (usage-detail.cjs --fetch --dir): an account no session runs on is otherwise never refreshed, so a re-login there kept showing the old numbers.
+  loadUsagePanel(c, force = false) {
     c.spawn(async (cx) => {
       const segs = this.usageSegs?.length ? this.usageSegs : [{ id: null, label: "Claude", dir: `${home()}/.claude` }];
-      const now = Date.now(), cards = [];
-      for (const s of segs) {
-        let raw = null;
-        try { raw = await readTextFile(`${s.dir}/usage-limits.json`); } catch {}
-        cards.push({ key: s.id ?? "default", label: segs.length > 1 ? s.label : "", d: usageDetail(raw, now) });
-      }
+      const read = async () => {
+        const now = Date.now(), cards = [];
+        for (const s of segs) {
+          let raw = null;
+          try { raw = await readTextFile(`${s.dir}/usage-limits.json`); } catch {}
+          cards.push({ key: s.id ?? "default", label: segs.length > 1 ? s.label : "", d: usageDetail(raw, now), dir: s.dir });
+        }
+        return cards;
+      };
       let on = false;
       try { on = JSON.parse(await readTextFile(`${home()}/.herdr-inbox/usage-detail.json`))?.enabled === true; } catch {}
+      let cards = await read();
       if (!this.usageP) return;
       this.usageP.cards = cards;
       this.usageP.on = on;
       try { cx.notify(); } catch {}
+      const due = on ? cards.filter((cd) => force || !(Date.now() - (cd.d?.fetchedAt || 0) < USAGE_PANEL_FETCH_MS)) : [];
+      if (!due.length) return;
+      for (const cd of due) { try { await exec("node", [`${appHome()}/mods/usage-status/usage-detail.cjs`, "--fetch", "--dir", cd.dir], { timeout: 15000 }); } catch {} }
+      cards = await read();
+      if (!this.usageP) return;
+      this.usageP.cards = cards;
+      try { cx.notify(); } catch {}
+      this.loadUsage(cx);
     });
   }
   setUsageDetail(on, c) {
@@ -4976,7 +5013,7 @@ export default class Inbox extends View {
       .hover((x) => x.bg(t.hover).text_color(t.foreground)).on_mouse_down("left", stop).on_click((_e, c) => fn(c)).tooltip(tip).child(name);
     const card = v_flex().id("usage-panel").w(460).max_w_full().max_h(fz(640)).min_h(0).p(18).gap(12).rounded(12).bg(t.chrome).border(1).border_color(t.border).shadow_md().on_mouse_down("left", stop)
       .child(h_flex().flex_none().items_center().gap(6).child(div().flex_1().text_size(fz(15)).font_semibold().text_color(t.foreground).child("사용량"))
-        .child(icon("usage-reload", "↻", "다시 읽기", (c) => this.loadUsagePanel(c)))
+        .child(icon("usage-reload", "↻", "다시 읽기", (c) => this.loadUsagePanel(c, true)))
         .child(icon("usage-close", "✕", "닫기", close)))
       .child(p.cards === null ? div().text_size(fz(11.5)).text_color(t.dim).child("읽는 중…")
         : v_flex().id("usage-cards").flex_1().min_h(0).gap(10).overflow_y_scrollbar().children(p.cards.map((cd) => this.usageCard(t, cd, now))))
@@ -5705,6 +5742,13 @@ export default class Inbox extends View {
           const next = new Map(Object.entries(j).filter(([, f]) => isAbsFolder(f)));
           const same = next.size === this.roomFolders.size && [...next].every(([id, f]) => this.roomFolders.get(id) === f);
           if (!same) { this.roomFolders = next; this.softNotify(cx, "folders"); }
+        }
+        const rc = await exec("node", [HELPER(), "room-cfg"], { timeout: 8000 });
+        const cj = rc?.code === 0 ? JSON.parse(String(rc.stdout ?? "")) : null;
+        if (cj && typeof cj === "object" && !Array.isArray(cj)) {
+          const next = new Map(Object.entries(cj).filter(([, f]) => isAbsFolder(f)));
+          const same = next.size === (this.roomCfg?.size ?? 0) && [...next].every(([id, f]) => this.roomCfg.get(id) === f);
+          if (!same) { this.roomCfg = next; this.softNotify(cx, "account"); }
         }
       } catch {}
       finally { this.folderBusy = false; }
@@ -8821,7 +8865,8 @@ export default class Inbox extends View {
     return groups.flatMap((g, i) => [
       h_flex().id(`ch-acct-${i}`).flex_none().h(fz(22)).px(10).mt(4).gap(5).items_center().tooltip(`이 채널들의 코디네이터가 쓰는 Claude 계정: ${g.label}`)
         .child(svg(OWN("user")).size(fz(11)).text_color(t.dim).flex_none())
-        .child(div().min_w(0).truncate().text_size(fz(10.5)).font_semibold().text_color(t.dim).child(g.label)),
+        .child(div().flex_none().text_size(fz(10.5)).font_semibold().text_color(t.dim).child(g.label))
+        .children([(this.usageSegs ?? []).find((x) => x.label === g.label)?.account].filter(Boolean).map((m) => div().min_w(0).truncate().text_size(fz(10)).text_color(t.dim).child(`· ${m}`))),
       ...g.rows.map(row),
     ]);
   }

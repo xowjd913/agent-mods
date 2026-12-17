@@ -151,3 +151,11 @@ test("인박스 패널 배선: 사용률 줄을 누르면 패널이 열리고, E
   assert.match(src, /else if \(this\.usageP\) this\.usageP = null;/);
   assert.match(src, /mods\/usage-status\/usage-detail\.cjs`, on \? "--enable" : "--disable"\]/);
 });
+
+test("usage-detail: --dir는 ~/.claude(접미사 없는 기본)나 ~/.claude-accounts/<id>만 받아 그 폴더로 조회한다", () => {
+  const home = "/Users/me";
+  assert.deepEqual(D.envForDir("/Users/me/.claude-accounts/acct-1", { A: "1", CLAUDE_CONFIG_DIR: "/x" }, home), { A: "1", CLAUDE_CONFIG_DIR: "/Users/me/.claude-accounts/acct-1" });
+  assert.deepEqual(D.envForDir("/Users/me/.claude", { CLAUDE_CONFIG_DIR: "/x" }, home), {});
+  assert.equal(D.envForDir("/etc", {}, home), null);
+  assert.equal(D.envForDir("/Users/me/.claude-accounts/../x", {}, home), null);
+});

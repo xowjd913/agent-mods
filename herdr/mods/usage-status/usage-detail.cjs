@@ -163,14 +163,28 @@ function kick(prev, env = {}, nowMs = Date.now(), start = spawn) {
   return true;
 }
 
-module.exports = { URL, EVERY_MS, flagFile, enabled, setEnabled, keychainServices, readLogin, planName, parseAnswer, store, fetchOnce, kick };
+module.exports = { envForDir, URL, EVERY_MS, flagFile, enabled, setEnabled, keychainServices, readLogin, planName, parseAnswer, store, fetchOnce, kick };
+
+// `--fetch --dir <account folder>`: the desk's panel refreshes an account no session runs on (nothing else would kick it). Only ~/.claude or
+// ~/.claude-accounts/<id> is accepted, passed byte-identical because Claude Code names the Keychain item after the exact string.
+function envForDir(dir, env = process.env, home = os.homedir()) {
+  if (typeof dir !== "string" || !dir) return env;
+  const { CLAUDE_CONFIG_DIR: _drop, ...rest } = env;
+  if (isDefaultDir(dir, home)) return rest;
+  const root = path.join(home, ".claude-accounts") + path.sep;
+  return dir.startsWith(root) && /^[a-z0-9][a-z0-9-]{0,18}$/.test(dir.slice(root.length)) ? { ...rest, CLAUDE_CONFIG_DIR: dir } : null;
+}
 
 if (require.main === module) {
   const a = process.argv[2];
+  const di = process.argv.indexOf("--dir");
   (async () => {
     if (a === "--disable") { setEnabled(false); process.stdout.write('{"enabled":false}\n'); return; }
     if (a === "--enable") setEnabled(true);
-    const out = await fetchOnce();
+    const env = envForDir(di > 0 ? process.argv[di + 1] : null);
+    if (!env) { process.stdout.write('{"error":"dir"}\n'); return; }
+    if (a === "--fetch" && !enabled()) { process.stdout.write('{"enabled":false}\n'); return; }
+    const out = await fetchOnce(env);
     process.stdout.write(`${JSON.stringify({ enabled: enabled(), error: out.detail?.error ?? null })}\n`);
   })().catch(() => {});
 }
