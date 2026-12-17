@@ -4945,7 +4945,7 @@ export default class Inbox extends View {
     const head = h_flex().gap(8).items_center()
       .child(div().text_size(fz(13)).font_semibold().text_color(t.foreground).child(card.label ? `Claude · ${card.label}` : "Claude"))
       .when(Boolean(d?.plan), (el) => el.child(div().flex_none().px(7).h(fz(18)).rounded(9).flex().items_center().bg(t.raised).border(1).border_color(t.border).text_size(fz(10.5)).text_color(t.muted).child(d.plan)));
-    let body = v_flex().id(`usage-card-${card.key}`).p(14).gap(12).rounded(10).border(1).border_color(t.border).bg(t.background).child(head);
+    let body = v_flex().id(`usage-card-${card.key}`).flex_none().p(14).gap(12).rounded(10).border(1).border_color(t.border).bg(t.background).child(head);
     if (!d) return body.child(div().text_size(fz(11.5)).text_color(t.dim).child("사용률 파일이 없습니다. 상태 줄 기록기(install --statusline)를 켜고 Claude Code를 한 번 쓰면 생깁니다."));
     const bar = (r, i, k) => {
       const warn = r.percent >= USAGE_WARN;
@@ -4974,18 +4974,18 @@ export default class Inbox extends View {
     const close = (c) => { this.usageP = null; c.notify(); };
     const icon = (id, name, tip, fn) => div().id(id).flex_none().w(fz(24)).h(fz(24)).rounded(5).flex().items_center().justify_center().cursor_pointer().text_color(t.dim)
       .hover((x) => x.bg(t.hover).text_color(t.foreground)).on_mouse_down("left", stop).on_click((_e, c) => fn(c)).tooltip(tip).child(name);
-    const card = v_flex().id("usage-panel").w(460).max_w_full().max_h(fz(640)).p(18).gap(12).rounded(12).bg(t.chrome).border(1).border_color(t.border).shadow_md().on_mouse_down("left", stop)
-      .child(h_flex().items_center().gap(6).child(div().flex_1().text_size(fz(15)).font_semibold().text_color(t.foreground).child("사용량"))
+    const card = v_flex().id("usage-panel").w(460).max_w_full().max_h(fz(640)).min_h(0).p(18).gap(12).rounded(12).bg(t.chrome).border(1).border_color(t.border).shadow_md().on_mouse_down("left", stop)
+      .child(h_flex().flex_none().items_center().gap(6).child(div().flex_1().text_size(fz(15)).font_semibold().text_color(t.foreground).child("사용량"))
         .child(icon("usage-reload", "↻", "다시 읽기", (c) => this.loadUsagePanel(c)))
         .child(icon("usage-close", "✕", "닫기", close)))
       .child(p.cards === null ? div().text_size(fz(11.5)).text_color(t.dim).child("읽는 중…")
-        : v_flex().id("usage-cards").gap(10).overflow_y_scrollbar().children(p.cards.map((cd) => this.usageCard(t, cd, now))))
-      .child(h_flex().gap(8).items_center()
+        : v_flex().id("usage-cards").flex_1().min_h(0).gap(10).overflow_y_scrollbar().children(p.cards.map((cd) => this.usageCard(t, cd, now))))
+      .child(h_flex().flex_none().gap(8).items_center()
         .child(div().flex_1().min_w(0).text_size(fz(10.5)).text_color(t.dim).child(p.on
           ? "상세 조회 켜짐: 기록기가 Claude Code 로그인 토큰으로 Anthropic 사용량 API를 5분마다 읽습니다."
           : "모델별·추가 사용량·플랜은 상세 조회를 켜면 보입니다(Claude Code 로그인 토큰으로 Anthropic 사용량 API를 5분마다 읽음)."))
         .when(p.on !== null, (el) => el.child(this.button(t, "usage-detail-toggle", p.busy ? "바꾸는 중…" : p.on ? "끄기" : "켜기", (c) => this.setUsageDetail(!p.on, c), { primary: !p.on }))))
-      .when(Boolean(p.note), (el) => el.child(div().text_size(fz(11)).text_color(t.blocked).child(p.note)));
+      .when(Boolean(p.note), (el) => el.child(div().flex_none().text_size(fz(11)).text_color(t.blocked).child(p.note)));
     return h_flex().id("usage-panel-layer").absolute().top(0).left(0).right(0).bottom(0).items_center().justify_center().p(14).bg(t.chrome + "99")
       .on_mouse_down("left", (_e, c) => { c.stop_propagation(); close(c); }).child(card);
   }
