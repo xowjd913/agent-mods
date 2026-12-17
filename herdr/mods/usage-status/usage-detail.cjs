@@ -16,7 +16,7 @@ const FLAG = ".herdr-inbox/usage-detail.json";
 const URL = "https://api.anthropic.com/api/oauth/usage";
 const EVERY_MS = 5 * 60 * 1000;
 const TIMEOUT_MS = 8000;
-const MODEL_NAME = { opus: "Opus", sonnet: "Sonnet", haiku: "Haiku", fable: "Fable", overage_included: "Fable" };
+const MODEL_NAME = { opus: "Opus", sonnet: "Sonnet", haiku: "Haiku", fable: "Fable", omelette: "Fable", overage_included: "Fable" };
 const NOT_MODEL = new Set(["oauth_apps", "cowork"]);
 
 const flagFile = (home = os.homedir()) => path.join(home, FLAG);
@@ -58,24 +58,42 @@ function planName(login) {
 
 const pct = (u) => (Number.isFinite(u) ? Math.max(0, Math.round(u)) : null);
 const iso = (v) => { const t = Date.parse(v ?? ""); return Number.isFinite(t) ? new Date(t).toISOString() : undefined; };
+const isObj = (v) => v !== null && typeof v === "object" && !Array.isArray(v);
+const modelName = (k) => MODEL_NAME[k] ?? k.replace(/_/g, " ").replace(/^./, (c) => c.toUpperCase());
+// A window object -> {percentUsed, resetsAt?} or null. A window with a reset time but no utilization yet (an unused per-model limit) counts as 0%.
+function win(w) {
+  if (!isObj(w)) return null;
+  const u = [w.utilization, w.used_percentage, w.percent_used].find((x) => Number.isFinite(x));
+  const r = iso(w.resets_at);
+  if (u === undefined && !r) return null;
+  return { percentUsed: u === undefined ? 0 : pct(u), ...(r ? { resetsAt: r } : {}) };
+}
+// Key names and value kinds only (never values), so an unexpected answer can be read from usage-limits.json: {"seven_day_x": "window", "y": "null", ...}.
+function shapeOf(b) {
+  const out = {};
+  for (const [k, v] of Object.entries(b).slice(0, 40)) out[k] = v === null ? "null" : Array.isArray(v) ? `array(${v.length})` : isObj(v) ? (win(v) ? "window" : `object(${Object.keys(v).slice(0, 8).join(",")})`) : typeof v;
+  return out;
+}
 
 // The endpoint's answer -> { limits, detail }. utilization is 0..100; extra usage amounts are in cents (Claude Code's /usage divides them by 100).
+// Per-model weekly rows: seven_day_<model> windows, and also a nested {<model>: window} object under a seven_day_* key.
 function parseAnswer(body, nowMs = Date.now()) {
-  const b = body && typeof body === "object" ? body : {};
-  const win = (w) => (w && typeof w === "object" && pct(w.utilization) !== null ? { percentUsed: pct(w.utilization), ...(iso(w.resets_at) ? { resetsAt: iso(w.resets_at) } : {}) } : null);
+  const b = isObj(body) ? body : {};
   const limits = [];
   for (const kind of ["five_hour", "seven_day"]) { const w = win(b[kind]); if (w && !(Date.parse(w.resetsAt ?? "") <= nowMs)) limits.push({ kind, ...w }); }
-  const models = [];
+  const models = [], seen = new Set();
+  const add = (key, w) => { const name = modelName(key); if (w && !seen.has(name)) { seen.add(name); models.push({ name, ...w }); } };
   for (const [k, v] of Object.entries(b)) {
     const m = /^seven_day_(.+)$/.exec(k);
     if (!m || NOT_MODEL.has(m[1])) continue;
     const w = win(v);
-    if (w) models.push({ name: MODEL_NAME[m[1]] ?? m[1].replace(/_/g, " ").replace(/^./, (c) => c.toUpperCase()), ...w });
+    if (w) add(m[1], w);
+    else if (isObj(v)) for (const [mk, mv] of Object.entries(v)) if (!NOT_MODEL.has(mk)) add(mk, win(mv));
   }
-  const e = b.extra_usage && typeof b.extra_usage === "object" ? b.extra_usage : null;
+  const e = isObj(b.extra_usage) ? b.extra_usage : null;
   const cents = (n) => (Number.isFinite(n) ? Math.round(n) / 100 : null);
   const extra = e ? { enabled: e.is_enabled === true, usedUsd: cents(e.used_credits), limitUsd: cents(e.monthly_limit), percentUsed: pct(e.utilization), currency: typeof e.currency === "string" ? e.currency : "USD" } : null;
-  return { limits, detail: { models, extra } };
+  return { limits, detail: { models, extra, shape: shapeOf(b) } };
 }
 
 function readJson(file) {

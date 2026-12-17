@@ -62,6 +62,7 @@ Claude Code는 상태 줄 명령에 사용률을 JSON으로 넘겨 줍니다(`ra
   - `usage-detail.cjs`는 Claude Code 로그인(macOS Keychain `Claude Code-credentials`, 그 밖에는 `<설정 폴더>/.credentials.json`)의 토큰으로 `https://api.anthropic.com/api/oauth/usage`를 읽습니다. Claude Code `/usage`가 쓰는 비공개 API라 바뀔 수 있습니다.
   - 토큰은 그 요청에만 쓰고 파일에 남기지 않습니다. 만료된 토큰은 새로 받지 않습니다(Claude Code를 한 번 쓰면 다시 받습니다). 계정 메일은 `.claude.json`의 `oauthAccount.emailAddress`만 읽습니다.
   - 결과는 같은 `usage-limits.json`의 `detail` 키에 합쳐지고, API의 5h·7d가 `limits`를 대신합니다.
+  - 모델별 행은 `seven_day_<모델>` 창에서 만듭니다. 아직 안 쓴 한도(사용률 없이 초기화 시각만 있음)는 0%로 보여 줍니다. 응답에 어떤 키가 왔는지는 `detail.shape`에 키 이름과 값 종류만 남깁니다(값은 남기지 않음).
   - 추가 사용량 금액은 API 값을 센트로 보고 100으로 나눕니다(실제 응답과 맞는지는 아직 확인하지 못했습니다).
 
 ### 기본 상태 줄과의 차이

@@ -44,6 +44,17 @@ test("usage-detail: 응답을 5h·7d, 모델별, 추가 사용량(센트→달�
   assert.equal(D.planName(null), null);
 });
 
+test("usage-detail: 아직 안 쓴 모델 한도(utilization 없음, 초기화 시각만)는 0%로, 중첩 모양과 omelette 키도 Fable 행으로 보이고, 키 모양만 남긴다", () => {
+  const r = "2026-12-21T13:00:00Z";
+  const a = D.parseAnswer({ seven_day: { utilization: 30, resets_at: r }, seven_day_omelette: { utilization: null, resets_at: r }, seven_day_cowork: { utilization: 1, resets_at: r }, seven_day_opus: null }, NOW);
+  assert.deepEqual(a.detail.models, [{ name: "Fable", percentUsed: 0, resetsAt: "2026-12-21T13:00:00.000Z" }]);
+  assert.deepEqual(a.detail.shape, { seven_day: "window", seven_day_omelette: "window", seven_day_cowork: "window", seven_day_opus: "null" });
+  const n = D.parseAnswer({ seven_day_models: { fable: { utilization: 0, resets_at: r }, sonnet: { utilization: 4 } } }, NOW);
+  assert.deepEqual(n.detail.models.map((m) => [m.name, m.percentUsed]), [["Fable", 0], ["Sonnet", 4]]);
+  assert.equal(n.detail.shape.seven_day_models, "object(fable,sonnet)");
+  assert.deepEqual(D.parseAnswer({ seven_day_fable: { utilization: null, resets_at: null } }, NOW).detail.models, [], "nothing to show");
+});
+
 test("usage-detail: fetchOnce는 가짜 로그인·fetch로 파일에 detail을 합치고, 토큰은 파일에 남기지 않는다", async () => {
   const home = tmp(), env = {};
   fs.writeFileSync(path.join(home, ".claude.json"), JSON.stringify({ oauthAccount: { emailAddress: "a@b.c", accountUuid: "u" } }));
