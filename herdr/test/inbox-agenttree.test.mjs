@@ -2,7 +2,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import fs from "node:fs";
-import { agentRows, agentGroups, agentSplit, agStatus, agAge, agStamps, AG_STATUS_LABEL } from "../mods/inbox/agenttree.js";
+import { agentRows, hubChannelName, agentGroups, agentSplit, agStatus, agAge, agStamps, AG_STATUS_LABEL } from "../mods/inbox/agenttree.js";
 
 const SP = [
   { id: "s2", index: 2, name: "beta", machine: null, tabs: [{ id: "tb2" }] },
@@ -138,4 +138,37 @@ test("agentRows: a worker's running subagents are rows right under it; agentSpli
   const { rows: keep, old } = agentSplit(rows);
   assert.deepEqual(keep.map((r) => r.address), ["t1", "t2", "t2#sub:s9"]);
   assert.deepEqual(old.map((r) => r.address), ["t3"]);
+});
+
+test("agentRows: 코디네이터 행은 키 값 대신 채널 이름, 없으면 스페이스 이름, 같은 이름은 순번을 붙인다", () => {
+  const hub = (address, space, key) => T({ address, name: `po-${key}`, labels: { role: "po", "herdr.space": space, po: key } });
+  const names = { "ch-aaa": "디자인", "ch-bbb": "디자인" };
+  const rows = agentRows([hub("h1", "s1", "ch-aaa"), hub("h2", "s1", "ch-bbb"), hub("h3", "s2", "ch-ccc")], SP, {
+    now: NOW, isHub: (t) => t.labels.role === "po", label: () => "코디네이터", hubName: (t) => names[t.labels.po] ?? "",
+  });
+  assert.deepEqual(rows.map((r) => r.label), ["코디네이터 · 디자인", "코디네이터 · 디자인 2", "코디네이터 · beta"]);
+  assert.ok(rows.every((r) => !r.label.includes("ch-")));
+});
+
+test("agentRows: 채널과 스페이스 이름이 모두 없으면 코디네이터만 보인다", () => {
+  const sp = [{ id: "s1", index: 1, name: "", machine: null, tabs: [] }];
+  const rows = agentRows([T({ address: "h", labels: { role: "po", "herdr.space": "s1" } })], sp, { now: NOW, isHub: () => true, label: () => "코디네이터", hubName: () => { throw new Error("x"); } });
+  assert.equal(rows[0].label, "코디네이터");
+});
+
+test("hubChannelName: 이름 없이 옮겨진 채널(이름이 id나 po와 같음)은 빈 이름이라 스페이스 이름으로 넘어간다", () => {
+  const channels = [
+    { id: "ch-aaa", name: "디자인", po: "ch-aaa" },
+    { id: "ch-bbb", name: "ch-bbb", po: "ch-bbb" },
+    { id: "ch-ccc", name: "ch-ccc", po: "po-x" },
+    { id: "ch-ddd", name: "지운 방", po: "ch-ddd", deleted: true },
+  ];
+  assert.equal(hubChannelName(channels, "ch-aaa", ""), "디자인");
+  assert.equal(hubChannelName(channels, "", "ch-aaa"), "디자인");
+  assert.equal(hubChannelName(channels, "ch-bbb", ""), "");
+  assert.equal(hubChannelName(channels, "po-x", ""), "");
+  assert.equal(hubChannelName(channels, "ch-ddd", ""), "");
+  assert.equal(hubChannelName(null, "ch-aaa", "ch-aaa"), "");
+  const rows = agentRows([T({ address: "h", labels: { role: "po", "herdr.space": "s1" } })], SP, { now: NOW, isHub: () => true, label: () => "코디네이터", hubName: () => hubChannelName(channels, "ch-bbb", "") });
+  assert.equal(rows[0].label, "코디네이터 · alpha");
 });
