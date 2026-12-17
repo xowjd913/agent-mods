@@ -20,16 +20,21 @@ const sessionFile = (dir, id) => (SAFE.test(String(id ?? "")) ? path.join(dir, D
 
 // {path, sid[, kind, model]} of a hook payload, or null when there is no usable absolute transcript path (.jsonl; Gemini writes one .json).
 // kind / model only for a non-Claude session (agent-hook.cjs sets agent_kind): the desk shows that model as given instead of parsing a transcript it cannot read.
+// A non-Claude session may have no transcript path (Codex documents transcript_path: null): then the record is {sid, kind[, model]} with no path,
+// kept only when it carries a sid or a model. Readers must not assume `path`.
 const KIND_RE = /^[a-z]{2,20}$/;
 function recordOf(payload) {
   const p = typeof payload?.transcript_path === "string" ? payload.transcript_path : "";
-  if (!p || p.length > 1024 || p.includes("\0") || !path.isAbsolute(p) || !(p.endsWith(".jsonl") || p.endsWith(".json"))) return null;
-  const rec = { path: p, sid: typeof payload.session_id === "string" ? payload.session_id.slice(0, 80) : "" };
-  const kind = typeof payload.agent_kind === "string" && KIND_RE.test(payload.agent_kind) && payload.agent_kind !== "claude" ? payload.agent_kind : "";
+  const pathOk = Boolean(p) && p.length <= 1024 && !p.includes("\0") && path.isAbsolute(p) && (p.endsWith(".jsonl") || p.endsWith(".json"));
+  const kind = typeof payload?.agent_kind === "string" && KIND_RE.test(payload.agent_kind) && payload.agent_kind !== "claude" ? payload.agent_kind : "";
+  if (!pathOk && !kind) return null;
+  const sid = typeof payload.session_id === "string" ? payload.session_id.slice(0, 80) : "";
+  const rec = pathOk ? { path: p, sid } : { sid };
   if (kind) {
     rec.kind = kind;
     const model = typeof payload.model === "string" ? payload.model.replace(/[^\w.:/-]/g, "").slice(0, 80) : "";
     if (model) rec.model = model;
+    if (!pathOk && !sid && !model) return null;
   }
   return rec;
 }

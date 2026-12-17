@@ -21,7 +21,9 @@ function readRaw() {
 function toPayload(id, raw, K = loadKinds()) {
   if (!K.isKind(id) || !raw || typeof raw !== "object") return null;
   if (id === "claude") return raw;
-  return K.asClaudePayload(K.normalize(id, raw));
+  const ev = K.normalize(id, raw);
+  if (ev && (ev.event === "prompt" || ev.event === "turnEnd") && ev.agentId) return null; // a subagent thread's turn, fired with the parent's terminal id (ASSUMED subTurn.codex)
+  return K.asClaudePayload(ev);
 }
 
 function main(argv = process.argv.slice(2), env = process.env, raw = readRaw(), run = (e, p) => require("./po-hook.cjs").run(e, p)) {

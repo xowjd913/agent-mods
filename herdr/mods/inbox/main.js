@@ -2819,7 +2819,7 @@ const AGENT_BIN = /(^|[\\/])(claude|codex|gemini)(\.exe|\.js)?$/i;
 const JS_RUNTIME = /(^|[\\/])(node|bun|deno)(\.exe)?$/i;
 function procKind(f) {
   const argv = Array.isArray(f?.argv) ? f.argv.map(String) : [];
-  const names = [String(f?.name ?? ""), ...argv.slice(0, 1), ...(JS_RUNTIME.test(argv[0] ?? "") || JS_RUNTIME.test(String(f?.name ?? "")) ? argv.slice(1, 2) : [])];
+  const names = [String(f?.name ?? ""), ...argv.slice(0, 1), ...(JS_RUNTIME.test(argv[0] ?? "") || JS_RUNTIME.test(String(f?.name ?? "")) ? argv.slice(1).filter((a) => !a.startsWith("-")).slice(0, 1) : [])];
   for (const n of names) { const m = n.match(AGENT_BIN); if (m) return m[2].toLowerCase(); }
   return null;
 }
@@ -4160,8 +4160,8 @@ function hostWhat(prev, next) {
   return gone ? `${gone}-` : "spaces";
 }
 // A room whose coordinator runs Codex or Gemini shows no Claude usage line and no session cost (agent-kinds.cjs caps.usage / caps.cost are false there).
-// The CLI comes from the host terminal's program name (or hc's agent value); anything unknown counts as Claude.
-const roomShowsUsage = (term) => !/(^|[\\/])(codex|gemini)(-cli)?(\.exe|\.js)?$/i.test(String(term?.program?.name ?? term?.agent ?? ""));
+// The CLI comes from hc's agent value, else the host terminal's program name (a shell name there must not hide the agent); anything unknown counts as Claude.
+const roomShowsUsage = (term) => !/(^|[\\/])(codex|gemini)(-cli)?(\.exe|\.js)?$/i.test(String(term?.agent || term?.program?.name || ""));
 const NEW_SPACE_OK = () => window()?.platform === "macos"; // the folder picker is osascript, so the "새 스페이스" button exists only on macOS
 // A notice says "터미널(<address>)" for a solo room (there is no PO there); every other notice keeps "PO(<address>)". The same for the few fixed phrases
 // the shared blocks use ("PO 터미널", "이 PO를", "PO가").

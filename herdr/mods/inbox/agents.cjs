@@ -131,9 +131,10 @@ function ruleAccount(v) {
   const s = typeof v === "string" ? v.trim() : "";
   return ACCOUNT_RE.test(s) ? { value: s } : { error: "계정(account) 형식이 맞지 않습니다 (기본 계정은 null)" };
 }
-function rulePerm(v) {
+function rulePerm(v, input) {
   if (v === null || v === undefined || v === "") return { value: null };
-  return ALL_PERMS.includes(v) ? { value: v } : { error: `권한(perm)은 ${PERMS.join(", ")} 중 하나여야 합니다` };
+  const program = K.isKind(input?.program) ? input.program : null;
+  return ALL_PERMS.includes(v) ? { value: v } : { error: `권한(perm)은 ${program ? `${K.kindOf(program).label}에서 ` : ""}${permsOf(program).join(", ")} 중 하나여야 합니다` };
 }
 function ruleProgram(v) {
   if (v === null || v === undefined || v === "") return { value: null };
@@ -158,7 +159,7 @@ function applyRules(input, rules) {
   const out = {};
   for (const [key, rule, optional] of rules) {
     if (!(key in input)) continue;
-    const r = rule(input[key]);
+    const r = rule(input[key], input);
     if (r.error) return r;
     out[key] = optional && (r.value === null || r.value === "") ? undefined : r.value; // undefined = cleared: the merge drops the key
   }

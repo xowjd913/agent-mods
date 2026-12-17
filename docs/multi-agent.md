@@ -14,7 +14,7 @@ CLI마다 다른 점(시작 명령, 훅 파일과 이벤트, 훅 입력 필드, 
 |---|---|---|---|
 | 대화 패널에 프롬프트·답 올리기(훅) | 됨 | 됨 | 됨 |
 | 서브에이전트 줄(`subagents`) | 됨(작업 이름까지) | 됨(종류만) | 안 됨(Gemini에 서브에이전트 이벤트가 없음) |
-| 모델 배지(`model`) | 됨(대화 기록에서 읽음, 강도 포함) | 됨(훅이 알려 준 모델 이름) | 됨(훅이 알려 준 모델 이름) |
+| 모델 배지(`model`) | 됨(대화 기록에서 읽음, 강도 포함) | 됨(훅이 알려 준 모델 이름. `transcript_path`가 null이어도 기록함) | 안 됨(Gemini 훅 입력에 모델 필드가 없음) |
 | 비용 합계(`cost`) | 됨 | 안 됨 | 안 됨 |
 | 터미널에 붙인 그림(`images`) | 됨 | 안 됨 | 안 됨 |
 | 사용률(`usage`) | 됨 | 안 됨 | 안 됨 |
@@ -35,7 +35,8 @@ CLI마다 다른 점(시작 명령, 훅 파일과 이벤트, 훅 입력 필드, 
 | Codex | `~/.codex/hooks.json` (`CODEX_HOME`) | Stop, UserPromptSubmit, SubagentStart, SubagentStop | 5초 | `node "<설정 폴더>/mods/inbox/agent-hook.cjs" --agent codex` |
 | Gemini | `~/.gemini/settings.json` (`GEMINI_CLI_HOME`) | BeforeAgent, AfterAgent | 5000밀리초 | `node "<설정 폴더>/mods/inbox/agent-hook.cjs" --agent gemini` |
 
-- 설치 스크립트(`install.sh`, `install.ps1`)가 `inbox`를 설치할 때 Claude 훅을 넣고, `~/.codex`나 `~/.gemini` 폴더가 있으면 그 CLI의 훅도 넣습니다. 폴더가 없으면 파일을 만들지 않습니다.
+- 설치 스크립트(`install.sh`, `install.ps1`)가 `inbox`를 설치할 때 Claude 훅을 넣고, `~/.codex`나 `~/.gemini` 폴더가 있으면 그 CLI의 훅도 넣습니다. 폴더가 없으면 파일을 만들지 않습니다. `--agent` 없이 돌 때 Codex·Gemini 설정 파일이 깨져 있으면 경고만 찍고 종료 코드는 Claude 훅 결과만 따릅니다.
+- Codex 훅은 언제나 기본 폴더 `~/.codex/hooks.json`에 넣습니다(`CODEX_HOME`이 `~/.codex-accounts/<id>`를 가리켜도). 계정 폴더의 `hooks.json`은 그 파일로 가는 링크이고, 훅을 넣은 뒤 Codex 계정 폴더 링크를 한 번 더 맞춥니다.
 - 한 CLI만 넣거나 빼려면: `node herdr/install.cjs hook --home <설정 폴더> --agent codex` (`--remove`를 붙이면 뺍니다).
 - `--remove`만 주면 세 CLI의 훅을 모두 뺍니다. 다른 훅은 그대로 두고, 바꾸기 전에 파일을 백업합니다.
 - 훅은 언제나 아무것도 출력하지 않고 0으로 끝납니다. Codex는 Stop 훅의 일반 글자를 잘못된 출력으로 보고, Gemini는 종료 코드 2를 받으면 그 턴을 다시 돌리기 때문입니다.
@@ -65,6 +66,7 @@ Codex는 직접 넣은 훅을 사람이 한 번 신뢰해야 돌립니다. 훅�
 - `hcAgent.codex`: hc ls의 agent 값이 Codex 터미널에서 "codex" (agent-kinds.cjs KINDS.codex.hcAgents)
 - `hcAgent.gemini`: hc ls의 agent 값이 Gemini 터미널에서 "gemini"(또는 "gemini-cli") (agent-kinds.cjs KINDS.gemini.hcAgents)
 - `hookEnv`: Codex·Gemini 훅 프로세스에 HC_TERMINAL_ID가 그대로 전달됨 (inbox/agent-hook.cjs)
+- `subTurn.codex`: Codex 서브에이전트 스레드의 UserPromptSubmit·Stop은 agent_id를 실어 오므로, 그런 것은 버려도 부모 세션의 턴은 빠지지 않음 (inbox/agent-hook.cjs toPayload)
 - `hcSend.codex`: hc send 글이 Codex 입력칸에도 `<hc from=...>` 껍질로 들어감 (inbox/coordinator.cjs hcFrom)
 - `hcSend.gemini`: hc send 글이 Gemini 입력칸에도 `<hc from=...>` 껍질로 들어감 (inbox/coordinator.cjs hcFrom)
 - `slash.codex`: Codex에서 hc keys로 친 `$coordinator resume`이 스킬을 부름 (agent-kinds.cjs KINDS.codex.coordinatorLine)

@@ -164,8 +164,8 @@ test("sync: 빠진 링크와 파일 저장 줄을 다시 맞추고, 계정 폴�
   assert.equal(r.accounts.length, 1);
   assert.ok(r.accounts[0].linked.includes("AGENTS.md"));
   assert.deepEqual(r.accounts[0].diverged, ["hooks.json"]);
-  assert.equal(r.accounts[0].config, "fixed");
-  assert.equal(fs.readFileSync(path.join(dir, "config.toml"), "utf8"), `${AA.FILE_STORE}\nmodel = "mine"\n`);
+  assert.equal(r.accounts[0].config, "copied", "the account copy is generated from ~/.codex/config.toml again");
+  assert.equal(fs.readFileSync(path.join(dir, "config.toml"), "utf8"), AA.withFileStore(fs.readFileSync(path.join(home, ".codex", "config.toml"), "utf8")));
   assert.equal(fs.readFileSync(path.join(dir, "hooks.json"), "utf8"), "mine");
   assert.deepEqual(AA.sync(ctx, GM), { ok: true, accounts: [] });
 });

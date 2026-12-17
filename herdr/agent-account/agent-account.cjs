@@ -88,35 +88,32 @@ function newId(ctx, s, label, store) {
 }
 
 // ---- account folder: shared links, its own config.toml ----
+const TABLE_HEADER = /^\s*\[\[?[^\[\]]+\]\]?\s*(#.*)?$/;
 // config.toml text with the top-level cli_auth_credentials_store set to "file" (an existing top-level value is replaced; keys inside tables are left).
 function withFileStore(text) {
   const lines = String(text ?? "").split("\n");
-  let end = lines.findIndex((l) => /^\s*\[/.test(l));
+  let end = lines.findIndex((l) => TABLE_HEADER.test(l)); // a `[` row inside a multi-line top-level array is not a table
   if (end < 0) end = lines.length;
   for (let i = 0; i < end; i++) {
     if (/^\s*cli_auth_credentials_store\s*=/.test(lines[i])) { lines[i] = FILE_STORE; return lines.join("\n"); }
   }
   return `${FILE_STORE}\n${String(text ?? "")}`;
 }
-// The account folder's config.toml: a copy of ~/.codex/config.toml the first time (never a link: the file store line must not reach the default
-// folder), and on every later call only the file store line is made sure of. Returns "copied" | "created" | "kept" | "fixed" | "failed".
+// The account folder's config.toml is generated: ~/.codex/config.toml with the file store line, rewritten on every call so MCP, trust and model
+// changes reach the accounts (never a link: the file store line must not reach the default folder). Returns "copied" | "created" | "kept" | "failed".
 function ensureConfig(ctx, s, dir) {
   const file = path.join(dir, "config.toml");
   try {
+    let src = "", had = false;
+    try { src = fs.readFileSync(path.join(s.defaultDir(ctx), "config.toml"), "utf8"); had = true; } catch { /* no default config */ }
+    const next = withFileStore(src);
     let l = null;
     try { l = fs.lstatSync(file); } catch { /* none */ }
     if (l && l.isSymbolicLink()) { fs.unlinkSync(file); l = null; }
-    if (!l) {
-      let src = "", had = false;
-      try { src = fs.readFileSync(path.join(s.defaultDir(ctx), "config.toml"), "utf8"); had = true; } catch { /* no default config */ }
-      fs.writeFileSync(file, withFileStore(src), { mode: 0o600 });
-      return had ? "copied" : "created";
-    }
-    const cur = fs.readFileSync(file, "utf8");
-    const next = withFileStore(cur);
-    if (next === cur) return "kept";
+    if (l && fs.readFileSync(file, "utf8") === next) return "kept";
     fs.writeFileSync(file, next, { mode: 0o600 });
-    return "fixed";
+    try { fs.chmodSync(file, 0o600); } catch { /* Windows has no mode bits */ }
+    return had ? "copied" : "created";
   } catch { return "failed"; }
 }
 function seed(ctx, s, dir) {

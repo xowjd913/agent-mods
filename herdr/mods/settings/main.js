@@ -710,15 +710,17 @@ export default class Settings extends View {
     const perms = [{ value: "", label: "기본 (플래그 없음)" }, ...(kind?.permModes ?? []).map((p) => ({ value: p, label: p, hint: p === kind.autoPerm ? "자동 승인" : "" }))];
     const field = (label, el) => v_flex().gap(3).child(div().text_size(11).text_color(t.muted).child(label)).child(el);
     const lacks = cliLacks(kind?.caps);
+    const tplOnly = role.id === "worker" && eff.program === "claude"; // agent-launch.cjs launchChoice: a Claude worker takes the template's model/effort/perm
     return v_flex().id(`cli-${role.id}`).ml(14).mr(INSET_R).mb(8).px(10).py(8).gap(6).rounded(6).bg(t.chrome).border_1().border_color(t.border)
       .child(h_flex().gap(8).items_center()
         .child(div().text_size(13).font_semibold().text_color(t.foreground).child(role.label))
         .child(div().text_size(11).text_color(t.dim).child(role.hint)))
       .child(h_flex().gap(10).items_end().flex_wrap()
         .child(field("프로그램", this.dropdown(t, `cli-${role.id}-program`, { items: programs, value: eff.program, onPick: pick("program"), w: 120 })))
-        .child(field("모델", this.dropdown(t, `cli-${role.id}-model`, { items: models, value: saved.model ?? "", onPick: pick("model"), w: 170, menuW: 260 })))
-        .when(Boolean(kind?.efforts?.length), (el) => el.child(field("노력", this.dropdown(t, `cli-${role.id}-effort`, { items: efforts, value: saved.effort ?? "", onPick: pick("effort"), w: 120 }))))
-        .child(field("권한", this.dropdown(t, `cli-${role.id}-perm`, { items: perms, value: saved.perm ?? "", onPick: pick("perm"), w: 150 }))))
+        .when(!tplOnly, (el) => el.child(field("모델", this.dropdown(t, `cli-${role.id}-model`, { items: models, value: saved.model ?? "", onPick: pick("model"), w: 170, menuW: 260 }))))
+        .when(!tplOnly && Boolean(kind?.efforts?.length), (el) => el.child(field("노력", this.dropdown(t, `cli-${role.id}-effort`, { items: efforts, value: saved.effort ?? "", onPick: pick("effort"), w: 120 }))))
+        .when(!tplOnly, (el) => el.child(field("권한", this.dropdown(t, `cli-${role.id}-perm`, { items: perms, value: saved.perm ?? "", onPick: pick("perm"), w: 150 }))))
+        .when(tplOnly, (el) => el.child(div().pb(5).text_size(11).text_color(t.dim).child("Claude 워커는 에이전트 템플릿 값을 씀"))))
       .when(lacks.length > 0, (el) => el.child(div().text_size(11).text_color(t.dim).child(`${kind?.label ?? ""}: ${lacks.join(", ")} 없음`)));
   }
 

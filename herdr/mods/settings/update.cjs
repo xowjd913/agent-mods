@@ -103,7 +103,7 @@ const SHELLS = /^(zsh|bash|sh|dash|fish)$/;
 const JS_RUNTIME = /(^|[\\/])(node|bun|deno)(\.exe)?$/i;
 const kindOfProc = (f) => {
   const argv = Array.isArray(f?.argv) ? f.argv.map(String) : [];
-  const names = [String(f?.name ?? ""), ...argv.slice(0, 1), ...(JS_RUNTIME.test(argv[0] ?? "") || JS_RUNTIME.test(String(f?.name ?? "")) ? argv.slice(1, 2) : [])];
+  const names = [String(f?.name ?? ""), ...argv.slice(0, 1), ...(JS_RUNTIME.test(argv[0] ?? "") || JS_RUNTIME.test(String(f?.name ?? "")) ? argv.slice(1).filter((a) => !a.startsWith("-")).slice(0, 1) : [])];
   return K.IDS.find((id) => names.some((n) => K.KINDS[id].binRe.test(n))) ?? null;
 };
 // inbox.cjs restartClaudeTerm과 같은 읽기에 에이전트 종류와 argv를 더했다.

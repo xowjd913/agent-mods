@@ -97,14 +97,14 @@ Claude 계정을 여럿 쓰는 사람을 위한 칸입니다. GitHub 칸과 따�
 Codex CLI 계정을 여럿 쓰는 사람을 위한 칸입니다. Claude 계정 칸 바로 아래에 있고, 모양과 쓰는 법이 같습니다. 일은 함께 복사되는 `agent-account.cjs`(`node agent-account.cjs codex <명령>`)가 합니다.
 
 - **계정 = `CODEX_HOME` 폴더 하나**: `계정 추가…`는 `~/.codex-accounts/<id>` 폴더(권한 0700)를 만들고 `AGENTS.md`·`hooks.json`·`skills`·`agents`·`prompts`를 `~/.codex`에서 링크합니다(없는 것은 건너뜀). `auth.json`(로그인)·`sessions`·`history.jsonl`·`log`는 공유하지 않습니다.
-- **config.toml은 복사**: `~/.codex/config.toml`을 링크하지 않고 복사한 뒤 맨 위에 `cli_auth_credentials_store = "file"`을 넣습니다(이미 있는 맨 위 값은 바꿉니다). 키링 저장은 계정 폴더마다 나뉘지 않을 수 있어, 계정마다 로그인을 그 폴더의 `auth.json`에만 두게 하려는 것입니다. 기본 폴더의 `config.toml`은 건드리지 않습니다. 복사한 뒤에 `~/.codex/config.toml`을 고쳐도 계정 폴더 쪽은 따라가지 않습니다.
+- **config.toml은 복사**: `~/.codex/config.toml`을 링크하지 않고 복사한 뒤 맨 위에 `cli_auth_credentials_store = "file"`을 넣습니다(이미 있는 맨 위 값은 바꿉니다). 키링 저장은 계정 폴더마다 나뉘지 않을 수 있어, 계정마다 로그인을 그 폴더의 `auth.json`에만 두게 하려는 것입니다. 기본 폴더의 `config.toml`은 건드리지 않습니다. 계정 폴더의 `config.toml`은 만들어지는 파일입니다: 설치·`sync`·로그인 때마다 `~/.codex/config.toml`을 다시 복사하므로 MCP·신뢰·모델 설정이 따라가고, 계정 폴더에서 직접 고친 내용은 사라집니다.
 - **로그인**: 백그라운드 터미널에서 `env CODEX_HOME=<폴더> codex login`이 돕니다. 주소가 보이면 `주소 복사`를 눌러 시크릿 창에서 더할 ChatGPT 계정으로 로그인합니다. `터미널 보기`는 그 터미널을 앞에 띄웁니다(오류나 안내를 볼 때). 기기 코드 로그인은 명령줄 `login start --id <id> --device`(`codex login --device-auth`)로 하고, 카드에 코드가 보이는 마지막 줄들을 함께 보여 줍니다. 15분이 지나면 저절로 멈춥니다.
 - **로그인 여부**: `codex login status`를 그 폴더로 불러 종료 코드 0이면 `로그인됨`으로 봅니다. 출력에서는 방법 이름(`chatgpt`·`api-key`)만 남기고 나머지(가려진 키 등)는 버립니다. 5분마다만 다시 확인합니다.
 - **같은 계정 검사 없음**: Claude 칸과 달리 같은 계정으로 또 로그인했는지 확인하지 않습니다. `auth.json`에는 사람마다 다르다고 문서에 적힌 ID가 없고(계정 ID가 ChatGPT 팀 워크스페이스 전체에 같을 수 있습니다), 이 도구는 `auth.json`을 읽지 않습니다.
 - **로그아웃…**: 그 폴더로 `codex logout`을 실행합니다. **목록에서 빼기…**는 목록에서만 빼고 폴더는 남깁니다.
 - **새 세션에 사용·Codex 계정 규칙**: Claude 칸과 같은 규칙(경로 > `owner/repo` > `owner` > 선택 계정)이고, 저장 파일만 따로입니다(`~/.herdr-inbox/codex-accounts.json`, 같은 모양). `기본 계정`은 `CODEX_HOME`을 정하지 않은 평소 상태입니다.
 - **어디에 적용되나요**: 고른 CLI가 Codex일 때 새 워커(`agent-launch`), 코디네이터 시작·다시 켜기(받은 글의 `새로 시작`·`새 세션 시작`·`새 스페이스`, 채널의 `코디네이터 켜기`, 설정 창 업데이트 뒤 다시 켜기), Codex 예약 실행이 그 폴더에 `resolve --cwd`를 물어 `CODEX_HOME=<폴더>`를 붙입니다. 폴더가 `~/.codex-accounts/<id>` 꼴이 아니거나 찾기에 실패하면 기본 계정입니다. 받은 글 카드·사용률 줄의 계정 이름은 아직 Claude만 보여 줍니다.
-- **공통 설정 연결**: 설치할 때마다 등록된 Codex 계정 폴더의 링크와 `config.toml`의 파일 저장 줄을 다시 맞춥니다("Codex 계정 폴더 N개에 공통 설정을 연결했습니다"). 계정 폴더의 진짜 파일은 덮어쓰지 않고, 실패해도 설치는 계속합니다. 따로 하려면 `node agent-account.cjs codex sync`.
+- **공통 설정 연결**: 설치할 때마다 등록된 Codex 계정 폴더의 링크와 `config.toml`의 파일 저장 줄을 다시 맞춥니다("Codex 계정 폴더 N개에 공통 설정을 연결했습니다"). `install.cjs hook`이 Codex 훅을 넣거나 찾은 뒤에도 한 번 더 맞춥니다(첫 설치 때 `hooks.json` 링크). `config.toml` 말고 계정 폴더의 진짜 파일은 덮어쓰지 않고, 실패해도 설치는 계속합니다. 따로 하려면 `node agent-account.cjs codex sync`.
 - Windows에서는 Claude 칸처럼 추가·선택·로그인을 막고 안내만 합니다.
 
 ### Gemini

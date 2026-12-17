@@ -933,20 +933,23 @@ if (require.main === module) {
       try { soloSetting(false); log("혼자 모드 기록을 껐습니다(워커 보고 훅은 그대로 둡니다)."); } catch (e) { log(`혼자 모드 기록 표시를 바꾸지 못했습니다: ${e.message}`); process.exit(1); }
       return;
     }
-    let bad = false;
+    let bad = false, codexHook = false;
     for (const agent of hookAgents(args)) {
       const r = hookSettings(args.home, args.settings || hookFileOf(agent), args.remove, Date.now(), agent);
       const who = agent === "claude" ? "" : `${AK.kindOf(agent).label} `;
       const say = { installed: `${who}워커 보고 훅을 넣었습니다: ${r.file}${r.backup ? ` (백업: ${r.backup})` : ""}. 이미 켜진 코디네이터 세션은 다시 시작해야 적용됩니다.`, present: `${who}워커 보고 훅이 이미 들어 있습니다: ${r.file}`, removed: `${who}워커 보고 훅을 뺐습니다: ${r.file}${r.backup ? ` (백업: ${r.backup})` : ""}`, absent: `뺄 ${who}워커 보고 훅이 없습니다: ${r.file}`, skipped: `${who}워커 보고 훅은 넣지 않았습니다. ${r.error}`, invalid: `${who}워커 보고 훅을 넣지 못했습니다. ${r.error}` };
       if (!args.agent && agent !== "claude" && r.status === "absent") continue; // a CLI that never had our hook is not news
       log(say[r.status]);
-      if (agent === "codex" && (r.status === "installed" || r.status === "present")) log("Codex는 새 훅을 한 번 믿어 줘야 돌립니다: Codex에서 /hooks를 열고 이 훅을 신뢰로 표시하세요.");
-      if (r.status === "invalid") bad = true;
+      if (agent === "codex" && (r.status === "installed" || r.status === "present")) { codexHook = true; log("Codex는 새 훅을 한 번 믿어 줘야 돌립니다: Codex에서 /hooks를 열고 이 훅을 신뢰로 표시하세요."); }
+      // Without --agent a broken Codex/Gemini file is only a warning: install.sh reads exit 1 as "the Claude hook failed".
+      if (r.status === "invalid" && (agent === "claude" || args.agent)) bad = true;
     }
-    if (bad) process.exit(1);
+    // On a first install `mods` ran before hooks.json existed, so the Codex account folders get their hooks.json link only now.
+    if (codexHook && !args.settings) syncAgentAccounts(["inbox"]);
     if (args.solo) {
       try { log(soloSetting(true) ? "혼자 모드 기록을 켰습니다(모든 Claude 터미널의 프롬프트가 이 컴퓨터에 저장됩니다)." : "혼자 모드 기록을 켜지 못했습니다."); } catch (e) { log(`혼자 모드 기록 표시를 바꾸지 못했습니다: ${e.message}`); process.exit(1); }
     }
+    if (bad) process.exit(1);
   }
   else if (args.cmd === "statusline") { if (runStatusLine(args).status === "invalid") process.exit(1); }
   else { log(`알 수 없는 명령: ${args.cmd}`); process.exit(2); }

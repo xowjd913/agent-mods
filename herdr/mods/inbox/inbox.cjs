@@ -1142,7 +1142,7 @@ function sessionRecord(payload) {
   const r = require("./session.cjs").recordOf(payload);
   if (!r) return null;
   const { path: p, sid, ...rest } = r;
-  return { sid, path: p, ...rest };
+  return p ? { sid, path: p, ...rest } : { sid, ...rest };
 }
 const claudeRec = (rec) => !rec?.kind;
 // Writes the session record of PO `id` unless it is already the same (the hook runs on every prompt and reply). Returns true when written.
@@ -1401,7 +1401,8 @@ function markRemote(dir, id, pid, { url = "", now = Date.now(), psRun = null, pl
 // #257: a /clear in the same process (same pid + start) keeps its bridge, so a new session whose transcript's newest bridge line is on refreshes the record instead of
 // deleting it; and with no (or a failed) record, a process launched with --remote-control whose current transcript was written by it and shows the bridge on is on (and saved).
 function checkRemote(dir, id, pid, { psRun = null, platform = process.platform, bridge = bridgeState } = {}) {
-  const ses = readPoSession(dir, id);
+  const found = readPoSession(dir, id);
+  const ses = found?.path ? found : null; // a path-less (non-Claude) record has no transcript to check
   const flagged = () => {
     const start = procStart(pid, platform, psRun);
     const began = Date.parse(start ?? "");
@@ -4558,7 +4559,7 @@ const AGENT_BIN = /(^|[\\/])(claude|codex|gemini)(\.exe|\.js)?$/i;
 const JS_RUNTIME = /(^|[\\/])(node|bun|deno)(\.exe)?$/i;
 function procKind(f) {
   const argv = Array.isArray(f?.argv) ? f.argv.map(String) : [];
-  const names = [String(f?.name ?? ""), ...argv.slice(0, 1), ...(JS_RUNTIME.test(argv[0] ?? "") || JS_RUNTIME.test(String(f?.name ?? "")) ? argv.slice(1, 2) : [])];
+  const names = [String(f?.name ?? ""), ...argv.slice(0, 1), ...(JS_RUNTIME.test(argv[0] ?? "") || JS_RUNTIME.test(String(f?.name ?? "")) ? argv.slice(1).filter((a) => !a.startsWith("-")).slice(0, 1) : [])];
   for (const n of names) { const m = n.match(AGENT_BIN); if (m) return m[2].toLowerCase(); }
   return null;
 }

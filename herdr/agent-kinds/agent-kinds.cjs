@@ -14,6 +14,7 @@ const ASSUMED = Object.freeze([
   { key: "hcAgent.codex", what: "hc ls의 agent 값이 Codex 터미널에서 \"codex\"", where: "agent-kinds.cjs KINDS.codex.hcAgents" },
   { key: "hcAgent.gemini", what: "hc ls의 agent 값이 Gemini 터미널에서 \"gemini\"(또는 \"gemini-cli\")", where: "agent-kinds.cjs KINDS.gemini.hcAgents" },
   { key: "hookEnv", what: "Codex·Gemini 훅 프로세스에 HC_TERMINAL_ID가 그대로 전달됨", where: "inbox/agent-hook.cjs" },
+  { key: "subTurn.codex", what: "Codex 서브에이전트 스레드의 UserPromptSubmit·Stop은 agent_id를 실어 오므로, 그런 것은 버려도 부모 세션의 턴은 빠지지 않음", where: "inbox/agent-hook.cjs toPayload" },
   { key: "hcSend.codex", what: "hc send 글이 Codex 입력칸에도 <hc from=...> 껍질로 들어감", where: "inbox/coordinator.cjs hcFrom" },
   { key: "hcSend.gemini", what: "hc send 글이 Gemini 입력칸에도 <hc from=...> 껍질로 들어감", where: "inbox/coordinator.cjs hcFrom" },
   { key: "slash.codex", what: "Codex에서 hc keys로 친 `$coordinator resume`이 스킬을 부름", where: "agent-kinds.cjs KINDS.codex.coordinatorLine" },
@@ -60,7 +61,8 @@ const KINDS = {
     permModes: ["default", "auto"], autoPerm: "auto",
     configEnv: "CODEX_HOME", configDefault: () => path.join(os.homedir(), ".codex"),
     accountEnv: "CODEX_HOME", accountRoot: ".codex-accounts", // agent-account.cjs: one CODEX_HOME per account
-    hookFile: (env = process.env) => path.join(env.CODEX_HOME || path.join(os.homedir(), ".codex"), "hooks.json"),
+    // A CODEX_HOME inside ~/.codex-accounts/ is an account folder: its hooks.json is a link to the base one (agent-account.cjs), never a file of its own.
+    hookFile: (env = process.env) => path.join(env.CODEX_HOME && path.basename(path.dirname(path.resolve(env.CODEX_HOME))) !== ".codex-accounts" ? env.CODEX_HOME : path.join(env.HOME || os.homedir(), ".codex"), "hooks.json"),
     hookFormat: "claude", hookTimeoutUnit: "s", // same {hooks: {Event: [{hooks: [{type, command, timeout}]}]}} shape; first run asks the person to trust it in /hooks
     hookEvents: { UserPromptSubmit: "prompt", Stop: "turnEnd", SubagentStart: "subStart", SubagentStop: "subStop" },
     transcriptExt: ".jsonl",
@@ -84,7 +86,7 @@ const KINDS = {
     hookEvents: { BeforeAgent: "prompt", AfterAgent: "turnEnd" }, // no subagent events in Gemini CLI
     transcriptExt: ".json",
     coordinatorLine: "/coordinator", exitLine: "/quit", remoteControl: false,
-    caps: { subagents: false, cost: false, images: false, usage: false, remoteControl: false, model: true },
+    caps: { subagents: false, cost: false, images: false, usage: false, remoteControl: false, model: false }, // model = the badge: Gemini hook input has no model field
     permArgs: (perm) => (perm && perm !== "default" ? ["--approval-mode", perm] : []),
     modelArgs: (model) => (model ? ["-m", model] : []),
     nameArgs: () => [],
@@ -102,9 +104,19 @@ function kindOfTerminal(t) {
   const a = str(t?.agent).toLowerCase();
   for (const id of IDS) if (KINDS[id].hcAgents.includes(a)) return id;
   const f = t?.foreground ?? {};
-  const names = [str(f.name), ...(Array.isArray(f.argv) ? f.argv.map(String) : [])];
+  const names = [str(f.name), ...procNames(Array.isArray(f.argv) ? f.argv.map(String) : [])];
   for (const id of IDS) if (names.some((n) => KINDS[id].binRe.test(n))) return id;
   return null;
+}
+// The argv entries that name the program: argv[0], and for a JS runtime the first non-flag argument after it (`node --x /y/gemini`), never later ones (`vim claude`).
+const RUNTIME_RE = /(^|[\\/])(node|bun|deno)(\.exe)?$/i;
+function procNames(argv) {
+  const out = argv.length ? [str(argv[0])] : [];
+  if (out.length && RUNTIME_RE.test(out[0])) {
+    const script = argv.slice(1).find((a) => !String(a).startsWith("-"));
+    if (script !== undefined) out.push(String(script));
+  }
+  return out;
 }
 const isAgentTerminal = (t) => kindOfTerminal(t) !== null;
 
@@ -174,4 +186,4 @@ function publicKinds() {
   });
 }
 
-module.exports = { KINDS, IDS, DEFAULT_ID, ASSUMED, isKind, kindOf, kindOfTerminal, isAgentTerminal, launchArgv, launchLine, accountDirOk, normalize, asClaudePayload, COORDINATOR_PROMPT, publicKinds, shq };
+module.exports = { KINDS, IDS, DEFAULT_ID, ASSUMED, isKind, kindOf, kindOfTerminal, procNames, isAgentTerminal, launchArgv, launchLine, accountDirOk, normalize, asClaudePayload, COORDINATOR_PROMPT, publicKinds, shq };
