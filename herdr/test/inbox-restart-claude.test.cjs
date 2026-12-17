@@ -20,7 +20,7 @@ const get = (o = {}) => ({
 
 test("restartClaudeTerm: 셸 이름·keep·claude pid·상태를 읽고, 읽을 수 없으면 null", () => {
   const t = I.restartClaudeTerm(get());
-  assert.deepEqual(t, { live: true, status: "idle", shell: true, keep: true, pid: 4242, cwd: "/work/app", turn: 7 });
+  assert.deepEqual(t, { live: true, status: "idle", shell: true, keep: true, pid: 4242, kind: "claude", cwd: "/work/app", turn: 7 });
   assert.equal(I.restartClaudeTerm(get({ argv: ["-zsh"] })).shell, true, "login shell dash");
   assert.equal(I.restartClaudeTerm(get({ argv: ["/usr/bin/fish"] })).shell, true);
   assert.equal(I.restartClaudeTerm(get({ argv: ["claude", "--x"] })).shell, false, "claude itself is the terminal program: not a shell");
@@ -29,6 +29,13 @@ test("restartClaudeTerm: 셸 이름·keep·claude pid·상태를 읽고, 읽을 
   assert.equal(I.restartClaudeTerm(get({ keep: false })).keep, false);
   assert.equal(I.restartClaudeTerm(get({ keep: "true" })).keep, false, "only the boolean true");
   assert.equal(I.restartClaudeTerm(get({ foreground: { argv: ["vim"], name: "vim", pid: 9 } })).pid, null, "another program in front");
+  assert.equal(I.restartClaudeTerm(get({ foreground: { argv: ["vim", "claude"], name: "vim", pid: 9 } })).pid, null, "an agent name as an argument is not the agent");
+  for (const [f, kind] of [[{ argv: ["codex", "-m", "x"], name: "codex", pid: 9 }, "codex"], [{ argv: ["node", "/opt/bin/gemini"], name: "node", pid: 9 }, "gemini"], [{ argv: ["/u/.local/bin/claude"], name: "claude", pid: 9 }, "claude"]]) {
+    const x = I.restartClaudeTerm(get({ foreground: { ...f, cwd: "/w" } }));
+    assert.equal(x.pid, 9, kind);
+    assert.equal(x.kind, kind);
+  }
+  assert.equal(I.restartClaudeTerm(get({ foreground: { argv: ["zsh"], name: "zsh", pid: 9 } })).kind, null);
   assert.equal(I.restartClaudeTerm(get({ foreground: { argv: ["claude"], cwd: "rel/dir", name: "claude", pid: 9 } })).cwd, "", "relative folder is not usable");
   assert.equal(I.restartClaudeTerm(get({ foreground: { argv: ["claude"], cwd: "/a\nb", name: "claude", pid: 9 } })).cwd, "", "newline in the folder");
   assert.equal(I.restartClaudeTerm(get({ foreground: { argv: ["claude"], name: "claude", pid: 9 } })).cwd, "", "no folder given");
@@ -109,7 +116,7 @@ test("Claude 새로 시작 #206: 줄을 만들기 바로 전에 PO 폴더의 계
   assert.match(fn, /exec\("node", \[ACCT\(\), "resolve", "--cwd", cwd\], \{ timeout: 8000 \}\)/);
   assert.match(fn, /claudeAcctDir\(r\.stdout, home\(\)\)/);
   assert.match(fn, /catch \{ return null; \}/);
-  assert.match(MAIN, /const dir = await this\.acctDirFor\(term\.cwd\);[^\n]*\n\s*if \(!alive\(\)\) return;\n\s*const line = restartClaudeLine\(\{ cwd: term\.cwd, remote, dir \}\);/);
+  assert.match(MAIN, /const dir = kind === "claude" \? await this\.acctDirFor\(term\.cwd\) : null;[^\n]*\n\s*if \(!alive\(\)\) return;\n[^\n]*\n\s*const line = restartClaudeLine\(\{ cwd: term\.cwd, remote: useRemote, dir, launch \}\);/);
   const ACC = fs.readFileSync(path.join(__dirname, "../claude-account/claude-account.cjs"), "utf8");
   assert.match(ACC, new RegExp(`const ID_RE = /${I.CLAUDE_ACCT_ID.source.replace(/[\\[\]{}()^$.*+?|-]/g, "\\$&")}/;`), "ID rule matches claude-account.cjs");
 });
@@ -181,7 +188,7 @@ test("main.js: 두 번째 버튼은 PO 새로 시작 옆(혼자 방 제외), 확
   const crow = cut("  claudeRow(", "  soloClear");
   assert.match(crow, /restartClaudeConfirm\(/);
   assert.match(crow, /restartClaudeSteps\(/);
-  assert.match(crow, /Claude를 새 대화로 시작했습니다\(시작 줄 전달됨\)/);
+  assert.match(crow, /\$\{cr\.label \?\? "Claude"\}를 새 대화로 시작했습니다\(시작 줄 전달됨\)/);
   assert.match(crow, /"cr-go"/);
   assert.match(crow, /"cr-cancel"/);
   assert.match(crow, /"✓"/);
@@ -201,7 +208,7 @@ test("main.js: 흐름은 cx.spawn 하나, gen 검사·sleepOn·say·diag를 쓰�
   assert.match(flow, /this\.say\(/);
   // Order: term check -> line -> Esc (working only) -> /exit -> shell wait -> remote-clear -> send line -> new pid -> ready -> remote screen -> /PO -> record check.
   const at = (re) => { const m = re.exec(flow); assert.ok(m, String(re)); return m.index; };
-  const order = [/restartClaudeBlock\(\{ po, term, gone \}\)/, /restartClaudeLine\(/, /"keys", po, "esc"/, /sendLine\(po, "\/exit"/, /!x\.live \|\| !x\.pid/, /remoteHelper\("remote-clear"/, /shellSendResult\(r\)/, /x\.pid !== oldPid\)/, /x\.status !== "working" && x\.status !== "blocked"/, /remoteScreen\(txt\)/, /sendLine\(po, mline/, /restartSubmitCheck\(await this\.poMe\(room\), fin\.at, mline\)/].map(at);
+  const order = [/restartClaudeBlock\(\{ po, term, gone \}\)/, /restartClaudeLine\(/, /"keys", po, "esc"/, /sendLine\(po, exitLine/, /!x\.live \|\| !x\.pid/, /remoteHelper\("remote-clear"/, /shellSendResult\(r\)/, /x\.pid !== oldPid\)/, /x\.status !== "working" && x\.status !== "blocked"/, /remoteScreen\(txt\)/, /sendLine\(po, mline/, /restartSubmitCheck\(await this\.poMe\(room\), fin\.at, mline\)/].map(at);
   assert.deepEqual(order, [...order].sort((a, b) => a - b));
   // One Esc only, never a kill, never Enter, never a resume/continue.
   assert.equal((flow.match(/"esc"/g) ?? []).length, 1);
@@ -216,7 +223,7 @@ test("main.js: 흐름은 cx.spawn 하나, gen 검사·sleepOn·say·diag를 쓰�
   assert.match(flow, /코디네이터 시작 줄을 직접 입력하세요/);
   // The manual line is in the failure message; the done text names /PO.
   assert.match(flow, /터미널에서 직접 실행하세요: \$\{line\}/);
-  assert.match(flow, /Claude를 새 대화로 시작했습니다\(시작 줄 전달됨/);
+  assert.match(flow, /\$\{label\}를 새 대화로 시작했습니다\(시작 줄 전달됨/);
   assert.match(flow, /CLAUDE_READY_MS/);
 });
 
@@ -251,4 +258,28 @@ test("chat 블록: main.js와 inbox.cjs가 같고 새 함수가 둘 다 있다",
     assert.ok(blk(MAIN).includes(`function ${n}(`), n);
     assert.equal(typeof I[n], "function", n);
   }
+});
+
+test("restartClaudeLine: 코디네이터 CLI(launch)의 argv로, 계정 폴더와 원격 이름은 그 CLI가 가질 때만", () => {
+  const d = "/Users/me/.claude-accounts/work";
+  const codex = { kind: "codex", argv: ["codex", "-m", "gpt-5", "-c", "model_reasoning_effort=high"], remoteFlag: null };
+  assert.equal(I.restartClaudeLine({ cwd: "/work/app", remote: true, dir: d, launch: codex }), "cd '/work/app' && codex '-m' 'gpt-5' '-c' 'model_reasoning_effort=high'");
+  const gemini = { kind: "gemini", argv: ["gemini", "--approval-mode", "yolo"], remoteFlag: null };
+  assert.equal(I.restartClaudeLine({ cwd: "/work/app", remote: true, launch: gemini }), "cd '/work/app' && gemini '--approval-mode' 'yolo'");
+  const claude = { kind: "claude", argv: ["claude", "--model", "opus", "--effort", "high"], remoteFlag: "--remote-control" };
+  assert.equal(I.restartClaudeLine({ cwd: "/work/app", remote: true, dir: d, launch: claude }), "cd '/work/app' && CLAUDE_CONFIG_DIR='/Users/me/.claude-accounts/work' claude '--model' 'opus' '--effort' 'high' --remote-control '코디네이터 · app'");
+  assert.equal(I.restartClaudeLine({ cwd: "/work/app", launch: claude }), "cd '/work/app' && claude '--model' 'opus' '--effort' 'high'");
+  for (const bad of [{ argv: [] }, { argv: ["codex", "a\nb"] }, { argv: ["rm -rf /", "x"] }, { argv: "codex" }]) {
+    assert.equal(I.restartClaudeLine({ cwd: "/work/app", launch: bad }), "cd '/work/app' && claude --model claude-sonnet-5-5 --effort medium", JSON.stringify(bad));
+  }
+  assert.equal(I.restartClaudeLine({ cwd: "rel", launch: codex }), "");
+});
+
+test("restartClaudeSteps·Confirm·Block: CLI 이름과 종료 줄을 받아 쓴다(기본은 Claude, /exit)", () => {
+  assert.equal(I.restartClaudeSteps(0, false, false, false, "Codex")[0].label, "Codex 종료");
+  assert.equal(I.restartClaudeSteps(0)[0].label, "Claude 종료");
+  assert.match(I.restartClaudeConfirm({ label: "Gemini", exit: "/quit" }), /이 터미널의 Gemini를 종료\(\/quit\)하고, 같은 터미널에서 Gemini를 새로 실행한 뒤/);
+  assert.match(I.restartClaudeConfirm({}), /Claude를 종료\(\/exit\)/);
+  const term = { live: true, shell: true, keep: true, pid: null, cwd: "/w", status: "idle" };
+  assert.equal(I.restartClaudeBlock({ po: "w1.t1", term, label: "Codex" }), "Codex가 이 터미널에서 실행 중이 아닙니다");
 });

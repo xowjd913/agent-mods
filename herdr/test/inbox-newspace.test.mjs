@@ -58,3 +58,12 @@ test("reopenSpaceArgs: a coordinator's tab and Remote Control name", () => {
   assert.equal(a.task, "/coordinator");
   assert.equal(reopenSpaceArgs("/r/app").tab, "코디네이터 · app");
 });
+
+test("reopenSpaceArgs: 코디네이터 CLI(agent-cli.cjs launch)의 argv, 원격 이름은 그 CLI에 플래그가 있을 때만", () => {
+  const codex = { kind: "codex", argv: ["codex", "-c", "model_reasoning_effort=high"], remoteFlag: null };
+  assert.deepEqual(reopenSpaceArgs("/r/app", "$coordinator", "코디네이터", codex).argv, ["codex", "-c", "model_reasoning_effort=high"]);
+  assert.equal(reopenSpaceArgs("/r/app", "$coordinator", "코디네이터", codex).task, "$coordinator");
+  const claude = { kind: "claude", argv: ["claude", "--model", "opus"], remoteFlag: "--remote-control" };
+  assert.deepEqual(newSpaceArgs({ code: 0, stdout: "/r/app\n" }, "/coordinator", "코디네이터", claude).argv, ["claude", "--model", "opus", "--remote-control", "코디네이터 · app"]);
+  assert.deepEqual(reopenSpaceArgs("/r/app", "/PO", "코디네이터", { argv: [] }).argv, reopenSpaceArgs("/r/app").argv, "a bad answer: Claude as before");
+});

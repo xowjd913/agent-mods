@@ -370,3 +370,58 @@ test("CLI: one JSON line, exit 0; usage error exit 2", opt, () => {
   assert.equal(usage.status, 2);
   assert.equal(spawnSync(process.execPath, [cli, "other", "x"], { env, encoding: "utf8" }).status, 2);
 });
+
+// ---- agent CLI per kind (agent-kinds.cjs, agent-cli.json) ----
+const CLI = require("../mods/inbox/agent-cli.cjs");
+test("buildCommand: Codex·Gemini은 자기 바이너리와 플래그, 계정·--settings·--name은 Claude만", () => {
+  const base = { model: "gpt-5", effort: "high", perm: "auto", accountDir: "/h/.claude-a", settingsFile: "/i/s.json", session: "리더 · dev" };
+  assert.equal(L.buildCommand({ ...base, program: "codex" }), "codex -m 'gpt-5' -c 'model_reasoning_effort=high' --approve-for-me");
+  assert.equal(L.buildCommand({ ...base, program: "gemini", model: "flash", effort: "", perm: "yolo" }), "gemini -m 'flash' --approval-mode 'yolo'");
+  assert.equal(L.buildCommand({ ...base, program: "claude", model: "opus", perm: "plan" }), "env 'CLAUDE_CONFIG_DIR=/h/.claude-a' claude --model 'opus' --effort 'high' --permission-mode 'plan' --settings '/i/s.json' --name '리더 · dev'");
+});
+
+test("launchChoice: 템플릿 program이 이기고, 없으면 agent-cli.json worker(Claude가 아니면 그 모델·노력·권한)", () => {
+  const plan = { model: "opus", effort: "high", perm: "plan" };
+  assert.deepEqual(L.launchChoice({ program: "gemini" }, { ...plan, effort: "" }, null), { program: "gemini", model: "opus", effort: "", perm: "plan" });
+  assert.deepEqual(L.launchChoice({}, plan, { program: "claude", model: "", effort: "", perm: "" }), { program: "claude", ...plan });
+  assert.deepEqual(L.launchChoice({}, plan, { program: "codex", model: "gpt-5", effort: "xhigh", perm: "" }), { program: "codex", model: "gpt-5", effort: "xhigh", perm: null });
+  assert.deepEqual(L.launchChoice({}, plan, undefined), { program: "claude", ...plan }, "no file: Claude as today");
+});
+
+test("launch: agent-cli.json worker가 Codex면 Codex 명령, 계정·플러그인 설정 파일을 만들지 않는다", opt, () => {
+  const w = world();
+  fs.writeFileSync(path.join(w.home, ".claude", "settings.json"), JSON.stringify({ enabledPlugins: { "a@x": true } }));
+  w.tpl({ account: "work" }); // a Claude account that does not exist: never looked up for Codex
+  assert.equal(CLI.write(w.dir, { worker: { program: "codex", effort: "high", perm: "auto" } }).saved, true);
+  const r = L.launch(input(), { ...w.opts, usageWriter: "/x/usage-writer.cjs" });
+  assert.equal(r.ok, true, r.error);
+  const text = fs.readFileSync(path.join(w.tdir, "agent-dev.md"), "utf8");
+  assert.match(text, /^command: codex -c 'model_reasoning_effort=high' --approve-for-me$/m);
+  assert.ok(!fs.existsSync(path.join(w.dir, "agent-launch")), "no Claude session settings for Codex");
+});
+
+test("launch: 템플릿 program(gemini)은 agent-cli.json보다 우선하고, 노력 없이도 저장된다", opt, () => {
+  const w = world();
+  CLI.write(w.dir, { worker: { program: "codex" } });
+  const t = A.saveTemplate(w.dir, { name: "gem", role: "본다", program: "gemini", model: "flash", perm: "auto_edit" });
+  assert.equal(t.ok, true, t.error);
+  const r = L.launch(input({ template: "gem" }), w.opts);
+  assert.equal(r.ok, true, r.error);
+  assert.match(fs.readFileSync(path.join(w.tdir, "agent-gem.md"), "utf8"), /^command: gemini -m 'flash' --approval-mode 'auto_edit'$/m);
+});
+
+test("템플릿 program 검사: 모르는 program, 그 CLI에 없는 권한·노력은 거절, Claude·Codex는 노력이 필수", () => {
+  const dir = tmp();
+  const base = { name: "x", role: "r", model: "m1" };
+  assert.match(A.saveTemplate(dir, { ...base, effort: "high", program: "llama" }).error, /프로그램\(program\)/);
+  assert.match(A.saveTemplate(dir, { ...base, effort: "high", program: "codex", perm: "plan" }).error, /권한\(perm\)은 Codex/);
+  assert.match(A.saveTemplate(dir, { ...base, effort: "max", program: "codex" }).error, /노력\(effort\)은 Codex/);
+  assert.match(A.saveTemplate(dir, { ...base, program: "codex" }).error, /노력\(effort\)을\(를\) 적어/);
+  assert.match(A.saveTemplate(dir, { ...base, effort: "high", perm: "yolo" }).error, /권한\(perm\)은 Claude/);
+  const g = A.saveTemplate(dir, { ...base, program: "gemini", perm: "yolo" });
+  assert.equal(g.ok, true, g.error);
+  assert.equal(g.item.program, "gemini");
+  assert.equal(A.readStore(dir).store.templates[0].program, "gemini", "a stored gemini template survives a read");
+  const c = A.saveTemplate(dir, { name: "y", role: "r", model: "opus", effort: "high" });
+  assert.equal(c.item.program, undefined, "no program stays absent");
+});

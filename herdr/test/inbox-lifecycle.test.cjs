@@ -132,7 +132,7 @@ test("main.js wiring: archive key, off hints, divider row, gone detection, gone 
   const flow = MAIN.slice(MAIN.indexOf("  async claudeFlow("), MAIN.indexOf("  // The strip above the chat box during a Claude fresh start"));
   assert.match(flow, /const gone = claudeGone\(term\)/);
   assert.match(flow, /restartClaudeBlock\(\{ po, term, gone \}\)/);
-  assert.match(flow, /if \(!gone\) \{\n\s+const ex = await this\.sendLine\(po, "\/exit"/); // nothing is /exit-ed when Claude is already gone
+  assert.match(flow, /if \(!gone\) \{\n\s+const ex = await this\.sendLine\(po, exitLine/); // nothing is /exit-ed when Claude is already gone
   assert.match(flow, /this\.goneAt\.delete\(po\)/);
 });
 
@@ -176,10 +176,10 @@ test("main.js wiring: closed off room gets the 새 세션 시작 row; a gone roo
   assert.match(row, /폴더: \$\{name\}에서 새로 엽니다/);
   const reopen = MAIN.slice(MAIN.indexOf("  async reopenSpace(room) {"), MAIN.indexOf("  // The button at the top of the room list"));
   assert.match(reopen, /if \(this\.pickingSpace\) return;/);
-  assert.match(reopen, /reopenSpaceArgs\(this\.roomFolders\.get\(room\), await this\.medLine\(\), hubWord\(\)\) \?\? newSpaceArgs\(await exec\("osascript", PICK_FOLDER/);
-  assert.match(reopen, /run\("space\.new", withAccount\(args, await this\.acctDirFor\(args\.folder\)\)\)/); // #206: the folder's account rule
+  assert.match(reopen, /reopenSpaceArgs\(this\.roomFolders\.get\(room\), await this\.medLine\(launch\?\.kind\), hubWord\(\), launch\) \?\? newSpaceArgs\(await exec\("osascript", PICK_FOLDER/);
+  assert.match(reopen, /run\("space\.new", launch && launch\.kind !== "claude" \? args : withAccount\(args, await this\.acctDirFor\(args\.folder\)\)\)/); // #206: the folder's account rule
   const fresh = MAIN.slice(MAIN.indexOf("  async newSpace() {"), MAIN.indexOf("  // #192: \"새 세션 시작\" of a closed off room"));
-  assert.match(fresh, /run\("space\.new", withAccount\(args, await this\.acctDirFor\(args\.folder\)\)\)/);
+  assert.match(fresh, /run\("space\.new", launch && launch\.kind !== "claude" \? args : withAccount\(args, await this\.acctDirFor\(args\.folder\)\)\)/);
   assert.match(reopen, /finally \{ this\.pickingSpace = false; \}/);
   const load = MAIN.slice(MAIN.indexOf("  loadRoomFolders(cx, terms) {"), MAIN.indexOf("  // #226: a room tab's unread count"));
   assert.match(load, /"room-folders"\]/); // ONE helper call for every room, off the render path (polled, cached)
