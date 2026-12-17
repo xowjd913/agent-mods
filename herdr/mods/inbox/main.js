@@ -3752,6 +3752,9 @@ function threadList(threads, live = {}, q = "") {
   const by = (a, b) => b.ms - a.ms;
   return { open: open.sort(by), done: done.sort(by) };
 }
+// The resolved rows the thread list draws: the newest THREAD_DONE_MAX until "더 보기" is pressed; a search word shows every match, folded ones included.
+const THREAD_DONE_MAX = 20;
+const threadDoneShown = (done, more = false, q = "") => (more || String(q ?? "").trim() ? done : done.slice(0, THREAD_DONE_MAX));
 // A replacement worker the coordinator started for `name` ("<name>-r2", "-r3" ...: the newest live one), "" when none. `live` = a Set of open worker names.
 function successorOf(name, live) {
   const base = String(name ?? "").replace(/-r\d+$/, "");
@@ -4549,7 +4552,7 @@ export default class Inbox extends View {
     this.spMenu = null; // #243: the space whose in-sidebar fallback menu is open (only when the Herdr menu overlay cannot open): {id}
     this.agFold = false; // #242: the sidebar's 실행 중인 에이전트 section is folded (the header stays), not saved
     this.agOld = false; // the 오래 쉬는 에이전트 fold is open
-    this.thList = false; this.thDone = false; this.thQ = ""; // the channel's thread list beside the timeline (open, its 해결됨 fold open, the search words)
+    this.thList = false; this.thDone = false; this.thMore = false; this.thQ = ""; // the channel's thread list beside the timeline (open, its 해결됨 fold open, the search words)
     try {
       this.thQS = InputState.new({ value: "", placeholder: "스레드 검색" });
       this.thQS.on("change", (_e, c) => { let q = ""; try { q = this.thQS.value(); } catch {} if (q !== this.thQ) { this.thQ = q; c.notify(); } });
@@ -9501,6 +9504,7 @@ export default class Inbox extends View {
   // The channel's thread list (Claude's 스레드 panel): search, the open threads (status, worker, newest line, time, unread dot), then 해결됨 folded. A click
   // opens the thread in this pane; closing it comes back here.
   threadListPanel(t, v) {
+    if (this.thMoreCh !== this.nav?.channel) { this.thMoreCh = this.nav?.channel; this.thMore = false; }
     const { open, done } = threadList(v.roots ?? [], this.liveOf(v), this.thQ);
     const icon = (st) => (st ? MSG_CHIP[st]?.[0] ?? "·" : "✓");
     const row = (r) => h_flex().id(`thl-${tlId(r.key)}`).flex_none().min_w(0).px(10).py(8).gap(8).items_start().rounded(8).cursor_pointer().on_mouse_down("left", stop)
@@ -9519,14 +9523,16 @@ export default class Inbox extends View {
     return v_flex().id("thread-list").flex_1().min_h(0).min_w(0)
       .child(h_flex().id("thl-head").flex_none().h(fz(44)).px(10).gap(8).items_center().border_b(1).border_color(t.border)
         .child(div().flex_1().min_w(0).text_size(fz(12.5)).font_semibold().text_color(t.foreground).child("스레드"))
-        .child(this.iconBtn(t, "thl-close", OWN("close"), "스레드 목록 닫기", (c) => { this.thList = false; c.notify(); }, { tier: "bar" })))
+        .child(this.iconBtn(t, "thl-close", OWN("close"), "스레드 목록 닫기", (c) => { this.thList = false; this.thMore = false; c.notify(); }, { tier: "bar" })))
       .when(Boolean(this.thQS), (el) => el.child(h_flex().flex_none().mx(10).mt(8).h(fz(28)).px(8).rounded(8).bg(t.background).border(1).border_color(t.input).items_center()
         .child(div().flex_1().min_w(0).child(Input.new(this.thQS).text_size(fz(12)).text_color(t.foreground)))))
       .child(v_flex().id("thl-items").flex_1().min_h(0).overflow_y_scrollbar().px(4).pb(10)
         .child(head("thl-open", `진행 중 · ${open.length}`, null))
         .children(open.length ? open.map(row) : [div().px(10).py(6).text_size(fz(11)).text_color(t.dim).child(this.thQ ? "찾는 스레드가 없습니다" : "진행 중인 스레드가 없습니다")])
         .when(done.length > 0, (el) => el.child(head("thl-done", `해결됨 · ${done.length}`, this.thDone)))
-        .when(this.thDone, (el) => el.children(done.map(row))));
+        .when(this.thDone, (el) => el.children(threadDoneShown(done, this.thMore, this.thQ).map(row)))
+        .when(this.thDone && threadDoneShown(done, this.thMore, this.thQ).length < done.length, (el) => el.child(h_flex().id("thl-more").flex_none().h(fz(28)).px(10).items_center().rounded(6).cursor_pointer().on_mouse_down("left", stop)
+          .hover((x) => x.bg(t.hover)).on_click((_e, c) => { this.thMore = true; c.notify(); }).text_size(fz(11)).text_color(t.dim).child(`더 보기 · ${done.length - THREAD_DONE_MAX}개`))));
   }
   agSection(t) {
     const { rows, old } = agentSplit(this.agRows());
