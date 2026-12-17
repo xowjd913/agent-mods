@@ -48,3 +48,16 @@ test("PO 모델은 그대로: 워커 보고는 그 글의 스레드 답", () => 
   assert.equal(ths.length, 1);
   assert.equal(ths[0].kind, "m");
 });
+
+test("스레드 검색은 작업 이름으로도 찾는다", () => asCoordinator(() => {
+  const ths = I.msgThreads([msg, start("dev-1", 20, "#1 로그인 고치기"), start("dev-2", 21, "#2 결제 화면")]);
+  const hit = I.threadList(ths, {}, "결제");
+  assert.deepEqual([...hit.open, ...hit.done].map((r) => r.lead), ["dev-2"]);
+}));
+
+test("같은 워커 이름이 새 작업으로 다시 시작하면 제목과 origin 은 가장 최근 것", () => asCoordinator(() => {
+  const msg2 = { ...msg, key: "me|100|이번엔 이거", id: "100-", ms: 100, at: 100, text: "이번엔 이거" };
+  const th = I.msgThreads([msg, start("dev-1", 20, "#1 옛 작업"), done("dev-1", 30), msg2, start("dev-1", 110, "#9 새 작업")]).find((t) => t.key === "lead:dev-1");
+  assert.equal(th.task, "#9 새 작업");
+  assert.equal(th.origin, msg2);
+}));

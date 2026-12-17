@@ -5239,9 +5239,9 @@ function agentError(text) {
 //      head, reports, auto ({it, ms, ask, err} of an auto-forward after the last reply), err (that error line), targets, holds (agents, "po" too, answering here now)}],
 // in the order of their roots. Items are the entries themselves (the same objects).
 const HUB_ROUTE_MS = 30 * 60 * 1000; // #226 (F): how long after an @-less message a leader's first line still counts as routed there by the 코디네이터
-// #382: a worker thread's title, the task name: its start line's title (the session label) unless that is the default "[name] 시작", else the start's first body line.
+// #382: a worker thread's title, the task name: its newest start line's title (the session label) unless that is the default "[name] 시작", else the start's first body line.
 function workerTask(items) {
-  const it = (items ?? []).find((e) => e?.it?.kind === "start")?.it;
+  const it = [...(items ?? [])].reverse().find((e) => e?.it?.kind === "start")?.it;
   const line = (s) => String(s ?? "").split("\n").map((l) => l.replace(/^\s*(?:[-*•>]|#{1,6})\s*/, "").replace(/\*\*/g, "").trim()).find(Boolean) ?? "";
   const title = String(it?.title ?? "").trim();
   return (title && !/^\[[^\]]*\]\s*시작$/.test(title) ? title : line(it?.body)) || "";
@@ -5366,11 +5366,12 @@ function msgThreads(entries, chatLines = [], seen = {}) {
     if (!th && /-r\d+$/.test(lead)) { const b = lead.replace(/-r\d+$/, ""), h = byKey.get(openBy.get(b)) ?? byKey.get(lastRoot.get(b)); if (h) { th = h; openBy.set(lead, h.key); } } // a replacement worker carries on in its predecessor's thread
     if (!th && hub && !e.anon && hub.ms <= (Number(e.ms) || 0) && ((Number(e.ms) || 0) - hub.ms <= HUB_ROUTE_MS || (NAMES.preset === "coordinator" && e.it?.kind === "start")) && !((spoke.get(lead) ?? -1) >= hub.ms)) { // routed by the 코디네이터
       // #382: the coordinator model gives each worker its own thread; the message it was routed from stays as that thread's start (origin).
-      if (NAMES.preset === "coordinator") { th = byKey.get(`lead:${lead}`) ?? make(`lead:${lead}`, "lead", null, lead, e.ms); if (hub.root?.who === "me") th.origin ??= hub.root; openBy.set(lead, th.key); }
+      if (NAMES.preset === "coordinator") { th = byKey.get(`lead:${lead}`) ?? make(`lead:${lead}`, "lead", null, lead, e.ms); if (hub.root?.who === "me") th.origin = hub.root; openBy.set(lead, th.key); }
       else { th = hub; openBy.set(lead, hub.key); }
     }
     if (!th) th = byKey.get(`lead:${lead}`) ?? make(`lead:${lead}`, "lead", null, lead, e.ms);
     th = reportHome(e, lead, th) ?? th;
+    if (NAMES.preset === "coordinator" && th.kind === "lead" && e.it?.kind === "start" && hub?.root?.who === "me" && hub.ms <= (Number(e.ms) || 0) && hub.ms > (th.origin?.ms ?? -1)) th.origin = hub.root; // #382: a restart for a newer message
     th.items.push(e);
     if (!e.wait) spoke.set(lead, Number(e.ms) || 0);
     lastRoot.set(lead, th.key);
@@ -5481,7 +5482,7 @@ function threadList(threads, live = {}, q = "") {
     const last = [...shown].reverse().find((e) => entryLeader(e)) ?? shown[shown.length - 1]; // the worker's newest line says what it does
     const status = msgStatus(th, live);
     const row = { key: th.key, kind: th.kind, lead: th.kind === "lead" ? th.lead : workers[0], workers, status, title: th.root ? firstLine(th.root.text) : th.origin ? firstLine(th.origin.text) : "", task: th.task ?? "", summary: last && last !== th.root ? lineOf(last) : "", ms: Number(th.last) || Number(th.ms) || 0, unread: Number(th.unread) || 0 };
-    if (want && ![row.title, row.summary, ...workers].some((x) => String(x).toLowerCase().includes(want))) continue;
+    if (want && ![row.title, row.task, row.summary, ...workers].some((x) => String(x).toLowerCase().includes(want))) continue;
     (status && status !== "done" ? open : done).push(row);
   }
   const by = (a, b) => b.ms - a.ms;
