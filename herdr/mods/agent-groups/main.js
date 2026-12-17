@@ -392,7 +392,7 @@ export function acctInfo(r) {
   const argv = [];
   for (const t of Array.isArray(j.argv) ? j.argv : []) {
     if (typeof t !== "string") continue;
-    if (t === "claude" || t.startsWith("-")) break; // the env part ends at the program
+    if (/(^|[\\/])(claude|codex|gemini)(\.exe|\.js)?$/i.test(t) || t.startsWith("-")) break; // the env part ends at the program (any agent CLI)
     if (t.startsWith("CLAUDE_CONFIG_DIR=")) { argv.push(t.slice(0, 600)); break; }
   }
   const f = j.foreground, pid = Number(f?.pid);

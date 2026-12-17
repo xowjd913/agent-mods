@@ -1,7 +1,7 @@
 // Starts a leader from an agent template (#224): `node agent-launch.cjs launch '<json>'` prints one JSON line, the desk reads it. The format is in docs/agent-templates.md (chapter 6).
 //   input  = {template: "<id or @name>", task, channel: {id, name?, space?}, cwd, space?, taken?: [live leader names]}
 //   output = {ok: true, address, name, firstMessageSent, reason?, hint?} | {ok: false, error}      (error text is Korean; exit code 0, or 2 for a wrong command line)
-// What it does, in order: reads agents.json, fills `taken` from `hc ls`, resolves the Claude account folder, turns off the plugins a leader does not
+// What it does, in order: reads agents.json, picks the agent CLI (the template's program, else agent-cli.json worker), and for Claude only resolves the account folder, turns off the plugins a leader does not
 // need and adds the usage writer as its status line (a session-only --settings file, the user's settings are only read), writes the hc template file agent-<name>.md (and sweeps our own stale ones), then runs
 // `hc run --bg --json --no-parent ...`: direct mode, the leader has no parent and nobody is notified by hc.
 // Pure helpers are exported for the tests; every file and process access takes its place (folders, env) from `opts`, so tests never touch the real home.
@@ -14,6 +14,13 @@ const { spawnSync } = require("child_process");
 const A = require("./agents.cjs");
 const { resolveLeaderRule } = require("./prompts.cjs");
 const { loadProfile } = require("./profile.cjs");
+const CLI = require("./agent-cli.cjs");
+const K = (() => {
+  for (const p of ["./agent-kinds.cjs", "../../agent-kinds/agent-kinds.cjs"]) {
+    try { return require(p); } catch (e) { if (e.code !== "MODULE_NOT_FOUND") throw e; }
+  }
+  throw new Error("agent-kinds.cjs not found");
+})();
 
 const HC_TIMEOUT_MS = 120000;
 const KEEP_PLUGIN = "effortless@effortless"; // the one plugin a leader keeps (its effort handling), as herdr-team.sh does
@@ -33,14 +40,20 @@ const cut = (s, n) => { const t = String(s ?? "").replace(/\s+/g, " ").trim(); r
 const shq = (s) => `'${String(s).replace(/'/g, `'\\''`)}'`;
 
 // The command line the hc template runs (hc hands it to `sh`). Every argument that can hold a person's words is quoted; `accountDir` null = the default account.
-function buildCommand({ model, effort, perm, accountDir, settingsFile, session }) {
-  const parts = [];
-  if (accountDir) parts.push("env", shq(`CLAUDE_CONFIG_DIR=${accountDir}`));
-  parts.push("claude", "--model", shq(model), "--effort", shq(effort));
-  if (perm) parts.push("--permission-mode", shq(perm));
-  if (settingsFile) parts.push("--settings", shq(settingsFile));
-  parts.push("--name", shq(session));
-  return parts.join(" ");
+// The account folder and the session settings file are Claude's only; another program gets neither.
+function buildCommand({ program = "claude", model, effort, perm, accountDir, settingsFile, session }) {
+  const k = K.kindOf(program);
+  const argv = K.launchArgv(k.id, { model, effort, perm, name: session, settingsFile: k.id === "claude" ? settingsFile : null });
+  const env = k.id === "claude" && accountDir ? ["env", shq(`${k.accountEnv}=${accountDir}`)] : [];
+  return [...env, argv[0], ...argv.slice(1).map((a) => (/^--?[A-Za-z][A-Za-z0-9-]*$/.test(a) ? a : shq(a)))].join(" ");
+}
+// Which program a template starts and with what: the template's own program and values, else agent-cli.json `worker` (its model / effort / perm
+// replace the template's Claude values when that program is not Claude). -> {program, model, effort, perm}
+function launchChoice(template, plan, worker) {
+  if (template.program) return { program: template.program, model: plan.model, effort: plan.effort, perm: plan.perm };
+  const w = worker || CLI.effectiveRole("worker", {});
+  if (w.program === "claude") return { program: "claude", model: plan.model, effort: plan.effort, perm: plan.perm };
+  return { program: w.program, model: w.model, effort: w.effort, perm: w.perm || null };
 }
 
 // The --settings content that turns off every plugin of the user's settings except effortless: {enabledPlugins: {key: false, ...}}, or null when there is nothing to turn off
@@ -196,9 +209,11 @@ function launchUnsafe(input, opts) {
       .map((t) => t.name);
   }
 
-  // The account.
+  const worker = template.program ? null : (opts.worker || CLI.choice("worker", dir));
+  const claude = (template.program || worker.program) === "claude";
+  // The account (Claude only).
   let accountDir = null;
-  if (template.account) {
+  if (claude && template.account) {
     accountDir = accountDirOf(dir, template.account);
     if (!accountDir) return fail(`계정 '${template.account}'을(를) 찾을 수 없습니다`);
   }
@@ -206,10 +221,11 @@ function launchUnsafe(input, opts) {
   const plan = A.launchPlan({ template, task, channel: { ...channel, id: str(channel.id), space }, taken, accountDir, leaderRule });
   if (plan.error) return fail(plan.error);
 
-  // Plugins off and the usage writer as the status line (session-only settings; the user's settings file is only read).
-  const userText = readText(path.join(accountDir || path.join(home, ".claude"), "settings.json"));
+  const pick = launchChoice(template, plan, worker);
+  // Plugins off and the usage writer as the status line (Claude only: session-only settings; the user's settings file is only read).
+  const userText = claude ? readText(path.join(accountDir || path.join(home, ".claude"), "settings.json")) : null;
   const off = pluginOffSettings(userText);
-  const writer = opts.usageWriter !== undefined ? opts.usageWriter : (fs.existsSync(USAGE_WRITER) ? USAGE_WRITER : null);
+  const writer = !claude ? null : opts.usageWriter !== undefined ? opts.usageWriter : (fs.existsSync(USAGE_WRITER) ? USAGE_WRITER : null);
   const chainFile = path.join(dir, SETTINGS_DIR, `chain-${accountDir ? crypto.createHash("sha1").update(accountDir).digest("hex").slice(0, 12) : "default"}.json`);
   const usage = usageStatusLine(userText, writer, chainFile);
   if (usage?.original && !A.writeJsonAtomic(chainFile, { original: usage.original })) return fail("플러그인 설정 파일을 쓰지 못했습니다. 폴더 권한을 확인하세요.");
@@ -220,7 +236,7 @@ function launchUnsafe(input, opts) {
     if (!settingsFile) return fail("플러그인 설정 파일을 쓰지 못했습니다. 폴더 권한을 확인하세요.");
   }
 
-  const command = buildCommand({ model: plan.model, effort: plan.effort, perm: plan.perm, accountDir, settingsFile, session: `리더 · ${template.title || template.name}` });
+  const command = buildCommand({ ...pick, accountDir, settingsFile, session: `리더 · ${template.title || template.name}` });
   const written = writeHcTemplate(templatesDir(env, home), template.name, A.hcTemplateText(template, command, leaderRule), s.store.templates.map((t) => t.name));
   if (!written) return fail("hc 템플릿 파일을 쓰지 못했습니다. 폴더 권한을 확인하세요.");
 
@@ -246,4 +262,4 @@ if (require.main === module) {
   process.stdout.write(`${JSON.stringify(out)}\n`);
 }
 
-module.exports = { shq, buildCommand, pluginOffSettings, usageStatusLine, USAGE_WRITER, settingsFileName, parseRunOutput, runArgs, staleTemplateFiles, templatesDir, accountDirOf, launch, runCommand, FIRST_MESSAGE_HINT, KEEP_PLUGIN };
+module.exports = { shq, buildCommand, launchChoice, pluginOffSettings, usageStatusLine, USAGE_WRITER, settingsFileName, parseRunOutput, runArgs, staleTemplateFiles, templatesDir, accountDirOf, launch, runCommand, FIRST_MESSAGE_HINT, KEEP_PLUGIN };
