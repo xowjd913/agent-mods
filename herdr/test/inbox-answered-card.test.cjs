@@ -57,13 +57,14 @@ test("a line sent before the report, or one that failed to reach the PO, does no
   assert.equal(card(tlOf([rec("lead-a", "decision", 1)], [desk("lead-a", 5, { status: "failed" })], 1), 1).waiting, "decision");
 });
 
-test("a verify card is closed the same way; a chat line naming the leader (tos) and a PO-forwarded line count too", () => {
+test("a verify card is closed the same way; a chat line naming the leader (tos) or a PO-forwarded line does not", () => {
   assert.equal(card(tlOf([rec("lead-a", "verify", 1)], [desk("lead-a", 5, { kind: "verify" })], 1, "verify"), 1).waiting, undefined);
-  assert.equal(card(tlOf([rec("lead-a", "decision", 1)], [desk("lead-b", 5, { kind: "chat", tos: ["lead-b", "lead-a"] })], 1), 1).waiting, undefined);
+  assert.equal(card(tlOf([rec("lead-a", "decision", 1)], [desk("lead-b", 5, { kind: "choice", tos: ["lead-b", "lead-a"] })], 1), 1).waiting, undefined);
+  assert.equal(card(tlOf([rec("lead-a", "decision", 1)], [desk("lead-b", 5, { kind: "chat", tos: ["lead-b", "lead-a"] })], 1), 1).waiting, "decision");
   const leaders = [{ s: I.summarize("lead-a", jsonl(rec("lead-a", "decision", 1))), owner: "demo" }];
   const says = I.parsePoLines([JSON.stringify({ ts: T(3), kind: "me", text: "1안으로", src: "hook", pid: "p3" }), JSON.stringify({ ts: T(4), kind: "fwd", to: "lead-a", pid: "p3" })].join("\n"));
   const tl = I.timeline("demo", leaders, says, [], [{ leader: "lead-a", ts: T(1), kind: "decision" }], NOW);
-  assert.equal(card(tl, 1).waiting, undefined);
+  assert.equal(card(tl, 1).waiting, "decision");
 });
 
 test("the made-up waiting entry (a label with no report) keeps waiting", () => {
@@ -73,7 +74,7 @@ test("the made-up waiting entry (a label with no report) keeps waiting", () => {
 });
 
 test("waitAnswered: pure rule", () => {
-  const lines = [{ ms: 10, to: "lead-a" }];
+  const lines = [{ ms: 10, to: "lead-a", kind: "answer" }];
   assert.equal(I.waitAnswered("lead-a", 5, lines), true);
   assert.equal(I.waitAnswered("lead-a", 10, lines), false);
   assert.equal(I.waitAnswered("lead-b", 5, lines), false);
@@ -91,4 +92,13 @@ test("Agents panel: channelLeaders shows a leader whose report the person answer
   assert.equal(mk([desk("lead-a", 5)])[0].waiting, "");
   assert.equal(mk([desk("lead-b", 5)])[0].waiting, "decision");
   assert.equal(mk([desk("lead-a", 0)])[0].waiting, "decision"); // an older line
+});
+
+test("#377: a chat line to the leader does not answer the card; a button answer does", () => {
+  const chat = [desk("lead-a", 5, { kind: "chat" })];
+  const tl = tlOf([rec("lead-a", "decision", 1)], chat, 1);
+  assert.equal(card(tl, 1).waiting, "decision");
+  assert.equal(I.msgStatus(thread(tl, chat)), "decision");
+  assert.equal(I.waitAnswered("lead-a", ms(1), chat), false);
+  assert.equal(I.waitAnswered("lead-a", ms(1), [desk("lead-a", 5, { kind: "choice" })]), true);
 });
