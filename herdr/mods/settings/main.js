@@ -5,19 +5,20 @@
 // 고른 값은 herdr 공유 값(settings.uiFontSize, Herdr가 저장한다)에 올려 inbox가 다시 시작하지 않아도 따른다. Claude 계정(#123)은 `계정` 칸(gh-accounts)에 들어 있다.
 // `규칙` 칸(#126)은 리더·중재자 규칙 / 규칙 없음 중 하나를 고르고 이름 규칙 몇 가지를 고친다. 쓰기는 모두 같은 폴더의 rules.cjs(node)가 하고
 // (프로필 파일을 inbox의 loadProfile로 검사한 뒤 백업하고 한 번에 바꾼다), 이 창은 herdr `exec`로 부르기만 한다.
+// `에이전트 CLI` 칸은 코디네이터와 스레드(워커)가 쓸 CLI(Claude·Codex·Gemini)와 모델·노력·권한을 고른다. 읽기·쓰기는 agent-cli.cjs(node)가 하고 이 창은 exec로 부르기만 한다.
 // `리소스 모니터` 칸(#214)은 상태 줄 resource-monitor의 갱신 간격(5·10·30·60초, 기본 10초)을 공유 값(settings.resourceRefreshSec)에 올린다.
 // 설치·제거는 `모드` 칸에서 한다. `갱신` 칸은 같은 폴더의 update.cjs를 떼어 놓고(detached) 돌려 규칙·모드·폰 앱·코디네이터를 한 번에 최신으로 맞춘다.
 // `모드` 칸은 설치기(install.sh, Windows는 install.ps1)를 herdr `exec`로 돌려 설치·제거한다(기본 모드는 제거하지 않는다).
 // 원격 설치기는 임시 파일로 받아 돌리고, 기록된 브랜치를 못 받으면 main에서 돌린다(#238). HEAD는 저장소 기본 브랜치다(#372). 다른 모드가 쓰는 모드는 쓰는 모드까지 함께 지운다.
 import { View, div, svg } from "gpui-kit";
-import { v_flex, h_flex, InputState, Input } from "gpui-base";
+import { v_flex, h_flex, InputState, Input, Popover } from "gpui-base";
 import { theme, props, openOverlay, closeOverlay, setShared, appHome, readTextFile, exec, window, shared, settings } from "herdr";
 
 // settings-window:begin
 // 설정 창의 모양. tabs-mine/main.js와 settings/main.js에 이 블록을 그대로 복사해 둔다(모드끼리 파일을 불러올 수 없다. 테스트가 둘이 같은지 본다).
 // 칸을 바꾸면 SETTINGS_BODY와 settings/main.js의 SECTIONS를 함께 고친다.
 const SETTINGS_SHARED = "settings.section"; // 마지막으로 본 칸. 버튼으로 다시 열면 그 칸으로 연다
-const SETTINGS_BODY = { accounts: { mod: "gh-accounts" }, update: { mod: "settings", props: { part: "update" } }, mods: { mod: "settings", props: { part: "mods" } }, rules: { mod: "settings", props: { part: "rules" } }, fontsize: { mod: "settings", props: { part: "fontsize" } }, resources: { mod: "settings", props: { part: "resources" } } };
+const SETTINGS_BODY = { accounts: { mod: "gh-accounts" }, update: { mod: "settings", props: { part: "update" } }, mods: { mod: "settings", props: { part: "mods" } }, rules: { mod: "settings", props: { part: "rules" } }, fontsize: { mod: "settings", props: { part: "fontsize" } }, agentcli: { mod: "settings", props: { part: "agentcli" } }, resources: { mod: "settings", props: { part: "resources" } } };
 const settingsWindow = (section) => {
   const id = SETTINGS_BODY[section] ? section : "accounts"; // 옛 이름(github)이 기억돼 있어도 계정 칸으로 간다
   return { kind: "window", key: "settings", width: 900, height: 720, layout: { id: "settings", type: "column", children: [
@@ -43,6 +44,7 @@ const SECTIONS = [
   { id: "update", label: "갱신", hint: "규칙·스킬·훅, 모드, 폰 앱, 코디네이터를 버튼 하나로 최신으로" },
   { id: "mods", label: "모드", hint: "설치된 모드를 설치·제거" },
   { id: "rules", label: "규칙", hint: "워커·코디네이터 이름 규칙 고르기" },
+  { id: "agentcli", label: "에이전트 CLI", hint: "코디네이터와 스레드(워커)가 쓸 Claude·Codex·Gemini와 모델·노력·권한" },
   { id: "fontsize", label: "대화 글자 크기", hint: "대화 글자를 Herdr 크기에 맞추거나 따로 정하기" },
   { id: "resources", label: "리소스 모니터", hint: "아래 상태 줄 CPU·메모리 표시의 갱신 간격" },
 ];
@@ -213,6 +215,14 @@ const fontScale = (st, override) => {
   const n = Number(st?.font_size);
   return Number.isFinite(n) && n > 0 ? Math.min(2.5, Math.max(0.6, n / FONT_BASE)) : 1;
 };
+// 에이전트 CLI 칸. 두 역할(agent-cli.cjs ROLES)과, 고른 CLI에 없는 기능을 알리는 말(agent-kinds.cjs caps의 키).
+const CLI_ROLES = [
+  { id: "coordinator", label: "코디네이터", hint: "채널의 코디네이터 터미널을 새로 켜거나 다시 시작할 때 씁니다" },
+  { id: "worker", label: "스레드(워커)", hint: "템플릿에 프로그램이 없는 워커가 씁니다. 코디네이터 스킬도 이 값을 읽어 워커 CLI를 고릅니다" },
+];
+const CLI_LACKS = [["remoteControl", "원격 조작(Remote Control)"], ["cost", "비용 표시"], ["usage", "사용률 표시"], ["subagents", "서브에이전트 표시"], ["images", "이미지 첨부"]];
+const cliLacks = (caps) => CLI_LACKS.filter(([k]) => caps && caps[k] === false).map(([, w]) => w);
+const ICON = (name) => `mods/workspace-chrome/${name}.svg`;
 // 리소스 모니터 칸. resource-monitor의 REFRESH_KEY·REFRESH_CHOICES·기본값과 같다(테스트가 둘이 같은지 본다).
 const REFRESH_KEY = "settings.resourceRefreshSec";
 const REFRESH_CHOICES = [5, 10, 30, 60];
@@ -282,6 +292,14 @@ export default class Settings extends View {
       this.loadRules(cx);
     }
     if (this.part === "mods" || this.part === "resources") this.load(cx);
+    if (this.part === "agentcli") {
+      this.cli = null; // agent-cli.cjs get의 답(읽기 전 null)
+      this.cliKinds = null; // agent-cli.cjs kinds의 답
+      this.cliNote = null; // { ok, text }
+      this.cliRunning = false;
+      this.dd = null; // 열린 드롭다운 id
+      this.loadCli(cx);
+    }
     if (this.part === "update") {
       this.up = null; // update.cjs show의 답(읽기 전 null)
       this.upNote = null; // { ok, text }
@@ -614,6 +632,116 @@ export default class Settings extends View {
       .when(Boolean(note), (el) => el.child(note));
   }
 
+  // ---- 에이전트 CLI 칸 ----
+  // agent-cli.cjs를 돌려 마지막 줄의 JSON을 돌려준다. settings 폴더의 사본(설치기가 함께 복사)을 먼저, 없으면 inbox의 것을 쓴다.
+  async runCli(args) {
+    const home = String(appHome() ?? "");
+    let why = "";
+    for (const dir of ["settings", "inbox"]) {
+      try {
+        const r = await exec("node", [`${home}/mods/${dir}/agent-cli.cjs`, ...args], { timeout: 20000 });
+        const out = JSON.parse(String(r?.stdout ?? "").trim().split("\n").pop());
+        if (out && typeof out === "object") return out;
+      } catch (e) { why = String(e?.message ?? e).slice(0, 120); }
+    }
+    return { ok: false, error: `에이전트 CLI 도우미(agent-cli.cjs)를 돌리지 못했습니다(node와 settings 모드 설치를 확인하세요)${why ? `: ${why}` : ""}` };
+  }
+
+  loadCli(cx) {
+    Promise.all([this.runCli(["get"]), this.runCli(["kinds"])]).then(([g, k]) => {
+      if (g.ok === false) this.cliNote = { ok: false, text: g.error };
+      else this.cli = g;
+      if (k.ok !== false) this.cliKinds = k;
+      cx.notify();
+    });
+  }
+
+  // 한 칸을 고르면 바로 저장한다. 프로그램을 바꾸면 도우미가 모델·노력·권한을 기본값으로 되돌린다.
+  saveCli(role, field, value, cx) {
+    if (this.cliRunning) return;
+    this.cliRunning = true;
+    this.cliNote = null;
+    cx.notify();
+    this.runCli(["set", JSON.stringify({ [role]: { [field]: value } })]).then((s) => {
+      if (s.saved) { this.cli = s; this.cliNote = { ok: true, text: "저장했습니다. 다음에 켜거나 다시 시작하는 코디네이터·워커부터 적용됩니다(이미 도는 세션은 그대로입니다)." }; }
+      else this.cliNote = { ok: false, text: `저장하지 못했습니다: ${String(s.error ?? "").slice(0, 200)}` };
+    }).finally(() => { this.cliRunning = false; cx.notify(); });
+  }
+
+  // gh-accounts·schedules와 같은 드롭다운: 트리거(현재 값 + 쉐브론) → 눌러 목록 → 고르면 닫힘.
+  dropdown(t, id, { items, value, onPick, menuW = 220, w = 150 }) {
+    const busy = this.cliRunning;
+    const open = this.dd === id && !busy;
+    const cur = items.find((i) => i.value === value);
+    const trigger = h_flex().id(`${id}-btn`).w(w).flex_none().h(26).px(8).gap(6).items_center().rounded(6).border(1)
+      .border_color(open ? t.accent : t.input).bg(t.background).text_size(12).cursor_pointer().on_mouse_down("left", stop)
+      .when(busy, (e) => e.opacity(0.5))
+      .child(div().flex_1().min_w(0).truncate().text_color(cur ? t.foreground : t.dim).child(cur ? cur.label : String(value || "")))
+      .child(svg(ICON("chevron-down")).size(11).flex_none().text_color(t.dim));
+    const rows = items.map((it, i) => {
+      const on = it.value === value;
+      return h_flex().id(`${id}-i${i}`).flex_none().min_h(28).px(8).gap(8).items_center().rounded(5).cursor_pointer()
+        .text_size(12.5).text_color(t.foreground).hover((s) => s.bg(t.hover)).when(on, (e) => e.bg(t.selected)).on_mouse_down("left", stop)
+        .on_click((_e, cx) => { this.dd = null; if (it.value !== value) onPick(it.value, cx); else cx.notify(); })
+        .child(div().w(14).flex_none().flex().items_center().when(on, (e) => e.child(svg(ICON("check")).size(12))))
+        .child(div().flex_1().min_w(0).truncate().child(it.label))
+        .when(Boolean(it.hint), (e) => e.child(div().flex_none().text_size(11).text_color(t.dim).child(it.hint)));
+    });
+    const content = v_flex().id(`${id}-menu`).w(menuW).max_h(320).overflow_y_scrollbar().p(4).gap(1).rounded(8).border(1).border_color(t.border)
+      .bg(t.popover ?? t.raised).shadow_lg().children(rows);
+    return Popover.new(`${id}-pop`).anchor("top_right").open(open)
+      .on_open_change((o, cx) => { if (busy) return; this.dd = o ? id : this.dd === id ? null : this.dd; cx.notify(); })
+      .trigger(trigger).content(content);
+  }
+
+  // 한 역할의 줄: 프로그램·모델·노력(그 CLI에 없으면 숨김)·권한 드롭다운과, 고른 CLI에 없는 기능 한 줄.
+  cliRow(t, role) {
+    const saved = this.cli?.store?.[role.id] ?? {};
+    const eff = this.cli?.effective?.[role.id] ?? {};
+    const kinds = this.cliKinds?.kinds ?? [];
+    const kind = kinds.find((k) => k.id === eff.program) ?? null;
+    const pick = (field) => (v, cx) => this.saveCli(role.id, field, v, cx);
+    const dflt = (v) => (v ? `기본 (${v})` : "기본");
+    const programs = kinds.map((k) => ({ value: k.id, label: k.label, hint: k.assumed?.length ? "추정 포함" : "" }));
+    const models = [{ value: "", label: dflt(saved.model ? "" : eff.model) },
+      ...(kind?.models ?? []).map((m) => ({ value: m, label: kind?.modelNames?.[m] ?? m, hint: kind?.modelNames?.[m] && kind.modelNames[m] !== m ? m : "" }))];
+    if (saved.model && !models.some((m) => m.value === saved.model)) models.push({ value: saved.model, label: saved.model, hint: "지금 값" });
+    const efforts = [{ value: "", label: dflt(saved.effort ? "" : eff.effort) }, ...(kind?.efforts ?? []).map((e) => ({ value: e, label: e }))];
+    const perms = [{ value: "", label: "기본 (플래그 없음)" }, ...(kind?.permModes ?? []).map((p) => ({ value: p, label: p, hint: p === kind.autoPerm ? "자동 승인" : "" }))];
+    const field = (label, el) => v_flex().gap(3).child(div().text_size(11).text_color(t.muted).child(label)).child(el);
+    const lacks = cliLacks(kind?.caps);
+    return v_flex().id(`cli-${role.id}`).ml(14).mr(INSET_R).mb(8).px(10).py(8).gap(6).rounded(6).bg(t.chrome).border_1().border_color(t.border)
+      .child(h_flex().gap(8).items_center()
+        .child(div().text_size(13).font_semibold().text_color(t.foreground).child(role.label))
+        .child(div().text_size(11).text_color(t.dim).child(role.hint)))
+      .child(h_flex().gap(10).items_end().flex_wrap()
+        .child(field("프로그램", this.dropdown(t, `cli-${role.id}-program`, { items: programs, value: eff.program, onPick: pick("program"), w: 120 })))
+        .child(field("모델", this.dropdown(t, `cli-${role.id}-model`, { items: models, value: saved.model ?? "", onPick: pick("model"), w: 170, menuW: 260 })))
+        .when(Boolean(kind?.efforts?.length), (el) => el.child(field("노력", this.dropdown(t, `cli-${role.id}-effort`, { items: efforts, value: saved.effort ?? "", onPick: pick("effort"), w: 120 }))))
+        .child(field("권한", this.dropdown(t, `cli-${role.id}-perm`, { items: perms, value: saved.perm ?? "", onPick: pick("perm"), w: 150 }))))
+      .when(lacks.length > 0, (el) => el.child(div().text_size(11).text_color(t.dim).child(`${kind?.label ?? ""}: ${lacks.join(", ")} 없음`)));
+  }
+
+  agentCliBody(t) {
+    const head = h_flex().h(38).px(14).flex_none().items_center().gap(8)
+      .child(div().text_size(15).font_semibold().text_color(t.foreground).child("에이전트 CLI"))
+      .child(div().id("cli-refresh").p(3).rounded(5).text_color(t.dim).hover((s) => s.bg(t.hover).text_color(t.foreground)).on_mouse_down("left", stop)
+        .on_click((_e, cx) => { this.cli = null; this.loadCli(cx); cx.notify(); }).tooltip("새로고침").child(div().text_size(14).child("↻")));
+    const intro = div().pl(14).pr(INSET_R).pb(8).text_size(12).text_color(t.dim)
+      .child("코디네이터와 스레드(워커)를 어느 CLI(Claude Code·Codex CLI·Gemini CLI)로 띄울지 고릅니다. 고르면 바로 저장되고(agent-cli.json), 다음에 켜거나 다시 시작하는 세션부터 따릅니다.");
+    const note = this.cliNote ? div().pl(14).pr(INSET_R).pb(8).text_size(11).text_color(this.cliNote.ok ? t.working : t.blocked).child(this.cliNote.text) : null;
+    if (!this.cli || !this.cliKinds) {
+      return v_flex().size_full().min_h(0).bg(t.chrome).text_size(13).child(head).child(intro)
+        .child(div().pl(14).pr(INSET_R).text_size(12).text_color(this.cliNote ? t.blocked : t.muted).child(this.cliNote?.text ?? "설정을 읽는 중…"));
+    }
+    const file = div().pl(14).pr(INSET_R).pb(8).text_size(11).text_color(t.muted).child(`설정 파일: ${this.cli.file} · ${this.cli.exists ? "있음" : "없음(모두 Claude 기본값)"}`);
+    const assumed = div().pl(14).pr(INSET_R).pb(8).text_size(11).text_color(t.dim)
+      .child("Codex·Gemini의 일부 값(종료 명령, 스킬 줄, 자동 승인 플래그 등)은 추정(실측 전)입니다. 목록은 docs/multi-agent.md에 있습니다.");
+    return v_flex().size_full().min_h(0).bg(t.chrome).text_size(13).child(head)
+      .child(v_flex().id("cli-scroll").flex_1().min_h(0).overflow_y_scrollbar().mode("always")
+        .child(intro).child(file).children(CLI_ROLES.map((r) => this.cliRow(t, r))).when(Boolean(note), (el) => el.child(note)).child(assumed));
+  }
+
   // 대화 글자 크기 칸: Herdr 글자 크기를 따르거나(기본) 10~24px로 정한다. 값은 공유 값(FONT_KEY)이 쥐고 있어 이 창은 상태를 따로 두지 않는다.
   fontBody(t) {
     const st = (() => { try { return settings(); } catch { return null; } })();
@@ -819,6 +947,7 @@ export default class Settings extends View {
     if (this.part === "pad") return div().size_full().bg(t.chrome);
     if (this.part === "rules") return this.rulesBody(t);
     if (this.part === "fontsize") return this.fontBody(t);
+    if (this.part === "agentcli") return this.agentCliBody(t);
     if (this.part === "resources") return this.resourcesBody(t);
     if (this.part === "update") return this.updateBody(t);
     return this.modsBody(t);

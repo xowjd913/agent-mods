@@ -30,9 +30,10 @@
 | `title` | 선택. 화면에 보일 이름. 앞뒤 공백을 자르고, 제어문자·bidi 문자를 공백으로 바꾼 한 줄, 0~40자. 비면 키를 뺍니다. |
 | `role` | 필수. 이 에이전트가 하는 일. 한 줄로 합친 1~200자. |
 | `model` | 필수. `/^[a-z0-9][a-z0-9.\-\[\]]{1,60}$/` (예: `sonnet`, `opus[1m]`, `claude-opus-5-5`). 실제로 있는 모델인지는 확인하지 않습니다. |
-| `effort` | 필수. `low`, `medium`, `high`, `xhigh`, `max` 중 하나. |
+| `program` | 선택. 리더를 띄울 CLI: `claude`, `codex`, `gemini`(agent-kinds.cjs의 id). 없으면 `agent-cli.json`의 `worker.program`(없으면 `claude`)을 따릅니다([inbox 계약 §16](inbox-contract.md#16-에이전트-cli-선택-agent-clijson)). |
+| `effort` | 필수(Gemini처럼 노력 설정이 없는 `program`이면 선택). `low`, `medium`, `high`, `xhigh`, `max` 중 하나이고, `program`이 Codex면 `max`는 거절합니다. |
 | `account` | Claude 계정 id(`/^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/`) 또는 `null`(기본 계정). 만들 때 빼면 `null`입니다. 그 id의 폴더는 이 모듈이 찾지 않고, 실행하는 쪽이 `accountDir`로 넘깁니다. |
-| `perm` | 선택. `default`, `acceptEdits`, `plan`, `auto` 중 하나(herdr-team.sh와 같은 목록). 그 밖의 값은 거절합니다. |
+| `perm` | 선택. Claude는 `default`, `acceptEdits`, `plan`, `auto` 중 하나(herdr-team.sh와 같은 목록), Codex는 `default`, `auto`, Gemini는 `default`, `auto_edit`, `yolo`, `plan` 중 하나. 그 밖의 값은 거절합니다. |
 | `created` | ISO 시각 문자열. 만들 때 정하고 고쳐도 바뀌지 않습니다. |
 
 ### 1.2 이름 공간
@@ -107,7 +108,10 @@ node agent-launch.cjs launch '<json>'
 2. 계정: `account`가 null이면 기본 계정(`CLAUDE_CONFIG_DIR` 없음). 아니면 `<받은편지함 폴더>/claude-accounts.json`의 `dir`을 씁니다. 없으면 "계정 '<id>'을(를) 찾을 수 없습니다".
 3. 플러그인 끄기: `<계정 폴더 또는 ~/.claude>/settings.json`의 `enabledPlugins`에서 `effortless@effortless`만 빼고 모두 `false`로 한 `{enabledPlugins}`를 `<받은편지함 폴더>/agent-launch/settings-<내용 해시 12자>.json`(파일 0600, 폴더 0700)에 쓰고 `--settings`로 넘깁니다. 설정 파일이 없거나 읽을 수 없거나 깨졌거나 끌 것이 없고 아래 기록기도 넣지 않으면 `--settings`를 붙이지 않습니다(사용자 설정은 읽기만 합니다).
    - 사용률 기록기(#341): `usage-status`의 `usage-writer.cjs`가 인박스 옆(`<herdr 폴더>/mods/usage-status/`)에 설치돼 있으면 같은 파일에 `statusLine: {type: "command", command: "node \"<기록기>\""}`도 넣습니다. 리더는 사용률을 쓰는 model-badge 플러그인이 꺼진 채 시작하므로, 이것이 없으면 리더만 일하는 동안 인박스 사용률이 멈춥니다. 사용자 설정에 자기 상태 줄이 있으면 `{original: <그 statusLine>}`을 `agent-launch/chain-<default 또는 계정 폴더 해시 12자>.json`에 쓰고 `--chain "<그 파일>"`을 붙여 그 상태 줄도 그대로 돌립니다. 사용자 상태 줄이 이미 기록기를 돌리면 넣지 않습니다.
-4. 명령: `[env CLAUDE_CONFIG_DIR=<폴더>] claude --model <m> --effort <e> [--permission-mode <p>] [--settings <파일>] --name '리더 · <제목 또는 이름>'`. 모든 인자를 작은따옴표로 감쌉니다(`'`는 `'\''`).
+4. 명령: `[env CLAUDE_CONFIG_DIR=<폴더>] claude --model <m> --effort <e> [--permission-mode <p>] [--settings <파일>] --name '리더 · <제목 또는 이름>'`. 플래그 이름을 뺀 모든 인자를 작은따옴표로 감쌉니다(`'`는 `'\''`). 명령은 agent-kinds.cjs `launchArgv`로 만듭니다.
+   - **CLI 고르기**: 템플릿에 `program`이 있으면 그 CLI와 템플릿의 `model`·`effort`·`perm`을 씁니다. 없으면 `agent-cli.json`의 `worker`를 따르고, 그 값이 Claude가 아니면 템플릿의 Claude 값 대신 `worker`의 `model`·`effort`·`perm`을 씁니다(빈 값은 플래그 없음).
+   - Codex: `codex [-m <m>] [-c model_reasoning_effort=<e>] [--approve-for-me]`, Gemini: `gemini [-m <m>] [--approval-mode <p>]`. 둘 다 `--name`이 없습니다.
+   - 계정 폴더(`CLAUDE_CONFIG_DIR`), 위 3의 플러그인 끄기·사용률 기록기(`--settings`)는 Claude만 합니다. 다른 CLI에서는 템플릿의 `account`를 쓰지 않습니다.
 5. hc 템플릿 파일 `<hc 템플릿 폴더>/agent-<이름>.md`를 `hcTemplateText`로 씁니다(임시 파일 + 이름 바꾸기, 0600). hc 템플릿 폴더는 `HC_TEMPLATES_DIR`, 없으면 `$XDG_CONFIG_HOME/herdr-core/templates`, 없으면 `~/.config/herdr-core/templates`. 같은 때에 `agent-<이름>.md` 꼴이고 `description`에 표식(`agent-mods template @`)이 있으며 이름이 저장소에 더는 없는 파일만 지웁니다. 다른 파일은 건드리지 않습니다.
 6. `hc run --bg --json --no-parent --name lead-<이름> --cwd <cwd> --label role=leader [--label herdr.space=<space>] --label channel=<채널 id> --label template=<템플릿 id> agent-<이름> "<taskText>"`. hc 실행 파일은 `HC_BIN`, 없으면 `hc`. 셸을 거치지 않고(인자 배열) 제한 시간은 약 120초. 실패하면 종료 코드와 잘라 낸 stderr를 담은 한국어 오류를 돌려줍니다.
 

@@ -1,7 +1,7 @@
 // Agent templates (#224): the data behind the Agents screen and `@template` in a channel. No screen and no launching here: pure rules, one file on disk,
 // and a pure launch plan the desk later carries out. The format is documented in docs/agent-templates.md.
 //   <inbox dir>/agents.json = {v: 1, templates: [...]}   (0600, folder 0700; the inbox dir is HERDR_INBOX_DIR or ~/.herdr-inbox)
-//   template = {id: "tpl-<8 hex>", name, title?, role, model, effort, account, perm?, created}
+//   template = {id: "tpl-<8 hex>", name, title?, role, program?, model, effort, account, perm?, created}   (program: an agent-kinds.cjs id, absent = agent-cli.json worker)
 // `name` is the @handle (also the @ namespace of the live leaders), and `lead-` is never allowed (a live leader is called lead-<something>).
 // Reads never throw and never rewrite the file; only a missing file (ENOENT) is "no agents yet", an unreadable or broken one is {ok: false, error} and every writer refuses to
 // overwrite it. Writers take a lock file (O_EXCL), re-read inside the lock, then replace the file with tmp + rename; unknown entry fields and top-level keys are kept.
@@ -11,6 +11,12 @@ const crypto = require("crypto");
 const fs = require("fs");
 const os = require("os");
 const path = require("path");
+const K = (() => {
+  for (const p of ["./agent-kinds.cjs", "../../agent-kinds/agent-kinds.cjs"]) {
+    try { return require(p); } catch (e) { if (e.code !== "MODULE_NOT_FOUND") throw e; }
+  }
+  throw new Error("agent-kinds.cjs not found");
+})();
 
 const PRIVATE_RULE = Object.freeze({ kind: "private" });
 const FILE = "agents.json";
@@ -24,7 +30,9 @@ const TITLE_MAX = 40;
 const ROLE_MAX = 200;
 const MODEL_RE = /^[a-z0-9][a-z0-9.\-[\]]{1,60}$/;
 const EFFORTS = ["low", "medium", "high", "xhigh", "max"];
-const PERMS = ["default", "acceptEdits", "plan", "auto"]; // the same allow-list as herdr-team.sh
+const PERMS = ["default", "acceptEdits", "plan", "auto"]; // Claude's: the same allow-list as herdr-team.sh
+const permsOf = (program) => (!program || program === "claude" ? PERMS : K.kindOf(program).permModes);
+const ALL_PERMS = [...new Set(K.IDS.flatMap((id) => permsOf(id)))];
 const ACCOUNT_RE = /^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/;
 const CHOICES_MAX = 20;
 const SESSION_TASK_MAX = 30;
@@ -115,6 +123,7 @@ function ruleModel(v) {
 }
 function ruleEffort(v) {
   const s = String(v ?? "").trim();
+  if (!s) return { value: null };
   return EFFORTS.includes(s) ? { value: s } : { error: `노력(effort)은 ${EFFORTS.join(", ")} 중 하나여야 합니다` };
 }
 function ruleAccount(v) {
@@ -124,8 +133,21 @@ function ruleAccount(v) {
 }
 function rulePerm(v) {
   if (v === null || v === undefined || v === "") return { value: null };
-  return PERMS.includes(v) ? { value: v } : { error: `권한(perm)은 ${PERMS.join(", ")} 중 하나여야 합니다` };
+  return ALL_PERMS.includes(v) ? { value: v } : { error: `권한(perm)은 ${PERMS.join(", ")} 중 하나여야 합니다` };
 }
+function ruleProgram(v) {
+  if (v === null || v === undefined || v === "") return { value: null };
+  return K.isKind(v) ? { value: v } : { error: `프로그램(program)은 ${K.IDS.join(", ")} 중 하나여야 합니다` };
+}
+// The checks that need two fields: perm and effort must fit the template's program. "" = fine.
+function programFit(t) {
+  const k = K.kindOf(t.program || "claude");
+  if (t.perm && !permsOf(t.program).includes(t.perm)) return `권한(perm)은 ${k.label}에서 ${permsOf(t.program).join(", ")} 중 하나여야 합니다`;
+  if (t.effort && k.efforts.length && !k.efforts.includes(t.effort)) return `노력(effort)은 ${k.label}에서 ${k.efforts.join(", ")} 중 하나여야 합니다`;
+  return "";
+}
+// Fields a template must have: effort only when its program has an effort setting (Gemini has none).
+const requiredOf = (t) => ["name", "role", "model", ...(K.kindOf(t.program || "claude").efforts.length ? ["effort"] : [])];
 const isoOk = (v) => typeof v === "string" && v.length <= 40 && Number.isFinite(Date.parse(v));
 const newId = (prefix, taken) => {
   for (;;) { const id = `${prefix}-${crypto.randomBytes(4).toString("hex")}`; if (!taken.some((x) => x.id === id)) return id; }
@@ -142,7 +164,7 @@ function applyRules(input, rules) {
   }
   return { value: out };
 }
-const TEMPLATE_RULES = [["name", ruleName], ["title", ruleTitle, true], ["role", ruleRole], ["model", ruleModel], ["effort", ruleEffort], ["account", ruleAccount], ["perm", rulePerm, true]];
+const TEMPLATE_RULES = [["name", ruleName], ["title", ruleTitle, true], ["role", ruleRole], ["program", ruleProgram, true], ["model", ruleModel], ["effort", ruleEffort, true], ["account", ruleAccount], ["perm", rulePerm, true]];
 const dropUndefined = (o) => Object.fromEntries(Object.entries(o).filter(([, v]) => v !== undefined));
 
 // The handle is free when no other template has it.
@@ -162,7 +184,9 @@ function validateTemplate(input, store) {
   const r = applyRules(merged, TEMPLATE_RULES);
   if (r.error) return r;
   const next = base ? { ...base, ...r.value } : { ...r.value };
-  for (const f of ["name", "role", "model", "effort"]) if (next[f] === undefined) return { error: `${{ name: "이름(name)", role: "역할(role)", model: "모델(model)", effort: "노력(effort)" }[f]}을(를) 적어 주세요` };
+  for (const f of requiredOf(next)) if (next[f] === undefined) return { error: `${{ name: "이름(name)", role: "역할(role)", model: "모델(model)", effort: "노력(effort)" }[f]}을(를) 적어 주세요` };
+  const fit = programFit(next);
+  if (fit) return { error: fit };
   if (nameClash(st, next.name, base?.id)) return { error: `이름(name) '${next.name}'은 이미 쓰는 이름입니다` };
   const item = dropUndefined({ ...next, id: base ? base.id : newId("tpl", st.templates), created: base ? base.created : new Date().toISOString() });
   return { value: item, created: !base };
@@ -173,8 +197,10 @@ function validateTemplate(input, store) {
 function cleanTemplate(raw) {
   if (!isObj(raw) || !TPL_ID_RE.test(String(raw.id ?? "")) || !isoOk(raw.created)) return null;
   const r = applyRules({ account: null, ...raw }, TEMPLATE_RULES);
-  if (r.error || ["name", "role", "model", "effort"].some((f) => r.value[f] === undefined)) return null;
-  return dropUndefined({ ...raw, ...r.value });
+  if (r.error) return null;
+  const item = dropUndefined({ ...raw, ...r.value });
+  if (requiredOf(item).some((f) => item[f] === undefined) || programFit(item)) return null;
+  return item;
 }
 // The store of a parsed agents.json: {...unknown top keys, v: 1, templates} with only well-formed entries (a repeated id or @name keeps the first), or null
 // when the value has the wrong shape (not an object, templates not a list, a newer v). A `teams` key (an earlier draft) is dropped quietly.
@@ -316,7 +342,7 @@ function taskText(task, channel, leaderRule = PRIVATE_RULE) {
 function launchPlan(input) {
   try {
     const { template, task, channel, taken, accountDir, leaderRule } = isObj(input) ? input : {};
-    if (!isObj(template) || !template.id || !template.name || !template.role || !template.model || !template.effort) return { error: "템플릿이 올바르지 않습니다" };
+    if (!isObj(template) || !template.id || !template.name || !template.role || !template.model || requiredOf(template).some((f) => !template[f])) return { error: "템플릿이 올바르지 않습니다" };
     const what = typeof task === "string" ? task.trim() : "";
     if (!what) return { error: NO_TASK };
     if (!isObj(channel) || !channel.id) return { error: "채널을 알 수 없습니다" };
@@ -325,7 +351,8 @@ function launchPlan(input) {
       name: leaderName(template, taken),
       session: `리더 · ${template.title || template.name} · ${cutText(oneLine(what), SESSION_TASK_MAX).trimEnd()}`,
       model: template.model,
-      effort: template.effort,
+      effort: template.effort || "",
+      program: template.program || null,
       perm: template.perm || null,
       env,
       labels: { role: "leader", "herdr.space": channel.space || "", channel: channel.id, template: template.id },
