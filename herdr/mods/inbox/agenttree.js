@@ -48,6 +48,14 @@ export function agStamps(prev, terms, now) {
   return out;
 }
 
+// The channel name a hub shows: the channel its po (or `channel` label) names, unless that name is only the channel's own key (id / po), which is no name.
+export function hubChannelName(channels, po, channelId) {
+  const p = str(po), id = str(channelId);
+  const c = (Array.isArray(channels) ? channels : []).find((x) => x && !x.deleted && ((p && str(x.po) === p) || (id && str(x.id) === id)));
+  const name = str(c?.name);
+  return name && name !== str(c.id) && name !== str(c.po) ? name : "";
+}
+
 // The rows of the section, grouped by space (host index order, local spaces only), each space's roots first and their live
 // children depth-first under them (├ / └ with │ for the levels above).
 //   terms:  terminals() records; spaces: spaces() records.
