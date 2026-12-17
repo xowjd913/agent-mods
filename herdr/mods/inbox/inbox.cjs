@@ -4440,7 +4440,7 @@ function restartClaudeLine({ cwd = "", remote = false, dir = null } = {}) {
   if (!claudeCwdOk(cwd)) return "";
   const q = (s) => `'${s.replace(/'/g, "'\\''")}'`;
   const env = typeof dir === "string" && claudeCwdOk(dir) ? `CLAUDE_CONFIG_DIR=${q(dir)} ` : "";
-  return `cd ${q(cwd)} && ${env}claude --model ${MEDIATOR_MODEL} --effort ${MEDIATOR_EFFORT}${remote ? ` --remote-control ${hubWord() === "PO" ? "PO" : "coordinator"}` : ""}`;
+  return `cd ${q(cwd)} && ${env}claude --model ${MEDIATOR_MODEL} --effort ${MEDIATOR_EFFORT}${remote ? ` --remote-control ${hubWord() === "PO" ? "PO" : q(`코디네이터 · ${cwd.split(/[\\/]/).filter(Boolean).pop() ?? ""}`)}` : ""}`;
 }
 // #206: the account folder a new PO session should use, from the answer of `claude-account.cjs resolve --cwd <folder>` (its stdout): the dir only when it is exactly
 // <home>/.claude-accounts/<id> with a valid id (the same check as `herdr-team.sh spawn`), else null = the default account (also for a broken or failed answer).
@@ -4654,6 +4654,7 @@ function updateChannel(channels, id, patch = {}, seed = null, now = Date.now()) 
     if (d) next.desc = d; else delete next.desc;
   }
   if (patch.archived !== undefined) { if (patch.archived) next.archived = true; else delete next.archived; }
+  if (patch.space !== undefined) { const sp = typeof patch.space === "string" ? patch.space.trim() : ""; if (sp && !/^[A-Za-z0-9._:-]{1,80}$/.test(sp)) return { error: "스페이스 id가 올바르지 않습니다." }; next.space = sp || null; } // connects the channel to a space (null: none)
   if (patch.po !== undefined) {
     // #287: binds a started mediator (PO id) to a channel that has none. Once, never over another PO, never to an id another channel uses; the same id again is a no-op.
     const po = cleanPoId(patch.po);

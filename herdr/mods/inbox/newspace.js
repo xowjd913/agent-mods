@@ -11,12 +11,12 @@ export function newSpaceArgs(r, task = "/PO", hub = "PO") {
 }
 // #192: the same space.new args for a known folder path (an off room's folder, no picker). Null for an empty or non-absolute path.
 // #297: `task` is the 코디네이터 start line (main.js medLine: "/PO" with the private skill, else the bundled rules line).
-// `hub` names the tab ("PO" or "코디네이터"); the Remote Control session is named "PO", or "coordinator" for a coordinator.
+// `hub` names the tab ("PO" or "코디네이터"); the Remote Control session is named "PO", or "코디네이터 · <folder>" for a coordinator.
 export function reopenSpaceArgs(folder, task = "/PO", hub = "PO") {
   const path = String(folder ?? "").trim().replace(/[\\/]+$/, "");
   const name = path.split(/[\\/]/).filter(Boolean).pop();
   if (!/^(\/|[A-Za-z]:[\\/]|\\\\)/.test(path) || !name) return null; // "/x", "C:\x", "C:/x" or "\\server\x"
-  return { name, folder: path, tab: `${hub} · ${name}`, argv: ["claude", "--model", MEDIATOR_CLAUDE.model, "--effort", MEDIATOR_CLAUDE.effort, "--remote-control", hub === "PO" ? "PO" : "coordinator"], task: String(task || "/PO") };
+  return { name, folder: path, tab: `${hub} · ${name}`, argv: ["claude", "--model", MEDIATOR_CLAUDE.model, "--effort", MEDIATOR_CLAUDE.effort, "--remote-control", hub === "PO" ? "PO" : `${hub} · ${name}`], task: String(task || "/PO") };
 }
 // #206: the same args started on a Claude account: with `dir` (a folder claudeAcctDir accepted: <home>/.claude-accounts/<id>) the argv becomes
 // ["env", "CLAUDE_CONFIG_DIR=<dir>", "claude", ...]. Herdr runs argv as words under `zsh -lic '"$@"; exec "$0" -li'` (each token is one word,

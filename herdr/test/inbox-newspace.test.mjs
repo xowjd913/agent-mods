@@ -54,7 +54,7 @@ test("MEDIATOR_CLAUDE #294: 코디네이터 모델과 노력 수준이 한 곳�
 test("reopenSpaceArgs: a coordinator's tab and Remote Control name", () => {
   const a = reopenSpaceArgs("/r/app", "/coordinator", "코디네이터");
   assert.equal(a.tab, "코디네이터 · app");
-  assert.equal(a.argv[a.argv.length - 1], "coordinator");
+  assert.equal(a.argv[a.argv.length - 1], "코디네이터 · app");
   assert.equal(a.task, "/coordinator");
   assert.equal(reopenSpaceArgs("/r/app").tab, "PO · app");
 });

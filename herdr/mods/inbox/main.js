@@ -2838,7 +2838,7 @@ function restartClaudeLine({ cwd = "", remote = false, dir = null } = {}) {
   if (!claudeCwdOk(cwd)) return "";
   const q = (s) => `'${s.replace(/'/g, "'\\''")}'`;
   const env = typeof dir === "string" && claudeCwdOk(dir) ? `CLAUDE_CONFIG_DIR=${q(dir)} ` : "";
-  return `cd ${q(cwd)} && ${env}claude --model ${MEDIATOR_MODEL} --effort ${MEDIATOR_EFFORT}${remote ? ` --remote-control ${hubWord() === "PO" ? "PO" : "coordinator"}` : ""}`;
+  return `cd ${q(cwd)} && ${env}claude --model ${MEDIATOR_MODEL} --effort ${MEDIATOR_EFFORT}${remote ? ` --remote-control ${hubWord() === "PO" ? "PO" : q(`코디네이터 · ${cwd.split(/[\\/]/).filter(Boolean).pop() ?? ""}`)}` : ""}`;
 }
 // #206: the account folder a new PO session should use, from the answer of `claude-account.cjs resolve --cwd <folder>` (its stdout): the dir only when it is exactly
 // <home>/.claude-accounts/<id> with a valid id (the same check as `herdr-team.sh spawn`), else null = the default account (also for a broken or failed answer).
@@ -3204,6 +3204,7 @@ function updateChannel(channels, id, patch = {}, seed = null, now = Date.now()) 
     if (d) next.desc = d; else delete next.desc;
   }
   if (patch.archived !== undefined) { if (patch.archived) next.archived = true; else delete next.archived; }
+  if (patch.space !== undefined) { const sp = typeof patch.space === "string" ? patch.space.trim() : ""; if (sp && !/^[A-Za-z0-9._:-]{1,80}$/.test(sp)) return { error: "스페이스 id가 올바르지 않습니다." }; next.space = sp || null; } // connects the channel to a space (null: none)
   if (patch.po !== undefined) {
     // #287: binds a started mediator (PO id) to a channel that has none. Once, never over another PO, never to an id another channel uses; the same id again is a no-op.
     const po = cleanPoId(patch.po);
@@ -6039,6 +6040,8 @@ export default class Inbox extends View {
     // #226: the kind chips and the leader row above the timeline are gone (the 받은함 list keeps its own filter row): every room shows all of it
     const filter = "all", who = "";
     const choices = aliveLeaders(roomLeaders(raw, (n) => shortName(n)), terms, this.data?.leaders); // #58: the live leaders of the picked room (the header's avatars and count)
+    // A worker that has not reported yet is in no entry: its live terminal under this room's hub still counts.
+    if (pick) for (const x of terms ?? []) if (isAgentName(x?.name) && !choices.some((c) => c.id === x.name) && leaderOwner(terms, x.name, x.address) === pick) choices.push({ id: x.name, label: String(shortName(x.name) ?? x.name), waiting: false });
     this.roomLeadIds = pick ? roomLeadKey(raw) : null; // #312: the "#N" links of this room point at its leaders' repo (pillRepoNow)
     const scope = leaderEntries(raw, who); // the 1:1 view of one leader (all of the room when none): the chips work on this
     let snaps = {};
@@ -8355,7 +8358,13 @@ export default class Inbox extends View {
   chans(terms) {
     const alias = this.roomAlias(terms), m = this.chansMemo;
     if (m && m.ch === this.data?.channels && m.lead === this.data?.leaders && m.terms === terms && m.alias === alias) { setChannelRooms(m.base); return m.out; } // same inputs as the last call: one frame calls this many times
-    const base = dedupeChannels(liveChannels(cleanChannels(this.data?.channels)), alias);
+    // A channel whose space is gone follows the live space its running hub terminal is in (herdr.space label), so a re-made space reconnects by itself.
+    const liveSp = (() => { try { const a = spacesNow(); return a ? new Set(a.map((x) => String(x.id))) : null; } catch { return null; } })();
+    const base = dedupeChannels(liveChannels(cleanChannels(this.data?.channels)), alias).map((c) => {
+      if (!liveSp || !c.po || (c.space && liveSp.has(c.space))) return c;
+      const sp = poSpaceId(terms, c.po);
+      return sp && liveSp.has(sp) ? { ...c, space: sp } : c;
+    });
     setChannelRooms(base); // #226: a leader's `channel` label / report names its channel's room (set before any owner is computed)
     const out = directChannels(base, terms, this.data?.leaders, alias); // #226: a channel with no PO but live leaders is a room of its own (direct mode)
     this.chansMemo = { ch: this.data?.channels, lead: this.data?.leaders, terms, alias, base, out };
@@ -8454,7 +8463,7 @@ export default class Inbox extends View {
       .child(h_flex().flex_none().h(fz(44)).px(16).gap(8).items_center().border_b(1).border_color(t.border)
         .child(div().min_w(0).truncate().text_size(fz(13)).font_semibold().text_color(t.foreground).child(ch ? `# ${ch.name}` : "채널"))
         .child(div().flex_none().text_size(fz(10.5)).text_color(t.dim).child(space ? `스페이스 ${space.name}` : ch?.space ? "" : "스페이스 없음"))
-        .when(gone, (el) => el.child(this.tag(t, "스페이스 연결 안 됨", "dim")))
+        .when(gone || (Boolean(ch) && !ch.space && !ch.virtual), (el) => el.child(div().id("ch-space-fix").cursor_pointer().tooltip("눌러서 이 채널에 스페이스를 연결합니다").on_click((_e, c) => this.openChEdit(ch, c)).child(this.tag(t, gone ? "스페이스 연결 안 됨 · 연결하기" : "스페이스 연결하기", "dim"))))
         .when(Boolean(ch?.archived), (el) => el.child(this.tag(t, "보관함", "dim")))
         .when(Boolean(ch), (el) => el.child(div().flex_1().min_w(0)).child(this.button(t, "ch-edit", "편집", (c) => this.openChEdit(ch, c), { tip: "채널 이름과 설명을 고칩니다" })))
         .when(Boolean(ch?.archived), (el) => el.child(this.button(t, "ch-restore", "꺼내기", (c) => this.chArchive(ch, false, c), { tip: "보관함에서 꺼내 채널 목록으로 되돌립니다" }))))
@@ -8543,7 +8552,7 @@ export default class Inbox extends View {
       const on = sec === "channel" && f.sel?.id === c.id, mu = this.muted("channel", c.id);
       return this.navRow(t, {
         id: `ch-${c.id}`, on, faded: st.off || mu, icon: OWN("hash"), title: c.name, click: (cx) => this.openChannel(c, cx), badges: [...(mu ? [this.muteMark(t)] : []), ...this.navDraft(t, c), ...this.navBadges(t, st), ...this.navRemote(t, st)], ...extra,
-        sub: gone ? this.tag(t, "스페이스 연결 안 됨", "dim") : null, menu: (cx) => this.openChMenu(c, cx),
+        sub: gone ? div().id(`ch-space-fix-${c.id}`).cursor_pointer().tooltip("눌러서 이 채널에 스페이스를 연결합니다").on_click((_e, cx) => { cx.stop_propagation(); this.openChEdit(c, cx); }).child(this.tag(t, "스페이스 연결 안 됨", "dim")) : null, menu: (cx) => this.openChMenu(c, cx),
         tip: `# ${c.name}${c.desc ? `\n${c.desc}` : ""}${c.po ? ` · po=${c.po}` : " · 코디네이터 없음"}${st.remote ? " · 원격 연결 켜짐" : ""}${mu ? " · 알림 꺼짐" : ""}${gone ? " · 스페이스가 열려 있지 않습니다(기록은 그대로 있습니다)" : ""}`,
       });
     };
@@ -9752,14 +9761,14 @@ export default class Inbox extends View {
     const desc = InputState.new({ value: ch.desc ?? "", placeholder: "무엇을 하는 채널인지 한 줄로 (선택)" });
     name.on("submit", (_e, cx) => this.chSave(cx));
     desc.on("submit", (_e, cx) => this.chSave(cx));
-    this.chDlg = { mode: "edit", ch, name, desc, error: "", busy: false };
+    this.chDlg = { mode: "edit", ch, name, desc, space: String(ch.space ?? ""), error: "", busy: false };
     try { c.timer.after(50, () => { try { this.chDlg?.name.focus(); } catch {} }); } catch {}
     c.notify();
   }
   chSave(c) {
     const d = this.chDlg;
     if (!d || d.busy || d.mode !== "edit") return;
-    const patch = { name: String(d.name.value() ?? "").trim(), desc: String(d.desc.value() ?? "") };
+    const patch = { name: String(d.name.value() ?? "").trim(), desc: String(d.desc.value() ?? ""), ...(d.space !== String(d.ch.space ?? "") ? { space: d.space || null } : {}) };
     const seed = this.chSeed(d.ch); // a room's plain row may not be in the file yet: the file makes its record from this (or finds the room's record by its po)
     const pre = updateChannel(cleanChannels(this.data?.channels), d.ch.id, patch, seed);
     if (pre.error) { d.error = pre.error; c.notify(); return; }
@@ -9779,6 +9788,12 @@ export default class Inbox extends View {
       .child(field(d.name))
       .child(div().text_size(fz(11)).text_color(t.dim).child(`설명 (선택, ${CHANNEL_DESC_MAX}자까지)`))
       .child(field(d.desc))
+      .child(div().text_size(fz(11)).text_color(t.dim).child("스페이스 (코디네이터를 켤 저장소 폴더)"))
+      .child(h_flex().id("ch-dlg-spaces").gap(6).flex_wrap().children([{ id: "", name: "없음" }, ...(this.liveSpaces() ?? [])].map((sp) => {
+        const on = d.space === sp.id;
+        return div().id(`ch-dlg-sp-${sp.id || "none"}`).h(fz(24)).px(8).rounded(6).flex().items_center().text_size(fz(11.5)).border(1).border_color(on ? t.accent : t.border).bg(on ? t.selected : t.raised).text_color(on ? t.foreground : t.muted)
+          .cursor_pointer().tooltip(sp.folder || sp.name).on_click((_e, c) => { d.space = sp.id; c.notify(); }).child(sp.name);
+      })))
       .when(Boolean(d.error), (el) => el.child(div().text_size(fz(11)).text_color(t.blocked).child(d.error)))
       .child(h_flex().gap(8).items_center()
         .child(this.button(t, "ch-dlg-del", "삭제", (c) => { if (!d.busy) { this.chDlg = null; this.openChDel(d.ch, c); } }, { tip: "이 채널을 지웁니다(확인을 한 번 더 묻습니다)" }))
