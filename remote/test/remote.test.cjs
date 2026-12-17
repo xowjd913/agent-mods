@@ -1465,6 +1465,8 @@ test("deleted channels: the bridge tells the phone their rooms (gone), and leave
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "rc-gone-"));
   fs.writeFileSync(path.join(dir, "channels.json"), JSON.stringify({ channels: [{ id: "a", name: "a", po: "a" }, { id: "pub", name: "publisher", po: "publisher", deleted: true }, { id: "x", deleted: true }] }));
   assert.deepEqual(bridge.readChannels(dir).map((c) => c.id), ["a"]);
-  assert.deepEqual(bridge.readGone(dir), ["publisher"]);
+  assert.deepEqual(bridge.readGone(dir, {}), ["publisher"]);
+  // a room merged with the deleted one (same last folder) goes too; another folder's room stays
+  assert.deepEqual(bridge.readGone(dir, { publisher: "/p/MascozPublisher", mascozpublisher: "/p/MascozPublisher", a: "/p/a" }), ["publisher", "mascozpublisher"]);
   assert.deepEqual(bridge.readGone("/nonexistent"), []);
 });
