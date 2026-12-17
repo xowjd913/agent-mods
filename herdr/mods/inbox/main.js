@@ -870,6 +870,9 @@ function hcExitNotice(text) {
   const why = m[3] === "0" ? "" : m[3] === "127" || tail.some((l) => /No such file or directory|command not found/i.test(l)) ? "실행 파일을 찾지 못해 시작하지 못함" : cutHead(tail[tail.length - 1] ?? "", 80);
   return `${m[3] === "0" ? "" : "⚠️ "}터미널 종료: ${name} (exit ${m[3]}${why ? `, ${why}` : ""})`;
 }
+const HANDOFF_NOTICE = "다른 코디네이터에게 인수인계합니다";
+// hc-handoff.sh types "/coordinator resume" into the successor with hc keys: a command, not a line of the person.
+function handoffNotice(text) { return /^\s*\/coordinator\s+resume\s*$/.test(String(text ?? "")) ? HANDOFF_NOTICE : ""; }
 const HC_REPORT_MS = 5 * 60 * 1000; // an hc line and the report it carries are written within this gap
 // Is this <hc> line a copy of that report? Its words (wrapper and a leading "[leader]" tag removed, spaces squeezed, case ignored) must overlap the
 // report's title / head / lead (one contains the other, at least 3 characters): the same leader within 5 minutes is not enough, since an unrelated
@@ -1092,7 +1095,7 @@ function timeline(room, leaders, says, mine, waits = [], now = 0) {
       const k = hookKey(x.text);
       const i = sentBy.findIndex((m, j) => !taken.has(j) && tlWindow(x.ms, Number(m.ms) || 0) && tlMatches(k, m));
       if (i >= 0) { taken.add(i); proven.add(sentBy[i]); turns.push({ me: true, pid: x.pid, ms: Number(x.ms) || 0, rec: sentBy[i] }); if (x.pid) pidOf.set(sentBy[i], x.pid); if (x.pid && sentBy[i].to) about.set(x.pid, sentBy[i].to); if (x.fwd?.length) fwdOf.set(sentBy[i], x.fwd); continue; }
-      const exit = hcExitNotice(x.text);
+      const exit = hcExitNotice(x.text) || handoffNotice(x.text);
       if (exit) { out.push({ key: `sys|${x.ms}|${x.text}`, who: "sep", sys: true, ms: Number(x.ms) || 0, ts: x.ts, text: exit, wait: true }); turns.push({ me: true, pid: x.pid, ms: Number(x.ms) || 0, hc: true }); continue; }
       const from = x.from || hcSender(x.text);
       if (from) { // #226: a leader's line the hub received as <hc from=...> that matched no report: the leader's own (an auto-forward is a status, see msgThreads), never "나"

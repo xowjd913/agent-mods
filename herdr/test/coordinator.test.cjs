@@ -335,3 +335,12 @@ test("markdown in a card: a bold line of its own is a section head, **bold** ins
   const P = await import("../../remote/pwa/chat.js");
   assert.match(P.poCardText(text).body, /^## 방법 두 가지$/m);
 });
+
+test("the typed /coordinator resume handoff is a system line, other typed commands stay the person's bubble", () => {
+  assert.equal(I.handoffNotice(" /coordinator resume\n"), "다른 코디네이터에게 인수인계합니다");
+  assert.equal(I.handoffNotice("/coordinator"), "");
+  const tl = I.timeline("app", [], [{ me: true, ms: 5, ts: "5", text: "/coordinator resume", pid: "p1" }], [], [], 10);
+  assert.deepEqual(tl.map((e) => [e.who, e.sys ?? false, e.text]), [["sep", true, "다른 코디네이터에게 인수인계합니다"]]);
+  const other = I.timeline("app", [], [{ me: true, ms: 5, ts: "5", text: "/clear", pid: "p2" }], [], [], 10);
+  assert.deepEqual(other.map((e) => e.who), ["me"]);
+});
