@@ -362,6 +362,7 @@ svg { fill: none; stroke: currentColor; stroke-width: 2; stroke-linecap: round; 
 .pk:disabled { opacity: .5; }
 .termview .rbody pre { margin: 0; font-size: 11.5px; line-height: 1.35; white-space: pre-wrap; overflow-wrap: anywhere; word-break: keep-all; /* wrap between words; only a token wider than the phone breaks */ overflow-x: hidden; background: none; }
 .termview .rbody pre .trow { display: block; }
+.termview .rbody .xt { overflow-x: auto; border-radius: 6px; } /* xterm.js grid (vendor/xterm.css); the font is sized so the desk's width fits */
 .termview .rbody pre .trow.me { background: color-mix(in srgb, var(--blue) 14%, transparent); color: var(--fg); font-weight: 700; border-left: 3px solid var(--blue); padding: 1px 6px; margin: 2px 0; border-radius: 4px; }
 .termview .rbody pre .trow.ai { font-weight: 600; }
 .termview .rbody pre .trow.dim { color: var(--dim); }

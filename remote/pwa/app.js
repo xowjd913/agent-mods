@@ -9,7 +9,7 @@ import { pairSays, reactModel, workLabel, stepLine, subLine, untag, mentionOf, m
 import { initSched } from "./sched.js";
 
 // The build the phone runs: the same name as sw.js CACHE (a test keeps them equal), shown in the desktop sheet.
-const APP_VERSION = "herdr-remote-v66";
+const APP_VERSION = "herdr-remote-v67";
 
 // ---- small helpers ----------------------------------------------------------------------------------------------------------
 const $ = (id) => document.getElementById(id);
@@ -673,6 +673,32 @@ function openImage(name) {
 // #289 터미널 보기: the last lines of the 코디네이터's or a leader's terminal; 다시 읽기 reads again.
 // 터미널 쓰기 under it: text sent with Enter (hc cannot type without it) and a key bar. The bridge answers with the screen read again.
 const TWRITE_WAIT_MS = 70000; // a text send waits while the person drafts at the desk (up to about 60 s)
+const SCREEN_AUTO_MS = 3000; // 터미널 보기 reads the screen again by itself while it is open and on screen
+// xterm.js (vendor/, MIT) draws the screen as a real terminal grid; loaded on the first 터미널 보기. null when it cannot load (the plain rows are used then).
+let xtermP = null;
+const loadXterm = () => (xtermP ??= new Promise((ok) => {
+  const css = document.createElement("link"); css.rel = "stylesheet"; css.href = "vendor/xterm.css"; document.head.append(css);
+  const js = document.createElement("script"); js.src = "vendor/xterm.js";
+  js.onload = () => ok(typeof globalThis.Terminal === "function" ? globalThis.Terminal : null);
+  js.onerror = () => { xtermP = null; ok(null); };
+  document.head.append(js);
+}));
+// The screen in the grid: as many columns as its widest row (the desk's width), the font made small enough that they fit the phone.
+function xtermShow(T, holder, prev, lines) {
+  const wide = /[\u1100-\u115F\u2E80-\uA4CF\uAC00-\uD7A3\uF900-\uFAFF\uFE30-\uFE4F\uFF00-\uFF60\uFFE0-\uFFE6\u{1F300}-\u{1FAFF}]/u; // two cells each, as the terminal draws them
+  const cols = Math.min(220, Math.max(40, ...lines.map((l) => [...l].reduce((n, ch) => n + (wide.test(ch) ? 2 : 1), 0))));
+  const w = Math.max(200, holder.clientWidth - 4);
+  const fontSize = Math.max(6, Math.min(13, Math.floor((w / (cols * 0.6)) * 10) / 10));
+  const dark = matchMedia("(prefers-color-scheme: dark)").matches;
+  const theme = dark ? { background: "#16181d", foreground: "#e6e6ea", cursor: "#16181d" } : { background: "#fbfbfc", foreground: "#1d1f24", cursor: "#fbfbfc", selectionBackground: "#c9d7ff" };
+  let term = prev;
+  if (!term) { term = new T({ disableStdin: true, cursorBlink: false, scrollback: 0, fontFamily: "ui-monospace, Menlo, monospace", fontSize, theme, cols, rows: Math.max(1, lines.length) }); term.open(holder); }
+  else { term.options.fontSize = fontSize; term.options.theme = theme; }
+  term.resize(cols, Math.max(1, lines.length));
+  term.reset();
+  term.write(lines.join("\r\n"));
+  return term;
+}
 function openScreen(target, title) {
   const d = A, body = h("div", "rbody term"), sub = h("span", "", "읽는 중…");
   const again = h("button", "linkish", "다시 읽기");
@@ -681,24 +707,40 @@ function openScreen(target, title) {
   // the newest answer wins (a read or a write's fresh read), and the output stays scrolled to its end
   // lines wrap to the phone width; tidyScreen drops the desk-wide layout (padding, box borders, long bars, block banners) so nothing wraps into noise
   // each row is its own block so the person's prompts (me), the session's answers (ai) and tool rows (dim) can look different
+  let T = null, term = null, holder = null, reading = false, busyWrite = false;
+  loadXterm().then((x) => { T = x; });
   const show = (lines) => {
+    if (T) {
+      try {
+        if (!holder || !holder.isConnected) { holder = h("div", "xt"); term?.dispose?.(); term = null; body.replaceChildren(holder); }
+        term = xtermShow(T, holder, term, lines.length ? lines : ["(빈 화면)"]);
+        body.scrollTop = body.scrollHeight;
+        return;
+      } catch { T = null; term = null; holder = null; }
+    }
     const t = tidyScreen(lines), kinds = screenKinds(t);
     body.replaceChildren(t.length ? h("pre", "", ...t.map((l, i) => h("span", `trow${kinds[i] ? ` ${kinds[i]}` : ""}`, l || " "))) : h("pre", "", "(빈 화면)"));
     body.scrollTop = body.scrollHeight;
   };
-  const read = async () => {
-    if (!(d.linked && d.desk)) { body.replaceChildren(h("div", "empty", "데스크톱이 연결돼 있지 않습니다")); return; }
-    again.disabled = true; sub.textContent = "읽는 중…";
+  const read = async (auto = false) => {
+    if (!(d.linked && d.desk)) { if (!auto) body.replaceChildren(h("div", "empty", "데스크톱이 연결돼 있지 않습니다")); holder = null; return; }
+    if (reading) return;
+    reading = true;
+    if (!auto) { again.disabled = true; sub.textContent = "읽는 중…"; }
+    try { await readNow(auto); } finally { reading = false; }
+  };
+  const readNow = async (auto) => {
     const id = randomId(6);
     let r;
     try { r = cleanScreen(await request(d, { t: "screen", id, ...target }, "screen", id, 20000)); } catch (e) { r = { ok: false, msg: e.message, lines: [] }; }
     again.disabled = false;
     if (!body.isConnected) return;
     who = r.who || title; status = r.status; stamp();
-    if (!r.ok) { body.replaceChildren(h("div", "empty", r.msg || "화면을 읽지 못했습니다")); return; }
+    if (!r.ok) { if (!auto) { body.replaceChildren(h("div", "empty", r.msg || "화면을 읽지 못했습니다")); holder = null; } return; }
     show(r.lines);
   };
-  again.onclick = read;
+  again.onclick = () => read();
+  const auto = setInterval(() => { if (!body.isConnected) { clearInterval(auto); term?.dispose?.(); return; } if (document.visibilityState === "visible" && !busyWrite) read(true); }, SCREEN_AUTO_MS);
 
   // one write: {text} or {key}. Resolves to the cleaned ack, or null when nothing was sent or no answer came.
   const write = async (what) => {
@@ -706,7 +748,8 @@ function openScreen(target, title) {
     const id = randomId(6), { m, error } = twriteMsg(target, id, what);
     if (error) { toast(error); return null; }
     let r;
-    try { r = cleanTwriteAck(await request(d, m, "twriteack", id, TWRITE_WAIT_MS)); } catch { if (body.isConnected) toast("데스크톱이 답하지 않았습니다. 다시 읽기로 화면을 확인하세요"); return null; }
+    busyWrite = true;
+    try { r = cleanTwriteAck(await request(d, m, "twriteack", id, TWRITE_WAIT_MS)); } catch { if (body.isConnected) toast("데스크톱이 답하지 않았습니다. 다시 읽기로 화면을 확인하세요"); return null; } finally { busyWrite = false; }
     if (!body.isConnected) return r;
     if (r.ok && r.lines) { show(r.lines); stamp(); }
     if (!r.ok || !r.lines) toast(r.msg || (r.ok ? "보냈지만 화면은 읽지 못했습니다" : "보내지 못했습니다")); // a failed write, nosubmit, or ok with no screen read
@@ -756,7 +799,7 @@ function openScreen(target, title) {
   document.body.classList.add("termopen"); // after overlay: closing an earlier reader runs its cleanup
   el.append(comp);
   sync();
-  read();
+  loadXterm().then(() => read());
 }
 
 // Decision options: "1안: …" lines (optionally under ①–⑩ groups) or "A. …" lines.
