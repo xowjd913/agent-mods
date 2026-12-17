@@ -67,7 +67,7 @@ const CLAUDE_ACCOUNT = ["claude-account/claude-account.cjs", "claude-account.cjs
 const INBOX_PROFILE = ["mods/inbox/profile.cjs", "profile.cjs"]; // work: collect.cjs reads the inbox profile (names, labels); settings: rules.cjs (규칙 칸) validates and writes it
 // inbox also gets inbox-write.cjs (#297): the writer the generic (no private rules) leader text calls
 const AGENT_KINDS = ["agent-kinds/agent-kinds.cjs", "agent-kinds.cjs"]; // the agent CLI adapters every helper asks instead of naming `claude`
-const BUNDLE = { "gh-accounts": [["gh-account/gh-account.cjs", "gh-account.cjs"], CLAUDE_ACCOUNT], schedules: [CLAUDE_ACCOUNT, AGENT_KINDS], inbox: [CLAUDE_ACCOUNT, ["tools/inbox-write.cjs", "inbox-write.cjs"], AGENT_KINDS], "agent-groups": [CLAUDE_ACCOUNT, AGENT_KINDS], work: [INBOX_PROFILE, AGENT_KINDS], settings: [INBOX_PROFILE, AGENT_KINDS] };
+const BUNDLE = { "gh-accounts": [["gh-account/gh-account.cjs", "gh-account.cjs"], CLAUDE_ACCOUNT], schedules: [CLAUDE_ACCOUNT, AGENT_KINDS], inbox: [CLAUDE_ACCOUNT, ["tools/inbox-write.cjs", "inbox-write.cjs"], AGENT_KINDS], "agent-groups": [CLAUDE_ACCOUNT, AGENT_KINDS], work: [INBOX_PROFILE, AGENT_KINDS], settings: [INBOX_PROFILE, AGENT_KINDS, ["mods/inbox/agent-cli.cjs", "agent-cli.cjs"]] };
 
 function log(msg) { process.stdout.write(msg + "\n"); }
 

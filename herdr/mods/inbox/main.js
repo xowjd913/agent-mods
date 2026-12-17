@@ -914,7 +914,7 @@ function hcExitNotice(text) {
 }
 const HANDOFF_NOTICE = "다른 코디네이터에게 인수인계합니다";
 // hc-handoff.sh types "/coordinator resume" into the successor with hc keys: a command, not a line of the person.
-function handoffNotice(text) { return /^\s*\/coordinator\s+resume\s*$/.test(String(text ?? "")) ? HANDOFF_NOTICE : ""; }
+function handoffNotice(text) { return /^\s*[/$]coordinator\s+resume\s*$/.test(String(text ?? "")) ? HANDOFF_NOTICE : ""; }
 const HC_REPORT_MS = 5 * 60 * 1000; // an hc line and the report it carries are written within this gap
 // Is this <hc> line a copy of that report? Its words (wrapper and a leading "[leader]" tag removed, spaces squeezed, case ignored) must overlap the
 // report's title / head / lead (one contains the other, at least 3 characters): the same leader within 5 minutes is not enough, since an unrelated
