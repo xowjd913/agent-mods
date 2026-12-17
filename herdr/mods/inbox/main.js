@@ -823,11 +823,11 @@ const noticePlain = (l) => {
 };
 const noticeText = (name, kind, it) => {
   let head = noticeLine(it?.head || it?.lead || it?.title);
-  if (!head || head === kind) head = String(it?.body ?? "").replace(/\r/g, "").split("\n").map(noticePlain).find(Boolean) ?? "";
+  if (!head || head === kind) head = kind === "시작" ? startHead(it?.body) : String(it?.body ?? "").replace(/\r/g, "").split("\n").map(noticePlain).find(Boolean) ?? "";
   return [name, kind, head].filter(Boolean).join(" · ");
 };
 // #378: a 시작 prompt opens with a "요약:" block (a Korean one-liner, then its non-blank lines) right after the "# Task" heading. -> {title, rest, more}:
-// with the block, the card shows it and the prompt is `more` (folded); without, a short head of the prompt is shown and `more` says whether anything is cut.
+// with the block, the card shows it and the prompt is `more` (folded); without, `head` (first plain line, `english` when it has no Hangul) and up to two plain lines in `rest` show, `more` says whether anything is cut.
 const START_BLOCK_LINES = 8, START_PREVIEW_LINES = 3, START_PREVIEW_CHARS = 140;
 const startCard = (body) => {
   const lines = String(body ?? "").replace(/\r/g, "").split("\n");
@@ -838,11 +838,14 @@ const startCard = (body) => {
     const title = block[0].replace(/^요약\s*[:：]\s*/, "").trim();
     if (title) return { title, rest: block.slice(1).join("\n"), more: true };
   }
-  const kept = lines.map((l) => l.trim()).filter(Boolean);
+  const kept = lines.map(noticePlain).filter(Boolean);
   const cut = (l) => (l.length > START_PREVIEW_CHARS ? `${l.slice(0, START_PREVIEW_CHARS)}…` : l);
   const shown = kept.slice(0, START_PREVIEW_LINES);
-  return { title: "", rest: shown.map(cut).join("\n"), more: kept.length > shown.length || shown.some((l) => l.length > START_PREVIEW_CHARS) };
+  const head = shown[0] ?? "";
+  return { title: "", head: cut(head), english: /[A-Za-z]/.test(head) && !/[가-힣ㄱ-ㅎ]/.test(head), rest: shown.slice(1).map(cut).join("\n"), more: kept.length > shown.length || shown.some((l) => l.length > START_PREVIEW_CHARS) };
 };
+// The start line in a one-line notice: the card's 요약 title, else the prompt's first plain line, marked when it is English.
+const startHead = (body) => { const c = startCard(body); return c.title || (c.head && c.english ? `${c.head} (영어 원문)` : c.head); };
 // A line pasted into the PO terminal that another terminal sent (`<hc from="t137 lead-x">`) is that terminal's words, not the person's. -> the sender's
 // hc name ("lead-x", the last word of `from`), "" when the line is not such a message.
 // #174: a long report is pasted as <pasted_content ...>\n<hc from=...>, so that wrapper may come first.
@@ -11773,7 +11776,11 @@ export default class Inbox extends View {
     const flip = (_e, c) => { this.holdPlace(); this.toggleOpen(e.s, e.it); c.notify(); };
     const box = v_flex().min_w(0).gap(4).text_size(fz(12.5)).text_color(t.foreground);
     if (card.title) box.child(div().min_w(0).font_semibold().text_size(fz(13.5)).child(card.title));
-    if (card.rest && (card.title || !open)) box.child(div().min_w(0).text_color(card.title ? t.foreground : t.muted).child(this.mdFolded(`rr-${id}`, reportMd(card.rest), t)));
+    if (card.title && card.rest) box.child(div().min_w(0).child(this.mdFolded(`rr-${id}`, reportMd(card.rest), t)));
+    if (!card.title && !open) {
+      if (card.head) box.child(h_flex().min_w(0).gap(6).items_center().child(div().min_w(0).child(card.head)).when(card.english, (el) => el.child(div().flex_none().text_size(fz(10.5)).text_color(t.dim).child("영어 원문"))));
+      for (const line of card.rest.split("\n").filter(Boolean)) box.child(div().min_w(0).text_color(t.muted).child(line));
+    }
     if (card.more && open) box.child(div().min_w(0).pt(4).child(this.mdFolded(`rr-${id}-raw`, reportMd(text), t)));
     if (card.more) box.child(h_flex().child(div().id(`sr-${id}`).flex_none().px(8).h(fz(20)).rounded(10).flex().items_center().text_size(fz(10.5)).cursor_pointer().bg(t.raised)
       .border(1).border_color(t.border).text_color(t.muted).hover((x) => x.bg(t.hover).text_color(t.foreground)).on_mouse_down("left", stop).on_click(flip).child(open ? "접기" : "원문 보기")));
