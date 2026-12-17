@@ -4754,12 +4754,14 @@ export default class Inbox extends View {
     const segs = this.usageSegs ?? [];
     if (segs.length < 2 || !c?.po) return null;
     const byDir = (dir) => segs.find((s) => (s.id ? s.dir === dir : !dir))?.label ?? null;
+    // The config folder of the room's session record (where its transcript is written) first: it is what that claude really runs on. The account read from the
+    // live process (ps env) said 기본 계정 for a coordinator started with CLAUDE_CONFIG_DIR typed before `claude` in its shell.
+    const cfg = String(this.roomCfg?.get(c.po) ?? "").replace(/[\\/]+$/, "");
+    if (cfg) { const s = segs.find((x) => String(x.dir).replace(/[\\/]+$/, "") === cfg); if (s) return s.label; }
     const p = poList(terms ?? []).find((x) => x.id === c.po);
     const e = p ? this.accts?.get(acctHubKey(p.address)) : null;
-    if (e?.label) return byDir(e.dir ?? null) ?? e.label;
     if (c.account) { const s = segs.find((x) => (x.id ?? "default") === c.account); if (s) return s.label; } // the account picked when the channel was made
-    const cfg = String(this.roomCfg?.get(c.po) ?? "").replace(/[\\/]+$/, ""); // an off coordinator: the account its last session ran on
-    if (cfg) { const s = segs.find((x) => String(x.dir).replace(/[\\/]+$/, "") === cfg); if (s) return s.label; }
+    if (e?.label) return byDir(e.dir ?? null) ?? e.label;
     const f = this.roomFolders?.get(c.po);
     const r = f ? this.chDirs?.get(f) : null;
     return r?.known ? byDir(r.dir) : null;
@@ -7720,10 +7722,12 @@ export default class Inbox extends View {
     const links = (card.links ?? []).filter((l) => typeof l?.url === "string");
     const box = v_flex().min_w(0).px(12).py(8).gap(6).flex_1();
     // headings are plain divs: TextView ignores bold tags and font_weight, so an HTML heading never looks bold
-    if (card.title) box.child(div().min_w(0).text_size(fz(15)).font_bold().text_color(t.foreground).child(card.title));
+    if (card.title) box.child(div().min_w(0).pb(4).border_b(1).border_color(t.border).text_size(fz(17.5)).font_bold().text_color(t.foreground).child(card.title));
     box.child(v_flex().min_w(0).gap(5).children(parts.map((p, i) => {
       const key = `${id}-c${i}`;
-      if (p.t === "h") return div().min_w(0).pt(4).text_size(fz(13.5)).font_bold().text_color(t.foreground).child(String(p.text ?? ""));
+      if (p.t === "h") return h_flex().min_w(0).pt(i ? 8 : 2).gap(6).items_center() // a section head: the old title's size, bold, with an accent mark so it stands out from the bullets
+        .child(div().flex_none().w(3).h(fz(14)).rounded(2).bg(t.working))
+        .child(div().min_w(0).text_size(fz(15)).font_bold().text_color(t.foreground).child(String(p.text ?? "")));
       if (p.t === "code") return div().min_w(0).child(this.codeBlock(t, p.text, p.html, `copy-${key}`));
       return div().min_w(0).text_size(fz(12.5)).text_color(t.foreground).child(this.text(key, p.html));
     })));
