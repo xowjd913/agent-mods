@@ -150,12 +150,12 @@ function readGone(dir) {
 }
 // #421 the sessions left at the desk or on a phone (or archived after a quiet week): the phone drops their cached records, as the desk no longer reads them.
 function readLeft(dir) { try { return desk().leftLeaders(dir).filter((x) => SAFE_AGENT.test(x)); } catch { return []; } }
-// The desk shows one channel per room after the #192 folder merge (dedupeChannels over mergeRooms): a channel whose room is an off room of a folder
-// another room also used follows that room, and of two channels on one room only one stays. The phone gets the same list.
+// The desk's #192 folder merge (dedupeChannels over mergeRooms): an off room without a channel joins the room of its folder; a channel's own room never
+// merges away (#431), and of two channels on one room only one stays. The phone gets the same list.
 // {channels, alias}: alias ({off room: room}) also goes to the phone so a merged-away room's history joins its target, as on the desk.
 function mergedChannels(chs, { folders = {}, liveIds = [], lastMs = {} } = {}) {
   const ids = [...new Set([...chs.map((c) => c.po), ...Object.keys(folders), ...liveIds])];
-  const alias = desk().mergeRooms({ ids, folderById: folders, liveIds, lastMsById: lastMs });
+  const alias = desk().mergeRooms({ ids, folderById: folders, liveIds, lastMsById: lastMs, keepIds: chs.map((c) => c.po) });
   if (!Object.keys(alias).length) return { channels: chs, alias };
   const out = [];
   for (const c of chs) {

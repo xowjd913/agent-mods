@@ -336,6 +336,23 @@ test("dedupeChannels: one channel per resolved po; the one whose own po is not a
   assert.match(read("main.js"), /const base = dedupeChannels\(liveChannels\(cleanChannels\(this\.data\?\.channels\)\), alias\)/);
 });
 
+test("#431: a channel whose coordinator was turned off stays in the list, next to the running channel of its folder; an auto room still merges", () => {
+  const F = "/Volumes/MascozSSD/GitProjects/herdr-mods";
+  const chs = I.liveChannels(I.cleanChannels([
+    { id: "herdr-mods", name: "herdr 모드 작업", space: "sp1", po: "herdr-mods", created: "2026-12-07T08:29:47.153Z", deleted: true },
+    { id: "ch-aonfzv3lf", name: "Herdr 마개조", space: "sp2", po: "ch-aonfzv3lf", created: "2026-12-17T08:26:00.239Z", account: "default" },
+    { id: "herdr-mods-2", name: "herdr-mods-2", space: null, po: "herdr-mods-2", created: "2026-12-17T10:28:22.882Z" },
+    { id: "ch-7ukj7u10i", name: "마스코즈 퍼블리셔", space: "sp3", po: null, created: "2026-12-17T07:06:37.555Z", account: "default" },
+  ]));
+  const room = { ids: ["herdr-mods", "ch-aonfzv3lf", "herdr-mods-2", "auto-1"], folderById: { "herdr-mods": F, "ch-aonfzv3lf": F, "herdr-mods-2": F, "auto-1": F }, liveIds: ["herdr-mods-2"], lastMsById: { "ch-aonfzv3lf": 9, "herdr-mods-2": 5 } };
+  const before = I.mergeRooms(room);
+  assert.deepEqual(I.dedupeChannels(chs, before).map((c) => c.id), ["herdr-mods-2", "ch-7ukj7u10i"], "without keepIds the off channel is merged away (the bug)");
+  const alias = I.mergeRooms({ ...room, keepIds: chs.map((c) => c.po).filter(Boolean) });
+  assert.deepEqual(alias, { "herdr-mods": "herdr-mods-2", "auto-1": "herdr-mods-2" });
+  assert.deepEqual(I.dedupeChannels(chs, alias).map((c) => [c.id, c.po]), [["ch-aonfzv3lf", "ch-aonfzv3lf"], ["herdr-mods-2", "herdr-mods-2"], ["ch-7ukj7u10i", null]]);
+  assert.deepEqual(I.mergeRooms({ ...room, liveIds: [], keepIds: ["ch-aonfzv3lf", "herdr-mods-2"] }), { "herdr-mods": "ch-aonfzv3lf", "auto-1": "ch-aonfzv3lf" }, "all off: both channel rooms stay");
+});
+
 test("channels.json lock: EPERM / EBUSY are retried like EEXIST; another open error is a distinct 'cannot write' answer", () => {
   const d = tmp();
   const real = fs.openSync;
