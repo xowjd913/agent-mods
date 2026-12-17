@@ -15,7 +15,7 @@ const split = (list, live, now) => {
   return Object.fromEntries(Object.entries(l).map(([k, rows]) => [k, rows.map((r) => r.lead).sort()]));
 };
 
-test("일하는 워커가 없어도 시간이 안 지났으면 진행 중, 일하는 워커가 있으면 오래돼도 진행 중, 완료는 해결됨", () => asCoordinator(() => {
+test("일하는 워커가 없어도 유예(2분) 안이면 진행 중, 일하는 워커가 있으면 오래돼도 진행 중, 완료는 해결됨", () => asCoordinator(() => {
   const list = [me(10, "시작"), rep("dev-a", 20, "start"), rep("dev-a", 21, "auto"), rep("dev-b", 22, "start"), rep("dev-b", 23, "auto"), rep("dev-c", 24, "start"), rep("dev-c", 30, "done")];
   assert.deepEqual(split(list, { working: new Set(["dev-a"]) }, 40), { open: ["dev-a", "dev-b"], idle: [], done: ["dev-c"] });
   assert.deepEqual(split(list, { working: new Set(["dev-a"]) }, 21 + 31 * MIN), { open: ["dev-a"], idle: ["dev-b"], done: ["dev-c"] });
@@ -43,6 +43,10 @@ test("결정·확인 대기와 오류 스레드는 유휴로 보내지 않는다
   const live = { working: new Set() };
   for (const st of ["decision", "verify", "ask", "err"]) assert.equal(I.threadGroup(row(st), live, 99 * 60 * MIN), "open", st);
   assert.equal(I.threadGroup(row("work"), live, 20), "open");
+  assert.equal(I.threadGroup(row("work"), live, 1 + I.THREAD_REST_GRACE_MS - 1), "open");
+  assert.equal(I.threadGroup(row("work"), live, 1 + I.THREAD_REST_GRACE_MS), "idle");
+  assert.equal(I.threadGroup(row("work"), { working: new Set(["dev-a"]) }, 1 + I.THREAD_REST_GRACE_MS), "open");
+  assert.equal(I.threadGroup(row("work"), {}, 1 + I.THREAD_REST_GRACE_MS), "open");
   assert.equal(I.threadGroup(row("work"), live, 99 * 60 * MIN), "idle");
   assert.equal(I.threadGroup(row("eyes"), live, 20), "open");
   assert.equal(I.threadGroup(row("eyes"), live, 1 + I.THREAD_IDLE_MS), "idle");
