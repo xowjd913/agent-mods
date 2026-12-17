@@ -106,10 +106,10 @@ const grabM = (a, b) => { const i = MAIN.indexOf(a), j = MAIN.indexOf(b, i + a.l
 test("스레드 UI: view 는 대화 화면의 전체 채널에서만 묶고 threads 를 돌려준다", () => {
   const vw = grabM("  view() {", "  markSeen() {");
   assert.match(vw, /this\.mained && !solo && pick/);
-  assert.match(vw, /this\.roomThreads\(pick, this\.tlMemo\?\.key, raw, mineIn, sn\)/); // #219: through the per-room cache (shared with the Inbox)
+  assert.match(vw, /this\.roomThreads\(pick, this\.tlMemo\?\.key, raw, mine, sn\)/); // #219: through the per-room cache (shared with the Inbox)
   assert.match(grabM("  roomThreads(id, tlKey, entries, mineIn, sn) {", "  // The live terminal of a leader"), /out: threadsOf\(typeof entries === "function" \? entries\(\) : entries, mineIn\.filter\(\(m\) => m\?\.po === id\), sn\)/);
   assert.match(vw, /if \(filter === "all" && !who\) keep = rootRows\(keep, roots\)/); // #226 (the thread model): the channel shows the person's messages, the replies sit in their threads
-  assert.match(vw, /this\.roomRoots\(pick, this\.tlMemo\?\.key, raw, mineIn, snM\)/);
+  assert.match(vw, /this\.roomRoots\(pick, this\.tlMemo\?\.key, raw, mine, snM\)/);
   assert.match(vw, /entries, threads, roots, msgModel, asks:/);
 });
 
@@ -219,14 +219,14 @@ test("스레드 UI: 안 읽은 기준은 스레드 자신의 표시 시각이고
 test("스레드 UI: 스레드는 열린 방(threadRoom)을 기억하고 다른 방이면 닫으며 그런 글은 보내지 않는다", () => {
   const vw = grabM("  view() {", "  markSeen() {");
   assert.match(vw, /const ntGone = this\.nav\?\.threadKind === "m" \? !roots\.some\(\(x\) => x\.key === nt\) : !threads\.some\(\(x\) => x\.lead === nt\)/);
-  assert.match(vw, /aliasOf\(this\.nav\.threadRoom \?\? ""\) !== pick \|\| ntGone/);
+  assert.match(vw, /this\.nav\.threadRoom !== pick \|\| ntGone/);
   assert.match(vw, /thread: null, threadRoom: null/);
   assert.match(grabM("  openThread(lead, cx, kind = \"lead\") {", "  closeThread(cx) {"), /thread: lead, threadRoom: room/);
   assert.match(grabM("  openInboxItem(r, c) {", "  // The pills of the sidebar rows"), /section: "inbox", channel: r\.channel, thread: r\.lead, threadRoom: ch\?\.po \?\? null/);
   const sc = grabM("  sendChat(c) {", "  // The chat footer:");
   assert.match(sc, /const th0 = this\.nav\?\.thread/);
-  assert.match(sc, /th0 && \(\(!th && !mt\) \|\| !this\.threadInRoom\(terms, v\.pick\)\)/); // #219 review: through the #192 alias
-  assert.ok(sc.indexOf("this.threadInRoom(terms, v.pick)") < sc.indexOf("chatTarget(terms, p.to, v.pick)")); // refused before any target is chosen
+  assert.match(sc, /th0 && \(\(!th && !mt\) \|\| !this\.threadInRoom\(v\.pick\)\)/);
+  assert.ok(sc.indexOf("this.threadInRoom(v.pick)") < sc.indexOf("chatTarget(terms, p.to, v.pick)")); // refused before any target is chosen
 });
 
 test("스레드 UI: 스레드 목록은 방 타임라인처럼 개수를 자르고 이전 보기를 둔다", () => {
@@ -241,14 +241,13 @@ test("스레드 UI: 명령 줄(! /)은 스레드에서도 @워커 를 앞에 붙
   assert.match(sc, /cmdLine = Boolean\(th\) && threadCommand\(raw\)/);
 });
 
-// ---- review fixes (#219): the thread's room follows a #192 merge; a thread on screen counts as drawn
-test("스레드: 방이 합쳐져도(별칭) 열린 스레드는 threadRoom 을 새 방으로 옮기고, sendChat 은 같은 별칭으로 비교한다", () => {
+// ---- review fixes (#219): a thread on screen counts as drawn; #433: no room merges, so the open thread's room is compared as it is
+test("스레드: 열린 스레드의 방은 그대로 비교하고(합쳐지는 방 없음), sendChat 도 같은 방인지 본다", () => {
   const vw = grabM("  view() {", "  markSeen() {");
-  assert.match(vw, /else if \(nt && this\.nav\.threadRoom !== pick\) this\.nav = \{ \.\.\.this\.nav, threadRoom: pick \}/);
+  assert.doesNotMatch(vw, /threadRoom: pick \}/);
   const sc = grabM("  sendChat(c) {", "  // The chat footer:");
-  assert.match(sc, /!this\.threadInRoom\(terms, v\.pick\)/);
-  assert.doesNotMatch(sc, /this\.nav\?\.threadRoom !== v\.pick/); // no raw compare any more
-  assert.match(grabM("  threadInRoom(terms, pick) {", "  // The channels of the file"), /Object\.hasOwn\(alias, room\) \? alias\[room\] : room\) === pick/);
+  assert.match(sc, /!this\.threadInRoom\(v\.pick\)/);
+  assert.match(grabM("  threadInRoom(pick) {", "  // The channels of the file"), /\(this\.nav\?\.threadRoom \?\? ""\) === pick/);
 });
 
 test("full(): drawnAt is set before the early return into mainShell, so a thread / Inbox / Agents view still counts as drawn", () => {

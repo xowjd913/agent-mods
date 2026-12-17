@@ -279,7 +279,7 @@ test("main.js load: 다시 그리기 서명에는 금액의 원시 숫자가 아
   const at = src.indexOf("const sig = this.dataSig(d, shown);");
   assert.ok(at > 0);
   // #219: dataSig compares each leader summary and PO line list on its own, the rest as before (the cost as drawn, no clock)
-  const ds = src.slice(src.indexOf("  dataSig(d, shown) {"), src.indexOf("  roomVer(id, leaders, alias, solo) {"));
+  const ds = src.slice(src.indexOf("  dataSig(d, shown) {"), src.indexOf("  roomVer(id, leaders, solo) {"));
   assert.match(ds, /cost: shown, at: 0 \}\);/);
   const head = src.slice(src.lastIndexOf("const shown = {};", at), at);
   assert.match(head, /shown\[po\] = \[costLabel\(c\), costTip\(c\)\]/);

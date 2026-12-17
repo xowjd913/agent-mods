@@ -291,17 +291,17 @@ test("channel names are counted and cut in code points (never a split surrogate 
   assert.equal(I.channelRows([], [{ id: "p", label: odd }])[0].name, "a".repeat(39) + pair);
 });
 
-test("channelLeaders: a merged-away room's leaders belong to the channel of its target (alias)", () => {
+test("#433 channelLeaders: a leader of another room of the same folder never shows in this channel", () => {
   const terms = [PO("p1"), LEAD("lead-a", "1:po-p1")];
   const sums = [SUM("lead-a", "p1", [])];
+  assert.deepEqual(I.channelLeaders({ id: "p1", po: "p1" }, terms, sums, {}).map((x) => x.id), ["lead-a"]);
   assert.deepEqual(I.channelLeaders({ id: "p2", po: "p2" }, terms, sums, {}).map((x) => x.id), []);
-  assert.deepEqual(I.channelLeaders({ id: "p2", po: "p2" }, terms, sums, {}, { p1: "p2" }).map((x) => x.id), ["lead-a"]);
 });
 
-test("#219 main.js: channels resolve po through the room alias, migration skips off rooms and sets its key after a write, remote spaces are not checked", () => {
+test("#219 main.js: channels keep their own po, migration skips off rooms and sets its key after a write, remote spaces are not checked", () => {
   const mj = read("main.js");
   const between = (from, to) => { const i = mj.search(from); const j = mj.indexOf(to, i); assert.ok(i >= 0 && j > i); return mj.slice(i, j); };
-  assert.match(between(/^  chans\(terms\) \{/m, "\n  // The channels on screen"), /roomAlias\(terms\)[\s\S]*dedupeChannels\(liveChannels\(cleanChannels\(this\.data\?\.channels\)\), alias\)/);
+  assert.match(between(/^  chans\(terms\) \{/m, "\n  // The channels on screen"), /dedupeChannels\(liveChannels\(cleanChannels\(this\.data\?\.channels\)\)\)/);
   assert.match(between(/^  chCur\(v\) \{/m, "\n  // Does the body"), /this\.chans\(v\.terms\)/);
   const mig = between(/^  chMigrate\(cx\) \{/m, "\n  // ---- parts");
   assert.match(mig, /!x\.off/);
@@ -311,7 +311,7 @@ test("#219 main.js: channels resolve po through the room alias, migration skips 
   const sp = between(/^  spaceIds\(ch, terms\) \{/m, "\n  // The channels of the file");
   assert.match(sp, /includes\("\/"\)[\s\S]*return null/); // a PO on another machine: nothing to check
   assert.doesNotMatch(mj, /spaceMissing\([^)]*liveSpaces/);
-  assert.match(mj, /channelLeaders\(sel, v\.terms, this\.data\?\.leaders, namesMemo\(\), this\.roomAlias\(v\.terms\), v\.inb\?\.mineIn\)/);
+  assert.match(mj, /channelLeaders\(sel, v\.terms, this\.data\?\.leaders, namesMemo\(\), v\.inb\?\.mineIn\)/);
 });
 
 // ---- review fixes (#219)
@@ -324,33 +324,24 @@ test("every marked block (// name:begin .. // name:end, also names with # or -) 
   for (const n of both) assert.equal(cut(a, n), cut(b, n), n);
 });
 
-test("dedupeChannels: one channel per resolved po; the one whose own po is not aliased wins, else the first", () => {
+test("dedupeChannels: one channel per po (the first record), channels without a po all kept, in order", () => {
   const ch = (id, po) => ({ id, name: id, space: null, po });
-  const alias = { old1: "new", old2: "new" };
-  assert.deepEqual(I.dedupeChannels([ch("a", "old1"), ch("b", "new")], alias).map((c) => c.id), ["b"]); // own record beats the merged-away one
-  assert.deepEqual(I.dedupeChannels([ch("b", "new"), ch("a", "old1")], alias).map((c) => c.id), ["b"]);
-  assert.deepEqual(I.dedupeChannels([ch("a", "old1"), ch("c", "old2")], alias).map((c) => c.id), ["a"]); // both aliased: the first
-  const out = I.dedupeChannels([ch("a", "old1"), ch("n", null), ch("m", null), ch("z", "other")], alias);
-  assert.deepEqual(out.map((c) => [c.id, c.po]), [["a", "new"], ["n", null], ["m", null], ["z", "other"]]); // po resolved, no-po channels all kept, order kept
-  assert.deepEqual(I.dedupeChannels(undefined, undefined), []);
-  assert.match(read("main.js"), /const base = dedupeChannels\(liveChannels\(cleanChannels\(this\.data\?\.channels\)\), alias\)/);
+  assert.deepEqual(I.dedupeChannels([ch("a", "p"), ch("b", "p")]).map((c) => c.id), ["a"]);
+  const out = I.dedupeChannels([ch("a", "old"), ch("n", null), ch("m", null), ch("z", "new")]);
+  assert.deepEqual(out.map((c) => [c.id, c.po]), [["a", "old"], ["n", null], ["m", null], ["z", "new"]]);
+  assert.deepEqual(I.dedupeChannels(undefined), []);
+  assert.match(read("main.js"), /const base = dedupeChannels\(liveChannels\(cleanChannels\(this\.data\?\.channels\)\)\)/);
 });
 
-test("#431: a channel whose coordinator was turned off stays in the list, next to the running channel of its folder; an auto room still merges", () => {
-  const F = "/Volumes/MascozSSD/GitProjects/herdr-mods";
+test("#433: channels of one folder all stay, each on its own room, whichever coordinator runs (live data shape)", () => {
   const chs = I.liveChannels(I.cleanChannels([
     { id: "herdr-mods", name: "herdr 모드 작업", space: "sp1", po: "herdr-mods", created: "2026-12-07T08:29:47.153Z", deleted: true },
     { id: "ch-aonfzv3lf", name: "Herdr 마개조", space: "sp2", po: "ch-aonfzv3lf", created: "2026-12-17T08:26:00.239Z", account: "default" },
     { id: "herdr-mods-2", name: "herdr-mods-2", space: null, po: "herdr-mods-2", created: "2026-12-17T10:28:22.882Z" },
     { id: "ch-7ukj7u10i", name: "마스코즈 퍼블리셔", space: "sp3", po: null, created: "2026-12-17T07:06:37.555Z", account: "default" },
   ]));
-  const room = { ids: ["herdr-mods", "ch-aonfzv3lf", "herdr-mods-2", "auto-1"], folderById: { "herdr-mods": F, "ch-aonfzv3lf": F, "herdr-mods-2": F, "auto-1": F }, liveIds: ["herdr-mods-2"], lastMsById: { "ch-aonfzv3lf": 9, "herdr-mods-2": 5 } };
-  const before = I.mergeRooms(room);
-  assert.deepEqual(I.dedupeChannels(chs, before).map((c) => c.id), ["herdr-mods-2", "ch-7ukj7u10i"], "without keepIds the off channel is merged away (the bug)");
-  const alias = I.mergeRooms({ ...room, keepIds: chs.map((c) => c.po).filter(Boolean) });
-  assert.deepEqual(alias, { "herdr-mods": "herdr-mods-2", "auto-1": "herdr-mods-2" });
-  assert.deepEqual(I.dedupeChannels(chs, alias).map((c) => [c.id, c.po]), [["ch-aonfzv3lf", "ch-aonfzv3lf"], ["herdr-mods-2", "herdr-mods-2"], ["ch-7ukj7u10i", null]]);
-  assert.deepEqual(I.mergeRooms({ ...room, liveIds: [], keepIds: ["ch-aonfzv3lf", "herdr-mods-2"] }), { "herdr-mods": "ch-aonfzv3lf", "auto-1": "ch-aonfzv3lf" }, "all off: both channel rooms stay");
+  assert.deepEqual(I.dedupeChannels(chs).map((c) => [c.id, c.po]), [["ch-aonfzv3lf", "ch-aonfzv3lf"], ["herdr-mods-2", "herdr-mods-2"], ["ch-7ukj7u10i", null]]);
+  assert.equal(I.channelTitle(I.dedupeChannels(chs), "herdr-mods", "herdr-mods"), "herdr-mods", "the deleted channel's room is named by nobody else");
 });
 
 test("channels.json lock: EPERM / EBUSY are retried like EEXIST; another open error is a distinct 'cannot write' answer", () => {
@@ -451,20 +442,17 @@ test("createChannel reuses the name of a deleted channel; channelRows hides dele
   assert.equal(I.channelRows([rec("n", "N", { po: "p1", archived: true })], []).length, 1); // the flag only counts for a channel with no PO
 });
 
-test("deletedRooms: a deleted channel hides its own PO id only (no alias target, no other room of its folder)", () => {
+test("deletedRooms: a deleted channel hides its own PO id only (no other room of its folder)", () => {
   const ch = [rec("a", "A", { po: "p1", deleted: true }), rec("b", "B", { po: "old", deleted: true }), rec("c", "C", { po: "p3" })];
   assert.deepEqual(I.deletedRooms(ch), ["p1", "old"]);
 });
 
 test("#391: a running room in the folder of a deleted, off room stays visible", () => {
-  const F = "/p/Publisher";
-  const alias = I.mergeRooms({ ids: ["publisher", "fresh"], folderById: { publisher: F, fresh: F }, liveIds: ["fresh"] });
-  assert.equal(alias.publisher, "fresh");
   const ch = [rec("publisher", "publisher", { po: "publisher", deleted: true })];
   assert.deepEqual(I.deletedRooms(ch), ["publisher"]);
   const tabs = [{ id: "fresh", label: "fresh", off: false }];
   assert.deepEqual(I.channelRows([], tabs, I.deletedRooms(ch)).map((c) => c.id), ["fresh"]);
-  assert.deepEqual(I.keptRooms([{ id: "fresh", archived: true, off: false }], ch, alias).map((x) => x.id), ["fresh"]);
+  assert.deepEqual(I.keptRooms([{ id: "fresh", archived: true, off: false }], ch).map((x) => x.id), ["fresh"]);
 });
 
 test("#391: a deleted channel gets no row and no 보관함 entry while its coordinator runs (new activity does not bring it back)", () => {
@@ -537,25 +525,22 @@ test("#219 main.js: right-click menu, edit dialog, delete confirm and archive ar
 });
 
 const recP = (id, name, po, extra = {}) => ({ id, name, space: null, po, created: "", ...extra });
-test("updateChannel: deleting an aliased room tombstones every record of that room, so the older twin does not take its place", () => {
-  const list = [recP("A", "old", "A"), recP("B", "new", "B")];
-  const alias = { A: "B" }; // #192: A was merged into B
-  const seed = { name: "new", po: "B", space: null, alias };
+test("updateChannel: deleting a room tombstones every record of that po, so a twin does not take its place; a room of the same folder is untouched", () => {
+  const list = [recP("A", "old", "A"), recP("B", "new", "B"), recP("B2", "twin", "B")];
+  const seed = { name: "new", po: "B", space: null };
   const r = I.updateChannel(list, "B", { deleted: true }, seed);
-  assert.deepEqual(r.channels.map((c) => [c.id, Boolean(c.deleted)]), [["A", true], ["B", true]]);
-  assert.deepEqual(I.dedupeChannels(I.liveChannels(r.channels), alias), []); // nothing shows
-  assert.deepEqual(I.deletedRooms(r.channels), ["A", "B"]); // and each hides its own room
-  const other = I.updateChannel([...list, recP("C", "c", "C")], "B", { deleted: true }, seed);
-  assert.equal(other.channels.find((c) => c.id === "C").deleted, undefined); // another room is untouched
-  const bare = I.updateChannel(list, "B", { deleted: true }); // no alias: only itself
-  assert.equal(bare.channels.find((c) => c.id === "A").deleted, undefined);
+  assert.deepEqual(r.channels.map((c) => [c.id, Boolean(c.deleted)]), [["A", false], ["B", true], ["B2", true]]);
+  assert.deepEqual(I.dedupeChannels(I.liveChannels(r.channels)).map((c) => c.id), ["A"]);
+  assert.deepEqual(I.deletedRooms(r.channels), ["B", "B"]);
+  const old = I.updateChannel(list, "B", { deleted: true }, { ...seed, alias: { A: "B" } }); // an old desk's seed still carrying the #192 alias: ignored
+  assert.equal(old.channels.find((c) => c.id === "A").deleted, undefined);
 });
-test("updateChannel: a row whose id is not stored finds the record of its room by po (alias resolved, a tombstone revived) and never makes a second one", () => {
-  const alias = { A: "B" };
-  const seed = { name: "x", po: "B", space: null, alias };
-  const e = I.updateChannel([recP("ch-1", "stored", "A")], "B", { name: "renamed" }, seed);
+test("updateChannel: a row whose id is not stored finds the record of its room by po (a tombstone revived) and never makes a second one", () => {
+  const e = I.updateChannel([recP("ch-1", "stored", "B")], "B", { name: "renamed" }, { name: "x", po: "B", space: null });
   assert.equal(e.channels.length, 1);
-  assert.deepEqual([e.channel.id, e.channel.po, e.channel.name], ["ch-1", "A", "renamed"]);
+  assert.deepEqual([e.channel.id, e.channel.po, e.channel.name], ["ch-1", "B", "renamed"]);
+  const other = I.updateChannel([recP("ch-1", "stored", "A")], "B", { name: "renamed" }, { name: "x", po: "B", space: null });
+  assert.deepEqual(other.channels.map((c) => [c.id, c.po]), [["ch-1", "A"], ["B", "B"]], "#433: another room's record is not taken for it");
   const t = I.updateChannel([recP("ch-1", "stored", "B", { deleted: true })], "B", { desc: "back" }, { name: "x", po: "B", space: null });
   assert.equal(t.channels.length, 1);
   assert.equal(t.channel.id, "ch-1");
@@ -564,15 +549,15 @@ test("updateChannel: a row whose id is not stored finds the record of its room b
   assert.equal(live.channel.id, "l"); // a live record is preferred over a tombstone
   assert.match(I.updateChannel([], "q", { name: "x" }, { name: "x", po: "B", space: null }).error, /찾지 못/); // id and po differ and nothing is stored: still refused
 });
-test("channel-del / channel-edit CLI: the seed carries the alias, the file ends with every twin hidden", () => {
+test("channel-del CLI: the file ends with the room's twin hidden and the other room of the folder kept", () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "chdel-"));
-  I.writeChannels(dir, [recP("A", "old", "A"), recP("B", "new", "B")]);
-  const r = I.updateChannelFile(dir, "B", { deleted: true }, { name: "new", po: "B", space: null, alias: { A: "B" } });
+  I.writeChannels(dir, [recP("A", "old", "A"), recP("B", "new", "B"), recP("B2", "twin", "B")]);
+  const r = I.updateChannelFile(dir, "B", { deleted: true }, { name: "new", po: "B", space: null });
   assert.equal(r.channel.deleted, true);
-  assert.deepEqual(I.readChannels(dir).map((c) => Boolean(c.deleted)), [true, true]);
+  assert.deepEqual(I.readChannels(dir).map((c) => Boolean(c.deleted)), [false, true, true]);
 });
-test("#219 main.js: a delete sends the alias, clears the nav and the remembered pick of its room; a load older than a channel write keeps the newer list; the dialog text is true", () => {
-  assert.match(body("chSeed"), /alias: \{ \.\.\.alias \}/);
+test("#219 main.js: a delete sends the room, clears the nav and the remembered pick of its room; a load older than a channel write keeps the newer list; the dialog text is true", () => {
+  assert.match(body("chSeed"), /return \{ name: ch\.name, po: ch\.po, space: ch\.space \?\? null \}/);
   assert.match(body("chSave"), /this\.chSeed\(d\.ch\)/);
   assert.match(body("chDelete"), /this\.chSeed\(d\.ch\)/);
   assert.match(body("chDelete"), /this\.chGone\(d\.ch\)/);
@@ -589,7 +574,7 @@ test("#219 main.js: a delete sends the alias, clears the nav and the remembered 
   assert.match(dlg, /이름과 설명 없이/);
 });
 
-test("#219 channelTitle: a room shows its channel's (renamed) name, else the PO label; deleted and aliased channels follow liveChannels/dedupeChannels", () => {
+test("#219 channelTitle: a room shows its channel's (renamed) name, else the PO label; deleted channels follow liveChannels", () => {
   const chs = [{ id: "c1", name: "devnotes-2", po: "p1" }, { id: "c2", name: "plain", po: null }];
   assert.equal(I.channelTitle(chs, "p1", "PO · devnotes"), "devnotes-2");
   assert.equal(I.channelTitle(chs, "p9", "PO · other"), "PO · other"); // no channel: the label as before
@@ -598,14 +583,14 @@ test("#219 channelTitle: a room shows its channel's (renamed) name, else the PO 
   assert.equal(I.channelTitle(undefined, "p1", "fb"), "fb");
   const raw = [{ id: "d", name: "gone", po: "p2", deleted: true }, { id: "o", name: "old room", po: "pOld" }];
   assert.equal(I.channelTitle(I.liveChannels(raw), "p2", "PO · p2"), "PO · p2"); // a deleted channel names nothing
-  assert.equal(I.channelTitle(I.dedupeChannels(I.liveChannels(raw), { pOld: "pNew" }), "pNew", "PO · new"), "old room"); // #192: the merged room keeps the channel name
+  assert.equal(I.channelTitle(I.dedupeChannels(I.liveChannels(raw)), "pNew", "PO · new"), "PO · new"); // #433: another room's channel never names it
 });
 
 test("#219 main.js: view() names every room by its channel (not in solo, not the ~ room) each frame, and the room header reads that label", () => {
   const i = MAINJS.search(/^  view\(\) \{/m), j = MAINJS.indexOf("if (life) rooms.sort(", i);
   assert.ok(i >= 0 && j > i);
   const v = MAINJS.slice(i, j);
-  assert.match(v, /if \(!solo\) \{[^\n]*\n\s*const chs = dedupeChannels\(liveChannels\(cleanChannels\(this\.data\?\.channels\)\), alias\);\n\s*for \(const r of rooms\) if \(r\.id !== PO_OTHER\) r\.label = channelTitle\(chs, r\.id, r\.label\);/);
+  assert.match(v, /if \(!solo\) \{[^\n]*\n\s*const chs = dedupeChannels\(liveChannels\(cleanChannels\(this\.data\?\.channels\)\)\);\n\s*for \(const r of rooms\) if \(r\.id !== PO_OTHER\) r\.label = channelTitle\(chs, r\.id, r\.label\);/);
   assert.ok(v.indexOf("r.label = channelTitle(") > v.indexOf("ghost: true"), "after the ghost room is added");
   assert.match(MAINJS, /const head = v\.pick === PO_OTHER \? OTHER_LABEL : curRoom\?\.label \?\? "";/);
 });

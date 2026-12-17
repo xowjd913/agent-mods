@@ -154,11 +154,11 @@ test("tlMemoKey changes when a phone record arrives for the room, not for anothe
   assert.equal(I.tlMemoKey(1, "p1", "", I.remoteMine([rec({ po: "p9" })], []), [], T0), base);
 });
 
-test("main.js: view() merges the phone records before the alias map and the bubble shows the mark", () => {
+test("main.js: view() merges the phone records into the person's lines and the bubble shows the mark", () => {
   const view = MAIN.slice(MAIN.indexOf("try { mine = sharedNow(CHAT_KEY) ?? []; } catch {}"));
   const merge = view.indexOf("remoteMine(this.data?.remoteSent, leaders)");
-  const alias = view.indexOf("const mineIn = alias === NO_ALIAS ? mine");
-  assert.ok(merge > 0 && alias > merge);
+  const into = view.indexOf("mine = [...(Array.isArray(mine) ? mine : []), ...phone]");
+  assert.ok(merge > 0 && into > merge);
   assert.match(MAIN, /e\.phone \? "📱 휴대폰" : ""/);
 });
 

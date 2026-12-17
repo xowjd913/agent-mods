@@ -1513,32 +1513,27 @@ test("deleted channels: the bridge tells the phone their rooms (gone), and leave
   assert.deepEqual(bridge.readGone("/nonexistent"), []);
 });
 
-test("merged rooms: the phone gets the desk's channel list; off rooms without a channel join the room of their folder, a channel's room never does (#431)", async () => {
-  const chs = [{ id: "herdr-mods", name: "herdr 모드 작업", po: "herdr-mods" }, { id: "ch-a", name: "데스크탑 앱", po: "ch-a" }, { id: "ch-b", name: "rust 앱", po: "ch-b" }, { id: "m", name: "Mascoz", po: "m" }];
-  const folders = { "herdr-mods": "/p/herdr-mods", "ch-a": "/p/herdr-mods", "ch-b": "/p/herdr-mods", old: "/p/herdr-mods", m: "/p/Mascoz" };
-  const r = bridge.mergedChannels(chs, { folders, liveIds: ["herdr-mods"], lastMs: { "ch-a": 9, "ch-b": 5, "herdr-mods": 1 } });
-  assert.deepEqual(r.channels, chs);
-  assert.deepEqual(r.alias, { old: "herdr-mods" });
-  const off = bridge.mergedChannels(chs, { folders, liveIds: [], lastMs: { "ch-a": 9, "ch-b": 5, "herdr-mods": 1 } });
-  assert.deepEqual(off, { channels: chs, alias: { old: "ch-a" } }, "all off: the auto room joins the newest room, every channel stays");
-  assert.deepEqual(bridge.mergedChannels(chs, { folders: { m: "/p/Mascoz" } }), { channels: chs, alias: {} });
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "rc-merge-"));
-  fs.writeFileSync(path.join(dir, "channels.json"), JSON.stringify({ channels: chs }));
-  const none = await bridge.phoneChannels(dir, { hubRole: "coordinator", labelRole: "role", hubIdLabel: "coordinator" }, async () => ({ stdout: "{}" }));
-  assert.deepEqual(none.channels.map((c) => c.id), ["herdr-mods", "ch-a", "ch-b", "m"], "no session records: nothing merges");
-});
-
-test("#431: turning off a channel's coordinator keeps the channel on the phone while another coordinator runs in its folder", async () => {
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "rc-431-"));
-  const F = "/Volumes/MascozSSD/GitProjects/herdr-mods";
+test("#433: channels of one folder are never merged on the phone: each room shows only its own history, a deleted channel's nowhere", () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "rc-433-"));
+  fs.mkdirSync(path.join(dir, "po"));
   fs.writeFileSync(path.join(dir, "channels.json"), JSON.stringify({ channels: [
     { id: "herdr-mods", name: "herdr 모드 작업", space: "sp1", po: "herdr-mods", created: "2026-12-07T08:29:47.153Z", deleted: true },
     { id: "ch-aonfzv3lf", name: "Herdr 마개조", space: "sp2", po: "ch-aonfzv3lf", created: "2026-12-17T08:26:00.239Z", account: "default" },
     { id: "herdr-mods-2", name: "herdr-mods-2", space: null, po: "herdr-mods-2", created: "2026-12-17T10:28:22.882Z" },
   ] }));
-  const r = bridge.mergedChannels(bridge.readChannels(dir), { folders: { "herdr-mods": F, "ch-aonfzv3lf": F, "herdr-mods-2": F }, liveIds: ["herdr-mods-2"], lastMs: { "ch-aonfzv3lf": 9, "herdr-mods-2": 5 } });
-  assert.deepEqual(r.channels.map((c) => [c.id, c.po]), [["ch-aonfzv3lf", "ch-aonfzv3lf"], ["herdr-mods-2", "herdr-mods-2"]]);
-  assert.deepEqual(r.alias, { "herdr-mods": "herdr-mods-2" });
+  const line = (ts, text) => JSON.stringify({ ts, kind: "me", text, pid: `p-${text}` }) + "\n";
+  fs.writeFileSync(path.join(dir, "po", "herdr-mods.jsonl"), line("2026-12-16T01:00:00Z", "지운 채널의 말"));
+  fs.writeFileSync(path.join(dir, "po", "ch-aonfzv3lf.jsonl"), line("2026-12-17T08:30:00Z", "마개조 작업"));
+  fs.writeFileSync(path.join(dir, "po", "herdr-mods-2.jsonl"), line("2026-12-17T10:30:00Z", "다른 업무"));
+  const channels = bridge.readChannels(dir);
+  assert.deepEqual(channels.map((c) => [c.id, c.po]), [["ch-aonfzv3lf", "ch-aonfzv3lf"], ["herdr-mods-2", "herdr-mods-2"]]);
+  const desk = require("../../herdr/mods/inbox/inbox.cjs"), data = desk.collect(dir);
+  const says = (id) => bridge.phoneRoom(id, { data, channels, now: Date.parse("2026-12-17T11:00:00Z") }).raw.filter((e) => e.who === "me").map((e) => e.text);
+  assert.deepEqual(says("ch-aonfzv3lf"), ["마개조 작업"]);
+  assert.deepEqual(says("herdr-mods-2"), ["다른 업무"]);
+  assert.equal(bridge.phoneRoom("herdr-mods", { data, channels }).ok, false, "the deleted channel has no room on the phone");
+  const src = fs.readFileSync(path.join(__dirname, "../bridge/bridge.cjs"), "utf8"), meta = src.slice(src.indexOf('send({ t: "meta"'), src.indexOf("}, false);", src.indexOf('send({ t: "meta"')));
+  assert.doesNotMatch(meta, /\balias\b/, "no alias goes to the phone (an old phone reads a missing alias as none)");
 });
 
 test("hub records: the typed /coordinator resume handoff is dropped, other typed commands stay (#392)", () => {

@@ -82,12 +82,12 @@ test("readRemoteSeen keeps only valid keys and numbers; a missing or broken file
   } finally { fs.rmSync(dir, { recursive: true, force: true }); }
 });
 
-test("phoneSeen maps channel keys to their room (merged rooms to the target) and leader keys to leaders; seenMax keeps the newer", () => {
+test("phoneSeen maps channel keys to their own room (#433: never another room of the folder) and leader keys to leaders; seenMax keeps the newer", () => {
   const chans = [{ id: "c1", name: "일반", po: "p1" }, { id: "c2", name: "둘", po: "p2" }];
-  const ph = I.phoneSeen({ "ch:c1": 50, "ch:c2": 70, "ch:p3": 20, "ag:lead-a": 40, bad: 1 }, chans, { p2: "p1" });
-  assert.deepEqual(ph.rooms, { p1: 70, p3: 20 });
+  const ph = I.phoneSeen({ "ch:c1": 50, "ch:c2": 70, "ch:p3": 20, "ag:lead-a": 40, bad: 1 }, chans);
+  assert.deepEqual(ph.rooms, { p1: 50, p2: 70, p3: 20 });
   assert.deepEqual(ph.leads, { "lead-a": 40 });
-  assert.deepEqual(I.seenMax({ p1: 60, p9: 5 }, ph.rooms), { p1: 70, p9: 5, p3: 20 });
+  assert.deepEqual(I.seenMax({ p1: 60, p9: 5 }, ph.rooms), { p1: 60, p9: 5, p2: 70, p3: 20 });
   assert.deepEqual(I.seenMax({ p1: 90 }, { p1: 70 }), { p1: 90 }, "a newer desk mark stays");
   assert.deepEqual(I.phoneSeen(null, null), { rooms: {}, leads: {} });
 });
@@ -100,7 +100,7 @@ test("the main.js copies of the #324 helpers match inbox.cjs", () => {
 
 test("main.js view() lays the phone's marks over the desk's (tabs, the new-message divider, leader and message threads, the Inbox rows)", () => {
   const src = fs.readFileSync(path.join(__dirname, "..", "mods", "inbox", "main.js"), "utf8");
-  assert.match(src, /const ph = phoneSeen\(this\.data\?\.remoteSeen, this\.data\?\.channels, alias\);/);
+  assert.match(src, /const ph = phoneSeen\(this\.data\?\.remoteSeen, this\.data\?\.channels\);/);
   assert.match(src, /seen = seenMax\(seen, ph\.rooms\);/);
   assert.match(src, /const base = Math\.max\(snapBase\(snaps, pick, seen, now\), ph\.rooms\[pick\] \?\? 0\);/);
   assert.match(src, /sn\[x\.id\] = Math\.max\(Number\(tseen\[k\] \?\? seeds\[k\]\) \|\| 0, ph\.rooms\[pick\] \?\? 0, ph\.leads\[x\.id\] \?\? 0\);/);

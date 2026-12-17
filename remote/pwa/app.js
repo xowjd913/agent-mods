@@ -207,7 +207,6 @@ function derive(d = A) {
   const leaders = new Map(), hubs = new Map();
   // a channel deleted at the desk: its room's records stay hidden, even when its coordinator runs again (the desk's deletedRooms)
   const gone = new Set((d.meta.gone ?? []).filter((po) => !byPo.has(po)));
-  const al = d.meta.alias ?? {}, room = (po) => (po && Object.hasOwn(al, po) ? al[po] : po); // #192 a merged-away room's records go to its target, as on the desk
   const leader = (name) => { let L = leaders.get(name); if (!L) leaders.set(name, (L = { name, recs: [], chan: null, open: null, last: null })); return L; };
   const reacts = [];
   const hide = hiddenLeads(d.recs, { left: d.meta.left, gone, live: new Set(channels.keys()), hubOf: d.meta.hubOf, roster: d.meta.roster }); // #420/#421
@@ -215,7 +214,7 @@ function derive(d = A) {
     if (r.kind === "react") { if (r.emoji || r.op === "clear") reacts.push({ actor: r.agent, at: r.at, emoji: r.emoji, op: r.op, pid: r.file === "po" ? r.pid : undefined }); continue; }
     if (r.file === "po" && gone.has(r.agent.slice(3))) continue;
     if (r.file === "po") {
-      const po = room(r.agent.slice(3)), c = hubChan(po);
+      const po = r.agent.slice(3), c = hubChan(po);
       (hubs.get(po) ?? hubs.set(po, []).get(po)).push(r);
       if (r.kind === "fwd" && !hide.has(r.to)) { const L = leader(r.to); L.chan ??= c.id; c.leaders.add(r.to); }
       if ((r.kind === "me" && !r.hc) || r.kind === "say") c.last = r;
@@ -226,13 +225,13 @@ function derive(d = A) {
     L.recs.push(r);
     if (ALERT_KINDS.has(r.kind)) L.rep = r; // #324 the newest report, for leaderAlert
     if (!isNote(r)) L.last = r;
-    const c = (r.channel && channels.get(r.channel)) || (r.po && !gone.has(r.po) && hubChan(room(r.po))) || null;
+    const c = (r.channel && channels.get(r.channel)) || (r.po && !gone.has(r.po) && hubChan(r.po)) || null;
     if (c) { L.chan = c.id; c.leaders.add(r.agent); }
     if (r.kind === "decision" || r.kind === "verify") L.open = r; else if (r.kind === "answered") L.open = null;
   }
   for (const name of Object.keys(d.meta.roster ?? {})) {
     if (hide.has(name)) continue;
-    const L = leader(name), po = gone.has(d.meta.hubOf?.[name]) ? "" : room(d.meta.hubOf?.[name]);
+    const L = leader(name), po = gone.has(d.meta.hubOf?.[name]) ? "" : d.meta.hubOf?.[name];
     if (po && !L.chan) { const c = hubChan(po); L.chan = c.id; c.leaders.add(name); }
   }
   // #329/#377 like the desk (waitAnswered): a later button answer from this phone (확인 완료, a choice) closes the leader's wait; a chat line does not.
@@ -2524,7 +2523,7 @@ function onDesk(d, m) {
       left: Array.isArray(m.left) ? m.left.filter((x) => typeof x === "string" && /^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/.test(x)).slice(0, 500) : [], // #421 sessions left, newest first
       preset: typeof m.preset === "string" ? m.preset.slice(0, 20) : "", strip: typeof m.strip === "string" ? m.strip.slice(0, 80) : "",
       answerLine: typeof m.answerLine === "string" ? m.answerLine.slice(0, 300) : "",
-      hubOf: cleanMap(m.hubOf, /^[a-z0-9-]{1,40}$/), alias: cleanMap(m.alias, /^[a-z0-9-]{1,40}$/),
+      hubOf: cleanMap(m.hubOf, /^[a-z0-9-]{1,40}$/),
       acct: { order: Array.isArray(m.acct?.order) ? m.acct.order.filter((x) => typeof x === "string" && x.length <= 40).slice(0, 9) : [], by: cleanMap(m.acct?.by, /^[^\u0000-\u001f]{1,40}$/) }, repos: cleanMap(m.repos, /^[\w.-]+\/[\w.-]+$/) };
     // newer bridges may send the Mac's name; older ones do not, and the default "데스크톱 N" is used
     const host = typeof m.host === "string" ? m.host.trim().replace(/\.local$/i, "").slice(0, 40) : "";

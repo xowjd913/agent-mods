@@ -130,7 +130,7 @@ test("view() writes no shared value; it queues them (lateWant) and reads them ba
   assert.match(vw, /this\.lateWant\(solo \? SOLO_PICK_KEY : PICK_KEY, pick\)/);
   assert.match(vw, /this\.lateWant\(THREAD_SEEN_KEY, seeds, "seed"\)/);
   assert.match(vw, /this\.lateWant\(THREAD_SEEN_KEY, rseeds, "seed"\)/);
-  assert.match(vw, /last = aliasOf\(this\.lateGet\(PICK_KEY\) \?\? ""\)/);
+  assert.match(vw, /last = this\.lateGet\(PICK_KEY\) \?\? ""/);
   assert.match(vw, /tseen = this\.lateGet\(THREAD_SEEN_KEY\)/);
   assert.match(oneLine("lateGet"), /lateRead\(this\.lateQ, key, cur\)/);
   assert.match(oneLine("lateWant"), /lateSet\(this\.lateQ \?\?= new Map\(\), key, v, mode, base\)/);

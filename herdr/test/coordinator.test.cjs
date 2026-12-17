@@ -140,6 +140,16 @@ test("#411 coordinatorPlan: with no older coordinator, the folder's own channel 
   assert.equal(C.coordinatorPlan({ ...base, terms: [], channels: [{ ...channels[1], deleted: true }, channels[0]] }).id, "herdr-mods-3"); // deleted: never again
 });
 
+test("#433 coordinatorPlan: the next session in a folder takes its own room again (no folder merge needed); a different-work room of the folder is never taken", () => {
+  const valid = (id) => /^[a-z0-9-]{1,40}$/.test(id);
+  const base = { me: "t9", cwd: "/r/herdr-mods", repo: "/r/herdr-mods", repoOf: (c) => c, names: NAMES, valid };
+  assert.equal(C.coordinatorPlan({ ...base, terms: [], channels: [] }).id, "herdr-mods", "a room with no channel record (older data) continues");
+  const prev = { address: "t1", cwd: "/r/herdr-mods", labels: { role: "coordinator", coordinator: "herdr-mods-2" } };
+  assert.equal(C.coordinatorPlan({ ...base, terms: [prev], channels: [] }).id, "herdr-mods-2", "a handoff carries the running room over");
+  const other = [{ id: "ch-aonfzv3lf", name: "Herdr 마개조", po: "ch-aonfzv3lf" }];
+  assert.equal(C.coordinatorPlan({ ...base, terms: [], channels: other }).id, "herdr-mods", "a channel of the same folder is not taken");
+});
+
 test("#411 claimCoordinator: a hub whose labels cannot be read is left out, so a mediator is never cleared", () => {
   I.setNames({ ...I.DEFAULT_NAMES, hubRole: "coordinator", hubIdLabel: "coordinator" });
   try {
@@ -268,10 +278,10 @@ test("coordinator card links: #N and a bare sha go to the room's GitHub repo, no
 
 test("보관함: deleting an archived room's channel hides the room from the 보관함 (its tombstone), even with no channel record before", () => {
   const tabs = [{ id: "publisher", label: "publisher", archived: true, off: true }, { id: "keep", archived: true, off: true }];
-  const r = I.updateChannel([], "publisher", { deleted: true }, { name: "publisher", po: "publisher", space: null, alias: {} });
+  const r = I.updateChannel([], "publisher", { deleted: true }, { name: "publisher", po: "publisher", space: null });
   assert.ok(r.channels.some((c) => c.po === "publisher" && c.deleted));
-  assert.deepEqual(I.keptRooms(tabs, r.channels, {}).map((x) => x.id), ["keep"]);
-  assert.deepEqual(I.keptRooms([{ id: "publisher", archived: true, off: false }], r.channels, {}).map((x) => x.id), []); // a running coordinator does not bring it back (#391)
+  assert.deepEqual(I.keptRooms(tabs, r.channels).map((x) => x.id), ["keep"]);
+  assert.deepEqual(I.keptRooms([{ id: "publisher", archived: true, off: false }], r.channels).map((x) => x.id), []); // a running coordinator does not bring it back (#391)
 });
 
 test("account groups: channels under the Claude account their coordinator uses, flat with one account, and the file the phone reads", () => {
