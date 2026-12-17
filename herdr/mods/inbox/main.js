@@ -1068,7 +1068,7 @@ function timeline(room, leaders, says, mine, waits = [], now = 0) {
       continue;
     }
     if (restated.has(n)) { turns.push({ pid: x.pid, ms: Number(x.ms) || 0 }); continue; } // #226 (F): only restates a report that is already the leader's reply (#259: it still answered a prompt)
-    const po = { key: `po|${x.ms}|${x.text}`, who: "po", ms: Number(x.ms) || 0, ts: x.ts, text: unwrapTags(x.text), to: x.to || "", ...(!x.to && x.pid && about.get(x.pid) ? { about: about.get(x.pid) } : {}) };
+    const po = { key: `po|${x.ms}|${x.text}`, who: "po", ms: Number(x.ms) || 0, ts: x.ts, text: unwrapTags(x.text), to: x.to || "", ...(!x.to && x.pid && about.get(x.pid) ? { about: about.get(x.pid) } : {}), ...(x.card ? { card: x.card } : {}) };
     out.push(po);
     turns.push({ pid: x.pid, ms: po.ms, ent: po });
   }
@@ -7408,14 +7408,38 @@ export default class Inbox extends View {
       return el.cursor_pointer().on_mouse_down("left", stop).hover((x) => x.bg(accent + "26")).tooltip(`누르면 "${o.n}안 선택"을 코디네이터에 보냅니다`)
         .on_click((_e, c) => this.poChoice(v, `${o.n}안 선택`, c));
     };
-    const intro = String(dv.intro ?? "").trim(), q = String(g.question ?? "").trim(), rest = String(g.rest ?? "").trim();
+    const card = e.card?.parts?.length ? e.card : null; // the collector's card has the text without the option lines
+    const intro = card ? "" : String(dv.intro ?? "").trim(), q = String(g.question ?? "").trim(), rest = card ? "" : String(g.rest ?? "").trim();
     return v_flex().id(`po-dec-${id}`).min_w(0).gap(6)
+      .when(Boolean(card), (el) => el.child(this.poCard(t, id, card)))
       .when(Boolean(intro), (el) => el.child(div().min_w(0).text_size(fz(12.5)).text_color(t.foreground).child(this.mdFolded(`${id}-intro`, intro, t))))
       .child(v_flex().min_w(0).gap(6).p(10).rounded(8).bg(t.raised).border(1).border_color(t.border)
         .when(Boolean(q), (el) => el.child(div().min_w(0).text_size(fz(12.5)).font_semibold().text_color(t.foreground).child(mdPlain(q))))
         .children(g.options.map(row))
         .when(!live, (el) => el.child(div().text_size(fz(11)).text_color(t.dim).child("답한 질문입니다"))))
       .when(Boolean(rest), (el) => el.child(div().min_w(0).text_size(fz(12)).text_color(t.muted).child(this.mdFolded(`${id}-rest`, rest, t))));
+  }
+  // A coordinator reply with a title or section headings (the collector's poCardText -> parseBody parts), in the leader report cards' look:
+  // title, headings, lists as HTML (not the Markdown view), PR buttons, and 전체 보기 / 접기 past four parts.
+  poCard(t, id, card) {
+    const open = Boolean(this.poOpen?.has(id)), long = card.parts.length > 4;
+    const parts = long && !open ? card.parts.slice(0, 4) : card.parts;
+    const links = (card.links ?? []).filter((l) => typeof l?.url === "string");
+    const box = v_flex().min_w(0).px(12).py(8).gap(6).flex_1();
+    if (card.title) box.child(div().min_w(0).child(this.heading_text(t, `${id}-ct`, escHtml(card.title), 16)));
+    box.child(v_flex().min_w(0).gap(5).children(parts.map((p, i) => {
+      const key = `${id}-c${i}`;
+      if (p.t === "h") return div().min_w(0).pt(4).child(this.heading_text(t, key, p.html, 14.5));
+      if (p.t === "code") return div().min_w(0).child(this.codeBlock(t, p.text, p.html, `copy-${key}`));
+      return div().min_w(0).text_size(fz(12.5)).text_color(t.foreground).child(this.text(key, p.html));
+    })));
+    if (long || links.length) box.child(h_flex().gap(6).items_center().flex_wrap()
+      .children(links.map((l, i) => this.button(t, `${id}-l${i}`, `${l.label || "링크"} 보기`, (c) => onLink(l.url, c))))
+      .child(div().flex_1())
+      .when(long, (el) => el.child(this.button(t, `${id}-fold`, open ? "접기" : "전체 보기", (c) => { const s = (this.poOpen ??= new Set()); if (open) s.delete(id); else s.add(id); c.notify(); }, { ghost: true }))));
+    return h_flex().min_w(0).rounded(8).bg(t.raised).border(1).border_color(t.working + "55").overflow_hidden()
+      .child(div().flex_none().w(3).bg(t.working))
+      .child(box);
   }
   poChoice(v, text, c) {
     const tgt = chatTarget(this.liveTerms(), [], v.pick);
@@ -8609,10 +8633,12 @@ export default class Inbox extends View {
     };
     const list = v_flex().id("nav-scroll").flex_1().min_h(0).p(6).gap(3).overflow_y_scrollbar() // #299: the list scrolls by itself; the Spotify card below it stays put
       .child(this.navTitle(t, v, false))
-      .child(this.navRow(t, { id: "nav-inbox", on: sec === "inbox", icon: OWN("inbox"), title: "받은함", tip: "나를 기다리거나 지금 일하는 워커의 스레드를 봅니다", click: (c) => this.navSection("inbox", c),
+      // the coordinator preset has no 받은함 / 에이전트 rows (channels and their threads are enough); the sections stay reachable from search, 다음 안 읽음 and fallbacks
+      .when(NAMES.preset !== "coordinator", (el) => el
+        .child(this.navRow(t, { id: "nav-inbox", on: sec === "inbox", icon: OWN("inbox"), title: "받은함", tip: "나를 기다리거나 지금 일하는 워커의 스레드를 봅니다", click: (c) => this.navSection("inbox", c),
         badges: [f.inbox.unread > 0 ? this.navPill(t, String(f.inbox.unread), t.working) : null, f.total.n > 0 ? this.navPill(t, String(f.total.n), t.blocked) : null].filter(Boolean) }))
-      .child(this.navRow(t, { id: "nav-agents", on: sec === "agents", icon: OWN("bot"), title: "에이전트", tip: "고른 채널에서 일하는 워커들", click: (c) => this.navSection("agents", c),
-        badges: [waitN > 0 ? this.navPill(t, String(waitN), t.blocked) : null, f.agents.length > 0 ? this.navPill(t, String(f.agents.length), t.dim) : null].filter(Boolean) }))
+        .child(this.navRow(t, { id: "nav-agents", on: sec === "agents", icon: OWN("bot"), title: "에이전트", tip: "고른 채널에서 일하는 워커들", click: (c) => this.navSection("agents", c),
+        badges: [waitN > 0 ? this.navPill(t, String(waitN), t.blocked) : null, f.agents.length > 0 ? this.navPill(t, String(f.agents.length), t.dim) : null].filter(Boolean) })))
       .child(this.navRule(t))
       .child(h_flex().id("ch-head").flex_none().h(fz(30)).px(8).mt(2).items_center().justify_between()
         .child(h_flex().id("ch-fold").flex_1().min_w(0).h_full().gap(4).items_center().rounded(6).cursor_pointer().on_mouse_down("left", stop).hover((s) => s.bg(t.hover))
@@ -8660,10 +8686,12 @@ export default class Inbox extends View {
     const waitN = f.agents.filter((a) => a.waiting).length;
     return v_flex().id("nav-slim").flex_none().w(SLIM_W).h_full().min_h(0).py(6).px(4).gap(3).rounded(PANEL_R).bg(t.chrome).overflow_y_scrollbar()
       .child(this.navTitle(t, v, true))
-      .child(this.navCell(t, { id: "nav-inbox", on: sec === "inbox", icon: OWN("inbox"), title: "받은함", letter: "받", color: t.dim, tip: "받은함: 나를 기다리거나 지금 일하는 워커의 스레드", click: (c) => this.navSection("inbox", c),
+      // the coordinator preset has no 받은함 / 에이전트 rows (channels and their threads are enough); the sections stay reachable from search, 다음 안 읽음 and fallbacks
+      .when(NAMES.preset !== "coordinator", (el) => el
+        .child(this.navCell(t, { id: "nav-inbox", on: sec === "inbox", icon: OWN("inbox"), title: "받은함", letter: "받", color: t.dim, tip: "받은함: 나를 기다리거나 지금 일하는 워커의 스레드", click: (c) => this.navSection("inbox", c),
         badges: [f.inbox.unread > 0 ? this.navPill(t, String(f.inbox.unread), t.working) : null, f.total.n > 0 ? this.navPill(t, String(f.total.n), t.blocked) : null].filter(Boolean) }))
-      .child(this.navCell(t, { id: "nav-agents", on: sec === "agents", icon: OWN("bot"), title: "에이전트", letter: "에", color: t.dim, tip: "에이전트: 고른 채널에서 일하는 워커들", click: (c) => this.navSection("agents", c),
-        badges: [waitN > 0 ? this.navPill(t, String(waitN), t.blocked) : null].filter(Boolean) }))
+        .child(this.navCell(t, { id: "nav-agents", on: sec === "agents", icon: OWN("bot"), title: "에이전트", letter: "에", color: t.dim, tip: "에이전트: 고른 채널에서 일하는 워커들", click: (c) => this.navSection("agents", c),
+        badges: [waitN > 0 ? this.navPill(t, String(waitN), t.blocked) : null].filter(Boolean) })))
       .child(h_flex().flex_none().justify_center().child(this.iconBtn(t, "ch-add", ICON("plus"), "새 채널 만들기 (이름과 스페이스만 정합니다)", (c) => this.openChDlg(c), { tier: "bar" })))
       .children(f.chans.map(({ c, st, gone }) => this.navCell(t, {
         id: `ch-${c.id}`, on: sec === "channel" && f.sel?.id === c.id, faded: st.off || this.muted("channel", c.id), title: c.name, letter: initial(c.name), color: st.off ? t.dim : tint(t, c.id),
@@ -11086,7 +11114,7 @@ export default class Inbox extends View {
           .child(div().text_size(fz(12)).font_semibold().text_color(t.working).child("코디네이터"))
           .when(Boolean(e.ms), (x) => x.child(this.headTime(t, e.ms)))
           .when(Boolean(e.to), (x) => x.child(div().min_w(0).truncate().text_size(fz(10.5)).text_color(t.dim).child(`→ ${shortName(e.to)}`)))))
-        .child(this.poDecision(t, id, e, v) ?? div().min_w(0).text_size(fz(12.5)).text_color(t.foreground).child(this.mdFolded(id, e.text, t)))
+        .child(this.poDecision(t, id, e, v) ?? (e.card?.parts?.length ? this.poCard(t, id, e.card) : div().min_w(0).text_size(fz(12.5)).text_color(t.foreground).child(this.mdFolded(id, e.text, t))))
         .when(Boolean(rxb), (el) => el.child(rxb));
       return this.flatRow(t, `po-${id}`, top, e.head, this.msgAvatar(t, t.working, "코"), col, this.sideTools(t, id, e.text, e.head ? 0 : e.ms, "", e), e);
     }

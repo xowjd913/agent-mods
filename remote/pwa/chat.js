@@ -651,3 +651,31 @@ export function poChoices(body) {
   if (opts.length < 2) return null;
   return { intro: intro.join("\n").trim(), opts, rec: opts.some((x) => x.n === rec) ? rec : 0, why };
 }
+
+// A coordinator reply drawn as a report card (the leader cards' look): "# 제목" or a lone "**제목**" first line is the title; "## 라벨" and the project's
+// "- **라벨**" outer bullets are section headings (their indented bullets move up one level); beside a choice card (2+ "N안:" lines) the option and 추천 lines go.
+// -> { title, body, links } or null for a plain chat line (no title and no heading).
+export function poCardText(text) {
+  const OPT = /^\s*(?:[-*]\s*)?(?:\*\*)?[1-3]안(?:\*\*)?\s*(?:[(（\[［][^)）\]］\n]{0,24}[)）\]］])?\s*(?:\*\*)?\s*[:：)]\s*\S/;
+  const REC = /^\s*(?:[-*]\s*)?(?:\*\*)?추천(?:\*\*)?\s*[:：]/;
+  let lines = String(text ?? "").replace(/\r/g, "").split("\n");
+  if (lines.filter((l) => OPT.test(l)).length >= 2) lines = lines.filter((l) => !OPT.test(l) && !REC.test(l));
+  let title = "";
+  const first = lines.findIndex((l) => l.trim());
+  const tm = first >= 0 ? /^\s*(?:#\s+(.+?)|\*\*([^*\n]+)\*\*)\s*$/.exec(lines[first]) : null;
+  if (tm) { title = (tm[1] ?? tm[2]).trim(); lines.splice(first, 1); }
+  let heads = 0, inSec = false;
+  const out = [];
+  for (const l of lines) {
+    const lab = /^[-*]\s+\*\*([^*\n]+)\*\*\s*[:：]?\s*(.*)$/.exec(l);
+    if (lab) { heads++; inSec = true; out.push(`## ${lab[1].trim()}`); if (lab[2]) out.push(lab[2]); continue; }
+    if (/^#{2,3}\s+\S/.test(l)) { heads++; inSec = false; out.push(l.replace(/^###/, "##")); continue; }
+    if (inSec && /^ {2,4}\S/.test(l)) { out.push(l.replace(/^ {2,4}/, "")); continue; }
+    if (/^\S/.test(l)) inSec = false;
+    out.push(l);
+  }
+  if (!title && !heads) return null;
+  const body = out.join("\n").replace(/\n{3,}/g, "\n\n").trim();
+  const links = [...new Set(String(text ?? "").match(/https:\/\/github\.com\/[\w.-]+\/[\w.-]+\/pull\/\d+/g) ?? [])].slice(0, 4);
+  return { title, body, links };
+}

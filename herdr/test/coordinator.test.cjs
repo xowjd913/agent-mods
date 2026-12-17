@@ -178,3 +178,20 @@ test("Remote Control name: a coordinator is titled 코디네이터 · <folder> (
   assert.equal(I.remoteCmd("/x/y"), "/remote-control");
   assert.equal(I.rcName("/x/y"), "PO");
 });
+
+test("coordinator reply card: title, ## or - **라벨** sections, option lines left to the choice card, PR links; plain chat stays plain", () => {
+  const c = I.poCardText("**#132 정리**\n- **상태**\n  - 워커 없음 https://github.com/o/r/pull/12\n- **막힌 점**: 재현 로그 없음\n\n먼저 정할 것\n1안: A\n2안: B\n추천: 1안, 이유\n## 다음\n- 골라 주세요");
+  assert.equal(c.title, "#132 정리");
+  assert.equal(c.body, "## 상태\n- 워커 없음 https://github.com/o/r/pull/12\n## 막힌 점\n재현 로그 없음\n\n먼저 정할 것\n## 다음\n- 골라 주세요");
+  assert.deepEqual(c.links, ["https://github.com/o/r/pull/12"]);
+  assert.equal(I.poCardText("그냥 답입니다.\n- 하나"), null);
+  I.setNames({ ...I.DEFAULT_NAMES, preset: "coordinator", hubRole: "coordinator", hubIdLabel: "coordinator" });
+  try {
+    const say = (text) => I.parsePoLines(JSON.stringify({ ts: new Date().toISOString(), kind: "say", text }))[0];
+    const card = say("**정리**\n- **상태**\n  - 워커 없음 `x`").card;
+    assert.deepEqual(card.parts.map((p) => p.t), ["h", "prose"]);
+    assert.match(card.parts[1].html, /<li>워커 없음 <code>x<\/code><\/li>/);
+    assert.equal(say("그냥 답").card, undefined);
+  } finally { I.setNames(null); }
+  assert.equal(I.parsePoLines(JSON.stringify({ ts: new Date().toISOString(), kind: "say", text: "**정리**\n## 상태" }))[0].card, undefined); // PO preset: unchanged
+});
