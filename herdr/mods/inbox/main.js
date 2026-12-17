@@ -4029,7 +4029,7 @@ const syncFont = (force = false) => {
 
 // The pending-question card: the screen lines scroll inside it (all options stay reachable), the buttons stay under them.
 const PROMPT_LINES_H = 240, PROMPT_MAX_H = 340;
-const SP_SHOWN_MS = 1000; // #299: the sidebar is redrawn when the Spotify card appears or goes
+const SP_INLINE_MS = 1000; // #299: how often a Spotify card drawn inline (its own view is not drawn) is checked for a change
 const DIAG_FLUSH_MS = 2000; // the diag queue is written out this often (one timer started in init)
 const NOTICE_TOP = 44; // just under the 38px header
 const NOTICE_MAX_W = 560;
@@ -4644,7 +4644,9 @@ export default class Inbox extends View {
     if (checking()) return;
     this.spotify = null; // #299: the Spotify now-playing card under the agents list: a retained view that polls and redraws itself (macOS only)
     spotifyStyle.log = (m) => this.diag(m);
-    this.spShown = false; // spotifyStyle.shown when the sidebar was last asked to redraw for it
+    this.spSig = ""; // the inline Spotify card's sig at the last redraw asked for it
+    this.navScroll = null; // the sidebar list keeps its place across redraws
+    try { this.navScroll = ScrollHandle.new(); } catch {}
     if (NEW_SPACE_OK()) { try { this.spotify = cx.new(SpotifyCard); } catch (e) { this.diag(`spotify card: ${cutHead(String(e?.message ?? e), 120)}`); } }
     this.watch = null; // the pending watchFolder call on the inbox folder (null: not watching)
     this.watchGen = 0;
@@ -4675,7 +4677,7 @@ export default class Inbox extends View {
     cx.timer.every(AG_POLL_MS, (cx) => { this.hostPoll(cx); this.agPoll(cx); }); // #250: the agent rows are read here, not in render (see agRows)
     cx.timer.every(MSG_TICK_MS, (cx) => { if (this.msg && Date.now() - this.msg.at >= MSG_MS) { this.msg = null; this.softNotify(cx, "msg"); } });
     cx.timer.every(DIAG_FLUSH_MS, () => this.flushDiag());
-    cx.timer.every(SP_SHOWN_MS, (cx) => { if (this.spotify && spotifyStyle.shown !== this.spShown) { this.spShown = spotifyStyle.shown; this.softNotify(cx, "spotify"); } });
+    cx.timer.every(SP_INLINE_MS, (cx) => { const c = spotifyStyle.card; if (this.spotify && c?.inline && c.sig !== this.spSig) { this.spSig = c.sig; this.softNotify(cx, "spotify"); } });
     try { // #219: Up/Down for the open "@" / "/" menu through host key bindings (see MENU_BINDINGS); once per process, never from render
       if (!globalThis.__inboxMenuKeys && typeof cx.bind_keys === "function") {
         globalThis.__inboxMenuKeys = true;
@@ -8780,6 +8782,7 @@ export default class Inbox extends View {
       return this.chMenu?.id === c.id ? v_flex().id(`chw-${c.id}`).flex_none().gap(2).child(row).child(this.chMenuView(t, v, c, st)) : row;
     };
     const list = v_flex().id("nav-scroll").flex_1().min_h(0).p(6).gap(3).overflow_y_scrollbar() // #299: the list scrolls by itself; the Spotify card below it stays put
+      .when(Boolean(this.navScroll), (el) => el.track_scroll(this.navScroll))
       .child(this.navTitle(t, v, false))
       // the coordinator preset has no 받은함 / 에이전트 rows (channels and their threads are enough); the sections stay reachable from search, 다음 안 읽음 and fallbacks
       .when(NAMES.preset !== "coordinator", (el) => el
@@ -8806,7 +8809,14 @@ export default class Inbox extends View {
     spotifyStyle.t = t; spotifyStyle.fz = fz;
     return v_flex().id("nav-rail").flex_none().w(this.roomWidthNow()).h_full().min_h(0).rounded(PANEL_R).bg(t.chrome).overflow_hidden()
       .child(list)
-      .when(Boolean(this.spotify), (el) => el.child(this.spotify)); // #299: floating footer; zero height unless Spotify plays
+      .when(Boolean(this.spotify), (el) => el.child(this.spotify)) // #299: floating footer; zero height unless Spotify plays
+      .children([this.spInline(t)].filter(Boolean));
+  }
+  // #299: the Spotify card drawn by the sidebar itself, once the card's own view turned out not to be drawn (SpotifyCard.inline)
+  spInline(t) {
+    const c = spotifyStyle.card;
+    if (!this.spotify || !c?.inline) return null;
+    try { c.drawnAt = Date.now(); this.spSig = c.sig; return c.body(t, fz); } catch (e) { this.diag(`spotify: inline draw failed: ${cutHead(String(e?.message ?? e), 120)}`); return null; }
   }
   // #225/#226: the bottom row of the wide sidebar: the selected channel's 코디네이터 (avatar, name, status). A click opens that channel's 코디네이터 room; a channel with no
   // 코디네이터 gets the NO_MEDIATOR notice instead. Nothing when no channel is selected. (Internally the room is still the channel's `po`.)
