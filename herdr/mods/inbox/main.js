@@ -9513,7 +9513,8 @@ export default class Inbox extends View {
       agents: ag, panes: pn, stamps: this.agStampM, now,
       isAgent: (t) => t?.program?.agent === true || Boolean(t?.report) || isHubTerm(t) || isAgentTerm(t) || isAgentName(t?.name),
       isHub: (t) => isHubTerm(t),
-      label: (t) => (isHubTerm(t) ? (poId(t) ? `${hubWord()} · ${poId(t)}` : hubWord()) : isAgentName(t?.name) || isAgentTerm(t) ? leaderName(t?.name, t, memo) : liveName(t) || String(t?.name ?? "") || String(t?.program?.name ?? "")),
+      hubName: (t) => { const po = poId(t), ch = String(t?.labels?.channel ?? "").trim(); return (this.chans(terms).find((c) => !c.deleted && (po && c.po === po || ch && c.id === ch)) ?? {}).name ?? ""; },
+      label: (t) => (isHubTerm(t) ? hubWord() : isAgentName(t?.name) || isAgentTerm(t) ? leaderName(t?.name, t, memo) : liveName(t) || String(t?.name ?? "") || String(t?.program?.name ?? "")),
       acct: (t) => this.accts?.get(isAgentName(t?.name) ? t.name : isHubTerm(t) ? acctHubKey(t.address) : "")?.label ?? "",
       subs: (addr) => { const raw = this.subs?.[addr] ?? []; return subRunning(this.subs, addr, now).map((x) => { const ty = stepLine(raw.find((r) => r?.id === x.id)?.type, 24); return { id: x.id, label: ty && ty !== x.name ? `${ty} · ${x.name}` : x.name, started: x.started }; }); },
     });

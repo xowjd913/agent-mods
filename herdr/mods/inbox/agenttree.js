@@ -54,6 +54,7 @@ export function agStamps(prev, terms, now) {
 //   o.agents: agents() records (pane-backed agents: their space and `since`); o.panes: panes() (which terminals have a pane);
 //   o.stamps: agStamps() map (the age of a terminal without `since`); o.now: epoch ms;
 //   o.isAgent(t) / o.isHub(t) / o.label(t) / o.acct(t): the caller's agent test, hub (PO) test, row label and account tag.
+//   o.hubName(t): the channel name a hub row gets after its label ("코디네이터 · 이름"); without one the space name; hubs with the same label are numbered.
 // Row: { address, label, depth, lead, status, acct, age, space, spaceName, paneless }. paneless is null when panes() is unknown.
 export function agentRows(terms, spaces, o = {}) {
   if (!Array.isArray(terms)) return [];
@@ -130,6 +131,7 @@ export function agentRows(terms, spaces, o = {}) {
       walk(k, depth + 1, [...lead, last ? " " : "│"], space, out, seen);
     }
   };
+  const hubName = typeof o.hubName === "function" ? o.hubName : () => "";
   const groups = new Map();
   for (const r of roots) {
     let space = ownSpace(r);
@@ -141,12 +143,25 @@ export function agentRows(terms, spaces, o = {}) {
     let hub = false;
     try { hub = Boolean(isHub(r)); } catch {}
     out0[0].hub = hub;
+    if (hub) {
+      let name = "";
+      try { name = str(hubName(r)); } catch {}
+      name = name || str(sp.find((x) => str(x.id) === space)?.name);
+      if (name) out0[0].label = `${out0[0].label} · ${name}`;
+    }
     const out = typeof o.subs === "function" ? withSubs(out0, o.subs, now) : out0;
     groups.get(space).push({ hub, rows: out });
   }
   // Spaces in index order; within one, hub (PO) trees first, then the others in host order.
-  return [...groups.entries()].sort((x, y) => order.get(x[0]) - order.get(y[0]))
+  const flat = [...groups.entries()].sort((x, y) => order.get(x[0]) - order.get(y[0]))
     .flatMap(([, trees]) => [...trees.filter((g) => g.hub), ...trees.filter((g) => !g.hub)].flatMap((g) => g.rows));
+  const hubs = flat.filter((r) => r.hub), seen = new Map();
+  for (const r of hubs) {
+    const n = (seen.get(r.label) ?? 0) + 1;
+    seen.set(r.label, n);
+    if (n > 1) r.label = `${r.label} ${n}`;
+  }
+  return flat;
 }
 
 // The subagents a terminal runs, as rows right under it (one level deeper): o.subs(address) -> [{id, label, started}]. A sub row's address is

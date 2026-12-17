@@ -139,3 +139,19 @@ test("agentRows: a worker's running subagents are rows right under it; agentSpli
   assert.deepEqual(keep.map((r) => r.address), ["t1", "t2", "t2#sub:s9"]);
   assert.deepEqual(old.map((r) => r.address), ["t3"]);
 });
+
+test("agentRows: 코디네이터 행은 키 값 대신 채널 이름, 없으면 스페이스 이름, 같은 이름은 순번을 붙인다", () => {
+  const hub = (address, space, key) => T({ address, name: `po-${key}`, labels: { role: "po", "herdr.space": space, po: key } });
+  const names = { "ch-aaa": "디자인", "ch-bbb": "디자인" };
+  const rows = agentRows([hub("h1", "s1", "ch-aaa"), hub("h2", "s1", "ch-bbb"), hub("h3", "s2", "ch-ccc")], SP, {
+    now: NOW, isHub: (t) => t.labels.role === "po", label: () => "코디네이터", hubName: (t) => names[t.labels.po] ?? "",
+  });
+  assert.deepEqual(rows.map((r) => r.label), ["코디네이터 · 디자인", "코디네이터 · 디자인 2", "코디네이터 · beta"]);
+  assert.ok(rows.every((r) => !r.label.includes("ch-")));
+});
+
+test("agentRows: 채널과 스페이스 이름이 모두 없으면 코디네이터만 보인다", () => {
+  const sp = [{ id: "s1", index: 1, name: "", machine: null, tabs: [] }];
+  const rows = agentRows([T({ address: "h", labels: { role: "po", "herdr.space": "s1" } })], sp, { now: NOW, isHub: () => true, label: () => "코디네이터", hubName: () => { throw new Error("x"); } });
+  assert.equal(rows[0].label, "코디네이터");
+});
