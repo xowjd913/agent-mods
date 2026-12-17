@@ -9609,11 +9609,29 @@ export default class Inbox extends View {
       { id: "peek", label: "미리보기", act: (c) => this.agRun("terminal.peek", { terminal: r.address }, "미리보기를 열지 못했습니다", c) },
       { id: "focus", label: "Herdr에서 열기", act: (c) => this.agRun("agent.focus", { terminal: r.address }, "Herdr에서 열지 못했습니다", c) },
       ...(r.paneless === false ? [] : [{ id: "keep", label: "고정", act: (c) => this.agRun("terminal.keep", { terminal: r.address }, "고정하지 못했습니다", c) }]),
+      { id: "close", label: "닫기", danger: true, keep: true, act: (c) => { this.agMenu = { address: r.address, confirm: true }; c.notify(); } },
     ];
+    if (this.agMenu?.confirm) return this.agCloseView(t, r);
     return v_flex().id(`ag-menu-${r.address}`).flex_none().mx(6).p(4).gap(1).rounded(8).bg(t.popover ?? t.raised).border(1).border_color(t.border).shadow_md()
       .on_mouse_down("left", stop).on_mouse_down_out((_e, c) => this.closeAgMenu(c, r.address))
-      .children(items.map((it) => div().id(`ag-menu-${it.id}`).h(fz(28)).px(8).gap(8).rounded(6).flex().items_center().cursor_pointer().text_size(fz(12)).text_color(t.foreground)
-        .on_mouse_down("left", stop).hover((s) => s.bg(t.hover)).on_click((_e, c) => { this.agMenu = null; it.act(c); }).child(it.label)));
+      .children(items.map((it) => div().id(`ag-menu-${it.id}`).h(fz(28)).px(8).gap(8).rounded(6).flex().items_center().cursor_pointer().text_size(fz(12)).text_color(it.danger ? t.blocked : t.foreground)
+        .on_mouse_down("left", stop).hover((s) => s.bg(t.hover)).on_click((_e, c) => { if (!it.keep) this.agMenu = null; it.act(c); }).child(it.label)));
+  }
+  // 닫기 asks once inside the menu; a working or waiting agent gets a warning. 닫기 = terminal.kill, and the row leaves the list at once.
+  agCloseView(t, r) {
+    const busy = r.status === "working" || r.status === "blocked";
+    return v_flex().id(`ag-menu-${r.address}`).flex_none().mx(6).p(8).gap(6).rounded(8).bg(t.popover ?? t.raised).border(1).border_color(t.border).shadow_md()
+      .on_mouse_down("left", stop).on_mouse_down_out((_e, c) => this.closeAgMenu(c, r.address))
+      .child(div().id("ag-close-ask").min_w(0).text_size(fz(11.5)).text_color(t.foreground).child(`"${r.label}" 에이전트를 닫을까요?`))
+      .when(busy, (el) => el.child(div().id("ag-close-warn").min_w(0).text_size(fz(11)).text_color(t.blocked).child(r.status === "working" ? "지금 작업 중입니다. 닫으면 하던 일이 끊깁니다." : "답을 기다리는 중입니다. 닫으면 대기 중인 일이 끊깁니다.")))
+      .child(h_flex().gap(6).justify_end()
+        .child(this.button(t, "ag-close-no", "취소", (c) => this.closeAgMenu(c, r.address)))
+        .child(this.button(t, "ag-close-yes", "닫기", (c) => this.agClose(r, c), { primary: true, danger: true })));
+  }
+  agClose(r, c) {
+    this.agMenu = null;
+    this.agRun("terminal.kill", { terminal: r.address }, "에이전트를 닫지 못했습니다", c);
+    this.agCache = this.agRows().filter((x) => x.address !== r.address);
   }
   // The head line of the Agents panel and the Inbox view.
   navHead(t, title, sub) {
