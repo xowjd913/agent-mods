@@ -28,6 +28,9 @@ import { settings, theme, exec, appHome, checking, window, run, hc, layout, term
 const HELPER = () => `${appHome()}/mods/inbox/inbox.cjs`;
 const PROMPTS = () => `${appHome()}/mods/inbox/prompts.cjs`; // #297: the line a new 코디네이터 gets ("/PO" when the private skill exists, else the bundled rules file)
 const ACCT = () => `${appHome()}/mods/inbox/claude-account.cjs`; // which Claude account a session runs on (#121); bundled by the installer
+// #434: reportCard / sayCard kept by their words (a thread redraws every bubble on each draw)
+const threadCard = (title, body, link) => tlMemoGet("rc", `${title ?? ""}\u0001${link ?? ""}\u0001${body ?? ""}`, () => reportCard(title, body, link));
+const threadSayCard = (title, body) => tlMemoGet("sc", `${title ?? ""}\u0001${body ?? ""}`, () => sayCard(title, body));
 const AGENTS = () => `${appHome()}/mods/inbox/agents.cjs`, LAUNCH = () => `${appHome()}/mods/inbox/agent-launch.cjs`; // #224: agent templates and their launch; bundled by the installer
 const ICON = (name) => `mods/workspace-chrome/${name}.svg`;
 // #263: the icon button sizes (box = the square you press, size = the icon in it, both in px before the font scale fz). Every icon button uses one.
@@ -865,6 +868,84 @@ function reportMd(body) {
     return under ? `  - ${l.replace(/^[-*•]\s*/, "")}` : l;
   }).filter(Boolean).join("\n");
 }
+// A coordinator reply drawn as a report card (the leader cards' look): "# 제목" or a lone "**제목**" first line is the title; "## 라벨" and the project's
+// "- **라벨**" outer bullets are section headings (their indented bullets move up one level); beside a choice card (one question with 2+ "N안:" lines; otherwise the lines stay in the text) the option and 추천 lines go.
+// -> { title, body, links } or null for a plain chat line (no title and no heading).
+function poCardText(text) {
+  const OPT = /^\s*(?:[-*]\s*)?(?:\*\*)?[1-3]안(?:\*\*)?\s*(?:[(（\[［][^)）\]］\n]{0,24}[)）\]］])?\s*(?:\*\*)?\s*[:：)]\s*\S/;
+  const REC = /^\s*(?:[-*]\s*)?(?:\*\*)?추천(?:\*\*)?\s*[:：]/;
+  let lines = String(text ?? "").replace(/\r/g, "").split("\n");
+  const view = decisionView(String(text ?? ""));
+  if (view?.groups?.length === 1 && view.groups[0].options.length >= 2) lines = lines.filter((l) => !OPT.test(l) && !REC.test(l)); // only when poDecision draws buttons
+  let title = "";
+  const first = lines.findIndex((l) => l.trim());
+  const tm = first >= 0 ? /^\s*(?:#\s+(.+?)|\*\*([^*\n]+)\*\*)\s*$/.exec(lines[first]) : null;
+  if (tm) { title = (tm[1] ?? tm[2]).trim(); lines.splice(first, 1); }
+  let heads = 0, inSec = false;
+  const out = [];
+  for (const l of lines) {
+    const lab = /^[-*]\s+\*\*([^*\n]+)\*\*\s*[:：]?\s*(.*)$/.exec(l);
+    if (lab) { heads++; inSec = true; out.push(`## ${lab[1].trim()}`); if (lab[2]) out.push(lab[2]); continue; }
+    const lone = /^\s*\*\*([^*\n]+?)\*\*\s*[:：]?\s*$/.exec(l); // a bold line of its own ("**방법 두 가지**") is a section head too
+    if (lone) { heads++; inSec = false; out.push(`## ${lone[1].trim()}`); continue; }
+    if (/^#{2,3}\s+\S/.test(l)) { heads++; inSec = false; out.push(l.replace(/^###/, "##")); continue; }
+    if (inSec && /^ {2,4}\S/.test(l)) { out.push(l.replace(/^ {2,4}/, "")); continue; }
+    if (/^\S/.test(l)) inSec = false;
+    out.push(l);
+  }
+  if (!title && !heads) return null;
+  const body = out.join("\n").replace(/\n{3,}/g, "\n\n").trim();
+  const links = [...new Set(String(text ?? "").match(/https:\/\/github\.com\/[\w.-]+\/[\w.-]+\/pull\/\d+/g) ?? [])].slice(0, 4);
+  return { title, body, links };
+}
+
+// #434: a worker report as a coordinator card (poCardText): its title without "[이름]" on top (none when it is only a kind word, which the bubble's tag
+// already says), each top-level "라벨: 값" line (a short label, outside a code block) one section. A first body line that repeats the title is dropped.
+// -> { title, body, links } or null when it has neither a title nor a section.
+function reportCardText(title, body) {
+  const head = String(title ?? "").replace(/^\s*\[[^\]]*\]\s*/, "").replace(/\*/g, "").trim();
+  const src = String(body ?? "").replace(/\r/g, "").replace(/^\s+/, "").split("\n");
+  if (head && src[0].replace(/\*/g, "").trim() === head) src.shift();
+  const shown = /^(결정 필요|확인 요청|최종 확인 요청|완료|시작|멈춤|중단|재개|자동 전달|알림)$/.test(head) ? "" : head;
+  let fence = false;
+  const lines = src.map((l) => {
+    if (/^\s*```/.test(l)) { fence = !fence; return l; }
+    const m = fence ? null : /^(?:[-*•]\s+)?([^\s:：/*`#\[][^:：/*`\n]{0,15}?)\s*[:：](?:\s+(.*))?$/.exec(l);
+    return m ? `- **${m[1]}**${m[2] ? `: ${m[2]}` : ""}` : l;
+  });
+  return poCardText(`${shown ? `**${shown}**\n` : ""}${lines.join("\n")}`);
+}
+// #434: a card text's parts for the desk card (poCard): "## 라벨" a heading, a ``` block code, the lines between them one Markdown part.
+function cardParts(body) {
+  const parts = [];
+  let prose = [], code = null;
+  const flush = () => { const md = prose.join("\n").trim(); if (md) parts.push({ t: "prose", md }); prose = []; };
+  for (const l of String(body ?? "").split("\n")) {
+    if (code) { if (/^\s*```/.test(l)) { parts.push({ t: "code", text: code.join("\n") }); code = null; } else code.push(l); continue; }
+    if (/^\s*```/.test(l)) { flush(); code = []; continue; }
+    const h = /^#{1,3}\s+(.+)$/.exec(l);
+    if (h) { flush(); parts.push({ t: "h", text: h[1].trim() }); continue; }
+    prose.push(l);
+  }
+  if (code) parts.push({ t: "code", text: code.join("\n") });
+  flush();
+  return parts;
+}
+// #434: a report's card in poCard's shape; the report's own PR link joins the card's PR buttons.
+function reportCard(title, body, link = "") {
+  const c = reportCardText(title, body);
+  if (!c) return null;
+  const pr = /^https:\/\/github\.com\/[\w.-]+\/[\w.-]+\/pull\/\d+$/.test(String(link ?? "")) ? [String(link)] : [];
+  const urls = [...new Set([...pr, ...c.links])].slice(0, 4);
+  return { title: c.title, parts: cardParts(c.body), links: urls.map((url) => ({ url, label: `PR #${url.split("/").pop()}` })) };
+}
+// #434: a worker's own line to the 코디네이터 ("[이름] 완료" first, then "브랜치: x" lines) as a card when it has a section; null for a plain line.
+function sayCard(title, body) {
+  const t = String(title ?? "");
+  const c = reportCard(/^\s*\[[^\]]*\]/.test(t) ? t : "", body);
+  return c && c.parts.some((p) => p.t === "h") ? c : null;
+}
+
 // hc's own notice pasted into the coordinator ("t1pn <title> exited (exit 127). Last lines:\n...\nRead: hc read t1pn"): no line of the person. -> one Korean
 // line for a divider row, "" when the text is not such a notice.
 function hcExitNotice(text) {
@@ -7862,8 +7943,8 @@ export default class Inbox extends View {
       if (p.t === "h") return h_flex().min_w(0).pt(i ? 8 : 2).gap(6).items_center() // a section head: the old title's size, bold, with an accent mark so it stands out from the bullets
         .child(div().flex_none().w(3).h(fz(14)).rounded(2).bg(t.working))
         .child(div().min_w(0).text_size(fz(15)).font_bold().text_color(t.foreground).child(String(p.text ?? "")));
-      if (p.t === "code") return div().min_w(0).child(this.codeBlock(t, p.text, p.html, `copy-${key}`));
-      return div().min_w(0).text_size(fz(12.5)).text_color(t.foreground).child(this.text(key, p.html));
+      if (p.t === "code") return div().min_w(0).child(this.codeBlock(t, p.text, p.html ?? escHtml(p.text), `copy-${key}`));
+      return div().min_w(0).text_size(fz(12.5)).text_color(t.foreground).child(typeof p.md === "string" && p.md ? this.md(key, p.md) : this.text(key, p.html));
     })));
     if (long || links.length) box.child(h_flex().gap(6).items_center().flex_wrap()
       .children(links.map((l, i) => this.button(t, `${id}-l${i}`, `${l.label || "링크"} 보기`, (c) => onLink(l.url, c))))
@@ -11779,18 +11860,20 @@ export default class Inbox extends View {
     if (e.it?.kind === "say" && String(e.who ?? "").startsWith("l:")) { // #226: a leader's own chat line is a plain bubble from the leader (not a report card)
       this.pillV = v; // #226: the mdFolded below draws @leader pills (md)
       const rxb = this.rxBlock(t, e, v); // #237
+      const sc = threadSayCard(e.it.title, e.it.body);
       return h_flex().id(`say-${id}`).on_mouse_down("right", (_e, c) => { c.stop_propagation(); this.rxOpen(e, c); }).flex_none().px(10).pt(top).gap(8).items_start()
         .child(e.head ? this.avatar(t, e.leader) : div().flex_none().w(28))
         .child(v_flex().flex_1().min_w(0).gap(3)
           .when(e.head, (el) => el.child(h_flex().min_w(0).gap(6).items_center().child(div().min_w(0).truncate().text_size(fz(12)).font_semibold().text_color(tint(t, e.leader)).child(shortName(e.leader))).when(Boolean(e.it.ms), (x) => x.child(this.headTime(t, e.it.ms)))))
           .child(h_flex().min_w(0).gap(6).items_end()
-            .child(div().flex_1().min_w(0).max_w(this.capOf() ?? "75%").px(12).py(9).rounded(12).bg(t.raised).border(1).border_color(t.border).text_size(fz(12.5)).text_color(t.foreground)
-              .child(this.mdFolded(id, e.it.body, t)))
+            .child(sc ? div().flex_1().min_w(0).max_w(this.capOf() ?? "75%").child(this.poCard(t, `sc-${id}`, sc)) // #434
+              : div().flex_1().min_w(0).max_w(this.capOf() ?? "75%").px(12).py(9).rounded(12).bg(t.raised).border(1).border_color(t.border).text_size(fz(12.5)).text_color(t.foreground)
+                .child(this.mdFolded(id, e.it.body, t)))
             .child(this.sideTools(t, id, e.it.body, e.head ? 0 : e.it.ms, "", e)))
           .when(Boolean(rxb), (el) => el.child(rxb)));
     }
     if (e.who === "fold") return this.foldRow(t, e, top);
-    if (this.inPane && isReply(e)) return this.reportReply(t, e, top, id, v); // #226 (F)
+    if (this.inPane && (isReply(e) || isDoneCard(e))) return this.reportReply(t, e, top, id, v); // #226 (F); #434: 완료 too, as the 코디네이터's card
     if (isDoneCard(e)) return this.doneCard(t, e, top, id);
     if (isNotice(e)) {
       // #87: an announcement (완료·재개·중단·시작) is one centered red line, not a bubble. A click opens the whole report under it. The slide-in
@@ -11832,13 +11915,15 @@ export default class Inbox extends View {
     const word = reportWord(it);
     const head = noticeLine(it.head || it.lead || it.title);
     const text = String(it.body ?? "").trim() || (head && head !== word ? head : "");
+    const card = it.kind === "start" ? null : threadCard(it.head || it.title, it.body, it.link);
     const rxb = this.rxBlock(t, e, v); // #237
     const col = v_flex().flex_1().min_w(0).gap(3)
       .child(h_flex().min_w(0).gap(6).items_center()
         .when(e.head, (el) => el.child(div().min_w(0).truncate().text_size(fz(12)).font_semibold().text_color(tint(t, e.leader)).child(shortName(e.leader))))
         .when(e.head && Boolean(it.ms), (el) => el.child(this.headTime(t, it.ms)))
-        .child(this.tag(t, word, (KIND[it.kind] ?? KIND.other)[1])))
-      .when(Boolean(text) && it.kind !== "start", (el) => el.child(div().min_w(0).max_w(this.capOf() ?? "90%").px(12).py(9).rounded(10).bg(t.raised).border(1).border_color(t.border).text_size(fz(12.5)).text_color(t.foreground).child(this.mdFolded(`rr-${id}`, reportMd(text), t))))
+        .child(this.tag(t, card?.title && card.title === noticeLine(word) ? (KIND[it.kind] ?? KIND.other)[0] : word, (KIND[it.kind] ?? KIND.other)[1])))
+      .when(Boolean(card), (el) => el.child(div().min_w(0).max_w(this.capOf() ?? "90%").child(this.poCard(t, `rr-${id}`, card))))
+      .when(!card && Boolean(text) && it.kind !== "start", (el) => el.child(div().min_w(0).max_w(this.capOf() ?? "90%").px(12).py(9).rounded(10).bg(t.raised).border(1).border_color(t.border).text_size(fz(12.5)).text_color(t.foreground).child(this.mdFolded(`rr-${id}`, reportMd(text), t))))
       .when(Boolean(text) && it.kind === "start", (el) => el.child(this.startBody(t, e, id, text)))
       .when(Boolean(rxb), (el) => el.child(rxb));
     return this.flatRow(t, this.spot(e.s, it), top, e.head, this.msgAvatar(t, tint(t, e.leader), initial(shortName(e.leader))), col, this.sideTools(t, id, text, e.head ? 0 : it.ms, "", e), e);
