@@ -2030,7 +2030,7 @@ function chatPills(md, { names = [], repo = "", repos = [], label } = {}) {
   const esc = (x) => x.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
   const word = new RegExp(`(?<![\\w#&/@.~-])(?:(?<ref>(?:[\\w.-]{1,100}\\/)?[\\w.-]{0,100}[A-Za-z][\\w.-]{0,100})#(?<refn>\\d{1,6})(?!\\w)|#(?<issue>\\d{1,6})(?!\\w)|(?<path>(?:[\\w.-]{1,100}\\/){1,40}[\\w-][\\w.-]{0,100}\\.[A-Za-z]{1,6}(?::\\d{1,7}){0,2})(?![\\w/-])|(?<branch>(?:feature|feat|fix|hotfix|bugfix|release|chore|docs|refactor)\\/[A-Za-z0-9._/-]*[A-Za-z0-9_])(?![\\w/-])|(?<version>v\\d+\\.\\d+(?:\\.\\d+)?(?:-[0-9A-Za-z]+(?:\\.[0-9A-Za-z]+)*)?)(?![\\w.-]*\\w)|(?<sha>[0-9a-f]{7,40})(?![\\w-])|(?<term>t\\d[a-z]{2})(?![\\w-])${known.length ? `|(?<mention>${known.map(esc).join("|")})(?![\\w-])` : ""})`, "g");
   const spans = [];
-  let out = "", fence = false;
+  let out = "", fence = false, found = 0;
   const put = (text, kind, from = 0, len = text.length) => { if (kind) spans.push({ start: out.length + from, end: out.length + from + len, kind }); out += text; };
   const lines = src.split("\n");
   lines.forEach((line, li) => {
@@ -2059,6 +2059,7 @@ function chatPills(md, { names = [], repo = "", repos = [], label } = {}) {
       }
       let at = 0;
       for (const m of seg.matchAll(word)) {
+        if (++found > 500) break; // a paste of thousands of #N makes thousands of links: the rest stays plain
         out += seg.slice(at, m.index);
         at = m.index + m[0].length;
         const g = m.groups;
