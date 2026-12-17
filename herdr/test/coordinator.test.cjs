@@ -212,3 +212,20 @@ test("보관함: deleting an archived room's channel hides the room from the 보
   assert.deepEqual(I.keptRooms(tabs, r.channels, {}).map((x) => x.id), ["keep"]);
   assert.deepEqual(I.keptRooms([{ id: "publisher", archived: true, off: false }], r.channels, {}).map((x) => x.id), ["publisher"]); // a running coordinator still shows
 });
+
+test("account groups: channels under the Claude account their coordinator uses, flat with one account, and the file the phone reads", () => {
+  const accts = [{ id: null, label: "기본 계정", dir: "/h/.claude", selected: false }, { id: "b", label: "개인", dir: "/h/.claude-accounts/b", selected: true }];
+  const rows = [{ id: "a" }, { id: "b" }, { id: "c" }, { id: "d" }];
+  const of = { a: "개인", b: "기본 계정", c: null, d: "옛 계정" };
+  assert.deepEqual(I.acctGroups(rows, (r) => of[r.id], accts).map((g) => [g.label, g.rows.map((r) => r.id)]), [["기본 계정", ["b"]], ["개인", ["a", "c"]], ["옛 계정", ["d"]]], "unknown goes to the selected account, an unlisted label last");
+  assert.equal(I.acctGroups(rows, () => null, accts.slice(0, 1)), null);
+  assert.equal(I.acctGroups(rows, () => null, []), null);
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "chacct-"));
+  assert.deepEqual(I.writeChanAccts(dir, { order: ["기본 계정", "개인"], by: { a: "개인", "bad id!": "x", b: 3 } }), { order: ["기본 계정", "개인"], by: { a: "개인" } });
+  assert.deepEqual(I.readChanAccts(dir), { order: ["기본 계정", "개인"], by: { a: "개인" } });
+  I.writeChanAccts(dir, { order: ["기본 계정"], by: {} });
+  assert.equal(fs.existsSync(path.join(dir, I.CHAN_ACCT_FILE)), false, "one account: no grouping, no file");
+  const src = (f) => fs.readFileSync(path.join(__dirname, "..", "mods", "inbox", f), "utf8");
+  const body = (s) => s.slice(s.indexOf("function acctGroups("), s.indexOf("\n}\n", s.indexOf("function acctGroups(")));
+  assert.equal(body(src("main.js")), body(src("inbox.cjs")), "the desk and the helper group the same way");
+});

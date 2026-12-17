@@ -9,7 +9,7 @@ import { pairSays, reactModel, workLabel, stepLine, subLine, untag, mentionOf, m
 import { initSched } from "./sched.js";
 
 // The build the phone runs: the same name as sw.js CACHE (a test keeps them equal), shown in the desktop sheet.
-const APP_VERSION = "herdr-remote-v65";
+const APP_VERSION = "herdr-remote-v66";
 
 // ---- small helpers ----------------------------------------------------------------------------------------------------------
 const $ = (id) => document.getElementById(id);
@@ -1184,6 +1184,15 @@ function usageSheet(list) {
   }
   if (!list.some((g) => g.detail)) sh.append(h("p", "usub upad", "모델별·추가 사용량·플랜은 데스크톱 사용량 패널에서 상세 조회를 켜면 보입니다."));
 }
+// With two or more Claude accounts the desk groups channels by the account their coordinator uses (meta.acct); the phone draws the same headers.
+function acctRows(chans, D) {
+  const ac = A.meta.acct, order = ac?.order ?? [];
+  if (order.length < 2) return chans.map((c) => chanRow(c, D));
+  const fallback = order[0], by = new Map();
+  for (const c of chans) { const l = ac.by?.[c.id] ?? fallback; if (!by.has(l)) by.set(l, []); by.get(l).push(c); }
+  const rank = (l) => { const i = order.indexOf(l); return i < 0 ? order.length : i; };
+  return [...by.keys()].sort((a, b) => rank(a) - rank(b)).flatMap((l) => [{ node: h("div", "cacct", l), hot: false }, ...by.get(l).map((c) => chanRow(c, D))]);
+}
 function homeView(D) {
   const box = h("div", "home");
   const ib = installBanner(); if (ib) box.append(ib);
@@ -1204,7 +1213,7 @@ function homeView(D) {
   { // #324 + 채널 추가 at the end of the list, like Slack's "Add channels"
     const add = h("button", "crow add", h("span", "ch", "+"), h("span", "nm", "채널 추가"));
     add.onclick = chanAdd;
-    box.append(...section("chan", "채널", [...chans.map((c) => chanRow(c, D)), { node: add, hot: false }]));
+    box.append(...section("chan", "채널", [...acctRows(chans, D), { node: add, hot: false }]));
   }
   { const sr = h("button", "crow", h("span", "ch", "⏰"), h("span", "nm", "예약")); sr.type = "button"; sr.onclick = () => sched.open(); box.append(sr); } // #324
   const ar = (A.meta.archived ?? []).filter((x) => !D.channels.has(x.id));
@@ -2361,7 +2370,8 @@ function onDesk(d, m) {
       gone: Array.isArray(m.gone) ? m.gone.filter((x) => typeof x === "string" && /^[a-z0-9-]{1,40}$/.test(x)).slice(0, 200) : [],
       preset: typeof m.preset === "string" ? m.preset.slice(0, 20) : "", strip: typeof m.strip === "string" ? m.strip.slice(0, 80) : "",
       answerLine: typeof m.answerLine === "string" ? m.answerLine.slice(0, 300) : "",
-      hubOf: cleanMap(m.hubOf, /^[a-z0-9-]{1,40}$/), alias: cleanMap(m.alias, /^[a-z0-9-]{1,40}$/), repos: cleanMap(m.repos, /^[\w.-]+\/[\w.-]+$/) };
+      hubOf: cleanMap(m.hubOf, /^[a-z0-9-]{1,40}$/), alias: cleanMap(m.alias, /^[a-z0-9-]{1,40}$/),
+      acct: { order: Array.isArray(m.acct?.order) ? m.acct.order.filter((x) => typeof x === "string" && x.length <= 40).slice(0, 9) : [], by: cleanMap(m.acct?.by, /^[^\u0000-\u001f]{1,40}$/) }, repos: cleanMap(m.repos, /^[\w.-]+\/[\w.-]+$/) };
     // newer bridges may send the Mac's name; older ones do not, and the default "데스크톱 N" is used
     const host = typeof m.host === "string" ? m.host.trim().replace(/\.local$/i, "").slice(0, 40) : "";
     if (host) d.meta.host = host;

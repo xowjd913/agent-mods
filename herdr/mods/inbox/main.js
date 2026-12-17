@@ -3159,6 +3159,17 @@ function dedupeChannels(channels, alias) {
 const liveChannels = (channels) => (channels ?? []).filter((c) => !c?.deleted);
 // The room ids a deleted channel keeps hidden: its PO (through the #192 alias) while that room is off or gone. A room whose PO runs is never hidden (its reports must stay visible).
 // The archived rooms the 보관함 shows: not one whose channel was deleted (its tombstone hides the room, as deletedRooms does for the live list).
+// Channel rows grouped by the Claude account their coordinator uses: [{label, rows}] in the accounts' order (기본 계정 first, unknown labels last), only groups with
+// a channel. null with fewer than two accounts, so the list stays flat. acctOf(row) -> label or null; null goes to the account new sessions use (selected, else the first).
+function acctGroups(rows, acctOf, accounts) {
+  if (!Array.isArray(accounts) || accounts.length < 2) return null;
+  const order = accounts.map((a) => a.label);
+  const fallback = (accounts.find((a) => a.selected) ?? accounts[0]).label;
+  const by = new Map();
+  for (const x of rows ?? []) { const l = acctOf(x) || fallback; if (!by.has(l)) by.set(l, []); by.get(l).push(x); }
+  const rank = (l) => { const i = order.indexOf(l); return i < 0 ? order.length : i; };
+  return [...by.keys()].sort((a, b) => rank(a) - rank(b)).map((label) => ({ label, rows: by.get(label) }));
+}
 function keptRooms(tabs, channels, alias) {
   const gone = new Set(deletedRooms(channels, alias, tabs));
   return (tabs ?? []).filter((x) => x?.archived && !gone.has(x.id));
@@ -4734,6 +4745,55 @@ export default class Inbox extends View {
     for (const k of [...this.accts.keys()]) if (k.startsWith("hub:") && !hubs.has(k)) this.accts.delete(k); // a PO that is gone: its usage file is no longer read
   }
 
+  // Which Claude account a channel's coordinator uses, as the account list names it (usageSegs): the live coordinator's own (loadAccounts), else the account a new one in the
+  // room's last folder would start on (claude-account.cjs resolve, cached per folder by loadChAccts), else null (acctGroups puts it under the account new sessions use).
+  chAcct(c, terms) {
+    const segs = this.usageSegs ?? [];
+    if (segs.length < 2 || !c?.po) return null;
+    const byDir = (dir) => segs.find((s) => (s.id ? s.dir === dir : !dir))?.label ?? null;
+    const p = poList(terms ?? []).find((x) => x.id === c.po);
+    const e = p ? this.accts?.get(acctHubKey(p.address)) : null;
+    if (e?.label) return byDir(e.dir ?? null) ?? e.label;
+    const f = this.roomFolders?.get(c.po);
+    const r = f ? this.chDirs?.get(f) : null;
+    return r?.known ? byDir(r.dir) : null;
+  }
+  // Resolves, at most every ACCT_TTL_MS per folder, the account each channel room's folder starts on, then hands the grouping to the phone (pushChAccts).
+  loadChAccts(cx) {
+    if ((this.usageSegs ?? []).length < 2) { this.pushChAccts(cx); return; }
+    this.chDirs ??= new Map();
+    const now = Date.now();
+    const folders = new Set(cleanChannels(this.data?.channels).map((c) => this.roomFolders?.get(c.po)).filter(Boolean));
+    for (const f of folders) {
+      const e = this.chDirs.get(f);
+      if (e && (e.busy || now - e.at < ACCT_TTL_MS)) continue;
+      this.chDirs.set(f, { dir: e?.dir ?? null, at: now, busy: true, known: Boolean(e?.known) });
+      cx.spawn(async (cx) => {
+        const dir = await this.acctDirFor(f);
+        this.chDirs.set(f, { dir, at: Date.now(), busy: false, known: true });
+        if (!e?.known || dir !== (e?.dir ?? null)) this.softNotify(cx, "account");
+        this.pushChAccts(cx);
+      });
+    }
+    this.pushChAccts(cx);
+  }
+  // The phone draws the same account groups: {order, by: {channel id: label}} written to channel-accounts.json (removed with one account), only when it changed.
+  pushChAccts(cx) {
+    const segs = this.usageSegs ?? [];
+    let terms = [];
+    try { terms = termsNow() ?? []; } catch {}
+    const groups = acctGroups(this.chans(terms).filter((c) => !c.archived), (c) => this.chAcct(c, terms), segs);
+    const data = { order: groups ? segs.map((s) => s.label) : [], by: {} };
+    for (const g of groups ?? []) for (const c of g.rows) data.by[c.id] = g.label;
+    const sig = JSON.stringify(data);
+    if (sig === (this.chAcctSig ?? JSON.stringify({ order: [], by: {} })) || this.chAcctBusy) return;
+    this.chAcctBusy = true;
+    cx.spawn(async () => {
+      try { const r = await exec("node", [HELPER(), "chan-accts", sig], { timeout: 5000 }); if (r?.code === 0) this.chAcctSig = sig; } catch {}
+      this.chAcctBusy = false;
+    });
+  }
+
   // #206: the account entry ({label, dir}) of the picked room's live PO terminal, or null (unknown, no PO, "코디네이터 모름").
   poAcct(pick) {
     if (!pick || pick === PO_OTHER || !this.accts) return null;
@@ -4771,6 +4831,7 @@ export default class Inbox extends View {
       this.usage = rows;
       this.usageBy = by;
       this.usageSegs = segs;
+      this.loadChAccts(cx);
       if (sig === this.usageSig) return;
       this.usageSig = sig;
       this.softNotify(cx, "usage");
@@ -8753,6 +8814,17 @@ export default class Inbox extends View {
     const inbox = this.inboxThreads(v); // #219: the 받은함 pill counts only what its rows show (a finished thread's unread stays on its channel)
     return { rows, sel, chans, total, inbox, agents, kept, keptCh, nKept, archOpen: nKept > 0 && (this.archOpen || kept.some((x) => x.id === v.pick) || keptCh.some((c) => c.id === sel?.id)) };
   }
+  // The channel rows, under a small header per Claude account when there are two or more accounts (acctGroups), else as they are.
+  chGrouped(t, v, list, row) {
+    const groups = acctGroups(list, (x) => this.chAcct(x.c, v.terms), this.usageSegs);
+    if (!groups) return list.map(row);
+    return groups.flatMap((g, i) => [
+      h_flex().id(`ch-acct-${i}`).flex_none().h(fz(22)).px(10).mt(4).gap(5).items_center().tooltip(`이 채널들의 코디네이터가 쓰는 Claude 계정: ${g.label}`)
+        .child(svg(OWN("user")).size(fz(11)).text_color(t.dim).flex_none())
+        .child(div().min_w(0).truncate().text_size(fz(10.5)).font_semibold().text_color(t.dim).child(g.label)),
+      ...g.rows.map(row),
+    ]);
+  }
   navBadges(t, st) { return this.roomBadges(t, st); }
   // #257: the channel row's remote mark: the same accent text as a room's "원격" (roomRemote), after the badges, at the row's right end (#268); none unless its PO has remote on.
   navRemote(t, st) { return st.remote ? [div().flex_none().text_size(fz(10)).text_color(t.working).tooltip("원격 연결 켜짐").child("원격")] : []; }
@@ -8800,7 +8872,7 @@ export default class Inbox extends View {
           .child(svg(ICON(this.chFold ? "chevron-right" : "chevron-down")).size(fz(12)).text_color(t.dim).flex_none())
           .child(div().text_size(fz(12.5)).font_bold().text_color(t.foreground).child("채널")))
         .child(this.iconBtn(t, "ch-add", ICON("plus"), "새 채널 만들기 (이름과 스페이스만 정합니다)", (c) => this.openChDlg(c), { tier: "row" })))
-      .children(f.chans.filter((x) => !this.chFold || x.c.id === f.sel?.id).map((x) => withMenu(x.c, x.st, x.gone)))
+      .children(this.chGrouped(t, v, f.chans.filter((x) => !this.chFold || x.c.id === f.sel?.id), (x) => withMenu(x.c, x.st, x.gone)))
       .when(f.nKept > 0, (el) => el.child(this.archiveBar(t, { n: f.nKept, open: f.archOpen }, "row")))
       .when(f.archOpen, (el) => el.children(f.keptCh.map((c) => withMenu(c, channelStat(c, v.tabs), false, { id: `archch-${c.id}`, faded: true }))))
       .when(f.archOpen, (el) => el.children(f.kept.map((x) => {

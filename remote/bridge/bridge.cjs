@@ -194,6 +194,8 @@ async function phoneChannels(dir, names, run = hcRun) {
   const liveIds = await readHubIds(names, shared, run).catch(() => []);
   return mergedChannels(chs, { folders, liveIds, lastMs: roomLastMs(dir, Object.keys(folders)) });
 }
+// The desk's channel grouping by Claude account (channel-accounts.json, written by the desk): {order, by}; order is [] with one account.
+const readAcct = (dir) => { try { return desk().readChanAccts(dir); } catch { return { order: [], by: {} }; } };
 // #324: the agent templates (agents.json, written by agents.cjs) the phone's "@" menu offers in a channel: name and its title or role only.
 function readTemplates(dir) {
   try {
@@ -1641,7 +1643,7 @@ async function run() {
   setInterval(poll, 2000).unref?.(); // fs.watch is best effort (missed events, new files)
 
   let channels = readChannels(dir), alias = {}, roster = {}, labels = {}, hubOf = {}, repos = {}, rosterSig = "";
-  const meta = () => send({ t: "meta", channels, alias, gone: readGone(dir), archived: readArchived(dir), templates: readTemplates(dir), slash: readSlash(), roster, names: labels, answerLine: names.answerLine, preset: names.preset, strip: names.strip, hubOf, repos, mute: readMute(dir), loud: readLoud(dir), host: os.hostname().replace(/\.local$/i, "").slice(0, 64) }, false);
+  const meta = () => send({ t: "meta", channels, alias, acct: readAcct(dir), gone: readGone(dir), archived: readArchived(dir), templates: readTemplates(dir), slash: readSlash(), roster, names: labels, answerLine: names.answerLine, preset: names.preset, strip: names.strip, hubOf, repos, mute: readMute(dir), loud: readLoud(dir), host: os.hostname().replace(/\.local$/i, "").slice(0, 64) }, false);
   const refresh = async (force) => {
     if (ws?.readyState !== 1) return;
     const mc = await phoneChannels(dir, names).catch(() => ({ channels: readChannels(dir), alias: {} })), chs = mc.channels, al = mc.alias;
@@ -1649,7 +1651,7 @@ async function run() {
     const nm = readLeaderNames(), ho = await readRosterHubs(names).catch(() => hubOf);
     const rp = {}; // each coordinator room's GitHub repo, for the phone's #N / sha links
     if (names.preset === "coordinator") for (const c of chs) { try { const x = desk().hubRepo(dir, c.po); if (x) rp[c.po] = x; } catch {} }
-    const sig = JSON.stringify([chs, al, readGone(dir), r, nm, ho, rp, readMute(dir), readLoud(dir), readArchived(dir), readTemplates(dir), readSlash()]); // a mute set on the desk reaches the phone here
+    const sig = JSON.stringify([chs, al, readAcct(dir), readGone(dir), r, nm, ho, rp, readMute(dir), readLoud(dir), readArchived(dir), readTemplates(dir), readSlash()]); // a mute set on the desk reaches the phone here
     if (force || sig !== rosterSig) { channels = chs; alias = al; roster = r; labels = nm; hubOf = ho; repos = rp; rosterSig = sig; meta(); }
   };
   setInterval(() => refresh(false), 10000).unref?.();
