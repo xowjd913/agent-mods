@@ -3646,7 +3646,7 @@ function msgThreads(entries, chatLines = [], seen = {}) {
       // #322: a 코디네이터 line with no home starts its own thread; openBy "po" is not moved there (a later line of the 코디네이터 with no home starts its own too).
       const own0 = (x) => { const r = make(rootKeyOf(x), "m", x, "", x.ms); r.items.push(x); homeOf.set(x.key, r.key); poAt.push({ e: x, th: r }); };
       // The coordinator model: the coordinator answers in the channel only (each reply is a channel message); a thread is for the worker that owns it.
-      if (NAMES.preset === "coordinator") { const h = e.ans ? byKey.get(homeOf.get(String(e.ans))) : null; if (h) take(h.key, "po"); own0(e); continue; }
+      if (NAMES.preset === "coordinator") { const h = e.ans ? byKey.get(homeOf.get(String(e.ans))) : null; if (h) take(h.key, "po"); if (h && h.root?.key !== String(e.ans)) { h.items.push(e); poAt.push({ e, th: h }); } else own0(e); continue; } // #404: the answer to a line typed inside a thread stays in that thread
       if (e.hcFrom && !e.ans) { const h = !e.hcAnon && leads.has(e.hcFrom) ? byKey.get(openBy.get(e.hcFrom)) ?? byKey.get(lastRoot.get(e.hcFrom)) : null; if (h) { h.items.push(e); poAt.push({ e, th: h }); } else own0(e); continue; }
       const own = e.ans ? byKey.get(homeOf.get(String(e.ans))) : null;
       const ob = e.about ? byKey.get(openBy.get(e.about)) : null, lr = e.about ? byKey.get(lastRoot.get(e.about)) : null;
