@@ -4676,6 +4676,11 @@ function dedupeChannels(channels, alias) {
 // The channels to show: the ones not deleted (a tombstone stays in the file, see updateChannel).
 const liveChannels = (channels) => (channels ?? []).filter((c) => !c?.deleted);
 // The room ids a deleted channel keeps hidden: its PO (through the #192 alias) while that room is off or gone. A room whose PO runs is never hidden (its reports must stay visible).
+// The archived rooms the 보관함 shows: not one whose channel was deleted (its tombstone hides the room, as deletedRooms does for the live list).
+function keptRooms(tabs, channels, alias) {
+  const gone = new Set(deletedRooms(channels, alias, tabs));
+  return (tabs ?? []).filter((x) => x?.archived && !gone.has(x.id));
+}
 function deletedRooms(channels, alias, tabs) {
   const al = alias ?? {}, out = [];
   for (const c of channels ?? []) {
@@ -5914,7 +5919,7 @@ module.exports = { poCardText, githubRepoOf, linkRefsMd, linkRefsHtml, hubRepo, 
   // #219 channels (the #219-nav block + channels.json)
   CHANNEL_NAME_MAX, channelName, cleanChannels, migrateChannels, createChannel, channelOfLeader, channelLeaders, inboxAll, spaceMissing, poSpaceId, channelRows, selectedChannel, channelStat, dedupeChannels, CHANNELS_FILE, channelsFile, readChannels, readChannelsState, writeChannels, withChannelsLock, migrateChannelsFile, addChannelFile,
   // #219: edit, delete and archive of a channel
-  readMute, writeMute, CHANNEL_DESC_MAX, channelDesc, liveChannels, deletedRooms, updateChannel, channelMenuItems, updateChannelFile,
+  readMute, writeMute, CHANNEL_DESC_MAX, channelDesc, liveChannels, deletedRooms, keptRooms, updateChannel, channelMenuItems, updateChannelFile,
   // #287: a mediator for a channel with none
   mediatorPlan, mediatorName, mediatorRunArgs, mediatorRunResult, mediatorBlock, MED_WATCH_MS, MED_WATCH_MIN_MS, MED_WATCH_QUIET, MED_NOTE_TRIES, mediatorLabels, mediatorLabelFix, mediatorLabelArgs, mediatorKeepLine, mediatorWatchStep, mediatorNoteAfter,
   // #219: leader threads in a channel

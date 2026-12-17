@@ -204,3 +204,11 @@ test("coordinator card links: #N and a bare sha go to the room's GitHub repo, no
   assert.equal(I.linkRefsHtml('<li>#198 <code>#5</code> <a href="u">#7</a></li>', "o/r"), '<li><a href="https://github.com/o/r/issues/198">#198</a> <code>#5</code> <a href="u">#7</a></li>');
   assert.equal(I.linkRefsMd("#1", ""), "#1");
 });
+
+test("보관함: deleting an archived room's channel hides the room from the 보관함 (its tombstone), even with no channel record before", () => {
+  const tabs = [{ id: "publisher", label: "publisher", archived: true, off: true }, { id: "keep", archived: true, off: true }];
+  const r = I.updateChannel([], "publisher", { deleted: true }, { name: "publisher", po: "publisher", space: null, alias: {} });
+  assert.ok(r.channels.some((c) => c.po === "publisher" && c.deleted));
+  assert.deepEqual(I.keptRooms(tabs, r.channels, {}).map((x) => x.id), ["keep"]);
+  assert.deepEqual(I.keptRooms([{ id: "publisher", archived: true, off: false }], r.channels, {}).map((x) => x.id), ["publisher"]); // a running coordinator still shows
+});
