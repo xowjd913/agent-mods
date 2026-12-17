@@ -121,7 +121,7 @@ function loadInbox(log, mode, terms = TERMS) {
     "./newspace.js": { newSpaceArgs: () => null, reopenSpaceArgs: () => null, withAccount: (a) => a, PICK_FOLDER: [] },
     "gpui-base": { v_flex: mk("v_flex"), h_flex: mk("h_flex"), TextView: factory("TextView"), Input: factory("Input"), Textarea: factory("Textarea"), InputState: loose, TextareaState: host.live ? { new: (o) => liveBox(o?.value) } : loose, ScrollHandle: loose },
     herdr: {
-      settings: () => ({}), theme: () => ({}), exec, appHome: () => ROOT, checking: () => false, window: () => ({ platform: "macos" }), run: (...a) => { host.runs?.push(a); return loose(...a); }, hc: () => Promise.resolve({}), layout: () => host.layout, layouts: () => [],
+      settings: () => ({}), theme: () => ({}), exec, appHome: () => ROOT, checking: () => false, window: () => ({ platform: "macos" }), run: (...a) => { host.runs?.push(a); if (host.runThrow?.(a)) throw new Error("boom"); return loose(...a); }, hc: () => Promise.resolve({}), layout: () => host.layout, layouts: () => [],
       terminals: () => terms, panes: () => host.panes ?? [], agents: () => host.agents ?? [], focused: () => null, setBadge: () => {}, shared: (k) => store.get(k), setShared: (k, v) => store.set(k, v), props: () => ({ mode }),
       openOverlay: (spec) => { if (host.overlayFails) throw new Error("no overlay"); host.overlays?.push(spec); return "ov"; }, closeOverlay: () => {}, watchFolder: () => {}, pickFiles: () => Promise.resolve([]), home: () => "/nonexistent-home", readTextFile: () => Promise.resolve(""), spaces: () => host.spaces ?? [], machines: () => host.machines ?? [],
     },
@@ -1641,11 +1641,49 @@ test("#242 실행 중인 에이전트 section: grouped rows draw on the single-u
     d.openAgMenu(rows.find((r) => r.address === "t9"), cx);
     log.length = 0;
     d.render(cx);
-    assert.deepEqual(drawn().filter((x) => x.startsWith("ag-menu-")), ["ag-menu-t9", "ag-menu-peek", "ag-menu-focus", "ag-menu-keep"]);
+    assert.deepEqual(drawn().filter((x) => x.startsWith("ag-menu-")), ["ag-menu-t9", "ag-menu-peek", "ag-menu-focus", "ag-menu-keep", "ag-menu-close"]);
     d.openAgMenu(rows.find((r) => r.address === "t5"), cx);
     log.length = 0;
     d.render(cx);
-    assert.deepEqual(drawn().filter((x) => x.startsWith("ag-menu-")), ["ag-menu-t5", "ag-menu-peek", "ag-menu-focus"], "a terminal with a pane has no 고정");
+    assert.deepEqual(drawn().filter((x) => x.startsWith("ag-menu-")), ["ag-menu-t5", "ag-menu-peek", "ag-menu-focus", "ag-menu-close"], "a terminal with a pane has no 고정");
+    // 닫기: asks first (a working agent gets the warning), cancel keeps it, confirm runs terminal.kill and drops the row at once
+    host.runs.length = 0;
+    d.openAgMenu(rows.find((r) => r.address === "t9"), cx);
+    d.agMenu = { address: "t9", confirm: true };
+    log.length = 0;
+    d.render(cx);
+    assert.deepEqual(drawn().filter((x) => x.startsWith("ag-close-")), ["ag-close-ask", "ag-close-warn", "ag-close-no", "ag-close-yes"], "a working agent: the warning shows");
+    d.closeAgMenu(cx, "t9");
+    assert.equal(host.runs.some(([m]) => m === "terminal.kill"), false, "cancel runs nothing");
+    assert.ok(d.agRows().some((r) => r.address === "t9"), "cancel keeps the row");
+    d.agMenu = { address: "t5", confirm: true };
+    log.length = 0;
+    d.render(cx);
+    assert.deepEqual(drawn().filter((x) => x.startsWith("ag-close-")), ["ag-close-ask", "ag-close-no", "ag-close-yes"], "an idle agent: no warning");
+    const warnOf = (addr) => { d.agMenu = { address: addr, confirm: true }; log.length = 0; d.render(cx); return log.find((x) => x.id === "ag-close-warn")?.texts?.[0] ?? ""; };
+    assert.match(warnOf("1:po"), /중재자/, "the hub gets its own warning");
+    assert.match(warnOf("t1kn"), /서브에이전트/, "a leader with sub-agents gets its own warning");
+    const blockedRow = d.agRows().find((r) => r.address === "t5");
+    blockedRow.status = "blocked";
+    assert.match(warnOf("t5"), /답을 기다리는/, "a waiting agent is warned");
+    blockedRow.status = "done";
+    // the menu's 닫기 item opens the ask and keeps the menu (no command yet)
+    d.openAgMenu(rows.find((r) => r.address === "t5"), cx);
+    log.length = 0;
+    d.render(cx);
+    log.find((x) => x.id === "ag-menu-close").click(null, cx);
+    assert.deepEqual(d.agMenu, { address: "t5", confirm: true });
+    assert.equal(host.runs.some(([m]) => m === "terminal.kill"), false);
+    // a failed kill keeps the row
+    host.runThrow = ([m]) => m === "terminal.kill";
+    d.agClose(rows.find((r) => r.address === "t5"), cx);
+    host.runThrow = null;
+    assert.ok(d.agRows().some((r) => r.address === "t5"), "a failed kill keeps the row");
+    host.runs.length = 0;
+    d.agClose(rows.find((r) => r.address === "t5"), cx);
+    assert.deepEqual(host.runs.filter(([m]) => m === "terminal.kill"), [["terminal.kill", { terminal: "t5" }]]);
+    assert.equal(d.agMenu, null);
+    assert.equal(d.agRows().some((r) => r.address === "t5"), false, "the closed row leaves the list at once");
     host.runs.length = 0;
     d.agRun("terminal.keep", { terminal: "t9" }, "x", cx);
     d.agRun("terminal.peek", { terminal: "t9" }, "x", cx);
