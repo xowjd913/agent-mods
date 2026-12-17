@@ -37,7 +37,7 @@ test("cardParts: headings, a code block and the lines between them", () => {
 
 test("reportCard: the report's own PR link is a button once; a non-PR link is none", () => {
   const c = I.reportCard("완료", DONE, PR);
-  assert.equal(c.title, "완료");
+  assert.equal(c.title, "", "the kind tag already says 완료");
   assert.deepEqual(c.parts.filter((p) => p.t === "h").map((p) => p.text), ["브랜치", "SHA", "PR", "검증", "참고"]);
   assert.deepEqual(c.links, [{ url: PR, label: "PR #430" }]);
   assert.deepEqual(I.reportCard("", "브랜치: a", "https://github.com/o/r/pull/9").links, [{ url: "https://github.com/o/r/pull/9", label: "PR #9" }]);
@@ -54,9 +54,21 @@ test("sayCard: a worker's own '[이름] …' line with fields is a card; a plain
   assert.equal(I.sayCard("메모", "검증: 통과").title, "", "no [이름]: the body alone");
 });
 
+test("reportCardText: a first body line that repeats the title goes; a bare kind word is no title (one list for desk and phone)", () => {
+  const c = I.reportCardText("[x] 막힘", "막힘\n원인: 설정 없음");
+  assert.equal(c.title, "막힘");
+  assert.equal(c.body, "## 원인\n설정 없음");
+  assert.equal(I.reportCardText("[x] 완료", "완료\n브랜치: a").body, "## 브랜치\na");
+  for (const w of ["결정 필요", "확인 요청", "최종 확인 요청", "완료", "시작", "멈춤", "중단", "재개", "자동 전달", "알림"]) {
+    assert.equal(I.reportCardText(`[x] ${w}`, "브랜치: a").title, "", w);
+    assert.equal(I.reportCardText(`[x] ${w}`, ""), null, `${w}: nothing left to show as a card`);
+  }
+  assert.deepEqual(I.reportCardText("[x] 리뷰 반영", ""), { title: "리뷰 반영", body: "", links: [] }, "a title of its own is a card even without sections");
+});
+
 test("the phone builds the same card text as the desk", async () => {
   const P = await phone();
-  for (const [t, b] of [["[dev-428] 완료", DONE], ["", "인수인계:\n/x/y.md\n```\nk: v\n```"], ["[x] 막힘", "원인: 설정 없음"], ["", "그냥 답"]]) {
+  for (const [t, b] of [["[dev-428] 완료", DONE], ["", "인수인계:\n/x/y.md\n```\nk: v\n```"], ["[x] 막힘", "원인: 설정 없음"], ["[x] 막힘", "막힘\n원인: 설정 없음"], ["[x] 멈춤", "원인: a"], ["[x] 알림", "x: y"], ["[x] 리뷰 반영", ""], ["", "그냥 답"]]) {
     assert.deepEqual(P.reportCardText(t, b), I.reportCardText(t, b), `${t} / ${b}`);
   }
 });

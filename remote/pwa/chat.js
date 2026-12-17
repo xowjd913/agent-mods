@@ -745,17 +745,21 @@ export function poCardText(text) {
   return { title, body, links };
 }
 
-// #434: a worker report as a coordinator card (poCardText): its title without "[이름]" on top, each top-level "라벨: 값" line (a short label, outside a
-// code block) one section. -> { title, body, links } or null when it has neither a title nor a section.
+// #434: a worker report as a coordinator card (poCardText): its title without "[이름]" on top (none when it is only a kind word, which the bubble's tag
+// already says), each top-level "라벨: 값" line (a short label, outside a code block) one section. A first body line that repeats the title is dropped.
+// -> { title, body, links } or null when it has neither a title nor a section.
 export function reportCardText(title, body) {
   const head = String(title ?? "").replace(/^\s*\[[^\]]*\]\s*/, "").replace(/\*/g, "").trim();
+  const src = String(body ?? "").replace(/\r/g, "").replace(/^\s+/, "").split("\n");
+  if (head && src[0].replace(/\*/g, "").trim() === head) src.shift();
+  const shown = /^(결정 필요|확인 요청|최종 확인 요청|완료|시작|멈춤|중단|재개|자동 전달|알림)$/.test(head) ? "" : head;
   let fence = false;
-  const lines = String(body ?? "").replace(/\r/g, "").split("\n").map((l) => {
+  const lines = src.map((l) => {
     if (/^\s*```/.test(l)) { fence = !fence; return l; }
     const m = fence ? null : /^(?:[-*•]\s+)?([^\s:：/*`#\[][^:：/*`\n]{0,15}?)\s*[:：](?:\s+(.*))?$/.exec(l);
     return m ? `- **${m[1]}**${m[2] ? `: ${m[2]}` : ""}` : l;
   });
-  return poCardText(`${head ? `**${head}**\n` : ""}${lines.join("\n")}`);
+  return poCardText(`${shown ? `**${shown}**\n` : ""}${lines.join("\n")}`);
 }
 
 // "#198" and a bare commit sha in a coordinator card become links to the room's GitHub repo (its folder's origin remote): no tokens spent on links.

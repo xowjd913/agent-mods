@@ -899,17 +899,21 @@ function poCardText(text) {
   return { title, body, links };
 }
 
-// #434: a worker report as a coordinator card (poCardText): its title without "[이름]" on top, each top-level "라벨: 값" line (a short label, outside a
-// code block) one section. -> { title, body, links } or null when it has neither a title nor a section.
+// #434: a worker report as a coordinator card (poCardText): its title without "[이름]" on top (none when it is only a kind word, which the bubble's tag
+// already says), each top-level "라벨: 값" line (a short label, outside a code block) one section. A first body line that repeats the title is dropped.
+// -> { title, body, links } or null when it has neither a title nor a section.
 function reportCardText(title, body) {
   const head = String(title ?? "").replace(/^\s*\[[^\]]*\]\s*/, "").replace(/\*/g, "").trim();
+  const src = String(body ?? "").replace(/\r/g, "").replace(/^\s+/, "").split("\n");
+  if (head && src[0].replace(/\*/g, "").trim() === head) src.shift();
+  const shown = /^(결정 필요|확인 요청|최종 확인 요청|완료|시작|멈춤|중단|재개|자동 전달|알림)$/.test(head) ? "" : head;
   let fence = false;
-  const lines = String(body ?? "").replace(/\r/g, "").split("\n").map((l) => {
+  const lines = src.map((l) => {
     if (/^\s*```/.test(l)) { fence = !fence; return l; }
     const m = fence ? null : /^(?:[-*•]\s+)?([^\s:：/*`#\[][^:：/*`\n]{0,15}?)\s*[:：](?:\s+(.*))?$/.exec(l);
     return m ? `- **${m[1]}**${m[2] ? `: ${m[2]}` : ""}` : l;
   });
-  return poCardText(`${head ? `**${head}**\n` : ""}${lines.join("\n")}`);
+  return poCardText(`${shown ? `**${shown}**\n` : ""}${lines.join("\n")}`);
 }
 // #434: a card text's parts for the desk card (poCard): "## 라벨" a heading, a ``` block code, the lines between them one Markdown part.
 function cardParts(body) {
@@ -937,9 +941,8 @@ function reportCard(title, body, link = "") {
 }
 // #434: a worker's own line to the 코디네이터 ("[이름] 완료" first, then "브랜치: x" lines) as a card when it has a section; null for a plain line.
 function sayCard(title, body) {
-  const t = String(title ?? ""), lines = String(body ?? "").split("\n");
-  const head = t.replace(/^\s*\[[^\]]*\]\s*/, "").trim();
-  const c = head === t.trim() ? reportCard("", body) : reportCard(t, lines[0].trim() === head ? lines.slice(1).join("\n") : body);
+  const t = String(title ?? "");
+  const c = reportCard(/^\s*\[[^\]]*\]/.test(t) ? t : "", body);
   return c && c.parts.some((p) => p.t === "h") ? c : null;
 }
 
@@ -11912,14 +11915,13 @@ export default class Inbox extends View {
     const word = reportWord(it);
     const head = noticeLine(it.head || it.lead || it.title);
     const text = String(it.body ?? "").trim() || (head && head !== word ? head : "");
-    const named = noticeLine(it.head || it.title);
-    const card = it.kind === "start" ? null : threadCard(named !== word ? named : "", it.body, it.link);
+    const card = it.kind === "start" ? null : threadCard(it.head || it.title, it.body, it.link);
     const rxb = this.rxBlock(t, e, v); // #237
     const col = v_flex().flex_1().min_w(0).gap(3)
       .child(h_flex().min_w(0).gap(6).items_center()
         .when(e.head, (el) => el.child(div().min_w(0).truncate().text_size(fz(12)).font_semibold().text_color(tint(t, e.leader)).child(shortName(e.leader))))
         .when(e.head && Boolean(it.ms), (el) => el.child(this.headTime(t, it.ms)))
-        .child(this.tag(t, word, (KIND[it.kind] ?? KIND.other)[1])))
+        .child(this.tag(t, card?.title && card.title === noticeLine(word) ? (KIND[it.kind] ?? KIND.other)[0] : word, (KIND[it.kind] ?? KIND.other)[1])))
       .when(Boolean(card), (el) => el.child(div().min_w(0).max_w(this.capOf() ?? "90%").child(this.poCard(t, `rr-${id}`, card))))
       .when(!card && Boolean(text) && it.kind !== "start", (el) => el.child(div().min_w(0).max_w(this.capOf() ?? "90%").px(12).py(9).rounded(10).bg(t.raised).border(1).border_color(t.border).text_size(fz(12.5)).text_color(t.foreground).child(this.mdFolded(`rr-${id}`, reportMd(text), t))))
       .when(Boolean(text) && it.kind === "start", (el) => el.child(this.startBody(t, e, id, text)))

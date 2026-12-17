@@ -902,7 +902,10 @@ test("#434 thread: a 완료 report and a worker's field lines draw as the 코디
   const pr = "https://github.com/o/r/pull/7";
   const done = { key: `l|${last + 1000}|${lead}|done`, who: `l:${lead}`, ms: last + 1000, ts: "", leader: lead, s, it: { kind: "done", ms: last + 1000, ts: "", title: `[${lead}] 완료`, head: "완료", body: `브랜치: feature/1\nSHA: abc1234\nPR: ${pr}\n검증: 통과`, link: pr } };
   const say = { key: `hc|${last + 2000}|${lead}|s`, who: `l:${lead}`, ms: last + 2000, ts: "", hc: true, leader: lead, s, it: { kind: "say", ms: last + 2000, ts: "", title: `[${lead}] 리뷰 반영`, body: "리뷰 반영\n브랜치: feature/1\n검증: 다시 통과" } };
-  const th = { ...t0, items: [t0.root, done, say], mine: t0.root, replies: 2, holds: [], auto: null, err: null };
+  const stop = { key: `l|${last + 3000}|${lead}|stop`, who: `l:${lead}`, ms: last + 3000, ts: "", leader: lead, s, it: { kind: "stop", ms: last + 3000, ts: "", title: `[${lead}] 막힘`, head: "막힘", body: "막힘\n원인: 설정 파일 없음" } };
+  const th = { ...t0, items: [t0.root, done, say, stop], mine: t0.root, replies: 3, holds: [], auto: null, err: null };
+  const tags = [], ot = d.tag.bind(d);
+  d.tag = (tt, text, ...rest) => { tags.push(text); return ot(tt, text, ...rest); };
   const cards = [], op = d.poCard.bind(d), odc = d.doneCard.bind(d), dc = [];
   d.poCard = (tt, id, card) => { cards.push(card); return op(tt, id, card); };
   d.doneCard = (...a) => { dc.push(a[1]); return odc(...a); };
@@ -911,7 +914,7 @@ test("#434 thread: a 완료 report and a worker's field lines draw as the 코디
     d.foldOpen.add(`raw|m:${th.key}`);
     log.length = 0;
     d.msgThreadView({}, { ...v, roots: v.roots.map((x) => (x.key === th.key ? th : x)) }, cx);
-  } finally { d.poCard = op; d.doneCard = odc; d.foldOpen.delete(`raw|m:${th.key}`); }
+  } finally { d.poCard = op; d.doneCard = odc; d.tag = ot; d.foldOpen.delete(`raw|m:${th.key}`); }
   assert.deepEqual(dc, [], "no compact 완료 card inside a thread");
   const heads = (c) => c.parts.filter((p) => p.t === "h").map((p) => p.text);
   const dCard = cards.find((c) => heads(c).includes("SHA"));
@@ -922,7 +925,13 @@ test("#434 thread: a 완료 report and a worker's field lines draw as the 코디
   const sCard = cards.find((c) => c.title === "리뷰 반영");
   assert.ok(sCard, `the worker's own line is a card: ${JSON.stringify(cards)}`);
   assert.deepEqual(heads(sCard), ["브랜치", "검증"]);
+  const bCard = cards.find((c) => c.title === "막힘");
+  assert.ok(bCard, `the 막힘 report keeps its own word as the title: ${JSON.stringify(cards)}`);
+  assert.deepEqual(bCard.parts, [{ t: "h", text: "원인" }, { t: "prose", md: "설정 파일 없음" }], "the body's repeat of the title is gone");
+  assert.ok(tags.includes("완료") && tags.includes("멈춤"), `kind tags: ${tags}`);
+  assert.ok(!tags.includes("리뷰 반영"), `a card titled with the tag's words gets the kind word as its tag instead: ${tags}`);
   const drawn = log.flatMap((x) => x.texts ?? []);
+  assert.equal(drawn.filter((x) => x === "막힘").length, 1, "막힘 drawn once");
   for (const w of ["브랜치", "검증", "리뷰 반영", "PR #7 보기"]) assert.ok(drawn.includes(w), `${w} drawn: ${drawn}`);
 });
 

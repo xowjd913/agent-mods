@@ -1912,7 +1912,7 @@ function leadView(D, name) {
     }
     // #434 a report that needs no answer: the 코디네이터's card (the desk thread's reportReply), its kind on top
     const tt = String(r.title ?? "").replace(/^\[[^\]]+\]\s*/, "").trim();
-    const pc = isOpen || r.kind === "decision" || r.kind === "verify" ? null : reportCardText(PLAIN_TITLE.test(tt) ? "" : tt, untag(r.body));
+    const pc = isOpen || r.kind === "decision" || r.kind === "verify" ? null : reportCardText(tt, untag(r.body));
     if (pc) {
       const raw = `${r.link ?? ""}\n${r.title ?? ""}\n${r.body ?? ""}`, rr = pillRepo([r.link]) || repo;
       items.push({ at: r.at, by: name, fe, node: (hd) => msgRow({ who: name, label: short(name), at: r.at, body: "",
