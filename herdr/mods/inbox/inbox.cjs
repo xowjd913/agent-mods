@@ -1995,7 +1995,7 @@ function mentionPills(src, names = [], label) {
 // Nothing inside a fence; inside a code span only a whole sha / branch / version / terminal id (a sha gets its link); URLs and ordinary links stay as written.
 // -> {s: the new Markdown, spans: [{start, end, kind}]} with UTF-16 offsets into s covering the visible token (code content or link label). Pure.
 const PILL_KINDS = ["mention", "issue", "sha", "branch", "path", "term", "version"];
-const PILL_KEEP = /(`+[^`\n]*?`+|\[[^\]\n]*\]\([^)\n]*\)|<https?:\/\/[^>\s]*>|https?:\/\/[^\s<>()]*[^\s<>().,;:!?'"])/;
+const PILL_KEEP = /(`+[^`\n]*?`+|\[[^\]\n]{0,300}\]\([^)\n]{0,2000}\)|<https?:\/\/[^>\s]{0,2000}>|https?:\/\/[^\s<>()]*[^\s<>().,;:!?'"])/;
 const PILL_SHA = /^(?=[0-9a-f]*[a-f])(?=[0-9a-f]*\d)[0-9a-f]{7,40}$/;
 const PILL_BRANCH = /^(?:feature|feat|fix|hotfix|bugfix|release|chore|docs|refactor)\/[A-Za-z0-9._/-]*[A-Za-z0-9_]$/;
 const PILL_VERSION = /^v\d+\.\d+(?:\.\d+)?(?:-[0-9A-Za-z]+(?:\.[0-9A-Za-z]+)*)?$/;
@@ -2028,9 +2028,9 @@ function chatPills(md, { names = [], repo = "", repos = [], label } = {}) {
   const byName = new Map([...(repos ?? []), rp].map((x) => String(x ?? "")).filter((x) => /^[\w.-]+\/[\w.-]+$/.test(x)).map((x) => [x.split("/")[1].toLowerCase(), x])); // "name#N" -> its repo (the main one wins)
   const kindOf = (w) => (PILL_SHA.test(w) ? "sha" : PILL_BRANCH.test(w) ? "branch" : PILL_VERSION.test(w) ? "version" : PILL_TERM.test(w) ? "term" : "");
   const esc = (x) => x.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-  const word = new RegExp(`(?<![\\w#&/@.~-])(?:(?<ref>(?:[\\w.-]+\\/)?[\\w.-]*[A-Za-z][\\w.-]*)#(?<refn>\\d{1,6})(?!\\w)|#(?<issue>\\d{1,6})(?!\\w)|(?<path>(?:[\\w.-]+\\/)+[\\w-][\\w.-]*\\.[A-Za-z]{1,6}(?::\\d{1,7}){0,2})(?![\\w/-])|(?<branch>(?:feature|feat|fix|hotfix|bugfix|release|chore|docs|refactor)\\/[A-Za-z0-9._/-]*[A-Za-z0-9_])(?![\\w/-])|(?<version>v\\d+\\.\\d+(?:\\.\\d+)?(?:-[0-9A-Za-z]+(?:\\.[0-9A-Za-z]+)*)?)(?![\\w.-]*\\w)|(?<sha>[0-9a-f]{7,40})(?![\\w-])|(?<term>t\\d[a-z]{2})(?![\\w-])${known.length ? `|(?<mention>${known.map(esc).join("|")})(?![\\w-])` : ""})`, "g");
+  const word = new RegExp(`(?<![\\w#&/@.~-])(?:(?<ref>(?:[\\w.-]{1,100}\\/)?[\\w.-]{0,100}[A-Za-z][\\w.-]{0,100})#(?<refn>\\d{1,6})(?!\\w)|#(?<issue>\\d{1,6})(?!\\w)|(?<path>(?:[\\w.-]{1,100}\\/){1,40}[\\w-][\\w.-]{0,100}\\.[A-Za-z]{1,6}(?::\\d{1,7}){0,2})(?![\\w/-])|(?<branch>(?:feature|feat|fix|hotfix|bugfix|release|chore|docs|refactor)\\/[A-Za-z0-9._/-]*[A-Za-z0-9_])(?![\\w/-])|(?<version>v\\d+\\.\\d+(?:\\.\\d+)?(?:-[0-9A-Za-z]+(?:\\.[0-9A-Za-z]+)*)?)(?![\\w.-]*\\w)|(?<sha>[0-9a-f]{7,40})(?![\\w-])|(?<term>t\\d[a-z]{2})(?![\\w-])${known.length ? `|(?<mention>${known.map(esc).join("|")})(?![\\w-])` : ""})`, "g");
   const spans = [];
-  let out = "", fence = false;
+  let out = "", fence = false, found = 0;
   const put = (text, kind, from = 0, len = text.length) => { if (kind) spans.push({ start: out.length + from, end: out.length + from + len, kind }); out += text; };
   const lines = src.split("\n");
   lines.forEach((line, li) => {
@@ -2059,6 +2059,7 @@ function chatPills(md, { names = [], repo = "", repos = [], label } = {}) {
       }
       let at = 0;
       for (const m of seg.matchAll(word)) {
+        if (++found > 500) break; // a paste of thousands of #N makes thousands of links: the rest stays plain
         out += seg.slice(at, m.index);
         at = m.index + m[0].length;
         const g = m.groups;

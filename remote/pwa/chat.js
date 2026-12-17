@@ -303,7 +303,7 @@ export function mentionPills(src, names = [], label) {
     return parts.map((p, i) => (i % 2 ? p : p.replace(new RegExp(AGENT_AT.source, "g"), (m, pre, name) => (known.has(name) ? `${pre}\`${PILL_BOT} ${pillLabel(label, name)}\`` : m)))).join("");
   }).join("\n");
 }
-export const PILL_KEEP = /(`+[^`\n]*?`+|\[[^\]\n]*\]\([^)\n]*\)|<https?:\/\/[^>\s]*>|https?:\/\/[^\s<>()]*[^\s<>().,;:!?'"])/;
+export const PILL_KEEP = /(`+[^`\n]*?`+|\[[^\]\n]{0,300}\]\([^)\n]{0,2000}\)|<https?:\/\/[^>\s]{0,2000}>|https?:\/\/[^\s<>()]*[^\s<>().,;:!?'"])/;
 export const PILL_SHA = /^(?=[0-9a-f]*[a-f])(?=[0-9a-f]*\d)[0-9a-f]{7,40}$/;
 export const PILL_BRANCH = /^(?:feature|feat|fix|hotfix|bugfix|release|chore|docs|refactor)\/[A-Za-z0-9._/-]*[A-Za-z0-9_]$/;
 export const PILL_VERSION = /^v\d+\.\d+(?:\.\d+)?(?:-[0-9A-Za-z]+(?:\.[0-9A-Za-z]+)*)?$/;
@@ -329,10 +329,10 @@ export function chatPills(md, { names = [], repo = "", repos = [], label } = {})
   const kindOf = (w) => (PILL_SHA.test(w) ? "sha" : PILL_BRANCH.test(w) ? "branch" : PILL_VERSION.test(w) ? "version" : PILL_TERM.test(w) ? "term" : "");
   const esc = (x) => x.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
   const sig = known.join("|");
-  if (!pillWord || pillWord.sig !== sig) pillWord = { sig, re: new RegExp(`(?<![\\w#&/@.~-])(?:(?<ref>(?:[\\w.-]+\\/)?[\\w.-]*[A-Za-z][\\w.-]*)#(?<refn>\\d{1,6})(?!\\w)|#(?<issue>\\d{1,6})(?!\\w)|(?<path>(?:[\\w.-]+\\/)+[\\w-][\\w.-]*\\.[A-Za-z]{1,6}(?::\\d{1,7}){0,2})(?![\\w/-])|(?<branch>(?:feature|feat|fix|hotfix|bugfix|release|chore|docs|refactor)\\/[A-Za-z0-9._/-]*[A-Za-z0-9_])(?![\\w/-])|(?<version>v\\d+\\.\\d+(?:\\.\\d+)?(?:-[0-9A-Za-z]+(?:\\.[0-9A-Za-z]+)*)?)(?![\\w.-]*\\w)|(?<sha>[0-9a-f]{7,40})(?![\\w-])|(?<term>t\\d[a-z]{2})(?![\\w-])${known.length ? `|(?<mention>${known.map(esc).join("|")})(?![\\w-])` : ""})`, "g") };
+  if (!pillWord || pillWord.sig !== sig) pillWord = { sig, re: new RegExp(`(?<![\\w#&/@.~-])(?:(?<ref>(?:[\\w.-]{1,100}\\/)?[\\w.-]{0,100}[A-Za-z][\\w.-]{0,100})#(?<refn>\\d{1,6})(?!\\w)|#(?<issue>\\d{1,6})(?!\\w)|(?<path>(?:[\\w.-]{1,100}\\/){1,40}[\\w-][\\w.-]{0,100}\\.[A-Za-z]{1,6}(?::\\d{1,7}){0,2})(?![\\w/-])|(?<branch>(?:feature|feat|fix|hotfix|bugfix|release|chore|docs|refactor)\\/[A-Za-z0-9._/-]*[A-Za-z0-9_])(?![\\w/-])|(?<version>v\\d+\\.\\d+(?:\\.\\d+)?(?:-[0-9A-Za-z]+(?:\\.[0-9A-Za-z]+)*)?)(?![\\w.-]*\\w)|(?<sha>[0-9a-f]{7,40})(?![\\w-])|(?<term>t\\d[a-z]{2})(?![\\w-])${known.length ? `|(?<mention>${known.map(esc).join("|")})(?![\\w-])` : ""})`, "g") };
   const word = pillWord.re;
   const spans = [];
-  let out = "", fence = false;
+  let out = "", fence = false, found = 0;
   const put = (text, kind, from = 0, len = text.length) => { if (kind) spans.push({ start: out.length + from, end: out.length + from + len, kind }); out += text; };
   src.split("\n").forEach((line, li) => {
     if (li) out += "\n";
@@ -361,6 +361,7 @@ export function chatPills(md, { names = [], repo = "", repos = [], label } = {})
       let at = 0;
       word.lastIndex = 0;
       for (const m of seg.matchAll(word)) {
+        if (++found > 500) break; // a paste of thousands of #N makes thousands of links: the rest stays plain
         out += seg.slice(at, m.index);
         at = m.index + m[0].length;
         const g = m.groups;
