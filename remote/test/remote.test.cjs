@@ -1298,6 +1298,13 @@ test("appendRemoteAct writes checked ops with rising times; actDone/deskSpaces/a
   assert.deepEqual(bridge.readArchived(dir), [{ id: "c2", name: "보관" }]);
 });
 
+test("#427 appendRemoteAct passes a ch-stop op and refuses one without a channel", () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "act-stop-"));
+  const op = bridge.appendRemoteAct(dir, { kind: "ch-stop", ch: "c1" }, 7000);
+  assert.equal(op.kind, "ch-stop"); assert.equal(op.ch, "c1");
+  assert.equal(bridge.appendRemoteAct(dir, { kind: "ch-stop" }, 7000), null);
+});
+
 test("readTemplates gives the phone's @ menu only names and titles; appendRemoteAct passes a tpl op", () => {
   const dir = tmpInbox();
   assert.deepEqual(bridge.readTemplates(dir), []);

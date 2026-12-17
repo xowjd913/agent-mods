@@ -979,7 +979,7 @@ function readRemoteReact(dir = inboxDir()) {
 // the bridge appends ops {v:1, id, ms strictly increasing, kind, ch?, name?, desc?, space?, on?} to remote/act.jsonl; the desk runs the ones newer than
 // its mark (main.js phoneActs) through its own flows, and writes what came of each to its shared store (ACT_DONE_KEY) for the bridge to tell the phone.
 const REMOTE_ACT_FILE = "act.jsonl", REMOTE_ACT_MAX = 100, ACT_ID = /^[A-Za-z0-9._-]{1,64}$/;
-const ACT_KINDS = ["ch-add", "ch-edit", "ch-arch", "ch-del", "med-on", "med-restart", "claude-restart", "remote-on", "tpl", "sp-add", "sp-folder", "lead-leave", "lead-back"];
+const ACT_KINDS = ["ch-add", "ch-edit", "ch-arch", "ch-del", "ch-stop", "med-on", "med-restart", "claude-restart", "remote-on", "tpl", "sp-add", "sp-folder", "lead-leave", "lead-back"];
 // #362: a space folder from the phone: an absolute path ("~" or "~/..." is the desk's home), no control characters, at most 1024 characters. "" when not one.
 const SP_FOLDER_MAX = 1024;
 function spFolderText(x) {

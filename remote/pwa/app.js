@@ -399,8 +399,13 @@ function deskAct(kind, fields, what) {
   A.actReq.set(rid, what);
   post(A, { t: "act", rid, kind, ...fields }).then(() => toast(`데스크톱에 요청했습니다: ${what}`)).catch(() => { A.actReq.delete(rid); toast("보내지 못했습니다. 연결을 확인하세요"); });
 }
-const CH_DEL_LIVE = "실행 중인 코디네이터가 연결돼 있어 지울 수 없습니다. 코디네이터를 끝낸 뒤 지우세요.";
 const poLive = (c) => Boolean(A.live?.[`po:${c.hub}`]);
+// #427 코디네이터 끄기: like the desk's menu, a second question when workers of the channel are busy.
+const busyWorkers = (c) => [...(c.leaders ?? [])].filter((name) => statusOf(name) === "working").length;
+function chanStop(c, why) {
+  const busy = busyWorkers(c);
+  if (confirm(`${why}${busy ? `\n워커 ${busy}명이 일하는 중입니다.` : ""}`)) deskAct("ch-stop", { ch: c.id }, "코디네이터 끄기");
+}
 function chanActs(c) {
   const { item } = sheetItem(), live = poLive(c), arch = (A.arch ?? []).includes(c.po);
   const ask = (q, fn) => () => { if (confirm(q)) fn(); };
@@ -410,10 +415,11 @@ function chanActs(c) {
     live ? null : item("▶️ 코디네이터 켜기", ask(`#${c.name}에 코디네이터를 켤까요? 데스크톱에 새 터미널이 열립니다`, () => deskAct("med-on", { ch: c.id }, "코디네이터 켜기"))),
     live ? item("🔄 코디네이터 새로 시작", ask("코디네이터를 새로 시작할까요? (/clear 후 다시 시작합니다. 워커는 그대로입니다)", () => deskAct("med-restart", { ch: c.id }, "코디네이터 새로 시작"))) : null,
     item("♻️ Claude 새로 시작", ask("코디네이터 터미널의 Claude를 끄고 새로 시작할까요?", () => deskAct("claude-restart", { ch: c.id }, "Claude 새로 시작"))),
+    live ? item("⏻ 코디네이터 끄기", () => chanStop(c, `#${c.name}의 코디네이터를 끌까요? 데스크톱의 코디네이터 터미널 창이 닫힙니다`)) : null,
     live ? item("📡 원격 연결 켜기", ask("코디네이터에 Remote Control을 켤까요?", () => deskAct("remote-on", { ch: c.id }, "원격 연결 켜기"))) : null,
     arch ? item("📤 보관에서 꺼내기", () => deskAct("ch-arch", { ch: c.id, on: false }, "채널 꺼내기"))
       : live ? null : item("📦 채널 보관", ask(`#${c.name}을 보관할까요?`, () => deskAct("ch-arch", { ch: c.id, on: true }, "채널 보관"))),
-    item("🗑 채널 지우기", live ? () => toast(CH_DEL_LIVE) : ask(`#${c.name} 채널을 지울까요? 대화 기록은 지우지 않습니다`, () => deskAct("ch-del", { ch: c.id }, "채널 지우기")), "bad"),
+    item("🗑 채널 지우기", live ? () => chanStop(c, "실행 중인 코디네이터가 연결돼 있어 바로 지울 수 없습니다. 코디네이터를 끄고 지울까요? (끈 뒤 한 번 더 지우기를 누르세요)") : ask(`#${c.name} 채널을 지울까요? 대화 기록은 지우지 않습니다`, () => deskAct("ch-del", { ch: c.id }, "채널 지우기")), "bad"),
   ].filter(Boolean);
 }
 // item() of sheet() for rows built before the sheet opens: closes whichever sheet holds it.
