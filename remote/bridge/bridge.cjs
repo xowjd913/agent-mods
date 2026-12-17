@@ -139,18 +139,12 @@ function readChannels(dir) {
       .map((c) => ({ id: c.id, name: String(c.name ?? c.id).slice(0, 60), po: SAFE_HUB.test(String(c.po ?? "")) ? c.po : c.id, ...(typeof c.desc === "string" && c.desc.trim() ? { desc: c.desc.slice(0, 300) } : {}) }));
   } catch { return []; }
 }
-// The rooms of channels deleted at the desk ({deleted, po} tombstones): the phone hides their records too, as the desk does (deletedRooms).
-// The desk merges the rooms of one folder into one (#192 roomAlias), so a room id that shares a deleted room's last folder (MascozPublisher's
-// "mascozpublisher" beside the deleted "publisher") is gone too; the phone still keeps any room a live channel names.
-function readGone(dir, folders = null) {
+// The rooms of channels deleted at the desk ({deleted, po} tombstones): the phone hides their records too, as the desk does (deletedRooms): that hub id only.
+function readGone(dir) {
   try {
     const raw = JSON.parse(fs.readFileSync(path.join(dir, "channels.json"), "utf8"));
     const dead = [...new Set((Array.isArray(raw?.channels) ? raw.channels : []).filter((c) => c?.deleted && SAFE_HUB.test(String(c.po ?? ""))).map((c) => c.po))];
-    let fo = folders;
-    if (!fo) { try { fo = desk().roomFolders(dir); } catch { fo = {}; } }
-    const out = new Set(dead);
-    for (const d of dead) { const f = fo[d]; if (f) for (const [id, g] of Object.entries(fo)) if (g === f && SAFE_HUB.test(id)) out.add(id); }
-    return [...out].slice(0, 200);
+    return dead.slice(0, 200);
   } catch { return []; }
 }
 // The desk shows one channel per room after the #192 folder merge (dedupeChannels over mergeRooms): a channel whose room is an off room of a folder

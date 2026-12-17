@@ -3209,7 +3209,7 @@ function dedupeChannels(channels, alias) {
 }
 // The channels to show: the ones not deleted (a tombstone stays in the file, see updateChannel).
 const liveChannels = (channels) => (channels ?? []).filter((c) => !c?.deleted);
-// The room ids a deleted channel keeps hidden: its PO (through the #192 alias), also while that PO runs again (#391: a deleted channel never comes back by itself).
+// The room ids a deleted channel keeps hidden: its own PO id, also while that PO runs again (#391); never the room it was merged into or another room of its folder.
 // The archived rooms the 보관함 shows: not one whose channel was deleted (its tombstone hides the room, as deletedRooms does for the live list).
 // Channel rows grouped by the Claude account their coordinator uses: [{label, rows}] in the accounts' order (기본 계정 first, unknown labels last), only groups with
 // a channel. null with fewer than two accounts, so the list stays flat. acctOf(row) -> label or null; null goes to the account new sessions use (selected, else the first).
@@ -3223,14 +3223,10 @@ function acctGroups(rows, acctOf, accounts) {
   return [...by.keys()].sort((a, b) => rank(a) - rank(b)).map((label) => ({ label, rows: by.get(label) }));
 }
 function keptRooms(tabs, channels, alias) {
-  const gone = new Set(deletedRooms(channels, alias));
+  const gone = new Set(deletedRooms(channels));
   return (tabs ?? []).filter((x) => x?.archived && !gone.has(x.id));
 }
-function deletedRooms(channels, alias) {
-  const al = alias ?? {}, out = [];
-  for (const c of channels ?? []) if (c?.deleted && c.po) out.push(Object.hasOwn(al, c.po) ? al[c.po] : c.po);
-  return out;
-}
+const deletedRooms = (channels) => (channels ?? []).filter((c) => c?.deleted && c.po).map((c) => c.po);
 // Edit one channel of the list: `patch` {name?, desc?, deleted?, archived?, po?} -> {channels, channel, removed?} or {error} (a Korean reason). The name follows createChannel's rules
 // (trimmed, 1..CHANNEL_NAME_MAX, unique ignoring case among the channels not deleted, not counting itself); desc is cut by nothing, it must fit CHANNEL_DESC_MAX (empty clears it).
 // deleted: a channel with no PO is removed (nothing recreates it); one with a PO stays as a tombstone ({deleted: true}) so the migration does not add it again, and so does every
@@ -8840,7 +8836,7 @@ export default class Inbox extends View {
     return out;
   }
   chCur1(v) {
-    const gone = deletedRooms(cleanChannels(this.data?.channels), this.roomAlias(v.terms)); // a deleted channel's room stays hidden, even when its PO runs again
+    const gone = deletedRooms(cleanChannels(this.data?.channels)); // a deleted channel's room stays hidden, even when its PO runs again
     const rows = channelRows(this.chans(v.terms), v.tabs, gone);
     let sel = selectedChannel(rows, this.nav.channel, v.pick);
     const shelf = this.chans(v.terms).find((c) => c.archived && !c.po && c.id === this.nav.channel); // a channel with no PO opened from the 보관함 has no row of its own
@@ -10610,7 +10606,7 @@ export default class Inbox extends View {
     const starting = new Set([...this.med.values()].map((m) => m.po));
     const watched = new Set([...this.med.values()].map((m) => m.addr).filter(Boolean)); // a terminal being started or watched, whatever po it reads now
     for (const tm of v.terms ?? []) { const po = poId(tm), cid = String(tm?.labels?.channel ?? "").trim(); if (po && ((cid && have.some((c) => c.id === cid && !c.po)) || watched.has(String(tm.address ?? "")))) starting.add(po); }
-    const gone = new Set(deletedRooms(cleanChannels(this.data?.channels), this.roomAlias(v.terms)));
+    const gone = new Set(deletedRooms(cleanChannels(this.data?.channels)));
     const rooms = v.tabs.filter((x) => !x.archived && !x.ghost && !x.off && x.id !== PO_OTHER && !starting.has(x.id) && !gone.has(x.id) && !have.some((c) => c.id === x.id || c.po === x.id))
       .map((x) => ({ id: x.id, name: x.label, space: poSpaceId(v.terms, x.id) }));
     if (!rooms.length) return;
