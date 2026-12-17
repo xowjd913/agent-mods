@@ -85,7 +85,7 @@ const NO_MEDIATOR = "이 채널에는 코디네이터가 없습니다 · @워커
 const ARCHIVE_KEY = "inbox.archive"; // #192: {po id: archivedAtMs, negative = restored at}: the rooms put away in the 보관함 (shared: every copy agrees)
 const SLASH_TTL_MS = 60000; // #212: how long a loaded "/" command list is reused
 const ROOM_OFF_HINT = "코디네이터가 꺼져 있습니다. 'Claude 새로 시작'을 누르면 이어서 대화할 수 있어요";
-const ROOM_CLOSED_HINT = "코디네이터가 꺼져 있습니다. '새 세션 시작'을 누르면 이 방의 마지막 폴더에서 새 코디네이터를 시작해요(이 방의 기록은 그대로 남아요)";
+const ROOM_CLOSED_HINT = "코디네이터가 꺼져 있습니다. '새 세션 시작'은 이 방의 마지막 폴더에서 새 코디네이터를 시작하며 다른 방으로 이어질 수 있어요. 채널이면 '코디네이터 켜기'로 이 방에서 이어 갈 수 있어요";
 const ROOM_OFF_WHY = "코디네이터가 꺼져 있어 보낼 수 없습니다";
 const OTHER_TIP = "코디네이터를 알 수 없는 워커와 보고: 이미 닫힌 워커인데 보고 줄에 po가 없고 그 코디네이터도 지금 없는 것(이 변경 전에 쓴 보고 줄 등). 여기서는 채팅을 보낼 수 없습니다";
 const CLIP = "답을 클립보드에 담아 코디네이터 터미널에 붙여 넣고 Enter까지 눌러 보냅니다(코디네이터가 질문 중이면 붙여 넣기만 합니다). 클립보드 내용이 바뀝니다.";
@@ -7006,7 +7006,7 @@ export default class Inbox extends View {
     return h_flex().id("po-reopen").flex_none().min_w(0).mx(10).mb(4).gap(8).items_center().justify_end()
       .child(div().id("po-reopen-folder").min_w(0).truncate().text_size(fz(10.5)).text_color(t.dim).child(name ? `폴더: ${name}에서 새로 엽니다` : "폴더를 골라서 새로 엽니다"))
       .when(Boolean(med), (el) => el.child(med))
-      .child(this.button(t, "po-reopen", "새 세션 시작", () => { this.reopenSpace(room); }, { primary: true, disabled: noPicker ? "이 컴퓨터에서는 폴더 선택창을 쓸 수 없어 폴더를 알 수 없습니다" : "", tip: "새 스페이스에서 코디네이터를 시작합니다(이 방의 마지막 폴더. 모르면 폴더를 고릅니다). 이 방의 기록은 그대로 남습니다" }));
+      .child(this.button(t, "po-reopen", "새 세션 시작", () => { this.reopenSpace(room); }, { primary: true, disabled: noPicker ? "이 컴퓨터에서는 폴더 선택창을 쓸 수 없어 폴더를 알 수 없습니다" : "", tip: "새 스페이스에서 코디네이터를 시작합니다(이 방의 마지막 폴더. 모르면 폴더를 고릅니다). 새 코디네이터는 다른 방으로 이어질 수 있고, 이 방의 기록은 그대로 남습니다. 이 방에서 이어 가려면 '코디네이터 켜기'를 쓰세요" }));
   }
   // #226: the room's own buttons (보관 / 꺼내기), each a fresh element per call, in the channel chat box's head row (only when one applies; never in a thread).
   // #233: "터미널 보기" is back as an icon in the input's toolbar, beside "Claude 새로 시작" (restartIcons) and in a thread's toolbar (threadTermIcon);

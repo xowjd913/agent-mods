@@ -212,7 +212,7 @@ test("#433: rooms of one folder are never merged: no alias in main.js, each room
   const view = MAIN.slice(MAIN.indexOf("    const leaders = solo ? [] : (this.data?.leaders ?? [])"), MAIN.indexOf("    const room = (id) => timeline("));
   assert.match(view, /owner: leaderOwner\(terms, s\.leader, s\.terminal, s\.po, s\.channel\) \}/);
   assert.match(view, /const poData = solo \? soloData : this\.data\?\.po \?\? \{\}/);
-  assert.match(MAIN, /'새 세션 시작'을 누르면 이 방의 마지막 폴더에서 새 코디네이터를 시작해요/);
+  assert.match(MAIN, /'새 세션 시작'은 이 방의 마지막 폴더에서 새 코디네이터를 시작하며 다른 방으로 이어질 수 있어요\. 채널이면 '코디네이터 켜기'로 이 방에서 이어 갈 수 있어요/);
   assert.doesNotMatch(MAIN, /이 방으로 합쳐/);
   assert.ok(/"room-folders"\) process\.stdout\.write/.test(fs.readFileSync(path.join(__dirname, "../mods/inbox/inbox.cjs"), "utf8")));
 });
