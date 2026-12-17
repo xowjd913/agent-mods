@@ -1520,3 +1520,9 @@ test("merged rooms: the phone gets the desk's channel list, one channel per room
   const none = await bridge.phoneChannels(dir, { hubRole: "coordinator", labelRole: "role", hubIdLabel: "coordinator" }, async () => ({ stdout: "{}" }));
   assert.deepEqual(none.channels.map((c) => c.id), ["herdr-mods", "ch-a", "ch-b", "m"], "no session records: nothing merges");
 });
+
+test("hub records: the typed /coordinator resume handoff is dropped, other typed commands stay (#392)", () => {
+  const f = { hub: "main" };
+  assert.equal(bridge.toRecord(f, JSON.stringify({ ts: "t", kind: "me", text: "/coordinator resume", pid: "p1" })), null);
+  assert.equal(bridge.toRecord(f, JSON.stringify({ ts: "t", kind: "me", text: "/clear", pid: "p2" })).rec.body, "/clear");
+});
