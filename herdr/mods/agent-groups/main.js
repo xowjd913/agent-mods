@@ -211,7 +211,7 @@ function answerLine(kind, leader, text, link) {
 // (`memo`, {<hc name>: name}) -> the hc name ("lead-po-inbox" -> "po inbox"). The "리더 · " prefix is dropped: the place already says
 // it is a leader, and the name then reads as its task.
 const sessionName = (s) => String(s ?? "").replace(/^[^\p{L}\p{N}\p{Ps}\p{Pi}#]+/u, "").replace(NAMES.prefixRe ?? /$^/, "").trim();
-const liveName = (term) => [labelOf(term, "labelSession"), term?.title].map(sessionName).find((n) => n && n !== term?.name && n !== term?.address && n.toLowerCase() !== "claude") ?? "";
+const liveName = (term) => [labelOf(term, "labelSession"), term?.title].map(sessionName).find((n) => n && n !== term?.name && n !== term?.address && !["claude", "codex", "gemini"].includes(n.toLowerCase())) ?? "";
 const leaderName = (leader, term, memo) => liveName(term) || sessionName(memo?.[leader]) || String(leader ?? "").replace(NAMES.stripRe ?? /$^/, "").replace(/-/g, " ").trim() || String(term?.address ?? "");
 // The memo with the live names of `terms` merged in; null when nothing changed. At most `max` leaders are kept (oldest dropped).
 function rememberNames(memo, terms, max = 60) {

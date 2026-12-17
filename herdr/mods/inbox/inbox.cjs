@@ -6,6 +6,8 @@
 const fs = require("fs");
 const os = require("os");
 const path = require("path");
+let kindsMod = null; // agent-kinds.cjs is bundled next to this file when installed; the repo copy serves runs from the repository (the bridge)
+const K = () => (kindsMod ??= (() => { try { return require("./agent-kinds.cjs"); } catch { return require("../../agent-kinds/agent-kinds.cjs"); } })());
 
 const KINDS = new Set(["start", "done", "decision", "verify", "stop", "resume", "answered", "other", "say", "auto"]); // #226: "say" = a leader's own chat line (herdr-team.sh say), a chat bubble in its thread, never an ask
 const ASK_KINDS = new Set(["decision", "verify"]);
@@ -1134,18 +1136,21 @@ function subagentFiles(main) {
   try { return fs.readdirSync(dir).filter((n) => n.endsWith(".jsonl")).sort().slice(0, COST_FILES - 1).map((n) => path.join(dir, n)); } catch { return []; }
 }
 const poSessionFile = (dir, id) => (cleanPoId(id) ? path.join(dir, PO_SESSION_DIR, `${cleanPoId(id)}.json`) : null);
-// What the hook knows of a PO's session: {sid, path} from a hook payload, or null (no usable transcript path -> nothing is recorded).
+// What the hook knows of a PO's session: {sid, path[, kind, model]} from a hook payload, or null (no usable transcript path -> nothing is recorded).
+// Same rule as session.cjs recordOf: kind / model only for a non-Claude session, whose transcript the desk does not parse (no cost, no model read).
 function sessionRecord(payload) {
-  const p = typeof payload?.transcript_path === "string" ? payload.transcript_path : "";
-  if (!p || p.length > 1024 || p.includes("\0") || !path.isAbsolute(p) || !p.endsWith(".jsonl")) return null;
-  return { sid: typeof payload.session_id === "string" ? payload.session_id.slice(0, 80) : "", path: p };
+  const r = require("./session.cjs").recordOf(payload);
+  if (!r) return null;
+  const { path: p, sid, ...rest } = r;
+  return { sid, path: p, ...rest };
 }
+const claudeRec = (rec) => !rec?.kind;
 // Writes the session record of PO `id` unless it is already the same (the hook runs on every prompt and reply). Returns true when written.
 function writePoSession(dir, id, payload, now = Date.now()) {
   const file = poSessionFile(dir, id);
   const rec = sessionRecord(payload);
   if (!file || !rec) return false;
-  try { const old = JSON.parse(fs.readFileSync(file, "utf8")); if (old?.path === rec.path && old?.sid === rec.sid) return false; } catch {}
+  try { const old = JSON.parse(fs.readFileSync(file, "utf8")); if (old?.path === rec.path && old?.sid === rec.sid && old?.kind === rec.kind && old?.model === rec.model) return false; } catch {}
   fs.mkdirSync(path.dirname(file), { recursive: true, mode: 0o700 });
   const tmp = `${file}.tmp-${process.pid}`;
   fs.writeFileSync(tmp, JSON.stringify({ ...rec, at: new Date(Number(now) || Date.now()).toISOString() }), { mode: 0o600 });
@@ -1155,7 +1160,7 @@ function writePoSession(dir, id, payload, now = Date.now()) {
 function readPoSession(dir, id) {
   const file = poSessionFile(dir, id);
   if (!file) return null;
-  try { const o = JSON.parse(fs.readFileSync(file, "utf8")); return sessionRecord({ transcript_path: o?.path, session_id: o?.sid }); } catch { return null; }
+  try { const o = JSON.parse(fs.readFileSync(file, "utf8")); return sessionRecord({ transcript_path: o?.path, session_id: o?.sid, agent_kind: o?.kind, model: o?.model }); } catch { return null; }
 }
 // ---- #194: the model a session really runs on, as one small badge ("Opus 5.5 · medium"). Read from the last assistant line of the session's transcript
 // (message.model + the line's effort), so it updates after a reply; nothing is guessed: no record or no reply yet = no badge. The mods cannot require this file, so
@@ -1233,13 +1238,15 @@ function fileBadge(file, now) {
 }
 // {models, poModels}: models = {<terminal address>: badge} from the session records the hook writes (session.cjs), poModels = {<po id>: badge} from the
 // PO session records. A session with no reply yet, a missing transcript or a record older than 7 days has no entry.
+// A non-Claude session's badge is the model its hook payload named (rec.model); its transcript is never parsed.
+const recBadge = (rec, now) => (claudeRec(rec) ? fileBadge(rec.path, now) : modelBadge(rec.model, ""));
 function collectModels(dir = inboxDir(), now = Date.now()) {
   const models = {}, poModels = {};
   let left = MODEL_MAX;
   try {
     for (const [id, rec] of Object.entries(require("./session.cjs").readAll(dir, now))) {
       if (left <= 0) break;
-      const b = fileBadge(rec.path, now);
+      const b = recBadge(rec, now);
       if (b) { models[id] = b; left--; }
     }
   } catch {}
@@ -1247,7 +1254,7 @@ function collectModels(dir = inboxDir(), now = Date.now()) {
     for (const n of fs.readdirSync(path.join(dir, PO_SESSION_DIR)).slice(0, MODEL_MAX)) {
       const id = n.endsWith(".json") ? n.slice(0, -5) : "";
       const rec = id ? readPoSession(dir, id) : null;
-      const b = rec ? fileBadge(rec.path, now) : "";
+      const b = rec ? recBadge(rec, now) : "";
       if (b) poModels[id] = b;
     }
   } catch {}
@@ -1268,7 +1275,7 @@ function seedSessions(dir = inboxDir(), hcRun, { home, now } = {}) {
     for (const t of Array.isArray(list) ? list : []) {
       if (out.checked >= SEED_MAX) break;
       const a = typeof t?.address === "string" ? t.address : "";
-      if (!a || t.agent !== "claude-code" || (t.state !== undefined && t.state !== "live") || known[a] || !S.sessionFile(dir, a)) continue;
+      if (!a || K().kindOfTerminal(t) !== "claude" || (t.state !== undefined && t.state !== "live") || known[a] || !S.sessionFile(dir, a)) continue; // seeding reads Claude's own session files
       out.checked++;
       const pid = termPid(hcRun(["get", a, "--json"]));
       if (pid && S.seedSession(a, pid, { home, dir, now })) out.seeded++;
@@ -1439,7 +1446,7 @@ function poCosts(dir = inboxDir(), cacheDir = dir) {
   for (const n of names) {
     const id = n.endsWith(".json") ? n.slice(0, -5) : "";
     const rec = readPoSession(dir, id);
-    if (!rec) continue;
+    if (!rec || !claudeRec(rec)) continue;
     let usd = 0, sub = 0, any = false, partial = false;
     const unknown = [];
     for (const [i, f] of [rec.path, ...subagentFiles(rec.path)].entries()) {
@@ -1734,7 +1741,7 @@ const leaderWait = (t) => (AUTO_WAITS.has(t?.name) ? "" : waitingKind(t));
 // (`memo`, {<hc name>: name}) -> the hc name ("lead-po-inbox" -> "po inbox"). The "리더 · " prefix is dropped: the place already says
 // it is a leader, and the name then reads as its task.
 const sessionName = (s) => String(s ?? "").replace(/^[^\p{L}\p{N}\p{Ps}\p{Pi}#]+/u, "").replace(NAMES.prefixRe ?? /$^/, "").trim();
-const liveName = (term) => [labelOf(term, "labelSession"), term?.title].map(sessionName).find((n) => n && n !== term?.name && n !== term?.address && n.toLowerCase() !== "claude") ?? "";
+const liveName = (term) => [labelOf(term, "labelSession"), term?.title].map(sessionName).find((n) => n && n !== term?.name && n !== term?.address && !["claude", "codex", "gemini"].includes(n.toLowerCase())) ?? "";
 const leaderName = (leader, term, memo) => liveName(term) || sessionName(memo?.[leader]) || String(leader ?? "").replace(NAMES.stripRe ?? /$^/, "").replace(/-/g, " ").trim() || String(term?.address ?? "");
 // The memo with the live names of `terms` merged in; null when nothing changed. At most `max` leaders are kept (oldest dropped).
 function rememberNames(memo, terms, max = 60) {

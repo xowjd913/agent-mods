@@ -10,6 +10,7 @@ const os = require("os");
 const path = require("path");
 const crypto = require("crypto");
 const { execFileSync, spawnSync } = require("child_process");
+const K = (() => { try { return require("./agent-kinds.cjs"); } catch { return require("../../agent-kinds/agent-kinds.cjs"); } })(); // bundled next to this file when installed
 
 const REFRESH = process.argv.includes("--refresh");
 const VERSION = 2;
@@ -207,11 +208,13 @@ function collectLocal() {
   const byRoot = new Map();
   for (const repo of repos.values()) if (repo && !byRoot.has(repo.root)) byRoot.set(repo.root, { ...repo, worktrees: worktreesOf(repo) });
   for (const t of terminals) {
-    if (t.agent !== "claude-code") continue;
+    const kind = K.kindOfTerminal(t);
+    if (!kind) continue;
     const detail = JSON.parse(run("hc", ["get", t.address]) || "{}");
     const pid = detail.foreground && detail.foreground.pid;
     let sessionId = null;
-    try {
+    // Only Claude's transcript is scanned; another CLI's row shows its live status line alone.
+    if (kind === "claude") try {
       sessionId = JSON.parse(fs.readFileSync(path.join(CLAUDE_HOME, "sessions", `${pid}.json`), "utf8")).sessionId;
     } catch {}
     const file = sessionId && transcriptOf(sessionId);

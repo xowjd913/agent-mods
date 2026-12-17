@@ -1,5 +1,5 @@
-// Session records (#194): which transcript each terminal's Claude session writes, so the desk can read the model a leader or worker runs on.
-//   <inbox dir>/session/<terminal id>.json = {path, sid, at}   (0600; `at` = ISO time of the last write)
+// Session records (#194): which transcript each terminal's agent session (Claude, Codex, Gemini) writes, so the desk can read the model a leader or worker runs on.
+//   <inbox dir>/session/<terminal id>.json = {path, sid, at[, kind, model]}   (0600; `at` = ISO time of the last write)
 // Written by the po-hook on Stop and UserPromptSubmit for ANY terminal with a valid HC_TERMINAL_ID (before the PO gate: leaders and workers have no PO record),
 // one small file per terminal, whole-file tmp + rename. No `hc` call and nothing heavy is required: the hook must not slow a session. Never throws.
 // The reader (inbox.cjs collect) ignores a record not refreshed for 7 days. The mods cannot require a .cjs, so main.js gets the result through the collected data.
@@ -18,11 +18,20 @@ const MAX_RECORDS = 300;
 const inboxDir = (env = process.env) => env?.HERDR_INBOX_DIR || process.env.HERDR_INBOX_DIR || path.join(os.homedir(), ".herdr-inbox");
 const sessionFile = (dir, id) => (SAFE.test(String(id ?? "")) ? path.join(dir, DIR, `${id}.json`) : null);
 
-// {path, sid} of a hook payload, or null when there is no usable absolute .jsonl transcript path.
+// {path, sid[, kind, model]} of a hook payload, or null when there is no usable absolute transcript path (.jsonl; Gemini writes one .json).
+// kind / model only for a non-Claude session (agent-hook.cjs sets agent_kind): the desk shows that model as given instead of parsing a transcript it cannot read.
+const KIND_RE = /^[a-z]{2,20}$/;
 function recordOf(payload) {
   const p = typeof payload?.transcript_path === "string" ? payload.transcript_path : "";
-  if (!p || p.length > 1024 || p.includes("\0") || !path.isAbsolute(p) || !p.endsWith(".jsonl")) return null;
-  return { path: p, sid: typeof payload.session_id === "string" ? payload.session_id.slice(0, 80) : "" };
+  if (!p || p.length > 1024 || p.includes("\0") || !path.isAbsolute(p) || !(p.endsWith(".jsonl") || p.endsWith(".json"))) return null;
+  const rec = { path: p, sid: typeof payload.session_id === "string" ? payload.session_id.slice(0, 80) : "" };
+  const kind = typeof payload.agent_kind === "string" && KIND_RE.test(payload.agent_kind) && payload.agent_kind !== "claude" ? payload.agent_kind : "";
+  if (kind) {
+    rec.kind = kind;
+    const model = typeof payload.model === "string" ? payload.model.replace(/[^\w.:/-]/g, "").slice(0, 80) : "";
+    if (model) rec.model = model;
+  }
+  return rec;
 }
 
 // The hook side. Returns true when a file was written, false otherwise (not our event, no valid id or path, unchanged, or any failure).
@@ -34,7 +43,7 @@ function record(env, payload, now = Date.now(), dir = inboxDir(env)) {
     if (!file || !rec) return false;
     try {
       const old = JSON.parse(fs.readFileSync(file, "utf8"));
-      if (old?.path === rec.path && old?.sid === rec.sid && now - Date.parse(old.at) < REFRESH_MS) return false;
+      if (old?.path === rec.path && old?.sid === rec.sid && old?.kind === rec.kind && old?.model === rec.model && now - Date.parse(old.at) < REFRESH_MS) return false;
     } catch {}
     fs.mkdirSync(path.dirname(file), { recursive: true, mode: 0o700 });
     const tmp = `${file}.tmp-${process.pid}`;
@@ -54,7 +63,7 @@ function readAll(dir = inboxDir(), now = Date.now()) {
     if (!SAFE.test(id)) continue;
     try {
       const o = JSON.parse(fs.readFileSync(path.join(dir, DIR, n), "utf8"));
-      const rec = recordOf({ transcript_path: o?.path, session_id: o?.sid });
+      const rec = recordOf({ transcript_path: o?.path, session_id: o?.sid, agent_kind: o?.kind, model: o?.model });
       const at = Date.parse(o?.at);
       if (rec && Number.isFinite(at) && now - at <= MAX_AGE_MS) out[id] = rec;
     } catch {}

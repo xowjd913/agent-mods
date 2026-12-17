@@ -13,6 +13,7 @@ const os = require("os");
 const path = require("path");
 const crypto = require("crypto");
 const { spawnSync, spawn } = require("child_process");
+const K = (() => { try { return require("./agent-kinds.cjs"); } catch { return require("../../agent-kinds/agent-kinds.cjs"); } })(); // bundled next to this file when installed
 
 const WIN = process.platform === "win32";
 const APP_HOME = process.env.HERDR_APP_HOME || path.join(os.homedir(), ".config", "herdr-app");
@@ -37,7 +38,7 @@ const NOTIFY_MAX_PER_TICK = 3;
 const DEFAULT_PRECHECK_TIMEOUT = 60;
 const WORKER_STALE_MS = 10 * MIN;
 
-const PROGRAMS = ["claude", "codex"];
+const PROGRAMS = K.IDS;
 const ACCOUNT_NAME = /^[A-Za-z0-9_-]{1,39}$/; // GitHub 로그인 이름. 이름만 저장하고 토큰은 저장하지 않는다
 // 설치된 gh-account 도구. 예약 실행 때 계정을 고르는 래퍼·자격 증명 도우미도 이 파일을 쓴다.
 const GH_ACCOUNT_APP = path.join(APP_HOME, "gh-account", "gh-account.cjs");
@@ -326,7 +327,7 @@ function validateAutomation(a, { checkFolder = true } = {}) {
   if (!a || typeof a !== "object") return ["예약 정보가 없습니다."];
   if (typeof a.name !== "string" || !a.name.trim()) errors.push("이름을 입력하세요.");
   else if (a.name.trim().length > 60) errors.push("이름은 60자 이하여야 합니다.");
-  if (!PROGRAMS.includes(a.program)) errors.push("프로그램은 claude 또는 codex여야 합니다.");
+  if (!PROGRAMS.includes(a.program)) errors.push(`프로그램은 ${PROGRAMS.join(", ")} 중 하나여야 합니다.`);
   if (typeof a.prompt !== "string" || !a.prompt.trim()) errors.push("프롬프트를 입력하세요.");
   if (a.account !== undefined && a.account !== null && a.account !== "" && !ACCOUNT_NAME.test(String(a.account))) errors.push("계정 이름이 올바르지 않습니다. 영문·숫자·_ - 만 씁니다.");
   for (const key of ["model", "effort"]) {
@@ -895,15 +896,9 @@ function launchArgs(a, name, cwd, extraEnv = {}, claudeDir = null, win = WIN) {
     // 계정 이름·신원 파일 경로만 넘긴다. 토큰은 넘기지 않는다(세션 안의 gh·git 이 그때그때 받는다).
     for (const [k, v] of Object.entries(extraEnv)) if (k !== "PATH" && /^[A-Z_][A-Z0-9_]*$/.test(k)) argv.push(`${k}=${v}`);
   }
-  if (a.program === "claude") {
-    argv.push("claude", "--permission-mode", "auto");
-    if (a.model) argv.push("--model", String(a.model));
-    if (a.effort) argv.push("--effort", String(a.effort));
-  } else {
-    argv.push("codex", "--approve-for-me");
-    if (a.model) argv.push("--model", String(a.model));
-    if (a.effort) argv.push("-c", `model_reasoning_effort="${a.effort}"`);
-  }
+  // Each CLI's own auto-approval (Claude --permission-mode auto, Codex --approve-for-me, Gemini --approval-mode auto_edit); never a bypass flag.
+  const kind = K.kindOf(a.program);
+  argv.push(...K.launchArgv(kind.id, { model: a.model ? String(a.model) : "", effort: a.effort && kind.efforts.length ? String(a.effort) : "", perm: kind.autoPerm }));
   return ["run", "--bg", "--json", "--no-parent", "--name", name, "--cwd", cwd, "--label", `schedule=${a.id}`, "--label", `session=예약 · ${a.name}`, "--", ...argv];
 }
 

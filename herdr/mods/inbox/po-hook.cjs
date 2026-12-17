@@ -141,7 +141,8 @@ function run(env = process.env, payload = readPayload(), I = null, get = termina
   if (po || solo) { try { I.writePoSession(I.inboxDir(), po || id, payload, now); } catch {} }
   // A prompt with a picture placeholder gets its pictures from the transcript (a worker, since the transcript may not hold it yet);
   // Stop tries once more for any prompt still without (the hook of this very event has nothing to wait for).
-  const tp = typeof payload?.transcript_path === "string" ? payload.transcript_path : "";
+  // Only a Claude transcript holds the pictures (agent-hook.cjs marks other CLIs with agent_kind).
+  const tp = typeof payload?.transcript_path === "string" && (!payload.agent_kind || payload.agent_kind === "claude") ? payload.transcript_path : "";
   if (tp && line.kind === "me" && /\[Image #\d+\]/.test(line.text)) { if (spawnWorker) spawnWorker(file, tp); }
   else if (tp && line.kind === "say") { try { fillImages(file, tp, I, now); } catch {} }
   return { file, line };

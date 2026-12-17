@@ -22,6 +22,9 @@ const ASSUMED = Object.freeze([
   { key: "transcript.gemini", what: "Gemini transcript_path는 .json 파일", where: "agent-kinds.cjs KINDS.gemini.transcriptExt" },
   { key: "account.gemini", what: "Gemini 설정 폴더는 GEMINI_CLI_HOME으로 바꿀 수 있음", where: "agent-kinds.cjs KINDS.gemini.accountEnv" },
   { key: "perm.codex", what: "Codex 자동 승인 플래그 --approve-for-me (예약 모드가 쓰던 값)", where: "agent-kinds.cjs KINDS.codex.permArgs" },
+  { key: "hookOn.codex", what: "Codex가 hooks.json 훅을 다른 설정 없이 돌림(/hooks 신뢰 한 번이면 됨)", where: "install.cjs hookSettings(--agent codex)" },
+  { key: "hookOn.gemini", what: "Gemini가 settings.json hooks를 다른 설정 없이 돌림", where: "install.cjs hookSettings(--agent gemini)" },
+  { key: "sched.gemini", what: "예약 실행의 Gemini --approval-mode auto_edit가 사람 없이 끝까지 돎(셸 명령 승인에서 멈추지 않음)", where: "schedules.cjs launchArgs" },
 ]);
 
 // Common hook event names after normalize(): prompt (a line the person or hc sent), turnEnd (the final reply of a turn), subStart / subStop.
