@@ -33,3 +33,10 @@ test("main.js: startCard가 inbox.cjs와 같고 시작 보고는 startBody로 �
   assert.equal(grab(MAIN), grab(cjs));
   assert.match(MAIN, /it\.kind === "start", \(el\) => el\.child\(this\.startBody\(/);
 });
+
+test("startCard: 빈 줄 없이 # 제목이나 여덟 줄에서 끊어 본문이 카드에 들어가지 않는다", () => {
+  const c = I.startCard("# Task\n요약: 제목\n범위: a\n## Goal\nEnglish body");
+  assert.deepEqual(c, { title: "제목", rest: "범위: a", more: true });
+  const many = I.startCard(["요약: t", ...Array.from({ length: 20 }, (_, i) => `l${i}`)].join("\n"));
+  assert.equal(many.rest.split("\n").length, 7);
+});

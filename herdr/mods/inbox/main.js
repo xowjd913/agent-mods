@@ -828,13 +828,13 @@ const noticeText = (name, kind, it) => {
 };
 // #378: a 시작 prompt opens with a "요약:" block (a Korean one-liner, then its non-blank lines) right after the "# Task" heading. -> {title, rest, more}:
 // with the block, the card shows it and the prompt is `more` (folded); without, a short head of the prompt is shown and `more` says whether anything is cut.
-const START_PREVIEW_LINES = 3, START_PREVIEW_CHARS = 140;
+const START_BLOCK_LINES = 8, START_PREVIEW_LINES = 3, START_PREVIEW_CHARS = 140;
 const startCard = (body) => {
   const lines = String(body ?? "").replace(/\r/g, "").split("\n");
   const at = lines.findIndex((l) => /^\s*요약\s*[:：]/.test(l));
   if (at >= 0 && !lines.slice(0, at).some((l) => l.trim() && !/^\s*#/.test(l))) {
     const block = [];
-    for (const l of lines.slice(at)) { if (!l.trim()) break; block.push(l.trim()); }
+    for (const l of lines.slice(at)) { if (!l.trim() || (block.length && /^\s*#/.test(l)) || block.length >= START_BLOCK_LINES) break; block.push(l.trim()); }
     const title = block[0].replace(/^요약\s*[:：]\s*/, "").trim();
     if (title) return { title, rest: block.slice(1).join("\n"), more: true };
   }
@@ -11721,8 +11721,8 @@ export default class Inbox extends View {
     const flip = (_e, c) => { this.holdPlace(); this.toggleOpen(e.s, e.it); c.notify(); };
     const box = v_flex().min_w(0).gap(4).text_size(fz(12.5)).text_color(t.foreground);
     if (card.title) box.child(div().min_w(0).font_semibold().text_size(fz(13.5)).child(card.title));
-    if (card.rest && (card.title || !open)) box.child(div().min_w(0).text_color(card.title ? t.foreground : t.muted).child(this.mdFolded(`rr-${id}`, card.rest, t)));
-    if (card.more && open) box.child(div().min_w(0).pt(4).child(this.mdFolded(`rr-${id}-raw`, text, t)));
+    if (card.rest && (card.title || !open)) box.child(div().min_w(0).text_color(card.title ? t.foreground : t.muted).child(this.mdFolded(`rr-${id}`, reportMd(card.rest), t)));
+    if (card.more && open) box.child(div().min_w(0).pt(4).child(this.mdFolded(`rr-${id}-raw`, reportMd(text), t)));
     if (card.more) box.child(h_flex().child(div().id(`sr-${id}`).flex_none().px(8).h(fz(20)).rounded(10).flex().items_center().text_size(fz(10.5)).cursor_pointer().bg(t.raised)
       .border(1).border_color(t.border).text_color(t.muted).hover((x) => x.bg(t.hover).text_color(t.foreground)).on_mouse_down("left", stop).on_click(flip).child(open ? "접기" : "원문 보기")));
     return card.title ? v_flex().min_w(0).rounded(8).bg(t.raised).border(1).border_color(t.border).px(12).py(8).child(box) : box;

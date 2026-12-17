@@ -2559,13 +2559,13 @@ const noticeText = (name, kind, it) => {
 };
 // #378: a 시작 prompt opens with a "요약:" block (a Korean one-liner, then its non-blank lines) right after the "# Task" heading. -> {title, rest, more}:
 // with the block, the card shows it and the prompt is `more` (folded); without, a short head of the prompt is shown and `more` says whether anything is cut.
-const START_PREVIEW_LINES = 3, START_PREVIEW_CHARS = 140;
+const START_BLOCK_LINES = 8, START_PREVIEW_LINES = 3, START_PREVIEW_CHARS = 140;
 const startCard = (body) => {
   const lines = String(body ?? "").replace(/\r/g, "").split("\n");
   const at = lines.findIndex((l) => /^\s*요약\s*[:：]/.test(l));
   if (at >= 0 && !lines.slice(0, at).some((l) => l.trim() && !/^\s*#/.test(l))) {
     const block = [];
-    for (const l of lines.slice(at)) { if (!l.trim()) break; block.push(l.trim()); }
+    for (const l of lines.slice(at)) { if (!l.trim() || (block.length && /^\s*#/.test(l)) || block.length >= START_BLOCK_LINES) break; block.push(l.trim()); }
     const title = block[0].replace(/^요약\s*[:：]\s*/, "").trim();
     if (title) return { title, rest: block.slice(1).join("\n"), more: true };
   }
