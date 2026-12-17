@@ -210,7 +210,7 @@ test("보관함: deleting an archived room's channel hides the room from the 보
   const r = I.updateChannel([], "publisher", { deleted: true }, { name: "publisher", po: "publisher", space: null, alias: {} });
   assert.ok(r.channels.some((c) => c.po === "publisher" && c.deleted));
   assert.deepEqual(I.keptRooms(tabs, r.channels, {}).map((x) => x.id), ["keep"]);
-  assert.deepEqual(I.keptRooms([{ id: "publisher", archived: true, off: false }], r.channels, {}).map((x) => x.id), ["publisher"]); // a running coordinator still shows
+  assert.deepEqual(I.keptRooms([{ id: "publisher", archived: true, off: false }], r.channels, {}).map((x) => x.id), []); // a running coordinator does not bring it back (#391)
 });
 
 test("account groups: channels under the Claude account their coordinator uses, flat with one account, and the file the phone reads", () => {
