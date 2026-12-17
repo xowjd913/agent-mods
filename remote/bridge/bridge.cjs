@@ -1583,7 +1583,7 @@ async function run() {
     const nm = readLeaderNames(), ho = await readRosterHubs(names).catch(() => hubOf);
     const rp = {}; // each coordinator room's GitHub repo, for the phone's #N / sha links
     if (names.preset === "coordinator") for (const c of chs) { try { const x = desk().hubRepo(dir, c.po); if (x) rp[c.po] = x; } catch {} }
-    const sig = JSON.stringify([chs, r, nm, ho, rp, readMute(dir), readLoud(dir), readArchived(dir), readTemplates(dir), readSlash()]); // a mute set on the desk reaches the phone here
+    const sig = JSON.stringify([chs, readGone(dir), r, nm, ho, rp, readMute(dir), readLoud(dir), readArchived(dir), readTemplates(dir), readSlash()]); // a mute set on the desk reaches the phone here
     if (force || sig !== rosterSig) { channels = chs; roster = r; labels = nm; hubOf = ho; repos = rp; rosterSig = sig; meta(); }
   };
   setInterval(() => refresh(false), 10000).unref?.();
