@@ -745,6 +745,19 @@ export function poCardText(text) {
   return { title, body, links };
 }
 
+// #434: a worker report as a coordinator card (poCardText): its title without "[이름]" on top, each top-level "라벨: 값" line (a short label, outside a
+// code block) one section. -> { title, body, links } or null when it has neither a title nor a section.
+export function reportCardText(title, body) {
+  const head = String(title ?? "").replace(/^\s*\[[^\]]*\]\s*/, "").replace(/\*/g, "").trim();
+  let fence = false;
+  const lines = String(body ?? "").replace(/\r/g, "").split("\n").map((l) => {
+    if (/^\s*```/.test(l)) { fence = !fence; return l; }
+    const m = fence ? null : /^(?:[-*•]\s+)?([^\s:：/*`#\[][^:：/*`\n]{0,15}?)\s*[:：](?:\s+(.*))?$/.exec(l);
+    return m ? `- **${m[1]}**${m[2] ? `: ${m[2]}` : ""}` : l;
+  });
+  return poCardText(`${head ? `**${head}**\n` : ""}${lines.join("\n")}`);
+}
+
 // "#198" and a bare commit sha in a coordinator card become links to the room's GitHub repo (its folder's origin remote): no tokens spent on links.
 const REF_SHA = /\b(?=[0-9a-f]*\d)(?=[0-9a-f]*[a-f])[0-9a-f]{7,40}\b/g;
 const REF_NUM = /(^|[^\w&/#\[])#(\d{1,6})\b/g;

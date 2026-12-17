@@ -4,12 +4,12 @@ import { Channel, importKey, randomId, ROOM_RE, KEY_RE } from "./crypto.js";
 import { pairSays, choicePressed, reactModel, workLabel, stepLine, subLine, untag, mentionOf, mentionAt, decisionHints, poRecommend, noticeText, foldRuns, foldLabel,
   hiddenLeads, mentionPills, chatPills, pillRepo, pillRepos, PILL_BOT, cleanScreen, tidyScreen, screenKinds, cleanPrompt, optionText, imgNameOf, imgPart, enterable, ENTER_TTL_MS,
   leaderAlert, TWRITE_MAX, TWRITE_KEYBAR, twriteLen, twriteMsg, cleanTwriteAck,
-  isTab, shortcuts, firstUnread, ACT_FILTERS, activityRows, mentionRows, searchHits, hitParts, cleanSearch, mergeHits, stripPoCtx, answerParse, foldWs, poRootId, poThreads, workerCard, poChoices, poCardText, linkRefsMd,
+  isTab, shortcuts, firstUnread, ACT_FILTERS, activityRows, mentionRows, searchHits, hitParts, cleanSearch, mergeHits, stripPoCtx, answerParse, foldWs, poRootId, poThreads, workerCard, poChoices, poCardText, reportCardText, linkRefsMd,
   prChipRefs, prChipLabel, prPart, prStateLabel, mergeLabel, prChecksText, diffRows, canMerge, mergeAsk, cleanThreads, cleanHide, lineHome, threadSearch } from "./chat.js";
 import { initSched } from "./sched.js";
 
 // The build the phone runs: the same name as sw.js CACHE (a test keeps them equal), shown in the desktop sheet.
-const APP_VERSION = "herdr-remote-v72";
+const APP_VERSION = "herdr-remote-v73";
 
 // ---- small helpers ----------------------------------------------------------------------------------------------------------
 const $ = (id) => document.getElementById(id);
@@ -1721,14 +1721,7 @@ function poSayRow(D, id, s, head) {
   if (!ch && !pc) return msgRow({ ...base, body: s.body }, head);
   const c = D.channels.get(id), hub = D.hubs.get(c?.hub) ?? [];
   // the leader report cards' look: title, sections, PR buttons; the choice card (if any) sits inside it
-  const wrap = pc ? h("div", "card pocard") : null;
-  if (pc) {
-    if (pc.title) wrap.append(h("div", "mt", pc.title));
-    const body = linkRefsMd(pc.body, A.meta?.repos?.[c?.hub]);
-    if (pc.body) wrap.append(foldable(md(body), pc.body, () => openReader({ label: "코디네이터", at: s.at, title: pc.title, body })));
-    const pr = prChips("", s.body, A.meta?.repos?.[c?.hub] ?? "");
-    if (pr) wrap.append(pr);
-  }
+  const wrap = pc ? cardBox(pc, s.body, A.meta?.repos?.[c?.hub] ?? "", "코디네이터", s.at) : null;
   if (!ch) return msgRow({ ...base, body: "", extra: wrap }, head);
   const done = choicePressed([...hub.filter((x) => x.kind === "me" && !x.hc).map((x) => ({ at: x.at, text: stripAttach(x.body) })), ...A.mine.filter((m) => m.key === `ch:${id}` && !m.failed).map((m) => ({ at: m.at, btn: m.btn }))], s.at);
   const card = h("div", "pochoice" + (done ? " done" : ""), h("div", "pch", "결정 필요"));
@@ -1744,6 +1737,21 @@ function poSayRow(D, id, s, head) {
   if (wrap) { wrap.append(card); return msgRow({ ...base, body: "", extra: wrap }, head); }
   return msgRow({ ...base, body: ch.intro, extra: card }, head);
 }
+// The 코디네이터 card (title, sections, PR buttons): its channel bubbles, and (#434) the report and reply bubbles of a thread
+function cardBox(pc, raw, repo, label, at, top = null, agent = "") {
+  const wrap = h("div", "card pocard", top);
+  if (pc.title) wrap.append(h("div", "mt", pc.title));
+  const body = linkRefsMd(pc.body, repo);
+  if (pc.body) wrap.append(foldable(md(body), pc.body, () => openReader({ label, at, title: pc.title, body })));
+  const pr = prChips(agent, raw, repo);
+  if (pr) wrap.append(pr);
+  return wrap;
+}
+// #434 a 코디네이터 line inside a thread: the channel's card when it has a title or sections, else the plain bubble
+function poReplyRow(D, s, hd, repo) {
+  const pc = coordMode() ? poCardText(untag(s.body)) : null;
+  return msgRow({ who: "코디네이터", label: "코디네이터", at: s.at, body: pc ? "" : s.body, extra: pc ? cardBox(pc, s.body, repo, "코디네이터", s.at) : null, rk: rxKeyOf(s), rxEl: rxRow(D, s, rxKeyOf(s), true) }, hd);
+}
 // A worker's report to the coordinator, as one line in the channel: who, what kind, the line that matters. Tapping opens the worker.
 function reportRow(name, w, at) {
   const b = h("button", "rline", avatar(name, "sm"), h("b", "nm", short(name)), pill(w.kind), h("span", "t", w.line || KIND[w.kind]), h("time", "", hm(at)));
@@ -1758,7 +1766,7 @@ function poRootOf(D, v) {
 }
 function pthreadView(D, v) {
   const root = poRootOf(D, v), items = [];
-  const say = (s, hd) => msgRow({ who: "코디네이터", label: "코디네이터", at: s.at, body: s.body, rk: rxKeyOf(s), rxEl: rxRow(D, s, rxKeyOf(s), true) }, hd);
+  const say = (s, hd) => poReplyRow(D, s, hd, A.meta?.repos?.[D.channels.get(v.id)?.hub] ?? "");
   if (root) items.push({ at: root.at, by: "po", node: (hd) => say(root, hd) });
   const hub = D.hubs.get(D.channels.get(v.id)?.hub) ?? [];
   for (const r of (root && D.pthBy.get(root)) ?? []) {
@@ -1894,12 +1902,22 @@ function leadView(D, name) {
       continue;
     }
     const isOpen = L.open === r || L.ask === r, fe = { key: `${r.at}:${r.kind}`, who: `l:${name}`, leader: name, ms: r.at, it: { kind: r.kind }, waiting: L.open === r };
-    // 시작 · 재개 · 중단: one centered line like the desk's notice (a 완료 stays a card); a tap opens the whole report
+    // 시작: one centered line like the desk's notice; a tap opens the whole report
     const word = NOTICE_WORD[r.kind];
-    if (word && !isOpen) {
+    if (r.kind === "start" && !isOpen) {
       const tt = String(r.title ?? "").replace(/^\[[^\]]+\]\s*/, "").trim(), title = PLAIN_TITLE.test(tt) ? "" : tt, body = untag(r.body);
       items.push({ at: r.at, fe, node: () => { const b = h("button", "notice", h("span", "", noticeText(short(name), word, { title, body })));
         b.onclick = () => openReader({ label: short(name), at: r.at, kind: r.kind, title, body }); return b; } });
+      continue;
+    }
+    // #434 a report that needs no answer: the 코디네이터's card (the desk thread's reportReply), its kind on top
+    const tt = String(r.title ?? "").replace(/^\[[^\]]+\]\s*/, "").trim();
+    const pc = isOpen || r.kind === "decision" || r.kind === "verify" ? null : reportCardText(PLAIN_TITLE.test(tt) ? "" : tt, untag(r.body));
+    if (pc) {
+      const raw = `${r.link ?? ""}\n${r.title ?? ""}\n${r.body ?? ""}`, rr = pillRepo([r.link]) || repo;
+      items.push({ at: r.at, by: name, fe, node: (hd) => msgRow({ who: name, label: short(name), at: r.at, body: "",
+        extra: h("div", "", cardBox(pc, raw, rr, short(name), r.at, KIND[r.kind] ? h("div", "ch", pill(r.kind)) : null, name), r.link && !String(r.body ?? "").includes(r.link) ? inline(h("div", "link"), r.link) : null),
+        rk: rxKeyOf(r), rxEl: rxRow(D, r, rxKeyOf(r), true) }, hd) });
       continue;
     }
     items.push({ at: r.at, by: name, fe, node: (hd) => msgRow({ who: name, label: short(name), at: r.at, kind: r.kind, title: r.title, body: r.body,
@@ -1909,7 +1927,7 @@ function leadView(D, name) {
   }
   // the person's channel messages that were handed to this leader, and (#404) the lines typed in this thread and answered there, which the channel body leaves out
   const hide = L.chan && D.channels.get(L.chan) ? deskThreads(L.chan, (D.hubs.get(D.channels.get(L.chan).hub) ?? []).length).hide : null;
-  for (const hub of D.hubs.values()) {
+  for (const [hk, hub] of D.hubs) {
     const fw = new Set(hub.filter((r) => r.kind === "fwd" && r.to === name).map((r) => r.pid));
     if (fw.size) for (const r of hub) if (r.kind === "me" && !r.hc && fw.has(r.pid)) {
       // #368 the desk's "Panel answer (…) for …" wrapper is how an answer reaches the 코디네이터, not what the person wrote: shown as their words only, and not at
@@ -1921,13 +1939,13 @@ function leadView(D, name) {
     for (const r of hub) {
       if (lineHome(hide, r) !== name || (r.kind === "me" && fw.has(r.pid))) continue;
       if (r.kind === "me") items.push({ at: r.at, by: "me", node: (hd) => mineRow({ text: stripPoCtx(r.body), at: r.at, rx: r.rx }, hd, rxRow(D, r)) });
-      else items.push({ at: r.at, by: "po", node: (hd) => msgRow({ who: "코디네이터", label: "코디네이터", at: r.at, body: r.body, rk: rxKeyOf(r), rxEl: rxRow(D, r, rxKeyOf(r), true) }, hd) });
+      else items.push({ at: r.at, by: "po", node: (hd) => poReplyRow(D, r, hd, A.meta?.repos?.[hk] ?? repo) });
     }
   }
   for (const m of A.mine.filter((x) => x.key === `ag:${name}`)) items.push({ at: m.at, by: "me", node: (hd) => mineRow(m, hd, rxRow(D, m)) });
   for (const x of A.deskmine.filter((y) => y.to === name)) { const m = deskMsgOf(A, x); items.push({ at: m.at, by: "me", node: (hd) => mineRow(m, hd, rxRow(D, m)) }); }
   // what the 코디네이터 answered to this leader's messages (kept out of the channel, like the desk)
-  for (const s of D.hcSays.get(name) ?? []) items.push({ at: s.at, by: "po", node: (hd) => msgRow({ who: "코디네이터", label: "코디네이터", at: s.at, body: s.body, rk: rxKeyOf(s), rxEl: rxRow(D, s, rxKeyOf(s), true) }, hd) });
+  for (const s of D.hcSays.get(name) ?? []) items.push({ at: s.at, by: "po", node: (hd) => poReplyRow(D, s, hd, repo) });
   const tl = h("div", "tl", ...timeline(foldItems(items)));
   if (!items.length) tl.append(h("div", "empty", "아직 보고가 없습니다"));
   return h("div", "conv", ctlBar({ agent: name }, `${short(name)} 터미널`), olderRow(`ag:${name}`, { agent: name }, L.recs[0]?.at), tl, workRows(D, [name], { lead: name }));
