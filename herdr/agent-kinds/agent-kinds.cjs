@@ -139,7 +139,7 @@ function normalize(id, p) {
   if (k.hookFormat === "antigravity") return normalizeAntigravity(k, p);
   const event = k.hookEvents[str(p.hook_event_name)];
   if (!event) return null;
-  const text = event === "prompt" ? str(p.prompt) : event === "turnEnd" ? str(p.last_assistant_message) : "";
+  const text = event === "prompt" ? str(p.prompt) : event === "turnEnd" || event === "subStop" ? str(p.last_assistant_message) : ""; // subStop: the subagent's answer
   const tp = str(p.transcript_path);
   return {
     kind: k.id, event, text,
@@ -177,6 +177,7 @@ function asClaudePayload(ev) {
     hook_event_name: CLAUDE_EVENT[ev.event],
     ...(ev.event === "prompt" ? { prompt: ev.text } : {}),
     ...(ev.event === "turnEnd" ? { last_assistant_message: ev.text, stop_hook_active: ev.again } : {}),
+    ...(ev.event === "subStop" && ev.text ? { last_assistant_message: ev.text } : {}),
     prompt_id: ev.pid, session_id: ev.sessionId, transcript_path: ev.transcript, cwd: ev.cwd,
     agent_id: ev.agentId, agent_type: ev.agentType, model: ev.model, agent_kind: ev.kind,
   };

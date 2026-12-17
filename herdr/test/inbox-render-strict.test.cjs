@@ -1824,3 +1824,16 @@ test("thread list panel: the 스레드 button opens the channel's thread list be
   assert.ok(r.open.length + r.done.length > 0, "the channel has worker threads");
 });
 function threadListOf(v, d) { return require("../mods/inbox/inbox.cjs").threadList(v.roots ?? [], d.liveOf(v)); }
+
+test("subchat: a worker's subagent ask (with reaction chips) and answer draw on the single-use runtime", async () => {
+  const { d, cx, store } = await ready("main", WAITING);
+  store.set("inbox.po", "herdr-mods");
+  const v = d.view();
+  const L = "lead-agent-templates";
+  const t = {};
+  const ask = { key: `sub|${L}|a1|${L}`, who: `l:${L}`, leader: L, sub: true, ms: 21, ts: "", head: true, it: { kind: "sub", ms: 21, ts: "", title: "", body: "**PR 리뷰**\ndiff를 봐 줘", from: L, to: "리뷰어", type: "general-purpose", ask: true, rx: [{ emoji: "✅", by: "리뷰어" }] } };
+  const ans = { key: `sub|${L}|a1|리뷰어`, who: `l:${L}`, leader: L, sub: true, ms: 22, ts: "", head: true, it: { kind: "sub", ms: 22, ts: "", title: "", body: "지적 1건", from: "리뷰어", to: L, type: "general-purpose", ask: false, rx: [] } };
+  const a = d.entryRow(t, ask, v, cx), b = d.entryRow(t, ans, v, cx);
+  assert.ok(a && b);
+  d.render(cx);
+});
