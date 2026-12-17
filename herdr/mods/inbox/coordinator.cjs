@@ -48,10 +48,25 @@ function workerReport(text, { unwrap, isAgent, lookup = () => "" }) {
   const m = /^\[[^\]\n]*\]\s*(완료|막힘|질문|리뷰\s*반영)(?=$|[\s:.,·—-])/.exec(first);
   if (!m) return null;
   const kind = REPORT_KINDS[m[1].replace(/\s+/g, " ")];
-  const rest = lines.slice(1).join("\n").trim();
+  const rest = compactBody(lines.slice(1));
   const url = (s) => (/https?:\/\/[^\s<>()"'`]+/.exec(s ?? "") ?? [""])[0].replace(/[.,;:]+$/, "");
   const prLine = lines.slice(1).find((l) => /^\s*[-*]?\s*PR\s*[:：]/i.test(l));
   return { name: from.name, terminal: from.terminal, ...(from.bare ? { bare: true } : {}), kind, title: `[${from.name}] ${first.replace(/^\[[^\]\n]*\]\s*/, "")}`, body: rest, link: url(prLine) || url(rest) };
+}
+
+// The report body as a card reads it at a glance: one line per field ("브랜치: x"), blank lines dropped, at most 8 lines; a long value is cut (질문 and 막힘
+// keep more, since the person answers them). The whole report stays in the coordinator's own record.
+const FIELD_MAX = 100, ASK_MAX = 240, BODY_LINES = 8;
+function compactBody(lines) {
+  const out = [];
+  for (const raw of lines) {
+    const l = String(raw ?? "").replace(/\s+/g, " ").trim();
+    if (!l) continue;
+    const ask = /^[-*]?\s*(질문|막힘)\s*[:：]/.test(l);
+    const max = ask ? ASK_MAX : FIELD_MAX;
+    out.push([...l].length > max ? `${[...l].slice(0, max - 1).join("")}…` : l);
+  }
+  return out.slice(0, BODY_LINES).join("\n");
 }
 
 function readTail(file) {

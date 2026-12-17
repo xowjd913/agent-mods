@@ -156,3 +156,14 @@ test("workerReport: a bare long report inside <pasted_content> still counts", ()
   assert.equal(r?.kind, "done");
   assert.equal(r.link, "https://github.com/o/r/pull/1");
 });
+
+test("workerReport: the card body is one short line per field", () => {
+  const opt = { unwrap: I.unwrapTags, isAgent: (n) => /^dev-/.test(n) };
+  const long = "가".repeat(300);
+  const r = C.workerReport(`<hc from="t1 dev-1-x">[dev-1-x] 막힘\n\n브랜치: b\n검증: ${long}\n막힘: ${long}\n</hc>`, opt);
+  const lines = r.body.split("\n");
+  assert.equal(lines[0], "브랜치: b");
+  assert.equal([...lines[1]].length, 100);
+  assert.ok(lines[1].endsWith("…"));
+  assert.equal([...lines[2]].length, 240);
+});

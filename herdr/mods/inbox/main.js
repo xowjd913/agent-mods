@@ -3566,6 +3566,8 @@ function msgThreads(entries, chatLines = [], seen = {}) {
       // unnamed sender (hcAnon: another room's 코디네이터) -> a thread of its own (#322: a channel line, but the person can answer it in its thread).
       // #322: a 코디네이터 line with no home starts its own thread; openBy "po" is not moved there (a later line of the 코디네이터 with no home starts its own too).
       const own0 = (x) => { const r = make(rootKeyOf(x), "m", x, "", x.ms); r.items.push(x); homeOf.set(x.key, r.key); poAt.push({ e: x, th: r }); };
+      // The coordinator model: the coordinator answers in the channel only (each reply is a channel message); a thread is for the worker that owns it.
+      if (NAMES.preset === "coordinator") { own0(e); continue; }
       if (e.hcFrom && !e.ans) { const h = !e.hcAnon && leads.has(e.hcFrom) ? byKey.get(openBy.get(e.hcFrom)) ?? byKey.get(lastRoot.get(e.hcFrom)) : null; if (h) { h.items.push(e); poAt.push({ e, th: h }); } else own0(e); continue; }
       const own = e.ans ? byKey.get(homeOf.get(String(e.ans))) : null;
       const ob = e.about ? byKey.get(openBy.get(e.about)) : null, lr = e.about ? byKey.get(lastRoot.get(e.about)) : null;
@@ -7376,6 +7378,27 @@ export default class Inbox extends View {
   }
   // A panel answer: the answer line goes through deliver(). The box is cleared and the ask marked once it reached the PO (or, when the PO had
   // no pane, once the pane opened and it was delivered).
+  // The coordinator model: a coordinator line with "N안: ..." options (2 or more, one question; "추천: N안" marks one) gets a button per option, as a worker's
+  // decision card does, while no line of the person came after it. A press sends "N안 선택" to the room's coordinator. The coordinator writes only the short
+  // lines; the app draws the buttons (no extra output tokens).
+  poChoices(t, id, e, v) {
+    if (NAMES.preset !== "coordinator" || !v?.pick) return null;
+    const ms = Number(e.ms) || 0;
+    if ((v.raw ?? []).some((x) => x.who === "me" && (Number(x.ms) || 0) > ms)) return null;
+    const dv = decisionView(String(e.text ?? ""));
+    const g = dv?.groups?.length === 1 ? dv.groups[0] : null;
+    if (!g || (g.options ?? []).length < 2) return null;
+    return h_flex().id(`po-opts-${id}`).gap(6).pt(4).flex_wrap().children(g.options.map((o) => {
+      const rec = o.recommended || g.recommended === o.n;
+      return this.button(t, `po-opt-${id}-${o.n}`, `${o.n}안 선택${rec ? " (추천)" : ""}`, (c) => this.poChoice(v, `${o.n}안 선택`, c), { primary: rec, tip: String(o.text ?? "") });
+    }));
+  }
+  poChoice(v, text, c) {
+    const tgt = chatTarget(this.liveTerms(), [], v.pick);
+    if (!tgt.po) { this.say("이 방의 코디네이터가 꺼져 있어 보낼 수 없습니다.", true); try { c.notify(); } catch {} return; }
+    try { this.deliver(tgt.po, text, c, { text, to: "", tos: [], po: v.pick, kind: "chat" }); } catch (err) { this.say(`보내지 못했습니다: ${cutHead(String(err?.message ?? err), 120)}`, true); }
+    try { c.notify(); } catch {}
+  }
   send(a, text, cx, kind = "answer") {
     this.settleAt = Date.now();
     // Only a written answer takes the pictures and files of its box along; the option / 확인 완료 buttons send their fixed word and leave them there.
@@ -11040,6 +11063,7 @@ export default class Inbox extends View {
           .when(Boolean(e.ms), (x) => x.child(this.headTime(t, e.ms)))
           .when(Boolean(e.to), (x) => x.child(div().min_w(0).truncate().text_size(fz(10.5)).text_color(t.dim).child(`→ ${shortName(e.to)}`)))))
         .child(div().min_w(0).text_size(fz(12.5)).text_color(t.foreground).child(this.mdFolded(id, e.text, t)))
+        .when(Boolean(this.poChoices(t, id, e, v)), (el) => el.child(this.poChoices(t, id, e, v)))
         .when(Boolean(rxb), (el) => el.child(rxb));
       return this.flatRow(t, `po-${id}`, top, e.head, this.msgAvatar(t, t.working, "코"), col, this.sideTools(t, id, e.text, e.head ? 0 : e.ms, "", e), e);
     }
