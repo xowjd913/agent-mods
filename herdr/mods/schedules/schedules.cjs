@@ -459,6 +459,7 @@ function defaultDeps() {
     osNotify: (title, body) => osNotify(title, body),
     ghAccount: () => loadGhAccount(),
     claudeAccount: (cwd) => claudeAccountDir(WIN, cwd),
+    agentAccount: (kind, cwd) => agentAccountDir(kind, WIN, cwd),
     home: () => os.homedir(),
     claudeConfig: (file) => { try { return JSON.parse(fs.readFileSync(file, "utf8")); } catch { return null; } },
   };
@@ -858,6 +859,21 @@ function claudeAccountDir(win = WIN, cwd = null) {
   return { dir: null, warning: null };
 }
 
+// The Codex account folder (CODEX_HOME) for a run in cwd: agent-account.cjs resolve (folder/repo rules, else the selected Codex account). Same { dir, warning } as claudeAccountDir.
+function agentAccountDir(kind, win = WIN, cwd = null) {
+  for (const f of ["./agent-account.cjs", "../../agent-account/agent-account.cjs"]) {
+    let m;
+    try { m = require(f); } catch { continue; }
+    try {
+      const s = m.specOf(kind);
+      const dir = s && s.multi ? m.resolve(m.makeCtx(), s, cwd).dir : null;
+      if (dir && win) return { dir: null, warning: CLAUDE_ACCOUNT_WIN };
+      return { dir: dir && K.accountDirOk(kind, dir) ? dir : null, warning: null };
+    } catch { return { dir: null, warning: CLAUDE_ACCOUNT_WARN }; }
+  }
+  return { dir: null, warning: null };
+}
+
 // ---------------------------------------------------------------- 폴더 신뢰 경고(Claude 전용, 저장을 막지 않는다)
 // Claude는 홈 폴더의 신뢰를 기억하지 않아 매 실행이 신뢰 화면에서 멈추고, 신뢰한 적 없는 폴더도 같다. 신뢰는 그 폴더나 윗 폴더의 hasTrustDialogAccepted로 본다.
 const TRUST_HOME_WARN = "홈 폴더는 Claude가 폴더 신뢰를 기억하지 않아 실행할 때마다 신뢰 화면에서 멈춥니다. 다른 폴더를 고르세요.";
@@ -887,12 +903,12 @@ function trustWarnings(a, deps, readConfig = deps.claudeConfig) {
   } catch { return []; }
 }
 
-// claudeDir 는 macOS·Linux 에서만 적용한다(env 로 넘긴다). Windows 에서는 적용하지 못하므로 절대 넣지 않는다.
+// claudeDir(그 프로그램의 계정 폴더: Claude는 CLAUDE_CONFIG_DIR, Codex는 CODEX_HOME)는 macOS·Linux 에서만 적용한다(env 로 넘긴다). Windows 에서는 적용하지 못하므로 절대 넣지 않는다.
 function launchArgs(a, name, cwd, extraEnv = {}, claudeDir = null, win = WIN) {
   const argv = [];
   if (!win) {
     argv.push("env", `PATH=${extraEnv.PATH ?? process.env.PATH ?? ""}`);
-    if (a.program === "claude" && claudeDir) argv.push(`CLAUDE_CONFIG_DIR=${claudeDir}`);
+    if (claudeDir && K.accountDirOk(a.program, claudeDir)) argv.push(`${K.KINDS[a.program].accountEnv}=${claudeDir}`);
     // 계정 이름·신원 파일 경로만 넘긴다. 토큰은 넘기지 않는다(세션 안의 gh·git 이 그때그때 받는다).
     for (const [k, v] of Object.entries(extraEnv)) if (k !== "PATH" && /^[A-Z_][A-Z0-9_]*$/.test(k)) argv.push(`${k}=${v}`);
   }
@@ -979,7 +995,7 @@ function execute(runId, deps = defaultDeps()) {
       }
     }
     const name = `sched-${a.id.slice(0, 6)}-${stamp(now).replace("-", "")}${run.id.slice(0, 2)}`.slice(0, 32);
-    const ca = a.program === "claude" && deps.claudeAccount ? deps.claudeAccount(cwd) : { dir: null, warning: null };
+    const ca = a.program === "claude" && deps.claudeAccount ? deps.claudeAccount(cwd) : a.program === "codex" && deps.agentAccount ? deps.agentAccount("codex", cwd) : { dir: null, warning: null };
     if (ca.warning) patchRun(runId, { note: [patch.note, ca.warning].filter(Boolean).join(" ") });
     const launched = deps.hc(launchArgs(a, name, cwd, acct.env, ca.dir));
     if (launched.code !== 0) return finish({ status: "실패", error: oneLine(launched.stderr || launched.stdout, 200) || "hc run 실패" });
@@ -1412,7 +1428,7 @@ function main(argv) {
 module.exports = {
   ScheduleError, compile, nextAfter, nextTimes, latestIn, describe, validateAutomation, zonedToUtc, partsOf, localZone,
   tick, collectNotices, osNotifyCommand, execute, runNow, refreshRun, launchArgs, slugOf, stamp, claimRun, list, validate, save, remove, toggle, nextCmd, options, codexModels, branchOptions,
-  trustWarning, trustWarnings, writeInboxNotice, pickPoId, defaultDeps, claudeAccountDir, loadGhAccount, accountEnv, syncStatus, setSyncRepo, record, importFromRepo, normRemote,
+  trustWarning, trustWarnings, writeInboxNotice, pickPoId, defaultDeps, claudeAccountDir, agentAccountDir, loadGhAccount, accountEnv, syncStatus, setSyncRepo, record, importFromRepo, normRemote,
   paths: { STORE_DIR, AUTOS_FILE, RUNS_FILE, SETTINGS_FILE },
 };
 if (require.main === module) main(process.argv.slice(2));

@@ -25,8 +25,8 @@ export function reopenSpaceArgs(folder, task = "/PO", hub = "코디네이터", l
 // #206: the same args started on a Claude account: with `dir` (a folder claudeAcctDir accepted: <home>/.claude-accounts/<id>) the argv becomes
 // ["env", "CLAUDE_CONFIG_DIR=<dir>", "claude", ...]. Herdr runs argv as words under `zsh -lic '"$@"; exec "$0" -li'` (each token is one word,
 // no shell parsing, so no `X=1 claude`); env sets the variable and execs claude, which becomes the foreground process (checked with tab.new).
-// Without a dir (default account) the args are returned as they are.
-export function withAccount(args, dir) {
-  if (!args || typeof dir !== "string" || !dir || /[\x00-\x1f\x7f]/.test(dir) || !/^(\/|[A-Za-z]:[\\/])/.test(dir)) return args;
-  return { ...args, argv: ["env", `CLAUDE_CONFIG_DIR=${dir}`, ...args.argv] };
+// Without a dir (default account) the args are returned as they are. `name` = the variable (CODEX_HOME for a Codex account folder); none = no account.
+export function withAccount(args, dir, name = "CLAUDE_CONFIG_DIR") {
+  if (!args || !name || typeof dir !== "string" || !dir || /[\x00-\x1f\x7f]/.test(dir) || !/^(\/|[A-Za-z]:[\\/])/.test(dir)) return args;
+  return { ...args, argv: ["env", `${name}=${dir}`, ...args.argv] };
 }

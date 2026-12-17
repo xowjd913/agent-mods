@@ -163,17 +163,17 @@ function relaunchLine({ cwd, argv, acctDir, choice }) {
   const id = parsed ? parsed.kind : K.isKind(choice?.program) ? choice.program : "claude";
   const k = K.kindOf(id);
   const flags = parsed ? parsed.flags : choice ? K.launchArgv(id, choice).slice(1) : ["--model", MEDIATOR_MODEL, "--effort", MEDIATOR_EFFORT];
-  const env = k.id === "claude" && absOk(acctDir) ? `CLAUDE_CONFIG_DIR=${shq(acctDir)} ` : "";
+  const env = absOk(acctDir) && K.accountDirOk(k.id, acctDir) ? `${k.accountEnv}=${shq(acctDir)} ` : "";
   const remote = k.remoteControl ? k.remoteArgs(folder ? `코디네이터 · ${folder}` : "코디네이터") : [];
   return `cd ${shq(cwd)} && ${env}${k.bin}${[...flags, ...remote].map((a) => ` ${shq(a)}`).join("")}`;
 }
-// inbox.cjs claudeAcctDir와 같은 검사.
-function acctDirOf(stdout, home) {
+// inbox.cjs claudeAcctDir와 같은 검사. `root` = 계정 폴더들의 부모 이름(Codex는 .codex-accounts).
+function acctDirOf(stdout, home, root = ".claude-accounts") {
   let j = null;
   try { j = JSON.parse(String(stdout ?? "")); } catch { return null; }
   const dir = j && j.ok === true && typeof j.dir === "string" ? j.dir : "";
-  const root = path.join(home, ".claude-accounts") + path.sep;
-  return dir.startsWith(root) && /^[a-z0-9][a-z0-9-]{0,18}$/.test(dir.slice(root.length)) ? dir : null;
+  const base = path.join(home, root) + path.sep;
+  return dir.startsWith(base) && /^[a-z0-9][a-z0-9-]{0,18}$/.test(dir.slice(base.length)) ? dir : null;
 }
 function sessionsOf(list, names) {
   const terms = Array.isArray(list?.terminals) ? list.terminals : Array.isArray(list) ? list : [];
@@ -410,6 +410,13 @@ async function restartOne(R, address) {
       if (!isFile(p)) continue;
       const r = spawnSync(process.execPath, [p, "resolve", "--cwd", cwd], { encoding: "utf8", env: R.tenv, timeout: 8000 });
       if (r.status === 0) acct = acctDirOf(r.stdout, homeDir(R.env));
+      break;
+    }
+  } else if (next === "codex") {
+    for (const p of [path.join(home, "mods", "inbox", "agent-account.cjs"), path.join(home, "mods", "gh-accounts", "agent-account.cjs")]) {
+      if (!isFile(p)) continue;
+      const r = spawnSync(process.execPath, [p, "codex", "resolve", "--cwd", cwd], { encoding: "utf8", env: R.tenv, timeout: 8000 });
+      if (r.status === 0) acct = acctDirOf(r.stdout, homeDir(R.env), K.KINDS.codex.accountRoot);
       break;
     }
   }

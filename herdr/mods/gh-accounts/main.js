@@ -9,10 +9,11 @@
 
 import { View, div, svg } from "gpui-kit";
 import { v_flex, h_flex, InputState, Input, Popover } from "gpui-base";
-import { theme, exec, appHome, checking, spaces, panes, window } from "herdr";
+import { theme, exec, appHome, checking, spaces, panes, window, run } from "herdr";
 
 const APP = () => `${appHome()}/mods/gh-accounts/gh-account.cjs`;
 const CAPP = () => `${appHome()}/mods/gh-accounts/claude-account.cjs`;
+const AAPP = () => `${appHome()}/mods/gh-accounts/agent-account.cjs`;
 const ICON = (name) => `mods/workspace-chrome/${name}.svg`;
 const TIMEOUT = 30000, TEST_TIMEOUT = 60000, REFRESH_MS = 60000, LOGIN_POLL_MS = 2000;
 const NONE = "-none-";
@@ -32,6 +33,9 @@ const cli = (args, timeout = TIMEOUT) => exec("env",
 // claude-account CLI(Claude 계정 목록·전환·로그인). 같은 PATH 를 넘기고, 로그인 시작은 이 CLI 가 hc 로 백그라운드 터미널을 연다.
 const ccli = (args, timeout = TIMEOUT) => exec("env",
   [`HERDR_APP_HOME=${appHome()}`, ...(shellPath ? [`PATH=${shellPath}`] : []), "node", CAPP(), ...args], { timeout });
+// agent-account CLI(Codex 계정·Gemini 로그인). 첫 인자가 CLI 종류다.
+const acli = (kind, args, timeout = TIMEOUT) => exec("env",
+  [`HERDR_APP_HOME=${appHome()}`, ...(shellPath ? [`PATH=${shellPath}`] : []), "node", AAPP(), kind, ...args], { timeout });
 const missingTool = (r) => r.code !== 0 && /Cannot find module|MODULE_NOT_FOUND/.test(r.stderr || "");
 const base = (p) => String(p ?? "").replace(/[\\/]+$/, "").split(/[\\/]/).pop();
 const lines = (r) => [...String(r.stdout || "").split("\n"), ...String(r.stderr || "").split("\n")].map((l) => l.trim()).filter(Boolean);
@@ -98,12 +102,14 @@ export default class Accounts extends View {
     this.clInput = this.input("계정 이름(예: 회사, 개인)");
     this.clRuleInput = this.input("폴더 경로 또는 owner/repo");
     this.clRuleAcct = null; // 규칙에 쓸 계정: 계정 id 또는 "default"(기본 계정)
+    this.agState("codex");
+    this.agState("gemini");
     this.ruleInput = this.input("owner/* 또는 owner/repo");
     this.targetInput = this.input("폴더 경로 또는 owner/repo");
     if (checking()) return;
     this.load(cx);
     cx.timer.every(REFRESH_MS, (cx) => { if (!this.saving) this.load(cx); });
-    cx.timer.every(LOGIN_POLL_MS, (cx) => { this.poll(cx); this.pollClaude(cx); });
+    cx.timer.every(LOGIN_POLL_MS, (cx) => { this.poll(cx); this.pollClaude(cx); this.pollAgent(cx, "codex"); this.pollAgent(cx, "gemini"); });
   }
 
   input(placeholder) {
@@ -150,6 +156,8 @@ export default class Accounts extends View {
         this.busy = false;
         cx.notify();
         this.loadClaude(cx);
+        this.loadAgent(cx, "codex");
+        this.loadAgent(cx, "gemini");
         if (this.queued) { this.queued = false; this.load(cx); }
       }
     });
@@ -644,6 +652,282 @@ export default class Accounts extends View {
     try { cx.timer.after(50, () => { try { this.clInput.focus(); } catch {} }); } catch {}
   }
 
+  // ---- Codex 계정·Gemini 로그인(agent-account CLI). Claude 계정과 같은 모양이고, 상태는 this.ag[kind] 에 둔다 ----
+
+  agState(kind) {
+    this.ag ??= {};
+    return (this.ag[kind] ??= { list: null, missing: false, busy: false, ask: false, confirm: null, login: null, polling: false,
+      input: this.input("계정 이름(예: 회사, 개인)"), ruleInput: this.input("폴더 경로 또는 owner/repo"), ruleAcct: null });
+  }
+
+  // 목록을 읽고, 로그인 여부를 모르거나 오래된 계정은 하나씩 확인한다(codex login status 는 느려서 렌더가 아니라 여기서만).
+  loadAgent(cx, kind) {
+    const s = this.agState(kind);
+    if (s.busy || checking()) return;
+    s.busy = true;
+    cx.spawn(async (cx) => {
+      try {
+        let r = await acli(kind, ["list"]);
+        if (missingTool(r)) { s.missing = true; s.list = null; return; }
+        s.missing = false;
+        let d = parse(r.stdout);
+        if (!d) return;
+        s.list = d;
+        cx.notify();
+        const stale = d.multi ? d.accounts.filter((a) => !a.status || !a.status.fresh) : [];
+        for (const a of stale) await acli(kind, ["status", ...(a.id ? ["--id", a.id] : [])], 60000);
+        if (stale.length) {
+          r = await acli(kind, ["list"]);
+          d = parse(r.stdout);
+          if (d) s.list = d;
+        }
+        const lg = parse((await acli(kind, ["login", "status"])).stdout);
+        s.login = lg && RUNNING.has(lg.state) ? lg : null;
+        if (s.login) s.ask = false;
+      } catch { /* 다음 새로고침에 다시 읽는다 */ }
+      finally { s.busy = false; cx.notify(); }
+    });
+  }
+
+  // 바꾸는 명령 하나. 끝나면 note 를 보여 주고 목록을 다시 읽는다.
+  agentRun(cx, kind, args, { ok, timeout, after } = {}) {
+    this.dd = null;
+    if (this.saving) return;
+    this.saving = true;
+    this.note = null;
+    cx.notify();
+    cx.spawn(async (cx) => {
+      try {
+        const r = await acli(kind, args, timeout);
+        const j = parse(r.stdout);
+        if (r.code === 0 && j?.ok !== false) this.note = { text: ok ?? "바꿨습니다.", bad: false };
+        else this.note = { text: j?.message ?? (lines(r).join(" · ").slice(0, 300) || `실패했습니다(코드 ${r.code}).`), bad: true };
+        if (after) await after(r, j);
+      } catch (e) { this.note = { text: `실행하지 못했습니다: ${String(e?.message ?? e).slice(0, 180)}`, bad: true }; }
+      finally { this.saving = false; cx.notify(); this.loadAgent(cx, kind); }
+    });
+  }
+
+  // 로그인 터미널(백그라운드 hc 터미널)을 앞에 띄운다. Gemini 는 그 화면 안에서 로그인하고, Codex 는 기기 코드나 오류를 볼 때 쓴다.
+  showTerminal(addr) { if (addr) { try { run("terminal.peek", { terminal: addr }); } catch {} } }
+
+  startAgentLogin(cx, kind, id, prefix = "") {
+    const s = this.agState(kind);
+    return (async () => {
+      const r = await acli(kind, ["login", "start", ...(id ? ["--id", id] : [])]);
+      const j = parse(r.stdout);
+      if (j?.ok) {
+        s.login = j.login;
+        if (kind === "gemini") this.showTerminal(j.login?.terminal);
+        this.note = { text: `${prefix} ${kind === "gemini" ? "열린 터미널에서 Google 로그인을 끝내세요." : "로그인 주소를 기다리는 중입니다."}`.trim(), bad: false };
+      } else this.note = { text: `${prefix} ${j?.message ?? "로그인을 시작하지 못했습니다."} 로그인 단추로 다시 시도하세요.`.trim(), bad: true };
+      cx.notify();
+    })();
+  }
+
+  pollAgent(cx, kind) {
+    const s = this.ag?.[kind];
+    if (!s || !s.login || !RUNNING.has(s.login.state) || s.polling) return;
+    s.polling = true;
+    cx.spawn(async (cx) => {
+      try {
+        const j = parse((await acli(kind, ["login", "status"])).stdout);
+        if (!j) return;
+        if (RUNNING.has(j.state)) { s.login = j; return; }
+        s.login = null;
+        const who = j.label ? `${j.label} ` : "";
+        if (j.state === "done") this.note = { text: `${who}로그인에 성공했습니다.`, bad: false };
+        else if (j.state === "cancelled") this.note = { text: j.message ?? "로그인을 그만뒀습니다.", bad: false };
+        else this.note = { text: `${who}로그인에 실패했습니다. ${j.message ?? ""}`.trim(), bad: true };
+        this.loadAgent(cx, kind);
+      } catch { /* 다음에 다시 읽는다 */ }
+      finally { s.polling = false; cx.notify(); }
+    });
+  }
+
+  selectCodex(cx, id) {
+    if (id && isWin()) { this.note = { text: CL_WIN_NOTE, bad: true }; cx.notify(); return; }
+    const ok = "새로 여는 Codex 세션부터 이 계정을 씁니다. 지금 돌고 있는 세션은 그대로입니다.";
+    this.agentRun(cx, "codex", ["select", ...(id ? ["--id", id] : [])], { ok, after: (_r, j) => { if (j?.ok && j.warning) this.note = { text: `${ok} ${j.warning}`, bad: true }; } });
+  }
+
+  addCodex(cx) {
+    if (isWin()) { this.note = { text: CL_WIN_NOTE, bad: true }; cx.notify(); return; }
+    const s = this.agState("codex");
+    const label = s.input.value().trim();
+    if (!label) { this.note = { text: "계정 이름을 적으세요.", bad: true }; cx.notify(); return; }
+    this.agentRun(cx, "codex", ["add", "--label", label], {
+      ok: "계정을 더했습니다.",
+      after: async (_r, j) => {
+        if (!j?.ok) return;
+        s.input.set_value("");
+        s.ask = false;
+        await this.startAgentLogin(cx, "codex", j.id, `${j.label} 계정을 더했습니다.`);
+      },
+    });
+  }
+
+  openCodexAdd(cx) {
+    const s = this.agState("codex");
+    s.ask = true;
+    cx.notify();
+    try { cx.timer.after(50, () => { try { s.input.focus(); } catch {} }); } catch {}
+  }
+
+  codexRuleItems() {
+    return (this.ag?.codex?.list?.accounts ?? []).map((a) => ({ value: a.id ?? "default", label: a.id ? a.label : "기본 계정" }));
+  }
+
+  codexRuleSet(cx, target, account) {
+    if (account !== "default" && isWin()) { this.note = { text: CL_WIN_NOTE, bad: true }; cx.notify(); return; }
+    this.agentRun(cx, "codex", ["rule", "add", ...target, "--account", account], { ok: "규칙을 저장했습니다. 새로 여는 Codex 세션부터 적용됩니다." });
+  }
+
+  addCodexRule(cx) {
+    const s = this.agState("codex");
+    const target = this.clRuleTarget(s.ruleInput.value());
+    if (!target) { this.note = { text: "폴더 경로나 owner/repo 를 적으세요.", bad: true }; cx.notify(); return; }
+    if (!s.ruleAcct) { this.note = { text: "쓸 계정을 고르세요.", bad: true }; cx.notify(); return; }
+    s.ruleInput.set_value("");
+    this.codexRuleSet(cx, target, s.ruleAcct);
+  }
+
+  codexRulesBlock(t) {
+    const s = this.agState("codex");
+    const out = [];
+    const rules = s.list?.rules ?? [];
+    out.push(this.heading(t, "Codex 계정 규칙", false, "폴더나 저장소마다 새 Codex 세션이 쓸 계정을 정합니다. Claude 계정 규칙과 같은 순서로 맞고, 맞는 규칙이 없으면 위의 '새 세션에 사용' 계정을 씁니다."));
+    if (!rules.length) out.push(div().px(8).text_size(12).text_color(t.dim).child("규칙이 없습니다."));
+    rules.forEach((r, i) => {
+      const target = r.path !== undefined ? ["--path", r.path] : ["--repo", r.repo];
+      const items = this.codexRuleItems();
+      if (!items.some((it) => it.value === r.account)) items.push({ value: r.account, label: r.account, hint: "목록에 없음" });
+      out.push(h_flex().id(`cx-rule-${i}`).flex_none().px(8).h(32).gap(4).items_center().rounded(6).hover((x) => x.bg(t.hover))
+        .child(div().flex_none().text_size(11).text_color(t.dim).child(r.path !== undefined ? "폴더" : "저장소"))
+        .child(div().flex_1().min_w(0).truncate().text_size(12.5).text_color(t.foreground).child(r.path ?? r.repo))
+        .child(this.dropdown(t, `cx-rule-acct-${i}`, { items, value: r.account, w: 120, onPick: (v, cx) => this.codexRuleSet(cx, target, v) }))
+        .child(this.iconButton(t, `cx-rule-del-${i}`, "✕", "규칙 지우기", (cx) => this.agentRun(cx, "codex", ["rule", "remove", ...target], { ok: "규칙을 지웠습니다." }))));
+    });
+    out.push(h_flex().px(8).pt(6).pb(10).gap(6).items_center()
+      .child(div().flex_1().min_w(0).child(this.textInput(t, s.ruleInput)))
+      .child(this.dropdown(t, "cx-rule-new-acct", { items: this.codexRuleItems(), value: s.ruleAcct, placeholder: "계정", w: 110,
+        onPick: (v, cx) => { s.ruleAcct = v; cx.notify(); } }))
+      .child(this.button(t, "cx-rule-add", "추가", (cx) => this.addCodexRule(cx), { primary: true })));
+    return out;
+  }
+
+  agentState(a) {
+    const known = a.status && a.status.loggedIn !== null && a.status.loggedIn !== undefined;
+    return {
+      text: !a.status ? "확인 중…" : a.status.loggedIn === true ? `로그인됨${a.status.authMethod ? ` · ${a.status.authMethod}` : ""}` : known ? "로그인 안 됨" : "확인하지 못함",
+      color: (t) => (a.status?.loggedIn === true ? t.muted : a.status?.loggedIn === false ? t.blocked : t.dim),
+    };
+  }
+
+  codexRow(t, a, canAct) {
+    const s = this.agState("codex");
+    const on = a.selected;
+    const st = this.agentState(a);
+    const key = a.id ?? "default";
+    const running = Boolean(s.login && RUNNING.has(s.login.state));
+    return v_flex().flex_none().px(8).py(4).gap(3).rounded(6)
+      .child(h_flex().id(`cx-pick-${key}`).gap(8).items_center().cursor_pointer()
+        .on_click((_e, cx) => { if (!on && !this.saving && !(a.id && isWin())) this.selectCodex(cx, a.id); })
+        .child(div().flex_none().size(14).rounded(7).border(1).border_color(on ? t.accent : t.input).flex().items_center().justify_center()
+          .when(on, (e) => e.child(div().size(8).rounded(4).bg(t.accent))))
+        .child(div().flex_1().min_w(0).truncate().text_size(12.5).text_color(t.foreground).child(a.label))
+        .when(on, (e) => e.child(div().flex_none().text_size(11).text_color(t.accent).child("새 세션에 사용")))
+        .child(div().flex_none().text_size(11).text_color(st.color(t)).child(st.text)))
+      .when(Boolean(a.id), (el) => el.child(h_flex().pl(22).gap(6).items_center()
+        .child(div().flex_1().min_w(0).truncate().text_size(11).text_color(t.dim).child(`폴더 ${a.folder}`))
+        .when(a.status?.loggedIn !== true, (x) => x.child(this.button(t, `cx-login-${key}`, "로그인", (cx) => this.agentRun(cx, "codex", ["login", "start", "--id", a.id], {
+          ok: "로그인 주소를 기다리는 중입니다.",
+          after: async (_r, j) => { if (j?.ok) s.login = j.login; },
+        }), { disabled: !canAct || running || isWin() })))
+        .when(a.status?.loggedIn === true, (x) => x.child(this.button(t, `cx-logout-${key}`, "로그아웃", (cx) => { s.confirm = { id: a.id, label: a.label, kind: "logout" }; cx.notify(); }, { disabled: !canAct })))
+        .child(this.button(t, `cx-remove-${key}`, "목록에서 빼기", (cx) => { s.confirm = { id: a.id, label: a.label, kind: "remove" }; cx.notify(); }, { disabled: !canAct }))));
+  }
+
+  codexConfirmCard(t) {
+    const s = this.agState("codex");
+    const c = s.confirm;
+    const logout = c.kind === "logout";
+    return v_flex().mx(8).my(4).p(8).gap(4).rounded(8).border(1).border_color(t.accent).bg(t.background)
+      .child(div().text_size(12.5).font_semibold().text_color(t.foreground).child(logout ? `${c.label} Codex 계정을 로그아웃할까요?` : `${c.label} Codex 계정을 목록에서 뺄까요?`))
+      .child(div().text_size(11).text_color(t.muted).child(logout
+        ? "이 계정 폴더의 로그인(auth.json)만 지웁니다. 기본 계정과 다른 계정에는 영향이 없고, 지금 돌고 있는 세션도 그대로입니다."
+        : "목록에서만 빼고 계정 폴더는 디스크에 그대로 둡니다. 새로 여는 Codex 세션이 기본 계정을 쓰게 될 수 있습니다."))
+      .child(h_flex().pt(4).gap(6)
+        .child(this.button(t, "cx-confirm-go", logout ? "로그아웃" : "빼기", (cx) => {
+          s.confirm = null;
+          this.agentRun(cx, "codex", [c.kind, "--id", c.id], { ok: logout ? `${c.label} 계정에서 로그아웃했습니다.` : `${c.label} 계정을 목록에서 뺐습니다. 폴더는 그대로 있습니다.` });
+        }, { primary: true }))
+        .child(this.button(t, "cx-confirm-no", "취소", (cx) => { s.confirm = null; cx.notify(); })));
+  }
+
+  agentLoginCard(t, kind) {
+    const s = this.agState(kind);
+    const l = s.login;
+    const mac = window()?.platform === "macos";
+    const card = v_flex().mx(8).my(4).p(8).gap(6).rounded(8).border(1).border_color(t.accent).bg(t.background)
+      .child(div().text_size(12.5).font_semibold().text_color(t.foreground).child(kind === "gemini" ? "Gemini 로그인 중" : `${l.label ?? "Codex"} 계정 로그인 중`));
+    if (kind === "gemini") card.child(div().text_size(11.5).text_color(t.muted).child("열린 Gemini 터미널에서 로그인 방법(Google 로그인 또는 API 키)을 고르고 끝내세요. 로그인이 보이면 여기가 저절로 끝나고 그 터미널을 닫습니다."));
+    else if (!l.url) card.child(div().text_size(11.5).text_color(t.dim).child("로그인 주소를 기다리는 중입니다…"));
+    else {
+      card.child(div().text_size(11.5).text_color(t.muted).child(`1. 주소 복사를 누릅니다. 2. 시크릿 창(${mac ? "Cmd+Shift+N" : "Ctrl+Shift+N"})에 붙여 넣고, 더할 ChatGPT 계정으로 로그인합니다. 3. 승인하면 여기가 저절로 끝납니다.`))
+        .child(div().text_size(11).text_color(t.dim).max_h(48).overflow_hidden().child(l.url))
+        .when(Boolean(l.device && l.screen), (e) => e.child(div().text_size(11).text_color(t.muted).max_h(96).overflow_hidden().child(l.screen)))
+        .child(this.button(t, `${kind}-login-copy`, "주소 복사", (cx) => { copyText(l.url); this.note = { text: "주소를 복사했습니다. 시크릿 창에 붙여 넣으세요.", bad: false }; cx.notify(); }, { primary: true }));
+    }
+    card.child(h_flex().gap(6)
+      .child(this.button(t, `${kind}-login-show`, "터미널 보기", () => this.showTerminal(l.terminal)))
+      .child(this.button(t, `${kind}-login-cancel`, "그만두기", (cx) => this.agentRun(cx, kind, ["login", "cancel"], { ok: "로그인을 그만두는 중입니다.", after: () => { s.login = null; } }))));
+    return card;
+  }
+
+  codexBlock(t) {
+    const s = this.agState("codex");
+    const out = [];
+    const canAct = Boolean(s.list);
+    out.push(this.heading(t, "Codex 계정", false, "새로 여는 Codex 세션(코디네이터·워커·예약)이 쓸 계정을 고릅니다. 계정마다 CODEX_HOME 폴더가 따로 있고, 지금 돌고 있는 세션은 그대로입니다.",
+      this.button(t, "cx-add", s.login ? "로그인 중…" : s.ask ? "추가 중…" : "계정 추가…", (cx) => this.openCodexAdd(cx), { disabled: !canAct || s.ask || Boolean(s.login) || isWin() })));
+    if (isWin()) out.push(div().px(8).text_size(11.5).text_color(t.idle ?? t.dim).child(CL_WIN_NOTE));
+    if (s.missing) { out.push(div().px(8).text_size(11.5).text_color(t.idle ?? t.dim).child(MISSING_HINT.replace("gh-account.cjs", "agent-account.cjs"))); return out; }
+    if (!s.list) { out.push(div().px(8).text_size(11.5).text_color(t.dim).child("불러오는 중…")); return out; }
+    if (s.confirm) out.push(this.codexConfirmCard(t));
+    if (s.login) out.push(this.agentLoginCard(t, "codex"));
+    else if (s.ask) {
+      out.push(v_flex().mx(8).my(4).p(8).gap(6).rounded(8).border(1).border_color(t.idle ?? t.accent).bg(t.background)
+        .child(div().text_size(12.5).font_semibold().text_color(t.foreground).child("Codex 계정 추가"))
+        .child(div().text_size(11).text_color(t.muted).child("계정 이름을 적고 시작을 누르면 이 계정 전용 폴더(~/.codex-accounts)를 만들고 로그인 주소를 보여 줍니다. AGENTS.md·스킬·훅은 기본 계정과 같은 것을 쓰고, config.toml은 복사해 로그인을 그 폴더의 파일에만 두게 합니다. 토큰은 Codex 가 보관하고 이 패널은 보지 않습니다. 같은 계정으로 또 로그인했는지는 확인하지 않습니다."))
+        .child(this.textInput(t, s.input))
+        .child(h_flex().pt(2).gap(6)
+          .child(this.button(t, "cx-add-go", "시작", (cx) => this.addCodex(cx), { primary: true }))
+          .child(this.button(t, "cx-add-no", "취소", (cx) => { s.ask = false; cx.notify(); }))));
+    }
+    for (const a of s.list.accounts) out.push(this.codexRow(t, a, canAct));
+    out.push(...this.codexRulesBlock(t));
+    return out;
+  }
+
+  geminiBlock(t) {
+    const s = this.agState("gemini");
+    const out = [];
+    const a = s.list?.accounts?.[0] ?? null;
+    out.push(this.heading(t, "Gemini", false, "Gemini CLI는 계정을 하나만 씁니다. GEMINI_API_KEY가 있거나 Google 로그인이 저장돼 있으면 로그인된 것으로 봅니다."));
+    if (s.missing) { out.push(div().px(8).text_size(11.5).text_color(t.idle ?? t.dim).child(MISSING_HINT.replace("gh-account.cjs", "agent-account.cjs"))); return out; }
+    if (!a) { out.push(div().px(8).text_size(11.5).text_color(t.dim).child("불러오는 중…")); return out; }
+    if (s.login) out.push(this.agentLoginCard(t, "gemini"));
+    const st = this.agentState(a);
+    out.push(h_flex().flex_none().px(8).py(4).gap(8).items_center()
+      .child(div().flex_1().min_w(0).truncate().text_size(12.5).text_color(t.foreground).child(a.label))
+      .child(div().flex_none().text_size(11).text_color(st.color(t)).child(st.text))
+      .when(a.status?.loggedIn !== true, (e) => e.child(this.button(t, "gm-login", "로그인", (cx) => { this.startAgentLogin(cx, "gemini", null); }, { disabled: Boolean(s.login) || isWin() }))));
+    if (s.list.note) out.push(div().px(8).text_size(11).text_color(t.dim).child(s.list.note));
+    if (s.list.logoutHint) out.push(div().px(8).pb(10).text_size(11).text_color(t.dim).child(s.list.logoutHint));
+    return out;
+  }
+
   // ---- 공통 그리기 ----
 
   button(t, id, label, onClick, { primary = false, disabled = false } = {}) {
@@ -862,7 +1146,7 @@ export default class Accounts extends View {
           .child(this.button(t, "rule-add", "추가", (cx) => this.addRule(cx), { primary: true })));
       }
     }
-    body.push(...this.claudeBlock(t));
+    body.push(...this.claudeBlock(t), ...this.codexBlock(t), ...this.geminiBlock(t));
     return v_flex().size_full().min_h(0).bg(t.chrome).text_size(13)
       .child(h_flex().h(38).px(14).flex_none().items_center().justify_between()
         .child(h_flex().gap(6).items_center()

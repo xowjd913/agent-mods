@@ -29,6 +29,7 @@ const HELPER = () => `${appHome()}/mods/inbox/inbox.cjs`;
 const PROMPTS = () => `${appHome()}/mods/inbox/prompts.cjs`; // #297: the line a new 코디네이터 gets ("/PO" when the private skill exists, else the bundled rules file)
 const AGENT_CLI = () => `${appHome()}/mods/inbox/agent-cli.cjs`; // which agent CLI (Claude, Codex, Gemini) a new coordinator starts with (agent-cli.json)
 const ACCT = () => `${appHome()}/mods/inbox/claude-account.cjs`; // which Claude account a session runs on (#121); bundled by the installer
+const AACCT = () => `${appHome()}/mods/inbox/agent-account.cjs`; // the Codex account a new Codex session starts on; bundled by the installer
 // #434: reportCard / sayCard kept by their words (a thread redraws every bubble on each draw)
 const threadCard = (title, body, link) => tlMemoGet("rc", `${title ?? ""}\u0001${link ?? ""}\u0001${body ?? ""}`, () => reportCard(title, body, link));
 const threadSayCard = (title, body) => tlMemoGet("sc", `${title ?? ""}\u0001${body ?? ""}`, () => sayCard(title, body));
@@ -2951,27 +2952,31 @@ const MEDIATOR_MODEL = "claude-sonnet-5-5", MEDIATOR_EFFORT = "medium";
 // the flag (with the room's name PO) turns it on again, appended last. #206: `dir` (a folder claudeAcctDir accepted) starts it on that Claude account
 // (CLAUDE_CONFIG_DIR for this one command, quoted like the folder); without it the plain `claude` runs on the default account.
 // `launch` = agent-cli.cjs launch's answer ({kind, argv, remoteFlag}): the chosen CLI and flags instead; the account and Remote Control apply only where that CLI has them.
+// A Codex `dir` (one codexAcctDir accepted) goes into CODEX_HOME (agent-kinds.cjs KINDS.codex.accountEnv).
+const ACCOUNT_ENV = { claude: "CLAUDE_CONFIG_DIR", codex: "CODEX_HOME" };
 function restartClaudeLine({ cwd = "", remote = false, dir = null, launch = null } = {}) {
   if (!claudeCwdOk(cwd)) return "";
   const q = (s) => `'${String(s).replace(/'/g, "'\\''")}'`;
   const argv = Array.isArray(launch?.argv) && launch.argv.length && launch.argv.every((a) => typeof a === "string" && !/[\x00-\x1f\x7f]/.test(a)) && /^[\w./-]+$/.test(launch.argv[0]) ? launch.argv : null;
-  const claude = !argv || launch.kind === "claude";
-  const env = claude && typeof dir === "string" && claudeCwdOk(dir) ? `CLAUDE_CONFIG_DIR=${q(dir)} ` : "";
+  const kind = !argv ? "claude" : launch.kind;
+  const dirOk = typeof dir === "string" && claudeCwdOk(dir) && (kind === "claude" || (kind === "codex" && /[\\/]\.codex-accounts[\\/][a-z0-9][a-z0-9-]{0,18}$/.test(dir)));
+  const env = dirOk && ACCOUNT_ENV[kind] ? `${ACCOUNT_ENV[kind]}=${q(dir)} ` : "";
   if (!argv) return `cd ${q(cwd)} && ${env}claude --model ${MEDIATOR_MODEL} --effort ${MEDIATOR_EFFORT}${remote ? ` --remote-control ${q(rcName(cwd))}` : ""}`;
   const rc = remote && typeof launch.remoteFlag === "string" && /^--?[a-z][a-z-]*$/.test(launch.remoteFlag) ? ` ${launch.remoteFlag} ${q(rcName(cwd))}` : "";
   return `cd ${q(cwd)} && ${env}${argv[0]}${argv.slice(1).map((a) => ` ${q(a)}`).join("")}${rc}`;
 }
 // #206: the account folder a new PO session should use, from the answer of `claude-account.cjs resolve --cwd <folder>` (its stdout): the dir only when it is exactly
 // <home>/.claude-accounts/<id> with a valid id (the same check as `herdr-team.sh spawn`), else null = the default account (also for a broken or failed answer).
+// `base` = ".codex-accounts" for the answer of `agent-account.cjs codex resolve` (a Codex account folder, for CODEX_HOME).
 const CLAUDE_ACCT_ID = /^[a-z0-9][a-z0-9-]{0,18}$/;
-function claudeAcctDir(stdout, home) {
+function claudeAcctDir(stdout, home, base = ".claude-accounts") {
   let j = null;
   try { j = JSON.parse(String(stdout ?? "")); } catch { return null; }
   const dir = j && j.ok === true && typeof j.dir === "string" ? j.dir : "";
   const h = String(home ?? "").replace(/[\\/]+$/, "");
   if (!dir || !h || !claudeCwdOk(dir)) return null;
   for (const sep of ["/", "\\"]) {
-    const root = `${h}${sep}.claude-accounts${sep}`;
+    const root = `${h}${sep}${base}${sep}`;
     if (dir.startsWith(root) && CLAUDE_ACCT_ID.test(dir.slice(root.length))) return dir;
   }
   return null;
@@ -7255,6 +7260,17 @@ export default class Inbox extends View {
       return r && r.code === 0 ? claudeAcctDir(r.stdout, home()) : null;
     } catch { return null; }
   }
+  // The Codex account folder (CODEX_HOME) a new Codex session in `cwd` starts on: `agent-account.cjs codex resolve --cwd` (the same folder/repo rules, its own store),
+  // kept only when it is <home>/.codex-accounts/<id>. null = the default (CODEX_HOME unset), also when the tool fails.
+  async codexDirFor(cwd) {
+    if (typeof cwd !== "string" || !cwd) return null;
+    try {
+      const r = await exec("node", [AACCT(), "codex", "resolve", "--cwd", cwd], { timeout: 8000 });
+      return r && r.code === 0 ? claudeAcctDir(r.stdout, home(), ".codex-accounts") : null;
+    } catch { return null; }
+  }
+  // The account folder for a new session of `kind` in `cwd` (Claude: acctDirFor, Codex: codexDirFor, others: none).
+  async kindDirFor(kind, cwd) { return kind === "claude" ? this.acctDirFor(cwd) : kind === "codex" ? this.codexDirFor(cwd) : null; }
   async claudeTerm(po) { try { return restartClaudeTerm(await hc(["get", po, "--json"])); } catch { return null; } } // {live, status, shell, keep, pid, cwd, turn} or null
   claudeRun(room, po, c) {
     const st = String(this.liveTerms().find((t) => t.address === po)?.status ?? "");
@@ -7294,7 +7310,7 @@ export default class Inbox extends View {
     const kind = launch?.kind ?? "claude", label = launch?.label ?? "Claude";
     const oldLabel = { claude: "Claude", codex: "Codex", gemini: "Gemini" }[term.kind] ?? label;
     const exitLine = term.kind === "codex" || term.kind === "gemini" ? "/quit" : "/exit"; // agent-kinds.cjs exitLine of the running CLI
-    const dir = kind === "claude" ? await this.acctDirFor(term.cwd) : null; // #206: the folder/repo account rule (else the selected account) for the folder the new claude starts in
+    const dir = kind === "claude" ? await this.acctDirFor(term.cwd) : await this.kindDirFor(kind, term.cwd); // #206: the folder/repo account rule (else the selected account) for the folder the new claude starts in
     if (!alive()) return;
     const useRemote = remote && (!launch || Boolean(launch.remoteFlag)); // a CLI without Remote Control skips the remote step
     const line = restartClaudeLine({ cwd: term.cwd, remote: useRemote, dir, launch });
@@ -8822,7 +8838,7 @@ export default class Inbox extends View {
     try {
       const launch = await this.coordLaunch();
       const args = newSpaceArgs(await exec("osascript", PICK_FOLDER, { timeout: 600000 }), await this.medLine(launch?.kind), hubWord(), launch);
-      if (args) run("space.new", launch && launch.kind !== "claude" ? args : withAccount(args, await this.acctDirFor(args.folder)));
+      if (args) run("space.new", launch && launch.kind !== "claude" ? withAccount(args, await this.kindDirFor(launch.kind, args.folder), ACCOUNT_ENV[launch.kind]) : withAccount(args, await this.acctDirFor(args.folder)));
     } catch (e) { this.diag(`new space failed: ${cutHead(String(e?.message ?? e), 160)}`); }
     finally { this.pickingSpace = false; }
   }
@@ -8834,7 +8850,7 @@ export default class Inbox extends View {
     try {
       const launch = await this.coordLaunch();
       const args = reopenSpaceArgs(this.roomFolders.get(room), await this.medLine(launch?.kind), hubWord(), launch) ?? newSpaceArgs(await exec("osascript", PICK_FOLDER, { timeout: 600000 }), await this.medLine(launch?.kind), hubWord(), launch);
-      if (args) run("space.new", launch && launch.kind !== "claude" ? args : withAccount(args, await this.acctDirFor(args.folder)));
+      if (args) run("space.new", launch && launch.kind !== "claude" ? withAccount(args, await this.kindDirFor(launch.kind, args.folder), ACCOUNT_ENV[launch.kind]) : withAccount(args, await this.acctDirFor(args.folder)));
     } catch (e) { this.diag(`reopen space failed: ${cutHead(String(e?.message ?? e), 160)}`); }
     finally { this.pickingSpace = false; }
   }
@@ -10617,7 +10633,7 @@ export default class Inbox extends View {
     let kind = shell.kind ?? launch?.kind ?? "claude";
     if (!shell.pid) {
       kind = launch?.kind ?? "claude";
-      const dir = kind === "claude" ? await this.chAcctDir(ch, cwd) : null;
+      const dir = kind === "claude" ? await this.chAcctDir(ch, cwd) : await this.kindDirFor(kind, cwd);
       const line = restartClaudeLine({ cwd, remote: true, dir, launch });
       if (!line) return `스페이스 폴더 경로를 쓸 수 없어 ${label}를 실행하지 못했습니다`;
       await this.sleepOn(cx, 300); // the shell draws its prompt

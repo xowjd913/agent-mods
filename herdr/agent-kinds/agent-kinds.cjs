@@ -24,6 +24,10 @@ const ASSUMED = Object.freeze([
   { key: "perm.codex", what: "Codex 자동 승인 플래그 --approve-for-me (예약 모드가 쓰던 값)", where: "agent-kinds.cjs KINDS.codex.permArgs" },
   { key: "hookOn.codex", what: "Codex가 hooks.json 훅을 다른 설정 없이 돌림(/hooks 신뢰 한 번이면 됨)", where: "install.cjs hookSettings(--agent codex)" },
   { key: "hookOn.gemini", what: "Gemini가 settings.json hooks를 다른 설정 없이 돌림", where: "install.cjs hookSettings(--agent gemini)" },
+  { key: "login.codexStatus", what: "codex login status가 로그인돼 있으면 종료 코드 0, 아니면 0이 아님(출력 모양은 문서에 없음)", where: "agent-account.cjs reduceCodexStatus" },
+  { key: "login.codexKeyring", what: "키링(keyring·auto) 저장은 CODEX_HOME마다 따로가 아닐 수 있어, 계정 폴더 config.toml에 cli_auth_credentials_store = \"file\"을 넣으면 계정마다 auth.json으로 나뉨", where: "agent-account.cjs withFileStore" },
+  { key: "login.codexUrl", what: "codex login이 로그인 주소(https://...)를 터미널에 찍고, 승인 뒤 종료 코드 0으로 끝남", where: "agent-account.cjs loginStatus" },
+  { key: "login.geminiCreds", what: "Gemini의 Google 로그인은 ~/.gemini/oauth_creds.json(GEMINI_CLI_HOME이면 그 폴더)에 저장됨", where: "agent-account.cjs geminiStatus" },
   { key: "sched.gemini", what: "예약 실행의 Gemini --approval-mode auto_edit가 사람 없이 끝까지 돎(셸 명령 승인에서 멈추지 않음)", where: "schedules.cjs launchArgs" },
 ]);
 
@@ -36,7 +40,7 @@ const KINDS = {
     defaultModel: "opus", defaultEffort: "medium",
     permModes: ["default", "auto", "acceptEdits", "plan", "bypassPermissions"], autoPerm: "auto",
     configEnv: "CLAUDE_CONFIG_DIR", configDefault: () => path.join(os.homedir(), ".claude"),
-    accountEnv: "CLAUDE_CONFIG_DIR",
+    accountEnv: "CLAUDE_CONFIG_DIR", accountRoot: ".claude-accounts",
     hookFile: (env = process.env) => path.join(env.CLAUDE_CONFIG_DIR || path.join(os.homedir(), ".claude"), "settings.json"),
     hookFormat: "claude", hookTimeoutUnit: "s",
     hookEvents: { UserPromptSubmit: "prompt", Stop: "turnEnd", SubagentStart: "subStart", SubagentStop: "subStop" },
@@ -55,7 +59,7 @@ const KINDS = {
     defaultModel: "", defaultEffort: "medium",
     permModes: ["default", "auto"], autoPerm: "auto",
     configEnv: "CODEX_HOME", configDefault: () => path.join(os.homedir(), ".codex"),
-    accountEnv: "CODEX_HOME",
+    accountEnv: "CODEX_HOME", accountRoot: ".codex-accounts", // agent-account.cjs: one CODEX_HOME per account
     hookFile: (env = process.env) => path.join(env.CODEX_HOME || path.join(os.homedir(), ".codex"), "hooks.json"),
     hookFormat: "claude", hookTimeoutUnit: "s", // same {hooks: {Event: [{hooks: [{type, command, timeout}]}]}} shape; first run asks the person to trust it in /hooks
     hookEvents: { UserPromptSubmit: "prompt", Stop: "turnEnd", SubagentStart: "subStart", SubagentStop: "subStop" },
@@ -113,6 +117,14 @@ function launchArgv(id, { model, effort, perm, name, remote, settingsFile, bin }
   if (remote && k.remoteControl) out.push(...k.remoteArgs(remote));
   return out;
 }
+// Whether `dir` may go into the kind's accountEnv for a new session: Claude takes any folder claude-account.cjs resolved (as before),
+// Codex only <home>/.codex-accounts/<id> (agent-account.cjs), the other kinds none.
+function accountDirOk(id, dir) {
+  const k = KINDS[id];
+  if (!k || !k.accountRoot || typeof dir !== "string" || !dir.trim() || /[\x00-\x1f\x7f]/.test(dir)) return false;
+  if (k.id === "claude") return true;
+  return path.isAbsolute(dir) && path.basename(path.dirname(dir)) === k.accountRoot && /^[a-z0-9][a-z0-9-]{0,18}$/.test(path.basename(dir));
+}
 // The same as one sh line, with the account folder as an env prefix (`accountDir` null = the default folder).
 function launchLine(id, opts = {}) {
   const k = kindOf(id);
@@ -162,4 +174,4 @@ function publicKinds() {
   });
 }
 
-module.exports = { KINDS, IDS, DEFAULT_ID, ASSUMED, isKind, kindOf, kindOfTerminal, isAgentTerminal, launchArgv, launchLine, normalize, asClaudePayload, COORDINATOR_PROMPT, publicKinds, shq };
+module.exports = { KINDS, IDS, DEFAULT_ID, ASSUMED, isKind, kindOf, kindOfTerminal, isAgentTerminal, launchArgv, launchLine, accountDirOk, normalize, asClaudePayload, COORDINATOR_PROMPT, publicKinds, shq };

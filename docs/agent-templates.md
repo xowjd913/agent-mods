@@ -111,7 +111,7 @@ node agent-launch.cjs launch '<json>'
 4. 명령: `[env CLAUDE_CONFIG_DIR=<폴더>] claude --model <m> --effort <e> [--permission-mode <p>] [--settings <파일>] --name '리더 · <제목 또는 이름>'`. 플래그 이름을 뺀 모든 인자를 작은따옴표로 감쌉니다(`'`는 `'\''`). 명령은 agent-kinds.cjs `launchArgv`로 만듭니다.
    - **CLI 고르기**: 템플릿에 `program`이 있으면 그 CLI와 템플릿의 `model`·`effort`·`perm`을 씁니다. 없으면 `agent-cli.json`의 `worker`를 따르고, 그 값이 Claude가 아니면 템플릿의 Claude 값 대신 `worker`의 `model`·`effort`·`perm`을 씁니다(빈 값은 플래그 없음).
    - Codex: `codex [-m <m>] [-c model_reasoning_effort=<e>] [--approve-for-me]`, Gemini: `gemini [-m <m>] [--approval-mode <p>]`. 둘 다 `--name`이 없습니다.
-   - 계정 폴더(`CLAUDE_CONFIG_DIR`), 위 3의 플러그인 끄기·사용률 기록기(`--settings`)는 Claude만 합니다. 다른 CLI에서는 템플릿의 `account`를 쓰지 않습니다.
+   - 계정 폴더(`CLAUDE_CONFIG_DIR`), 위 3의 플러그인 끄기·사용률 기록기(`--settings`)는 Claude만 합니다. 다른 CLI에서는 템플릿의 `account`를 쓰지 않습니다. Codex 워커는 대신 `agent-account.cjs`의 Codex 계정 규칙(작업 폴더 기준, 없으면 고른 Codex 계정)으로 `env 'CODEX_HOME=<~/.codex-accounts/<id>>'`를 붙입니다. 기본 계정이면 붙이지 않습니다.
 5. hc 템플릿 파일 `<hc 템플릿 폴더>/agent-<이름>.md`를 `hcTemplateText`로 씁니다(임시 파일 + 이름 바꾸기, 0600). hc 템플릿 폴더는 `HC_TEMPLATES_DIR`, 없으면 `$XDG_CONFIG_HOME/herdr-core/templates`, 없으면 `~/.config/herdr-core/templates`. 같은 때에 `agent-<이름>.md` 꼴이고 `description`에 표식(`agent-mods template @`)이 있으며 이름이 저장소에 더는 없는 파일만 지웁니다. 다른 파일은 건드리지 않습니다.
 6. `hc run --bg --json --no-parent --name lead-<이름> --cwd <cwd> --label role=leader [--label herdr.space=<space>] --label channel=<채널 id> --label template=<템플릿 id> agent-<이름> "<taskText>"`. hc 실행 파일은 `HC_BIN`, 없으면 `hc`. 셸을 거치지 않고(인자 배열) 제한 시간은 약 120초. 실패하면 종료 코드와 잘라 낸 stderr를 담은 한국어 오류를 돌려줍니다.
 

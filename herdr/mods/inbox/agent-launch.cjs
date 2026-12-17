@@ -1,7 +1,7 @@
 // Starts a leader from an agent template (#224): `node agent-launch.cjs launch '<json>'` prints one JSON line, the desk reads it. The format is in docs/agent-templates.md (chapter 6).
 //   input  = {template: "<id or @name>", task, channel: {id, name?, space?}, cwd, space?, taken?: [live leader names]}
 //   output = {ok: true, address, name, firstMessageSent, reason?, hint?} | {ok: false, error}      (error text is Korean; exit code 0, or 2 for a wrong command line)
-// What it does, in order: reads agents.json, picks the agent CLI (the template's program, else agent-cli.json worker), and for Claude only resolves the account folder, turns off the plugins a leader does not
+// What it does, in order: reads agents.json, picks the agent CLI (the template's program, else agent-cli.json worker), resolves the account folder (Claude: the template's account; Codex: agent-account.cjs folder/repo rules), for Claude only turns off the plugins a leader does not
 // need and adds the usage writer as its status line (a session-only --settings file, the user's settings are only read), writes the hc template file agent-<name>.md (and sweeps our own stale ones), then runs
 // `hc run --bg --json --no-parent ...`: direct mode, the leader has no parent and nobody is notified by hc.
 // Pure helpers are exported for the tests; every file and process access takes its place (folders, env) from `opts`, so tests never touch the real home.
@@ -40,11 +40,11 @@ const cut = (s, n) => { const t = String(s ?? "").replace(/\s+/g, " ").trim(); r
 const shq = (s) => `'${String(s).replace(/'/g, `'\\''`)}'`;
 
 // The command line the hc template runs (hc hands it to `sh`). Every argument that can hold a person's words is quoted; `accountDir` null = the default account.
-// The account folder and the session settings file are Claude's only; another program gets neither.
+// The session settings file is Claude's only; the account folder goes to Claude and Codex (K.accountDirOk), never to another program.
 function buildCommand({ program = "claude", model, effort, perm, accountDir, settingsFile, session }) {
   const k = K.kindOf(program);
   const argv = K.launchArgv(k.id, { model, effort, perm, name: session, settingsFile: k.id === "claude" ? settingsFile : null });
-  const env = k.id === "claude" && accountDir ? ["env", shq(`${k.accountEnv}=${accountDir}`)] : [];
+  const env = K.accountDirOk(k.id, accountDir) ? ["env", shq(`${k.accountEnv}=${accountDir}`)] : [];
   return [...env, argv[0], ...argv.slice(1).map((a) => (/^--?[A-Za-z][A-Za-z0-9-]*$/.test(a) ? a : shq(a)))].join(" ");
 }
 // Which program a template starts and with what: the template's own program and values, else agent-cli.json `worker` (its model / effort / perm
@@ -129,6 +129,22 @@ function accountDirOf(dir, id) {
     const hit = (JSON.parse(text)?.accounts ?? []).find((a) => isObj(a) && a.id === id);
     return hit && typeof hit.dir === "string" && hit.dir ? hit.dir : null;
   } catch { return null; }
+}
+
+// The Codex account folder a new session in `cwd` starts on (agent-account.cjs resolve: folder/repo rules, else the selected account), or null = the default
+// (CODEX_HOME unset), also when the tool is not installed or fails. Windows never gets one (the account features are macOS/Linux only).
+function agentAccountDir(kind, cwd, { env = process.env, home = os.homedir(), platform = process.platform } = {}) {
+  if (platform === "win32") return null;
+  for (const p of ["./agent-account.cjs", "../../agent-account/agent-account.cjs"]) {
+    let m;
+    try { m = require(p); } catch { continue; }
+    try {
+      const s = m.specOf(kind);
+      const dir = s && s.multi ? m.resolve(m.makeCtx({ env, home }), s, cwd).dir : null;
+      return K.accountDirOk(kind, dir) ? dir : null;
+    } catch { return null; }
+  }
+  return null;
 }
 
 // Writes the hc template file (tmp + rename, 0600), then removes our own files whose template is gone. Returns the path written, or null.
@@ -217,8 +233,10 @@ function launchUnsafe(input, opts) {
     accountDir = accountDirOf(dir, template.account);
     if (!accountDir) return fail(`계정 '${template.account}'을(를) 찾을 수 없습니다`);
   }
+  const program = template.program || worker.program;
+  if (program === "codex") accountDir = (opts.agentAccountDir || agentAccountDir)("codex", cwd, { env, home });
 
-  const plan = A.launchPlan({ template, task, channel: { ...channel, id: str(channel.id), space }, taken, accountDir, leaderRule });
+  const plan = A.launchPlan({ template, task, channel: { ...channel, id: str(channel.id), space }, taken, accountDir: claude ? accountDir : null, leaderRule });
   if (plan.error) return fail(plan.error);
 
   const pick = launchChoice(template, plan, worker);
@@ -262,4 +280,4 @@ if (require.main === module) {
   process.stdout.write(`${JSON.stringify(out)}\n`);
 }
 
-module.exports = { shq, buildCommand, launchChoice, pluginOffSettings, usageStatusLine, USAGE_WRITER, settingsFileName, parseRunOutput, runArgs, staleTemplateFiles, templatesDir, accountDirOf, launch, runCommand, FIRST_MESSAGE_HINT, KEEP_PLUGIN };
+module.exports = { shq, buildCommand, launchChoice, pluginOffSettings, usageStatusLine, USAGE_WRITER, settingsFileName, parseRunOutput, runArgs, staleTemplateFiles, templatesDir, accountDirOf, agentAccountDir, launch, runCommand, FIRST_MESSAGE_HINT, KEEP_PLUGIN };

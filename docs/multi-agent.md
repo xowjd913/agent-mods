@@ -44,6 +44,20 @@ CLI마다 다른 점(시작 명령, 훅 파일과 이벤트, 훅 입력 필드, 
 
 Codex는 직접 넣은 훅을 사람이 한 번 신뢰해야 돌립니다. 훅을 넣은 뒤 Codex를 열고 `/hooks`에서 이 훅을 신뢰로 표시하세요. 설치 스크립트도 같은 안내를 한 줄 찍습니다.
 
+## 로그인과 계정
+
+로그인·계정 칸은 설정 창의 `계정` 칸([gh-accounts](mods/gh-accounts.md))에 있습니다. Claude는 `claude-account.cjs`, 나머지는 `herdr/agent-account/agent-account.cjs`가 맡습니다. agent-account는 CLI마다 `SPECS`에 한 항목을 두므로, 다른 CLI는 항목 하나로 더합니다.
+
+| CLI | 로그인 | 상태 | 로그아웃 | 여러 계정 | 새 세션에 넘기는 값 |
+|---|---|---|---|---|---|
+| Claude | `claude auth login --claudeai` | `claude auth status --json` | `claude auth logout` | 됨(`~/.claude-accounts/<id>`, 규칙) | `CLAUDE_CONFIG_DIR` |
+| Codex | `codex login`(브라우저), `codex login --device-auth`(기기 코드) | `codex login status`(종료 코드) | `codex logout` | 됨(`~/.codex-accounts/<id>`, 같은 규칙, 저장 파일 `codex-accounts.json`) | `CODEX_HOME` |
+| Gemini | 명령 없음: `gemini`를 띄워 화면에서 로그인 | `GEMINI_API_KEY`·Vertex 변수·`oauth_creds.json` 있음 | 명령 없음(`/auth`로 바꿈) | 안 됨 | 없음 |
+
+- Codex 계정 폴더의 `config.toml`은 복사본이고 맨 위에 `cli_auth_credentials_store = "file"`이 있습니다. 계정마다 로그인이 그 폴더의 `auth.json`에만 남게 하려는 것입니다.
+- 도구는 `auth.json`·`oauth_creds.json`을 읽지 않습니다(있는지만 봅니다). Codex는 그래서 같은 계정 중복 검사를 하지 않습니다.
+- Google은 2026-06-18에 개인 계정의 Gemini CLI 사용을 끝냈습니다(유료 API 키는 됨). Gemini 칸은 상태와 로그인만 두었습니다.
+
 ## 실측 필요(추정값)
 
 아직 실제 맥에서 재 보지 않은 값입니다. `agent-kinds.cjs`의 `ASSUMED`와 같은 목록입니다. 확인하면 값을 고치고 이 줄을 지웁니다.
@@ -61,4 +75,8 @@ Codex는 직접 넣은 훅을 사람이 한 번 신뢰해야 돌립니다. 훅�
 - `perm.codex`: Codex 자동 승인 플래그 --approve-for-me (예약 모드가 쓰던 값) (agent-kinds.cjs KINDS.codex.permArgs)
 - `hookOn.codex`: Codex가 hooks.json 훅을 다른 설정 없이 돌림(/hooks 신뢰 한 번이면 됨) (install.cjs hookSettings, --agent codex)
 - `hookOn.gemini`: Gemini가 settings.json hooks를 다른 설정 없이 돌림 (install.cjs hookSettings, --agent gemini)
+- `login.codexStatus`: codex login status가 로그인돼 있으면 종료 코드 0, 아니면 0이 아님(출력 모양은 문서에 없음) (agent-account.cjs reduceCodexStatus)
+- `login.codexKeyring`: 키링(keyring·auto) 저장은 CODEX_HOME마다 따로가 아닐 수 있어, 계정 폴더 config.toml에 `cli_auth_credentials_store = "file"`을 넣으면 계정마다 auth.json으로 나뉨 (agent-account.cjs withFileStore)
+- `login.codexUrl`: codex login이 로그인 주소(https://...)를 터미널에 찍고, 승인 뒤 종료 코드 0으로 끝남 (agent-account.cjs loginStatus)
+- `login.geminiCreds`: Gemini의 Google 로그인은 ~/.gemini/oauth_creds.json(GEMINI_CLI_HOME이면 그 폴더)에 저장됨 (agent-account.cjs geminiStatus)
 - `sched.gemini`: 예약 실행의 Gemini --approval-mode auto_edit가 사람 없이 끝까지 돎(셸 명령 승인에서 멈추지 않음) (schedules.cjs launchArgs)

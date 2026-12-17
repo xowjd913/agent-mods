@@ -67,7 +67,8 @@ const CLAUDE_ACCOUNT = ["claude-account/claude-account.cjs", "claude-account.cjs
 const INBOX_PROFILE = ["mods/inbox/profile.cjs", "profile.cjs"]; // work: collect.cjs reads the inbox profile (names, labels); settings: rules.cjs (규칙 칸) validates and writes it
 // inbox also gets inbox-write.cjs (#297): the writer the generic (no private rules) leader text calls
 const AGENT_KINDS = ["agent-kinds/agent-kinds.cjs", "agent-kinds.cjs"]; // the agent CLI adapters every helper asks instead of naming `claude`
-const BUNDLE = { "gh-accounts": [["gh-account/gh-account.cjs", "gh-account.cjs"], CLAUDE_ACCOUNT], schedules: [CLAUDE_ACCOUNT, AGENT_KINDS], inbox: [CLAUDE_ACCOUNT, ["tools/inbox-write.cjs", "inbox-write.cjs"], AGENT_KINDS], "agent-groups": [CLAUDE_ACCOUNT, AGENT_KINDS], work: [INBOX_PROFILE, AGENT_KINDS], settings: [INBOX_PROFILE, AGENT_KINDS, ["mods/inbox/agent-cli.cjs", "agent-cli.cjs"]] };
+const AGENT_ACCOUNT = ["agent-account/agent-account.cjs", "agent-account.cjs"]; // Codex accounts and Gemini login; needs claude-account.cjs next to it
+const BUNDLE = { "gh-accounts": [["gh-account/gh-account.cjs", "gh-account.cjs"], CLAUDE_ACCOUNT, AGENT_ACCOUNT], schedules: [CLAUDE_ACCOUNT, AGENT_KINDS, AGENT_ACCOUNT], inbox: [CLAUDE_ACCOUNT, ["tools/inbox-write.cjs", "inbox-write.cjs"], AGENT_KINDS, AGENT_ACCOUNT], "agent-groups": [CLAUDE_ACCOUNT, AGENT_KINDS], work: [INBOX_PROFILE, AGENT_KINDS], settings: [INBOX_PROFILE, AGENT_KINDS, ["mods/inbox/agent-cli.cjs", "agent-cli.cjs"]] };
 
 function log(msg) { process.stdout.write(msg + "\n"); }
 
@@ -186,6 +187,25 @@ function syncClaudeAccounts(installed, over = {}) {
     return r;
   } catch (e) {
     log(`Claude 계정 폴더의 공통 설정 연결은 건너뜁니다: ${String(e && e.message || e).split("\n")[0]}`);
+    return null;
+  }
+}
+
+// 1-2) Codex 계정 폴더(~/.codex-accounts/<id>)마다 공통 설정(AGENTS.md, hooks.json, skills ...) 링크와 config.toml의 파일 저장 줄을 맞춘다.
+// agent-account 도구를 함께 복사한 모드를 설치했을 때만 하고, 실패해도 설치를 실패시키지 않는다.
+function syncAgentAccounts(installed, over = {}) {
+  const wanted = (installed || []).some((m) => (BUNDLE[m] || []).includes(AGENT_ACCOUNT));
+  if (!wanted) return null;
+  try {
+    const aa = require("./agent-account/agent-account.cjs");
+    const r = aa.sync(aa.makeCtx(over), aa.SPECS.codex);
+    if (!r.accounts.length) return r;
+    const diverged = [];
+    for (const a of r.accounts) for (const n of a.diverged) diverged.push(`${a.id}/${n}`);
+    log(`Codex 계정 폴더 ${r.accounts.length}개에 공통 설정을 연결했습니다${diverged.length ? ` (계정 폴더에 따로 있어 그대로 둔 것: ${diverged.join(", ")})` : ""}`);
+    return r;
+  } catch (e) {
+    log(`Codex 계정 폴더의 공통 설정 연결은 건너뜁니다: ${String(e && e.message || e).split("\n")[0]}`);
     return null;
   }
 }
@@ -868,7 +888,7 @@ function soloSetting(on, dir) {
 
 module.exports = {
   CORE, EXTRAS, ALL, MODS, MARK, LEGACY_MARK, LAYOUT_NAME, SOURCE_FILE,
-  parseArgs, installMods, syncClaudeAccounts, applyLayout, addStatusSide, dropStatusSide, deriveUiLayout, pendingLayout, removeMods, listMods,
+  parseArgs, installMods, syncClaudeAccounts, syncAgentAccounts, applyLayout, addStatusSide, dropStatusSide, deriveUiLayout, pendingLayout, removeMods, listMods,
   HOOK_EVENTS, HOOK_SCRIPT, AGENT_HOOK_SCRIPT, isOurHook, settingsPath, hookScript, hookCommand, hookSpec, hookFileOf, hookAgents, mergeHook, hookSettings, soloSetting,
   isOurStatusLine, writerScript, writerCommand, statusLineSettings, CHAIN_FILE,
 };
@@ -897,6 +917,7 @@ if (require.main === module) {
   if (args.cmd === "mods") {
     const r = installMods(args.home, args);
     syncClaudeAccounts(r.installed);
+    syncAgentAccounts(r.installed);
     if (args.statusline) runStatusLine(args);
     else if (r.installed.includes("usage-status")) {
       const cur = readSettings(args.settings || settingsPath());
