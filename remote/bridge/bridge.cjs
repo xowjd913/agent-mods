@@ -1504,10 +1504,9 @@ async function schedAnswer(m, exec = schedExec, result = runResult) {
 
 // ---- pairing / running ----------------------------------------------------------------------------------------------------------
 // #400 the thread list of one channel for the phone ({t:"threads"}): the desk's own pipeline (collect -> timeline -> msgThreads -> threadList) on the same files, so the
-// 진행 중 / 유휴 / 해결됨 rows and counts are the desk's. `lines` per row ([who, ms] of each line of the thread, newest last, at most THREAD_LINES) tells the phone which
-// channel lines belong to the thread. data = desk().collect(dir); terms = `hc ls --json`; shared = readShared(); seen = {"ch:<id>": ms}.
-const THREAD_LINES = 300, THREAD_ROWS = 200;
-function phoneThreads(chId, { data, terms = [], channels = [], alias = {}, shared = {}, seen = {}, now = Date.now() }) {
+// 진행 중 / 유휴 / 해결됨 rows and counts are the desk's. // channel lines belong to the thread (not sent yet: #404 will ask for what it needs). data = desk().collect(dir); terms = `hc ls --json`; shared = readShared(); seen = {"ch:<id>": ms}.
+const THREAD_ROWS = 100, THREAD_BYTES = 150 * 1024; // the relay drops a frame over 256 KB: rows are cut (newest kept) until the answer fits
+function phoneThreads(chId, { data, terms = [], channels = [], alias = {}, shared = {}, seen = {}, live = {}, steps = new Map(), now = Date.now() }) {
   const D = desk(), ch = channels.find((c) => c.id === chId);
   if (!ch) return { ok: false, msg: "알 수 없는 채널" };
   const room = ch.po || ch.id, owner = (s) => { const o = D.leaderOwner(terms, s.leader, s.terminal, s.po, s.channel); return Object.hasOwn(alias, o) ? alias[o] : o; };
@@ -1526,14 +1525,25 @@ function phoneThreads(chId, { data, terms = [], channels = [], alias = {}, share
   const raw = D.timeline(room, leaders, says, mine, waits, now);
   const mark = Math.max(Number(seen[`ch:${chId}`]) || 0, Number(seen[`ch:${room}`]) || 0);
   const roots = D.msgThreads(raw, mine.filter((m) => m?.po === room), { "*": mark });
-  const working = new Set();
-  for (const t of terms) if (D.isWorking?.(t) ?? String(t?.status ?? "").toLowerCase() === "working") working.add(D.poId(t) === room ? "po" : t.name);
-  const list = D.threadList(roots, { working, err: new Map() }, "", now);
-  const lines = (key) => (roots.find((x) => x.key === key)?.items ?? []).slice(-THREAD_LINES).map((e) => [String(e.who ?? "").slice(0, 40), Number(e.ms) || 0]);
+  const working = new Set(), err = new Map(); // like the desk's liveOf: a working terminal or team, and an agent's error line
+  for (const t of terms) {
+    const name = D.poId(t) === room ? "po" : t.name;
+    if (!name) continue;
+    if (String(t?.status ?? "").toLowerCase() === "working" || live[name === "po" ? `po:${room}` : name]?.crew === "working") working.add(name);
+    const line = D.agentError(steps.get(t.address)?.m ?? "");
+    if (line) err.set(name, line);
+  }
+  const list = D.threadList(roots, { working, err }, "", now);
   const row = (r) => ({ key: r.key, kind: r.kind, lead: r.lead, workers: r.workers.slice(0, 8), status: r.status, title: String(r.title ?? "").slice(0, 200), task: String(r.task ?? "").slice(0, 120),
-    summary: String(r.summary ?? "").slice(0, 200), ms: r.ms, unread: r.unread, lines: lines(r.key) });
-  const cut = (a) => a.slice(0, THREAD_ROWS).map(row);
-  return { ok: true, open: cut(list.open), idle: cut(list.idle), done: cut(list.done), counts: { open: list.open.length, idle: list.idle.length, done: list.done.length } };
+    summary: String(r.summary ?? "").slice(0, 200), ms: r.ms, unread: r.unread });
+  const out = { ok: true, open: list.open.slice(0, THREAD_ROWS).map(row), idle: list.idle.slice(0, THREAD_ROWS).map(row), done: list.done.slice(0, THREAD_ROWS).map(row),
+    counts: { open: list.open.length, idle: list.idle.length, done: list.done.length } };
+  while (Buffer.byteLength(JSON.stringify(out)) > THREAD_BYTES) {
+    const k = ["done", "idle", "open"].find((x) => out[x].length > 1) ?? "";
+    if (!k) break;
+    out[k].length = Math.ceil(out[k].length / 2);
+  }
+  return out;
 }
 async function loadCrypto() { return import(pathToFileURL(path.join(__dirname, "..", "pwa", "crypto.js")).href); }
 // true when the config on disk now names another relay, room or key than the one this process runs with (a missing or broken file is not a move).
@@ -1669,6 +1679,7 @@ async function run() {
   try { fs.watch(path.join(dir, "po"), kick); } catch {}
   setInterval(poll, 2000).unref?.(); // fs.watch is best effort (missed events, new files)
 
+  let threadsBusy = false;
   let channels = readChannels(dir), alias = {}, roster = {}, labels = {}, hubOf = {}, repos = {}, rosterSig = "";
   const meta = () => send({ t: "meta", channels, alias, acct: readAcct(dir), gone: readGone(dir), archived: readArchived(dir), templates: readTemplates(dir), slash: readSlash(), roster, names: labels, answerLine: names.answerLine, preset: names.preset, strip: names.strip, hubOf, repos, mute: readMute(dir), loud: readLoud(dir), host: os.hostname().replace(/\.local$/i, "").slice(0, 64) }, false);
   const refresh = async (force) => {
@@ -1784,11 +1795,13 @@ async function run() {
     } else if (m?.t === "threads") { // #400 a channel's thread list (an old bridge ignores it; the phone times out and says so)
       const id = String(m.id ?? "").slice(0, 40), chId = String(m.ch ?? "").slice(0, 40);
       let r;
+      if (threadsBusy) { send({ t: "threads", id, ch: chId, ok: false, msg: "계산 중입니다. 잠시 뒤 다시 열어 주세요" }, false); return; }
+      threadsBusy = true;
       try {
         const terms = parseJson((await hcRun(["ls", "--json"])).stdout)?.terminals ?? [];
         desk().loadNames({ ...process.env, HERDR_INBOX_DIR: dir });
-        r = phoneThreads(chId, { data: desk().collect(dir), terms: Array.isArray(terms) ? terms : [], channels, alias, shared: readShared(), seen: seenMap(readShared(), channels, readSeenFile(dir)) });
-      } catch (e) { r = { ok: false, msg: String(e?.message ?? e).slice(0, 160) }; }
+        r = phoneThreads(chId, { data: desk().collect(dir), terms: Array.isArray(terms) ? terms : [], channels, alias, shared: readShared(), seen: seenMap(readShared(), channels, readSeenFile(dir)), live, steps });
+      } catch (e) { r = { ok: false, msg: String(e?.message ?? e).slice(0, 160) }; } finally { threadsBusy = false; }
       send({ t: "threads", id, ch: chId, at: Date.now(), ...r }, false);
     } else if (m?.t === "search") {
       const id = String(m.id ?? "").slice(0, 40);

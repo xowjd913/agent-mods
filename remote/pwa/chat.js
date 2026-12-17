@@ -711,7 +711,6 @@ export function cleanThreads(m) {
   const rows = (a) => (Array.isArray(a) ? a : []).filter((r) => r && typeof r.key === "string" && typeof r.lead === "string" && Array.isArray(r.workers)).slice(0, 200).map((r) => ({
     key: r.key.slice(0, 120), kind: r.kind === "m" ? "m" : "lead", lead: r.lead.slice(0, 64), workers: r.workers.filter((w) => typeof w === "string").slice(0, 8).map((w) => w.slice(0, 64)),
     status: TH_STATUS.has(r.status) ? r.status : "", title: thText(r.title, 200), task: thText(r.task, 120), summary: thText(r.summary, 200), ms: Number(r.ms) || 0, unread: Math.max(0, Number(r.unread) || 0),
-    lines: (Array.isArray(r.lines) ? r.lines : []).filter((l) => Array.isArray(l) && typeof l[0] === "string").slice(-300).map((l) => [l[0].slice(0, 40), Number(l[1]) || 0]),
   }));
   return { open: rows(m?.open), idle: rows(m?.idle), done: rows(m?.done) };
 }

@@ -1609,6 +1609,7 @@ function fillThreads(res, D, id) {
     ...(done.length ? [dh, ...(thDone ? done.map(threadRow) : [])] : []));
 }
 function threadsView(D, id) {
+  if (thr?.id === id) thr.at = 0; // coming back to the list asks again: the read marks moved
   const st = deskThreads(id);
   const input = h("input", "search"); input.type = "search"; input.placeholder = "스레드 검색"; input.value = st.q; input.autocomplete = "off"; input.enterKeyHint = "search";
   input.setAttribute("aria-label", "스레드 검색");

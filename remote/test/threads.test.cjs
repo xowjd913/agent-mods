@@ -39,7 +39,7 @@ test("phone thread list: working → 진행 중, 쉰 지 오래 → 유휴, 완�
   assert.deepEqual(r.idle.map((x) => x.lead), ["dev-b"]);
   assert.deepEqual(r.done.map((x) => x.lead), ["dev-c"]);
   assert.deepEqual(r.counts, { open: 1, idle: 1, done: 1 });
-  assert.ok(r.open[0].lines.length >= 1 && r.open[0].lines.every((l) => l.length === 2));
+  assert.equal(r.open[0].lines, undefined);
 }));
 
 test("phone thread list: the same rows as the desk's threadList on the same timeline; unknown channel is refused", () => asCoordinator(() => {
@@ -80,3 +80,17 @@ test("phone: the thread list draws a 유휴 section (count in its header, folded
   assert.match(APP, /thIdle \? idle\.map/);
   assert.match(APP, /let thr = null, thDone = false, thIdle = false/);
 });
+
+test("phone thread list: a team member working or an error line keeps the thread 진행 중 like the desk; a big channel's answer fits one relay frame", () => asCoordinator(() => {
+  const now = T0 + 60 * MIN;
+  const d = fixture({ "dev-a": rep("dev-a", T0, "start") + rep("dev-a", T0 + MIN, "auto"), "dev-b": rep("dev-b", T0, "start") + rep("dev-b", T0 + MIN, "auto") });
+  fs.writeFileSync(path.join(d, "po", "main.jsonl"), JSON.stringify({ ts: iso(T0 - MIN), kind: "me", text: "시작하자", pid: "p1" }) + "\n");
+  const terms = [hub, term("dev-a", "idle"), term("dev-b", "idle")];
+  const r = bridge.phoneThreads("main", { data: desk.collect(d), terms, channels, now, live: { "dev-a": { s: "idle", crew: "working" } }, steps: new Map([["t-dev-b", { m: "API Error: 529 overloaded" }]]) });
+  assert.deepEqual([r.open.map((x) => x.lead).sort(), r.idle.length], [["dev-a", "dev-b"], 0]);
+  const files = {};
+  for (let i = 0; i < 300; i++) files[`dev-w${i}`] = rep(`dev-w${i}`, T0, "start", { body: "작업 ".repeat(100) }) + rep(`dev-w${i}`, T0 + MIN, "auto");
+  const big = bridge.phoneThreads("main", { data: desk.collect(fixture(files)), terms: [hub, ...Object.keys(files).map((n) => term(n, "idle"))], channels, now });
+  assert.ok(Buffer.byteLength(JSON.stringify(big)) <= 150 * 1024);
+  assert.equal(big.counts.open + big.counts.idle + big.counts.done, 300);
+}));
