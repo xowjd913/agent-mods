@@ -8651,8 +8651,13 @@ export default class Inbox extends View {
       .children(f.chans.filter((x) => !this.chFold || x.c.id === f.sel?.id).map((x) => withMenu(x.c, x.st, x.gone)))
       .when(f.nKept > 0, (el) => el.child(this.archiveBar(t, { n: f.nKept, open: f.archOpen }, "row")))
       .when(f.archOpen, (el) => el.children(f.keptCh.map((c) => withMenu(c, channelStat(c, v.tabs), false, { id: `archch-${c.id}`, faded: true }))))
-      .when(f.archOpen, (el) => el.children(f.kept.map((x) => this.navRow(t, { id: `arch-${x.id}`, on: sec === "channel" && f.sel?.id === x.id, faded: true, icon: OWN("hash"), title: x.label,
-        click: (cx) => this.openChannel({ id: x.id, po: x.id }, cx), badges: this.navBadges(t, channelStat({ po: x.id }, v.tabs)), tip: `보관한 방 · po=${x.id}` }))))
+      .when(f.archOpen, (el) => el.children(f.kept.map((x) => {
+        // an archived room keeps a right-click menu (꺼내기, 삭제) like a live channel; it is its channel when one names it, else the room itself
+        const ch = { ...(this.chans(v.terms).find((c) => c.po === x.id) ?? { id: x.id, po: x.id, name: x.label, space: null }), archived: true };
+        const row = this.navRow(t, { id: `arch-${x.id}`, on: sec === "channel" && f.sel?.id === x.id, faded: true, icon: OWN("hash"), title: x.label,
+          click: (cx) => this.openChannel({ id: x.id, po: x.id }, cx), menu: (cx) => this.openChMenu(ch, cx), badges: this.navBadges(t, channelStat({ po: x.id }, v.tabs)), tip: `보관한 방 · po=${x.id} · 우클릭: 꺼내기, 삭제` });
+        return this.chMenu?.id === ch.id ? v_flex().id(`archw-${x.id}`).flex_none().gap(2).child(row).child(this.chMenuView(t, v, ch, channelStat(ch, v.tabs))) : row;
+      })))
       .children(this.spSection(t, f)) // #241: the 스페이스 section (the Herdr sidebar's spaces list)
       .children(this.agSection(t)) // #242: the 실행 중인 에이전트 section (the Herdr sidebar's agents list)
       .child(div().flex_1().min_h(0))
