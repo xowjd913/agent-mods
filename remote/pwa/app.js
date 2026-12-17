@@ -515,7 +515,7 @@ const pill = (kind) => (KIND[kind] ? h("span", `pill ${KIND_CLS[kind] ?? "gray"}
 
 // Inline: **bold**, `code`, [label](url) and bare links. A "`🤖 name`" code span is a leader pill (chat.js mentionPills / chatPills, like the desk).
 // Only http(s) targets become links; any other target (a desk file:/// path) shows its label only.
-const INLINE_RE = /(\[[^\]\n]*\]\([^)\s]*\)|\*\*[^*\n]+\*\*|`[^`\n]+`|https?:\/\/[^\s<>()"']+[^\s<>()"'.,;:!?])/g;
+const INLINE_RE = /(\[[^\]\n]{0,300}\]\([^)\s]{0,2000}\)|\*\*[^*\n]+\*\*|`[^`\n]+`|https?:\/\/[^\s<>()"']+[^\s<>()"'.,;:!?])/g;
 const codeOrPill = (c) => (c.startsWith(`${PILL_BOT} `) ? h("span", "mention", c) : h("code", "", c));
 function inline(el, text) {
   text = String(text ?? "");
