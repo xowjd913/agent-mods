@@ -118,6 +118,7 @@ function run(env = process.env, payload = readPayload(), I = null, get = termina
   }
   if (I.loadNames(env)) { I.setNames(null); return null; } // the profile (docs/inbox-contract.md §9) names the agent, the hub role and its folder; a broken one writes nothing
   let t = get(id);
+  if (t && I.isAgentName(t.name) && t.parent) { workerStarted(t, id, line, I, get, now); return null; }
   if (!t || I.isAgentName(t.name) || t.parent) return null; // a hub terminal has no name of an agent and no parent terminal
   // The coordinator model: a terminal that starts `/coordinator` without a role label becomes its repository's hub (coordinator.cjs).
   if (line.kind === "me" && C.isCoordinatorPrompt(line.text) && claim({ me: id, terminal: t, cwd: typeof payload?.cwd === "string" ? payload.cwd : "", I, names: I.plainNames() })) t = get(id) ?? t;
@@ -146,7 +147,17 @@ function run(env = process.env, payload = readPayload(), I = null, get = termina
   return { file, line };
 }
 
-module.exports = { run, fillImages, terminalLabels, appendLine, FILE_MAX, KEEP };
+// A worker under a hub (its parent terminal): its first prompt (the task the coordinator sent) or, when it was started before this, its first stop opens its record.
+function workerStarted(t, id, line, I, get, now) {
+  try {
+    const hub = I.poId(get(t.parent));
+    if (!hub) return null;
+    const label = String(t.labels?.[I.plainNames().labelSession ?? "session"] ?? "").trim();
+    return C.recordStart(I.inboxDir(), { name: t.name, terminal: t.address || id, hub, title: label || "", task: line.kind === "me" ? line.text : "" }, I, appendLine, now);
+  } catch { return null; }
+}
+
+module.exports = { run, workerStarted, fillImages, terminalLabels, appendLine, FILE_MAX, KEEP };
 
 if (require.main === module) {
   if (process.argv[2] === "--images") {

@@ -95,6 +95,19 @@ function recordReport(dir, rep, hub, I, append, now = Date.now()) {
   return file;
 }
 
+// A worker's first line in its record, written when it gets its task (or, for a worker started before this, at its first stop): the desk shows the worker as
+// a thread under the message it works on from the start, not only after its first report. -> the file, or null when it has a record already or a bad name.
+function recordStart(dir, w, I, append, now = Date.now()) {
+  if (!/^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/.test(w.name)) return null;
+  const file = path.join(dir, `${w.name}.jsonl`);
+  try { if (fs.statSync(file).size > 0) return null; } catch {}
+  const ts = new Date(now).toISOString().replace(/\.\d{3}Z$/, "Z");
+  const task = String(I.unwrapTags(w.task ?? "") ?? "").replace(/\r/g, "").split("\n").map((l) => l.trim()).filter(Boolean);
+  fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
+  append(file, JSON.stringify({ v: 1, ts, leader: w.name, terminal: w.terminal, ...(w.hub ? { po: w.hub } : {}), kind: "start", title: String(w.title || `[${w.name}] 시작`), body: compactBody(task.slice(0, 12)), link: "", src: "hook" }) + "\n");
+  return file;
+}
+
 const hcJson = (args) => JSON.parse(execFileSync("hc", args, { encoding: "utf8", timeout: WAIT_MS, stdio: ["ignore", "pipe", "ignore"], windowsHide: true, maxBuffer: 4 << 20 }));
 const hcRun = (args) => { execFileSync("hc", args, { stdio: "ignore", timeout: WAIT_MS, windowsHide: true }); };
 const gitTop = (cwd) => {
@@ -137,4 +150,4 @@ function claimCoordinator({ me, terminal, cwd, I, names, json = hcJson, run = hc
 // The hub line of a bare report, wrapped the way hc wraps a send, so the desk draws it as the worker's words (and as the card's copy), never as the person's.
 const wrapReport = (text, rep) => `<hc from="${rep.terminal} ${rep.name}">\n${String(text ?? "").trim()}\n</hc>`;
 
-module.exports = { wrapReport, REPORT_KINDS, isCoordinatorPrompt, repoId, hcFrom, workerReport, recordReport, coordinatorPlan, claimCoordinator };
+module.exports = { recordStart, wrapReport, REPORT_KINDS, isCoordinatorPrompt, repoId, hcFrom, workerReport, recordReport, coordinatorPlan, claimCoordinator };

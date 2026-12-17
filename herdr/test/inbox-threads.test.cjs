@@ -479,10 +479,10 @@ test("rootRows (#226 D): 채널에는 내 글과 그 아래 root-meta 줄만 남
   assert.ok(ths[0].items.includes(card), "the card is a reply in its thread");
   assert.ok(ths[0].open.includes(card), "and still open there");
   assert.equal(I.msgStatus(ths[0]), "decision");
-  assert.deepEqual(I.MSG_CHIP.decision.slice(0, 2), ["❓", "결정 필요"]);
+  assert.deepEqual(I.MSG_CHIP.decision.slice(0, 2), ["🙋", "결정 필요"]);
   const v = I.msgThreads([...entries.slice(0, 3), { ...card, waiting: "verify" }])[0];
   assert.equal(I.msgStatus(v), "verify");
-  assert.deepEqual(I.MSG_CHIP.verify.slice(0, 2), ["✅", "확인 필요"]);
+  assert.deepEqual(I.MSG_CHIP.verify.slice(0, 2), ["🙋", "확인 필요"]);
   assert.equal(I.msgStatus({ open: [{ waiting: "verify" }, { waiting: "decision" }] }), "decision", "결정 필요 wins");
   assert.ok(!rows.some((e) => I.isAuto(e)));
 });
@@ -507,8 +507,8 @@ test("rootRows (#226 D): 결정·확인 카드는 어느 경로로도 채널 줄
     }
     assert.equal(I.msgThreads(c)[0].key, "lead:lead-a");
   }
-  assert.deepEqual(I.MSG_CHIP.decision.slice(0, 2), ["❓", "결정 필요"]);
-  assert.deepEqual(I.MSG_CHIP.verify.slice(0, 2), ["✅", "확인 필요"]);
+  assert.deepEqual(I.MSG_CHIP.decision.slice(0, 2), ["🙋", "결정 필요"]);
+  assert.deepEqual(I.MSG_CHIP.verify.slice(0, 2), ["🙋", "확인 필요"]);
 });
 
 // #226 (F) tests: leader reports are thread replies, raw AI-to-AI traffic folds, a 코디네이터 restatement is no second copy, an auto-forward never waits.

@@ -832,6 +832,27 @@ const noticeText = (name, kind, it) => {
 const hcSender = (text) => { const m = /^\s*(?:<[\\/]{0,2}pasted_content\b[^<>\n]*>\s*)?<hc\s+from="([^"]*)"/.exec(String(text ?? "")); return m ? (m[1].trim().split(/\s+/).pop() ?? "") : ""; };
 // #264: an <hc> whose from is a bare terminal id ("t1jm": another room's 코디네이터, an unnamed agent) and not "<id> <name>" (a leader: "t1kt lead-x").
 const hcAnon = (text) => { const m = /^\s*(?:<[\\/]{0,2}pasted_content\b[^<>\n]*>\s*)?<hc\s+from="([^"]*)"/.exec(String(text ?? "")); return Boolean(m && m[1].trim() && !/\s/.test(m[1].trim())); };
+// A worker report's field lines ("브랜치: x", "검증: y", "인수인계:" + lines under it) as a card's list: each label bold, a line under a bare label nested.
+function reportMd(body) {
+  let under = false;
+  return String(body ?? "").replace(/\r/g, "").split("\n").map((raw) => {
+    const l = raw.trim();
+    if (!l) return "";
+    const m = /^[-*•]?\s*([^:：\s/][^:：/\n]{0,15}?)\s*[:：](?!\/)\s*(.*)$/.exec(l);
+    if (m) { under = !m[2]; return `- **${m[1]}**${m[2] ? ` ${m[2]}` : ""}`; }
+    return under ? `  - ${l.replace(/^[-*•]\s*/, "")}` : l;
+  }).filter(Boolean).join("\n");
+}
+// hc's own notice pasted into the coordinator ("t1pn <title> exited (exit 127). Last lines:\n...\nRead: hc read t1pn"): no line of the person. -> one Korean
+// line for a divider row, "" when the text is not such a notice.
+function hcExitNotice(text) {
+  const m = /^\s*(t[a-z0-9]+)\s+([^\n]*?)\s+exited\s+\(exit\s+(-?\d+)\)\.?\s*(?:Last lines:)?([\s\S]*)$/i.exec(String(unwrapTags(text) ?? ""));
+  if (!m) return "";
+  const name = m[2].replace(/^[^\p{L}\p{N}#]+/u, "").trim() || m[1];
+  const tail = m[4].split("\n").map((l) => l.trim()).filter((l) => l && !/^Read:\s*hc read/i.test(l));
+  const why = m[3] === "0" ? "" : m[3] === "127" || tail.some((l) => /No such file or directory|command not found/i.test(l)) ? "실행 파일을 찾지 못해 시작하지 못함" : cutHead(tail[tail.length - 1] ?? "", 80);
+  return `${m[3] === "0" ? "" : "⚠️ "}터미널 종료: ${name} (exit ${m[3]}${why ? `, ${why}` : ""})`;
+}
 const HC_REPORT_MS = 5 * 60 * 1000; // an hc line and the report it carries are written within this gap
 // Is this <hc> line a copy of that report? Its words (wrapper and a leading "[leader]" tag removed, spaces squeezed, case ignored) must overlap the
 // report's title / head / lead (one contains the other, at least 3 characters): the same leader within 5 minutes is not enough, since an unrelated
@@ -1054,6 +1075,8 @@ function timeline(room, leaders, says, mine, waits = [], now = 0) {
       const k = hookKey(x.text);
       const i = sentBy.findIndex((m, j) => !taken.has(j) && tlWindow(x.ms, Number(m.ms) || 0) && tlMatches(k, m));
       if (i >= 0) { taken.add(i); proven.add(sentBy[i]); turns.push({ me: true, pid: x.pid, ms: Number(x.ms) || 0, rec: sentBy[i] }); if (x.pid) pidOf.set(sentBy[i], x.pid); if (x.pid && sentBy[i].to) about.set(x.pid, sentBy[i].to); if (x.fwd?.length) fwdOf.set(sentBy[i], x.fwd); continue; }
+      const exit = hcExitNotice(x.text);
+      if (exit) { out.push({ key: `sys|${x.ms}|${x.text}`, who: "sep", sys: true, ms: Number(x.ms) || 0, ts: x.ts, text: exit, wait: true }); turns.push({ me: true, pid: x.pid, ms: Number(x.ms) || 0, hc: true }); continue; }
       const from = x.from || hcSender(x.text);
       if (from) { // #226: a leader's line the hub received as <hc from=...> that matched no report: the leader's own (an auto-forward is a status, see msgThreads), never "나"
         const s = (leaders ?? []).find((l) => l.owner === room && l.s?.leader === from)?.s ?? { leader: from, items: [] };
@@ -2894,7 +2917,7 @@ const workWho = (actor, term, memo) => (actor === "po" ? soloWords("코디네이
 function workChipText(whos) {
   const n = [...new Set((whos ?? []).map((x) => String(x ?? "").trim()).filter(Boolean))];
   const names = n.length > 2 ? `${n.slice(0, 2).join(", ")} 외 ${n.length - 2}명` : n.join(", ");
-  return names ? `⚙️ ${names} 작업 중` : "⚙️ 작업 중";
+  return names ? `🔄 ${names} 진행 중` : "🔄 진행 중";
 }
 // #255: what made the inbox redraw. Every redraw request this view makes carries a short reason; render() counts the reason of the request that
 // started it ("external" when this view asked for none: another mod's setShared, a host change), and pinTick writes one diag line per WHY_MS.
@@ -3609,7 +3632,8 @@ function msgThreads(entries, chatLines = [], seen = {}) {
     // to it (a message to a leader always points openBy there, so (1) covers it), else (3) the thread of my newest @-less message (to the 코디네이터) when
     // this is the leader's first line since that message and it came within HUB_ROUTE_MS of it: the thread is bound to the leader so its later
     // reports follow, else (4) its own "lead:<name>" thread.
-    if (!th && hub && !e.anon && hub.ms <= (Number(e.ms) || 0) && (Number(e.ms) || 0) - hub.ms <= HUB_ROUTE_MS && !((spoke.get(lead) ?? -1) >= hub.ms)) { th = hub; openBy.set(lead, hub.key); } // routed by the 코디네이터
+    if (!th && /-r\d+$/.test(lead)) { const b = lead.replace(/-r\d+$/, ""), h = byKey.get(openBy.get(b)) ?? byKey.get(lastRoot.get(b)); if (h) { th = h; openBy.set(lead, h.key); } } // a replacement worker carries on in its predecessor's thread
+    if (!th && hub && !e.anon && hub.ms <= (Number(e.ms) || 0) && ((Number(e.ms) || 0) - hub.ms <= HUB_ROUTE_MS || (NAMES.preset === "coordinator" && e.it?.kind === "start")) && !((spoke.get(lead) ?? -1) >= hub.ms)) { th = hub; openBy.set(lead, hub.key); } // routed by the 코디네이터
     if (!th) th = byKey.get(`lead:${lead}`) ?? make(`lead:${lead}`, "lead", null, lead, e.ms);
     th = reportHome(e, lead, th) ?? th;
     th.items.push(e);
@@ -3664,11 +3688,14 @@ function msgStatus(th, live = {}) {
   if (th.auto) return "work";
   if (holds.some((n) => live?.working?.has?.(n))) return "work";
   const mine = th.mine === undefined ? (th.kind === "m" ? th.root : null) : th.mine;
+  // a worker's 완료 report after the person's newest message, with nobody still on it
+  if (th.head?.it?.kind === "done" && (!mine || (Number(th.head.ms) || 0) >= (Number(mine.ms) || 0))) return "done";
   if (th.answered ?? th.agentReplies > 0) return "";
   return mine?.status === "sent" ? "eyes" : "";
 }
 // The chip of a status: [emoji, label, colour key]; null for none.
-const MSG_CHIP = { err: ["⚠️", "오류", "blocked"], decision: ["❓", "결정 필요", "blocked"], verify: ["✅", "확인 필요", "blocked"], ask: ["❓", "답 기다림", "blocked"], work: ["⚙️", "작업 중", "working"], eyes: ["👀", "전달됨", "dim"] };
+// The playbook's status emoji (👀 확인 중, 🔄 진행 중, ✅ 완료, ⚠️ 문제, 🙋 사용자 확인 필요).
+const MSG_CHIP = { err: ["⚠️", "오류", "blocked"], decision: ["🙋", "결정 필요", "blocked"], verify: ["🙋", "확인 필요", "blocked"], ask: ["🙋", "답 기다림", "blocked"], work: ["🔄", "진행 중", "working"], done: ["✅", "완료", "dim"], eyes: ["👀", "전달됨", "dim"] };
 // What a thread's error line tells the person to do.
 const MSG_ERR_HINT = "다시 보내기 또는 터미널 확인";
 // The error line of a thread to show (its own, else the live one of an agent answering there), "" for none.
@@ -3700,10 +3727,16 @@ function rootRows(entries, threads) {
 // none. `live` (a Set of open worker names), when given, skips a worker whose terminal is gone, so the reply then goes to the 코디네이터.
 function msgReplyTo(th, live = null) {
   const ok = (n) => Boolean(n) && n !== "po" && (!live || live.has(n));
-  const r = (th?.repliers ?? []).find(ok);
-  if (r) return r;
-  const own = th?.kind === "lead" ? th.lead : (th?.targets ?? [])[0] ?? "";
-  return ok(own) ? own : "";
+  const pick = (n) => (ok(n) ? n : n && n !== "po" ? successorOf(n, live) : "");
+  for (const n of th?.repliers ?? []) { const w = pick(n); if (w) return w; }
+  return pick(th?.kind === "lead" ? th.lead : (th?.targets ?? [])[0] ?? "");
+}
+// A replacement worker the coordinator started for `name` ("<name>-r2", "-r3" ...: the newest live one), "" when none. `live` = a Set of open worker names.
+function successorOf(name, live) {
+  const base = String(name ?? "").replace(/-r\d+$/, "");
+  let best = "", bn = -1;
+  for (const x of live ?? []) { const m = x.startsWith(`${base}-r`) ? /^-r(\d+)$/.exec(x.slice(base.length)) : null; if (m && Number(m[1]) > bn && x !== name) { best = x; bn = Number(m[1]); } }
+  return best;
 }
 // A line that is a command, not a message to the leader: "!cmd" (#163 shell) or "/cmd" (slash command). It keeps its meaning inside a thread.
 const threadCommand = (text) => /^[!/]/.test(String(text ?? "").trim());
@@ -11587,7 +11620,7 @@ export default class Inbox extends View {
         .when(e.head, (el) => el.child(div().min_w(0).truncate().text_size(fz(12)).font_semibold().text_color(tint(t, e.leader)).child(shortName(e.leader))))
         .when(e.head && Boolean(it.ms), (el) => el.child(this.headTime(t, it.ms)))
         .child(this.tag(t, word, (KIND[it.kind] ?? KIND.other)[1])))
-      .when(Boolean(text), (el) => el.child(div().min_w(0).text_size(fz(12.5)).text_color(t.foreground).child(this.mdFolded(`rr-${id}`, text, t))))
+      .when(Boolean(text), (el) => el.child(div().min_w(0).max_w(this.capOf() ?? "90%").px(12).py(9).rounded(10).bg(t.raised).border(1).border_color(t.border).text_size(fz(12.5)).text_color(t.foreground).child(this.mdFolded(`rr-${id}`, reportMd(text), t))))
       .when(Boolean(rxb), (el) => el.child(rxb));
     return this.flatRow(t, this.spot(e.s, it), top, e.head, this.msgAvatar(t, tint(t, e.leader), initial(shortName(e.leader))), col, this.sideTools(t, id, text, e.head ? 0 : it.ms, "", e), e);
   }

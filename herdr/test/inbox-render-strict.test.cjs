@@ -538,7 +538,7 @@ test("#226 fix + G: working agents are no '···' row anywhere; their open mess
   log.length = 0;
   d.render(cx);
   assert.deepEqual(typed, [], "no typing bubble in the channel");
-  assert.ok(tags.includes("⚙️ 작업 중"), `the root's chip is ⚙️: ${tags}`);
+  assert.ok(tags.includes("🔄 진행 중"), `the root's chip is ⚙️: ${tags}`);
   // the thread is closed: the meta row under the message says what its agent does now
   const act = drawn("rm-act-");
   assert.equal(act.length, 1, `one live activity line under the message: ${act}`);
@@ -564,7 +564,7 @@ test("#226 fix + G: working agents are no '···' row anywhere; their open mess
   const ids = log.map((s) => s.id).filter(Boolean);
   assert.equal(seq.filter((x) => x === "STATUS").length, 1, `one status row in the thread: ${seq}`);
   assert.equal(seq[seq.indexOf("STATUS") - 1], th.root.key, `the status row sits right under the root: ${seq}`);
-  assert.ok(tags.includes("⚙️ 작업 중"), `the root inside the thread reads ⚙️: ${tags}`);
+  assert.ok(tags.includes("🔄 진행 중"), `the root inside the thread reads ⚙️: ${tags}`);
   const tact = drawn("thread-act");
   assert.equal(tact.length, 1, `'작업 중…' once in the thread: ${tact}`);
   assert.match(tact[0], /^작업 중… Reading ~\/work\/.+\.png$/);
@@ -619,8 +619,8 @@ test("#226 E/G: a reply typed in the thread brings ⚙️ back (channel meta row
   const a = drawThread(w.d, w.cx, swap(v, thW), thW);
   assert.equal(a.seq.filter((x) => x === "STATUS").length, 1, `one status row: ${a.seq}`);
   assert.equal(a.seq[a.seq.indexOf("STATUS") - 1], reply.key, `the status row sits under the reply being worked on: ${a.seq}`);
-  assert.ok(a.tags.includes("⚙️ 작업 중"), `the reply reads ⚙️ inside the thread: ${a.tags}`);
-  assert.ok(a.meta.includes("⚙️ 작업 중"), `the channel's meta row reads ⚙️ again next to the reply count: ${a.meta}`);
+  assert.ok(a.tags.includes("🔄 진행 중"), `the reply reads ⚙️ inside the thread: ${a.tags}`);
+  assert.ok(a.meta.includes("🔄 진행 중"), `the channel's meta row reads ⚙️ again next to the reply count: ${a.meta}`);
   // nobody works now: the unanswered reply reads 👀; once an agent answers after it, no chip anywhere
   const i = await ready("main");
   i.store.set("inbox.po", "herdr-mods");
@@ -638,7 +638,7 @@ test("#226 E/G: a reply typed in the thread brings ⚙️ back (channel meta row
   assert.deepEqual(c.meta, [], "and the channel's chip");
 });
 
-// #251: a session working on a message: its reaction row reads "⚙️ 작업 중" and the step (short Korean only); the channel's meta row and the thread's
+// #251: a session working on a message: its reaction row reads "🔄 진행 중" and the step (short Korean only); the channel's meta row and the thread's
 // status row then leave out their own ⚙️ chip and "작업 중… <step>" (not shown twice). A raw English step shows only the chip (full line on hover).
 test("#251: the reaction row carries ⚙️ 작업 중 and the Korean step; the meta row and the thread status skip their ⚙️ then", async () => {
   const { d, cx, log, store } = await ready("main", WORKING);
@@ -662,16 +662,16 @@ test("#251: the reaction row carries ⚙️ 작업 중 and the Korean step; the 
     d.entryRow({}, th.root, vw, cx);
     const drawn = log.slice(from);
     assert.ok(drawn.some((x) => String(x.id ?? "").startsWith("rxw-")), "the work piece is drawn in the message's reaction row");
-    assert.ok(tags.includes("⚙️ 작업 중"), `the piece's chip: ${tags}`);
+    assert.ok(tags.includes("🔄 진행 중"), `the piece's chip: ${tags}`);
     assert.ok(drawn.some((x) => (x.texts ?? []).includes("테스트 실행 중")), "the Korean step next to it");
     tags.length = 0;
     d.rootMeta({}, { key: `rm|${thW.key}`, who: "root-meta", thread: thW }, vw);
-    assert.ok(!tags.includes("⚙️ 작업 중"), `the meta row leaves its ⚙️ out: ${tags}`);
+    assert.ok(!tags.includes("🔄 진행 중"), `the meta row leaves its ⚙️ out: ${tags}`);
     assert.ok(!log.some((x) => String(x.id ?? "").startsWith("rm-act-")), "and its 작업 중… line");
     d.nav = { section: "channel", channel: "herdr-mods", thread: thW.key, threadKind: "m", threadLead: "" };
     const at = log.length;
     d.msgThreadView({}, vw, cx);
-    assert.ok(!inPane.includes("⚙️ 작업 중"), `the thread status leaves its ⚙️ out: ${inPane}`);
+    assert.ok(!inPane.includes("🔄 진행 중"), `the thread status leaves its ⚙️ out: ${inPane}`);
     assert.ok(!log.slice(at).some((x) => x.id === "thread-act"), "and its 작업 중… line");
     assert.ok(log.slice(at).some((x) => String(x.id ?? "").startsWith("rxw-")), "the reply's own reaction row reads ⚙️ inside the thread");
     // an English step: the chip only (the line is its tooltip)
@@ -687,7 +687,7 @@ test("#251: the reaction row carries ⚙️ 작업 중 and the Korean step; the 
     d.entryRow({}, th.root, off, cx);
     assert.ok(!log.slice(n0).some((x) => String(x.id ?? "").startsWith("rxw-")), "no piece without a working session");
     d.rootMeta({}, { key: `rm|${thW.key}`, who: "root-meta", thread: thW }, off);
-    assert.ok(tags.includes("⚙️ 작업 중"), `the meta row's own chip is back: ${tags}`);
+    assert.ok(tags.includes("🔄 진행 중"), `the meta row's own chip is back: ${tags}`);
   } finally { d.tag = ot; d.paneStatus = ops; }
 });
 
@@ -699,7 +699,7 @@ test("#226 D: the root's chip reads ❓ 결정 필요 / ✅ 확인 필요; a cli
   const th = (v.roots ?? []).find((x) => x.open?.length);
   assert.ok(th, "a thread holds the card");
   const kind = th.open[th.open.length - 1].waiting;
-  const want = kind === "verify" ? "✅ 확인 필요" : "❓ 결정 필요";
+  const want = kind === "verify" ? "🙋 확인 필요" : "🙋 결정 필요";
   const tags = [];
   const ot = d.tag.bind(d);
   d.tag = (...a) => { tags.push(a[1]); return ot(...a); };
@@ -877,7 +877,7 @@ test("#226 thread after a 전달: only folded raw lines -> 'x 에 전달됨 · �
   const sent = texts("thread-sent");
   assert.equal(sent.length, 1, `${sent}`);
   assert.match(sent[0], /quiet.* 에 전달됨 ·$/);
-  assert.ok(a.tags.includes("⚙️ 작업 중"), `${a.tags}`);
+  assert.ok(a.tags.includes("🔄 진행 중"), `${a.tags}`);
   assert.ok(log.some((s) => (s.texts ?? []).includes("에이전트 간 메시지 1개")), "the raw line stays folded");
   // (2) the leader's 재개 report that came only as <hc>: a reply in the thread, its words drawn, no fold for it
   const res = { key: `hc|${last + 2000}|lead-agent-templates|r`, who: "l:lead-agent-templates", ms: last + 2000, ts: "", hc: true, leader: "lead-agent-templates", s: { leader: "lead-agent-templates", items: [] }, it: { kind: "resume", ms: last + 2000, ts: "", title: "[lead-agent-templates] 재개", body: "원인: 설정 파일이 빠져 다시 시작합니다" } };

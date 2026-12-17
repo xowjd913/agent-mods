@@ -9,7 +9,7 @@ import { pairSays, reactModel, workLabel, stepLine, subLine, untag, mentionOf, m
 import { initSched } from "./sched.js";
 
 // The build the phone runs: the same name as sw.js CACHE (a test keeps them equal), shown in the desktop sheet.
-const APP_VERSION = "herdr-remote-v68";
+const APP_VERSION = "herdr-remote-v69";
 
 // ---- small helpers ----------------------------------------------------------------------------------------------------------
 const $ = (id) => document.getElementById(id);
@@ -65,7 +65,7 @@ const PLAIN_TITLE = /^(결정 필요|확인 요청|최종 확인 요청|완료|�
 const K = { pairs: "herdr-remote-pairs", active: "herdr-remote-active", hide: "herdr-remote-install-hidden",
   recs: "herdr-remote-recs", mine: "herdr-remote-mine", seen: "herdr-remote-seen", meta: "herdr-remote-meta", first: "herdr-remote-first", myrx: "herdr-remote-myrx", rxsync: "herdr-remote-rxsync",
   fold: "herdr-remote-fold", // #289 home sections the person folded {key: 1}
-  draft: "herdr-remote-draft", deskmine: "herdr-remote-deskmine" }; // #289 unsent text {conversation key: text}; direct messages typed at the desk
+  draft: "herdr-remote-draft", deskmine: "herdr-remote-deskmine", tfont: "herdr-remote-tfont" }; // tfont: 터미널 보기 font size the person chose (null = fit, not below TERM_FONT_MIN) // #289 unsent text {conversation key: text}; direct messages typed at the desk
 const OLD_PAIR = "herdr-remote"; // the single pairing of earlier versions
 const PER = ["recs", "mine", "seen", "meta", "first", "myrx", "rxsync", "fold", "draft", "deskmine"];
 // The person's own emoji (the desk's REACT_SET, inbox main.js): set from a long press on a bubble or a card, kept on the desk.
@@ -683,12 +683,14 @@ const loadXterm = () => (xtermP ??= new Promise((ok) => {
   js.onerror = () => { xtermP = null; ok(null); };
   document.head.append(js);
 }));
-// The screen in the grid: as many columns as its widest row (the desk's width), the font made small enough that they fit the phone.
+const TERM_FONT_MIN = 11, TERM_FONT_MAX = 22; // below 11px the grid is unreadable on a phone; wider screens scroll sideways instead
+const termFont = (w, cols) => { const f = load(K.tfont, null); return typeof f === "number" ? Math.max(TERM_FONT_MIN - 3, Math.min(TERM_FONT_MAX, f)) : Math.max(TERM_FONT_MIN, Math.min(13, Math.floor((w / (cols * 0.6)) * 10) / 10)); };
+// The screen in the grid: as many columns as its widest row (the desk's width); the font fits the phone but not below TERM_FONT_MIN, or is the size the person picked.
 function xtermShow(T, holder, prev, lines) {
   const wide = /[\u1100-\u115F\u2E80-\uA4CF\uAC00-\uD7A3\uF900-\uFAFF\uFE30-\uFE4F\uFF00-\uFF60\uFFE0-\uFFE6\u{1F300}-\u{1FAFF}]/u; // two cells each, as the terminal draws them
   const cols = Math.min(220, Math.max(40, ...lines.map((l) => [...l].reduce((n, ch) => n + (wide.test(ch) ? 2 : 1), 0))));
   const w = Math.max(200, holder.clientWidth - 4);
-  const fontSize = Math.max(6, Math.min(13, Math.floor((w / (cols * 0.6)) * 10) / 10));
+  const fontSize = termFont(w, cols);
   const dark = matchMedia("(prefers-color-scheme: dark)").matches;
   const theme = dark ? { background: "#16181d", foreground: "#e6e6ea", cursor: "#16181d" } : { background: "#fbfbfc", foreground: "#1d1f24", cursor: "#fbfbfc", selectionBackground: "#c9d7ff" };
   let term = prev;
@@ -707,12 +709,13 @@ function openScreen(target, title) {
   // the newest answer wins (a read or a write's fresh read), and the output stays scrolled to its end
   // lines wrap to the phone width; tidyScreen drops the desk-wide layout (padding, box borders, long bars, block banners) so nothing wraps into noise
   // each row is its own block so the person's prompts (me), the session's answers (ai) and tool rows (dim) can look different
-  let T = null, term = null, holder = null, reading = false, busyWrite = false;
+  let T = null, term = null, holder = null, reading = false, busyWrite = false, lastLines = null;
   loadXterm().then((x) => { T = x; });
   const show = (lines) => {
     if (T) {
       try {
         if (!holder || !holder.isConnected) { holder = h("div", "xt"); term?.dispose?.(); term = null; body.replaceChildren(holder); }
+        lastLines = lines;
         term = xtermShow(T, holder, term, lines.length ? lines : ["(빈 화면)"]);
         body.scrollTop = body.scrollHeight;
         return;
@@ -740,6 +743,16 @@ function openScreen(target, title) {
     show(r.lines);
   };
   again.onclick = () => read();
+  const setFont = (f) => { save(K.tfont, f == null ? null : Math.round(Math.max(TERM_FONT_MIN - 3, Math.min(TERM_FONT_MAX, f)) * 2) / 2); if (lastLines && term) show(lastLines); };
+  const curFont = () => term?.options?.fontSize ?? termFont(300, 80);
+  const fminus = h("button", "linkish tfz", "가−"), fplus = h("button", "linkish tfz", "가+");
+  fminus.title = "글자 작게"; fplus.title = "글자 크게"; fminus.onclick = () => setFont(curFont() - 1); fplus.onclick = () => setFont(curFont() + 1);
+  fminus.ondblclick = fplus.ondblclick = () => setFont(null);
+  let pinch = null;
+  const gap = (e) => Math.hypot(e.touches[0].clientX - e.touches[1].clientX, e.touches[0].clientY - e.touches[1].clientY);
+  body.addEventListener("touchstart", (e) => { if (e.touches.length === 2) pinch = { d: gap(e), f: curFont() }; }, { passive: true });
+  body.addEventListener("touchmove", (e) => { if (pinch && e.touches.length === 2) { e.preventDefault(); const f = pinch.f * gap(e) / pinch.d; if (Math.abs(f - curFont()) >= 0.5) setFont(f); } }, { passive: false });
+  body.addEventListener("touchend", (e) => { if (e.touches.length < 2) pinch = null; }, { passive: true });
   const auto = setInterval(() => { if (!body.isConnected) { clearInterval(auto); term?.dispose?.(); return; } if (document.visibilityState === "visible" && !busyWrite) read(true); }, SCREEN_AUTO_MS);
 
   // one write: {text} or {key}. Resolves to the cleaned ack, or null when nothing was sent or no answer came.
@@ -795,7 +808,7 @@ function openScreen(target, title) {
   // the on-screen keyboard: the view is sized to the visual viewport (--vh, see fit) and the output keeps its end in sight
   const vv = window.visualViewport, onVv = () => { if (document.activeElement === field) body.scrollTop = body.scrollHeight; };
   vv?.addEventListener("resize", onVv);
-  const el = overlay(title, sub, body, [again], () => { vv?.removeEventListener("resize", onVv); document.body.classList.remove("termopen"); }, "termview");
+  const el = overlay(title, sub, body, [fminus, fplus, again], () => { vv?.removeEventListener("resize", onVv); document.body.classList.remove("termopen"); }, "termview");
   document.body.classList.add("termopen"); // after overlay: closing an earlier reader runs its cleanup
   el.append(comp);
   sync();

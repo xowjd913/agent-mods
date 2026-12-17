@@ -252,3 +252,51 @@ test("new channel: the Claude account picked in the dialog is kept on the channe
   assert.equal(I.addChannelFile(dir, { name: "b", account: "default" }).channel.account, "default");
   assert.equal(I.cleanChannels(JSON.parse(fs.readFileSync(path.join(dir, "channels.json"), "utf8"))).find((c) => c.name === "b").account, "default");
 });
+
+test("worker start: its first prompt opens its record once, so it shows as a thread under the message from the start; ✅ 완료 after its done report", () => {
+  const d = tmp();
+  const env = { HC_TERMINAL_ID: "t5", HERDR_INBOX_PROFILE: coordProfile() };
+  const prev = process.env.HERDR_INBOX_DIR;
+  process.env.HERDR_INBOX_DIR = d;
+  try {
+    const terms = { t5: { address: "t5", name: "dev-7-dot", parent: "t1", labels: { role: "worker", session: "개발 · #7 표시점" } }, t1: { address: "t1", name: "", labels: { role: "coordinator", coordinator: "app" } } };
+    const get = (id) => terms[id] ?? null;
+    const at = (n) => Date.UTC(2026, 0, 1, 9, n);
+    const r = HOOK.run(env, { hook_event_name: "UserPromptSubmit", prompt: '<hc from="t1 ">\n#7 새 아이템 표시점을 고쳐 줘\n브랜치: feature/7-dot\n</hc>', prompt_id: "p1" }, I, get, at(1), null);
+    assert.equal(r, null);
+    const file = path.join(d, "dev-7-dot.jsonl");
+    const first = JSON.parse(fs.readFileSync(file, "utf8").trim());
+    assert.deepEqual([first.kind, first.po, first.terminal, first.title], ["start", "app", "t5", "개발 · #7 표시점"]);
+    assert.match(first.body, /새 아이템 표시점/);
+    HOOK.run(env, { hook_event_name: "Stop", last_assistant_message: "고쳤습니다" }, I, get, at(5), null);
+    assert.equal(fs.readFileSync(file, "utf8").trim().split("\n").length, 1);
+    assert.equal(fs.existsSync(path.join(d, "po", "app.jsonl")), false);
+    threads();
+  } finally { if (prev === undefined) delete process.env.HERDR_INBOX_DIR; else process.env.HERDR_INBOX_DIR = prev; I.setNames(null); }
+});
+function threads() { // the coordinator preset is loaded (the hook run above)
+  const rep = (ms, kind) => ({ key: `l|dev-7-dot|${ms}|${kind}`, who: "l:dev-7-dot", ms, ts: String(ms), leader: "dev-7-dot", it: { kind, ms, ts: String(ms), title: kind } });
+  const msg = { key: "me|10|개발 진행하자", who: "me", id: "10-", ms: 10, at: 10, text: "개발 진행하자", to: "", kind: "chat", status: "sent" };
+  const late = 10 + 2 * 60 * 60 * 1000; // a worker the coordinator started long after the message still lands there
+  let [th] = I.msgThreads([msg, rep(late, "start")]);
+  assert.deepEqual([th.items.length, th.holds.includes("dev-7-dot")], [2, true]);
+  assert.equal(I.msgStatus(th, { working: new Set(["dev-7-dot"]) }), "work");
+  [th] = I.msgThreads([msg, rep(late, "start"), rep(late + 5, "done")]);
+  assert.equal(I.msgStatus(th, { working: new Set() }), "done");
+}
+
+test("hc's exit notice is a system line (no bubble of the person), a replacement worker keeps its predecessor's thread, a report's fields read as a list", () => {
+  const exit = "<hc>t1pn dev-1487-new-item-dot-r2 exited (exit 127). Last lines:\nenv: claude: No such file or directory\nRead: hc read t1pn</hc>";
+  assert.equal(I.hcExitNotice(exit), "⚠️ 터미널 종료: dev-1487-new-item-dot-r2 (exit 127, 실행 파일을 찾지 못해 시작하지 못함)");
+  assert.equal(I.hcExitNotice("그냥 한 말"), "");
+  const tl = I.timeline("app", [], [{ me: true, ms: 5, ts: "5", text: exit, pid: "p1" }], [], [], 10);
+  assert.deepEqual(tl.map((e) => [e.who, e.sys ?? false]), [["sep", true]]);
+  assert.equal(I.successorOf("dev-7-dot", new Set(["dev-7-dot-r2", "dev-7-dot-r3", "dev-70"])), "dev-7-dot-r3");
+  assert.equal(I.successorOf("dev-7-dot", new Set(["dev-8"])), "");
+  const rep = (lead, ms, kind) => ({ key: `l|${lead}|${ms}|${kind}`, who: `l:${lead}`, ms, ts: String(ms), leader: lead, it: { kind, ms, ts: String(ms), title: kind } });
+  const msg = { key: "me|10|a", who: "me", id: "10-", ms: 10, at: 10, text: "a", to: "", kind: "chat", status: "sent" };
+  const ths = I.msgThreads([msg, rep("dev-7-dot", 20, "say"), { ...msg, key: "me|30|b", id: "30-", ms: 30, at: 30, text: "b" }, rep("dev-7-dot-r2", 40, "start")]);
+  assert.equal(ths[0].items.length, 3);
+  assert.equal(I.msgReplyTo(ths[0], new Set(["dev-7-dot-r2"])), "dev-7-dot-r2");
+  assert.equal(I.reportMd("브랜치: feature/7\n인수인계:\n/x/y.md\nPR: https://github.com/o/r/pull/1"), "- **브랜치** feature/7\n- **인수인계**\n  - /x/y.md\n- **PR** https://github.com/o/r/pull/1");
+});

@@ -91,11 +91,11 @@ test("hostPoll: keeps the copies, asks a redraw only when what a draw shows chan
 
 test("workChipText: names who works (two at most), plain chip when none is known", () => {
   const f = new Function(`${SRC.slice(SRC.indexOf("function workChipText("), SRC.indexOf("\n}\n", SRC.indexOf("function workChipText(")) + 2)}\nreturn workChipText;`)();
-  assert.equal(f(["채팅 사이드바"]), "⚙️ 채팅 사이드바 작업 중");
-  assert.equal(f(["가", "나", "가"]), "⚙️ 가, 나 작업 중");
-  assert.equal(f(["가", "나", "다", "라"]), "⚙️ 가, 나 외 2명 작업 중");
-  assert.equal(f(["", null]), "⚙️ 작업 중");
-  assert.equal(f(undefined), "⚙️ 작업 중");
+  assert.equal(f(["채팅 사이드바"]), "🔄 채팅 사이드바 진행 중");
+  assert.equal(f(["가", "나", "가"]), "🔄 가, 나 진행 중");
+  assert.equal(f(["가", "나", "다", "라"]), "🔄 가, 나 외 2명 진행 중");
+  assert.equal(f(["", null]), "🔄 진행 중");
+  assert.equal(f(undefined), "🔄 진행 중");
 });
 
 test("workWho: a leader by its leaderName (the @ menu name), the PO through soloWords", () => {
