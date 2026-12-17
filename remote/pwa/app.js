@@ -232,13 +232,11 @@ function derive(d = A) {
     const L = leader(name), po = gone.has(d.meta.hubOf?.[name]) ? "" : room(d.meta.hubOf?.[name]);
     if (po && !L.chan) { const c = hubChan(po); L.chan = c.id; c.leaders.add(name); }
   }
-  // #329 like the desk (waitAnswered): a later line of the person to that leader closes its wait (확인 완료, a choice, any chat line;
-  // from this phone, the desk, or handed over by the 코디네이터). A failed send is no answer. A newer report waits again.
+  // #329/#377 like the desk (waitAnswered): a later button answer from this phone (확인 완료, a choice) closes the leader's wait; a chat line does not.
+  // A failed send is no answer. A newer report waits again.
   const toAt = new Map(), mark = (n, at) => { if (n && at > (toAt.get(n) ?? 0)) toAt.set(n, at); };
-  for (const m of d.mine) if (!m.failed && m.status?.startsWith("전달")) mark(m.key.startsWith("ag:") ? m.key.slice(3) : m.to?.direct ? m.to.agent : "", m.at);
-  for (const x of d.deskmine ?? []) if (x.status === "sent") mark(x.to, x.ms);
-  for (const r of d.recs) if (r.file === "po" && r.kind === "fwd") mark(r.to, r.at);
-  // the card itself keeps its buttons (L.ask) until the leader closes it or asks again: a chat line ends the 답 기다림 only
+  for (const m of d.mine) if (m.btn && !m.failed && m.status?.startsWith("전달")) mark(m.key.startsWith("ag:") ? m.key.slice(3) : m.to?.direct ? m.to.agent : "", m.at);
+  // the card itself keeps its buttons (L.ask) until the leader closes it or asks again: a button answer ends the 답 기다림 only
   for (const L of leaders.values()) { L.ask = L.open; if (L.open && (toAt.get(L.name) ?? 0) > L.open.at) L.open = null; }
   for (const c of channels.values()) for (const n of c.leaders) { const r = leaders.get(n)?.last; if (r && (!c.last || r.at > c.last.at)) c.last = r; }
   const ans = new Map(), hcSays = new Map(), placed = new Set(), hcPlaced = new Set(); // hcPlaced: says shown in a leader's thread
@@ -1641,13 +1639,13 @@ function poSayRow(D, id, s, head) {
     if (pr) wrap.append(pr);
   }
   if (!ch) return msgRow({ ...base, body: "", extra: wrap }, head);
-  const done = hub.some((x) => x.kind === "me" && !x.hc && x.at > s.at) || A.mine.some((m) => m.key === `ch:${id}` && !m.failed && m.at > s.at);
+  const done = hub.some((x) => x.kind === "me" && !x.hc && x.at > s.at && /^\d+안 선택$/.test(stripAttach(x.body).trim())) || A.mine.some((m) => m.key === `ch:${id}` && m.btn && !m.failed && m.at > s.at);
   const card = h("div", "pochoice" + (done ? " done" : ""), h("div", "pch", "결정 필요"));
   for (const o of ch.opts) {
     const rec = o.n === ch.rec;
     const b = h("button", "pco" + (rec ? " rec" : ""), h("b", "", `${o.n}안`), h("span", "t", o.text), rec ? h("span", "tag", "추천") : null);
     b.disabled = done;
-    if (!done) b.onclick = () => send({ hub: c?.hub ?? id, key: `ch:${id}` }, `${o.n}안 선택`, []);
+    if (!done) b.onclick = () => send({ hub: c?.hub ?? id, key: `ch:${id}`, btn: true }, `${o.n}안 선택`, []);
     card.append(b);
   }
   if (ch.rec && ch.why) card.append(h("div", "why", `추천 이유: ${ch.why}`));
@@ -2204,7 +2202,7 @@ $("form").onsubmit = (e) => {
   send(target, text.value, S.files.splice(0));
 };
 text.addEventListener("keydown", (e) => { if (e.key === "Enter" && (e.metaKey || e.ctrlKey)) $("form").requestSubmit(); });
-const sendText = (target, t) => send({ ...target, key: `ag:${target.agent}` }, t, []);
+const sendText = (target, t) => send({ ...target, key: `ag:${target.agent}`, btn: true }, t, []);
 
 async function send(target, raw, files) {
   const t = String(raw ?? "").trim();
@@ -2212,7 +2210,7 @@ async function send(target, raw, files) {
   const d = A; // the message belongs to the desktop on screen now, even if the person switches while it uploads
   if (!(d.linked && d.desk)) { toast("데스크톱이 연결돼 있지 않습니다"); S.files = files; renderTray(); return; }
   const thumbs = await Promise.all(files.map((x) => (x.url ? thumbOf(x.url) : null)));
-  const m = { id: randomId(6), key: target.key, ...(target.thread ? { thread: target.thread } : {}), to: target.hub ? { hub: target.hub, ...(target.quote ? { quote: target.quote } : {}) } : { agent: target.agent, ...(target.direct ? { direct: true, chan: target.chan } : {}) }, text: t, at: Date.now(), status: files.length ? "올리는 중" : "보내는 중",
+  const m = { id: randomId(6), key: target.key, ...(target.btn ? { btn: true } : {}), ...(target.thread ? { thread: target.thread } : {}), to: target.hub ? { hub: target.hub, ...(target.quote ? { quote: target.quote } : {}) } : { agent: target.agent, ...(target.direct ? { direct: true, chan: target.chan } : {}) }, text: t, at: Date.now(), status: files.length ? "올리는 중" : "보내는 중",
     files: files.map((x, i) => ({ name: x.f.name, image: Boolean(x.url), ...(thumbs[i] ? { thumb: thumbs[i] } : {}) })) };
   d.mine.push(m);
   const here = target.thread ? S.view.type === "pthread" && S.view.root === target.thread : target.key === viewKey(S.view);

@@ -102,3 +102,17 @@ test("#377: a chat line to the leader does not answer the card; a button answer 
   assert.equal(I.waitAnswered("lead-a", ms(1), chat), false);
   assert.equal(I.waitAnswered("lead-a", ms(1), [desk("lead-a", 5, { kind: "choice" })]), true);
 });
+
+test("#377: the coordinator card is live until a button answer; its button sends kind choice (a legacy 'N안 선택' chat record still counts)", () => {
+  const main = require("node:fs").readFileSync(require("node:path").join(__dirname, "../mods/inbox/main.js"), "utf8");
+  assert.match(main, /po: v\.pick, kind: "choice" \}/);
+  assert.match(main, /> ms && \(buttonAnswer\(x\) \|\| \/\^\\d\+안 선택\$\/\.test\(/);
+});
+
+test("#377 phone: leader card and coordinator card only count button answers (btn)", () => {
+  const app = require("node:fs").readFileSync(require("node:path").join(__dirname, "../../remote/pwa/app.js"), "utf8");
+  assert.match(app, /for \(const m of d\.mine\) if \(m\.btn && /);
+  assert.doesNotMatch(app, /mark\(x\.to, x\.ms\)|r\.kind === "fwd"\) mark/);
+  assert.match(app, /m\.key === `ch:\$\{id\}` && m\.btn/);
+  assert.match(app, /key: `ag:\$\{target\.agent\}`, btn: true/);
+});
