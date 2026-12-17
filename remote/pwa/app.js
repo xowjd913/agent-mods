@@ -8,6 +8,9 @@ import { pairSays, reactModel, workLabel, stepLine, subLine, untag, mentionOf, m
   prRefs, prChipLabel, prPart, prStateLabel, mergeLabel, prChecksText, diffRows, canMerge, mergeAsk } from "./chat.js";
 import { initSched } from "./sched.js";
 
+// The build the phone runs: the same name as sw.js CACHE (a test keeps them equal), shown in the desktop sheet.
+const APP_VERSION = "herdr-remote-v63";
+
 // ---- small helpers ----------------------------------------------------------------------------------------------------------
 const $ = (id) => document.getElementById(id);
 const h = (tag, cls, ...kids) => {
@@ -1242,6 +1245,7 @@ function deskSheet() {
     sh.append(b);
   }
   sh.append(item(h("span", "drow add", h("span", "plus", "＋"), h("span", "nm", "데스크톱 추가")), addSheet));
+  sh.append(h("div", "hint", `앱 버전 ${APP_VERSION.replace(/^herdr-remote-/, "")}`));
 }
 // 워커 tab: every leader of this desktop, newest first; the closed ones under 지난 스레드.
 function leadersView(D) {
@@ -2298,6 +2302,8 @@ const lastTs = (d) => (d.recs.length ? d.recs.at(-1).at - 60e3 : 0);
 // (rebuilding a conversation for another desktop's news would drop the person's picks in it).
 function touch(d) { if (d === A) render(); else appBadge(); }
 
+// {name: value} from the bridge with string keys and values that pass `re` (at most 200).
+const cleanMap = (o, re) => (o && typeof o === "object" ? Object.fromEntries(Object.entries(o).filter(([k, v]) => typeof k === "string" && k.length <= 64 && typeof v === "string" && re.test(v)).slice(0, 200)) : {});
 function onDesk(d, m) {
   if (m?.t === "rec") { if (addRecs(d, [m])) touch(d); }
   else if (m?.t === "recs") { if (addRecs(d, Array.isArray(m.list) ? m.list : [])) touch(d); }
@@ -2306,7 +2312,12 @@ function onDesk(d, m) {
       names: m.names && typeof m.names === "object" ? Object.fromEntries(Object.entries(m.names).filter(([, v]) => typeof v === "string").map(([k, v]) => [k, v.slice(0, 40)])) : {},
       mute: cleanMute(m.mute), loud: cleanMute(m.loud), archived: Array.isArray(m.archived) ? m.archived.filter((x) => x && typeof x.id === "string" && typeof x.name === "string").slice(0, 200).map((x) => ({ id: x.id.slice(0, 64), name: x.name.slice(0, 60) })) : [],
       templates: Array.isArray(m.templates) ? m.templates.filter((x) => x && typeof x.name === "string" && /^[^\s@]{1,64}$/.test(x.name)).slice(0, 100).map((x) => ({ name: x.name, sub: String(x.sub ?? "").slice(0, 60) })) : [],
-      slash: Array.isArray(m.slash) ? m.slash.filter((x) => x && typeof x.name === "string" && /^[^\s/]{1,64}$/.test(x.name)).slice(0, 300).map((x) => ({ name: x.name, desc: String(x.desc ?? "").slice(0, 60) })) : [] };
+      slash: Array.isArray(m.slash) ? m.slash.filter((x) => x && typeof x.name === "string" && /^[^\s/]{1,64}$/.test(x.name)).slice(0, 300).map((x) => ({ name: x.name, desc: String(x.desc ?? "").slice(0, 60) })) : [],
+      // every field the phone reads must be copied here: one left out is dropped before derive() sees it (gone, preset, ... were, and did nothing)
+      gone: Array.isArray(m.gone) ? m.gone.filter((x) => typeof x === "string" && /^[a-z0-9-]{1,40}$/.test(x)).slice(0, 200) : [],
+      preset: typeof m.preset === "string" ? m.preset.slice(0, 20) : "", strip: typeof m.strip === "string" ? m.strip.slice(0, 80) : "",
+      answerLine: typeof m.answerLine === "string" ? m.answerLine.slice(0, 300) : "",
+      hubOf: cleanMap(m.hubOf, /^[a-z0-9-]{1,40}$/), repos: cleanMap(m.repos, /^[\w.-]+\/[\w.-]+$/) };
     // newer bridges may send the Mac's name; older ones do not, and the default "데스크톱 N" is used
     const host = typeof m.host === "string" ? m.host.trim().replace(/\.local$/i, "").slice(0, 40) : "";
     if (host) d.meta.host = host;
@@ -2631,7 +2642,10 @@ else {
   swKeys();
 }
 if ("serviceWorker" in navigator) {
-  navigator.serviceWorker.register("sw.js").catch(() => {});
+  navigator.serviceWorker.register("sw.js").then((g) => g.update?.()).catch(() => {});
+  // a new service worker took over (skipWaiting + clients.claim): reload once so this page runs the new app.js, not the one it started with
+  let swReload = false;
+  navigator.serviceWorker.addEventListener("controllerchange", () => { if (!swReload && navigator.serviceWorker.controller) { swReload = true; location.reload(); } });
   navigator.serviceWorker.addEventListener("message", (e) => { if (e.data?.t === "open") openFrom(e.data); });
   navigator.serviceWorker.startMessages?.();
 }
