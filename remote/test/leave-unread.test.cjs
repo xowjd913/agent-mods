@@ -38,8 +38,17 @@ test("hiddenLeads keeps a deleted channel's session that still works or waits on
   const { hiddenLeads } = await chat_();
   const recs = [lead("lead-wait", "old", { kind: "decision" }), lead("lead-run", "old"), lead("lead-done", "old", { kind: "verify" }), lead("lead-done", "old", { kind: "answered", at: T0 + 1 }),
     lead("lead-left", "main", { kind: "decision" })];
-  const hide = hiddenLeads(recs, { gone: new Set(["old"]), roster: { "lead-run": "working", "lead-done": "idle" }, left: ["lead-left", "lead-gone"] });
+  const hide = hiddenLeads(recs, { gone: new Set(["old"]), roster: { "lead-wait": "idle", "lead-run": "working", "lead-done": "idle", "lead-left": "idle" }, left: ["lead-left", "lead-gone"] });
   assert.deepEqual([...hide].sort(), ["lead-done", "lead-gone"]);
+});
+
+test("hiddenLeads hides a closed session of a deleted channel even with an old decision never marked answered (answered in words)", async () => {
+  const { hiddenLeads } = await chat_();
+  const DAY = 86400e3;
+  const recs = [lead("lead-old1", "old", { kind: "decision", at: T0 - 20 * DAY }), lead("lead-old1", "old", { kind: "done", at: T0 - 19 * DAY }),
+    lead("lead-old2", "old", { kind: "verify", at: T0 - 10 * DAY }), lead("lead-live", "old", { kind: "decision", at: T0 - DAY })];
+  const hide = hiddenLeads(recs, { gone: new Set(["old"]), roster: { "lead-live": "idle" } });
+  assert.deepEqual([...hide].sort(), ["lead-old1", "lead-old2"]);
 });
 
 test("the bridge reads the meta again once the desk's answers change (not on its first look)", () => {

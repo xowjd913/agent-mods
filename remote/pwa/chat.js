@@ -472,7 +472,8 @@ export function firstUnread(items, since) {
 }
 // #420/#421 the leaders the phone leaves out of its lists and unread counts: the ones left (`left`: their log is in the desk's archive) and the ones whose
 // records name only deleted channels' rooms (`gone`), as the desk hides that room. `live` = channel ids; `hubOf` = {leader: room} of the live sessions.
-// One still working (`roster` {leader: status}) or waiting on an answer (an open decision/verify in `recs`) always stays in sight.
+// A live session (`roster` {leader: status}) stays in sight while it works or waits on an answer (an open decision/verify in `recs`); a closed one's old
+// decision does not count (one answered in words leaves no answered line).
 export function hiddenLeads(recs, { left = [], gone = new Set(), live = new Set(), hubOf = {}, roster = {} } = {}) {
   const out = new Set(left), placed = new Set(), lost = new Set(), open = new Map();
   for (const r of recs ?? []) {
@@ -484,7 +485,7 @@ export function hiddenLeads(recs, { left = [], gone = new Set(), live = new Set(
   }
   for (const [name, po] of Object.entries(hubOf ?? {})) if (po) (gone.has(po) ? lost : placed).add(name);
   for (const n of lost) if (!placed.has(n)) out.add(n);
-  for (const n of out) if (open.get(n) || isBusy(roster?.[n])) out.delete(n);
+  for (const n of out) if (Object.hasOwn(roster ?? {}, n) && (open.get(n) || isBusy(roster[n]))) out.delete(n);
   return out;
 }
 // The activity feed's filter chips. Items: {kind, po (a 코디네이터 line), open (still waits), unread}.
