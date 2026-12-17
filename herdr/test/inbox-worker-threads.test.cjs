@@ -61,3 +61,19 @@ test("같은 워커 이름이 새 작업으로 다시 시작하면 제목과 ori
   assert.equal(th.task, "#9 새 작업");
   assert.equal(th.origin, msg2);
 }));
+
+const meMsg = (ms, text) => ({ key: `me|${ms}|${text}`, who: "me", id: `${ms}-`, ms, at: ms, text, to: "", kind: "chat", status: "sent" });
+
+test("다른 워커를 시작시킨 메시지는 교체 워커의 origin 이 되지 않는다", () => asCoordinator(() => {
+  const m2 = meMsg(100, "둘째 일");
+  const ths = I.msgThreads([msg, start("dev-1", 20, "#1 하나"), m2, start("dev-2", 110, "#2 둘"), start("dev-1-r2", 120, "#1 하나 이어서")]);
+  assert.equal(ths.find((t) => t.key === "lead:dev-1").origin, msg);
+  assert.equal(ths.find((t) => t.key === "lead:dev-2").origin, m2);
+}));
+
+test("코디네이터가 직접 답한 질문은 워커가 다시 시작해도 origin 이 되지 않는다", () => asCoordinator(() => {
+  const q = meMsg(100, "지금 몇 시야");
+  const answer = { key: "po|105", who: "po", ms: 105, ts: "105", text: "세 시입니다", ans: q.key };
+  const ths = I.msgThreads([msg, start("dev-1", 20, "#1 하나"), done("dev-1", 30), q, answer, start("dev-1", 200, "#1 하나 다시")]);
+  assert.equal(ths.find((t) => t.key === "lead:dev-1").origin, msg);
+}));

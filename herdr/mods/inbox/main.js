@@ -3554,6 +3554,8 @@ function msgThreads(entries, chatLines = [], seen = {}) {
   const homeOf = new Map(); // #259: entry key of the person's line -> the thread it was placed in (a 코디네이터 reply with `ans` follows it)
   const poAt = []; // #324: [{e, th}] each 코디네이터 line so far and the thread it went to (a phone reply quoting one goes there)
   const spoke = new Map(); // leader -> ms of its newest line
+  const hubTaken = new Map(); // #382: 코디네이터 model: message key -> who took it (workers routed from it, "po" when the 코디네이터 answered it itself)
+  const take = (key, who) => { const w = hubTaken.get(key); if (w) w.add(who); else hubTaken.set(key, new Set([who])); };
   const make = (key, kind, root, lead, ms) => { const th = { key, kind, root, lead, ms: Number(ms) || 0, items: [], targets: [] }; byKey.set(key, th); order.push(th); return th; };
   // #270: the thread a leader was handed on purpose (a fwd, an @leader, a reply in its thread) -> a 코디네이터 line that only names the leader elsewhere
   // ("`lead-x`는 작업 중입니다") does not move it; a line that moves it another way (openBy no longer that thread) ends the hold.
@@ -3635,7 +3637,7 @@ function msgThreads(entries, chatLines = [], seen = {}) {
       // #322: a 코디네이터 line with no home starts its own thread; openBy "po" is not moved there (a later line of the 코디네이터 with no home starts its own too).
       const own0 = (x) => { const r = make(rootKeyOf(x), "m", x, "", x.ms); r.items.push(x); homeOf.set(x.key, r.key); poAt.push({ e: x, th: r }); };
       // The coordinator model: the coordinator answers in the channel only (each reply is a channel message); a thread is for the worker that owns it.
-      if (NAMES.preset === "coordinator") { own0(e); continue; }
+      if (NAMES.preset === "coordinator") { const h = e.ans ? byKey.get(homeOf.get(String(e.ans))) : null; if (h) take(h.key, "po"); own0(e); continue; }
       if (e.hcFrom && !e.ans) { const h = !e.hcAnon && leads.has(e.hcFrom) ? byKey.get(openBy.get(e.hcFrom)) ?? byKey.get(lastRoot.get(e.hcFrom)) : null; if (h) { h.items.push(e); poAt.push({ e, th: h }); } else own0(e); continue; }
       const own = e.ans ? byKey.get(homeOf.get(String(e.ans))) : null;
       const ob = e.about ? byKey.get(openBy.get(e.about)) : null, lr = e.about ? byKey.get(lastRoot.get(e.about)) : null;
@@ -3659,12 +3661,13 @@ function msgThreads(entries, chatLines = [], seen = {}) {
     if (!th && /-r\d+$/.test(lead)) { const b = lead.replace(/-r\d+$/, ""), h = byKey.get(openBy.get(b)) ?? byKey.get(lastRoot.get(b)); if (h) { th = h; openBy.set(lead, h.key); } } // a replacement worker carries on in its predecessor's thread
     if (!th && hub && !e.anon && hub.ms <= (Number(e.ms) || 0) && ((Number(e.ms) || 0) - hub.ms <= HUB_ROUTE_MS || (NAMES.preset === "coordinator" && e.it?.kind === "start")) && !((spoke.get(lead) ?? -1) >= hub.ms)) { // routed by the 코디네이터
       // #382: the coordinator model gives each worker its own thread; the message it was routed from stays as that thread's start (origin).
-      if (NAMES.preset === "coordinator") { th = byKey.get(`lead:${lead}`) ?? make(`lead:${lead}`, "lead", null, lead, e.ms); if (hub.root?.who === "me") th.origin = hub.root; openBy.set(lead, th.key); }
+      if (NAMES.preset === "coordinator") { th = byKey.get(`lead:${lead}`) ?? make(`lead:${lead}`, "lead", null, lead, e.ms); if (hub.root?.who === "me") th.origin = hub.root; take(hub.key, lead); openBy.set(lead, th.key); }
       else { th = hub; openBy.set(lead, hub.key); }
     }
     if (!th) th = byKey.get(`lead:${lead}`) ?? make(`lead:${lead}`, "lead", null, lead, e.ms);
     th = reportHome(e, lead, th) ?? th;
-    if (NAMES.preset === "coordinator" && th.kind === "lead" && e.it?.kind === "start" && hub?.root?.who === "me" && hub.ms <= (Number(e.ms) || 0) && hub.ms > (th.origin?.ms ?? -1)) th.origin = hub.root; // #382: a restart for a newer message
+    // #382: a restart (a start line in a worker thread) moves its origin to the newest message only when that message was not taken by another worker or answered by the 코디네이터, and the worker had not spoken since it
+    if (NAMES.preset === "coordinator" && th.kind === "lead" && e.it?.kind === "start" && hub?.root?.who === "me" && !e.anon && hub.ms <= (Number(e.ms) || 0) && hub.ms > (th.origin?.ms ?? -1) && !((spoke.get(lead) ?? -1) >= hub.ms) && [...(hubTaken.get(hub.key) ?? [])].every((w) => w === lead)) { th.origin = hub.root; take(hub.key, lead); }
     th.items.push(e);
     if (!e.wait) spoke.set(lead, Number(e.ms) || 0);
     lastRoot.set(lead, th.key);
