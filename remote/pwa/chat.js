@@ -661,6 +661,8 @@ export function workerCard(body) {
   return { kind, line: line.length > 120 ? `${line.slice(0, 120)}…` : line, link: url };
 }
 // A coordinator line asking the person to pick: one group of 2..3 "N안:" lines (the desk's poDecision). -> { intro, opts: [{n, text}], rec, why } | null
+// #422 like the desk (inbox.cjs choicePressed): the coordinator's "N안" card closes only when one of its buttons was pressed later; `lines` = [{at, text, btn}]
+export const choicePressed = (lines, at) => lines.some((x) => x.at > at && (x.btn || /^\d+안 선택$/.test(String(x.text ?? "").trim())));
 export function poChoices(body) {
   const lines = String(body ?? "").split(/\r?\n/), opts = [], intro = [];
   let rec = 0, why = "";
