@@ -118,8 +118,7 @@ const gitTop = (cwd) => {
 // `repo` = its repository's main folder ("" = not a repository: the folder itself), `terms` = the live terminals [{address, cwd, labels}],
 // `repoOf` = a terminal folder -> its repository's main folder, `names` = {labelRole, hubRole, hubIdLabel}, `valid` = a hub id test,
 // `channels` = channels.json's records (tombstones too). A hub with a `channel` label is a channel's mediator: never taken over nor cleared.
-// With no older coordinator, the folder's own room (base, base-2, ...) whose channel is not deleted and has no running hub is taken again; a new id skips
-// every channel's id and po, so a deleted channel's room is never taken again (#411).
+// With no live older coordinator (not a handoff) a fresh id is picked that skips every channel's id and po (deleted ones too) and every running hub id (#437).
 function coordinatorPlan({ me, cwd, repo, terms, repoOf, names, valid, channels = [] }) {
   const home = repo || cwd;
   const hubs = (terms ?? []).filter((t) => t && t.address !== me && String(t.labels?.[names.labelRole] ?? "").toLowerCase() === names.hubRole.toLowerCase());
@@ -133,8 +132,6 @@ function coordinatorPlan({ me, cwd, repo, terms, repoOf, names, valid, channels 
   const base = repoId(path.basename(home)) || "coordinator";
   const nth = (n) => (n < 2 ? base : `${base.slice(0, ID_MAX - String(n).length - 1).replace(/-+$/, "")}-${n}`);
   const ids = Array.from({ length: 99 }, (_, i) => nth(i + 1)).filter(valid);
-  const kept = ids.find((id) => !running.has(id) && (channels ?? []).some((c) => c && !c.deleted && c.po === id));
-  if (kept) return { id: kept, channel: "", old };
   const id = ids.find((x) => !taken.has(x)) ?? "";
   return { id, channel: "", old };
 }
