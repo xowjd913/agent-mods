@@ -37,7 +37,7 @@ function hcFrom(text) {
 function workerReport(text, { unwrap, isAgent, lookup = () => "" }) {
   let from = hcFrom(text);
   if (!from) {
-    const b = /^\s*\[([A-Za-z0-9][A-Za-z0-9._-]{0,63})\]/.exec(String(text ?? ""));
+    const b = /^\s*\[([A-Za-z0-9][A-Za-z0-9._-]{0,63})\]/.exec(String(unwrap(text) ?? "")); // a long send comes inside <pasted_content>
     const terminal = b && isAgent(b[1]) ? String(lookup(b[1]) ?? "") : "";
     if (terminal) from = { terminal, name: b[1], bare: true };
   }

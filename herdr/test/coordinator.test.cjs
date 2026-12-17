@@ -149,3 +149,10 @@ test("po-hook: a bare worker report is wrapped in the coordinator's file and sti
     assert.equal(s.terminal, "t1p5");
   } finally { if (prev === undefined) delete process.env.HERDR_INBOX_DIR; else process.env.HERDR_INBOX_DIR = prev; I.setNames(null); }
 });
+
+test("workerReport: a bare long report inside <pasted_content> still counts", () => {
+  const opt = { unwrap: I.unwrapTags, isAgent: (n) => /^dev-/.test(n), lookup: (n) => (n === "dev-0-x" ? "t1p5" : "") };
+  const r = C.workerReport('<pasted_content id="2fb7">\n[dev-0-x] 완료\nPR: https://github.com/o/r/pull/1\n</pasted_content>', opt);
+  assert.equal(r?.kind, "done");
+  assert.equal(r.link, "https://github.com/o/r/pull/1");
+});
