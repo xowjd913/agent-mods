@@ -7664,6 +7664,11 @@ export default class Inbox extends View {
       });
       return;
     }
+    if (o.kind === "ch-stop") {
+      if (!ch.po || !channelStat(ch, tabs).live) return fin("실행 중인 코디네이터가 없습니다", true);
+      const [text, bad] = this.stopCoordinator(ch, terms);
+      return fin(text.replace(/^# /, ""), bad);
+    }
     if (o.kind === "ch-del") {
       if (channelStat(ch, tabs).live) return fin("실행 중인 코디네이터가 연결돼 있어 지울 수 없습니다. 코디네이터를 끝낸 뒤 지우세요", true);
       const sd = this.chSeed(ch);
@@ -10335,12 +10340,17 @@ export default class Inbox extends View {
   chStop(ch, v, c) {
     if (this.chMenuArm !== ch.id) { this.chMenuArm = ch.id; this.chMenu = { id: ch.id, stopAsk: ch.id }; c.notify(); return; }
     this.chMenuArm = null;
-    const addr = poList(v.terms ?? []).find((x) => x.id === ch.po)?.address;
+    const [text, bad] = this.stopCoordinator(ch, v.terms ?? []);
+    this.say(text, bad);
+    c.notify();
+  }
+  // Shared by the desk menu and the phone's ch-stop: closes the coordinator's pane; returns [text, bad].
+  stopCoordinator(ch, terms) {
+    const addr = poList(terms).find((x) => x.id === ch.po)?.address;
     let pane = "";
     try { pane = (panes() ?? []).find((p) => p.terminal === addr)?.pane ?? ""; } catch {}
-    if (!addr || !pane) { this.say("코디네이터 터미널을 찾지 못했습니다. 터미널 모드에서 그 창을 직접 닫아 주세요", true); c.notify(); return; }
-    try { run("pane.close", { pane }); this.say(`# ${ch.name}의 코디네이터를 껐습니다. 이제 삭제할 수 있습니다`); } catch (e) { this.say(`코디네이터를 끄지 못했습니다: ${cutHead(String(e?.message ?? e), 120)}`, true); }
-    c.notify();
+    if (!addr || !pane) return ["코디네이터 터미널을 찾지 못했습니다. 터미널 모드에서 그 창을 직접 닫아 주세요", true];
+    try { run("pane.close", { pane }); return [`# ${ch.name}의 코디네이터를 껐습니다. 이제 삭제할 수 있습니다`, false]; } catch (e) { return [`코디네이터를 끄지 못했습니다: ${cutHead(String(e?.message ?? e), 120)}`, true]; }
   }
   // The small menu drawn under the row (inside the sidebar, not an overlay): 편집 / 보관 (꺼내기) / 삭제. A click outside it closes it.
   chMenuView(t, v, ch, st) {
