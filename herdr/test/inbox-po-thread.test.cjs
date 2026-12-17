@@ -73,6 +73,6 @@ test("poReplyLine: the context line only for a reply to the 코디네이터 in a
 test("main.js sends the context line and draws the reply link (#322)", () => {
   const src = fs.readFileSync(path.join(__dirname, "../mods/inbox/main.js"), "utf8");
   assert.match(src, /const line = \[poReplyLine\(mt \? \(v\.roots \?\? \[\]\)\.find\(\(x\) => x\.key === th0\) : null, p\.text, p\.to\[0\] \?\? ""\), \.\.\.att\.lines\]/);
-  assert.match(src, /const poRoot = th\?\.root\?\.who === "po";/);
+  assert.match(src, /const poRoot = th\?\.root\?\.who === "po" && NAMES\.preset !== "coordinator";/);
   assert.ok(src.includes('child("스레드로 답하기")'));
 });

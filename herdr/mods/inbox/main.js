@@ -7378,20 +7378,41 @@ export default class Inbox extends View {
   }
   // A panel answer: the answer line goes through deliver(). The box is cleared and the ask marked once it reached the PO (or, when the PO had
   // no pane, once the pane opened and it was delivered).
-  // The coordinator model: a coordinator line with "N안: ..." options (2 or more, one question; "추천: N안" marks one) gets a button per option, as a worker's
-  // decision card does, while no line of the person came after it. A press sends "N안 선택" to the room's coordinator. The coordinator writes only the short
-  // lines; the app draws the buttons (no extra output tokens).
-  poChoices(t, id, e, v) {
+  // The coordinator model: a coordinator line with "N안: ..." options (2 or more, one question; "추천: N안 (이유)" marks one) is drawn as a decision card:
+  // the lines before the question, the question as its header, one row per option (the recommended one highlighted with its reason), the lines after.
+  // While no line of the person came after it, a press on a row sends "N안 선택" to the room's coordinator. The coordinator writes only the short lines;
+  // the app draws the card (no extra output tokens). null = not such a line (the plain bubble is drawn).
+  poDecision(t, id, e, v) {
     if (NAMES.preset !== "coordinator" || !v?.pick) return null;
-    const ms = Number(e.ms) || 0;
-    if ((v.raw ?? []).some((x) => x.who === "me" && (Number(x.ms) || 0) > ms)) return null;
     const dv = decisionView(String(e.text ?? ""));
     const g = dv?.groups?.length === 1 ? dv.groups[0] : null;
     if (!g || (g.options ?? []).length < 2) return null;
-    return h_flex().id(`po-opts-${id}`).gap(6).pt(4).flex_wrap().children(g.options.map((o) => {
-      const rec = o.recommended || g.recommended === o.n;
-      return this.button(t, `po-opt-${id}-${o.n}`, `${o.n}안 선택${rec ? " (추천)" : ""}`, (c) => this.poChoice(v, `${o.n}안 선택`, c), { primary: rec, tip: String(o.text ?? "") });
-    }));
+    const ms = Number(e.ms) || 0;
+    const live = !(v.raw ?? []).some((x) => x.who === "me" && (Number(x.ms) || 0) > ms);
+    const accent = t.working;
+    const rec = (o) => Boolean(o.recommended) || g.recommended === o.n;
+    const row = (o) => {
+      const on = rec(o);
+      let el = h_flex().id(`po-opt-${id}-${o.n}`).min_w(0).gap(8).items_start().px(10).py(7).rounded(6)
+        .bg(on ? accent + "1a" : t.background).border(1).border_color(on ? accent + "88" : t.border)
+        .child(div().flex_none().px(7).h(fz(18)).rounded(5).flex().items_center().text_size(fz(11)).font_semibold().bg(on ? accent + "33" : t.hover).text_color(on ? accent : t.muted).child(`${o.n}안`))
+        .child(v_flex().flex_1().min_w(0).gap(2)
+          .child(div().min_w(0).text_size(fz(12.5)).text_color(t.foreground).child(mdPlain(o.text)))
+          .children(String(o.detail || "").split("\n").filter(Boolean).map((d, di) => div().id(`po-opt-${id}-${o.n}-d${di}`).min_w(0).text_size(fz(11.5)).text_color(t.muted).child(mdPlain(d))))
+          .when(on && Boolean(g.reason), (x) => x.child(div().min_w(0).text_size(fz(11.5)).text_color(accent).child(`추천 이유: ${mdPlain(g.reason)}`))))
+        .when(on, (x) => x.child(this.tag(t, "추천", "working")));
+      if (!live) return el.opacity(0.7);
+      return el.cursor_pointer().on_mouse_down("left", stop).hover((x) => x.bg(accent + "26")).tooltip(`누르면 "${o.n}안 선택"을 코디네이터에 보냅니다`)
+        .on_click((_e, c) => this.poChoice(v, `${o.n}안 선택`, c));
+    };
+    const intro = String(dv.intro ?? "").trim(), q = String(g.question ?? "").trim(), rest = String(g.rest ?? "").trim();
+    return v_flex().id(`po-dec-${id}`).min_w(0).gap(6)
+      .when(Boolean(intro), (el) => el.child(div().min_w(0).text_size(fz(12.5)).text_color(t.foreground).child(this.mdFolded(`${id}-intro`, intro, t))))
+      .child(v_flex().min_w(0).gap(6).p(10).rounded(8).bg(t.raised).border(1).border_color(t.border)
+        .when(Boolean(q), (el) => el.child(div().min_w(0).text_size(fz(12.5)).font_semibold().text_color(t.foreground).child(mdPlain(q))))
+        .children(g.options.map(row))
+        .when(!live, (el) => el.child(div().text_size(fz(11)).text_color(t.dim).child("답한 질문입니다"))))
+      .when(Boolean(rest), (el) => el.child(div().min_w(0).text_size(fz(12)).text_color(t.muted).child(this.mdFolded(`${id}-rest`, rest, t))));
   }
   poChoice(v, text, c) {
     const tgt = chatTarget(this.liveTerms(), [], v.pick);
@@ -10831,7 +10852,7 @@ export default class Inbox extends View {
     if (shown && st === "work") chip = null;
     const actEl = () => div().id(`rm-act-${id}`).min_w(0).truncate().text_size(fz(11)).text_color(t.dim).tooltip(act).on_hover(this.hoverDiag("act")).child(act); // #255: the whole line on hover (it is cut to the width)
     const drafted = threadDraftKept(this.roomDrafts, this.draftRoom, v?.pick, th?.key); // #277: an unsent reply waits in this thread
-    const poRoot = th?.root?.who === "po"; // #322: a thread a 코디네이터 line started: "스레드로 답하기" until it has a reply
+    const poRoot = th?.root?.who === "po" && NAMES.preset !== "coordinator"; // #322: a thread a 코디네이터 line started: "스레드로 답하기" until it has a reply (the coordinator model answers in the main input)
     if (!chip && !n && !act && !drafted && !poRoot) return div().id(`rm-${id}`).flex_none();
     const line = h_flex().id(`rm-${id}`).min_w(0).px(6).py(3).gap(6).items_center().rounded(6).cursor_pointer().on_mouse_down("left", stop)
       .hover((x) => x.bg(t.hover)).on_click((_e, c) => this.jumpToCard(th, c)).tooltip(poRoot ? "눌러서 이 코디네이터 말에 스레드로 답하기" : "눌러서 이 메시지의 스레드 열기")
@@ -11062,8 +11083,7 @@ export default class Inbox extends View {
           .child(div().text_size(fz(12)).font_semibold().text_color(t.working).child("코디네이터"))
           .when(Boolean(e.ms), (x) => x.child(this.headTime(t, e.ms)))
           .when(Boolean(e.to), (x) => x.child(div().min_w(0).truncate().text_size(fz(10.5)).text_color(t.dim).child(`→ ${shortName(e.to)}`)))))
-        .child(div().min_w(0).text_size(fz(12.5)).text_color(t.foreground).child(this.mdFolded(id, e.text, t)))
-        .when(Boolean(this.poChoices(t, id, e, v)), (el) => el.child(this.poChoices(t, id, e, v)))
+        .child(this.poDecision(t, id, e, v) ?? div().min_w(0).text_size(fz(12.5)).text_color(t.foreground).child(this.mdFolded(id, e.text, t)))
         .when(Boolean(rxb), (el) => el.child(rxb));
       return this.flatRow(t, `po-${id}`, top, e.head, this.msgAvatar(t, t.working, "코"), col, this.sideTools(t, id, e.text, e.head ? 0 : e.ms, "", e), e);
     }
