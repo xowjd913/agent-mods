@@ -29,7 +29,7 @@ test("parsePoLines: sid is kept on say and me lines, and absent when the file li
   assert.equal("sid" in out[2], false);
 });
 
-test("sessionBreaks: a different non-empty sid marks a break; no sid, the first sid and the same sid never do", () => {
+test("sessionBreaks: the first line of each new sid marks a break; no sid, the first sid, the same sid and a seen sid never do", () => {
   assert.deepEqual(I.sessionBreaks([]), []);
   assert.deepEqual(I.sessionBreaks(undefined), []);
   assert.deepEqual(I.sessionBreaks([line(1, "a"), line(2, "a")]), []);
@@ -39,6 +39,11 @@ test("sessionBreaks: a different non-empty sid marks a break; no sid, the first 
   assert.equal(I.sessionBreaks([line(1, "a"), line(2), line(3, "b")]).length, 1); // a line without sid does not reset the last one
   assert.equal(I.sessionBreaks([line(1), line(2, "a")]).length, 0); // the first sid ever is not a break
   assert.equal(I.sessionBreaks([line(1, "a"), line(2, ""), line(3, 5), line(4, "a")]).length, 0);
+});
+
+test("sessionBreaks: two sessions writing alternately break once per session, not on every switch (#418)", () => {
+  const b = I.sessionBreaks([line(1, "a"), line(2, "b"), line(3, "a"), line(4, "b"), line(5, "a"), line(6, "c"), line(7, "b")]);
+  assert.deepEqual(b.map((x) => [x.index, x.ms]), [[1, 2], [5, 6]]);
 });
 
 test("timeline: a session break adds one thin 'sep' divider that never counts as unread; PO_OTHER gets none", () => {
