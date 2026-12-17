@@ -1,13 +1,13 @@
 // Service worker: caches the app shell so the page opens offline (Add to Home Screen), and shows report notifications.
 // WebSockets and the relay's /vapid answer are never cached.
-const CACHE = "herdr-remote-v61";
+const CACHE = "herdr-remote-v62";
 const SHELL = ["./", "index.html", "app.js", "crypto.js", "chat.js", "sched.js", "style.css", "manifest.json", "icon.svg", "icon-180.png", "icon-192.png", "icon-512.png", "icon-maskable-512.png", "badge-96.png"];
 self.addEventListener("install", (e) => { e.waitUntil(caches.open(CACHE).then((c) => c.addAll(SHELL)).then(() => self.skipWaiting())); });
 self.addEventListener("activate", (e) => { e.waitUntil(caches.keys().then((ks) => Promise.all(ks.filter((k) => k !== CACHE).map((k) => caches.delete(k)))).then(() => self.clients.claim())); });
 self.addEventListener("fetch", (e) => {
   const u = new URL(e.request.url);
   if (e.request.method !== "GET" || u.origin !== location.origin || u.pathname.startsWith("/ws/") || u.pathname === "/vapid") return;
-  e.respondWith(fetch(e.request).then((r) => { if (r.ok) { const c = r.clone(); caches.open(CACHE).then((x) => x.put(e.request, c)); } return r; }).catch(() => caches.match(e.request)));
+  e.respondWith(fetch(e.request, { cache: "no-cache" }).then((r) => { if (r.ok) { const c = r.clone(); caches.open(CACHE).then((x) => x.put(e.request, c)); } return r; }).catch(() => caches.match(e.request)));
 });
 // A push's payload is {r: room, p: a preview the bridge sealed with the pairing key (crypto.js sealNote)}: the relay could not read it. The page keeps
 // its pairing keys in IndexedDB (herdr-push / kv / "pairs" = [{r, k}]) for this. No payload, no key that opens it: the generic text.

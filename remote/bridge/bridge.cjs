@@ -140,10 +140,17 @@ function readChannels(dir) {
   } catch { return []; }
 }
 // The rooms of channels deleted at the desk ({deleted, po} tombstones): the phone hides their records too, as the desk does while the room is off (deletedRooms).
-function readGone(dir) {
+// The desk merges the rooms of one folder into one (#192 roomAlias), so a room id that shares a deleted room's last folder (MascozPublisher's
+// "mascozpublisher" beside the deleted "publisher") is gone too; the phone still keeps any room a live channel names or whose coordinator runs.
+function readGone(dir, folders = null) {
   try {
     const raw = JSON.parse(fs.readFileSync(path.join(dir, "channels.json"), "utf8"));
-    return [...new Set((Array.isArray(raw?.channels) ? raw.channels : []).filter((c) => c?.deleted && SAFE_HUB.test(String(c.po ?? ""))).map((c) => c.po))].slice(0, 200);
+    const dead = [...new Set((Array.isArray(raw?.channels) ? raw.channels : []).filter((c) => c?.deleted && SAFE_HUB.test(String(c.po ?? ""))).map((c) => c.po))];
+    let fo = folders;
+    if (!fo) { try { fo = desk().roomFolders(dir); } catch { fo = {}; } }
+    const out = new Set(dead);
+    for (const d of dead) { const f = fo[d]; if (f) for (const [id, g] of Object.entries(fo)) if (g === f && SAFE_HUB.test(id)) out.add(id); }
+    return [...out].slice(0, 200);
   } catch { return []; }
 }
 // #324: the agent templates (agents.json, written by agents.cjs) the phone's "@" menu offers in a channel: name and its title or role only.

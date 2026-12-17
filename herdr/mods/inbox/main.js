@@ -3238,7 +3238,7 @@ function channelMenuItems(channel, o = {}) {
   const out = [{ id: "edit", label: "편집" }];
   if (channel.archived) out.push({ id: "restore", label: "꺼내기" });
   else if (!channel.po || o.canArchive) out.push({ id: "archive", label: "보관" });
-  out.push(o.live ? { id: "delete", label: "삭제", disabled: "실행 중인 코디네이터가 연결돼 있어 지울 수 없습니다. 코디네이터를 끝낸 뒤 지우세요" } : { id: "delete", label: "삭제" });
+  out.push(o.live ? { id: "delete", label: "삭제", disabled: "실행 중인 코디네이터가 연결돼 있어 지울 수 없습니다. 코디네이터를 끝낸 뒤 지우세요", hint: "코디네이터를 끈 뒤 삭제할 수 있습니다" } : { id: "delete", label: "삭제" });
   return out;
 }
 // The name a room (= the PO id `po`) shows wherever it names the channel (room header, room lists, thread head): the name of the channel whose po is that room
@@ -9960,7 +9960,9 @@ export default class Inbox extends View {
     return v_flex().id(`ch-menu-${ch.id}`).flex_none().mx(6).p(4).gap(1).rounded(8).bg(t.popover ?? t.raised).border(1).border_color(t.border).shadow_md()
       .on_mouse_down("left", stop).on_mouse_down_out((_e, c) => this.closeChMenu(c, ch.id))
       .children(items.map((it) => it.disabled
-        ? div().id(`ch-menu-${it.id}`).h(fz(28)).px(8).gap(8).rounded(6).flex().items_center().text_size(fz(12)).text_color(t.dim).opacity(0.5).tooltip(it.disabled).on_mouse_down("left", stop).child(mark(it, t.dim)).child(it.label)
+        ? v_flex().id(`ch-menu-${it.id}`).px(8).py(4).gap(1).rounded(6).tooltip(it.disabled).on_mouse_down("left", stop) // the reason stays readable: only the label is faded
+          .child(h_flex().h(fz(20)).gap(8).items_center().text_size(fz(12)).text_color(t.dim).opacity(0.5).child(mark(it, t.dim)).child(it.label))
+          .when(Boolean(it.hint), (el) => el.child(div().pl(fz(ICON_TIER.row.size) + 8).text_size(fz(10.5)).text_color(t.muted).child(it.hint)))
         : div().id(`ch-menu-${it.id}`).h(fz(28)).px(8).gap(8).rounded(6).flex().items_center().cursor_pointer().text_size(fz(12)).text_color(it.id === "delete" ? t.blocked : t.foreground)
           .on_mouse_down("left", stop).hover((s) => s.bg(t.hover)).on_click((_e, c) => { this.chMenu = null; act[it.id](c); }).child(mark(it, it.id === "delete" ? t.blocked : t.muted)).child(it.label)));
   }
