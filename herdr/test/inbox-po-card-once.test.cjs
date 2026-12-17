@@ -29,3 +29,24 @@ test("main.js poDecision draws the question through poAskLine, and main.js and i
   assert.equal(pick("main.js"), pick("inbox.cjs"));
   assert.match(fs.readFileSync(path.join(__dirname, "..", "mods", "inbox", "main.js"), "utf8"), /q = poAskLine\(g\.question, card,/);
 });
+
+const MULTI = "**정리**\n- **상태**\n  - 워커 없음\n\n① 병합\n1안: 지금\n2안: 나중에\n② 순서\n1안: 앞에서\n2안: 뒤에서";
+const GAPPED = "**정리**\n- **상태**\n  - 워커 없음\n\n1안: 하나로 묶습니다.\n참고로 이 줄은 선택지가 아닙니다.\n2안: 셋으로 나눕니다.";
+
+test("#388: several questions or a plain line between options keep the option lines in the card text", async () => {
+  const P = await import(require("node:url").pathToFileURL(path.join(__dirname, "..", "..", "remote", "pwa", "chat.js")).href);
+  for (const text of [MULTI, GAPPED]) {
+    assert.equal(I.decisionView(text)?.groups?.length === 1 && I.decisionView(text).groups[0].options.length >= 2, false);
+    assert.match(I.poCardText(text).body, /1안/);
+    assert.match(I.poCardText(text).body, /2안/);
+    assert.equal(P.poChoices(text), null);
+    assert.match(P.poCardText(text).body, /2안/);
+  }
+});
+
+test("#388: a single question still gets buttons and no option lines in the card text, on the desk and the phone", async () => {
+  const P = await import(require("node:url").pathToFileURL(path.join(__dirname, "..", "..", "remote", "pwa", "chat.js")).href);
+  assert.ok(!/1안/.test(I.poCardText(TEXT).body));
+  assert.equal(P.poChoices(TEXT).opts.length, 2);
+  assert.ok(!/1안/.test(P.poCardText(TEXT).body));
+});
