@@ -41,7 +41,7 @@ const INSET_R = 24;
 const SECTIONS = [
   { id: "accounts", label: "계정", hint: "GitHub 계정(저장소별)과 Claude 계정" },
   { id: "mods", label: "모드", hint: "설치된 모드를 설치·제거" },
-  { id: "rules", label: "규칙", hint: "리더·중재자 이름 규칙 고르기" },
+  { id: "rules", label: "규칙", hint: "워커·코디네이터 이름 규칙 고르기" },
   { id: "fontsize", label: "대화 글자 크기", hint: "대화 글자를 Herdr 크기에 맞추거나 따로 정하기" },
   { id: "resources", label: "리소스 모니터", hint: "아래 상태 줄 CPU·메모리 표시의 갱신 간격" },
 ];
@@ -58,10 +58,10 @@ const MODS = [
   { name: "usage-status", desc: "아래 상태 줄에 Claude 사용률을 보여 준다" },
   { name: "resource-monitor", desc: "아래 상태 줄 오른쪽에 Herdr와 모든 터미널의 CPU·메모리 합계를 보여 준다(누르면 프로젝트별 AI 세션)" },
   { name: "agent-groups", desc: "왼쪽 사이드바 에이전트 목록을 작업별로 묶는다" },
-  { name: "leader-tabs", desc: "칸 머리줄에 리더 탭을 보여 준다" },
+  { name: "leader-tabs", desc: "칸 머리줄에 워커 탭을 보여 준다" },
   { name: "path-menu", desc: "터미널 경로를 Cmd·Ctrl+클릭하면 폴더 열기·파일 열기·경로 복사 메뉴를 띄운다" },
-  { name: "inbox", desc: "대화 패널: 리더 보고를 스레드로 보고 리더에게 바로 답한다" },
-  { name: "memo", desc: "메모 패널: 폴더 안의 .md 파일로 메모를 쓰고, 눌러서 중재자에게 보낸다" },
+  { name: "inbox", desc: "대화 패널: 워커 보고를 스레드로 보고 워커에게 바로 답한다" },
+  { name: "memo", desc: "메모 패널: 폴더 안의 .md 파일로 메모를 쓰고, 눌러서 코디네이터에게 보낸다" },
 ];
 // install.cjs의 MODS[이름].deps 중 비어 있지 않은 것(테스트가 install.cjs와 같은지 본다). 설치기는 남는 모드가 지우려는 모드를 쓰면 아무것도 지우지 않으므로, 누르기 전에 미리 알린다.
 const DEPS = {
@@ -180,23 +180,25 @@ const BUSY_VERB = { remove: "제거", save: "저장", reset: "되돌리기" }; /
 const busyText = (b) => `${b.name} ${BUSY_VERB[b.action] ?? "설치"} 중이라 기다립니다`;
 // 규칙 칸: 프로필 파일의 키 중 이 창이 고치는 것(rules.cjs FIELDS와 같은 id). 테스트가 둘이 같은지 본다.
 const RULE_FIELDS = [
-  { id: "agent.name", label: "리더 이름 패턴", hint: "정규식. 이 이름의 터미널을 결과를 보고하는 리더로 봅니다" },
-  { id: "agent.role", label: "리더 role 값", hint: "터미널 role 라벨이 이 값이면 리더로 봅니다" },
-  { id: "agent.titlePrefix", label: "제목 접두어", hint: "탭·카드 제목 앞에서 잘라내는 글자(예: 리더 · )" },
-  { id: "agent.strip", label: "이름 접두어 패턴", hint: "정규식. 리더 이름에서 잘라내 보여 줍니다(예: ^lead-)" },
-  { id: "hub.role", label: "중재자 role 값", hint: "채널의 중재자 터미널을 찾는 role 값(기본 po). 규칙 없음에서는 비웁니다" },
-  { id: "hub.id", label: "중재자 id 패턴", hint: "정규식. 채널 하나의 중재자를 가리키는 id 모양입니다" },
-  { id: "arrangeScript", label: "배치 스크립트", hint: "옛 PO 방식(/PO legacy)에서 리더 칸을 다시 앉히는 스크립트 경로. 비우면 꺼집니다" },
-  { id: "prompts.mediator", label: "중재자 규칙", hint: "새 중재자에게 줄 규칙: /명령(예: /PO) 또는 규칙 파일 경로. 비우면 자동(내 /PO가 있으면 그것, 없으면 기본 규칙)" },
-  { id: "prompts.leader", label: "리더 규칙", hint: "새 리더에게 줄 규칙 파일 경로. 비우면 자동(내 리더 스킬이 있으면 그것, 없으면 기본 규칙)" },
+  { id: "agent.name", label: "워커 이름 패턴", hint: "정규식. 이 이름의 터미널을 결과를 보고하는 워커로 봅니다" },
+  { id: "agent.role", label: "워커 role 값", hint: "터미널 role 라벨이 이 값이면 워커로 봅니다" },
+  { id: "agent.titlePrefix", label: "제목 접두어", hint: "탭·카드 제목 앞에서 잘라내는 글자(예: 개발 · )" },
+  { id: "agent.strip", label: "이름 접두어 패턴", hint: "정규식. 워커 이름에서 잘라내 보여 줍니다(예: ^dev-)" },
+  { id: "hub.role", label: "코디네이터 role 값", hint: "채널의 코디네이터 터미널을 찾는 role 값(기본 po). 규칙 없음에서는 비웁니다" },
+  { id: "hub.id", label: "코디네이터 id 패턴", hint: "정규식. 채널 하나의 코디네이터를 가리키는 id 모양입니다" },
+  { id: "arrangeScript", label: "배치 스크립트", hint: "옛 PO 방식(/PO legacy)에서 워커 칸을 다시 앉히는 스크립트 경로. 비우면 꺼집니다" },
+  { id: "prompts.mediator", label: "코디네이터 규칙", hint: "새 코디네이터에게 줄 규칙: /명령(예: /PO) 또는 규칙 파일 경로. 비우면 자동(내 /PO가 있으면 그것, 없으면 기본 규칙)" },
+  { id: "prompts.leader", label: "워커 규칙", hint: "새 워커에게 줄 규칙 파일 경로. 비우면 자동(내 워커 스킬이 있으면 그것, 없으면 기본 규칙)" },
 ];
 const RULE_PRESETS = [
   { id: "none", label: "규칙 없음", hint: "이름 규칙을 쓰지 않습니다. 부모 링크와 wait 라벨만으로 보여 줍니다" },
-  { id: "po", label: "리더·중재자 규칙", hint: "lead-* 리더와 role=po 중재자라는 이름 규칙" },
+  { id: "po", label: "리더·중재자 규칙", hint: "lead-* 리더와 role=po 중재자라는 이름 규칙(옛 방식)" },
+  { id: "coordinator", label: "코디네이터 규칙", hint: "저장소마다 role=coordinator 코디네이터 하나와 role=worker인 dev-* 워커라는 이름 규칙(/coordinator 스킬)" },
 ];
 const RULE_WHY = {
   file: "프로필 파일의 preset 값입니다",
   "file-default": "프로필 파일에 preset이 없어 리더·중재자 규칙으로 봅니다",
+  skill: "프로필 파일이 없고 /coordinator 스킬이 있어 코디네이터 규칙으로 봅니다",
   script: "프로필 파일이 없고 팀 스크립트(herdr-team.sh)가 있어 리더·중재자 규칙으로 봅니다",
   builtin: "프로필 파일과 팀 스크립트(herdr-team.sh)가 없어 기본 제공 리더·중재자 규칙으로 봅니다",
 };
@@ -215,7 +217,7 @@ const REFRESH_KEY = "settings.resourceRefreshSec";
 const REFRESH_CHOICES = [5, 10, 30, 60];
 const REFRESH_DEFAULT = 10;
 const refreshSec = (v) => (REFRESH_CHOICES.includes(v) ? v : REFRESH_DEFAULT);
-const FONT_SAMPLE = "리더 보고를 채팅처럼 봅니다 · Aa 가나다 0123";
+const FONT_SAMPLE = "워커 보고를 채팅처럼 봅니다 · Aa 가나다 0123";
 const NAMES_SHARED = "inbox.names"; // 모드들이 따르는 이름 규칙(NAMES 블록의 공유 값). 저장하면 여기에 바로 올려 열린 패널이 다음 갱신에 따른다
 const lastLine = (r) => [...String(r.stderr || "").split("\n"), ...String(r.stdout || "").split("\n")].map((l) => l.trim()).filter((l) => l && !l.startsWith("[installer]")).pop() ?? "";
 // 설치기 결과를 한 줄로. 까닭 순서: 내려받기 실패 → 다른 모드가 써서 막힘 → 끝났는데 모드가 남음 → 성공 → 그 밖의 실패.
@@ -495,7 +497,7 @@ export default class Settings extends View {
     this.runRules(["set", encodeURIComponent(JSON.stringify({ preset: this.preset, fields }))]).then((s) => {
       this.applyRules(s, cx, s.saved === true);
       this.rulesNote = s.saved
-        ? { ok: true, text: `저장했습니다(이전 파일은 ${s.file}.bak). 이미 도는 Work·PRs·리더 탭·에이전트 묶음 같은 패널은 다음 새로고침에 새 규칙을 따릅니다. 바뀌지 않는 패널이 있으면 Herdr를 다시 시작하세요. 리더 보고 훅은 다음 실행부터 새 규칙을 읽습니다.` }
+        ? { ok: true, text: `저장했습니다(이전 파일은 ${s.file}.bak). 이미 도는 Work·PRs·워커 탭·에이전트 묶음 같은 패널은 다음 새로고침에 새 규칙을 따릅니다. 바뀌지 않는 패널이 있으면 Herdr를 다시 시작하세요. 워커 보고 훅은 다음 실행부터 새 규칙을 읽습니다.` }
         : { ok: false, text: `저장하지 못했습니다(파일은 그대로입니다): ${String(s.error ?? "").slice(0, 200)}` };
     }).finally(() => { this.rulesRunning = false; setBusy(null); cx.notify(); });
   }
@@ -535,13 +537,13 @@ export default class Settings extends View {
       .child(div().id("rules-refresh").p(3).rounded(5).text_color(t.dim).hover((s) => s.bg(t.hover).text_color(t.foreground)).on_mouse_down("left", stop)
         .on_click((_e, cx) => { this.rules = null; this.loadRules(cx); cx.notify(); }).tooltip("새로고침").child(div().text_size(14).child("↻")));
     const intro = div().pl(14).pr(INSET_R).pb(8).text_size(12).text_color(t.dim)
-      .child("리더 보고와 중재자를 알아보는 이름 규칙입니다. 이 규칙을 쓰지 않는 사람은 \"규칙 없음\"으로 두고, 자기 규칙이 있으면 아래에서 맞추세요. 프로필 파일(profile.json)에 저장합니다.");
+      .child("워커 보고와 코디네이터를 알아보는 이름 규칙입니다. 이 규칙을 쓰지 않는 사람은 \"규칙 없음\"으로 두고, 자기 규칙이 있으면 아래에서 맞추세요. 프로필 파일(profile.json)에 저장합니다.");
     if (!r) {
       return v_flex().size_full().min_h(0).bg(t.chrome).text_size(13).child(head).child(intro)
         .child(div().pl(14).pr(INSET_R).text_size(12).text_color(this.rulesNote ? t.blocked : t.muted).child(this.rulesNote?.text ?? "프로필을 읽는 중…"));
     }
     const status = v_flex().id("rules-status").ml(14).mr(INSET_R).mb(8).px(10).py(8).gap(3).rounded(6).bg(t.chrome).border_1().border_color(t.border)
-      .child(div().text_size(12).text_color(t.foreground).child(r.broken ? "프로필 파일을 읽을 수 없습니다" : `지금 쓰는 규칙: ${r.preset === "none" ? "규칙 없음" : "리더·중재자 규칙"}`))
+      .child(div().text_size(12).text_color(t.foreground).child(r.broken ? "프로필 파일을 읽을 수 없습니다" : `지금 쓰는 규칙: ${RULE_PRESETS.find((p) => p.id === r.preset)?.label ?? "리더·중재자 규칙"}`))
       .child(div().text_size(11).text_color(t.muted).child(`프로필 파일: ${r.file}${r.source === "env" ? " (HERDR_INBOX_PROFILE)" : ""} · ${r.exists ? "있음" : "없음"}${r.backup ? " · 백업(.bak) 있음" : ""}`))
       .when(Boolean(r.why) && !r.broken, (el) => el.child(div().text_size(11).text_color(t.muted).child(`이유: ${RULE_WHY[r.why] ?? r.why}`)))
       .when(Boolean(r.error), (el) => el.child(div().text_size(11).text_color(t.blocked).child(r.error)));
@@ -605,7 +607,7 @@ export default class Settings extends View {
     };
     const head = h_flex().h(38).px(14).flex_none().items_center().child(div().text_size(15).font_semibold().text_color(t.foreground).child("대화 글자 크기"));
     const intro = div().pl(14).pr(INSET_R).pb(8).text_size(12).text_color(t.dim)
-      .child("대화(리더 결과 보고 패널)의 글자 크기입니다. 기본은 Herdr 글자 크기를 따라가고, 따로 정하면 Herdr 글자 크기와 상관없이 그 크기로 보입니다.");
+      .child("대화(워커 결과 보고 패널)의 글자 크기입니다. 기본은 Herdr 글자 크기를 따라가고, 따로 정하면 Herdr 글자 크기와 상관없이 그 크기로 보입니다.");
     const status = v_flex().id("font-status").ml(14).mr(INSET_R).mb(8).px(10).py(8).gap(3).rounded(6).bg(t.chrome).border_1().border_color(t.border)
       .child(div().text_size(12).text_color(t.foreground).child(`대화 글자 크기: ${px}px (${over === null ? "Herdr 글자 크기를 따르는 중" : "직접 정한 크기"})`))
       .child(div().text_size(11).text_color(t.muted).child(`지금 Herdr 글자 크기: ${herdr === null ? "알 수 없음" : `${herdr}px`}`));

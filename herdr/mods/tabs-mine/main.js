@@ -289,7 +289,7 @@ export default class Tabs extends View {
     });
   }
 
-  // 답을 기다리는 리더 수: 대기 라벨(decision|verify)이 붙은 에이전트 이름(기본 lead-*)의 터미널(대화 요약 칸과 같은 규칙, inbox.cjs의 waitingKind). 대화 칸이 닫혀 있어도 터미널 라벨만 보므로 늘 맞다.
+  // 답을 기다리는 워커 수: 대기 라벨(decision|verify)이 붙은 에이전트 이름(기본 lead-*)의 터미널(대화 요약 칸과 같은 규칙, inbox.cjs의 waitingKind). 대화 칸이 닫혀 있어도 터미널 라벨만 보므로 늘 맞다.
   // syncNames: the profile the desk published. With the "none" preset (#124) no name marks a leader, so any terminal carrying the wait label counts.
   inboxWaiting() { syncNames(); const any = NAMES.preset === "none"; return (terminals() ?? []).filter((t) => (any ? ["decision", "verify"].includes(labelOf(t, "labelWait").toLowerCase()) : waitingKind(t))).length; }
 
@@ -404,7 +404,7 @@ export default class Tabs extends View {
           else { run("layout.select", { stack: "panel-body", child: id }); run("layout.show", { id: "panel" }); }
         }).child(svg(icon).size(14)).child(label)
         .when(badge > 0, (el) => el.child(div().flex_none().min_w(16).h(16).px(4).rounded(8).bg(t.blocked).flex().items_center().justify_center().text_size(10.5).font_semibold().text_color("#ffffff")
-          .tooltip("알림 수: PRs는 내 확인이 필요한 PR(내 PR 중 CI 실패·수정 요청, 내게 온 리뷰 요청), 대화 화면은 답을 기다리는 리더").child(String(badge))));
+          .tooltip("알림 수: PRs는 내 확인이 필요한 PR(내 PR 중 CI 실패·수정 요청, 내게 온 리뷰 요청), 대화 화면은 답을 기다리는 워커").child(String(badge))));
     };
     return h_flex().size_full().min_w(0).px(10).pl(lightsPadding).gap(3).items_center().bg(t.chrome).border_b(1).border_color(t.border)
       .on_mouse_up("left", () => { this.pressed = null; })

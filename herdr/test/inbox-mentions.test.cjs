@@ -9,7 +9,7 @@ const I = require("../mods/inbox/inbox.cjs");
 const rep = (lead, ms, title) => ({ key: `r|${lead}|${ms}`, who: `l:${lead}`, ms, it: { kind: "done", title } });
 const me = (lead, ms, text, extra = {}) => ({ key: `me|${ms}|${text}`, who: "me", ms, text, to: lead, ...extra });
 
-test("멘션: 리더에게 보낸 말마다 한 줄, 그 뒤 리더의 가장 새 답, 안 읽음은 읽음 표시보다 새 답", () => {
+test("멘션: 워커에게 보낸 말마다 한 줄, 그 뒤 워커의 가장 새 답, 안 읽음은 읽음 표시보다 새 답", () => {
   const th = [{ lead: "lead-a", items: [rep("lead-a", 10, "시작"), me("lead-a", 20, "이거 해줘"), me("lead-a", 30, "폰에서 질문", { phone: true }), rep("lead-a", 40, "완료했습니다")] }];
   const rows = I.inboxMentionsOf({ id: "ch1" }, th, { "lead-a": 35 });
   assert.equal(rows.length, 2);
@@ -30,7 +30,7 @@ test("멘션: 채널을 합쳐 새것부터, 최대 개수까지", () => {
   assert.equal(I.inboxMentions([a, b], 2).length, 2);
 });
 
-test("main.js: 받은함에 멘션 칩, 누르면 그 말(tCard)로 리더 스레드를 연다, 같은 함수 사본", () => {
+test("main.js: 받은함에 멘션 칩, 누르면 그 말(tCard)로 워커 스레드를 연다, 같은 함수 사본", () => {
   const src = fs.readFileSync(path.join(__dirname, "../mods/inbox/main.js"), "utf8");
   assert.match(src, /fchip\("mention", "멘션"\)/);
   assert.match(src, /this\.tCard = x\.ekey; this\.openInboxItem\(x, c\)/);

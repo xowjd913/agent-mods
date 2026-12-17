@@ -12,7 +12,7 @@ const block = (s) => { const i = s.indexOf("// #219-threads:begin"), j = s.index
 const rep = (lead, ms, kind = "done", extra = {}) => ({ key: `l|${lead}|${ms}|${kind}`, who: `l:${lead}`, ms, ts: String(ms), leader: lead, it: { kind, ms, ts: String(ms), title: `${lead} ${kind}` }, ...extra });
 const me = (to, ms, text = "hi", extra = {}) => ({ key: `me|${ms}|${text}`, who: "me", id: `${ms}-`, ms, at: ms, text, to, kind: "chat", status: "sent", ...extra });
 
-test("threadsOf: 리더별로 묶고 최근 활동 순으로 놓는다", () => {
+test("threadsOf: 워커별로 묶고 최근 활동 순으로 놓는다", () => {
   const th = I.threadsOf([rep("lead-a", 10), rep("lead-b", 20), rep("lead-a", 30), { key: "po|5", who: "po", ms: 5, text: "x", to: "" }]);
   assert.deepEqual(th.map((t) => t.lead), ["lead-a", "lead-b"]);
   assert.equal(th[0].reports, 2);
@@ -22,7 +22,7 @@ test("threadsOf: 리더별로 묶고 최근 활동 순으로 놓는다", () => {
   assert.equal(th[0].items.length, 2); // the PO's line without `to` / `about` is nobody's thread
 });
 
-test("threadsOf: 내 @ 말과 PO의 전달 답이 그 리더의 스레드에 들어간다", () => {
+test("threadsOf: 내 @ 말과 PO의 전달 답이 그 워커의 스레드에 들어간다", () => {
   const th = I.threadsOf([rep("lead-a", 10), me("lead-a", 20), me("lead-b", 25), { key: "po|30", who: "po", ms: 30, text: "r", to: "lead-a" }, { key: "po|31", who: "po", ms: 31, text: "r", to: "", about: "lead-a" }]);
   const a = th.find((t) => t.lead === "lead-a");
   assert.deepEqual(a.items.map((e) => e.ms), [10, 20, 30, 31]);
@@ -30,7 +30,7 @@ test("threadsOf: 내 @ 말과 PO의 전달 답이 그 리더의 스레드에 들
   assert.ok(!th.some((t) => t.lead === "lead-b")); // a leader with no report has no thread row
 });
 
-test("threadsOf: 안 읽은 것은 리더·PO의 글만, 읽은 시각 뒤의 것만 센다", () => {
+test("threadsOf: 안 읽은 것은 워커·PO의 글만, 읽은 시각 뒤의 것만 센다", () => {
   const entries = [rep("lead-a", 10), me("lead-a", 20), rep("lead-a", 30), { key: "w|lead-a", who: "l:lead-a", ms: 99, leader: "lead-a", waiting: "decision", wait: true }];
   assert.equal(I.threadsOf(entries)[0].unread, 2);
   assert.equal(I.threadsOf(entries, [], { "lead-a": 10 })[0].unread, 1);
@@ -58,7 +58,7 @@ test("threadsOf: 빈 입력은 빈 목록", () => {
   assert.deepEqual(I.threadsOf([]), []);
 });
 
-test("threadRows: 리더의 보고가 한 줄 요약으로 접히고 열린 카드는 남는다", () => {
+test("threadRows: 워커의 보고가 한 줄 요약으로 접히고 열린 카드는 남는다", () => {
   const entries = [rep("lead-a", 10), me("lead-a", 12), rep("lead-b", 15), rep("lead-a", 20, "decision", { waiting: "decision" }), rep("lead-a", 30)];
   const rows = I.threadRows(entries, I.threadsOf(entries));
   assert.deepEqual(rows.map((e) => e.key), ["me|12|hi", "th|lead-b", "l|lead-a|20|decision", "th|lead-a"]);
@@ -79,7 +79,7 @@ test("threadRows: 스레드가 없는 항목은 그대로 둔다", () => {
   assert.deepEqual(I.threadRows(undefined, undefined), []);
 });
 
-test("threadSendText: 스레드 답은 @리더 를 앞에 붙여 보낸다", () => {
+test("threadSendText: 스레드 답은 @워커 를 앞에 붙여 보낸다", () => {
   assert.equal(I.threadSendText("lead-x", "다음 단계 알려 줘"), "@lead-x 다음 단계 알려 줘");
   assert.equal(I.threadSendText("lead-x", "  줄1\n줄2 "), "@lead-x 줄1\n줄2");
   assert.equal(I.threadSendText("lead-x", "@lead-x 이미 부름"), "@lead-x 이미 부름");
@@ -89,7 +89,7 @@ test("threadSendText: 스레드 답은 @리더 를 앞에 붙여 보낸다", () 
   assert.equal(I.threadSendText("", "hi"), "");
 });
 
-test("threadSendText 결과는 parseMention 이 그 리더에게 가는 글로 읽는다", () => {
+test("threadSendText 결과는 parseMention 이 그 워커에게 가는 글로 읽는다", () => {
   const p = I.parseMention(I.threadSendText("lead-x", "진행 상황?"), ["lead-x"]);
   assert.deepEqual(p.to, ["lead-x"]);
   assert.equal(p.text, "@lead-x 진행 상황?"); // the mention stays in the text the PO reads
@@ -137,7 +137,7 @@ test("스레드 UI: threadView 는 ← 채널, 상태, 들여다보기, entryRow
   assert.doesNotMatch(tv, /hc\(|hcSend|deliver/); // never straight to the leader
 });
 
-test("스레드 UI: 스레드 입력은 @리더 글로 PO 에게 가고 리더가 없어도 스레드에 기록된다", () => {
+test("스레드 UI: 스레드 입력은 @워커 글로 PO 에게 가고 워커가 없어도 스레드에 기록된다", () => {
   const sc = grabM("  sendChat(c) {", "  // The chat footer:");
   assert.match(sc, /threadSendText\(th, raw\)/);
   assert.match(sc, /if \(th && !cmdLine && !named && !p\.to\.includes\(th\)\) p = \{ \.\.\.p, to: \[th, \.\.\.p\.to\] \}/); // #226: an @mention typed in a message's thread wins over the chip
@@ -146,7 +146,7 @@ test("스레드 UI: 스레드 입력은 @리더 글로 PO 에게 가고 리더�
   assert.doesNotMatch(sc, /hc\(["'`]send/);
 });
 
-test("스레드 UI: 열린 스레드는 방과 리더마다 자기 초안 칸을 쓴다 (nav 가 없으면 그대로)", () => {
+test("스레드 UI: 열린 스레드는 방과 워커마다 자기 초안 칸을 쓴다 (nav 가 없으면 그대로)", () => {
   const src = grabM("  syncRoom(pick) {", "  wipe(key, st) {");
   const seen = [];
   const Desk = new Function("swapDraft", "editCore", "draftThreadKey", `return class D { ${src} diag() {} keep() {} }`)(
@@ -179,7 +179,7 @@ test("threadsOf: last 는 지어낸 기다림 항목을 빼고 센다", () => {
   assert.equal(I.threadsOf([{ key: "w|x", who: "l:lead-x", ms: 50, leader: "lead-x", wait: true }])[0].last, 0);
 });
 
-test("threadsOf: 안 읽은 개수는 리더 자신의 글만 센다 (PO 가 그 리더에게 한 말, 내 글은 아니다)", () => {
+test("threadsOf: 안 읽은 개수는 워커 자신의 글만 센다 (PO 가 그 워커에게 한 말, 내 글은 아니다)", () => {
   const entries = [rep("lead-a", 10), me("lead-a", 20), { key: "po|30", who: "po", ms: 30, text: "r", to: "lead-a" }, { key: "po|31", who: "po", ms: 31, text: "r", to: "", about: "lead-a" }, rep("lead-a", 40)];
   const a = I.threadsOf(entries)[0];
   assert.equal(a.items.length, 5);
@@ -187,7 +187,7 @@ test("threadsOf: 안 읽은 개수는 리더 자신의 글만 센다 (PO 가 그
   assert.equal(I.threadsOf(entries, [], { "lead-a": 10 })[0].unread, 1);
 });
 
-test("threadSendText: ! 와 / 로 시작하는 줄은 @리더 를 붙이지 않는다", () => {
+test("threadSendText: ! 와 / 로 시작하는 줄은 @워커 를 붙이지 않는다", () => {
   assert.equal(I.threadSendText("lead-x", "!ls -la"), "!ls -la");
   assert.equal(I.threadSendText("lead-x", "  /compact "), "/compact");
   assert.equal(I.threadSendText("lead-x", "!"), "!");
@@ -236,7 +236,7 @@ test("스레드 UI: 스레드 목록은 방 타임라인처럼 개수를 자르�
   assert.match(tv, /e\.waiting\)/);
 });
 
-test("스레드 UI: 명령 줄(! /)은 스레드에서도 @리더 를 앞에 붙이지 않고 리더에게 보냄 표시도 하지 않는다", () => {
+test("스레드 UI: 명령 줄(! /)은 스레드에서도 @워커 를 앞에 붙이지 않고 워커에게 보냄 표시도 하지 않는다", () => {
   const sc = grabM("  sendChat(c) {", "  // The chat footer:");
   assert.match(sc, /cmdLine = Boolean\(th\) && threadCommand\(raw\)/);
 });
@@ -265,7 +265,7 @@ const T = (s) => Date.parse(`2026-01-01T00:00:${String(s).padStart(2, "0")}Z`);
 const lead = (name, owner, items) => ({ s: { leader: name, items: items.map((x) => ({ ts: new Date(x.ms).toISOString(), ...x })) }, owner });
 const CH = [{ id: "p1", name: "결제", po: "p1" }, { id: "p2", name: "로그인", po: "p2" }, { id: "ch-x", name: "빈채널", po: null }];
 
-test("inboxThreads: (채널, 리더)마다 한 줄, 최근 활동 순, PO 없는 채널은 줄이 없다", () => {
+test("inboxThreads: (채널, 워커)마다 한 줄, 최근 활동 순, PO 없는 채널은 줄이 없다", () => {
   const leaders = [lead("lead-a", "p1", [{ kind: "done", ms: T(5), title: "A 끝" }]), lead("lead-b", "p2", [{ kind: "done", ms: T(9), title: "B 끝" }]), lead("lead-a", "p2", [{ kind: "done", ms: T(7), title: "A 다른 채널" }])];
   const out = I.inboxThreads(CH, leaders, {}, [], {}, {}, T(30));
   assert.deepEqual(out.map((r) => r.key), ["p2|lead-b", "p2|lead-a", "p1|lead-a"]);
@@ -275,7 +275,7 @@ test("inboxThreads: (채널, 리더)마다 한 줄, 최근 활동 순, PO 없는
   assert.deepEqual(I.inboxThreads(undefined, leaders, {}, []), []);
 });
 
-test("inboxThreads: 나의 말과 PO 말이 가장 새 것이면 미리보기에 나:/PO: 가 붙고, 그 리더를 부른 PO 줄은 언급이다", () => {
+test("inboxThreads: 나의 말과 PO 말이 가장 새 것이면 미리보기에 나:/PO: 가 붙고, 그 워커를 부른 PO 줄은 언급이다", () => {
   const leaders = [lead("lead-a", "p1", [{ kind: "done", ms: T(5), title: "A 끝" }])];
   const mine = [{ po: "p1", ms: T(6), at: T(6), ts: new Date(T(6)).toISOString(), text: "진행은?", to: "lead-a", status: "sent", kind: "chat" }];
   let out = I.inboxThreads(CH, leaders, {}, mine, {}, {}, T(30));
@@ -283,7 +283,7 @@ test("inboxThreads: 나의 말과 PO 말이 가장 새 것이면 미리보기에
   assert.equal(out[0].source, "thread");
   const po = { p1: [{ ts: new Date(T(8)).toISOString(), ms: T(8), kind: "say", text: "lead-a 에게 전했습니다", to: "lead-a" }] };
   out = I.inboxThreads(CH, leaders, po, mine, {}, {}, T(30));
-  assert.equal(out[0].preview, "중재자: lead-a 에게 전했습니다");
+  assert.equal(out[0].preview, "코디네이터: lead-a 에게 전했습니다");
   assert.equal(out[0].source, "mention");
   assert.equal(out.length, 1); // the PO's / the person's own lines that name no leader get no row of their own
 });
@@ -328,7 +328,7 @@ test("스레드 UI: 받은함은 왼쪽 목록 + 오른쪽 스레드(받은함 �
   assert.match(nr, /this\.nav\.section !== "channel"\) return false/); // an Inbox thread has no room column either
 });
 
-test("스레드 UI: 받은함에서 연 스레드의 머리줄은 '스레드 · #채널' 이고 좁을 때만 ← 받은함 이 있다; 입력 위에 고정 @리더 칩", () => {
+test("스레드 UI: 받은함에서 연 스레드의 머리줄은 '스레드 · #채널' 이고 좁을 때만 ← 받은함 이 있다; 입력 위에 고정 @워커 칩", () => {
   const tv = grabM("  threadView(t, v, cx) {", "  // #226 (the thread model): a message's thread");
   assert.match(tv, /this\.nav\?\.section === "inbox"/);
   assert.match(tv, /스레드\$\{chName \? ` · #\$\{chName\}` : ""\}/);
@@ -336,14 +336,14 @@ test("스레드 UI: 받은함에서 연 스레드의 머리줄은 '스레드 · 
   assert.match(tv, /← 받은함/);
   assert.match(tv, /\.id\("thread-to-chip"\)/);
   assert.match(tv, /`@\$\{shortName\(lead\)\}`/);
-  assert.match(tv, /여기서 보낸 글은 \$\{shortName\(lead\)\}의 터미널로 바로 들어갑니다\(리더에게 바로 보냅니다\)\./); // #226: straight to the leader
+  assert.match(tv, /여기서 보낸 글은 \$\{shortName\(lead\)\}의 터미널로 바로 들어갑니다\(워커에게 바로 보냅니다\)\./); // #226: straight to the leader
   assert.doesNotMatch(tv, /thread-hint/);
   assert.match(tv, /this\.chatBox\(t, v, div\(\)\.id\("thread-to-chip"\)/); // #226: the chip sits in the composer's toolbar (no row above it)
   assert.doesNotMatch(tv, /"thread-to"\)/);
   assert.doesNotMatch(tv, /on_click/); // the chip is not removable
 });
 
-test("#226: 방 위의 종류 칩 줄과 리더 줄은 없다(받은함 필터 줄은 남는다), view는 언제나 전체", () => {
+test("#226: 방 위의 종류 칩 줄과 워커 줄은 없다(받은함 필터 줄은 남는다), view는 언제나 전체", () => {
   for (const gone of ["  filterBar(t, v) {", "  leaderBar(t, v) {", "  chipLeader(id, v, c) {", "  setWho(room, leader, c) {", "  setFilter(room, key, c) {"]) assert.ok(!MAIN.includes(gone), gone);
   for (const gone of ["this.filt", "this.who", "\"flt-reset\"", "`flt-${k}`", "`who-${id"]) assert.ok(!MAIN.includes(gone), gone);
   assert.match(MAIN, /const filter = "all", who = "";/);
@@ -355,9 +355,9 @@ test("#225 새 id와 상태 필드가 소스에 있다", () => {
   for (const id of ["inbox-filter", "inbox-next", "nav-po", "ch-fold", "ch-add"]) assert.ok(MAIN.includes(`"${id}"`), id);
   assert.match(MAIN, /this\.chFold = false/);
   assert.match(MAIN, /inbf-\$\{k\}/);
-  // #226: the sidebar's bottom row is the channel's 중재자 (not "the picked PO"); a channel without one gets the NO_MEDIATOR notice
+  // #226: the sidebar's bottom row is the channel's 코디네이터 (not "the picked PO"); a channel without one gets the NO_MEDIATOR notice
   const np = MAIN.slice(MAIN.indexOf("  navPo(t, v) {"), MAIN.indexOf("  // The narrow sidebar (SLIM_W)"));
-  assert.match(np, /child\("중재자"\)/);
+  assert.match(np, /child\("코디네이터"\)/);
   assert.match(np, /this\.openMediator\(sel, c\)/);
   assert.match(np, /this\.chCur\(v\)\.sel/);
   assert.match(np, /this\.say\(NO_MEDIATOR, true\)/);
@@ -370,7 +370,7 @@ const po = (ms, text = "ok", extra = {}) => ({ key: `po|${ms}`, who: "po", ms, t
 const auto = (lead, ms, body, extra = {}) => ({ key: `hc|${lead}|${ms}`, who: `l:${lead}`, ms, hc: true, leader: lead, it: { kind: "auto", ms, title: `[${lead}] 자동 전달`, body }, ...extra });
 const mOf = (ths) => ths.filter((t) => t.kind === "m");
 
-test("msgThreads: @ 없는 글의 중재자 답과, 중재자가 넘긴 리더의 답이 같은 스레드에 붙는다", () => {
+test("msgThreads: @ 없는 글의 코디네이터 답과, 코디네이터가 넘긴 워커의 답이 같은 스레드에 붙는다", () => {
   const root = me("", 10, "이거 해줘");
   const ths = I.msgThreads([root, po(20, "lead-a 에게 넘김", { to: "lead-a" }), rep("lead-a", 30, "say"), rep("lead-a", 40)]);
   assert.equal(ths.length, 1);
@@ -382,20 +382,20 @@ test("msgThreads: @ 없는 글의 중재자 답과, 중재자가 넘긴 리더�
   assert.equal(I.msgReplyTo(ths[0]), "lead-a");
 });
 
-test("msgThreads: 중재자가 이름을 말하지 않고 넘긴 리더도 그 글 뒤에 처음 말하면 같은 스레드다", () => {
+test("msgThreads: 코디네이터가 이름을 말하지 않고 넘긴 워커도 그 글 뒤에 처음 말하면 같은 스레드다", () => {
   const ths = I.msgThreads([me("", 10, "a"), po(15, "맡겼어요"), rep("lead-b", 30, "say")]);
   assert.equal(ths.length, 1);
   assert.deepEqual(ths[0].items.map((e) => e.ms), [10, 15, 30]);
 });
 
-test("msgThreads: 중재자의 전달(fwd)만 있는 글도 중재자 답을 받는다", () => {
+test("msgThreads: 코디네이터의 전달(fwd)만 있는 글도 코디네이터 답을 받는다", () => {
   const ths = I.msgThreads([me("", 10, "a", { fwd: [{ to: "lead-a" }] }), po(20, "답"), rep("lead-a", 30, "say")]);
   assert.equal(mOf(ths).length, 1);
   assert.deepEqual(ths[0].items.map((e) => e.ms), [10, 20, 30]);
   assert.deepEqual(ths[0].targets, ["lead-a"]);
 });
 
-test("msgThreads: @리더 글은 그 리더의 다음 답을 받고, 아무 글도 없던 리더는 lead:<이름> 스레드가 된다", () => {
+test("msgThreads: @워커 글은 그 워커의 다음 답을 받고, 아무 글도 없던 워커는 lead:<이름> 스레드가 된다", () => {
   const ths = I.msgThreads([rep("lead-c", 5, "say"), me("lead-a", 10, "@lead-a 해줘"), rep("lead-a", 20, "say"), rep("lead-c", 30)]);
   const a = ths.find((t) => t.kind === "m");
   assert.deepEqual(a.items.map((e) => e.ms), [10, 20]);
@@ -406,7 +406,7 @@ test("msgThreads: @리더 글은 그 리더의 다음 답을 받고, 아무 글�
   assert.equal(I.msgReplyTo({ kind: "m", targets: ["lead-a"], repliers: [] }), "lead-a");
 });
 
-test("msgThreads: 스레드 안에서 보낸 글(re)은 그 스레드에 붙고, 그 리더의 다음 답도 거기로 간다", () => {
+test("msgThreads: 스레드 안에서 보낸 글(re)은 그 스레드에 붙고, 그 워커의 다음 답도 거기로 간다", () => {
   const r1 = me("lead-a", 10, "첫 글");
   const k = I.rootKeyOf(r1);
   const ths = I.msgThreads([r1, rep("lead-a", 20, "say"), me("lead-b", 25, "다른 글"), me("lead-a", 30, "이어서", { re: k }), rep("lead-a", 40, "say")]);
@@ -415,7 +415,7 @@ test("msgThreads: 스레드 안에서 보낸 글(re)은 그 스레드에 붙고,
   assert.equal(mOf(ths).length, 2);
 });
 
-test("msgThreads: 알려진 한계 - 답하기 전에 같은 리더에게 두 번 보내면 답은 두 번째 글에 붙는다", () => {
+test("msgThreads: 알려진 한계 - 답하기 전에 같은 워커에게 두 번 보내면 답은 두 번째 글에 붙는다", () => {
   const ths = I.msgThreads([me("lead-a", 10, "하나"), me("lead-a", 20, "둘"), rep("lead-a", 30, "say")]);
   assert.deepEqual(ths.map((t) => t.items.length), [1, 2]);
 });
@@ -511,11 +511,11 @@ test("rootRows (#226 D): 결정·확인 카드는 어느 경로로도 채널 줄
   assert.deepEqual(I.MSG_CHIP.verify.slice(0, 2), ["✅", "확인 필요"]);
 });
 
-// #226 (F) tests: leader reports are thread replies, raw AI-to-AI traffic folds, a 중재자 restatement is no second copy, an auto-forward never waits.
+// #226 (F) tests: leader reports are thread replies, raw AI-to-AI traffic folds, a 코디네이터 restatement is no second copy, an auto-forward never waits.
 const jl = (...xs) => xs.map((x) => JSON.stringify(x)).join("\n");
 const AT = (m) => new Date(Date.UTC(2026, 0, 1, 0, m)).toISOString();
 
-test("F: 리더 보고는 그 글의 스레드 답이고, @ 없는 글 뒤 30분(HUB_ROUTE_MS)이 지난 첫 말은 그 글로 가지 않는다", () => {
+test("F: 워커 보고는 그 글의 스레드 답이고, @ 없는 글 뒤 30분(HUB_ROUTE_MS)이 지난 첫 말은 그 글로 가지 않는다", () => {
   const M = I.HUB_ROUTE_MS;
   assert.equal(M, 30 * 60 * 1000);
   const ths = I.msgThreads([me("lead-a", 10, "해줘"), rep("lead-a", 20, "done")]);
@@ -528,7 +528,7 @@ test("F: 리더 보고는 그 글의 스레드 답이고, @ 없는 글 뒤 30분
   assert.ok(far.some((t) => t.key === "lead:lead-b"));
 });
 
-test("F: 에이전트 간 원문(<hc> 리더 말, 자동 전달)은 한 줄로 접히고, 정식 보고는 보이며, 자동 전달은 칩만 ⚙️로 바꾼다", () => {
+test("F: 에이전트 간 원문(<hc> 워커 말, 자동 전달)은 한 줄로 접히고, 정식 보고는 보이며, 자동 전달은 칩만 ⚙️로 바꾼다", () => {
   const say = { key: "hc|20|lead-a", who: "l:lead-a", ms: 20, hc: true, leader: "lead-a", it: { kind: "say", ms: 20, title: "중간 메모" } };
   const items = [me("lead-a", 10, "해줘"), say, auto("lead-a", 25, "- 핵심: 구현 중"), rep("lead-a", 30, "done")];
   assert.ok(I.isRaw(say) && I.isRaw(items[2]) && !I.isRaw(items[3]));
@@ -543,7 +543,7 @@ test("F: 에이전트 간 원문(<hc> 리더 말, 자동 전달)은 한 줄로 �
   assert.equal(I.msgStatus(th), "work");
 });
 
-test("F: 중재자가 같은 보고를 되풀이한 줄은 그리지도 세지도 않고, 덧붙인 말이 있으면 남긴다(키: pid, 없으면 10분 안 리더 이름+보고 종류)", () => {
+test("F: 코디네이터가 같은 보고를 되풀이한 줄은 그리지도 세지도 않고, 덧붙인 말이 있으면 남긴다(키: pid, 없으면 10분 안 워커 이름+보고 종류)", () => {
   const r = { leader: "lead-a", ms: 1000, it: { kind: "done", title: "[lead-a] 완료", body: "로그인 버그 수정 PR 올림" } };
   const same = { ms: 2000, text: "lead-a 완료 보고: 로그인 버그 수정 PR 올림" };
   const more = { ms: 2000, text: "lead-a 완료 보고: 로그인 버그 수정 PR 올림. 제 추천은 오늘 병합하고 다음 단계로 배포 일정을 잡는 것입니다" };
@@ -553,7 +553,7 @@ test("F: 중재자가 같은 보고를 되풀이한 줄은 그리지도 세지�
   const copyLine = { me: true, ms: 1100, pid: "p1", text: "[lead-a] 완료" };
   const reply = { ms: 1200, pid: "p1", text: "로그인 버그 수정 PR 올림" };
   assert.deepEqual([...I.restatedSays([r], [copyLine, reply], new Map([[0, r]]))], [1]);
-  // an auto-forward is no key: the 중재자's words about it stay
+  // an auto-forward is no key: the 코디네이터's words about it stay
   const ar = { leader: "lead-a", ms: 1000, it: { kind: "auto", title: "[lead-a] 자동 전달", body: "구현 중" } };
   assert.equal(I.restatedSays([ar], [{ ms: 2000, text: "lead-a 자동 전달: 구현 중" }], new Map()).size, 0);
   // counted once: roomUnread counts the report, not its restatement
@@ -601,7 +601,7 @@ test("F: 제목이 '자동 전달'로 끝나는 줄은 종류(verify·decision·
 
 // #226: a leader's short 시작 / 재개 / 멈춤 report that reached the hub only as <hc from=...> (no formal item in this room) is that report, a visible
 // reply in the thread; a plain <hc> line of the same leader stays a raw line that folds.
-test("F: <hc>로만 온 '[리더] 재개' 보고는 접히지 않는 스레드 답이고, 보통 <hc> 말은 그대로 접힌다", () => {
+test("F: <hc>로만 온 '[워커] 재개' 보고는 접히지 않는 스레드 답이고, 보통 <hc> 말은 그대로 접힌다", () => {
   const T = Date.parse("2026-12-01T00:00:00Z");
   const says = I.parsePoLines(jl(
     { ts: new Date(T + 60000).toISOString(), kind: "me", text: '<hc from="lead-a">[lead-a] 재개\n원인: 설정 파일이 빠져 다시 시작합니다</hc>', src: "hook", pid: "p-r1" },
@@ -623,7 +623,7 @@ test("F: <hc>로만 온 '[리더] 재개' 보고는 접히지 않는 스레드 �
   assert.equal(shut.find((e) => e.who === "fold")?.n, 1);
 });
 
-test("#250: 다음 일을 새 글로 받은 뒤 올린 이전 이슈·PR의 정식 보고는 그 이슈를 다룬 예전 스레드로 가고, 새 글은 계속 그 리더의 답 자리다", () => {
+test("#250: 다음 일을 새 글로 받은 뒤 올린 이전 이슈·PR의 정식 보고는 그 이슈를 다룬 예전 스레드로 가고, 새 글은 계속 그 워커의 답 자리다", () => {
   const old = me("", 10, "사이드바 다듬어줘", { fwd: [{ to: "lead-a" }] });
   const r1 = rep("lead-a", 20, "say", { it: { kind: "say", ms: 20, title: "[lead-a] 답", body: "#250 에 넣겠습니다" } });
   const next = me("", 30, "다음 작업: 작업 중 칩", { fwd: [{ to: "lead-a" }] });
@@ -633,7 +633,7 @@ test("#250: 다음 일을 새 글로 받은 뒤 올린 이전 이슈·PR의 정�
   const say = rep("lead-a", 60, "say", { it: { kind: "say", ms: 60, title: "[lead-a] 답", body: "칩 위치는 반응 옆" } });
   const ths = I.msgThreads([old, r1, next, verify, relay, start, say]);
   const a = ths.find((t) => t.root === old), b = ths.find((t) => t.root === next);
-  assert.deepEqual(a.items.map((e) => e.ms), [10, 20, 40, 45]); // the #250 report and the 중재자's line about it
+  assert.deepEqual(a.items.map((e) => e.ms), [10, 20, 40, 45]); // the #250 report and the 코디네이터's line about it
   assert.deepEqual(b.items.map((e) => e.ms), [30, 50, 60]); // the #251 start (no thread named #251 before) and later says stay with the new message
   assert.equal(ths.length, 2);
   // the older message was only handed to the leader (no line of its own there yet) and named #250 itself: still the report's home

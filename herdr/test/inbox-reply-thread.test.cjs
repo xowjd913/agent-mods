@@ -1,4 +1,4 @@
-// #259: the 중재자's reply lands in the thread of the message it answers, also when the person sent several messages (different threads) close together.
+// #259: the 코디네이터's reply lands in the thread of the message it answers, also when the person sent several messages (different threads) close together.
 // The hook gives a prompt typed while a turn runs the pid of that running turn; the reply to it comes later under a new pid with no `me` line of its own.
 const test = require("node:test");
 const assert = require("node:assert/strict");

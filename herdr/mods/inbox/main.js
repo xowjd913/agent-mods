@@ -2,7 +2,7 @@
 // (~/.herdr-inbox/po/<po id>.jsonl).
 //  - One PO at a time: a PO terminal carries the labels role=po and po=<id>; the picker lists the live ones and the pick (kept in
 //    shared state) decides which leaders' cards, wait counts, "@" menu, chat target and PO lines are shown. A leader belongs to the PO
-//    that is its live terminal's parent (else the PO its reports name); the rest sits under "중재자 모름", which cannot chat.
+//    that is its live terminal's parent (else the PO its reports name); the rest sits under "코디네이터 모름", which cannot chat.
 //  - The right pane is ONE list: open decision/verify asks pinned on top, then the latest reports (newest first), one short row each
 //    (leader, kind badge, first line). A row opens the floating window at that item; the counts are small badges in the pane header.
 //  - The window is the chat view, in two lanes:
@@ -26,7 +26,7 @@ import { SpotifyCard, spotifyStyle } from "./spotifycard.js";
 import { settings, theme, exec, appHome, checking, window, run, hc, layout, terminals, panes, focused, setBadge, shared, layouts, setShared, props, openOverlay, closeOverlay, watchFolder, pickFiles, home, readTextFile, spaces, agents, machines } from "herdr";
 
 const HELPER = () => `${appHome()}/mods/inbox/inbox.cjs`;
-const PROMPTS = () => `${appHome()}/mods/inbox/prompts.cjs`; // #297: the line a new 중재자 gets ("/PO" when the private skill exists, else the bundled rules file)
+const PROMPTS = () => `${appHome()}/mods/inbox/prompts.cjs`; // #297: the line a new 코디네이터 gets ("/PO" when the private skill exists, else the bundled rules file)
 const ACCT = () => `${appHome()}/mods/inbox/claude-account.cjs`; // which Claude account a session runs on (#121); bundled by the installer
 const AGENTS = () => `${appHome()}/mods/inbox/agents.cjs`, LAUNCH = () => `${appHome()}/mods/inbox/agent-launch.cjs`; // #224: agent templates and their launch; bundled by the installer
 const ICON = (name) => `mods/workspace-chrome/${name}.svg`;
@@ -78,17 +78,17 @@ const OPEN_KEY = "inbox.expanded"; // cards the person opened ("자세히"), sha
 const MAX_OPEN = 60;
 // The labels that make a hub terminal (profile: labels.role = hub.role, hub.idLabel = <id>); text built when shown, since the profile loads after the module.
 const hubTag = () => `${NAMES.labelRole}=${NAMES.hubRole}`;
-const NO_PO = () => `이 리더의 중재자 터미널을 찾지 못했습니다(리더 터미널의 부모가 ${hubTag()} 라벨이어야 합니다).`;
-const OTHER_LABEL = "중재자 모름";
-const NO_MEDIATOR = "이 채널에는 중재자가 없습니다 · @리더로 바로 보내세요"; // #226
+const NO_PO = () => `이 워커의 코디네이터 터미널을 찾지 못했습니다(워커 터미널의 부모가 ${hubTag()} 라벨이어야 합니다).`;
+const OTHER_LABEL = "코디네이터 모름";
+const NO_MEDIATOR = "이 채널에는 코디네이터가 없습니다 · @워커로 바로 보내세요"; // #226
 const ARCHIVE_KEY = "inbox.archive"; // #192: {po id: archivedAtMs, negative = restored at}: the rooms put away in the 보관함 (shared: every copy agrees)
 const SLASH_TTL_MS = 60000; // #212: how long a loaded "/" command list is reused
-const ROOM_OFF_HINT = "중재자가 꺼져 있습니다. 'Claude 새로 시작'을 누르면 이어서 대화할 수 있어요";
-const ROOM_CLOSED_HINT = "중재자가 꺼져 있습니다. '새 세션 시작'을 누르면 같은 폴더의 새 중재자가 이 방으로 합쳐져 이어서 대화할 수 있어요";
-const ROOM_OFF_WHY = "중재자가 꺼져 있어 보낼 수 없습니다";
-const OTHER_TIP = "중재자를 알 수 없는 리더와 보고: 이미 닫힌 리더인데 보고 줄에 po가 없고 그 중재자도 지금 없는 것(이 변경 전에 쓴 보고 줄 등). 여기서는 채팅을 보낼 수 없습니다";
-const CLIP = "답을 클립보드에 담아 중재자 터미널에 붙여 넣고 Enter까지 눌러 보냅니다(중재자가 질문 중이면 붙여 넣기만 합니다). 클립보드 내용이 바뀝니다.";
-const CLIP_LEAD = "답을 클립보드에 담아 리더 터미널에 붙여 넣고 Enter까지 눌러 보냅니다(리더가 질문 중이면 붙여 넣기만 합니다). 클립보드 내용이 바뀝니다.";
+const ROOM_OFF_HINT = "코디네이터가 꺼져 있습니다. 'Claude 새로 시작'을 누르면 이어서 대화할 수 있어요";
+const ROOM_CLOSED_HINT = "코디네이터가 꺼져 있습니다. '새 세션 시작'을 누르면 같은 폴더의 새 코디네이터가 이 방으로 합쳐져 이어서 대화할 수 있어요";
+const ROOM_OFF_WHY = "코디네이터가 꺼져 있어 보낼 수 없습니다";
+const OTHER_TIP = "코디네이터를 알 수 없는 워커와 보고: 이미 닫힌 워커인데 보고 줄에 po가 없고 그 코디네이터도 지금 없는 것(이 변경 전에 쓴 보고 줄 등). 여기서는 채팅을 보낼 수 없습니다";
+const CLIP = "답을 클립보드에 담아 코디네이터 터미널에 붙여 넣고 Enter까지 눌러 보냅니다(코디네이터가 질문 중이면 붙여 넣기만 합니다). 클립보드 내용이 바뀝니다.";
+const CLIP_LEAD = "답을 클립보드에 담아 워커 터미널에 붙여 넣고 Enter까지 눌러 보냅니다(워커가 질문 중이면 붙여 넣기만 합니다). 클립보드 내용이 바뀝니다.";
 
 // names:begin
 // The names this desk recognizes: which terminals are reporting agents and hubs, the labels it reads, the answer line (the profile, docs/inbox-contract.md
@@ -185,9 +185,9 @@ function findPo(terms, leaderName, address) {
   const parent = leader?.parent ? list.find((t) => t.address === leader.parent) : null;
   return parent && isHubTerm(parent) ? parent.address : null;
 }
-// #275: a record sent into a leader's own terminal: an "@<leader>" chat line, or a card answer of a direct leader (no parent, so no 중재자; rec.direct).
+// #275: a record sent into a leader's own terminal: an "@<leader>" chat line, or a card answer of a direct leader (no parent, so no 코디네이터; rec.direct).
 const toLead = (r) => Boolean(r?.to && (r.kind === "chat" || r.direct));
-const whoGets = (r, po) => (toLead(r) ? `${shortName(r.to)} 리더` : `중재자(${po})`);
+const whoGets = (r, po) => (toLead(r) ? `${shortName(r.to)} 워커` : `코디네이터(${po})`);
 
 
 const ARCHIVE_EVERY_MS = 86400e3, ARCHIVE_FIRST_MS = 120000; // #308: old leader logs are moved to the archive once a day, the first time 2 minutes after the desk starts (the terminal list has settled)
@@ -423,7 +423,7 @@ function slashNative(text, own = []) {
 // The terminal preview of the desk (#212): how many lines of the PO terminal it shows (`hc read --lines`), how often it is read again while open, and the line it
 // says when a send did not get into the PO's input (a window of the terminal may be holding the keys).
 const TERM_PREVIEW_LINES = 40, TERM_PREVIEW_MS = 2000;
-const TERM_STUCK_HINT = "중재자 터미널에 창이 떠 있으면 글이 들어가지 않습니다 — 터미널 보기에서 확인하고 Esc 보내기로 닫은 뒤 다시 보내세요.";
+const TERM_STUCK_HINT = "코디네이터 터미널에 창이 떠 있으면 글이 들어가지 않습니다 — 터미널 보기에서 확인하고 Esc 보내기로 닫은 뒤 다시 보내세요.";
 // The last `max` lines of a terminal read: CR and control characters (tab kept) dropped, blank lines at the end cut.
 function termTail(text, max = TERM_PREVIEW_LINES) {
   const lines = String(text ?? "").replace(/\r\n?/g, "\n").replace(/[\u0000-\u0008\u000b-\u001f\u007f]/g, "").split("\n");
@@ -432,15 +432,15 @@ function termTail(text, max = TERM_PREVIEW_LINES) {
 }
 // Why the preview's "Esc 보내기" sends nothing ("" when it can): the terminal must be known and running, and not working (Esc would stop its turn). Same safety as remoteClose.
 function termEscBlock(term) {
-  if (!term) return "중재자 터미널의 상태를 읽지 못해 Esc를 보내지 않았습니다";
-  if (!term.live) return "중재자 터미널이 실행 중이 아니라 Esc를 보내지 않았습니다";
-  if (term.status === "working") return "중재자가 일하는 중이라 Esc를 보내지 않았습니다(Esc가 작업을 멈춥니다)";
+  if (!term) return "코디네이터 터미널의 상태를 읽지 못해 Esc를 보내지 않았습니다";
+  if (!term.live) return "코디네이터 터미널이 실행 중이 아니라 Esc를 보내지 않았습니다";
+  if (term.status === "working") return "코디네이터가 일하는 중이라 Esc를 보내지 않았습니다(Esc가 작업을 멈춥니다)";
   return "";
 }
 // #212: the interactive PO terminal as a floating window (Herdr openOverlay {kind: "window"} with a layout of a small bar + a `{terminal: <address>}` block). Esc goes to a terminal block
 // (agents use it), so the bar (this mod, props {mode: "termbar"}) has the way to close. The block takes the terminal's `address` (terminals() record: "t7", "<machine>/t7").
 const TERM_WIN_KEY = "inbox-po-term", TERM_WIN_W = 0.6, TERM_WIN_H = 0.7, TERM_BAR_PX = 30;
-const TERM_WINDOW_HINT = "중재자 터미널 창을 띄웠습니다 — 떠 있는 선택창이 있으면 그 창에서 Esc로 닫은 뒤 글을 다시 보내세요.";
+const TERM_WINDOW_HINT = "코디네이터 터미널 창을 띄웠습니다 — 떠 있는 선택창이 있으면 그 창에서 Esc로 닫은 뒤 글을 다시 보내세요.";
 // The overlay spec for one terminal record (null without an address: nothing to show). `title` is the bar's PO name.
 function termWindowSpec(term, title = "") {
   const address = String(term?.address ?? "").trim();
@@ -476,7 +476,7 @@ function termViewPlan(terms, po, room = "", caps = {}) {
 }
 // ---- The PO picker. A PO terminal carries the labels role=po and po=<id>; the id is lowercase [a-z0-9-], 1-40 long (never the terminal
 // address, which changes on a restart). Everything in the window is for the one picked PO.
-const PO_OTHER = "~"; // the pick that holds leaders and reports no live PO owns ("중재자 모름"); not a valid id, so it never clashes
+const PO_OTHER = "~"; // the pick that holds leaders and reports no live PO owns ("코디네이터 모름"); not a valid id, so it never clashes
 // The project a PO terminal is for: its tab's name "PO · <project>" (`where` is "<space> / <tab>"), else "" (the caller falls back to the id).
 const poProject = (t) => {
   const tab = String(t?.where ?? "").split(" / ").slice(1).join(" / ").trim();
@@ -596,7 +596,7 @@ const folderKey = (p) => {
   return /^[A-Za-z]:/.test(p) ? (s.replace(/\\/g, "/") || p.slice(0, 2)).toLowerCase() : s || p.slice(0, 1);
 };
 // #192: rooms of one project folder become ONE room: {fromId: intoId} for every OFF room that shares its folder with another room. Two LIVE rooms are never merged and a live room is never
-// merged away; the target is the live room with the newest activity (else the off room with the newest; a tie takes the smaller id). Ids without an absolute folder and "중재자 모름" never merge. No chains.
+// merged away; the target is the live room with the newest activity (else the off room with the newest; a tie takes the smaller id). Ids without an absolute folder and "코디네이터 모름" never merge. No chains.
 function mergeRooms({ ids = [], folderById = {}, liveIds = [], lastMsById = {} } = {}) {
   const live = new Set(liveIds ?? []);
   const groups = new Map();
@@ -745,7 +745,7 @@ function soloRooms(terms, solo) {
   }
   return out;
 }
-// The terminal a line is pasted into: the leader it names (#226: its own live terminal, `lead` = its name), else the picked room's 중재자 (`pick`, a PO id).
+// The terminal a line is pasted into: the leader it names (#226: its own live terminal, `lead` = its name), else the picked room's 코디네이터 (`pick`, a PO id).
 // {po} or {po:null, why:"orphan"|"many"|"none"}.
 function chatTarget(terms, to = [], pick = "") {
   const list = terms ?? [];
@@ -827,7 +827,7 @@ const noticeText = (name, kind, it) => {
 // hc name ("lead-x", the last word of `from`), "" when the line is not such a message.
 // #174: a long report is pasted as <pasted_content ...>\n<hc from=...>, so that wrapper may come first.
 const hcSender = (text) => { const m = /^\s*(?:<[\\/]{0,2}pasted_content\b[^<>\n]*>\s*)?<hc\s+from="([^"]*)"/.exec(String(text ?? "")); return m ? (m[1].trim().split(/\s+/).pop() ?? "") : ""; };
-// #264: an <hc> whose from is a bare terminal id ("t1jm": another room's 중재자, an unnamed agent) and not "<id> <name>" (a leader: "t1kt lead-x").
+// #264: an <hc> whose from is a bare terminal id ("t1jm": another room's 코디네이터, an unnamed agent) and not "<id> <name>" (a leader: "t1kt lead-x").
 const hcAnon = (text) => { const m = /^\s*(?:<[\\/]{0,2}pasted_content\b[^<>\n]*>\s*)?<hc\s+from="([^"]*)"/.exec(String(text ?? "")); return Boolean(m && m[1].trim() && !/\s/.test(m[1].trim())); };
 const HC_REPORT_MS = 5 * 60 * 1000; // an hc line and the report it carries are written within this gap
 // Is this <hc> line a copy of that report? Its words (wrapper and a leading "[leader]" tag removed, spaces squeezed, case ignored) must overlap the
@@ -913,19 +913,19 @@ function hcLineItem(x) {
   if (rep) return { kind: HC_REPORT[rep[1]], ts: x.ts, ms: Number(x.ms) || 0, title: first, body: body.split("\n").slice(1).join("\n").trim() };
   return { kind: auto ? "auto" : "say", ts: x.ts, ms: Number(x.ms) || 0, title: first, body: auto ? body.split("\n").slice(1).join("\n").trim() : body.replace(/^\[[^\]]*\]\s*/, "") };
 }
-// #226 (F): one report = one entry. A 중재자 (hub) line that only restates a leader's report is not drawn and not counted: the report is already the
+// #226 (F): one report = one entry. A 코디네이터 (hub) line that only restates a leader's report is not drawn and not counted: the report is already the
 // leader's own reply in its thread. Dedupe key, in order:
 //  (1) the hook's prompt id: the hub's reply (`pid`) to the prompt that was a formal report's <hc> copy restates it;
 //  (2) without one: the newest formal report at most RESTATE_MS before the line whose leader name and kind word ("결정 필요", "완료", "Opus 필요" ...)
 //      the line both names.
 // Only formal reports (herdr-team.sh report: the leader's summary items) are keys: a leader's raw line to the hub (<hc> say, 자동 전달) is hidden in the
-// thread (rawFold), so the 중재자's words about it are the one copy the person reads.
+// thread (rawFold), so the 코디네이터's words about it are the one copy the person reads.
 // Either way the line is dropped only when it adds nothing beyond the card: at most RESTATE_EXTRA of its words, and at most a quarter of them, are not
 // found in the card's leader / title / body / link / kind word (words of 2+ characters, a trailing particle cut off, relay filler like "보고" ignored).
 // A line that adds a recommendation, a question or an answer stays.
 const RESTATE_MS = 10 * 60 * 1000, RESTATE_EXTRA = 2;
 const REPORT_WORD = { start: "시작", decision: "결정 필요", verify: "최종 확인 요청", done: "완료", stop: "멈춤", resume: "재개", auto: "자동 전달" };
-const RESTATE_FILL = new Set(["보고", "보고가", "보고를", "보고입니다", "리더", "리더가", "리더의", "왔습니다", "보냈습니다", "받았습니다", "올렸습니다", "했습니다", "입니다", "요청", "전달", "알림", "내용", "from"]);
+const RESTATE_FILL = new Set(["보고", "보고가", "보고를", "보고입니다", "워커", "워커가", "워커의", "왔습니다", "보냈습니다", "받았습니다", "올렸습니다", "했습니다", "입니다", "요청", "전달", "알림", "내용", "from"]);
 // the names a line may call a leader by: its hc name, that without "lead-", and (in the app) its shown session name
 const leadNames = (l) => [...new Set([String(l ?? ""), (String(l ?? "").startsWith("lead-") ? String(l).slice(5) : ""), typeof shortName === "function" ? String(shortName(l) ?? "") : ""].filter((n) => n.length >= 2))];
 const reportWord = (it) => REPORT_WORD[it?.kind] ?? (noticeLine(it?.title) || "알림");
@@ -959,7 +959,7 @@ function restates(text, r, card = restateCard(r)) {
 }
 // -> the indexes of `says` (hub lines, not me) that restate a report of `reps` (see above). `copy` = hcCopyOf(reps, says).
 function restatedSays(reps, says, copy) {
-  const formal = (r) => r?.it && r.it.kind !== "auto"; // raw traffic (자동 전달) is no key: the 중재자's summary of it stays
+  const formal = (r) => r?.it && r.it.kind !== "auto"; // raw traffic (자동 전달) is no key: the 코디네이터's summary of it stays
   const pidRep = new Map(), drop = new Set();
   // a report's names, kind word and card are made once per call, not once per hub line (one call sees one names profile)
   const cands = (reps ?? []).filter(formal).map((c, i) => ({ c, i, ms: Number(c.ms) || 0, names: null, word: null })), cards = new Map();
@@ -1081,7 +1081,7 @@ function timeline(room, leaders, says, mine, waits = [], now = 0) {
     used.set(e.key, n + 1);
     if (n) e.key = `${e.key}#${n}`;
   }
-  // #259: a hook `say` answers one of the person's `me` lines; the 중재자's reply goes to the thread of the one it answers (`ans` = that entry's final key). The hook gives a
+  // #259: a hook `say` answers one of the person's `me` lines; the 코디네이터's reply goes to the thread of the one it answers (`ans` = that entry's final key). The hook gives a
   // prompt typed while a turn runs the pid of that running turn, and the reply to the queued line comes later under a new pid with no `me` line of its own. So a say with
   // pid P answers (a) the oldest unanswered me line of pid P, else (b) the oldest unanswered me line of a pid that already had its say (a leftover queued line), else
   // nothing (the old placement stays). A leader's traffic (<hc>) is a line in the queue but never an answer target (#264: the say answering it gets hcFrom = its sender). A pid that never said (an interrupted turn) leaves no
@@ -1302,7 +1302,7 @@ function seenMax(desk, phone) {
 // The small dim note under a bubble that is not (fully) sent: "" when it was sent. `blocked`: the PO still waits on a prompt; `age`: ms since
 // the status last changed (an Enter button older than ENTER_TTL_MS is gone: the pasted line may not be in the input any more).
 const ENTER_TTL_MS = 10 * 60 * 1000;
-const MINE_NOTE = { sending: "보내는 중…", opening: "중재자 칸을 여는 중 — 열리면 자동으로 보냅니다", held: "중재자가 질문 중이라 붙여 넣기만 했습니다 — 아래 질문에 먼저 답하세요", noenter: "붙여 넣었지만 Enter가 눌리지 않았습니다", gone: "보낸 글이 입력창에 없습니다 — 다시 보내세요", nopane: "보내지 못함 — 중재자 칸이 열리지 않았습니다", failed: "보내지 못함 — 붙여 넣기 실패" };
+const MINE_NOTE = { sending: "보내는 중…", opening: "코디네이터 칸을 여는 중 — 열리면 자동으로 보냅니다", held: "코디네이터가 질문 중이라 붙여 넣기만 했습니다 — 아래 질문에 먼저 답하세요", noenter: "붙여 넣었지만 Enter가 눌리지 않았습니다", gone: "보낸 글이 입력창에 없습니다 — 다시 보내세요", nopane: "보내지 못함 — 코디네이터 칸이 열리지 않았습니다", failed: "보내지 못함 — 붙여 넣기 실패" };
 function mineNote(status, blocked = true, age = 0) {
   const old = Number(age) > ENTER_TTL_MS;
   if (status === "held" && !blocked) return old ? "오래되어 입력창에 없을 수 있습니다 — 다시 보내세요" : "질문에 답했습니다 — Enter를 눌러 보내거나 다시 보내세요";
@@ -1517,7 +1517,7 @@ function keepWaiting(raw, shown) {
   const have = new Set(shown ?? []);
   return (raw ?? []).filter((e) => have.has(e) || e.waiting);
 }
-// #58: "특정 리더만" — the 1:1 view of one leader inside the picked room, on top of the chips (the chip then filters that leader's entries).
+// #58: "특정 워커만" — the 1:1 view of one leader inside the picked room, on top of the chips (the chip then filters that leader's entries).
 // A leader's entries are its reports (who "l:<leader>", also the made-up waiting one) and the person's lines to it (who "me", `to` = the leader).
 const entryLeader = (e) => (String(e?.who ?? "").startsWith("l:") ? String(e.who).slice(2) : "");
 // The leaders that have an entry in the room, by shown name: [{id, label, waiting}] (waiting = one of its entries waits on the person).
@@ -1665,7 +1665,7 @@ function poRecommend(entries, leader, ms, options, only = false) {
     let neg = false;
     for (const seg of text.match(/[^\n.。!?！？]+[.。!?！？]*/g) ?? []) {
       const ns = new Set([...seg.matchAll(/([1-3])\s*안/g)].map((m) => Number(m[1])));
-      if (ns.size !== 1 || !REC_MARK.test(seg) || /리더|보고/.test(seg) || /[?？]\s*$/.test(seg)) continue;
+      if (ns.size !== 1 || !REC_MARK.test(seg) || /리더|워커|보고/.test(seg) || /[?？]\s*$/.test(seg)) continue;
       if (!recMarked(seg) || /추천\s*(?:이|은|는)?\s*아[니닙]|취소|철회/.test(seg)) neg = true;
       else hits.push([...ns][0]);
     }
@@ -1831,7 +1831,7 @@ function decisionHintsRaw(body) {
 }
 // Who is writing right now: the room's PO (its own terminal is working) and its leaders that have work going on -> [{who, name}] (PO first,
 // then the leaders by shown name). `who` is the timeline owner key ("po" or "l:<hc name>"), the same the entries use. Pure; the dots
-// bubbles read this, never the unread counts. For the "중재자 모름" room only leaders count (there is no PO terminal to watch).
+// bubbles read this, never the unread counts. For the "코디네이터 모름" room only leaders count (there is no PO terminal to watch).
 // A leader's own hc status is "working" only during its own turns: while it waits for a team member it reads "done" or idle. So a leader has
 // work going on when its terminal OR any terminal below it (the `parent` chain) is working or blocked (waiting for a permission), and for
 // TYPING_GRACE_MS after the last such moment (`track`, kept by typingSync) so a short gap does not make the dots flicker. The grace ends
@@ -2589,12 +2589,12 @@ function bubbleCap(colW, minInner = 0) {
   return pic > cap && pic <= room ? pic : cap;
 }
 
-// ---- "중재자 새로 시작": the desk clears the 중재자 (/clear) and starts it again (/PO). Everything here is pure.
-// #226: a channel's 중재자 needs no note (the channel's threads hold what was said): MEDIATOR_RESTART_STEPS 대화 비움 -> 중재자 다시 시작.
-// Only a legacy /PO hub (a room no channel names as its 중재자) still writes a handoff note first: ~/.herdr-inbox/po/<po id>.handoff.md,
-// RESTART_STEPS 노트 요청 -> 노트 작성됨 -> 대화 비움 -> 중재자 다시 시작. `n` = how many are done.
-const RESTART_STEPS = ["노트 요청", "노트 작성됨", "대화 비움", "중재자 다시 시작"];
-const MEDIATOR_RESTART_STEPS = ["대화 비움", "중재자 다시 시작"];
+// ---- "코디네이터 새로 시작": the desk clears the 코디네이터 (/clear) and starts it again (/PO). Everything here is pure.
+// #226: a channel's 코디네이터 needs no note (the channel's threads hold what was said): MEDIATOR_RESTART_STEPS 대화 비움 -> 코디네이터 다시 시작.
+// Only a legacy /PO hub (a room no channel names as its 코디네이터) still writes a handoff note first: ~/.herdr-inbox/po/<po id>.handoff.md,
+// RESTART_STEPS 노트 요청 -> 노트 작성됨 -> 대화 비움 -> 코디네이터 다시 시작. `n` = how many are done.
+const RESTART_STEPS = ["노트 요청", "노트 작성됨", "대화 비움", "코디네이터 다시 시작"];
+const MEDIATOR_RESTART_STEPS = ["대화 비움", "코디네이터 다시 시작"];
 const RESTART_WAIT_MS = 5 * 60 * 1000; // a note that has not appeared by then: 다시 / 취소, nothing is cleared
 const RESTART_POLL_MS = 2000; // how often the note file and the PO's state are looked at
 const RESTART_CLEAR_MS = 20 * 1000; // how long the PO gets to finish /clear (its turn counter goes up) before /PO is given up on
@@ -2602,10 +2602,10 @@ const RESTART_MARK = "[desk:handoff]"; // first words of the request (the PO's o
 // Why the button cannot be pressed ("" when it can): the PO must be idle (not working, not on a prompt), a restart of it must not already run.
 function restartBlock({ po = "", status = "", running = false } = {}) {
   const s = String(status ?? "").trim().toLowerCase();
-  if (!po) return "중재자 터미널을 찾지 못했습니다";
-  if (running) return "이 중재자를 새로 시작하는 중입니다";
-  if (s === "blocked") return "중재자가 질문 중입니다 — 먼저 질문에 답하세요";
-  if (s === "working") return "중재자가 작업 중입니다 — 끝난 뒤에 누르세요";
+  if (!po) return "코디네이터 터미널을 찾지 못했습니다";
+  if (running) return "이 코디네이터를 새로 시작하는 중입니다";
+  if (s === "blocked") return "코디네이터가 질문 중입니다 — 먼저 질문에 답하세요";
+  if (s === "working") return "코디네이터가 작업 중입니다 — 끝난 뒤에 누르세요";
   return "";
 }
 // ---- "원격 연결 켜기" (#79): one click sends `/remote-control` to the room's terminal through the same `hc send` path as 새로 시작 (sendLine). The desk cannot
@@ -2650,9 +2650,9 @@ function handoffAsk(file) {
 // What the confirm line says: what will happen and how many decisions / final checks still wait on the person. `hand` = the legacy run with a handoff note.
 function restartConfirm(decisions = 0, verifies = 0, hand = true) {
   const d = Math.max(0, Number(decisions) || 0), v = Math.max(0, Number(verifies) || 0);
-  const wait = d + v ? `결정 대기 ${d}건 · 확인 대기 ${v}건이 있습니다(새로 시작해도 리더 쪽 대기는 그대로입니다).` : "결정·확인 대기는 없습니다.";
-  const what = hand ? "중재자에게 인수인계 노트를 쓰게 한 뒤 대화를 비우고(/clear) 시작 줄로 다시 시작합니다." : "중재자의 대화를 비우고(/clear) 시작 줄로 다시 시작합니다(대화 기록은 채널에 남습니다).";
-  return `${what} 중재자 입력칸은 비어 있어야 합니다(남은 글이 있으면 함께 보내집니다). ${wait}`;
+  const wait = d + v ? `결정 대기 ${d}건 · 확인 대기 ${v}건이 있습니다(새로 시작해도 워커 쪽 대기는 그대로입니다).` : "결정·확인 대기는 없습니다.";
+  const what = hand ? "코디네이터에게 인수인계 노트를 쓰게 한 뒤 대화를 비우고(/clear) 시작 줄로 다시 시작합니다." : "코디네이터의 대화를 비우고(/clear) 시작 줄로 다시 시작합니다(대화 기록은 채널에 남습니다).";
+  return `${what} 코디네이터 입력칸은 비어 있어야 합니다(남은 글이 있으면 함께 보내집니다). ${wait}`;
 }
 // The steps for the room (four with the handoff note, `hand`, else two): `n` done, `fail` = the step at index n failed (so it shows as stopped).
 function restartSteps(n = 0, fail = false, hand = true) {
@@ -2688,10 +2688,10 @@ function restartSendResult(r) {
   }
   const kind = String(j?.error?.kind ?? "");
   // exit 0 and started:false with no error: `hc send` waited and gave up (a person's unfinished draft in the PO's input) — the text may or may not be in the box
-  if (code === 0 && j && j.started === false && !j.error) return { ok: false, notStarted: true, turn: null, status: "", why: "중재자가 받아 시작하지 않았습니다(입력창에 쓰던 글이 있는지 확인하세요)", detail };
-  const why = kind === "blocked" ? "중재자가 질문 중이라 받지 않았습니다"
-    : kind === "status_mismatch" ? "중재자가 일하는 중이라 받지 않았습니다"
-    : j?.error?.message ? `중재자가 받지 않았습니다(${cutHead(String(j.error.message), 80)})`
+  if (code === 0 && j && j.started === false && !j.error) return { ok: false, notStarted: true, turn: null, status: "", why: "코디네이터가 받아 시작하지 않았습니다(입력창에 쓰던 글이 있는지 확인하세요)", detail };
+  const why = kind === "blocked" ? "코디네이터가 질문 중이라 받지 않았습니다"
+    : kind === "status_mismatch" ? "코디네이터가 일하는 중이라 받지 않았습니다"
+    : j?.error?.message ? `코디네이터가 받지 않았습니다(${cutHead(String(j.error.message), 80)})`
     : `hc send가 실패했습니다(종료 코드 ${code})`;
   return { ok: false, turn: null, status: "", why, detail };
 }
@@ -2715,17 +2715,17 @@ function termPid(r) {
 }
 // Why nothing is sent now ("" when it can be): the terminal must be known and running, not on a prompt, not working (idle or done are both fine).
 function restartSendBlock(term) {
-  if (!term) return "중재자 터미널의 상태를 읽지 못했습니다";
-  if (!term.live) return "중재자 터미널이 실행 중이 아닙니다";
-  if (term.status === "blocked") return "중재자가 질문 중입니다";
-  if (term.status === "working") return "중재자가 일하는 중입니다";
+  if (!term) return "코디네이터 터미널의 상태를 읽지 못했습니다";
+  if (!term.live) return "코디네이터 터미널이 실행 중이 아닙니다";
+  if (term.status === "blocked") return "코디네이터가 질문 중입니다";
+  if (term.status === "working") return "코디네이터가 일하는 중입니다";
   return "";
 }
 // #133: Esc in the chat box stops the PO's running turn (the way Esc does in its terminal). One Esc only: a second one in a row opens Claude Code's rewind menu,
 // so a press locks the key and the button for STOP_LOCK_MS. Why no Esc goes out now ("" when one can): the terminal must be known, running and working.
 const STOP_LOCK_MS = 2500;
-// #324: `who` names the terminal in the note ("중재자", or a leader in its own thread).
-function stopBlock(term, who = "중재자") {
+// #324: `who` names the terminal in the note ("코디네이터", or a leader in its own thread).
+function stopBlock(term, who = "코디네이터") {
   if (!term) return `${who} 터미널의 상태를 읽지 못해 Esc를 보내지 않았습니다`;
   if (!term.live) return `${who} 터미널이 실행 중이 아니라 Esc를 보내지 않았습니다`;
   if (term.status === "blocked") return `${who}가 질문 중이라 Esc를 보내지 않았습니다(질문 카드의 Esc를 쓰세요)`;
@@ -2735,7 +2735,7 @@ function stopBlock(term, who = "중재자") {
 const stopLocked = (at, now) => Number(at) > 0 && Number(now) - Number(at) >= 0 && Number(now) - Number(at) < STOP_LOCK_MS;
 // Is the Esc key of the chat box a stop? Only with no menu open, an empty box (text is never touched), the room's PO working now and no press just before.
 const stopKey = (key, o) => String(key ?? "").toLowerCase() === "escape" && !o.menu && !String(o.text ?? "").trim() && Boolean(o.working) && !stopLocked(o.at, o.now);
-// The room's PO terminal is working right now (its own hc status), from the live terminals: false for "중재자 모름" and for no PO.
+// The room's PO terminal is working right now (its own hc status), from the live terminals: false for "코디네이터 모름" and for no PO.
 function stopWorking(terms, pick) {
   const po = pick && pick !== PO_OTHER ? chatTarget(terms, [], pick).po : null;
   return Boolean(po) && String((terms ?? []).find((t) => t?.address === po)?.status ?? "").trim().toLowerCase() === "working";
@@ -2753,7 +2753,7 @@ function restartClearState(sent, term) {
 const RESTART_DRAFT_MS = 10 * 60 * 1000;
 function restartDraft(mine, room, now) {
   return (mine ?? []).some((m) => m && m.po === room && (m.status === "held" || m.status === "noenter") && Number(now) - (Number(m.at ?? m.ms) || 0) < RESTART_DRAFT_MS)
-    ? "먼저 중재자 입력칸에 남은 글을 보내거나 지우세요(남아 있으면 함께 보내집니다). 채팅 말풍선의 Enter 버튼으로 보낼 수 있습니다" : "";
+    ? "먼저 코디네이터 입력칸에 남은 글을 보내거나 지우세요(남아 있으면 함께 보내집니다). 채팅 말풍선의 Enter 버튼으로 보낼 수 있습니다" : "";
 }
 // What the PO's hook recorded as submitted (UserPromptSubmit -> kind "me" lines of po/<id>.jsonl) is the proof of what `hc send` really sent.
 // The step-1 request must come back as exactly itself: a draft left in the input box is sent in front of it ("<draft><request>"), and the run stops.
@@ -2805,12 +2805,12 @@ const claudeGone = (term) => Boolean(term && term.live && term.shell && !term.pi
 // `gone` (#192, claudeGone(term)): Claude is already gone from the shell, so no claude in front is expected.
 function restartClaudeBlock({ po = "", status = "", running = false, term, gone = false } = {}) {
   const s = String(status || term?.status || "").trim().toLowerCase();
-  if (!po) return "중재자 터미널을 찾지 못했습니다";
-  if (running) return "이 중재자를 재시작하는 중입니다";
-  if (s === "blocked") return "중재자가 질문 중입니다 — 먼저 질문에 답하세요";
+  if (!po) return "코디네이터 터미널을 찾지 못했습니다";
+  if (running) return "이 코디네이터를 재시작하는 중입니다";
+  if (s === "blocked") return "코디네이터가 질문 중입니다 — 먼저 질문에 답하세요";
   if (term === undefined) return "";
-  if (term === null) return "중재자 터미널의 상태를 읽지 못했습니다";
-  if (!term.live) return "중재자 터미널이 실행 중이 아닙니다";
+  if (term === null) return "코디네이터 터미널의 상태를 읽지 못했습니다";
+  if (!term.live) return "코디네이터 터미널이 실행 중이 아닙니다";
   if (!term.shell || !term.keep) return "이 터미널은 Claude가 끝나면 터미널이 닫힙니다(셸에서 실행한 터미널만 새로 시작할 수 있습니다)";
   if (!term.pid && !gone) return "Claude가 이 터미널에서 실행 중이 아닙니다";
   if (!term.cwd) return "Claude가 실행 중인 폴더를 알 수 없어 새로 시작할 수 없습니다";
@@ -2819,11 +2819,11 @@ function restartClaudeBlock({ po = "", status = "", running = false, term, gone 
 // The confirm sentence: what happens, what stays, the warnings (busy PO, a typed draft) and what still waits on the person.
 function restartClaudeConfirm({ status = "", decisions = 0, verifies = 0, remote = false, gone = false } = {}) {
   const d = Math.max(0, Number(decisions) || 0), v = Math.max(0, Number(verifies) || 0);
-  const busy = String(status ?? "").trim().toLowerCase() === "working" ? "중재자가 지금 일하는 중입니다 — 하던 작업은 먼저 멈춘(Esc) 뒤에 새로 시작합니다. " : "";
-  const wait = d + v ? `결정 대기 ${d}건 · 확인 대기 ${v}건이 있습니다(새로 시작해도 리더 쪽 대기는 그대로입니다).` : "결정·확인 대기는 없습니다.";
+  const busy = String(status ?? "").trim().toLowerCase() === "working" ? "코디네이터가 지금 일하는 중입니다 — 하던 작업은 먼저 멈춘(Esc) 뒤에 새로 시작합니다. " : "";
+  const wait = d + v ? `결정 대기 ${d}건 · 확인 대기 ${v}건이 있습니다(새로 시작해도 워커 쪽 대기는 그대로입니다).` : "결정·확인 대기는 없습니다.";
   const rc = remote ? "원격 연결(Remote Control)이 켜져 있어 다시 켭니다." : "";
-  if (gone) return `Claude가 꺼진 이 터미널에서 Claude를 새로 실행한 뒤 중재자 시작 줄을 보냅니다. 이 방의 대화 기록은 그대로 두고 "새 세션 시작" 구분선 아래로 이어집니다. 역할 라벨(role=po)은 그대로 남습니다. ${rc ? `${rc} ` : ""}입력칸에 쓰던 글은 사라집니다. ${wait}`;
-  return `${busy}이 터미널의 Claude를 종료(/exit)하고, 같은 터미널에서 Claude를 새로 실행한 뒤 중재자 시작 줄을 보냅니다. 지금 대화는 이어지지 않고 새 대화로 시작합니다(맥락을 비우는 용도). 역할 라벨(role=po)은 그대로 남습니다. ${rc ? `${rc} ` : ""}입력칸에 쓰던 글은 사라집니다. ${wait}`;
+  if (gone) return `Claude가 꺼진 이 터미널에서 Claude를 새로 실행한 뒤 코디네이터 시작 줄을 보냅니다. 이 방의 대화 기록은 그대로 두고 "새 세션 시작" 구분선 아래로 이어집니다. 역할 라벨(role=po)은 그대로 남습니다. ${rc ? `${rc} ` : ""}입력칸에 쓰던 글은 사라집니다. ${wait}`;
+  return `${busy}이 터미널의 Claude를 종료(/exit)하고, 같은 터미널에서 Claude를 새로 실행한 뒤 코디네이터 시작 줄을 보냅니다. 지금 대화는 이어지지 않고 새 대화로 시작합니다(맥락을 비우는 용도). 역할 라벨(role=po)은 그대로 남습니다. ${rc ? `${rc} ` : ""}입력칸에 쓰던 글은 사라집니다. ${wait}`;
 }
 // The mediator (this terminal, role=po) runs on this model and effort; it follows agent-playbook MODEL_ASSIGNMENT (PO/mediator row). Keep it equal to MEDIATOR_CLAUDE in newspace.js
 // (a test checks that); a model change is one edit in each. Without these flags the app's claude would start on the account default model.
@@ -2852,10 +2852,10 @@ function claudeAcctDir(stdout, home) {
   }
   return null;
 }
-// The steps of the strip: Claude 종료 -> 새로 실행 -> (remote only) 원격 연결 확인 -> 중재자 시작. `n` done, `fail` = step n failed. Same shape as restartSteps.
+// The steps of the strip: Claude 종료 -> 새로 실행 -> (remote only) 원격 연결 확인 -> 코디네이터 시작. `n` done, `fail` = step n failed. Same shape as restartSteps.
 // `unsure` (remote only): the run went on, but the remote step could not be confirmed (it shows as failed although the later step ran).
 function restartClaudeSteps(n = 0, fail = false, remote = false, unsure = false) {
-  const labels = remote ? ["Claude 종료", "새로 실행", "원격 연결 확인", "중재자 시작"] : ["Claude 종료", "새로 실행", "중재자 시작"];
+  const labels = remote ? ["Claude 종료", "새로 실행", "원격 연결 확인", "코디네이터 시작"] : ["Claude 종료", "새로 실행", "코디네이터 시작"];
   const k = Math.max(0, Math.min(labels.length, Number(n) || 0));
   return labels.map((label, i) => ({ label, state: remote && unsure && i === 2 ? "fail" : i < k ? "done" : i === k ? (fail ? "fail" : "active") : "todo" }));
 }
@@ -2881,8 +2881,8 @@ function remoteActPick(ops, mark, now, staleMs = 5 * 60 * 1000) {
   const fresh = list.filter((o) => o.ms > Number(mark));
   return { mark: fresh.length ? fresh[fresh.length - 1].ms : Number(mark), run: fresh.filter((o) => now - o.ms <= staleMs), stale: fresh.filter((o) => now - o.ms > staleMs) };
 }
-// #251: who works on a message, by the name the "@" menu shows: the leader's Korean name (leaderName), soloWords("중재자") for the PO.
-const workWho = (actor, term, memo) => (actor === "po" ? soloWords("중재자") : String(actor ?? "").startsWith("l:") ? leaderName(String(actor).slice(2), term, memo) : "");
+// #251: who works on a message, by the name the "@" menu shows: the leader's Korean name (leaderName), soloWords("코디네이터") for the PO.
+const workWho = (actor, term, memo) => (actor === "po" ? soloWords("코디네이터") : String(actor ?? "").startsWith("l:") ? leaderName(String(actor).slice(2), term, memo) : "");
 // #251: the chip: "⚙️ <name> 작업 중", two names at most ("외 n명" for the rest), plain "⚙️ 작업 중" when no name is known. Pure.
 function workChipText(whos) {
   const n = [...new Set((whos ?? []).map((x) => String(x ?? "").trim()).filter(Boolean))];
@@ -3010,7 +3010,7 @@ function fillWire(d) {
 const LOAD_SOFT = "새 내용을 읽지 못해 마지막 내용을 보여 줍니다.";
 // #226: does the person's newest message in a thread (th.mine) still wait for a visible reply? Only folded raw lines (isRaw) or nothing came after it.
 // -> {quiet, raw (how many raw lines), names (whom it went to: its @targets, the hub's forwards, the agents holding it, the raw lines' leaders; not the
-// 중재자), fwd (the hub forwarded it)}. A "lead" thread (no message of the person) is never quiet.
+// 코디네이터), fwd (the hub forwarded it)}. A "lead" thread (no message of the person) is never quiet.
 function paneQuiet(th) {
   const none = { quiet: false, raw: 0, names: [], fwd: false };
   const items = th?.items ?? [];
@@ -3113,7 +3113,7 @@ const spaceMissing = (channel, liveIds) => Boolean(channel?.space) && Array.isAr
 // The space id a PO terminal runs in (its `herdr.space` label), "" when unknown.
 const poSpaceId = (terms, id) => String((terms ?? []).find((t) => id && poId(t) === id)?.labels?.["herdr.space"] ?? "");
 // The rows of the channel list: the channels, plus a plain row for every live room (`rooms` = the view's tabs) no channel has yet (a room whose migration is not written
-// yet, or "중재자 모름"), so no room is ever hidden. A room in the 보관함 has no row, and neither has a channel whose PO it is (it shows under 보관함 only).
+// yet, or "코디네이터 모름"), so no room is ever hidden. A room in the 보관함 has no row, and neither has a channel whose PO it is (it shows under 보관함 only).
 // `gone` = room ids of deleted channels whose PO is not running (deletedRooms): they get no plain row either. A channel with no PO that sits in the 보관함 has no row.
 function channelRows(channels, rooms, gone = []) {
   const hidden = new Set((rooms ?? []).filter((r) => r?.archived).map((r) => r.id));
@@ -3204,11 +3204,11 @@ function updateChannel(channels, id, patch = {}, seed = null, now = Date.now()) 
   if (patch.po !== undefined) {
     // #287: binds a started mediator (PO id) to a channel that has none. Once, never over another PO, never to an id another channel uses; the same id again is a no-op.
     const po = cleanPoId(patch.po);
-    if (!po) return { error: "중재자 이름이 올바르지 않습니다." };
-    if (next.deleted || next.archived) return { error: "지웠거나 보관한 채널에는 중재자를 연결할 수 없습니다." };
-    if (next.po && next.po !== po) return { error: "이 채널에는 이미 다른 중재자가 연결돼 있습니다." };
+    if (!po) return { error: "코디네이터 이름이 올바르지 않습니다." };
+    if (next.deleted || next.archived) return { error: "지웠거나 보관한 채널에는 코디네이터를 연결할 수 없습니다." };
+    if (next.po && next.po !== po) return { error: "이 채널에는 이미 다른 코디네이터가 연결돼 있습니다." };
     // #287: the same po again (a mediator started again for its channel) changes nothing and is not checked against the others
-    if (next.po !== po && list.some((c, j) => j !== i && (c.id === po || c.po === po))) return { error: "다른 채널이 쓰는 중재자 이름입니다." };
+    if (next.po !== po && list.some((c, j) => j !== i && (c.id === po || c.po === po))) return { error: "다른 채널이 쓰는 코디네이터 이름입니다." };
     next.po = po;
   }
   if (patch.deleted === true) {
@@ -3226,7 +3226,7 @@ function channelMenuItems(channel, o = {}) {
   const out = [{ id: "edit", label: "편집" }];
   if (channel.archived) out.push({ id: "restore", label: "꺼내기" });
   else if (!channel.po || o.canArchive) out.push({ id: "archive", label: "보관" });
-  out.push(o.live ? { id: "delete", label: "삭제", disabled: "실행 중인 중재자가 연결돼 있어 지울 수 없습니다. 중재자를 끝낸 뒤 지우세요" } : { id: "delete", label: "삭제" });
+  out.push(o.live ? { id: "delete", label: "삭제", disabled: "실행 중인 코디네이터가 연결돼 있어 지울 수 없습니다. 코디네이터를 끝낸 뒤 지우세요" } : { id: "delete", label: "삭제" });
   return out;
 }
 // The name a room (= the PO id `po`) shows wherever it names the channel (room header, room lists, thread head): the name of the channel whose po is that room
@@ -3277,14 +3277,14 @@ function mediatorRunResult(stdout) {
   if (typeof j.address !== "string" || !j.address) return { error: "hc의 결과에 터미널 주소가 없습니다" };
   return { address: j.address };
 }
-// Why the 중재자 켜기 button is not offered ("" = it is): `running` = a start of this channel is under way, `cwd` = the folder of the channel's space ("" = unknown),
+// Why the 코디네이터 켜기 button is not offered ("" = it is): `running` = a start of this channel is under way, `cwd` = the folder of the channel's space ("" = unknown),
 // `live` = the channel's po has a running mediator (a channel with a po and none running gets the button too).
 function mediatorBlock({ ch, running = false, cwd = "", live = true } = {}) {
   if (!ch) return "채널을 고르세요.";
   if (ch.deleted) return "지운 채널입니다.";
   if (ch.archived) return "보관함에 있는 채널입니다. 꺼낸 뒤에 켜세요.";
-  if (ch.po && live) return "이미 중재자가 연결돼 있습니다.";
-  if (running) return "중재자를 켜는 중입니다.";
+  if (ch.po && live) return "이미 코디네이터가 연결돼 있습니다.";
+  if (running) return "코디네이터를 켜는 중입니다.";
   if (!cwd) return "이 채널의 공간 폴더를 찾지 못했습니다. 채널을 공간에 연결한 뒤에 켜세요.";
   return "";
 }
@@ -3457,16 +3457,16 @@ function agentError(text) {
 // - a line sent from inside a thread (`re` = the thread key) is a reply in that thread, and the agents it names answer there from now on;
 // - an answer / verify / choice to a leader goes to the thread that leader last spoke in;
 // - a leader's report goes to the newest message addressed to it (to, tos, the hub's forwards) before the report; a leader no message named yet that first
-//   speaks after the newest @-less message (one for the 중재자) was routed there by the 중재자, so it goes to that message too, and stays there;
-// - a 중재자 line goes to the message it answers (`ans`, #259: the person's entry the hook's reply was paired with, see timeline()), else the message it is about
+//   speaks after the newest @-less message (one for the 코디네이터) was routed there by the 코디네이터, so it goes to that message too, and stays there;
+// - a 코디네이터 line goes to the message it answers (`ans`, #259: the person's entry the hook's reply was paired with, see timeline()), else the message it is about
 //   (`about`), else the newest @-less message; the leaders it names or addresses answer there from now on;
-// - a leader line with no message before it goes to a thread of its own ("lead:<name>", kind "lead"); a 중재자 line with none (#322: it speaks first, or
-//   answers another room's 중재자) starts a thread of its own (kind "m", the 중재자 line as its root), so the person can answer it in a thread.
+// - a leader line with no message before it goes to a thread of its own ("lead:<name>", kind "lead"); a 코디네이터 line with none (#322: it speaks first, or
+//   answers another room's 코디네이터) starts a thread of its own (kind "m", the 코디네이터 line as its root), so the person can answer it in a thread.
 // Known limit: two messages to one leader before it answers: the answer goes to the second one.
-// -> [{key, kind: "m" | "lead", root (the person's entry, #322: or the 중재자 line that started it; null for "lead"), lead, items (the root first), replies, repliers, last, unread, open, waiting,
+// -> [{key, kind: "m" | "lead", root (the person's entry, #322: or the 코디네이터 line that started it; null for "lead"), lead, items (the root first), replies, repliers, last, unread, open, waiting,
 //      head, reports, auto ({it, ms, ask, err} of an auto-forward after the last reply), err (that error line), targets, holds (agents, "po" too, answering here now)}],
 // in the order of their roots. Items are the entries themselves (the same objects).
-const HUB_ROUTE_MS = 30 * 60 * 1000; // #226 (F): how long after an @-less message a leader's first line still counts as routed there by the 중재자
+const HUB_ROUTE_MS = 30 * 60 * 1000; // #226 (F): how long after an @-less message a leader's first line still counts as routed there by the 코디네이터
 function msgThreads(entries, chatLines = [], seen = {}) {
   const list = [...(entries ?? [])];
   const ids = new Set(list.filter((e) => e?.who === "me" && e.id).map((e) => e.id));
@@ -3477,19 +3477,19 @@ function msgThreads(entries, chatLines = [], seen = {}) {
   const sorted = list.map((e, i) => ({ e, i })).sort((a, b) => (Number(a.e.ms) || 0) - (Number(b.e.ms) || 0) || a.i - b.i).map((x) => x.e);
   const leads = new Set(roomLeaders(sorted).map((x) => x.id));
   const byKey = new Map(), order = [];
-  const openBy = new Map(); // agent ("po" = the 중재자) -> the thread it answers in now
+  const openBy = new Map(); // agent ("po" = the 코디네이터) -> the thread it answers in now
   const lastRoot = new Map(); // leader -> the thread it last spoke in
-  const homeOf = new Map(); // #259: entry key of the person's line -> the thread it was placed in (a 중재자 reply with `ans` follows it)
-  const poAt = []; // #324: [{e, th}] each 중재자 line so far and the thread it went to (a phone reply quoting one goes there)
+  const homeOf = new Map(); // #259: entry key of the person's line -> the thread it was placed in (a 코디네이터 reply with `ans` follows it)
+  const poAt = []; // #324: [{e, th}] each 코디네이터 line so far and the thread it went to (a phone reply quoting one goes there)
   const spoke = new Map(); // leader -> ms of its newest line
   const make = (key, kind, root, lead, ms) => { const th = { key, kind, root, lead, ms: Number(ms) || 0, items: [], targets: [] }; byKey.set(key, th); order.push(th); return th; };
-  // #270: the thread a leader was handed on purpose (a fwd, an @leader, a reply in its thread) -> a 중재자 line that only names the leader elsewhere
+  // #270: the thread a leader was handed on purpose (a fwd, an @leader, a reply in its thread) -> a 코디네이터 line that only names the leader elsewhere
   // ("`lead-x`는 작업 중입니다") does not move it; a line that moves it another way (openBy no longer that thread) ends the hold.
   const firm = new Map();
   const bind = (who, key) => { openBy.set(who, key); firm.set(who, key); };
   const point = (who, th) => { if (firm.has(who) && firm.get(who) === openBy.get(who)) return; const cur = byKey.get(openBy.get(who)); if (!cur || cur.ms <= th.ms) openBy.set(who, th.key); };
   const targetsOf = (e) => [...new Set([e.to, ...(Array.isArray(e.tos) ? e.tos : []), ...(Array.isArray(e.fwd) ? e.fwd.map((x) => x?.to) : [])].filter(Boolean).map(String))];
-  const toHub = (e) => !e.to && !(Array.isArray(e.tos) && e.tos.length); // no @leader typed: the 중재자 took it (its forwards, fwd, are its own routing)
+  const toHub = (e) => !e.to && !(Array.isArray(e.tos) && e.tos.length); // no @leader typed: the 코디네이터 took it (its forwards, fwd, are its own routing)
   // #250: the issue / PR numbers a line names (#N, .../issues/N, .../pull/N).
   const refsIn = (s) => [...String(s ?? "").matchAll(/(?:#|\/(?:issues|pull)\/)(\d{1,6})(?!\d)/g)].map((m) => m[1]);
   const textOf = (e) => (e.it ? `${e.it.title ?? ""}\n${e.it.body ?? ""}\n${e.it.link ?? ""}` : String(e.text ?? ""));
@@ -3532,8 +3532,8 @@ function msgThreads(entries, chatLines = [], seen = {}) {
         else if (toHub(e)) openBy.set("po", re.key);
         continue;
       }
-      // #324: a reply typed in a 중재자 bubble's thread on the phone has no thread key, only its context line's quote (rq): it goes to the thread of the
-      // newest 중재자 line at or before it that the quote stands for (its own thread, or the message thread an answer is in), like a desk reply with `re`.
+      // #324: a reply typed in a 코디네이터 bubble's thread on the phone has no thread key, only its context line's quote (rq): it goes to the thread of the
+      // newest 코디네이터 line at or before it that the quote stands for (its own thread, or the message thread an answer is in), like a desk reply with `re`.
       let qp = null;
       if (e.rq) for (let i = poAt.length - 1; i >= 0 && !qp; i--) if ((Number(poAt[i].e.ms) || 0) <= (Number(e.ms) || 0) && poQuoteFits(e.rq, poAt[i].e.text)) qp = poAt[i];
       if (qp) {
@@ -3556,11 +3556,11 @@ function msgThreads(entries, chatLines = [], seen = {}) {
       continue;
     }
     if (who === "po") {
-      // #250: a 중재자 line about a leader whose newest report went elsewhere (reportHome) follows that report, not the leader's open thread.
+      // #250: a 코디네이터 line about a leader whose newest report went elsewhere (reportHome) follows that report, not the leader's open thread.
       // #259: the reply the hook paired with a line of the person (ans) goes to the thread that line is in, whatever line came after it (openBy "po" stays where it is).
       // #264: a reply to another agent's <hc> (hcFrom) answers no line of the person: a leader of this room -> the thread that leader answers in, an
-      // unnamed sender (hcAnon: another room's 중재자) -> a thread of its own (#322: a channel line, but the person can answer it in its thread).
-      // #322: a 중재자 line with no home starts its own thread; openBy "po" is not moved there (a later line of the 중재자 with no home starts its own too).
+      // unnamed sender (hcAnon: another room's 코디네이터) -> a thread of its own (#322: a channel line, but the person can answer it in its thread).
+      // #322: a 코디네이터 line with no home starts its own thread; openBy "po" is not moved there (a later line of the 코디네이터 with no home starts its own too).
       const own0 = (x) => { const r = make(rootKeyOf(x), "m", x, "", x.ms); r.items.push(x); homeOf.set(x.key, r.key); poAt.push({ e: x, th: r }); };
       if (e.hcFrom && !e.ans) { const h = !e.hcAnon && leads.has(e.hcFrom) ? byKey.get(openBy.get(e.hcFrom)) ?? byKey.get(lastRoot.get(e.hcFrom)) : null; if (h) { h.items.push(e); poAt.push({ e, th: h }); } else own0(e); continue; }
       const own = e.ans ? byKey.get(homeOf.get(String(e.ans))) : null;
@@ -3578,11 +3578,11 @@ function msgThreads(entries, chatLines = [], seen = {}) {
     if (!lead) continue;
     let th = byKey.get(openBy.get(lead));
     const hub = byKey.get(openBy.get("po"));
-    // #226 (F): a leader's line goes to (1) the thread it answers in now (openBy: a reply there, or the 중재자 handing it on), else (2) my newest message
-    // to it (a message to a leader always points openBy there, so (1) covers it), else (3) the thread of my newest @-less message (to the 중재자) when
+    // #226 (F): a leader's line goes to (1) the thread it answers in now (openBy: a reply there, or the 코디네이터 handing it on), else (2) my newest message
+    // to it (a message to a leader always points openBy there, so (1) covers it), else (3) the thread of my newest @-less message (to the 코디네이터) when
     // this is the leader's first line since that message and it came within HUB_ROUTE_MS of it: the thread is bound to the leader so its later
     // reports follow, else (4) its own "lead:<name>" thread.
-    if (!th && hub && !e.anon && hub.ms <= (Number(e.ms) || 0) && (Number(e.ms) || 0) - hub.ms <= HUB_ROUTE_MS && !((spoke.get(lead) ?? -1) >= hub.ms)) { th = hub; openBy.set(lead, hub.key); } // routed by the 중재자
+    if (!th && hub && !e.anon && hub.ms <= (Number(e.ms) || 0) && (Number(e.ms) || 0) - hub.ms <= HUB_ROUTE_MS && !((spoke.get(lead) ?? -1) >= hub.ms)) { th = hub; openBy.set(lead, hub.key); } // routed by the 코디네이터
     if (!th) th = byKey.get(`lead:${lead}`) ?? make(`lead:${lead}`, "lead", null, lead, e.ms);
     th = reportHome(e, lead, th) ?? th;
     th.items.push(e);
@@ -3667,8 +3667,8 @@ function rootRows(entries, threads) {
   });
   return out;
 }
-// #226: the agent a reply typed in a message's thread goes to: the newest replier ("" when that is the 중재자); with no reply yet, the leader the message
-// named (a "lead" thread: its leader), else "" (the 중재자).
+// #226: the agent a reply typed in a message's thread goes to: the newest replier ("" when that is the 코디네이터); with no reply yet, the leader the message
+// named (a "lead" thread: its leader), else "" (the 코디네이터).
 function msgReplyTo(th) {
   const r = (th?.repliers ?? [])[0];
   if (r) return r === "po" ? "" : r;
@@ -3676,11 +3676,11 @@ function msgReplyTo(th) {
 }
 // A line that is a command, not a message to the leader: "!cmd" (#163 shell) or "/cmd" (slash command). It keeps its meaning inside a thread.
 const threadCommand = (text) => /^[!/]/.test(String(text ?? "").trim());
-// #322: what a reply typed in a thread started by a 중재자 line (th.root.who "po") delivers to the 중재자: the line it answers, cut to 160 characters, on a
+// #322: what a reply typed in a thread started by a 코디네이터 line (th.root.who "po") delivers to the 코디네이터: the line it answers, cut to 160 characters, on a
 // first line in English, then the reply; the bubble and the record keep the reply alone (only the delivered text changes). The text unchanged for any
 // other thread, a reply to a leader (to), a "!" / "/" command line, or no text.
 const PO_REPLY_CUT = 160;
-// #324: the context line poReplyLine puts first (the phone's chat.js PO_CTX_RE), and does its quote stand for a 중재자 line: the whole text, or its first
+// #324: the context line poReplyLine puts first (the phone's chat.js PO_CTX_RE), and does its quote stand for a 코디네이터 line: the whole text, or its first
 // PO_REPLY_CUT characters and "…" (whitespace folded on both sides).
 const PO_CTX_RE = /^\[Reply in the thread of your earlier message: "([^\n]*)"\]\n/;
 function poQuoteFits(quote, text) {
@@ -3849,12 +3849,12 @@ function nextUnread(rows, cur = "") {
 const threadSource = (e, lead) => (e?.who === "po" && lead && (e.to === lead || e.about === lead || String(e.text ?? "").includes(`@${lead}`)) ? "mention" : "thread");
 // The Korean source line under a row: "스레드 · #name" or "언급 · #name".
 const threadSourceLine = (source, name) => `${source === "mention" ? "언급" : "스레드"} · #${name}`;
-// The one-line preview of an item: a report's title (else its text), "나: ..." for the person's line, "중재자: ..." for the PO's. First meaningful line, markdown marks dropped.
+// The one-line preview of an item: a report's title (else its text), "나: ..." for the person's line, "코디네이터: ..." for the PO's. First meaningful line, markdown marks dropped.
 function threadPreview(e) {
   if (e?.it?.kind === "say") return cutHead(String(e.it.body ?? "").split("\n").map((x) => x.trim()).find(Boolean) ?? "", 160); // #226: a leader's own chat line
   const one = (s) => cutHead(String(s ?? "").split("\n").map((x) => x.replace(/^[#>*\-\s]+/, "").trim()).find(Boolean) ?? "", 160);
   if (e?.who === "me") return `나: ${one(e.text)}`.trim();
-  if (e?.who === "po") return `중재자: ${one(e.text)}`.trim();
+  if (e?.who === "po") return `코디네이터: ${one(e.text)}`.trim();
   return one(e?.it?.title) || one(e?.it?.head) || one(e?.it?.lead) || one(e?.it?.text) || one(e?.it?.body);
 }
 // #324 (Slack): the marks of a thread's list: a day divider ({who:"day"}: 오늘 / 어제 / "12월 9일 (화)") before each day's first timed row, and one
@@ -3974,7 +3974,7 @@ const NEW_SPACE_OK = () => window()?.platform === "macos"; // the folder picker 
 // the shared blocks use ("PO 터미널", "이 PO를", "PO가").
 const soloWords = (text) => {
   let solo = false; try { solo = soloMode(termsNow()); } catch {}
-  return solo ? String(text).replace(/중재자\(([^)]*)\)/g, "터미널($1)").replace(/중재자 터미널/g, "터미널").replace(/이 중재자를/g, "이 터미널을").replace(/중재자가/g, "터미널이").replace(/중재자 입력칸/g, "터미널 입력칸").replace(/이 중재자의/g, "이 터미널의").replace(/중재자 화면/g, "터미널 화면") : text;
+  return solo ? String(text).replace(/코디네이터\(([^)]*)\)/g, "터미널($1)").replace(/코디네이터 터미널/g, "터미널").replace(/이 코디네이터를/g, "이 터미널을").replace(/코디네이터가/g, "터미널이").replace(/코디네이터 입력칸/g, "터미널 입력칸").replace(/이 코디네이터의/g, "이 터미널의").replace(/코디네이터 화면/g, "터미널 화면") : text;
 };
 // What claude-account.cjs needs of a terminal (`hc get <t> --json`): the single CLAUDE_CONFIG_DIR= token of its argv env part (nothing else of
 // the argv) and the pid of its claude. null when unreadable.
@@ -4193,7 +4193,7 @@ function costTip(c) {
   if (!c || !Number.isFinite(c.usd)) return "";
   const unk = Array.isArray(c.unknown) && c.unknown.length;
   return [
-    "이 중재자의 현재 세션에서 쓴 금액: API 기준 추정 금액, 구독 청구액 아님",
+    "이 코디네이터의 현재 세션에서 쓴 금액: API 기준 추정 금액, 구독 청구액 아님",
     unk ? "" : `달러로는 $${c.usd >= 1000 ? Math.round(c.usd).toLocaleString("en-US") : c.usd.toFixed(2)}`,
     c.rate > 0 ? `환율 ${Number(c.rate).toLocaleString("en-US")}원/$ (${c.rateNote || "고정값"})` : "",
     c.sub > 0 ? "서브에이전트 포함" : "메인 세션만",
@@ -4319,7 +4319,7 @@ const TPL_EFFORTS = ["low", "medium", "high", "xhigh", "max"]; // = agents.cjs E
 const TPL_PERMS = ["default", "acceptEdits", "plan", "auto"]; // = agents.cjs PERMS
 const TPL_TTL_MS = 30000, TPL_LAUNCH_MS = 150000; // the list is read again after TTL; a launch runs `hc ls` and `hc run` (each up to 120 s in agent-launch.cjs)
 const TPL_NO_TASK = "할 일을 함께 적어 주세요"; // = agents.cjs NO_TASK
-const TPL_NO_CWD = "채널의 폴더를 알 수 없어 리더를 띄울 수 없습니다";
+const TPL_NO_CWD = "채널의 폴더를 알 수 없어 워커를 띄울 수 없습니다";
 const tplHandle = (v) => String(v ?? "").trim().toLowerCase();
 // The "@" menu with the templates after the live leaders (`items` = leaderMenu's rows): names starting with `query` (case and a leading "@" ignored), a name a row
 // already has left out, at most `limit` rows in all. A template row: {id: name, label: name, sub: "템플릿 · <title or role>", kind: "template"}.
@@ -4372,9 +4372,9 @@ const tplFacts = (x) => [x?.model, x?.effort, x?.perm, x?.account || "기본 계
 // The note of a finished launch (`out` = agent-launch.cjs's answer, null when it could not be read). -> {text, bad}
 function tplNote(out, name) {
   const who = `@${name}`;
-  if (!out || out.ok !== true) return { text: `${who} 리더를 띄우지 못했습니다: ${String(out?.error || "알 수 없는 오류")}`, bad: true };
+  if (!out || out.ok !== true) return { text: `${who} 워커를 띄우지 못했습니다: ${String(out?.error || "알 수 없는 오류")}`, bad: true };
   const id = String(out.name || out.address || "");
-  const head = `${who} 리더를 띄웠습니다${id ? ` (${id})` : ""}`;
+  const head = `${who} 워커를 띄웠습니다${id ? ` (${id})` : ""}`;
   if (out.firstMessageSent !== false) return { text: head, bad: false };
   return { text: `${head}\n첫 메시지는 아직 전해지지 않았습니다${out.reason ? `: ${out.reason}` : ""}${out.hint ? ` — ${out.hint}` : ""}`, bad: false };
 }
@@ -4442,11 +4442,11 @@ export default class Inbox extends View {
     this.msg = null; // {text, bad}
     this.copied = null; // key of the command whose 복사 button just ran
     this.more = new Set(); // bubble ids the person opened with "더 보기" (#47: long messages start folded)
-    this.chat = TextareaState.new({ value: "", rows: 1, placeholder: "중재자에게 말하기 — Enter로 보내기, Shift+Enter로 줄바꿈, @로 리더 부르기, 그림은 붙여넣기" });
+    this.chat = TextareaState.new({ value: "", rows: 1, placeholder: "코디네이터에게 말하기 — Enter로 보내기, Shift+Enter로 줄바꿈, @로 워커 부르기, 그림은 붙여넣기" });
     try { this.chat.set_auto_grow(1, INPUT_MAX_LINES); } catch {}
     this.srchQ = ""; // #324 the Inbox search words (Slack's search box); the state is made once here (never in a draw)
     try {
-      this.srch = InputState.new({ value: "", placeholder: "받은함 검색 — 리더 보고와 보낸 말" });
+      this.srch = InputState.new({ value: "", placeholder: "받은함 검색 — 워커 보고와 보낸 말" });
       this.srch.on("change", (_e, c) => { let q = ""; try { q = this.srch.value(); } catch {} if (q !== this.srchQ) { this.srchQ = q; c.notify(); } });
     } catch { this.srch = null; }
     this.menu = null; // the open "@" or "/" menu: {start, end, query, kind: "mention"|"slash", items, sel}
@@ -4483,8 +4483,8 @@ export default class Inbox extends View {
     this.promptBusyAt = 0;
     this.promptGen = 0;
     this.promptChain = 0; // the newest scheduled re-read of the screen; an older one does nothing
-    this.rs = new Map(); // room -> the state of its "중재자 새로 시작" (see restartOpen)
-    this.med = new Map(); // #287: channel id -> {po, addr} while its "중재자 켜기" runs, label watch included (blocks a second press; chMigrate leaves that po id and that terminal alone)
+    this.rs = new Map(); // room -> the state of its "코디네이터 새로 시작" (see restartOpen)
+    this.med = new Map(); // #287: channel id -> {po, addr} while its "코디네이터 켜기" runs, label watch included (blocks a second press; chMigrate leaves that po id and that terminal alone)
     this.cr = new Map(); // #188: room -> the state of its "Claude 새로 시작" {phase: confirm | run | done | fail, n (steps done, see restartClaudeSteps), gen, remote, why, unsure} (see claudeRow)
     this.goneAt = new Map(); // #192: PO terminal address -> {n (reads in a row that saw Claude gone), at, busy} (see loadGone)
     this.roomFolders = new Map(); // #192: po id -> the folder of its last session (see loadRoomFolders); rooms of one folder are merged (see roomAlias)
@@ -4672,7 +4672,7 @@ export default class Inbox extends View {
     for (const k of [...this.accts.keys()]) if (k.startsWith("hub:") && !hubs.has(k)) this.accts.delete(k); // a PO that is gone: its usage file is no longer read
   }
 
-  // #206: the account entry ({label, dir}) of the picked room's live PO terminal, or null (unknown, no PO, "중재자 모름").
+  // #206: the account entry ({label, dir}) of the picked room's live PO terminal, or null (unknown, no PO, "코디네이터 모름").
   poAcct(pick) {
     if (!pick || pick === PO_OTHER || !this.accts) return null;
     let list = [];
@@ -4722,10 +4722,10 @@ export default class Inbox extends View {
     const acct = this.poAcct(pick);
     const rows = acct?.dir ? this.usageBy?.get(acct.dir) : this.usage;
     const file = acct?.dir ? usageFileName(acct.dir) : undefined;
-    // The picked PO's session cost ("이 세션 약 4,300원"), from the helper's data; nothing when the PO has no recorded session (or is the "중재자 모름" room).
+    // The picked PO's session cost ("이 세션 약 4,300원"), from the helper's data; nothing when the PO has no recorded session (or is the "코디네이터 모름" room).
     const c = pick && pick !== PO_OTHER ? this.data?.cost?.[pick] : null;
     const cost = costLabel(c);
-    const withAcct = (el) => (acct ? el.child(div().flex_none().child("·")).child(div().id("inbox-po-acct").flex_none().max_w(140).truncate().tooltip("이 중재자 세션이 쓰는 Claude 계정").child(`중재자 계정: ${acct.label}`)) : el);
+    const withAcct = (el) => (acct ? el.child(div().flex_none().child("·")).child(div().id("inbox-po-acct").flex_none().max_w(140).truncate().tooltip("이 코디네이터 세션이 쓰는 Claude 계정").child(`코디네이터 계정: ${acct.label}`)) : el);
     const withCost = (el) => withAcct(cost ? el.child(div().flex_none().child("·")).child(div().id("inbox-cost").flex_none().tooltip(costTip(c)).child(`이 세션 ${cost}`)) : el);
     if (this.usageSegs?.length) return withCost(this.usageAllLine(t, this.usageSegs, acct));
     if (rows === undefined) return cost || acct ? withCost(h_flex().id("inbox-usage").flex_none().h(fz(22)).px(this.compact ? 10 : 14).gap(6).items_center().overflow_hidden().text_size(fz(11)).text_color(t.dim)) : null;
@@ -5577,7 +5577,7 @@ export default class Inbox extends View {
     if (this.pickLive.id && !pos.some((p) => p.id === this.pickLive.id) && now - this.pickLive.at < PICK_GRACE_MS) liveIds.push(this.pickLive.id); // the pick-grace ghost still counts as live
     const rooms = offRooms({ histIds, liveIds, archive, now, lastMsById });
     const archived = new Set(rooms.archived);
-    if (hasOther && !asks.some((a) => a.owner === PO_OTHER)) { // "중재자 모름" keeps only owner-less reports: it can be archived (by hand, or by age) while nothing waits there
+    if (hasOther && !asks.some((a) => a.owner === PO_OTHER)) { // "코디네이터 모름" keeps only owner-less reports: it can be archived (by hand, or by age) while nothing waits there
       const otherMs = reps.reduce((m, r) => (r.owner === PO_OTHER ? Math.max(m, Number(r.it?.ms) || 0) : m), 0);
       if (offRooms({ histIds: [PO_OTHER], archive, now, lastMsById: { [PO_OTHER]: otherMs } }).archived.length) archived.add(PO_OTHER);
     }
@@ -5849,7 +5849,7 @@ export default class Inbox extends View {
     return th;
   }
   // #226: what the agents of the room are doing now, for the message chips (msgStatus): working = the names of the busy terminals ("po" = the room's
-  // 중재자), err = name -> an error line: a busy terminal's current step (hc get status.msg) that is a Claude Code error, or the 중재자's Claude gone.
+  // 코디네이터), err = name -> an error line: a busy terminal's current step (hc get status.msg) that is a Claude Code error, or the 코디네이터's Claude gone.
   liveOf(v) {
     if (v && this.liveMemo?.v === v) return this.liveMemo.out; // one frame draws many rows from the same view
     const working = new Set(), err = new Map();
@@ -5861,7 +5861,7 @@ export default class Inbox extends View {
       const line = agentError(this.steps?.get?.(t.address)?.msg ?? "");
       if (line) err.set(name, line);
     }
-    if (po && this.claudeIsGone(po)) err.set("po", "중재자 Claude가 꺼졌습니다");
+    if (po && this.claudeIsGone(po)) err.set("po", "코디네이터 Claude가 꺼졌습니다");
     let rows = [];
     if (v?.roots?.length) { // the "···" rows the channel no longer draws: their agent works on its open message, so that message reads ⚙️ (a leader also while a team member works, and in its grace)
       try { rows = this.typing(v); } catch {}
@@ -5886,7 +5886,7 @@ export default class Inbox extends View {
     if (step) return step.split("\n")[0];
     return x?.addr && !w.startsWith("m:") ? subSummary(subRunning(this.subs, x.addr, now)) : "";
   }
-  // #226: the agent a "···" row stands for, as the message threads name it (th.holds): "po" = the room's 중재자, else a leader's hc name
+  // #226: the agent a "···" row stands for, as the message threads name it (th.holds): "po" = the room's 코디네이터, else a leader's hc name
   // (a team member's row is its leader's); "" when none.
   typerOf(v, x) {
     const w = String(x?.who ?? "");
@@ -5914,7 +5914,7 @@ export default class Inbox extends View {
       const s = (this.data?.leaders ?? []).find((l) => l.leader === term.name) ?? (this.data?.leaders ?? []).find((l) => l.terminal === term.address)
         ?? { leader: term.name, terminal: term.address, open: null, ask: null, items: [], last: null };
       const item = s.ask ?? s.open;
-      const hub = findPo(list, term.name, term.address), direct = !hub && !term.parent; // #275: a leader with no parent has no 중재자: its answers go to its own terminal
+      const hub = findPo(list, term.name, term.address), direct = !hub && !term.parent; // #275: a leader with no parent has no 코디네이터: its answers go to its own terminal
       out.push({ s, term, kind, item, po: hub ?? (direct ? term.address : null), ...(direct ? { direct } : {}), owner: leaderOwner(list, term.name, term.address, s.po, s.channel), link: labelOf(term, "labelWaitLink") || item?.link || "" });
     }
     return out.sort((a, b) => (b.item?.ms ?? 0) - (a.item?.ms ?? 0));
@@ -5962,7 +5962,7 @@ export default class Inbox extends View {
     this.vLast = { v, at: Date.now(), hT: this.hTerms ?? null, data: this.data, ep: SHARED_EPOCH, sec: n.section, ch: n.channel, th: n.thread, tk: n.threadKind, tr: n.threadRoom, tl: n.threadLead };
   }
 
-  // What the window shows: the rooms (the live POs, plus "중재자 모름" while a leader or report belongs to none), the picked one with its
+  // What the window shows: the rooms (the live POs, plus "코디네이터 모름" while a leader or report belongs to none), the picked one with its
   // timeline, and the dock's lists. `tabs` [{id, label, title, blocked, n, unread}]: blocked = the room's PO waits on a prompt, n = the waiting leaders of that room, unread = its messages newer
   // than the last time the window had it open (0 for the room on screen). `entries` = the picked room's grouped timeline (newest last);
   // `raw` = all of it, before the cut to MAX_ENTRIES.
@@ -6024,7 +6024,7 @@ export default class Inbox extends View {
       const chs = dedupeChannels(liveChannels(cleanChannels(this.data?.channels)), alias);
       for (const r of rooms) if (r.id !== PO_OTHER) r.label = channelTitle(chs, r.id, r.label);
     }
-    if (life) rooms.sort((a, b) => (a.id === PO_OTHER ? 2 : a.off ? 1 : 0) - (b.id === PO_OTHER ? 2 : b.off ? 1 : 0)); // live rooms first, then the off ones, "중재자 모름" last (stable)
+    if (life) rooms.sort((a, b) => (a.id === PO_OTHER ? 2 : a.off ? 1 : 0) - (b.id === PO_OTHER ? 2 : b.off ? 1 : 0)); // live rooms first, then the off ones, "코디네이터 모름" last (stable)
     this.step("v-rooms"); // #280
     let raw = [];
     const tabs = rooms.map((r) => {
@@ -6143,7 +6143,7 @@ export default class Inbox extends View {
   peek(s) {
     const term = this.terminalOf(s);
     if (term?.address) run("terminal.peek", { terminal: term.address });
-    else this.say("그 리더 터미널이 지금 없습니다.", true);
+    else this.say("그 워커 터미널이 지금 없습니다.", true);
   }
 
   say(text, bad = false) { this.msg = { text, bad, at: Date.now() }; if (bad) this.diag(`notice: ${cutHead(String(text ?? ""), 200)}`); } // drawn as a floating notice over the top of the room (see render), gone after MSG_MS; #250: diag.log keeps what a red one said
@@ -6226,8 +6226,8 @@ export default class Inbox extends View {
   //   "failed"   the PO is on a prompt (`hc send` would refuse; --force is never used): nothing sent
   // One send per PO at a time (`opening`, same guard as the pane path). Real-app behavior of a hidden terminal is unverified (see docs/mods/inbox.md).
   deliverByAddress(po, text, c, rec, ok, id) {
-    const lead = toLead(rec) ? rec.to : ""; // #226: a send to a leader's own terminal names that leader (and never uses the room's 중재자 hook)
-    const who = lead ? shortName(lead) : `중재자(${po})`, dat = lead ? `${who}에게` : `${who}에`;
+    const lead = toLead(rec) ? rec.to : ""; // #226: a send to a leader's own terminal names that leader (and never uses the room's 코디네이터 hook)
+    const who = lead ? shortName(lead) : `코디네이터(${po})`, dat = lead ? `${who}에게` : `${who}에`;
     if (this.isBlocked(po)) {
       this.mark(id, "failed");
       this.say(`${who}가 질문에 답을 기다리는 중이라 보내지 않았습니다. 질문에 먼저 답한 뒤 말풍선의 '다시 보내기'를 누르세요.`, true);
@@ -6352,7 +6352,7 @@ export default class Inbox extends View {
     if (!r) return;
     const po = this.recordPo(r);
     if (!this.recordActs(r, po).includes("resend")) return;
-    if (!po) { this.say(toLead(r) ? `${shortName(r.to)} 리더가 열려 있지 않아 보내지 못했습니다.` : NO_PO(), true); c.notify(); return; }
+    if (!po) { this.say(toLead(r) ? `${shortName(r.to)} 워커가 열려 있지 않아 보내지 못했습니다.` : NO_PO(), true); c.notify(); return; }
     const before = r.status;
     if (bangCommand(r.line || r.text) !== null) { this.resendBang(id, c, po, r, before); return; }
     this.mark(id, "sending");
@@ -6369,7 +6369,7 @@ export default class Inbox extends View {
   resendBang(id, c, po, r, before) {
     const stop = (why, cx = c) => { this.bangBusy = false; this.mark(id, before); this.say(`${why} '!' 명령은 보내지 않았습니다. 상태를 확인한 뒤 '다시 보내기'를 누르세요.`, true); try { cx.notify(); } catch {} };
     if (this.bangBusy) { this.say("앞의 '!' 명령을 확인하는 중입니다. 잠시 뒤에 다시 보내세요.", true); try { c.notify(); } catch {} return; }
-    if (this.mained) { this.say("대화 화면에서는 중재자 터미널에 글을 그대로 붙여 넣을 수 없어 '!' 명령을 보내지 않았습니다.", true); try { c.notify(); } catch {} return; }
+    if (this.mained) { this.say("대화 화면에서는 코디네이터 터미널에 글을 그대로 붙여 넣을 수 없어 '!' 명령을 보내지 않았습니다.", true); try { c.notify(); } catch {} return; }
     const gate = this.bangGate(po);
     if (gate) { this.say(`${gate} '!' 명령은 보내지 않았습니다.`, true); try { c.notify(); } catch {} return; }
     this.mark(id, "sending");
@@ -6394,7 +6394,7 @@ export default class Inbox extends View {
     const po = this.recordPo(r);
     if (!this.recordActs(r, po).includes("enter")) return;
     const who = whoGets(r, po); // #226: a line sent straight to a leader
-    if (!po) { this.say(toLead(r) ? `${shortName(r.to)} 리더가 열려 있지 않아 Enter를 누르지 못했습니다.` : NO_PO(), true); c.notify(); return; }
+    if (!po) { this.say(toLead(r) ? `${shortName(r.to)} 워커가 열려 있지 않아 Enter를 누르지 못했습니다.` : NO_PO(), true); c.notify(); return; }
     if (this.isBlocked(po)) { this.say(`${who}가 지금 질문 중이라 Enter를 누르지 않았습니다. 질문에 먼저 답하세요.`, true); c.notify(); return; }
     const before = r.status;
     const back = (st, msg) => { this.mark(id, st); if (msg) this.say(msg, true); try { c.notify(); } catch {} };
@@ -6445,26 +6445,26 @@ export default class Inbox extends View {
   // and must show the same question the buttons were built from (else the panel is refreshed and no key goes).
   pressPrompt(po, key, c) {
     const say = (text, bad = true) => { this.say(text, bad); try { c.notify(); } catch {} };
-    if (!this.isBlocked(po)) { this.prompt = null; say(`중재자(${po})가 이제 질문 중이 아니라 ${key}를 누르지 않았습니다.`); return; }
+    if (!this.isBlocked(po)) { this.prompt = null; say(`코디네이터(${po})가 이제 질문 중이 아니라 ${key}를 누르지 않았습니다.`); return; }
     const shown = this.prompt?.po === po ? this.prompt : null;
-    if (!shown) { say(`중재자(${po})의 화면을 아직 읽지 못해 ${key}를 누르지 않았습니다. 잠시 뒤 다시 누르세요.`); return; }
+    if (!shown) { say(`코디네이터(${po})의 화면을 아직 읽지 못해 ${key}를 누르지 않았습니다. 잠시 뒤 다시 누르세요.`); return; }
     const want = promptSig(shown.text);
-    if (shown.failed || !want) { say(`중재자(${po})의 화면을 읽지 못해 처음 본 질문이 없어 ${key}를 누르지 않았습니다. 다시 읽기를 누르세요.`); return; } // never a key for a screen the person has not seen
-    const fail = () => say(`중재자(${po})의 화면을 다시 읽지 못해 ${key}를 누르지 않았습니다.`);
+    if (shown.failed || !want) { say(`코디네이터(${po})의 화면을 읽지 못해 처음 본 질문이 없어 ${key}를 누르지 않았습니다. 다시 읽기를 누르세요.`); return; } // never a key for a screen the person has not seen
+    const fail = () => say(`코디네이터(${po})의 화면을 다시 읽지 못해 ${key}를 누르지 않았습니다.`);
     let rd;
     try { rd = hc(["read", po, "--lines", String(PROMPT_LINES)]); } catch { fail(); return; }
     Promise.resolve(rd).then((o) => {
       if (!(o && o.code === 0)) { fail(); return null; }
       const text = String(o.stdout ?? "");
       if (promptSig(text) !== want) { this.prompt = { po, at: Date.now(), text }; say("질문이 바뀌었습니다, 다시 확인하세요"); return null; }
-      if (!this.isBlocked(po)) { this.prompt = null; say(`중재자(${po})가 이제 질문 중이 아니라 ${key}를 누르지 않았습니다.`); return null; }
+      if (!this.isBlocked(po)) { this.prompt = null; say(`코디네이터(${po})가 이제 질문 중이 아니라 ${key}를 누르지 않았습니다.`); return null; }
       return hc(["keys", po, key]);
     }).then((k) => {
       if (k === null) return;
       const okk = Boolean(k && k.code === 0);
-      say(okk ? `중재자(${po})에 ${key}를 눌렀습니다.` : `중재자(${po})에 ${key}를 누르지 못했습니다.`, !okk);
+      say(okk ? `코디네이터(${po})에 ${key}를 눌렀습니다.` : `코디네이터(${po})에 ${key}를 누르지 못했습니다.`, !okk);
       if (this.prompt) this.prompt.at = 0;
-    }).catch(() => say(`중재자(${po})에 ${key}를 누르지 못했습니다.`));
+    }).catch(() => say(`코디네이터(${po})에 ${key}를 누르지 못했습니다.`));
   }
   promptPanel(t, v, cx) {
     const po = v.pick && v.pick !== PO_OTHER ? chatTarget(v.terms, [], v.pick).po : ""; // #90: a solo room works too (the room is its terminal); the same re-read check before every key
@@ -6480,20 +6480,20 @@ export default class Inbox extends View {
       : !lines.length ? "화면을 읽지 못했습니다. '다시 읽기'를 누르거나 '터미널 열기'로 직접 답하세요."
       : !opts.length ? "선택지를 찾지 못했습니다. 아래 화면 그대로를 보고 '터미널 열기'로 직접 답하세요." : "";
     return v_flex().id("po-prompt").flex_none().min_w(0).max_h(PROMPT_MAX_H).mx(10).mb(6).p(10).gap(8).rounded(8).bg(t.blocked + "14").border(1).border_color(t.blocked + "55").on_mouse_down("left", stop)
-      .child(div().min_w(0).truncate().text_size(fz(11)).font_semibold().text_color(t.blocked).child(soloWords("중재자가 질문 중입니다 — 화면 끝")))
+      .child(div().min_w(0).truncate().text_size(fz(11)).font_semibold().text_color(t.blocked).child(soloWords("코디네이터가 질문 중입니다 — 화면 끝")))
       .when(Boolean(note), (el) => el.child(div().min_w(0).text_size(fz(11)).text_color(t.dim).child(note)))
       .child(v_flex().id("po-prompt-lines").min_w(0).min_h(0).max_h(PROMPT_LINES_H).overflow_y_scrollbar().gap(2)
         .children(lines.map((l, i) => div().min_w(0).text_size(fz(11)).text_color(t.muted).child(this.text(`pp-l${i}`, chatHtml(l))))))
       .child(h_flex().min_w(0).gap(6).items_center().flex_wrap()
         .children(opts.map((o) => this.button(t, `pp-${o.key}`, `${o.key}. ${o.label.length > 32 ? `${cutHead(o.label, 31)}…` : o.label}`, (c) => this.pressPrompt(po, o.key, c), { primary: o.on, tip: o.label })))
         .when(Boolean(parsed.tabs), (el) => el.child(key("left", "← 이전 질문", `질문 탭을 앞으로(${parsed.tabs})`)).child(key("right", "다음 질문 →", `질문 탭을 뒤로(${parsed.tabs})`)))
-        .child(key("enter", "Enter", soloWords("화면에서 강조된 선택지를 확정합니다(중재자가 질문 중일 때만)")))
-        .child(key("esc", "Esc", soloWords("질문을 취소합니다(중재자가 질문 중일 때만)")))
-        .child(this.button(t, "pp-term", "터미널 열기", (c) => { try { run("terminal.peek", { terminal: po }); } catch (e) { this.say(`터미널을 열지 못했습니다: ${cutHead(String(e?.message ?? e), 120)}`, true); } c.notify(); }, { tip: soloWords("이 중재자의 화면을 엽니다(키는 누르지 않습니다)") }))
-        .child(this.button(t, "pp-reread", "다시 읽기", (c) => { this.prompt = null; this.promptBusy = false; c.notify(); }, { tip: soloWords("중재자 화면을 다시 읽습니다") })));
+        .child(key("enter", "Enter", soloWords("화면에서 강조된 선택지를 확정합니다(코디네이터가 질문 중일 때만)")))
+        .child(key("esc", "Esc", soloWords("질문을 취소합니다(코디네이터가 질문 중일 때만)")))
+        .child(this.button(t, "pp-term", "터미널 열기", (c) => { try { run("terminal.peek", { terminal: po }); } catch (e) { this.say(`터미널을 열지 못했습니다: ${cutHead(String(e?.message ?? e), 120)}`, true); } c.notify(); }, { tip: soloWords("이 코디네이터의 화면을 엽니다(키는 누르지 않습니다)") }))
+        .child(this.button(t, "pp-reread", "다시 읽기", (c) => { this.prompt = null; this.promptBusy = false; c.notify(); }, { tip: soloWords("코디네이터 화면을 다시 읽습니다") })));
   }
 
-  // #297: the first line of a new 중재자. Falls back to "/PO" (today's behavior) when the helper cannot answer.
+  // #297: the first line of a new 코디네이터. Falls back to "/PO" (today's behavior) when the helper cannot answer.
   async medLine() {
     try {
       const r = await exec("node", [PROMPTS(), "mediator"], { timeout: 5000 });
@@ -6503,7 +6503,7 @@ export default class Inbox extends View {
     return "/PO";
   }
 
-  // ---- "중재자 새로 시작" (per room): /clear, then /PO (#226: a channel's 중재자). A legacy /PO hub (`hand`) first gets a handoff note request and the run
+  // ---- "코디네이터 새로 시작" (per room): /clear, then /PO (#226: a channel's 코디네이터). A legacy /PO hub (`hand`) first gets a handoff note request and the run
   // waits for the note. State per room in this.rs[room] =
   // {phase: confirm | run | timeout | fail | done, hand, n (steps done, see restartSteps), gen, po, id, since (ms the request went in), path, note {text, ms}, quiet, why}.
   // Every step is the person's one click on 새로 시작 (nothing starts by itself); each timer step checks the run is still the same (gen) and the PO is not on a prompt.
@@ -6515,7 +6515,7 @@ export default class Inbox extends View {
     try { c.notify(); } catch {}
     return true;
   }
-  restartFail(room, g, why, c) { this.restartSet(room, g, { phase: "fail", why }, c); this.say(`중재자 새로 시작을 멈췄습니다: ${why}`, true); }
+  restartFail(room, g, why, c) { this.restartSet(room, g, { phase: "fail", why }, c); this.say(`코디네이터 새로 시작을 멈췄습니다: ${why}`, true); }
   restartOpen(room, c, hand = false) { if (!this.rs.get(room)) this.rs.set(room, { phase: "confirm", hand: Boolean(hand), n: 0, gen: ++this.rgen }); try { c.notify(); } catch {} }
   restartClose(room, c) { this.rs.delete(room); this.rgen++; try { c.notify(); } catch {} } // a run in progress stops asking: the timers see a new gen
   // The helper reads the note file (the desk cannot read files itself).
@@ -6585,7 +6585,7 @@ export default class Inbox extends View {
       catch (e) { this.restartFail(room, g, cutHead(String(e?.message ?? e), 100), cx); }
     });
   }
-  // Steps 1-4. The first two (the note) only in the legacy run (`hand`); a 중재자's run is /clear and /PO. Every step checks the run is still the same (gen).
+  // Steps 1-4. The first two (the note) only in the legacy run (`hand`); a 코디네이터's run is /clear and /PO. Every step checks the run is still the same (gen).
   async restartFlow(room, g, po, id, cx) {
     const alive = () => this.restartAlive(room, g);
     const base = this.rs.get(room)?.hand ? 2 : 0; // steps done before /clear
@@ -6608,8 +6608,8 @@ export default class Inbox extends View {
     // Proof of what was submitted: the PO's hook record of this send must be exactly the request (a draft in the input box is sent in front of it).
     const proof = await this.poProof(cx, id, ask.at, askText, alive);
     if (!alive()) return;
-    if (proof === "mismatch") { this.restartFail(room, g, "중재자 입력칸에 남아 있던 글이 요청과 함께 보내졌습니다. 입력칸을 비운 뒤 다시 눌러 주세요", cx); return; }
-    if (proof !== "ok") { this.diag(`restart: no hook record of the request (po ${po})`); this.restartFail(room, g, "요청이 그대로 보내졌는지 중재자 기록으로 확인하지 못해 /clear를 보내지 않았습니다", cx); return; }
+    if (proof === "mismatch") { this.restartFail(room, g, "코디네이터 입력칸에 남아 있던 글이 요청과 함께 보내졌습니다. 입력칸을 비운 뒤 다시 눌러 주세요", cx); return; }
+    if (proof !== "ok") { this.diag(`restart: no hook record of the request (po ${po})`); this.restartFail(room, g, "요청이 그대로 보내졌는지 코디네이터 기록으로 확인하지 못해 /clear를 보내지 않았습니다", cx); return; }
     if (!this.restartSet(room, g, { n: 1 }, cx)) return;
     // Steps 2-3: look for the note every RESTART_POLL_MS; the note is fresh (written after the request) -> show it; the PO idle after it -> /clear.
     for (;;) {
@@ -6646,11 +6646,11 @@ export default class Inbox extends View {
       if (!alive()) return;
       const st = restartClearState(clr.turn, term);
       if (st === "done") break;
-      if (st === "gone") { this.restartFail(room, g, "/clear를 보낸 뒤 중재자 터미널이 실행 중이 아니라 시작 줄을 보내지 않았습니다", cx); return; }
+      if (st === "gone") { this.restartFail(room, g, "/clear를 보낸 뒤 코디네이터 터미널이 실행 중이 아니라 시작 줄을 보내지 않았습니다", cx); return; }
       if (Date.now() - t0 >= RESTART_CLEAR_MS) { this.diag(`restart /clear not confirmed: sent turn ${clr.turn}, now ${JSON.stringify(term)}`); this.restartFail(room, g, "/clear가 끝났는지 확인하지 못해 시작 줄을 보내지 않았습니다", cx); return; }
     }
     // /clear fires no UserPromptSubmit: any new "me" record since the send means it went to the model as text (a draft glued to it, or no command at all).
-    if (restartClearCheck(await this.poMe(id), clr.at) === "text") { this.diag(`restart: /clear reached the model as text (po ${po})`); this.restartFail(room, g, "/clear가 명령이 아니라 글로 중재자에게 들어간 것 같아 시작 줄을 보내지 않았습니다. 중재자 입력칸을 비운 뒤 다시 눌러 주세요", cx); return; }
+    if (restartClearCheck(await this.poMe(id), clr.at) === "text") { this.diag(`restart: /clear reached the model as text (po ${po})`); this.restartFail(room, g, "/clear가 명령이 아니라 글로 코디네이터에게 들어간 것 같아 시작 줄을 보내지 않았습니다. 코디네이터 입력칸을 비운 뒤 다시 눌러 주세요", cx); return; }
     if (!alive()) return;
     this.restartSet(room, g, { n: base + 1 }, cx);
     const mline = await this.medLine();
@@ -6660,11 +6660,11 @@ export default class Inbox extends View {
     // Report only (no step depends on it): did the hook see the /PO line?
     try { await this.sleepOn(cx, 1500); this.diag(`restart /PO record: ${restartSubmitCheck(await this.poMe(id), fin.at, mline)}`); } catch {}
     this.restartSet(room, g, { n: base + 2, phase: "done" }, cx);
-    this.say("중재자를 새로 시작했습니다.");
+    this.say("코디네이터를 새로 시작했습니다.");
   }
   // The strip above the chat box: the button (idle), the confirm line, or the four steps of the run.
   // #192: an off room whose PO terminal is closed: "새 세션 시작" opens a new space (the room's last folder, else the folder picker) and starts /PO there.
-  // #287: in the UI mode a real channel whose po is this room also gets 중재자 켜기 (the channel's space folder, the same po; it binds back to the channel).
+  // #287: in the UI mode a real channel whose po is this room also gets 코디네이터 켜기 (the channel's space folder, the same po; it binds back to the channel).
   reopenRow(t, room, v) {
     const folder = this.roomFolders.get(room) ?? "";
     const name = folder.split(/[\\/]/).filter(Boolean).pop() ?? "";
@@ -6673,11 +6673,11 @@ export default class Inbox extends View {
     try { ch = this.mained && v && !v.solo ? this.chans(v.terms).find((c) => c.po === room && !c.virtual && !c.archived && !c.deleted) ?? null : null; } catch {}
     const running = Boolean(ch && this.med.has(ch.id));
     const medWhy = ch ? mediatorBlock({ ch, running, cwd: this.medCwd(ch), live: false }) : "";
-    const med = ch ? this.button(t, "po-reopen-med", running ? "중재자를 켜는 중…" : "중재자 켜기", (c) => { if (!running) this.medRun(ch, c); }, { disabled: medWhy || "", tip: `이 채널의 스페이스 폴더에서 중재자(Claude)를 같은 이름(${ch.po})으로 다시 켜고 이 채널에 연결합니다` }) : null;
+    const med = ch ? this.button(t, "po-reopen-med", running ? "코디네이터를 켜는 중…" : "코디네이터 켜기", (c) => { if (!running) this.medRun(ch, c); }, { disabled: medWhy || "", tip: `이 채널의 스페이스 폴더에서 코디네이터(Claude)를 같은 이름(${ch.po})으로 다시 켜고 이 채널에 연결합니다` }) : null;
     return h_flex().id("po-reopen").flex_none().min_w(0).mx(10).mb(4).gap(8).items_center().justify_end()
       .child(div().id("po-reopen-folder").min_w(0).truncate().text_size(fz(10.5)).text_color(t.dim).child(name ? `폴더: ${name}에서 새로 엽니다` : "폴더를 골라서 새로 엽니다"))
       .when(Boolean(med), (el) => el.child(med))
-      .child(this.button(t, "po-reopen", "새 세션 시작", () => { this.reopenSpace(room); }, { primary: true, disabled: noPicker ? "이 컴퓨터에서는 폴더 선택창을 쓸 수 없어 폴더를 알 수 없습니다" : "", tip: "새 스페이스에서 중재자를 시작합니다(이 방의 마지막 폴더. 모르면 폴더를 고릅니다). 새 중재자는 같은 폴더의 이 방으로 합쳐지고, 기록은 그대로 남습니다" }));
+      .child(this.button(t, "po-reopen", "새 세션 시작", () => { this.reopenSpace(room); }, { primary: true, disabled: noPicker ? "이 컴퓨터에서는 폴더 선택창을 쓸 수 없어 폴더를 알 수 없습니다" : "", tip: "새 스페이스에서 코디네이터를 시작합니다(이 방의 마지막 폴더. 모르면 폴더를 고릅니다). 새 코디네이터는 같은 폴더의 이 방으로 합쳐지고, 기록은 그대로 남습니다" }));
   }
   // #226: the room's own buttons (보관 / 꺼내기), each a fresh element per call, in the channel chat box's head row (only when one applies; never in a thread).
   // #233: "터미널 보기" is back as an icon in the input's toolbar, beside "Claude 새로 시작" (restartIcons) and in a thread's toolbar (threadTermIcon);
@@ -6689,18 +6689,18 @@ export default class Inbox extends View {
     if (cur?.archived) out.push(this.button(t, "chat-restore", "꺼내기", (c) => this.restoreRoom(v.pick, c), { tip: "보관함에서 꺼내 방 목록으로 되돌립니다" }));
     return out;
   }
-  // #226: 멈추기 is a small icon in the input's toolbar (no row of its own), shown while the room's 중재자 works (stopWorking), as the button was.
+  // #226: 멈추기 is a small icon in the input's toolbar (no row of its own), shown while the room's 코디네이터 works (stopWorking), as the button was.
   // #324: in a leader's thread it stops that leader instead (threadTermTarget), shown while that leader works.
   stopIcon(t, v) {
     const k = this.nav?.thread ? this.threadTermTarget(v) : null;
     if (k?.name) {
       const working = Boolean(k.po) && String((v.terms ?? []).find((x) => x?.address === k.po)?.status ?? "").trim().toLowerCase() === "working";
       if (!working) return null;
-      const who = `${k.who} 리더`;
+      const who = `${k.who} 워커`;
       return this.iconBtn(t, "chat-stop", OWN("stop"), `멈추기: ${who}의 지금 작업을 멈춥니다(터미널에서 Esc를 누르는 것과 같습니다)`, (c) => this.stopPo(c, { po: k.po, who }), { tier: "bar", color: t.blocked });
     }
     if (!stopWorking(v.terms, v.pick)) return null;
-    return this.iconBtn(t, "chat-stop", OWN("stop"), "멈추기: 중재자의 지금 작업을 멈춥니다(터미널에서 Esc를 누르는 것과 같습니다). 입력칸이 비어 있을 때 Esc 키로도 됩니다", (c) => this.stopPo(c), { tier: "bar", color: t.blocked });
+    return this.iconBtn(t, "chat-stop", OWN("stop"), "멈추기: 코디네이터의 지금 작업을 멈춥니다(터미널에서 Esc를 누르는 것과 같습니다). 입력칸이 비어 있을 때 Esc 키로도 됩니다", (c) => this.stopPo(c), { tier: "bar", color: t.blocked });
   }
   // The room's restart state, shared by restartRow (its confirm / steps boxes) and restartIcons (the idle buttons). null: no room to restart.
   restartCtx(v) {
@@ -6717,10 +6717,10 @@ export default class Inbox extends View {
     const draft = restartDraft(mineNow, room, Date.now());
     const why = (gone ? "Claude가 꺼져 있습니다 — 'Claude 새로 시작'으로 먼저 실행하세요" : "") || restartBlock({ po, status: st, running: busy }) || (r || cr ? "" : draft);
     const cwhy = restartClaudeBlock({ po, status: st, running: busy }) || (cr && cr.phase !== "confirm" ? "" : draft); // #188: working is allowed here (Esc stops it first)
-    const hand = !this.chans(v.terms).some((x) => x?.po === room && !x.direct); // #226: a legacy /PO hub (no channel names it as its 중재자) still writes a handoff note
+    const hand = !this.chans(v.terms).some((x) => x?.po === room && !x.direct); // #226: a legacy /PO hub (no channel names it as its 코디네이터) still writes a handoff note
     return { room, po, offRoom, gone, r, st, cr, why, cwhy, hand };
   }
-  // #226: "Claude 새로 시작" and "중재자 새로 시작" (a solo room: its one "새로 시작") are small icons in the input's toolbar beside the attach icon, not a
+  // #226: "Claude 새로 시작" and "코디네이터 새로 시작" (a solo room: its one "새로 시작") are small icons in the input's toolbar beside the attach icon, not a
   // row above the input; fresh elements per call. Only while the room's restart is idle: its confirm / steps / result boxes still draw above the input
   // (restartRow / soloRow). A blocked one is dim, says why in its tooltip and does nothing. None in a thread's input (that goes to the leader) or in a
   // room whose terminal is closed (its "새 세션 시작" row).
@@ -6736,11 +6736,11 @@ export default class Inbox extends View {
     }
     const k = this.restartCtx(v);
     if (!k || (!k.po && k.offRoom) || k.r || k.cr) return [];
-    const out = [icon("cr-open", "power", "Claude 새로 시작", "중재자 터미널의 Claude를 끄고 다시 실행한 뒤 중재자 시작 줄 보내기", "같은 터미널에서 새 대화로 다시 켭니다(맥락이 꼬였거나 커졌을 때, Claude가 꺼졌을 때. 역할 라벨·원격 연결 유지)", k.cwhy, (c) => this.claudeOpen(k.room, c), k.gone)];
-    // #233: 터미널 보기 beside it, shown whenever it is; with no 중재자 terminal it is dim and does nothing
-    out.push(icon("cr-term", "terminal", "터미널 보기", "중재자 터미널", "이 중재자 터미널의 화면 끝을 여기서 봅니다(보기만 합니다). /cost 같은 명령의 결과나 창이 떠 있는지 확인할 때 씁니다", k.po ? "" : "이 방의 중재자 터미널이 지금 없습니다", (c) => this.tpOpen(k.room, k.po, c)));
-    const rsTip = k.hand ? "먼저 중재자에게 인수인계 노트를 쓰게 합니다. Claude는 끄지 않습니다" : "Claude는 끄지 않고 대화만 비웁니다(대화 기록은 채널에 남습니다)";
-    if (!k.gone) out.push(icon("rs-open", "eraser", "중재자 새로 시작", "중재자의 대화를 지움: /clear 뒤 시작 줄", rsTip, k.why, (c) => this.restartOpen(k.room, c, k.hand))); // #192: none in a gone room (no Claude to restart)
+    const out = [icon("cr-open", "power", "Claude 새로 시작", "코디네이터 터미널의 Claude를 끄고 다시 실행한 뒤 코디네이터 시작 줄 보내기", "같은 터미널에서 새 대화로 다시 켭니다(맥락이 꼬였거나 커졌을 때, Claude가 꺼졌을 때. 역할 라벨·원격 연결 유지)", k.cwhy, (c) => this.claudeOpen(k.room, c), k.gone)];
+    // #233: 터미널 보기 beside it, shown whenever it is; with no 코디네이터 terminal it is dim and does nothing
+    out.push(icon("cr-term", "terminal", "터미널 보기", "코디네이터 터미널", "이 코디네이터 터미널의 화면 끝을 여기서 봅니다(보기만 합니다). /cost 같은 명령의 결과나 창이 떠 있는지 확인할 때 씁니다", k.po ? "" : "이 방의 코디네이터 터미널이 지금 없습니다", (c) => this.tpOpen(k.room, k.po, c)));
+    const rsTip = k.hand ? "먼저 코디네이터에게 인수인계 노트를 쓰게 합니다. Claude는 끄지 않습니다" : "Claude는 끄지 않고 대화만 비웁니다(대화 기록은 채널에 남습니다)";
+    if (!k.gone) out.push(icon("rs-open", "eraser", "코디네이터 새로 시작", "코디네이터의 대화를 지움: /clear 뒤 시작 줄", rsTip, k.why, (c) => this.restartOpen(k.room, c, k.hand))); // #192: none in a gone room (no Claude to restart)
     return out;
   }
   restartRow(t, v, cx) {
@@ -6770,8 +6770,8 @@ export default class Inbox extends View {
         .children(restartSteps(r.n, failed, r.hand).map((s, i) => div().id(`rs-step-${i}`).flex_none().text_size(fz(11)).text_color(color(s.state)).child(`${mark(s.state)} ${s.label}`))))
       .when(r.phase === "timeout", (el) => el.child(div().min_w(0).text_size(fz(11)).text_color(t.blocked).child("노트가 제때 만들어지지 않았습니다. 아무것도 비우지 않았습니다.")))
       .when(r.phase === "fail", (el) => el.child(div().min_w(0).text_size(fz(11)).text_color(t.blocked).child(r.why)))
-      .when(r.phase === "done", (el) => el.child(div().min_w(0).text_size(fz(11)).text_color(t.working).child(r.hand ? "중재자를 새로 시작했습니다. 노트는 위에 남겨 두었습니다." : "중재자를 새로 시작했습니다.")))
-      .when(r.phase === "run" || r.phase === "clear", (el) => el.child(div().min_w(0).text_size(fz(10.5)).text_color(t.dim).child(!r.hand ? "대화를 비운 뒤 시작 줄을 보냅니다…" : r.n < 2 ? "노트가 생길 때까지 기다리는 중입니다(최대 5분)…" : "중재자가 끝나기를 기다린 뒤 대화를 비웁니다…")))
+      .when(r.phase === "done", (el) => el.child(div().min_w(0).text_size(fz(11)).text_color(t.working).child(r.hand ? "코디네이터를 새로 시작했습니다. 노트는 위에 남겨 두었습니다." : "코디네이터를 새로 시작했습니다.")))
+      .when(r.phase === "run" || r.phase === "clear", (el) => el.child(div().min_w(0).text_size(fz(10.5)).text_color(t.dim).child(!r.hand ? "대화를 비운 뒤 시작 줄을 보냅니다…" : r.n < 2 ? "노트가 생길 때까지 기다리는 중입니다(최대 5분)…" : "코디네이터가 끝나기를 기다린 뒤 대화를 비웁니다…")))
       .child(h_flex().min_w(0).gap(6).items_center().flex_wrap()
         .when(r.phase === "timeout", (el) => el.child(this.button(t, "rs-retry", "다시", (c) => this.restartRun(room, po, room, c, r.hand), { primary: true, disabled: why && !running ? why : "", tip: "노트를 다시 요청합니다" })))
         .child(this.button(t, "rs-close", r.phase === "run" || r.phase === "clear" || r.phase === "timeout" ? "취소" : "닫기", (c) => this.restartClose(room, c), { tip: r.phase === "run" || r.phase === "clear" ? "기다리기를 멈춥니다(이미 보낸 요청은 그대로입니다)" : "" })));
@@ -6887,9 +6887,9 @@ export default class Inbox extends View {
     if (!ready) {
       const last = await this.claudeTerm(po);
       if (!alive()) return;
-      if (last && last.status === "blocked") { this.diag("claude fresh start: new claude waits on a question"); fail("새로 실행한 Claude가 터미널에서 질문을 하고 있습니다(폴더 신뢰 확인 등). 터미널에서 답한 뒤 중재자 시작 줄을 직접 입력하세요"); return; }
+      if (last && last.status === "blocked") { this.diag("claude fresh start: new claude waits on a question"); fail("새로 실행한 Claude가 터미널에서 질문을 하고 있습니다(폴더 신뢰 확인 등). 터미널에서 답한 뒤 코디네이터 시작 줄을 직접 입력하세요"); return; }
       this.diag("claude fresh start: new claude not ready");
-      fail("새로 실행한 Claude가 준비되지 않아 시작 줄을 보내지 않았습니다. 터미널을 확인한 뒤 중재자 시작 줄을 직접 입력하세요");
+      fail("새로 실행한 Claude가 준비되지 않아 시작 줄을 보내지 않았습니다. 터미널을 확인한 뒤 코디네이터 시작 줄을 직접 입력하세요");
       return;
     }
     if (!this.claudeSet(room, g, { n: 2 }, cx)) return;
@@ -6922,7 +6922,7 @@ export default class Inbox extends View {
     const mline = await this.medLine();
     const fin = await this.sendLine(po, mline, alive, room);
     if (!alive()) return;
-    if (!fin.ok) { fail(`시작 줄을 보내지 못했습니다(${fin.why}). Claude는 이미 새로 실행되어 있으니 터미널에서 중재자 시작 줄을 직접 입력하세요`); return; }
+    if (!fin.ok) { fail(`시작 줄을 보내지 못했습니다(${fin.why}). Claude는 이미 새로 실행되어 있으니 터미널에서 코디네이터 시작 줄을 직접 입력하세요`); return; }
     // Report only (no step depends on it): did the hook see the /PO line?
     try { await this.sleepOn(cx, 1500); this.diag(`claude fresh start /PO record: ${restartSubmitCheck(await this.poMe(room), fin.at, mline)}`); } catch {}
     this.claudeSet(room, g, { n: remote ? 4 : 3, phase: "done", unsure }, cx);
@@ -6956,7 +6956,7 @@ export default class Inbox extends View {
     c.spawn(async (cx) => {
       let r = { on: false, error: "" };
       try { const o = await exec("node", [HELPER(), "solo-on"], { timeout: 5000 }); if (o.code === 0) r = JSON.parse(o.stdout); else r.error = "도우미를 실행하지 못했습니다"; } catch (e) { r.error = cutHead(String(e?.message ?? e), 100); }
-      if (r.on) { this.say("혼자 모드 기록을 켰습니다. 터미널에서 프롬프트를 보내면 방으로 나타납니다(중재자 훅이 들어 있어야 합니다)."); try { this.load(cx); } catch {} }
+      if (r.on) { this.say("혼자 모드 기록을 켰습니다. 터미널에서 프롬프트를 보내면 방으로 나타납니다(코디네이터 훅이 들어 있어야 합니다)."); try { this.load(cx); } catch {} }
       else this.say(`혼자 모드를 켜지 못했습니다${r.error ? `: ${r.error}` : ""}`, true);
       this.noteReq?.("solo"); try { cx.notify(); } catch {}
     });
@@ -7123,7 +7123,7 @@ export default class Inbox extends View {
     const at = on ? new Date(r.at).toTimeString().slice(0, 5) : "";
     return h_flex().id(`rc-${room}`).flex_none().min_w(0).gap(6).items_center()
       .when(r?.phase === "send", (el) => el.child(div().flex_none().text_size(fz(10.5)).text_color(t.dim).child("확인 중…")))
-      .child(this.button(t, on ? "rc-on-done" : "rc-on", on ? h_flex().items_center().gap(6).child(div().flex_none().w(8).h(8).rounded(4).bg(t.working)).child("원격 연결 켜짐") : "원격 연결 켜기", (c) => this.remoteOn(room, po, c), { disabled: why, tip: why || (on ? `${at}에 화면으로 확인한 상태입니다. 그 뒤 터미널에서 끊었는지는 보지 않습니다. 누르면 화면을 다시 확인하고, 꺼져 있을 때만 /remote-control을 보냅니다` : "이 중재자 터미널에 /remote-control을 보내 원격 연결(Remote Control)을 켭니다. Herdr를 다시 켜도 이 데스크가 켜짐을 본 적이 있으면 켜짐으로 이어서 보여 줍니다. 본 적이 없거나 확인할 수 없는 경우(예: Windows)에는 이미 켜져 있어도 이 글자로 보일 수 있습니다. 눌러도 안전합니다: 화면을 먼저 확인하고, 이미 켜져 있으면 연결 메뉴를 Esc로 닫기만 합니다") }));
+      .child(this.button(t, on ? "rc-on-done" : "rc-on", on ? h_flex().items_center().gap(6).child(div().flex_none().w(8).h(8).rounded(4).bg(t.working)).child("원격 연결 켜짐") : "원격 연결 켜기", (c) => this.remoteOn(room, po, c), { disabled: why, tip: why || (on ? `${at}에 화면으로 확인한 상태입니다. 그 뒤 터미널에서 끊었는지는 보지 않습니다. 누르면 화면을 다시 확인하고, 꺼져 있을 때만 /remote-control을 보냅니다` : "이 코디네이터 터미널에 /remote-control을 보내 원격 연결(Remote Control)을 켭니다. Herdr를 다시 켜도 이 데스크가 켜짐을 본 적이 있으면 켜짐으로 이어서 보여 줍니다. 본 적이 없거나 확인할 수 없는 경우(예: Windows)에는 이미 켜져 있어도 이 글자로 보일 수 있습니다. 눌러도 안전합니다: 화면을 먼저 확인하고, 이미 켜져 있으면 연결 메뉴를 Esc로 닫기만 합니다") }));
   }
   // The system note of the last 원격 연결 try, as a quiet line at the end of the room's chat.
   remoteNoteRow(t, room) {
@@ -7218,7 +7218,7 @@ export default class Inbox extends View {
     }
     if (o.kind === "ch-arch") {
       if (ch.po) {
-        if (o.on && !tabs.find((x) => x.id === ch.po)?.canArchive) return fin("중재자가 켜져 있는 채널은 보관할 수 없습니다", true);
+        if (o.on && !tabs.find((x) => x.id === ch.po)?.canArchive) return fin("코디네이터가 켜져 있는 채널은 보관할 수 없습니다", true);
         if (o.on) this.archiveRoom(ch.po, cx); else this.restoreRoom(ch.po, cx);
         return fin(o.on ? "채널을 보관했습니다" : "채널을 꺼냈습니다");
       }
@@ -7231,36 +7231,36 @@ export default class Inbox extends View {
       return;
     }
     if (o.kind === "ch-del") {
-      if (channelStat(ch, tabs).live) return fin("실행 중인 중재자가 연결돼 있어 지울 수 없습니다. 중재자를 끝낸 뒤 지우세요", true);
+      if (channelStat(ch, tabs).live) return fin("실행 중인 코디네이터가 연결돼 있어 지울 수 없습니다. 코디네이터를 끝낸 뒤 지우세요", true);
       const sd = this.chSeed(ch);
       this.chRun(["channel-del", ch.id, ...(sd ? [JSON.stringify(sd)] : [])], cx, (out, c2) => { if (out.channel || out.removed) { this.chGone(ch); fin("채널을 지웠습니다"); this.load(c2); } else fin(String(out.error || "채널을 지우지 못했습니다."), true); });
       return;
     }
     if (o.kind === "med-on") {
-      if (this.med.has(ch.id)) return fin("이미 중재자를 켜는 중입니다", true);
+      if (this.med.has(ch.id)) return fin("이미 코디네이터를 켜는 중입니다", true);
       const t0 = Date.now();
       const bad = () => (this.msg?.bad && this.msg.at >= t0 ? this.msg.text : "");
       this.medRun(ch, cx);
-      if (!this.med.has(ch.id)) return fin(bad() || "중재자를 켜지 못했습니다", true);
-      this.actWatch(o, cx, () => (this.med.has(ch.id) ? null : bad() ? [bad(), true] : ["중재자를 켰습니다", false]));
+      if (!this.med.has(ch.id)) return fin(bad() || "코디네이터를 켜지 못했습니다", true);
+      this.actWatch(o, cx, () => (this.med.has(ch.id) ? null : bad() ? [bad(), true] : ["코디네이터를 켰습니다", false]));
       return;
     }
-    if (!ch.po || ch.direct) return fin("중재자가 없는 채널입니다. 먼저 중재자를 켜세요", true);
+    if (!ch.po || ch.direct) return fin("코디네이터가 없는 채널입니다. 먼저 코디네이터를 켜세요", true);
     const k = this.restartCtx({ pick: ch.po, terms, tabs });
-    if (!k) return fin("그 채널의 중재자를 찾지 못했습니다", true);
+    if (!k) return fin("그 채널의 코디네이터를 찾지 못했습니다", true);
     if (o.kind === "med-restart") {
       if (k.r?.phase === "run" || k.cr?.phase === "run") return fin("이미 새로 시작하는 중입니다", true);
       if (k.why) return fin(k.why, true);
       const g0 = this.rgen;
       this.restartRun(k.room, k.po, k.room, cx, k.hand);
       const s = this.rs.get(k.room);
-      if (!s || s.gen <= g0) return fin(this.rc.get(k.room)?.why || "중재자를 새로 시작하지 못했습니다", true);
+      if (!s || s.gen <= g0) return fin(this.rc.get(k.room)?.why || "코디네이터를 새로 시작하지 못했습니다", true);
       this.actWatch(o, cx, () => {
         const x = this.rs.get(k.room);
         if (!x || x.gen !== s.gen) return ["다른 실행으로 바뀌었습니다", true];
-        if (x.phase === "done") return ["중재자를 새로 시작했습니다", false];
-        if (x.phase === "timeout") return ["중재자 새로 시작이 시간 안에 끝나지 않았습니다. 데스크에서 확인하세요", true];
-        if (x.phase === "fail") return [x.why || "중재자 새로 시작을 멈췄습니다", true];
+        if (x.phase === "done") return ["코디네이터를 새로 시작했습니다", false];
+        if (x.phase === "timeout") return ["코디네이터 새로 시작이 시간 안에 끝나지 않았습니다. 데스크에서 확인하세요", true];
+        if (x.phase === "fail") return [x.why || "코디네이터 새로 시작을 멈췄습니다", true];
         return null;
       });
       return;
@@ -7706,8 +7706,8 @@ export default class Inbox extends View {
   // every key) only in the terminal, and a send that never reaches the PO's input has the same cause. Real herdr rendering of both is UNVERIFIED.
   // Returns "area" | "window" | "preview" | "" (nothing opened). The area under the desk is the layout's hidden `inbox-term` (install.cjs), shown with the room's PO terminal through `agent.focus {terminal}` (the agent block
   // follows it; a `{terminal}` block would need `layout.set`, which rewrites the user's layout file) and hidden by the bar's 닫기; a -ui layout made before it falls back to the window.
-  // #233: `where` = the place the preview belongs to: the room (its 중재자) or a thread of it (tpThreadWhere: that thread's leader); `who` names the terminal.
-  tpOpen(room, po, c, where = room, who = "중재자") {
+  // #233: `where` = the place the preview belongs to: the room (its 코디네이터) or a thread of it (tpThreadWhere: that thread's leader); `who` names the terminal.
+  tpOpen(room, po, c, where = room, who = "코디네이터") {
     if (!room || !po || room === PO_OTHER) return "";
     const shown = this.tpWindow(room, po, where === room ? room : who);
     if (shown) { try { c.notify(); } catch {} return shown; }
@@ -7749,20 +7749,20 @@ export default class Inbox extends View {
     return (tp.where ?? tp.room) === (this.nav?.thread ? this.tpThreadWhere(v) : v.pick);
   }
   // #233: the terminal the open thread's 터미널 보기 shows: a leader's thread = that leader; a message's thread = the chip's agent (threadLead),
-  // or the room's 중재자 when the chip says 중재자. {po: address or "", who, name}.
+  // or the room's 코디네이터 when the chip says 코디네이터. {po: address or "", who, name}.
   threadTermTarget(v) {
     const nav = this.nav ?? {};
     if (!nav.thread || !v?.pick || v.pick === PO_OTHER) return { po: "", who: "", name: "" };
     const name = nav.threadKind === "m" ? nav.threadLead || "" : nav.thread;
-    if (!name) return { po: chatTarget(v.terms ?? [], [], v.pick).po ?? "", who: "중재자", name: "" };
+    if (!name) return { po: chatTarget(v.terms ?? [], [], v.pick).po ?? "", who: "코디네이터", name: "" };
     const term = (v.terms ?? []).find((x) => x.name === name);
     return { po: term?.address ?? "", who: shortName(name), name };
   }
   // #233: 터미널 보기 in a thread's composer toolbar (a fresh element per call). No terminal: dim, says why, does nothing.
   threadTermIcon(t, v) {
     const k = this.threadTermTarget(v);
-    const why = k.po ? "" : k.name ? `${shortName(k.name)}의 터미널이 지금 없습니다` : "이 방의 중재자 터미널이 지금 없습니다";
-    const tip = `터미널 보기 (${k.who || "리더"} 터미널)${why ? ` — ${why}` : ": 이 스레드 상대의 터미널 화면 끝을 여기서 봅니다(보기만 합니다). /cost 같은 명령의 결과나 창이 떠 있는지 확인할 때 씁니다"}`;
+    const why = k.po ? "" : k.name ? `${shortName(k.name)}의 터미널이 지금 없습니다` : "이 방의 코디네이터 터미널이 지금 없습니다";
+    const tip = `터미널 보기 (${k.who || "워커"} 터미널)${why ? ` — ${why}` : ": 이 스레드 상대의 터미널 화면 끝을 여기서 봅니다(보기만 합니다). /cost 같은 명령의 결과나 창이 떠 있는지 확인할 때 씁니다"}`;
     return this.iconBtn(t, "thread-term", OWN("terminal"), tip, (c) => { if (!why) this.tpOpen(v.pick, k.po, c, this.tpThreadWhere(v), k.who); }, { tier: "bar", color: why ? t.dim : t.muted });
   }
   // One read now, then the next after TERM_PREVIEW_MS. The chain ends when the preview closes or is opened again (a new gen). A desk that is not drawn, or another room
@@ -7813,7 +7813,7 @@ export default class Inbox extends View {
         let k = null; try { k = await hc(["keys", tp.po, "esc"]); } catch {}
         const ok = Boolean(k && k.code === 0);
         if (!ok) this.tpEscAt = 0;
-        say(ok ? `${tp.who ?? "중재자"}(${tp.po})에 Esc를 한 번 보냈습니다.` : `${tp.who ?? "중재자"}(${tp.po})에 Esc를 보내지 못했습니다.`, !ok);
+        say(ok ? `${tp.who ?? "코디네이터"}(${tp.po})에 Esc를 한 번 보냈습니다.` : `${tp.who ?? "코디네이터"}(${tp.po})에 Esc를 보내지 못했습니다.`, !ok);
         try { await this.sleepOn(cx, 600); } catch { return; }
         this.tpApply(tp, await this.remoteRead(tp.po), cx);
       });
@@ -7828,7 +7828,7 @@ export default class Inbox extends View {
     const locked = stopLocked(this.tpEscAt, Date.now());
     return v_flex().id("term-preview").flex_none().min_w(0).max_h(PROMPT_MAX_H).p(10).gap(8).rounded(8).bg(t.raised).border(1).border_color(t.border).on_mouse_down("left", stop)
       .child(h_flex().min_w(0).gap(6).items_center()
-        .child(div().flex_1().min_w(0).truncate().text_size(fz(11)).font_semibold().text_color(t.muted).child(`${tp.who ?? "중재자"} 터미널 화면 — 끝 ${TERM_PREVIEW_LINES}줄(보기만 합니다, ${TERM_PREVIEW_MS / 1000}초마다 새로 읽음)`))
+        .child(div().flex_1().min_w(0).truncate().text_size(fz(11)).font_semibold().text_color(t.muted).child(`${tp.who ?? "코디네이터"} 터미널 화면 — 끝 ${TERM_PREVIEW_LINES}줄(보기만 합니다, ${TERM_PREVIEW_MS / 1000}초마다 새로 읽음)`))
         .child(this.button(t, "tp-esc", "Esc 보내기", (c) => this.tpEsc(c), { disabled: locked ? "Esc를 방금 보냈습니다. 잠시 뒤 다시 누를 수 있습니다" : "", tip: "이 터미널에 Esc를 한 번 보내 떠 있는 창을 닫습니다(일하는 중이거나 상태를 읽지 못하면 보내지 않습니다)" }))
         .child(this.button(t, "tp-close", "닫기", (c) => this.tpClose(c), { tip: "터미널 화면 보기를 닫습니다" })))
       .when(Boolean(note), (el) => el.child(div().min_w(0).text_size(fz(11)).text_color(t.dim).child(note)))
@@ -7838,13 +7838,13 @@ export default class Inbox extends View {
 
   // #133: one Esc to the room's PO terminal, only after its status is read again and is "working" (never when it cannot be read, is not working or is on a prompt: a short
   // note says why). The lock is taken before the first await, so a double press or a click on top of a key press sends one Esc; a refusal gives it back.
-  // #324: `to` = {po, who}: a leader in its own thread (stopIcon); without it the room's 중재자.
+  // #324: `to` = {po, who}: a leader in its own thread (stopIcon); without it the room's 코디네이터.
   async stopPo(c, to = null) {
     const now = Date.now();
     if (stopLocked(this.stopAt, now)) return;
     const v = this.view();
     const po = to ? to.po : v.pick === PO_OTHER ? null : chatTarget(v.terms, [], v.pick).po;
-    const who = to?.who || "중재자";
+    const who = to?.who || "코디네이터";
     const say = (text, bad = false) => { this.say(text, bad); try { c.notify(); } catch {} };
     if (!po) { say(`멈출 ${who}를 찾지 못했습니다.`, true); return; }
     this.stopAt = now;
@@ -7908,12 +7908,12 @@ export default class Inbox extends View {
   // when that press went through ("noenter" + a message otherwise), then the keyboard goes back (`back`, any pane, in every mode). The desk
   // itself is never closed by a send: the dock, the window and the pane all stay open.
   submitPo(po, c, settle = PASTE_SETTLE_MS, back = "", id = "") {
-    const fail = (cx, why) => { this.mark(id, "noenter"); this.say(`중재자(${po})에 글은 넣었지만 Enter를 누르지 못했습니다${why ? `(${why})` : ""}. 말풍선의 'Enter 누르기'를 누르세요.`, true); try { cx.notify(); } catch {} };
+    const fail = (cx, why) => { this.mark(id, "noenter"); this.say(`코디네이터(${po})에 글은 넣었지만 Enter를 누르지 못했습니다${why ? `(${why})` : ""}. 말풍선의 'Enter 누르기'를 누르세요.`, true); try { cx.notify(); } catch {} };
     const press = (cx) => {
       if (this.isBlocked(po)) { // a question opened since the paste: Enter would answer it, so the line stays pasted and waits
         this.mark(id, "held");
         this.markAsk(this.recordOf(id), "held");
-        this.say(`중재자(${po})가 그 사이 질문 중이 되어 Enter를 누르지 않았습니다. 질문에 먼저 답하세요.`, true);
+        this.say(`코디네이터(${po})가 그 사이 질문 중이 되어 Enter를 누르지 않았습니다. 질문에 먼저 답하세요.`, true);
         this.noteReq?.("send"); try { cx.notify(); } catch {}
         this.restore(back, cx, id);
         return;
@@ -7933,8 +7933,8 @@ export default class Inbox extends View {
     const cmd = bangCommand(p.text);
     const refuse = (why, cx = c) => { this.bangBusy = false; this.say(`${why} '!' 명령은 보내지 않았고 글은 입력칸에 그대로 있습니다.`, true); try { cx.notify(); } catch {} };
     if (this.bangBusy) { this.say("앞의 '!' 명령을 확인하는 중입니다. 잠시 뒤에 다시 보내세요.", true); try { c.notify(); } catch {} return; }
-    if (this.mained) { refuse("대화 화면에서는 중재자 터미널에 글을 그대로 붙여 넣을 수 없어(보내기는 글을 <hc …>로 감쌉니다)"); return; }
-    if (p.to.length) { refuse("'!' 명령은 중재자에게만 보낼 수 있어(@멘션을 빼 주세요)"); return; }
+    if (this.mained) { refuse("대화 화면에서는 코디네이터 터미널에 글을 그대로 붙여 넣을 수 없어(보내기는 글을 <hc …>로 감쌉니다)"); return; }
+    if (p.to.length) { refuse("'!' 명령은 코디네이터에게만 보낼 수 있어(@멘션을 빼 주세요)"); return; }
     if (pics.length) { refuse("'!' 명령은 그림·파일과 함께 보낼 수 없어"); return; }
     if (!cmd) { refuse("'!' 뒤에 실행할 명령이 없어"); return; }
     if (/\n/.test(cmd)) { refuse("'!' 명령은 한 줄만 보낼 수 있어"); return; }
@@ -7962,7 +7962,7 @@ export default class Inbox extends View {
   // Nothing goes to the PO. The run is a child process of inbox.cjs (`shell`): stdin closed, 30 s limit, output tail-cut, so the UI never waits on it.
   sendShell(c, po, p, pics, sh, room) {
     const say = (m) => { this.say(m, true); try { c.notify(); } catch {} };
-    if (!room || room === PO_OTHER) { say("방을 먼저 고르세요. '!' 명령은 방(중재자)의 작업 폴더에서 실행합니다."); return; }
+    if (!room || room === PO_OTHER) { say("방을 먼저 고르세요. '!' 명령은 방(코디네이터)의 작업 폴더에서 실행합니다."); return; }
     if (sh.mode === "hint") { say("'!' 뒤에 실행할 명령을 적으세요. 예: !git status"); return; }
     if (p.to.length) { say("'!' 명령은 @멘션과 함께 쓸 수 없습니다. 멘션을 빼 주세요."); return; }
     if (pics.length) { say("'!' 명령은 그림·파일과 함께 보낼 수 없습니다."); return; }
@@ -8011,9 +8011,9 @@ export default class Inbox extends View {
   bangGate(po) {
     let hasPane = false;
     try { hasPane = (panes() ?? []).some((x) => x.terminal === po); } catch {}
-    if (!hasPane) return `중재자(${po})의 터미널 칸이 화면에 열려 있지 않아`;
+    if (!hasPane) return `코디네이터(${po})의 터미널 칸이 화면에 열려 있지 않아`;
     const term = this.liveTerms().find((x) => x.address === po);
-    if (!term || isBusy(term)) return `중재자(${po})가 일하는 중이거나 질문 중이라`;
+    if (!term || isBusy(term)) return `코디네이터(${po})가 일하는 중이거나 질문 중이라`;
     return "";
   }
 
@@ -8028,14 +8028,14 @@ export default class Inbox extends View {
       ]);
       const limit = new Promise((res) => { try { cx.timer.after(BANG_READ_MS, () => res(null)); } catch {} });
       const got = await Promise.race([work, limit]);
-      if (!got) { fail(`중재자(${po})의 화면 읽기가 ${Math.round(BANG_READ_MS / 1000)}초 안에 끝나지 않아`, cx); return; }
+      if (!got) { fail(`코디네이터(${po})의 화면 읽기가 ${Math.round(BANG_READ_MS / 1000)}초 안에 끝나지 않아`, cx); return; }
       const [r, clip] = got;
-      if (!(r && r.code === 0)) { fail(`중재자(${po})의 화면을 읽지 못해`, cx); return; }
+      if (!(r && r.code === 0)) { fail(`코디네이터(${po})의 화면을 읽지 못해`, cx); return; }
       const inp = promptInput(String(r.stdout ?? ""));
-      if (inp === null) { fail(`중재자(${po})의 입력창을 화면에서 찾지 못해`, cx); return; }
-      if (inp !== "") { fail(`중재자(${po})의 입력창이 비어 있지 않아`, cx); return; }
+      if (inp === null) { fail(`코디네이터(${po})의 입력창을 화면에서 찾지 못해`, cx); return; }
+      if (inp !== "") { fail(`코디네이터(${po})의 입력창이 비어 있지 않아`, cx); return; }
       const t2 = this.liveTerms().find((x) => x.address === po);
-      if (!t2 || isBusy(t2)) { fail(`중재자(${po})가 그 사이 일하거나 질문 중이 되어`, cx); return; }
+      if (!t2 || isBusy(t2)) { fail(`코디네이터(${po})가 그 사이 일하거나 질문 중이 되어`, cx); return; }
       go(cx, clip);
     })().catch((e) => { try { fail(cutHead(String(e?.message ?? e), 80), cx); } catch {} });
     try { c.spawn(spawn); } catch (e) { fail(cutHead(String(e?.message ?? e), 80), c); }
@@ -8066,9 +8066,9 @@ export default class Inbox extends View {
     const v = this.view();
     const terms = v.terms;
     if (v.tabs.find((x) => x.id === v.pick)?.off) { this.say(ROOM_OFF_HINT, true); c.notify(); return; } // #192: an off room takes no chat (its PO is gone)
-    const known = terms.filter((t) => isAgentName(t?.name) && t.address).map((t) => t.name); // #226: any live leader can be named; one outside this room still goes straight to its own terminal (#278: also in "중재자 모름", where a named leader is the only target)
-    const mt = Boolean(th0) && this.nav?.threadKind === "m"; // #226: a message's thread: the reply goes to the chip's agent ("" = the 중재자) and joins that thread (re)
-    const th = mt ? this.nav?.threadLead || "" : this.nav?.thread || ""; // #219: a send from an open leader thread is an "@<leader> text" line (the PO passes it on); #278: "중재자 모름" threads too
+    const known = terms.filter((t) => isAgentName(t?.name) && t.address).map((t) => t.name); // #226: any live leader can be named; one outside this room still goes straight to its own terminal (#278: also in "코디네이터 모름", where a named leader is the only target)
+    const mt = Boolean(th0) && this.nav?.threadKind === "m"; // #226: a message's thread: the reply goes to the chip's agent ("" = the 코디네이터) and joins that thread (re)
+    const th = mt ? this.nav?.threadLead || "" : this.nav?.thread || ""; // #219: a send from an open leader thread is an "@<leader> text" line (the PO passes it on); #278: "코디네이터 모름" threads too
     if (th0 && ((!th && !mt) || !this.threadInRoom(terms, v.pick))) { this.say("이 스레드는 지금 방의 것이 아니어서 닫혔습니다. 채널에서 다시 보내세요.", true); c.notify(); return; } // never "@<leader> ..." to another room's PO
     if (!th && !mt && this.tplSend?.(v, known, c)) return; // #224: "@<template> <task>" (no live leader of that name) starts a leader; nothing goes to the PO
     let p, cmdLine = false;
@@ -8088,9 +8088,9 @@ export default class Inbox extends View {
     if (th && !cmdLine && !named && !p.to.includes(th)) p = { ...p, to: [th, ...p.to] }; // #226: a reply in a thread goes to that leader's own terminal; if it is gone it is refused (never the PO)
     const tgt = chatTarget(terms, p.to, v.pick);
     if (!tgt.po) {
-      this.say(tgt.why === "many" ? "한 번에 한 리더에게만 보낼 수 있습니다. 리더를 하나만 부르세요." : tgt.why === "orphan" ? `${shortName(p.to[0])} 리더가 지금 열려 있지 않습니다. 중재자에게는 보내지 않았습니다.`
-        : v.pick && v.pick !== PO_OTHER && v.tabs.some((x) => x.id === v.pick && !x.off) ? NO_MEDIATOR // #226: a channel with no 중재자: nothing is sent without an @leader
-        : `받을 중재자를 먼저 고르세요(${hubTag()}, ${NAMES.hubIdLabel}=<id> 라벨이 붙은 중재자 터미널만 고를 수 있습니다).`, true);
+      this.say(tgt.why === "many" ? "한 번에 한 워커에게만 보낼 수 있습니다. 워커를 하나만 부르세요." : tgt.why === "orphan" ? `${shortName(p.to[0])} 워커가 지금 열려 있지 않습니다. 코디네이터에게는 보내지 않았습니다.`
+        : v.pick && v.pick !== PO_OTHER && v.tabs.some((x) => x.id === v.pick && !x.off) ? NO_MEDIATOR // #226: a channel with no 코디네이터: nothing is sent without an @leader
+        : `받을 코디네이터를 먼저 고르세요(${hubTag()}, ${NAMES.hubIdLabel}=<id> 라벨이 붙은 코디네이터 터미널만 고를 수 있습니다).`, true);
       c.notify();
       return;
     }
@@ -8101,7 +8101,7 @@ export default class Inbox extends View {
     else if (bangCommand(p.text) !== null) { this.sendBang(c, po, p, pics); return; }
     try {
       // The PO reads a picture or file from its file: each path goes in the message as a line it can open with the Read tool.
-      // #322: a reply in a thread a 중재자 line started tells the 중재자 which of its lines it answers (poReplyLine); the bubble keeps the reply alone (text).
+      // #322: a reply in a thread a 코디네이터 line started tells the 코디네이터 which of its lines it answers (poReplyLine); the bubble keeps the reply alone (text).
       const line = [poReplyLine(mt ? (v.roots ?? []).find((x) => x.key === th0) : null, p.text, p.to[0] ?? ""), ...att.lines].filter(Boolean).join("\n");
       const r = this.deliver(po, line, c, { text: p.text, imgs: att.imgs.map((x) => x.path), ...(att.files.length ? { files: att.files.map((x) => x.path) } : {}), to: p.to[0] ?? "", tos: p.to, po: v.pick, kind: "chat", ...(mt ? { re: th0 } : {}) });
       if (r === "sent" || r === "held" || r === "opening") { // opening: the bubble holds the text and sends it by itself once the pane opens
@@ -8118,11 +8118,11 @@ export default class Inbox extends View {
     c.notify();
   }
 
-  // The chat footer: the "@" menu, the input with mention chips, the send button. The room has no box while it is "중재자 모름" (no PO to send to).
+  // The chat footer: the "@" menu, the input with mention chips, the send button. The room has no box while it is "코디네이터 모름" (no PO to send to).
   // to: a thread's addressee chip (#226): it takes the place of the target pill in the toolbar, and the thread's box has no head row above it.
   chatBox(t, v, to = null) {
     this.menuMoved = null; // (#219: a new draw ends the press that menuMove was keeping from moving twice)
-    // #74: the box is drawn in every room (the "중재자 모름" room too, with a note instead of a target), at the same place in the tree with ids on
+    // #74: the box is drawn in every room (the "코디네이터 모름" room too, with a note instead of a target), at the same place in the tree with ids on
     // its parts, so a room switch, a refresh or a hint line coming and going never rebuilds the input the person is typing in.
     const none = v.pick === PO_OTHER;
     const menu = this.menu && v_flex().id("chat-menu").flex_none().p(4).gap(2).rounded(8).bg(t.popover ?? t.raised).border(1).border_color(t.border).shadow_md() // #225: a popover list above the box
@@ -8131,17 +8131,17 @@ export default class Inbox extends View {
         .on_mouse_down("left", stop).on_click((_e, c) => this.pickMenu(i, c))
         .child(svg(OWN(it.kind === "slash" ? "slash" : "at")).size(fz(13)).text_color(t.dim).flex_none())
         .child(div().text_size(fz(12.5)).font_semibold().text_color(it.id === "here" ? t.muted : it.kind === "slash" ? t.foreground : tint(t, it.id)).child(`${it.kind === "slash" ? "/" : "@"}${it.label}`))
-        .child(div().flex_1().min_w(0).truncate().text_size(fz(11)).text_color(t.dim).child(it.id === "here" ? "중재자에게 그냥 보내기" : it.sub))));
+        .child(div().flex_1().min_w(0).truncate().text_size(fz(11)).text_color(t.dim).child(it.id === "here" ? "코디네이터에게 그냥 보내기" : it.sub))));
     const ghost = v.tabs.some((x) => x.id === v.pick && x.ghost);
     const target = v.tabs.find((x) => x.id === v.pick && x.id !== PO_OTHER && !x.ghost);
     const cur = v.tabs.find((x) => x.id === v.pick);
     const off = Boolean(cur?.off); // #192: no live PO: the input is a static note (the draft stays in this.chat), the hint says how to continue
     const chip = (ctx) => div().h(ctx.line_height).px(5).rounded(5).flex().items_center().bg(t.working + "26").text_color(t.working).text_size(fz(12.5)).font_semibold()
       .child(ctx.token.label ?? ctx.token.text.trim());
-    const tgt = to ?? div().id("chat-target").min_w(0).truncate().px(8).py(2).rounded(10).bg(t.hover).text_size(fz(10.5)).text_color(t.muted).child(none ? "중재자를 알 수 없는 방이라 여기서는 보낼 곳이 없습니다 — 왼쪽에서 방을 고르세요(쓰던 글은 그대로 있습니다)" : cur?.direct ? NO_MEDIATOR : off ? (chatTarget(v.terms, [], v.pick).po ? ROOM_OFF_HINT : ROOM_CLOSED_HINT) : target ? `${v.solo ? "받는 터미널" : "받는 중재자"}: ${target.label}` : ghost ? "중재자 터미널을 다시 찾는 중입니다 — 쓰던 글은 그대로 있습니다" : v.solo ? "받는 터미널이 없습니다 — 왼쪽에서 방을 고르세요" : "받는 중재자가 없습니다 — 방을 고르세요");
+    const tgt = to ?? div().id("chat-target").min_w(0).truncate().px(8).py(2).rounded(10).bg(t.hover).text_size(fz(10.5)).text_color(t.muted).child(none ? "코디네이터를 알 수 없는 방이라 여기서는 보낼 곳이 없습니다 — 왼쪽에서 방을 고르세요(쓰던 글은 그대로 있습니다)" : cur?.direct ? NO_MEDIATOR : off ? (chatTarget(v.terms, [], v.pick).po ? ROOM_OFF_HINT : ROOM_CLOSED_HINT) : target ? `${v.solo ? "받는 터미널" : "받는 코디네이터"}: ${target.label}` : ghost ? "코디네이터 터미널을 다시 찾는 중입니다 — 쓰던 글은 그대로 있습니다" : v.solo ? "받는 터미널이 없습니다 — 왼쪽에서 방을 고르세요" : "받는 코디네이터가 없습니다 — 방을 고르세요");
     const tpanel = this.termPreview(t, v, to ? this.tpThreadWhere(v) : v.pick); // #212: the PO terminal's screen end above the input (null while closed); #233: a thread's own
     if (!off) this.kbDrawn?.add(this.chat); // #233
-    const tip = "고른 중재자 터미널에 글을 붙여 넣고 Enter까지 눌러 보냅니다(글은 클립보드를 거칩니다). Shift+Enter는 줄바꿈";
+    const tip = "고른 코디네이터 터미널에 글을 붙여 넣고 Enter까지 눌러 보냅니다(글은 클립보드를 거칩니다). Shift+Enter는 줄바꿈";
     const acts = to ? [] : this.roomActs(t, v);
     const optional = acts.length > 0;
     const stopEl = this.stopIcon(t, v);
@@ -8159,15 +8159,15 @@ export default class Inbox extends View {
         .child(div().id("chat-input").min_w(0).on_mouse_down("left", stop)
           .child(off ? this.offInput(t) : Textarea.new(this.chat).token((ctx) => chip(ctx)).min_h(fz(30)).px(10).py(6).text_size(fz(12.5)).text_color(t.foreground)))
         .child(h_flex().min_w(0).px(6).pb(6).gap(2).items_center()
-          .child(this.iconBtn(t, "chat-at", OWN("at"), off ? ROOM_OFF_WHY : "리더를 골라 @로 부릅니다", (c) => { if (!off) this.openMenu("@", c); }, { tier: "bar", color: off ? t.dim : t.muted }))
-          .child(this.iconBtn(t, "chat-slash", OWN("slash"), off ? ROOM_OFF_WHY : "중재자의 / 명령을 고릅니다", (c) => { if (!off) this.openMenu("/", c); }, { tier: "bar", color: off ? t.dim : t.muted }))
-          .child(this.iconBtn(t, "chat-attach", OWN("paperclip"), off ? ROOM_OFF_WHY : "그림이나 다른 파일(PDF·문서·로그 등, 20 MB까지)을 골라 붙입니다. Cmd+V로 붙여넣거나 채팅 화면 어디에든 끌어다 놓아도 됩니다. 보내면 중재자가 파일을 열어 봅니다", (c) => { if (!off) this.pickPics(c); }, { tier: "bar", color: off ? t.dim : t.muted }))
-          .children(this.restartIcons(t, v)) // #226: Claude 새로 시작 / 중재자 새로 시작 beside the attach icon (in an off room too: Claude 새로 시작 brings it back)
+          .child(this.iconBtn(t, "chat-at", OWN("at"), off ? ROOM_OFF_WHY : "워커를 골라 @로 부릅니다", (c) => { if (!off) this.openMenu("@", c); }, { tier: "bar", color: off ? t.dim : t.muted }))
+          .child(this.iconBtn(t, "chat-slash", OWN("slash"), off ? ROOM_OFF_WHY : "코디네이터의 / 명령을 고릅니다", (c) => { if (!off) this.openMenu("/", c); }, { tier: "bar", color: off ? t.dim : t.muted }))
+          .child(this.iconBtn(t, "chat-attach", OWN("paperclip"), off ? ROOM_OFF_WHY : "그림이나 다른 파일(PDF·문서·로그 등, 20 MB까지)을 골라 붙입니다. Cmd+V로 붙여넣거나 채팅 화면 어디에든 끌어다 놓아도 됩니다. 보내면 코디네이터가 파일을 열어 봅니다", (c) => { if (!off) this.pickPics(c); }, { tier: "bar", color: off ? t.dim : t.muted }))
+          .children(this.restartIcons(t, v)) // #226: Claude 새로 시작 / 코디네이터 새로 시작 beside the attach icon (in an off room too: Claude 새로 시작 brings it back)
           .when(Boolean(to), (el) => el.child(this.threadTermIcon(t, v))) // #233: 터미널 보기 of the thread's leader
           .child(h_flex().flex_1().min_w(0).pl(6).child(tgt))
-          .when(Boolean(stopEl), (el) => el.child(stopEl)) // #226: 멈추기 (while the 중재자 works), by the send button: apart from the restart icons
+          .when(Boolean(stopEl), (el) => el.child(stopEl)) // #226: 멈추기 (while the 코디네이터 works), by the send button: apart from the restart icons
           .child(div().id("chat-send").flex_none().size(fz(ICON_TIER.bar.box)).rounded(fz(ICON_TIER.bar.box) / 2).flex().items_center().justify_center().bg(off ? t.hover : t.solid).cursor_pointer().on_mouse_down("left", stop)
-            .on_click((_e, c) => { if (!off) this.sendChat(c); }).tooltip(off ? ROOM_OFF_WHY : `${v.solo ? "보내기" : "중재자에 보내기"} — ${tip}`)
+            .on_click((_e, c) => { if (!off) this.sendChat(c); }).tooltip(off ? ROOM_OFF_WHY : `${v.solo ? "보내기" : "코디네이터에 보내기"} — ${tip}`)
             .child(svg(OWN("send")).size(fz(ICON_TIER.bar.size - 2)).text_color(off ? t.dim : t.solid_foreground).flex_none()))));
   }
 
@@ -8191,7 +8191,7 @@ export default class Inbox extends View {
             .child(this.button(t, "solo-no", "취소", (c) => { this.soloAsk = false; try { c.notify(); } catch {} }))));
     }
     return div().id("po-hint").flex_none().px(this.compact ? 10 : 14).pb(6).text_size(fz(11)).text_color(t.muted)
-      .child(`중재자 터미널에 ${hubTag()}, ${NAMES.hubIdLabel}=<id> 라벨을 달면 채널별로 나뉩니다. 지금은 중재자가 없어 채팅을 보낼 수 없습니다.`);
+      .child(`코디네이터 터미널에 ${hubTag()}, ${NAMES.hubIdLabel}=<id> 라벨을 달면 채널별로 나뉩니다. 지금은 코디네이터가 없어 채팅을 보낼 수 없습니다.`);
   }
 
   // #69: the "working" dot of a room: a small accent dot, always in the layout (clear when idle) so the name does not move when it comes and goes.
@@ -8206,17 +8206,17 @@ export default class Inbox extends View {
     return x.remote ? div().flex_none().text_size(fz(10)).text_color(t.working).tooltip("원격 연결 켜짐").child(text) : null;
   }
 
-  // The small line under a room's name in the wide room list: "중재자", and "중재자 · 원격" while its PO has remote on.
+  // The small line under a room's name in the wide room list: "코디네이터", and "코디네이터 · 원격" while its PO has remote on.
   roomSub(t, x) {
     if (x.id === PO_OTHER) return div().min_w(0).truncate().text_size(fz(10)).text_color(t.dim).child("채팅 없음");
     if (x.solo) return this.roomRemote(t, x, "터미널 · 원격") ?? div().min_w(0).truncate().text_size(fz(10)).text_color(t.dim).child("터미널");
-    return this.roomRemote(t, x, "중재자 · 원격") ?? div().min_w(0).truncate().text_size(fz(10)).text_color(t.dim).child("중재자");
+    return this.roomRemote(t, x, "코디네이터 · 원격") ?? div().min_w(0).truncate().text_size(fz(10)).text_color(t.dim).child("코디네이터");
   }
 
   // The count badges of a room: unread (green) and waiting leaders (red).
   roomBadges(t, x) {
     return [
-      x.off ? div().flex_none().px(5).h(fz(15)).rounded(8).bg(t.dim + "26").flex().items_center().text_size(fz(10)).text_color(t.dim).tooltip("중재자가 꺼져 있습니다(대화 기록만 남아 있습니다)").child("꺼짐") : null,
+      x.off ? div().flex_none().px(5).h(fz(15)).rounded(8).bg(t.dim + "26").flex().items_center().text_size(fz(10)).text_color(t.dim).tooltip("코디네이터가 꺼져 있습니다(대화 기록만 남아 있습니다)").child("꺼짐") : null,
       x.blocked ? div().flex_none().px(5).h(fz(15)).rounded(8).bg(t.blocked + "26").flex().items_center().text_size(fz(10)).font_semibold().text_color(t.blocked).child("질문") : null,
       x.unread > 0 ? div().flex_none().px(5).h(fz(15)).rounded(8).bg(t.working).flex().items_center().text_size(fz(10)).font_semibold().text_color(t.chrome).child(String(x.unread)) : null,
       x.n > 0 ? div().flex_none().px(5).h(fz(15)).rounded(8).bg(t.blocked + "26").flex().items_center().text_size(fz(10)).text_color(t.blocked).child(String(x.n)) : null,
@@ -8241,11 +8241,11 @@ export default class Inbox extends View {
     return mode === "chip" ? el.h(fz(24)).px(9).rounded(12).border(1).border_color(t.border).child(text) : mode === "slim" ? el.py(5).rounded(8).child(text) : el.h(fz(28)).px(8).rounded(8).justify_start().child(text);
   }
 
-  // The room strip (the dock, and the window when narrow): one chip per room — the live POs by project, and "중재자 모름" while something belongs to none.
+  // The room strip (the dock, and the window when narrow): one chip per room — the live POs by project, and "코디네이터 모름" while something belongs to none.
   picker(t, v) {
     if (!v.tabs.some((x) => x.id !== PO_OTHER)) return this.poHint(t, v);
     return h_flex().id("po-picker").flex_none().px(this.compact ? 10 : 14).pb(6).gap(5).flex_wrap().items_center()
-      .child(div().flex_none().text_size(fz(10.5)).font_semibold().text_color(t.dim).child(v.solo ? "터미널" : "중재자"))
+      .child(div().flex_none().text_size(fz(10.5)).font_semibold().text_color(t.dim).child(v.solo ? "터미널" : "코디네이터"))
       .children(this.roomRows(v).map((x) => {
         if (x.bar) return this.archiveBar(t, x, "chip");
         const on = x.id === v.pick;
@@ -8305,7 +8305,7 @@ export default class Inbox extends View {
   newSpaceButton(t, slim) {
     const el = h_flex().id("po-new-space").flex_none().items_center().justify_center().rounded(8).cursor_pointer().on_mouse_down("left", stop)
       .border(1).border_color(t.border).hover((s) => s.bg(t.hover)).on_click(() => { this.newSpace(); })
-      .tooltip("저장소 폴더를 골라 새 스페이스를 열고 중재자를 시작합니다");
+      .tooltip("저장소 폴더를 골라 새 스페이스를 열고 코디네이터를 시작합니다");
     return slim
       ? el.h(fz(28)).child(div().text_size(fz(14)).text_color(t.dim).child("+"))
       : el.h(fz(34)).px(8).gap(6).child(div().text_size(fz(12.5)).font_semibold().text_color(t.muted).child("+ 새 스페이스"));
@@ -8372,7 +8372,7 @@ export default class Inbox extends View {
     let sel = selectedChannel(rows, this.nav.channel, v.pick);
     const shelf = this.chans(v.terms).find((c) => c.archived && !c.po && c.id === this.nav.channel); // a channel with no PO opened from the 보관함 has no row of its own
     if (shelf && this.nav.section === "channel") sel = shelf;
-    // #287: a channel whose po has no room at all (its mediator never came up, or its terminal was renamed away) stays on screen with its own empty state (중재자 켜기)
+    // #287: a channel whose po has no room at all (its mediator never came up, or its terminal was renamed away) stays on screen with its own empty state (코디네이터 켜기)
     const nav = rows.find((c) => c.id === this.nav.channel);
     if (this.nav.section === "channel" && this.roomless(v, nav)) sel = nav;
     const kept = v.tabs.find((x) => x.archived && x.id === v.pick); // an archived room opened from the 보관함 bar has no channel row of its own
@@ -8438,14 +8438,14 @@ export default class Inbox extends View {
   channelEmpty(t, ch, v) {
     const space = ch?.space ? (this.liveSpaces() ?? []).find((s) => s.id === ch.space) : null;
     const gone = spaceMissing(ch, this.spaceIds(ch, this.liveTerms()));
-    // #287: the 중재자 켜기 button (a channel with no PO, or one whose PO is not running, that is not archived or deleted); built whole here, before .child() hands it to
+    // #287: the 코디네이터 켜기 button (a channel with no PO, or one whose PO is not running, that is not archived or deleted); built whole here, before .child() hands it to
     // its parent (gpui elements are single-use).
     const running = Boolean(ch && this.med.has(ch.id));
     const off = Boolean(ch?.po) && !this.medLive(v, ch);
     const medWhy = ch ? mediatorBlock({ ch, running, cwd: this.medCwd(ch), live: !off }) : "";
     const medBtn = ch && (!ch.po || off) && !ch.virtual && !ch.archived && !ch.deleted
-      ? (running ? this.button(t, "ch-med-on", "중재자를 켜는 중…", () => {}, { disabled: medWhy })
-        : this.button(t, "ch-med-on", "중재자 켜기", (c) => this.medRun(ch, c), { primary: !medWhy, disabled: medWhy || "", tip: off ? `이 채널의 스페이스 폴더에서 중재자(Claude)를 같은 이름(${ch.po})으로 다시 켜고 이 채널에 연결합니다` : "이 채널의 스페이스 폴더에서 새 중재자(Claude)를 켜고 이 채널에 연결합니다" }))
+      ? (running ? this.button(t, "ch-med-on", "코디네이터를 켜는 중…", () => {}, { disabled: medWhy })
+        : this.button(t, "ch-med-on", "코디네이터 켜기", (c) => this.medRun(ch, c), { primary: !medWhy, disabled: medWhy || "", tip: off ? `이 채널의 스페이스 폴더에서 코디네이터(Claude)를 같은 이름(${ch.po})으로 다시 켜고 이 채널에 연결합니다` : "이 채널의 스페이스 폴더에서 새 코디네이터(Claude)를 켜고 이 채널에 연결합니다" }))
       : null;
     return v_flex().id("nav-body").flex_1().min_w(0).min_h(0).h_full()
       .child(h_flex().flex_none().h(fz(44)).px(16).gap(8).items_center().border_b(1).border_color(t.border)
@@ -8457,8 +8457,8 @@ export default class Inbox extends View {
         .when(Boolean(ch?.archived), (el) => el.child(this.button(t, "ch-restore", "꺼내기", (c) => this.chArchive(ch, false, c), { tip: "보관함에서 꺼내 채널 목록으로 되돌립니다" }))))
       .when(Boolean(ch?.desc), (el) => el.child(div().flex_none().px(14).py(6).text_size(fz(11.5)).text_color(t.muted).border_b(1).border_color(t.border).child(ch.desc)))
       .child(v_flex().flex_1().min_h(0).p(14).gap(6).items_start()
-        .child(div().text_size(fz(12)).text_color(t.muted).child(!ch ? "채널이 없습니다." : off ? "이 채널의 중재자가 꺼져 있습니다." : "이 채널에는 아직 연결된 중재자가 없습니다."))
-        .child(div().text_size(fz(11)).text_color(t.dim).child(off ? "중재자가 켜지면 대화와 에이전트의 보고가 여기에 나타납니다. 지금은 대화를 보낼 수 없어 입력칸도 없습니다." : "중재자가 연결되면 대화와 에이전트의 보고가 여기에 나타납니다. 지금은 대화를 보낼 수 없어 입력칸도 없습니다."))
+        .child(div().text_size(fz(12)).text_color(t.muted).child(!ch ? "채널이 없습니다." : off ? "이 채널의 코디네이터가 꺼져 있습니다." : "이 채널에는 아직 연결된 코디네이터가 없습니다."))
+        .child(div().text_size(fz(11)).text_color(t.dim).child(off ? "코디네이터가 켜지면 대화와 에이전트의 보고가 여기에 나타납니다. 지금은 대화를 보낼 수 없어 입력칸도 없습니다." : "코디네이터가 연결되면 대화와 에이전트의 보고가 여기에 나타납니다. 지금은 대화를 보낼 수 없어 입력칸도 없습니다."))
         .when(Boolean(medBtn), (el) => el.child(medBtn)));
   }
   navSection(section, c) {
@@ -8540,7 +8540,7 @@ export default class Inbox extends View {
       return this.navRow(t, {
         id: `ch-${c.id}`, on, faded: st.off || mu, icon: OWN("hash"), title: c.name, click: (cx) => this.openChannel(c, cx), badges: [...(mu ? [this.muteMark(t)] : []), ...this.navDraft(t, c), ...this.navBadges(t, st), ...this.navRemote(t, st)], ...extra,
         sub: gone ? this.tag(t, "스페이스 연결 안 됨", "dim") : null, menu: (cx) => this.openChMenu(c, cx),
-        tip: `# ${c.name}${c.desc ? `\n${c.desc}` : ""}${c.po ? ` · po=${c.po}` : " · 중재자 없음"}${st.remote ? " · 원격 연결 켜짐" : ""}${mu ? " · 알림 꺼짐" : ""}${gone ? " · 스페이스가 열려 있지 않습니다(기록은 그대로 있습니다)" : ""}`,
+        tip: `# ${c.name}${c.desc ? `\n${c.desc}` : ""}${c.po ? ` · po=${c.po}` : " · 코디네이터 없음"}${st.remote ? " · 원격 연결 켜짐" : ""}${mu ? " · 알림 꺼짐" : ""}${gone ? " · 스페이스가 열려 있지 않습니다(기록은 그대로 있습니다)" : ""}`,
       });
     };
     const withMenu = (c, st, gone, extra) => { // the row and, right under it, its right-click menu when open
@@ -8549,9 +8549,9 @@ export default class Inbox extends View {
     };
     const list = v_flex().id("nav-scroll").flex_1().min_h(0).p(6).gap(3).overflow_y_scrollbar() // #299: the list scrolls by itself; the Spotify card below it stays put
       .child(this.navTitle(t, v, false))
-      .child(this.navRow(t, { id: "nav-inbox", on: sec === "inbox", icon: OWN("inbox"), title: "받은함", tip: "나를 기다리거나 지금 일하는 리더의 스레드를 봅니다", click: (c) => this.navSection("inbox", c),
+      .child(this.navRow(t, { id: "nav-inbox", on: sec === "inbox", icon: OWN("inbox"), title: "받은함", tip: "나를 기다리거나 지금 일하는 워커의 스레드를 봅니다", click: (c) => this.navSection("inbox", c),
         badges: [f.inbox.unread > 0 ? this.navPill(t, String(f.inbox.unread), t.working) : null, f.total.n > 0 ? this.navPill(t, String(f.total.n), t.blocked) : null].filter(Boolean) }))
-      .child(this.navRow(t, { id: "nav-agents", on: sec === "agents", icon: OWN("bot"), title: "에이전트", tip: "고른 채널에서 일하는 리더들", click: (c) => this.navSection("agents", c),
+      .child(this.navRow(t, { id: "nav-agents", on: sec === "agents", icon: OWN("bot"), title: "에이전트", tip: "고른 채널에서 일하는 워커들", click: (c) => this.navSection("agents", c),
         badges: [waitN > 0 ? this.navPill(t, String(waitN), t.blocked) : null, f.agents.length > 0 ? this.navPill(t, String(f.agents.length), t.dim) : null].filter(Boolean) }))
       .child(this.navRule(t))
       .child(h_flex().id("ch-head").flex_none().h(fz(30)).px(8).mt(2).items_center().justify_between()
@@ -8574,8 +8574,8 @@ export default class Inbox extends View {
       .child(list)
       .when(Boolean(this.spotify), (el) => el.child(this.spotify)); // #299: floating footer; zero height unless Spotify plays
   }
-  // #225/#226: the bottom row of the wide sidebar: the selected channel's 중재자 (avatar, name, status). A click opens that channel's 중재자 room; a channel with no
-  // 중재자 gets the NO_MEDIATOR notice instead. Nothing when no channel is selected. (Internally the room is still the channel's `po`.)
+  // #225/#226: the bottom row of the wide sidebar: the selected channel's 코디네이터 (avatar, name, status). A click opens that channel's 코디네이터 room; a channel with no
+  // 코디네이터 gets the NO_MEDIATOR notice instead. Nothing when no channel is selected. (Internally the room is still the channel's `po`.)
   navPo(t, v) {
     const sel = this.chCur(v).sel;
     if (!sel) return null;
@@ -8583,13 +8583,13 @@ export default class Inbox extends View {
     const status = !sel.po ? "없음" : !cur || cur.off ? "쉬는 중" : cur.blocked || cur.n > 0 ? "기다림" : cur.working ? "일하는 중" : "쉬는 중";
     const color = !sel.po || !cur || cur.off ? t.dim : cur.blocked || cur.n > 0 ? t.blocked : cur.working ? t.working : t.dim;
     return h_flex().id("nav-po").flex_none().h(fz(46)).px(8).gap(8).items_center().rounded(6).cursor_pointer().on_mouse_down("left", stop).hover((s) => s.bg(t.hover))
-      .on_click((_e, c) => this.openMediator(sel, c)).tooltip(sel.po ? `# ${sel.name}의 중재자 방 열기 · po=${sel.po}` : NO_MEDIATOR)
-      .child(this.msgAvatar(t, color, initial("중재자")))
+      .on_click((_e, c) => this.openMediator(sel, c)).tooltip(sel.po ? `# ${sel.name}의 코디네이터 방 열기 · po=${sel.po}` : NO_MEDIATOR)
+      .child(this.msgAvatar(t, color, initial("코디네이터")))
       .child(v_flex().flex_1().min_w(0).gap(1)
-        .child(div().min_w(0).truncate().text_size(fz(12.5)).font_semibold().text_color(t.foreground).child("중재자"))
+        .child(div().min_w(0).truncate().text_size(fz(12.5)).font_semibold().text_color(t.foreground).child("코디네이터"))
         .child(div().min_w(0).truncate().text_size(fz(10.5)).text_color(color).child(status)));
   }
-  // The 중재자 row's click: the channel's 중재자 room (the channel view, its PO room) on screen; a channel with no 중재자 says so.
+  // The 코디네이터 row's click: the channel's 코디네이터 room (the channel view, its PO room) on screen; a channel with no 코디네이터 says so.
   openMediator(ch, c) {
     if (!ch?.po) { this.say(NO_MEDIATOR, true); c.notify(); return; }
     this.openChannel(ch, c);
@@ -8600,14 +8600,14 @@ export default class Inbox extends View {
     const waitN = f.agents.filter((a) => a.waiting).length;
     return v_flex().id("nav-slim").flex_none().w(SLIM_W).h_full().min_h(0).py(6).px(4).gap(3).rounded(PANEL_R).bg(t.chrome).overflow_y_scrollbar()
       .child(this.navTitle(t, v, true))
-      .child(this.navCell(t, { id: "nav-inbox", on: sec === "inbox", icon: OWN("inbox"), title: "받은함", letter: "받", color: t.dim, tip: "받은함: 나를 기다리거나 지금 일하는 리더의 스레드", click: (c) => this.navSection("inbox", c),
+      .child(this.navCell(t, { id: "nav-inbox", on: sec === "inbox", icon: OWN("inbox"), title: "받은함", letter: "받", color: t.dim, tip: "받은함: 나를 기다리거나 지금 일하는 워커의 스레드", click: (c) => this.navSection("inbox", c),
         badges: [f.inbox.unread > 0 ? this.navPill(t, String(f.inbox.unread), t.working) : null, f.total.n > 0 ? this.navPill(t, String(f.total.n), t.blocked) : null].filter(Boolean) }))
-      .child(this.navCell(t, { id: "nav-agents", on: sec === "agents", icon: OWN("bot"), title: "에이전트", letter: "에", color: t.dim, tip: "에이전트: 고른 채널에서 일하는 리더들", click: (c) => this.navSection("agents", c),
+      .child(this.navCell(t, { id: "nav-agents", on: sec === "agents", icon: OWN("bot"), title: "에이전트", letter: "에", color: t.dim, tip: "에이전트: 고른 채널에서 일하는 워커들", click: (c) => this.navSection("agents", c),
         badges: [waitN > 0 ? this.navPill(t, String(waitN), t.blocked) : null].filter(Boolean) }))
       .child(h_flex().flex_none().justify_center().child(this.iconBtn(t, "ch-add", ICON("plus"), "새 채널 만들기 (이름과 스페이스만 정합니다)", (c) => this.openChDlg(c), { tier: "bar" })))
       .children(f.chans.map(({ c, st, gone }) => this.navCell(t, {
         id: `ch-${c.id}`, on: sec === "channel" && f.sel?.id === c.id, faded: st.off || this.muted("channel", c.id), title: c.name, letter: initial(c.name), color: st.off ? t.dim : tint(t, c.id),
-        tip: `# ${c.name}${c.desc ? `\n${c.desc}` : ""}${c.po ? ` · po=${c.po}` : " · 중재자 없음"}${st.remote ? " · 원격 연결 켜짐" : ""}${gone ? " · 스페이스 연결 안 됨" : ""}\n우클릭: 편집`, click: (cx) => this.openChannel(c, cx), menu: (cx) => this.openChEdit(c, cx),
+        tip: `# ${c.name}${c.desc ? `\n${c.desc}` : ""}${c.po ? ` · po=${c.po}` : " · 코디네이터 없음"}${st.remote ? " · 원격 연결 켜짐" : ""}${gone ? " · 스페이스 연결 안 됨" : ""}\n우클릭: 편집`, click: (cx) => this.openChannel(c, cx), menu: (cx) => this.openChEdit(c, cx),
         badges: [...(gone ? [div().flex_none().text_size(fz(10)).text_color(t.dim).child("!")] : []), ...this.navDraft(t, c), ...this.navBadges(t, st), ...this.navRemote(t, st)] })))
       .when(f.nKept > 0, (el) => el.child(this.archiveBar(t, { n: f.nKept, open: f.archOpen }, "slim")))
       .when(f.archOpen, (el) => el.children(f.keptCh.map((c) => this.navCell(t, { id: `archch-${c.id}`, on: sec === "channel" && f.sel?.id === c.id, faded: true, title: c.name, letter: initial(c.name), color: t.dim,
@@ -9081,7 +9081,7 @@ export default class Inbox extends View {
     const rows = list.map((a) => this.agentRow(t, a));
     return v_flex().id("nav-body").flex_1().min_w(0).min_h(0).h_full()
       .child(this.agentsHead(t, sel, list.length))
-      .child((rows.length ? body.children(rows) : body.child(div().p(6).text_size(fz(12)).text_color(t.dim).child(sel?.po ? "이 채널에는 지금 열려 있는 에이전트가 없습니다." : "이 채널에는 중재자가 없어 에이전트도 없습니다."))).child(this.tplSection(t, v, sel))) // #224: the templates under the live ones (inside the scrolling list)
+      .child((rows.length ? body.children(rows) : body.child(div().p(6).text_size(fz(12)).text_color(t.dim).child(sel?.po ? "이 채널에는 지금 열려 있는 에이전트가 없습니다." : "이 채널에는 코디네이터가 없어 에이전트도 없습니다."))).child(this.tplSection(t, v, sel))) // #224: the templates under the live ones (inside the scrolling list)
       .when(Boolean(this.agentsExtra(t, v)), (el) => el.child(this.agentsExtra(t, v)));
   }
   agentsHead(t, sel, n) { return this.navHead(t, sel ? `# ${sel.name}` : "에이전트", `에이전트 ${n}명`); }
@@ -9097,7 +9097,7 @@ export default class Inbox extends View {
     const al = a.working ? this.leadAlert(a.id, { address: a.address, status: "working" }) : null;
     const state = a.waiting ? this.tag(t, (KIND[a.waiting] ?? KIND.other)[0] + " 대기", "blocked") : a.working ? this.tag(t, al?.text ?? "작업 중", "working") : this.tag(t, "쉬는 중", "dim");
     return h_flex().id(`agent-${a.id}`).flex_none().min_h(fz(52)).px(10).py(8).gap(10).items_center().rounded(10).cursor_pointer().on_mouse_down("left", stop)
-      .bg(t.raised).border(1).border_color(t.border).hover((s) => s.bg(t.hover)).on_click((_e, c) => { this.peek({ leader: a.id, terminal: a.address }); c.notify(); }).tooltip("눌러서 이 리더의 터미널 보기")
+      .bg(t.raised).border(1).border_color(t.border).hover((s) => s.bg(t.hover)).on_click((_e, c) => { this.peek({ leader: a.id, terminal: a.address }); c.notify(); }).tooltip("눌러서 이 워커의 터미널 보기")
       .child(this.circle(t, tint(t, a.id), initial(a.label)))
       .child(v_flex().flex_1().min_w(0).gap(2)
         .child(h_flex().gap(6).items_center().child(div().min_w(0).truncate().text_size(fz(12.5)).font_semibold().text_color(t.foreground).child(a.label)).child(state))
@@ -9133,7 +9133,7 @@ export default class Inbox extends View {
     if (this.tpl.edit?.busy) return;
     const mk = (value, placeholder) => { const st = InputState.new({ value: String(value ?? ""), placeholder }); st.on("submit", (_e, cx) => this.tplSave(cx)); return st; };
     this.tpl.edit = {
-      id: x?.id ?? "", name: mk(x?.name, "예: reviewer (영문 소문자·숫자·-)"), title: mk(x?.title, "예: 코드 리뷰어 (선택)"), role: mk(x?.role, "이 리더가 맡는 일"),
+      id: x?.id ?? "", name: mk(x?.name, "예: reviewer (영문 소문자·숫자·-)"), title: mk(x?.title, "예: 코드 리뷰어 (선택)"), role: mk(x?.role, "이 워커가 맡는 일"),
       model: mk(x?.model ?? "sonnet", "예: sonnet, opus, opus[1m]"), account: mk(x?.account, "비우면 기본 계정"), effort: x?.effort ?? "medium", perm: x?.perm ?? "", del: false, error: "", busy: false,
     };
     this.tpl.run = null;
@@ -9168,7 +9168,7 @@ export default class Inbox extends View {
   // The "띄우기" box under a row: the task for a leader of template `x` in the channel on screen.
   tplRunOpen(x, c) {
     if (this.tpl.run?.busy) return;
-    const task = InputState.new({ value: "", placeholder: "이 리더에게 맡길 일" });
+    const task = InputState.new({ value: "", placeholder: "이 워커에게 맡길 일" });
     task.on("submit", (_e, cx) => this.tplRunGo(cx));
     this.tpl.run = { id: x.id, task, error: "", busy: false };
     this.tpl.edit = null;
@@ -9186,7 +9186,7 @@ export default class Inbox extends View {
     if (this.tplLaunch(x, r.task.value(), sel, v.terms, c)) this.tpl.run = null;
     else { r.error = this.msg?.text ?? ""; c.notify(); }
   }
-  // The "@" menu rows with the templates added (none in "중재자 모름", in an open leader thread, or when the "@" is not at the start of the line: only a line that
+  // The "@" menu rows with the templates added (none in "코디네이터 모름", in an open leader thread, or when the "@" is not at the start of the line: only a line that
   // starts with "@<template>" launches).
   tplItems(items, q, text, c) {
     if (this.viewFresh().pick === PO_OTHER || this.nav?.thread || String(text ?? "").slice(0, q.start).trim()) return items;
@@ -9201,7 +9201,7 @@ export default class Inbox extends View {
     const m = tplMention(raw, this.tpl.list, known);
     if (m.kind !== "template") return false;
     if (m.error) { this.say(m.error, true); c.notify(); return true; }
-    if (this.pics.length) { this.say("템플릿으로 리더를 띄울 때는 그림·파일을 함께 보낼 수 없습니다.", true); c.notify(); return true; }
+    if (this.pics.length) { this.say("템플릿으로 워커를 띄울 때는 그림·파일을 함께 보낼 수 없습니다.", true); c.notify(); return true; }
     const { rows, sel } = this.chCur(v);
     const ch = (sel?.po === v.pick ? sel : rows.find((x) => x.po === v.pick)) ?? { id: v.pick, name: v.tabs.find((x) => x.id === v.pick)?.label ?? v.pick, space: null, po: v.pick };
     if (this.tplLaunch(m.template, m.task, ch, v.terms, c)) { this.wipe("chat", this.chat); this.menu = null; c.notify(); }
@@ -9222,8 +9222,8 @@ export default class Inbox extends View {
     const p = tplLaunchInput({ template: x, task, channel: ch, cwd, space: ch?.space || (room ? poSpaceId(terms, room) : "") });
     if (p.error) { this.say(p.error, true); done?.({ text: p.error, bad: true }); try { c.notify(); } catch {} return false; }
     const head = `@${x.name} ${cutHead(p.input.task, 200)}`;
-    const runId = room ? this.record({ text: `${head}\n⏳ 리더를 띄우는 중…`, po: room, kind: "shell", to: "", tos: [] }, "sent") : "";
-    this.say(`@${x.name} 리더를 띄우는 중입니다…`);
+    const runId = room ? this.record({ text: `${head}\n⏳ 워커를 띄우는 중…`, po: room, kind: "shell", to: "", tos: [] }, "sent") : "";
+    this.say(`@${x.name} 워커를 띄우는 중입니다…`);
     this.sentAt2 = Date.now();
     const finish = (cx, out) => {
       const n = tplNote(out, x.name);
@@ -9240,7 +9240,7 @@ export default class Inbox extends View {
         try { const r = await exec("node", [LAUNCH(), "launch", JSON.stringify(p.input)], { timeout: TPL_LAUNCH_MS }); out = JSON.parse(String(r.stdout || "").trim().split("\n").pop() || "null"); } catch (e) { out = { ok: false, error: cutHead(String(e?.message ?? e), 160) }; }
         finish(cx, out);
       })().catch(() => finish(cx, null)));
-    } catch { this.dropRun(runId); this.say("리더를 띄우지 못했습니다.", true); return false; }
+    } catch { this.dropRun(runId); this.say("워커를 띄우지 못했습니다.", true); return false; }
     try { c.notify(); } catch {}
     return true;
   }
@@ -9265,12 +9265,12 @@ export default class Inbox extends View {
       .child(label("계정 (선택)")).child(field(e.account))
       .when(Boolean(e.error), (el) => el.child(div().text_size(fz(11)).text_color(t.blocked).child(e.error)))
       .child(h_flex().gap(8).items_center()
-        .when(Boolean(e.id), (el) => el.child(this.button(t, "tpl-del", e.del ? "한 번 더 눌러 삭제" : "삭제", (c) => this.tplDelete(c), { tip: "이 템플릿을 지웁니다(이미 띄운 리더는 그대로입니다)" })))
+        .when(Boolean(e.id), (el) => el.child(this.button(t, "tpl-del", e.del ? "한 번 더 눌러 삭제" : "삭제", (c) => this.tplDelete(c), { tip: "이 템플릿을 지웁니다(이미 띄운 워커는 그대로입니다)" })))
         .child(div().flex_1())
         .child(this.button(t, "tpl-cancel", "취소", (c) => this.tplClose(c)))
         .child(this.button(t, "tpl-ok", e.busy ? "저장 중…" : "저장", (c) => this.tplSave(c), { primary: true })));
     const runBox = (x) => card(`tpl-run-${x.id}`)
-      .child(label(sel ? `할 일 — # ${sel.name} 채널에 @${x.name} 리더를 띄웁니다` : "채널을 먼저 고르세요")).child(field(s.run.task))
+      .child(label(sel ? `할 일 — # ${sel.name} 채널에 @${x.name} 워커를 띄웁니다` : "채널을 먼저 고르세요")).child(field(s.run.task))
       .when(Boolean(s.run.error), (el) => el.child(div().text_size(fz(11)).text_color(t.blocked).child(s.run.error)))
       .child(h_flex().gap(8).justify_end()
         .child(this.button(t, "tpl-run-cancel", "취소", (c) => this.tplClose(c)))
@@ -9281,17 +9281,17 @@ export default class Inbox extends View {
         .child(h_flex().gap(6).items_center().child(div().flex_none().text_size(fz(12.5)).font_semibold().text_color(t.foreground).child(`@${x.name}`))
           .when(Boolean(x.title), (el) => el.child(div().min_w(0).truncate().text_size(fz(11)).text_color(t.muted).child(x.title))))
         .child(div().min_w(0).truncate().text_size(fz(11)).text_color(t.dim).child(tplFacts(x))))
-      .child(this.button(t, `tpl-go-${x.id}`, "띄우기", (c) => this.tplRunOpen(x, c), { tip: `할 일을 적고 지금 채널에 @${x.name} 리더를 띄웁니다. 채널 입력창에 "@${x.name} 할 일"로 보내도 됩니다` }))
+      .child(this.button(t, `tpl-go-${x.id}`, "띄우기", (c) => this.tplRunOpen(x, c), { tip: `할 일을 적고 지금 채널에 @${x.name} 워커를 띄웁니다. 채널 입력창에 "@${x.name} 할 일"로 보내도 됩니다` }))
       .child(this.button(t, `tpl-ed-${x.id}`, "편집", (c) => this.tplOpen(x, c)));
     const list = s.list.flatMap((x) => [e?.id === x.id ? editor() : row(x), ...(s.run?.id === x.id ? [runBox(x)] : [])]);
     return v_flex().id("tpl-section").flex_none().pt(10).gap(4)
       .child(h_flex().gap(6).items_center().px(2)
         .child(label(`템플릿 ${s.list.length}개`)).child(div().flex_1())
-        .child(this.button(t, "tpl-new", "+ 템플릿", (c) => this.tplOpen(null, c), { tip: "리더 템플릿을 만듭니다. 채널에서 \"@이름 할 일\"로 보내면 그 템플릿으로 리더를 띄웁니다" })))
+        .child(this.button(t, "tpl-new", "+ 템플릿", (c) => this.tplOpen(null, c), { tip: "워커 템플릿을 만듭니다. 채널에서 \"@이름 할 일\"로 보내면 그 템플릿으로 워커를 띄웁니다" })))
       .when(Boolean(s.error), (el) => el.child(div().p(6).text_size(fz(11)).text_color(t.blocked).child(s.error)))
       .when(Boolean(e && !e.id), (el) => el.child(editor()))
       .children(list)
-      .when(!s.list.length && !e, (el) => el.child(div().p(6).text_size(fz(12)).text_color(t.dim).child("템플릿이 없습니다. '+ 템플릿'으로 만든 뒤 채널에서 \"@이름 할 일\"로 리더를 띄웁니다.")));
+      .when(!s.list.length && !e, (el) => el.child(div().p(6).text_size(fz(12)).text_color(t.dim).child("템플릿이 없습니다. '+ 템플릿'으로 만든 뒤 채널에서 \"@이름 할 일\"로 워커를 띄웁니다.")));
   }
   // ---- #224 end (view) ----
   // The Inbox (#219: a to-do list): {rows, past, unread}. `rows` = the leaders waiting on the person or live (inboxSplit; liveness = the Agents panel's leaders),
@@ -9407,7 +9407,7 @@ export default class Inbox extends View {
     const mrow = (x) => {
       const sel = `${x.channel}|${x.lead}` === on, st = MSTATE[x.state];
       return v_flex().id(`inbm-${tlId(x.key)}`).flex_none().px(12).py(9).gap(3).rounded(10).cursor_pointer().on_mouse_down("left", stop)
-        .bg(sel ? t.selected : x.unread ? t.raised : t.chrome).hover((s) => s.bg(sel ? t.selected : t.hover)).tooltip("눌러서 이 리더 스레드의 그 말로 가기")
+        .bg(sel ? t.selected : x.unread ? t.raised : t.chrome).hover((s) => s.bg(sel ? t.selected : t.hover)).tooltip("눌러서 이 워커 스레드의 그 말로 가기")
         .on_click((_e, c) => { this.tCard = x.ekey; this.openInboxItem(x, c); })
         .child(h_flex().min_w(0).gap(8).items_center()
           .child(this.avatar(t, x.lead))
@@ -9422,9 +9422,9 @@ export default class Inbox extends View {
     };
     // #324 a search hit (Slack's search results): who wrote it, in which channel and leader thread, when, and the words found in bold; a click opens that line
     const srow = (x) => {
-      const sel = `${x.channel}|${x.lead}` === on, who = x.who === "me" ? "나" : x.who === "po" ? "중재자" : shortName(x.lead);
+      const sel = `${x.channel}|${x.lead}` === on, who = x.who === "me" ? "나" : x.who === "po" ? "코디네이터" : shortName(x.lead);
       return v_flex().id(`inbs-${tlId(x.key)}`).flex_none().px(12).py(9).gap(3).rounded(10).cursor_pointer().on_mouse_down("left", stop)
-        .bg(sel ? t.selected : t.chrome).hover((s) => s.bg(sel ? t.selected : t.hover)).tooltip("눌러서 이 리더 스레드의 그 말로 가기")
+        .bg(sel ? t.selected : t.chrome).hover((s) => s.bg(sel ? t.selected : t.hover)).tooltip("눌러서 이 워커 스레드의 그 말로 가기")
         .on_click((_e, c) => { this.tCard = x.ekey; this.openInboxItem(x, c); })
         .child(h_flex().min_w(0).gap(8).items_center()
           .child(this.avatar(t, x.lead))
@@ -9444,7 +9444,7 @@ export default class Inbox extends View {
     if (on && this.inPastAuto !== on && past.some((r) => r.key === on)) { this.inPast = true; this.inPastAuto = on; } // the opened thread shows in its fold once; the toggle still closes it
     const pastOpen = this.inPast;
     const fold = h_flex().id("inbox-past").flex_none().h(fz(30)).mt(6).px(10).gap(6).items_center().rounded(6).cursor_pointer().on_mouse_down("left", stop)
-      .hover((s) => s.bg(t.hover)).on_click((_e, c) => { this.inPast = !this.inPast; c.notify(); }).tooltip(`끝난 리더의 최근 스레드 ${INBOX_PAST_MAX}개까지 (더 오래된 것은 채널에서 봅니다)`)
+      .hover((s) => s.bg(t.hover)).on_click((_e, c) => { this.inPast = !this.inPast; c.notify(); }).tooltip(`끝난 워커의 최근 스레드 ${INBOX_PAST_MAX}개까지 (더 오래된 것은 채널에서 봅니다)`)
       .child(svg(ICON(pastOpen ? "chevron-down" : "chevron-right")).size(fz(12)).text_color(t.dim).flex_none())
       .child(div().flex_1().min_w(0).truncate().text_size(fz(11)).font_semibold().text_color(t.dim).child(`지난 스레드 ${past.length}개`));
     // #225 look (segmented chips) over #226 behavior (전체 / 기다림 / 안 읽음 with counts, applied to the live rows and the past fold, next unread)
@@ -9462,10 +9462,10 @@ export default class Inbox extends View {
     const body = srOn ? v_flex().id("inbox-hits").flex_1().min_h(0).overflow_y_scrollbar().p(8).gap(2).children(hits.map(srow))
         .when(!hits.length, (el) => el.child(div().p(6).text_size(fz(12)).text_color(t.dim).child(`‘${q.slice(0, 40)}’에 맞는 메시지가 없습니다.`)))
       : mentOn ? v_flex().id("inbox-ment").flex_1().min_h(0).overflow_y_scrollbar().p(8).gap(2).children(ments.map(mrow))
-        .when(!ments.length, (el) => el.child(div().p(6).text_size(fz(12)).text_color(t.dim).child(this.data ? "리더에게 @로 보낸 말이 아직 없습니다." : "불러오는 중…")))
+        .when(!ments.length, (el) => el.child(div().p(6).text_size(fz(12)).text_color(t.dim).child(this.data ? "워커에게 @로 보낸 말이 아직 없습니다." : "불러오는 중…")))
       : v_flex().id("inbox-all").flex_1().min_h(0).overflow_y_scrollbar().p(8).gap(2)
       .children(rows.map((r) => item(r)))
-      .when(!rows.length, (el) => el.child(div().p(6).text_size(fz(12)).text_color(t.dim).child(this.data ? (fk === "all" ? "지금 나를 기다리거나 일하는 리더가 없습니다." : "이 조건의 스레드가 없습니다.") : "불러오는 중…")))
+      .when(!rows.length, (el) => el.child(div().p(6).text_size(fz(12)).text_color(t.dim).child(this.data ? (fk === "all" ? "지금 나를 기다리거나 일하는 워커가 없습니다." : "이 조건의 스레드가 없습니다.") : "불러오는 중…")))
       .when(past.length > 0, (el) => el.child(fold))
       .when(past.length > 0 && pastOpen, (el) => el.children(past.map((r) => item(r, true))));
     const list = v_flex().id("inbox-list").min_h(0).h_full().when(wide, (el) => el.flex_none().w(INBOX_LIST_W).border_r(1).border_color(t.border)).when(!wide, (el) => el.flex_1().min_w(0))
@@ -9520,7 +9520,7 @@ export default class Inbox extends View {
   // Empty: the waiting and unread threads first, then the recent ones (quickRows). A thread opens in the Inbox's right pane, a channel as the channel.
   openQs(c) {
     if (this.qs) { try { this.qs.st.focus(); } catch {} return; }
-    const st = InputState.new({ value: "", placeholder: "리더나 채널 이름으로 이동" });
+    const st = InputState.new({ value: "", placeholder: "워커나 채널 이름으로 이동" });
     st.on("change", (_e, cx) => { if (!this.qs) return; let q = ""; try { q = String(st.value() ?? ""); } catch {} if (q !== this.qs.q) { this.qs.q = q; this.qs.sel = 0; } cx.notify(); });
     st.on("submit", (_e, cx) => this.qsGo(null, cx));
     this.qs = { st, q: "", sel: 0, moved: null };
@@ -9584,7 +9584,7 @@ export default class Inbox extends View {
         .child(div().flex_1().min_w(0).child(Input.new(q.st).text_size(fz(13)).text_color(t.foreground))))
       .child(items.length
         ? v_flex().id("qs-list").gap(1).max_h(360).overflow_y_scrollbar().children(items.map(row))
-        : div().px(10).py(8).text_size(fz(11.5)).text_color(t.dim).child("맞는 리더나 채널이 없습니다."))
+        : div().px(10).py(8).text_size(fz(11.5)).text_color(t.dim).child("맞는 워커나 채널이 없습니다."))
       .child(div().px(4).text_size(fz(10.5)).text_color(t.dim).child("↑↓ 고르기 · Enter 열기 · Esc 닫기 · ⌥⇧↓ 다음 안 읽음"));
     return v_flex().id("qs-layer").absolute().top(0).left(0).right(0).bottom(0).items_center().pt(70).px(14).bg(t.chrome + "99")
       .on_mouse_down("left", (_e, c) => { c.stop_propagation(); this.qs = null; c.notify(); }).child(card);
@@ -9644,7 +9644,7 @@ export default class Inbox extends View {
       .child(h_flex().gap(5).flex_wrap().child(chip("", "스페이스 없음", !d.space)).children((list ?? []).map((s) => chip(s.id, s.name, d.space === s.id))))
       .when(list === null, (el) => el.child(div().text_size(fz(10.5)).text_color(t.dim).child("스페이스 목록을 읽지 못했습니다.")))
       .when(Boolean(d.error), (el) => el.child(div().text_size(fz(11)).text_color(t.blocked).child(d.error)))
-      .child(div().text_size(fz(10.5)).text_color(t.dim).child("채널은 이름과 스페이스만 기록합니다. 중재자나 스페이스를 새로 시작하지 않습니다."))
+      .child(div().text_size(fz(10.5)).text_color(t.dim).child("채널은 이름과 스페이스만 기록합니다. 코디네이터나 스페이스를 새로 시작하지 않습니다."))
       .child(h_flex().gap(8).justify_end()
         .child(this.button(t, "ch-dlg-cancel", "취소", (c) => this.closeChDlg(c)))
         .child(this.button(t, "ch-dlg-ok", d.busy ? "만드는 중…" : "만들기", (c) => this.chCreate(c), { primary: true })));
@@ -9789,7 +9789,7 @@ export default class Inbox extends View {
   openChDel(ch, c) {
     this.chMenu = null;
     if (this.chDlg) { c.notify(); return; }
-    if (channelStat(ch, this.view().tabs).live) { this.msg = { text: "실행 중인 중재자가 연결돼 있어 지울 수 없습니다. 중재자를 끝낸 뒤 지우세요.", bad: true }; c.notify(); return; }
+    if (channelStat(ch, this.view().tabs).live) { this.msg = { text: "실행 중인 코디네이터가 연결돼 있어 지울 수 없습니다. 코디네이터를 끝낸 뒤 지우세요.", bad: true }; c.notify(); return; }
     this.chDlg = { mode: "del", ch, error: "", busy: false };
     c.notify();
   }
@@ -9813,8 +9813,8 @@ export default class Inbox extends View {
     const card = v_flex().id("ch-dlg").w(420).max_w_full().p(20).gap(12).rounded(12).bg(t.chrome).border(1).border_color(t.border).shadow_md().on_mouse_down("left", stop)
       .child(div().text_size(fz(14)).font_semibold().text_color(t.foreground).child(`‘#${d.ch.name}’ 채널을 지울까요?`))
       .child(div().text_size(fz(11)).text_color(t.dim).child(d.ch.po
-        ? "목록에서 숨깁니다. 연결된 중재자의 대화 기록은 지우지 않습니다. 중재자가 켜져 있는 동안에는 그 방이 이름과 설명 없이 목록에 보입니다."
-        : "채널의 이름과 설명이 지워집니다. 연결된 중재자가 없어 대화 기록은 영향받지 않습니다."))
+        ? "목록에서 숨깁니다. 연결된 코디네이터의 대화 기록은 지우지 않습니다. 코디네이터가 켜져 있는 동안에는 그 방이 이름과 설명 없이 목록에 보입니다."
+        : "채널의 이름과 설명이 지워집니다. 연결된 코디네이터가 없어 대화 기록은 영향받지 않습니다."))
       .when(Boolean(d.error), (el) => el.child(div().text_size(fz(11)).text_color(t.blocked).child(d.error)))
       .child(h_flex().gap(8).justify_end()
         .child(this.button(t, "ch-dlg-cancel", "취소", (c) => this.closeChDlg(c)))
@@ -9831,7 +9831,7 @@ export default class Inbox extends View {
       this.load(cx);
     });
   }
-  // ---- #287: 중재자 켜기 (a channel with no PO)
+  // ---- #287: 코디네이터 켜기 (a channel with no PO)
   // The folder a new mediator starts in: the channel's space folder ("" = unknown; the button then says why it cannot start).
   medCwd(ch) {
     try { const sp = ch?.space ? (spacesNow() ?? []).find((s) => !s.machine && String(s.id) === String(ch.space)) : null; return typeof sp?.folder === "string" ? sp.folder : ""; } catch { return ""; }
@@ -9847,13 +9847,13 @@ export default class Inbox extends View {
     const plan = mediatorPlan({ ch: own, channels: cleanChannels(this.data?.channels), terms });
     const name = mediatorName(plan.id, terms);
     this.med.set(ch.id, { po: plan.id, addr: plan.reuse });
-    this.say("중재자를 켜는 중입니다…");
+    this.say("코디네이터를 켜는 중입니다…");
     try { c.notify(); } catch {}
     c.spawn(async (cx) => {
       let bad = "";
       try { bad = await this.medFlow(ch, plan, name, cwd, cx); } catch (e) { bad = cutHead(String(e?.message ?? e), 100); }
       this.med.delete(ch.id);
-      if (bad) this.say(`중재자를 켜지 못했습니다: ${bad}`, true);
+      if (bad) this.say(`코디네이터를 켜지 못했습니다: ${bad}`, true);
       try { cx.notify(); } catch {}
     });
   }
@@ -9920,9 +9920,9 @@ export default class Inbox extends View {
     try { const r = await exec("node", [HELPER(), "channel-edit", ch.id, JSON.stringify({ po: id })], { timeout: 8000 }); out = JSON.parse(r.stdout || "{}"); } catch (e) { out = { error: cutHead(String(e?.message ?? e), 100) }; }
     if (this.data && Array.isArray(out.channels)) { this.data = { ...this.data, channels: out.channels }; this.chTick++; }
     this.noteReq?.("channel");
-    if (!out.channel) return `중재자는 켜졌지만 채널에 연결하지 못했습니다(${out.error || "알 수 없는 오류"}). 다시 누르면 이어서 연결합니다`;
+    if (!out.channel) return `코디네이터는 켜졌지만 채널에 연결하지 못했습니다(${out.error || "알 수 없는 오류"}). 다시 누르면 이어서 연결합니다`;
     this.diag(`mediator start: bound ${id} to channel ${ch.id}`);
-    this.say("중재자를 켰습니다. 시작 줄을 보냈고 이 채널에 연결했습니다.");
+    this.say("코디네이터를 켰습니다. 시작 줄을 보냈고 이 채널에 연결했습니다.");
     try { if (this.nav.channel === ch.id) this.pickPo(id, cx); this.load(cx); } catch {}
     // 5. The label watch (the run, and so this.med, lasts until it ends). A closed window ends it quietly: the mediator is bound already.
     try { await this.medWatch(ch, id, po, cx); } catch (e) { this.diag(`mediator watch: stopped (${cutHead(String(e?.message ?? e), 80)})`); }
@@ -10089,7 +10089,7 @@ export default class Inbox extends View {
   // TextView with font_weight(700) (mdBlocks, #66); a bold run inside a sentence stays at the normal weight. Nothing is painted behind bold (R18).
   // The inline pills of chatPills (#226) are plain inline code spans: the view draws them on its own gray box, so there are no per-kind colors.
   md(id, src) {
-    // #226: the 중재자 row and a leader's say line set pillV right before their one md() call: that text gets its @leader pills (once, then cleared).
+    // #226: the 코디네이터 row and a leader's say line set pillV right before their one md() call: that text gets its @leader pills (once, then cleared).
     const pv = this.pillV;
     const plain = src; // the text before the pills (a cheap draw below shows no code-span marks)
     if (this.pillV) { src = this.pills(src, this.pillV); this.pillV = null; } // consumed either way: the next md() call is not a pill row
@@ -10133,7 +10133,7 @@ export default class Inbox extends View {
   mdFolded(id, src, t) {
     return this.md(id, src);
   }
-  // #226: "@lead-x" in a chat message (나, 중재자, a leader's say line) drawn as a pill (mentionPills) when lead-x is a known leader: one with a
+  // #226: "@lead-x" in a chat message (나, 코디네이터, a leader's say line) drawn as a pill (mentionPills) when lead-x is a known leader: one with a
   // report log or a live terminal. The list is kept while the data and the terminal list stay the same objects (one frame asks once per row).
   pillNames(v) {
     const lead = this.data?.leaders, terms = v?.terms;
@@ -10235,7 +10235,7 @@ export default class Inbox extends View {
       return div().id(`rx-${id}-${i}`).flex_none().px(6).h(fz(18)).rounded(9).flex().items_center().gap(3).bg(t.raised).border(1).border_color(x.mine ? t.working + "99" : t.border)
         .text_size(fz(11)).text_color(t.muted).when(can || x.mine, (el) => el.cursor_pointer().hover((z) => z.bg(t.hover))).on_mouse_down("left", stop)
         .on_click((_e, c) => { if (can) this.rxToggle(e, x.emoji, c); })
-        .tooltip(x.mine ? "내 반응 빼기" : x.auto ? "자동으로 보인 상태(세션 활동에서 읽음)" : can ? "같은 반응 달기" : "리더가 단 반응")
+        .tooltip(x.mine ? "내 반응 빼기" : x.auto ? "자동으로 보인 상태(세션 활동에서 읽음)" : can ? "같은 반응 달기" : "워커가 단 반응")
         .child(x.emoji).when(x.count > 1, (el) => el.child(`${x.count}`));
     })).when(Boolean(work), (el) => el.child(work));
   }
@@ -10288,7 +10288,7 @@ export default class Inbox extends View {
     return h_flex().flex_none().gap(2).items_center().h(fz(ICON_TIER.row.box))
       .child(div().flex_none().text_size(fz(10.5)).text_color(t.dim).child(ms ? clock(ms) : ""))
       .when(Boolean(rxe) && !this.compact, (el) => el.child(this.iconBtn(t, `rxo-${id}`, OWN("smile"), "반응 달기(이 데스크에만 보입니다. 세션에는 보내지 않습니다)", (c) => this.rxOpen(rxe, c), { tier: "row", color: t.dim }))) // #263: a line icon like the others, not a small "☺" glyph
-      .when(Boolean(lead) && !this.compact, (el) => el.child(this.iconBtn(t, `bt-${id}`, OWN("message"), "이 리더의 스레드 열기", (c) => this.openThread(lead, c), { tier: "row", color: t.dim })))
+      .when(Boolean(lead) && !this.compact, (el) => el.child(this.iconBtn(t, `bt-${id}`, OWN("message"), "이 워커의 스레드 열기", (c) => this.openThread(lead, c), { tier: "row", color: t.dim })))
       .when(Boolean(text) && !this.compact, (el) => el.child(this.iconBtn(t, key, done ? OWN("check") : OWN("copy"), done ? "복사됨" : "이 메시지의 글 전체를 클립보드에 복사합니다", (cx) => this.copy(key, unwrapTags(text), cx), { tier: "row", color: done ? t.working : t.dim })));
   }
 
@@ -10401,12 +10401,12 @@ export default class Inbox extends View {
         .child(div().flex_none().px(7).h(fz(18)).rounded(5).flex().items_center().text_size(fz(11)).font_semibold().bg(mark ? accent + "33" : t.hover).text_color(mark ? accent : t.muted).child(`${o.n}안`))
         .child(body)
         .when(o.recommended, (x) => x.child(this.tag(t, "추천", "working")))
-        .when(!multi && poRec === o.n, (x) => x.child(this.tag(t, "중재자 추천", "blocked")));
+        .when(!multi && poRec === o.n, (x) => x.child(this.tag(t, "코디네이터 추천", "blocked")));
       if (!a) return el;
       if (!a.po) return el.opacity(0.5).tooltip(NO_PO()).on_mouse_down("left", stop);
       if (!live) return el;
       return el.cursor_pointer().on_mouse_down("left", stop).hover((x) => x.bg(accent + "26"))
-        .tooltip(multi ? `${g.label}번 질문에 ${o.n}안을 고릅니다. 모든 질문을 고르면 한 번에 보냅니다` : `누르면 "${o.n}안 선택"을 ${a?.direct ? "리더" : "중재자"}에 보냅니다`)
+        .tooltip(multi ? `${g.label}번 질문에 ${o.n}안을 고릅니다. 모든 질문을 고르면 한 번에 보냅니다` : `누르면 "${o.n}안 선택"을 ${a?.direct ? "워커" : "코디네이터"}에 보냅니다`)
         .on_click((_e, c) => (multi ? this.pickGroup(a, groups, g.label, o.n, c) : this.send(a, `${o.n}안 선택`, c, "choice")));
     };
     const out = v_flex().min_w(0).gap(8);
@@ -10441,10 +10441,10 @@ export default class Inbox extends View {
     const model = bare ? "" : this.leaderModel(s);
     return h_flex().gap(6).items_center().min_w(0)
       .when(!bare, (el) => el.child(div().id(`peek-${s.leader}-${it?.ts ?? ""}`).min_w(0).truncate().text_size(fz(12)).font_semibold().text_color(tint(t, s.leader)).cursor_pointer()
-        .hover((x) => x.text_color(t.foreground)).on_mouse_down("left", stop).on_click(() => this.peek(s)).tooltip("그 리더 터미널 들여다보기").child(shortName(s.leader))))
+        .hover((x) => x.text_color(t.foreground)).on_mouse_down("left", stop).on_click(() => this.peek(s)).tooltip("그 워커 터미널 들여다보기").child(shortName(s.leader))))
       .when(!bare && Boolean(it?.ms), (el) => el.child(this.headTime(t, it.ms))) // #226 (fix 10): "name · time"
       .when(Boolean(model), (el) => el.child(div().flex_none().max_w(130).truncate().text_size(fz(10)).text_color(t.dim).tooltip("실행 중인 모델(세션 기록의 마지막 응답 기준)").child(model)))
-      .when(!bare && Boolean(this.accts?.get(s.leader)?.label), (el) => el.child(div().flex_none().max_w(150).truncate().text_size(fz(10.5)).text_color(t.dim).tooltip("이 리더 세션이 쓰는 Claude 계정").child(`이 세션 계정: ${this.accts.get(s.leader).label}`)))
+      .when(!bare && Boolean(this.accts?.get(s.leader)?.label), (el) => el.child(div().flex_none().max_w(150).truncate().text_size(fz(10.5)).text_color(t.dim).tooltip("이 워커 세션이 쓰는 Claude 계정").child(`이 세션 계정: ${this.accts.get(s.leader).label}`)))
       .when(!bare && Boolean(it?.linkRef), (el) => el.child(div().min_w(0).max_w(150).truncate().text_size(fz(10.5)).text_color(t.dim).child(it.linkRef)))
       .when(Boolean(it), (el) => el.child(this.kindTag(t, it, it.kind, waiting)))
       .when(!bare, (el) => el.child(div().flex_1()))
@@ -10468,7 +10468,7 @@ export default class Inbox extends View {
     const { s, kind, item, link } = a;
     const writing = this.writing === s.leader;
     const done = this.sentOf(a);
-    const gets = a.direct ? "리더" : "중재자"; // #275
+    const gets = a.direct ? "워커" : "코디네이터"; // #275
     const view = kind === "decision" ? decisionView(item?.body) : null; // #152: the bubble's option cards take the buttons' place
     const groups = kind === "decision" ? decisionGroups(item?.body) : []; // several questions (#76): one button row per question
     const opts = kind === "decision" && !groups.length ? decisionOptions(item?.body) : { options: [], recommended: 0 }; // once: the chips and the recommended one read the same list
@@ -10489,7 +10489,7 @@ export default class Inbox extends View {
         .children(hint.answers.map((w, i) => this.button(t, `ans-${s.leader}-${i}`, w, (c) => this.send(a, w, c, "choice"), { primary: w === hint.recommended, disabled: a.po ? "" : NO_PO(), tip: a.direct ? CLIP_LEAD : CLIP })))
         .when(kind === "verify", (el) => el.child(this.button(t, `ok-${s.leader}`, "확인 완료", (c) => this.send(a, "확인 완료", c, "verify"), { primary: true, disabled: a.po ? "" : NO_PO(), tip: a.direct ? CLIP_LEAD : CLIP })))
         .child(this.button(t, `write-${s.leader}`, writing ? "닫기" : "답 쓰기", (c) => { this.writing = writing ? null : s.leader; if (!writing) this.box(s.leader, c); this.reveal(this.spot(s, item)); c.notify(); }, { disabled: a.po ? "" : NO_PO() }))
-        .child(div().text_size(fz(11)).text_color(done === "sent" ? t.working : done === "held" ? t.blocked : t.dim).child(done === "sent" ? `${gets}에 보냄 — 리더가 받으면 사라집니다` : done === "held" ? (this.isBlocked(a.po) ? `${gets}에 넣음 — ${gets}가 질문 중입니다. ${a.direct ? "리더 터미널의" : "방의"} 질문에 먼저 답하세요` : `${gets}에 넣음 — 말풍선의 'Enter 누르기'로 보내세요`) : `누르면 ${gets}에 바로 보내고, 리더가 받으면 사라집니다`)));
+        .child(div().text_size(fz(11)).text_color(done === "sent" ? t.working : done === "held" ? t.blocked : t.dim).child(done === "sent" ? `${gets}에 보냄 — 워커가 받으면 사라집니다` : done === "held" ? (this.isBlocked(a.po) ? `${gets}에 넣음 — ${gets}가 질문 중입니다. ${a.direct ? "워커 터미널의" : "방의"} 질문에 먼저 답하세요` : `${gets}에 넣음 — 말풍선의 'Enter 누르기'로 보내세요`) : `누르면 ${gets}에 바로 보내고, 워커가 받으면 사라집니다`)));
     if (!a.po) box.child(div().text_size(fz(11)).text_color(t.dim).child(NO_PO()));
     if (writing) {
       const input = this.box(s.leader, cx);
@@ -10603,7 +10603,7 @@ export default class Inbox extends View {
         .child(svg(ICON("chevron-right")).size(fz(12)).text_color(t.dim)));
     return v_flex().flex_none().px(8).pt(8).child(h_flex().id(`th-${id}`).min_w(0).px(6).py(6).gap(10).items_start().rounded(8).cursor_pointer().on_mouse_down("left", stop)
       .when(Boolean(th.waiting), (el) => el.border(1).border_color(t.blocked + "55"))
-      .hover((x) => x.bg(t.hover)).on_click((_e, c) => (th.kind === "lead" && th.key ? this.jumpToCard(th, c) : this.openThread(lead, c))).tooltip("눌러서 이 리더의 스레드 열기")
+      .hover((x) => x.bg(t.hover)).on_click((_e, c) => (th.kind === "lead" && th.key ? this.jumpToCard(th, c) : this.openThread(lead, c))).tooltip("눌러서 이 워커의 스레드 열기")
       .child(this.msgAvatar(t, tint(t, lead), initial(shortName(lead))))
       .child(col));
   }
@@ -10612,7 +10612,7 @@ export default class Inbox extends View {
   threadLead(lead) { return this.nav?.thread || this.compact || !this.mained || !lead ? "" : lead; }
 
   // #219: open / close a leader's thread inside the channel (the sidebar part owns `this.nav`; without it a thread is opened in a plain channel nav).
-  // #226: kind "m" = a message's thread (`lead` = its key in view().roots); its reply goes to the newest replier (threadLead, "" = the 중재자).
+  // #226: kind "m" = a message's thread (`lead` = its key in view().roots); its reply goes to the newest replier (threadLead, "" = the 코디네이터).
   openThread(lead, cx, kind = "lead") {
     if (!lead) return;
     const was = this.nav ?? { section: "channel", channel: null };
@@ -10700,18 +10700,18 @@ export default class Inbox extends View {
             .child(div().flex_none().font_semibold().text_color(tint(t, lead)).child(shortName(lead)))
             .when(lmu, (el) => el.child(this.muteMark(t)))
             .child(div().min_w(0).truncate().text_color(alert?.key === "gone" ? t.blocked : t.dim).when(Boolean(alert), (el) => el.font_semibold()).child(state))))
-        .child(this.iconBtn(t, "thread-mute", OWN(lmu ? "bell-off" : "bell"), lmu ? "이 리더 알림 꺼짐 · 눌러서 다시 켜기" : "이 리더 알림 끄기 (폰 알림이 오지 않습니다)", (c) => this.setMute("lead", lead, !lmu, c), { tier: "bar" }))
-        .child(this.button(t, "thread-peek", "들여다보기", () => this.peek(s), { tip: "그 리더 터미널 들여다보기", disabled: term ? "" : "그 리더 터미널이 지금 없습니다." }))
+        .child(this.iconBtn(t, "thread-mute", OWN(lmu ? "bell-off" : "bell"), lmu ? "이 워커 알림 꺼짐 · 눌러서 다시 켜기" : "이 워커 알림 끄기 (폰 알림이 오지 않습니다)", (c) => this.setMute("lead", lead, !lmu, c), { tier: "bar" }))
+        .child(this.button(t, "thread-peek", "들여다보기", () => this.peek(s), { tip: "그 워커 터미널 들여다보기", disabled: term ? "" : "그 워커 터미널이 지금 없습니다." }))
         .when(side, (el) => el.child(this.iconBtn(t, "thread-back", OWN("close"), "스레드 닫기", (c) => this.closeThread(c), { tier: "bar" }))))
       .child(this.threadBox(t, v_flex().id("thread-items").flex_1().min_h(0).overflow_y_scrollbar().pb(10).when(Boolean(this.tscroll), (el) => el.track_scroll(this.tscroll))
-        .children(items.length ? [...trows, div().id("thread-end").flex_none().h(1)] : [div().id("thread-empty").px(14).pt(14).text_size(fz(12)).text_color(t.dim).child("이 리더의 글이 아직 없습니다.")])))
+        .children(items.length ? [...trows, div().id("thread-end").flex_none().h(1)] : [div().id("thread-empty").px(14).pt(14).text_size(fz(12)).text_color(t.dim).child("이 워커의 글이 아직 없습니다.")])))
       // the addressed leader as a fixed chip (not removable) in the composer's toolbar: a send goes straight into its terminal (#226; no row of its own)
       .child(this.chatBox(t, v, div().id("thread-to-chip").flex_none().h(fz(20)).px(8).rounded(10).bg(tint(t, lead) + "26").flex().items_center().text_size(fz(11)).font_semibold().text_color(tint(t, lead))
-        .tooltip(`여기서 보낸 글은 ${shortName(lead)}의 터미널로 바로 들어갑니다(리더에게 바로 보냅니다).`).child(`@${shortName(lead)}`)));
+        .tooltip(`여기서 보낸 글은 ${shortName(lead)}의 터미널로 바로 들어갑니다(워커에게 바로 보냅니다).`).child(`@${shortName(lead)}`)));
   }
 
   // #226 (the thread model): a message's thread: the message first, then every reply in order (cards keep their answer buttons; an auto-forward is one muted
-  // line). The input below sends to the chip's agent (the newest replier; x = the 중재자); an @mention typed in the text wins.
+  // line). The input below sends to the chip's agent (the newest replier; x = the 코디네이터); an @mention typed in the text wins.
   msgThreadView(t, v, cx) {
     const key = this.nav?.thread;
     const th = (v.roots ?? []).find((x) => x.key === key) ?? null;
@@ -10750,11 +10750,11 @@ export default class Inbox extends View {
     this.threadFollow(tlKey(`${v.pick}~m:${key}`, all), cx, cardAt);
     const chip = to
       ? h_flex().id("thread-to-chip").flex_none().h(fz(20)).pl(8).pr(2).gap(2).rounded(10).bg(tint(t, to) + "26").items_center().text_size(fz(11)).font_semibold().text_color(tint(t, to))
-        .tooltip(`여기서 보낸 글은 ${shortName(to)}의 터미널로 바로 들어갑니다. x를 누르면 중재자에게 보냅니다.`)
+        .tooltip(`여기서 보낸 글은 ${shortName(to)}의 터미널로 바로 들어갑니다. x를 누르면 코디네이터에게 보냅니다.`)
         .child(div().flex_none().child(`@${shortName(to)}`))
-        .child(this.iconBtn(t, "thread-to-x", OWN("close"), "중재자에게 보내기로 바꾸기", (c) => { this.nav = { ...this.nav, threadLead: "" }; c.notify(); }, { tier: "chip", color: tint(t, to) }))
+        .child(this.iconBtn(t, "thread-to-x", OWN("close"), "코디네이터에게 보내기로 바꾸기", (c) => { this.nav = { ...this.nav, threadLead: "" }; c.notify(); }, { tier: "chip", color: tint(t, to) }))
       : div().id("thread-to-chip").flex_none().h(fz(20)).px(8).rounded(10).bg(t.working + "26").flex().items_center().text_size(fz(11)).font_semibold().text_color(t.working)
-        .tooltip("여기서 보낸 글은 이 방의 중재자에게 갑니다. @리더를 적으면 그 리더에게 바로 갑니다.").child("중재자");
+        .tooltip("여기서 보낸 글은 이 방의 코디네이터에게 갑니다. @워커를 적으면 그 워커에게 바로 갑니다.").child("코디네이터");
     return v_flex().id("thread-view").flex_1().min_h(0).min_w(0)
       .on_drop((ev, c) => { try { c.stop_propagation(); } catch {} return this.dropPics(ev?.paths, c); }) // #253: a drop anywhere in an open thread joins its composer (the one chat box), like the room's chat area
       .child(h_flex().id("thread-head").flex_none().min_w(0).px(10).py(6).gap(8).items_center().border_b(1).border_color(t.border).when(side, (el) => el.h(fz(44)).py(0))
@@ -10763,7 +10763,7 @@ export default class Inbox extends View {
         .child(v_flex().flex_1().min_w(0)
           .child(div().min_w(0).truncate().text_size(fz(12.5)).font_semibold().text_color(t.foreground).child(`스레드${chName ? ` · #${chName}` : ""}`))
           .child(div().min_w(0).truncate().text_size(fz(10.5)).text_color(t.muted).child(title)))
-        .when(Boolean(s), (el) => el.child(this.button(t, "thread-peek", "들여다보기", () => this.peek(s), { tip: "그 리더 터미널 들여다보기", disabled: term ? "" : "그 리더 터미널이 지금 없습니다." })))
+        .when(Boolean(s), (el) => el.child(this.button(t, "thread-peek", "들여다보기", () => this.peek(s), { tip: "그 워커 터미널 들여다보기", disabled: term ? "" : "그 워커 터미널이 지금 없습니다." })))
         .when(side, (el) => el.child(this.iconBtn(t, "thread-back", OWN("close"), "스레드 닫기", (c) => this.closeThread(c), { tier: "bar" }))))
       .child(this.threadBox(t, v_flex().id("thread-items").flex_1().min_h(0).overflow_y_scrollbar().pb(10).when(Boolean(this.tscroll), (el) => el.track_scroll(this.tscroll))
         .children(trows.length ? [...trows, div().id("thread-end").flex_none().h(1)] : [div().id("thread-empty").px(14).pt(14).text_size(fz(12)).text_color(t.dim).child("이 스레드의 글이 아직 없습니다.")])))
@@ -10789,10 +10789,10 @@ export default class Inbox extends View {
     if (shown && st === "work") chip = null;
     const actEl = () => div().id(`rm-act-${id}`).min_w(0).truncate().text_size(fz(11)).text_color(t.dim).tooltip(act).on_hover(this.hoverDiag("act")).child(act); // #255: the whole line on hover (it is cut to the width)
     const drafted = threadDraftKept(this.roomDrafts, this.draftRoom, v?.pick, th?.key); // #277: an unsent reply waits in this thread
-    const poRoot = th?.root?.who === "po"; // #322: a thread a 중재자 line started: "스레드로 답하기" until it has a reply
+    const poRoot = th?.root?.who === "po"; // #322: a thread a 코디네이터 line started: "스레드로 답하기" until it has a reply
     if (!chip && !n && !act && !drafted && !poRoot) return div().id(`rm-${id}`).flex_none();
     const line = h_flex().id(`rm-${id}`).min_w(0).px(6).py(3).gap(6).items_center().rounded(6).cursor_pointer().on_mouse_down("left", stop)
-      .hover((x) => x.bg(t.hover)).on_click((_e, c) => this.jumpToCard(th, c)).tooltip(poRoot ? "눌러서 이 중재자 말에 스레드로 답하기" : "눌러서 이 메시지의 스레드 열기")
+      .hover((x) => x.bg(t.hover)).on_click((_e, c) => this.jumpToCard(th, c)).tooltip(poRoot ? "눌러서 이 코디네이터 말에 스레드로 답하기" : "눌러서 이 메시지의 스레드 열기")
       .when(poRoot && !n, (el) => el.child(div().flex_none().text_size(fz(11)).text_color(t.dim).child("스레드로 답하기")))
       .children((n ? th.repliers ?? [] : []).slice(0, 3).map(mini))
       .when(n > 0, (el) => el.child(div().flex_none().text_size(fz(11)).font_semibold().text_color(t.working).child(`답 ${n}개`)))
@@ -10974,7 +10974,7 @@ export default class Inbox extends View {
       const note = mineNote(e.status, blockedNow, age);
       const bad = e.status === "nopane" || e.status === "failed" || e.status === "noenter" || e.status === "gone" || (e.status === "held" && !blockedNow);
       const acts = mineActs(e.status, blockedNow, age);
-      const dst = toLead(e) ? `${shortName(e.to)} 리더` : "중재자"; // #226: a direct chat bubble went to the leader
+      const dst = toLead(e) ? `${shortName(e.to)} 워커` : "코디네이터"; // #226: a direct chat bubble went to the leader
       const ACT = { resend: ["다시 보내기", `같은 글을 같은 ${dst}에게 다시 보냅니다(말풍선은 늘지 않습니다)`, (c) => this.resend(e.id, c)], delete: ["삭제", "보내지 못한 이 말풍선을 채팅에서 지웁니다(되돌릴 수 없습니다)", (c) => this.discard(e.id, c)], enter: ["Enter 누르기", `${dst}의 입력창에 보낸 글이 아직 있는지 확인한 뒤 Enter만 누릅니다(질문 중이면 누르지 않습니다)`, (c) => this.enterNow(e.id, c)] };
       const root = this.data?.root ?? "";
       const bp = bubbleParts(e.text, e.imgs, root, e.files);
@@ -11017,7 +11017,7 @@ export default class Inbox extends View {
       const rxb = this.rxBlock(t, e, v); // #237
       const col = v_flex().flex_1().min_w(0).gap(2)
         .when(e.head, (el) => el.child(h_flex().gap(6).items_center()
-          .child(div().text_size(fz(12)).font_semibold().text_color(t.working).child("중재자"))
+          .child(div().text_size(fz(12)).font_semibold().text_color(t.working).child("코디네이터"))
           .when(Boolean(e.ms), (x) => x.child(this.headTime(t, e.ms)))
           .when(Boolean(e.to), (x) => x.child(div().min_w(0).truncate().text_size(fz(10.5)).text_color(t.dim).child(`→ ${shortName(e.to)}`)))))
         .child(div().min_w(0).text_size(fz(12.5)).text_color(t.foreground).child(this.mdFolded(id, e.text, t)))
@@ -11096,7 +11096,7 @@ export default class Inbox extends View {
     const flip = (_e, c) => { if (this.foldOpen.has(e.key)) this.foldOpen.delete(e.key); else this.foldOpen.add(e.key); c.notify(); };
     return h_flex().id(`fold-${tlId(e.key)}`).flex_none().px(14).pt(top).items_center()
       .child(h_flex().id(`fold-btn-${tlId(e.key)}`).gap(6).items_center().px(6).py(2).rounded(6).cursor_pointer().text_size(fz(11)).text_color(t.dim).hover((x) => x.text_color(t.foreground))
-        .on_mouse_down("left", stop).on_click(flip).tooltip(e.open ? "눌러서 접기" : e.raw ? "눌러서 리더와 중재자가 주고받은 원문 보기" : "눌러서 이전 알림 펼치기")
+        .on_mouse_down("left", stop).on_click(flip).tooltip(e.open ? "눌러서 접기" : e.raw ? "눌러서 워커와 코디네이터가 주고받은 원문 보기" : "눌러서 이전 알림 펼치기")
         .child(div().flex_none().text_size(fz(9)).child(e.open ? "▾" : "▸"))
         .child(div().min_w(0).truncate().child(e.raw ? `에이전트 간 메시지 ${e.n}개` : foldLabel(e.n, e.m))));
   }
@@ -11134,11 +11134,11 @@ export default class Inbox extends View {
       subLine = subSummary(run); // #181: up to two names, then "외 N개"
     }
     const sb = isSub ? subBubble(x, Date.now()) : null; // #181: a subagent's bubble says what it works on and for how long
-    const who = po ? "" : isSub ? "서브에이전트" : crew ? "팀원" : "리더"; // who is working: the leader itself, a team member or a subagent
+    const who = po ? "" : isSub ? "서브에이전트" : crew ? "팀원" : "워커"; // who is working: the leader itself, a team member or a subagent
     return this.track(h_flex().id(`typing-${tlId(x.who)}`).flex_none().px(10).pt(18).gap(8).items_start()
       .child(po ? this.circle(t, t.working, x.solo ? String(x.name).slice(0, 1).toUpperCase() : "P") : crew ? this.circle(t, color, x.glyph) : this.avatar(t, x.who.slice(2)))
       .child(v_flex().min_w(0).gap(3)
-        .child(div().min_w(0).truncate().text_size(fz(12)).font_semibold().text_color(color).child(po && !x.solo ? "중재자" : x.name))
+        .child(div().min_w(0).truncate().text_size(fz(12)).font_semibold().text_color(color).child(po && !x.solo ? "코디네이터" : x.name))
         .child(h_flex().min_w(0).gap(6).items_center()
           .child(v_flex().min_w(0).max_w(this.capOf() ?? "75%").px(14).py(5).gap(2).rounded(12).bg(t.raised).border(1).border_color(t.border)
             .child(po ? div().text_size(fz(16)).text_color(t.dim).child("···") : div().min_w(0).truncate().text_size(fz(13)).text_color(t.dim).child(sb ? sb.head : `${who} 작업 중 ··`))
@@ -11153,8 +11153,8 @@ export default class Inbox extends View {
     const t = chatTheme(theme()), p = safeProps();
     const typeIn = () => termKeys(p.po || focused()?.agent || "");
     return h_flex().w_full().h_full().px(10).gap(8).items_center().bg(t.raised)
-      .child(div().flex_1().min_w(0).truncate().text_size(fz(12)).font_semibold().text_color(t.muted).child(p.title || p.po ? `중재자 터미널 — ${String(p.title ?? p.po)}` : "중재자 터미널"))
-      .child(this.button(t, "termbar-type", "입력하기", typeIn, { tip: "키보드를 이 중재자 터미널로 옮깁니다(터미널을 눌러도 됩니다). 데스크로 돌아가려면 채팅칸을 누르세요" }))
+      .child(div().flex_1().min_w(0).truncate().text_size(fz(12)).font_semibold().text_color(t.muted).child(p.title || p.po ? `코디네이터 터미널 — ${String(p.title ?? p.po)}` : "코디네이터 터미널"))
+      .child(this.button(t, "termbar-type", "입력하기", typeIn, { tip: "키보드를 이 코디네이터 터미널로 옮깁니다(터미널을 눌러도 됩니다). 데스크로 돌아가려면 채팅칸을 누르세요" }))
       .child(this.button(t, "termbar-close", "닫기", () => { try { if (p.overlay) closeOverlay(p.overlay); else run("layout.hide", { id: TERM_AREA_ID }); } catch {} }, { tip: "이 터미널 화면을 닫습니다(터미널은 꺼지지 않습니다)" }));
   }
 
@@ -11236,7 +11236,7 @@ export default class Inbox extends View {
     this.step("entries"); this.budget();
     if (!blocks.length) {
       blocks.push(div().flex_none().p(14).text_size(fz(12)).text_color(t.dim)
-        .child(!this.data ? "불러오는 중…" : v.pick ? "이 방에는 아직 대화가 없습니다." : v.solo ? "기록된 Claude 터미널 대화가 없습니다." : "중재자가 없습니다."));
+        .child(!this.data ? "불러오는 중…" : v.pick ? "이 방에는 아직 대화가 없습니다." : v.solo ? "기록된 Claude 터미널 대화가 없습니다." : "코디네이터가 없습니다."));
     }
     // The "···" bubbles of whoever is writing now (the room's PO and leaders whose hc status is working): in EVERY filter (a chip hides
     // messages, not what is happening), after the last message, and nothing else reads them (not the unread counts, not `seenNext`, not the
@@ -11300,7 +11300,7 @@ export default class Inbox extends View {
       : null;
     const listBox = v_flex().id("inbox-listbox").relative().flex_1().min_h(0).child(lines).when(Boolean(jump), (el) => el.child(jump));
     this.step("list");
-    const rrow = this.restartRow(t, v, cx); // "중재자 새로 시작": the button, its confirm line or its steps (null in the other-PO room)
+    const rrow = this.restartRow(t, v, cx); // "코디네이터 새로 시작": the button, its confirm line or its steps (null in the other-PO room)
     const rpo = v.pick && v.pick !== PO_OTHER ? chatTarget(v.terms, [], v.pick).po ?? "" : ""; // (a solo room's terminal too)
     const rcb = rpo && !curRoom?.off ? this.remoteButton(t, v.pick, rpo, String(v.terms.find((x) => x.address === rpo)?.status ?? "")) : null; // "원격 연결 켜기" (#79): in the room header
     const poModel = curRoom?.off || !v.pick || v.pick === PO_OTHER ? "" : String(this.data?.poModels?.[v.pick] || (rpo && this.data?.models?.[rpo]) || ""); // #194: the PO's model badge (none in an off room); #200: a PO opened before the hook ran has only its terminal's session record
@@ -11319,7 +11319,7 @@ export default class Inbox extends View {
         .when(Boolean(chSel) && !curRoom?.off && v.pick !== PO_OTHER && !v.solo && (v.choices?.length ?? 0) > 0 && !this.lite, (el) => el.child(h_flex().flex_none().items_center() // #225: up to 3 overlapping leader avatars before the count
           .children((v.choices ?? []).slice(0, 3).map((x) => div().flex_none().size(fz(16)).rounded(4).mx(-2).border(1).border_color(t.chrome).bg(tint(t, x.id) + "33").flex().items_center().justify_center()
             .text_size(fz(9)).font_semibold().text_color(tint(t, x.id)).child(initial(x.label))))))
-        .child(div().flex_none().text_size(fz(10.5)).text_color(t.dim).child(curRoom?.off ? "중재자 꺼짐" : v.pick === PO_OTHER ? "채팅 없음" : v.solo ? "터미널" : `리더 ${v.choices?.length ?? 0}명`))
+        .child(div().flex_none().text_size(fz(10.5)).text_color(t.dim).child(curRoom?.off ? "코디네이터 꺼짐" : v.pick === PO_OTHER ? "채팅 없음" : v.solo ? "터미널" : `워커 ${v.choices?.length ?? 0}명`))
         .when(Boolean(rcb), (el) => el.child(rcb))
         .when(Boolean(chSel), (el) => el.child(this.button(t, "ch-edit", "편집", (c) => this.openChEdit(chSel, c), { tip: "채널 이름과 설명을 고칩니다" })))))
       .when(!strip && Boolean(head) && Boolean(chSel?.desc), (el) => el.child(div().flex_none().px(14).py(4).text_size(fz(11.5)).text_color(t.muted).border_b(1).border_color(t.border).child(chSel.desc)))
@@ -11357,7 +11357,7 @@ export default class Inbox extends View {
           .child(this.busy ? svg(ICON("spinner")).size(fz(ICON_TIER.row.size)).spin(900) : div().text_size(fz(ICON_TIER.row.size)).child("↻"))))
       .child(h_flex().gap(8).items_center()
         .child(div().text_size(fz(11)).text_color(t.dim).child(this.data ? ago(this.data.at) : ""))
-        .when(!this.paned, (el) => el.child(this.button(t, "inbox-beside", "옆에 열기", (c) => { this.openBeside(); c.notify(); }, { tip: "리더 옆 창(페인)으로 엽니다. 리더가 없으면 지금 터미널 옆, 이 탭에 이미 있으면 그쪽으로 갑니다" })))
+        .when(!this.paned, (el) => el.child(this.button(t, "inbox-beside", "옆에 열기", (c) => { this.openBeside(); c.notify(); }, { tip: "워커 옆 창(페인)으로 엽니다. 워커가 없으면 지금 터미널 옆, 이 탭에 이미 있으면 그쪽으로 갑니다" })))
         .when(this.mained, (el) => el.child(this.button(t, "inbox-terminal-mode", "터미널 모드", (c) => { this.toTerminalMode(); c.notify(); }, { tip: "터미널 화면으로 돌아갑니다. 터미널은 꺼지지 않고 그대로 있습니다" })))
         .when(!this.windowed && !this.mained, (el) => el.child(this.button(t, "inbox-open", "창 열기", (c) => { this.openWindow(); c.notify(); }, { tip: "대화 화면 창을 엽니다" })))
         .when(this.windowed, (el) => el.child(div().id("inbox-close").p(4).rounded(5).text_color(t.dim).cursor_pointer().hover((x) => x.bg(t.hover).text_color(t.foreground))

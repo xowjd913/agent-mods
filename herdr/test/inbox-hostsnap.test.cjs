@@ -101,7 +101,7 @@ test("workChipText: names who works (two at most), plain chip when none is known
 test("workWho: a leader by its leaderName (the @ menu name), the PO through soloWords", () => {
   const f = new Function("soloWords", "leaderName", `${line("const workWho = ")}\nreturn workWho;`)((s) => `[${s}]`, (l, term, memo) => memo[l] ?? l);
   assert.equal(f("l:lead-chat-sidebar", null, { "lead-chat-sidebar": "채팅 사이드바" }), "채팅 사이드바");
-  assert.equal(f("po", null, {}), "[중재자]");
+  assert.equal(f("po", null, {}), "[코디네이터]");
   assert.equal(f("x", null, {}), "");
   const piece = method("rxWorkPiece");
   assert.match(piece, /workChipText\(v\.rxWork\.get\(e\.key\)\.map\(\(w\) => w\.who\)\)/);

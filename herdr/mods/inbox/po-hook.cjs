@@ -14,6 +14,8 @@
 // appended to <inbox dir>/po/<po id>.jsonl (HERDR_INBOX_DIR, else ~/.herdr-inbox). Installed by `install.cjs hook`.
 // Rules: exit 0 always and print nothing (the hook must never change, block or slow a session); do nothing unless the terminal
 // is a PO (labels role=po and a valid po id; the names come from the profile, docs/inbox-contract.md §9, default as here) - leaders and workers are never written for.
+// The coordinator model (./coordinator.cjs): `/coordinator` in an unlabelled terminal labels it as its repository's hub, and a worker report it receives is
+// also written as that worker's report line (<inbox dir>/<worker>.jsonl).
 // A plain session (no labels) is written to <inbox dir>/solo/<terminal id>.jsonl only when solo mode is on (#90: the flag file <inbox dir>/solo.on, off by default).
 "use strict";
 const fs = require("fs");
@@ -94,7 +96,9 @@ function startWorker(file, transcript) {
   } catch {}
 }
 
-function run(env = process.env, payload = readPayload(), I = null, get = terminalLabels, now = Date.now(), spawnWorker = startWorker) {
+const C = require("./coordinator.cjs");
+
+function run(env = process.env, payload = readPayload(), I = null, get = terminalLabels, now = Date.now(), spawnWorker = startWorker, claim = C.claimCoordinator) {
   const id = String(env.HC_TERMINAL_ID ?? "").trim();
   if (!id) return null;
   // Subagent events (#160): before anything heavy (inbox.cjs is not even loaded), and outside the PO gate: a leader or a worker runs subagents too.
@@ -113,8 +117,10 @@ function run(env = process.env, payload = readPayload(), I = null, get = termina
     if (emoji && line.pid) line = { ts: line.ts, kind: "react", emoji, op: "add", pid: line.pid, src: "hook" };
   }
   if (I.loadNames(env)) { I.setNames(null); return null; } // the profile (docs/inbox-contract.md §9) names the agent, the hub role and its folder; a broken one writes nothing
-  const t = get(id);
+  let t = get(id);
   if (!t || I.isAgentName(t.name) || t.parent) return null; // a hub terminal has no name of an agent and no parent terminal
+  // The coordinator model: a terminal that starts `/coordinator` without a role label becomes its repository's hub (coordinator.cjs).
+  if (line.kind === "me" && C.isCoordinatorPrompt(line.text) && claim({ me: id, terminal: t, cwd: typeof payload?.cwd === "string" ? payload.cwd : "", I, names: I.plainNames() })) t = get(id) ?? t;
   const po = I.poId(t); // the hub role label and a valid hub id label (po=<id> by default)
   // #90: a plain terminal (no PO label) is a solo room, written only while the person has turned solo mode on (the flag file); never for a leader/worker (above).
   const solo = !po && !t.labels?.role && I.soloEnabled(I.inboxDir());
@@ -122,6 +128,8 @@ function run(env = process.env, payload = readPayload(), I = null, get = termina
   if (!file) return null;
   fs.mkdirSync(path.dirname(file), { recursive: true, mode: 0o700 });
   appendLine(file, JSON.stringify(line) + "\n");
+  // A worker's report to its coordinator (`hc send`) becomes that worker's report line, so the desk shows it as the worker's card.
+  if (po && line.kind === "me") { try { const rep = C.workerReport(line.text, { unwrap: I.unwrapTags, isAgent: I.isAgentName }); if (rep) C.recordReport(I.inboxDir(), rep, po, I, appendLine, now); } catch {} }
   // Which transcript this PO's session writes, so the desk can sum its cost (after a /clear the next prompt records the new session).
   // #90: a solo room records it too, under its terminal id (the usage line of the room reads it back).
   if (po || solo) { try { I.writePoSession(I.inboxDir(), po || id, payload, now); } catch {} }

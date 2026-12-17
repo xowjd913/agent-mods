@@ -147,7 +147,7 @@ test("session.readAll: 7일 안의 기록만 읽고, 깨진 파일·위험한 �
 });
 
 // ---- po-hook
-test("po-hook run: PO가 아닌 터미널(리더·워커)의 Stop도 inbox.cjs·hc 없이 세션 기록을 남긴다", () => {
+test("po-hook run: PO가 아닌 터미널(워커·워커)의 Stop도 inbox.cjs·hc 없이 세션 기록을 남긴다", () => {
   const dir = tmp();
   const tp = abs("t", "lead.jsonl");
   const boom = () => { throw new Error("hc must not be called"); };
@@ -217,7 +217,7 @@ test("collect: 기록이 너무 많아도 40개까지만 읽는다", () => {
 
 // ---- screen wiring (main.js is a sandboxed ESM mod: pinned by its text)
 const MAIN = fs.readFileSync(path.join(__dirname, "../mods/inbox/main.js"), "utf8");
-test("main.js: 리더 이름 옆과 PO 방 머리글에 흐린 배지 하나, 툴팁 문구, 끊긴 방은 PO 배지 없음", () => {
+test("main.js: 워커 이름 옆과 PO 방 머리글에 흐린 배지 하나, 툴팁 문구, 끊긴 방은 PO 배지 없음", () => {
   assert.match(MAIN, /leaderModel\(s\) \{/);
   assert.match(MAIN, /this\.data\?\.models\?\.\[term\.address\]/);
   assert.match(MAIN, /const poModel = curRoom\?\.off \|\| !v\.pick \|\| v\.pick === PO_OTHER \? "" : String\(this\.data\?\.poModels\?\.\[v\.pick\] \|\| \(rpo && this\.data\?\.models\?\.\[rpo\]\) \|\| ""\)/);

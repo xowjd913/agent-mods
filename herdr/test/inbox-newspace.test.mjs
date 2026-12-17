@@ -45,7 +45,7 @@ test("withAccount #206: 계정 폴더가 있으면 argv 앞에 env CLAUDE_CONFIG
   assert.ok(argv.indexOf("CLAUDE_CONFIG_DIR=" + d) < argv.indexOf("claude"));
 });
 
-test("MEDIATOR_CLAUDE #294: 중재자 모델과 노력 수준이 한 곳에 있고 시작 인자가 그대로 쓴다", () => {
+test("MEDIATOR_CLAUDE #294: 코디네이터 모델과 노력 수준이 한 곳에 있고 시작 인자가 그대로 쓴다", () => {
   assert.deepEqual(MEDIATOR_CLAUDE, { model: "claude-sonnet-5-5", effort: "medium" });
   const a = reopenSpaceArgs("/a/b").argv;
   assert.deepEqual(a.slice(0, 5), ["claude", "--model", MEDIATOR_CLAUDE.model, "--effort", MEDIATOR_CLAUDE.effort]);

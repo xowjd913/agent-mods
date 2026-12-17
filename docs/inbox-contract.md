@@ -435,3 +435,31 @@ node herdr/tools/inbox-write.cjs say --hub main --to lead-demo --text "배포는
 - 도우미 명령(데스크가 부름): `node inbox.cjs channels-migrate '<방 JSON 배열>'`, `node inbox.cjs channel-add <이름> [스페이스 id]`, `channel-edit <id> '<{name?, desc?, po?} JSON>' ['<{name, po, space} JSON>']`(끝의 인자는 파일에 아직 없는 방의 줄용), `channel-del <id> ['<{name, po, space} JSON>']`, `channel-arch <id> <1|0>`. 모두 `{channels, ...}` JSON을 한 줄로 냅니다(바뀐 항목은 `channel`, 실패하면 `error`, 파일에서 지웠으면 `removed`).
 - 미확인: 우클릭 메뉴와 편집 대화상자의 모양과 위치, Esc로 닫기(포커스가 화면 안 입력칸에 있을 때만 닿음), 우클릭 이벤트가 실제 앱에서 오는지는 확인하지 못했습니다.
 - 미확인: 실제 Herdr에서 `spaces()` 목록과 스페이스 id가 `herdr.space` 라벨과 같은 값인지는 이 저장소 테스트로 확인하지 못했습니다(다르면 모든 채널에 `스페이스 연결 안 됨`이 붙을 수 있음).
+
+## 15. 코디네이터 방식 (`coordinator` 프리셋)
+
+agent-playbook의 `/coordinator` 스킬을 쓰는 방식입니다. 저장소마다 코디네이터 터미널 하나가 있고, 일은 워커 터미널이 합니다. 중재자·리더·PO 계층은 없습니다.
+
+| 역할 | 이름 | 라벨 |
+|---|---|---|
+| 코디네이터 | 자유(사용자가 연 터미널 또는 대화 화면의 `코디네이터 켜기`) | `role=coordinator`, `coordinator=<저장소 id>`, (있으면) `channel=<채널 id>` |
+| 워커 | `dev-<이슈>-<영문 요약>`, 교체 시 `-r<N>` | `role=worker`, `session=개발 · #<이슈> <요약>` (`hc run --outlive-parent`, 부모는 코디네이터) |
+
+- **프리셋 고르기**: 프로필 파일이 없을 때 `~/.claude/skills/coordinator/SKILL.md`가 있으면 `coordinator` 프리셋입니다(설정 창 `규칙` 칸의 `코디네이터 규칙`으로도 고릅니다). 파일에 `"preset": "po"`가 있으면 옛 방식 그대로입니다.
+- **코디네이터 라벨**: 라벨 없는 터미널에서 `/coordinator`(또는 `/coordinator resume`)를 실행하면 훅이 그 터미널에 위 라벨을 붙입니다. 저장소 id는 저장소 폴더 이름입니다. 같은 저장소의 살아 있는 코디네이터가 있으면(인수인계) 그 id와 채널을 이어받고, 옛 터미널의 `role`·`coordinator` 라벨은 비웁니다. 그래서 새 코디네이터가 같은 대화 방을 이어 씁니다. 대화 화면이 켠 코디네이터는 처음부터 라벨이 있어 훅이 건드리지 않습니다.
+- **보고**: 워커는 파일을 쓰지 않고 `hc send -- <코디네이터 주소> "<보고>"`로만 보냅니다. 보고 형식(최대 8줄):
+
+  ```text
+  [<hc 이름>] <완료|막힘|질문|리뷰 반영>
+  브랜치: <브랜치>
+  SHA: <SHA>
+  PR: <URL>
+  검증: <돌린 것 / 안 돌림>
+  질문: <질문일 때만>
+  막힘: <막힘일 때만>
+  ```
+
+- **데스크 쪽 처리**: 코디네이터 훅이 받은 `<hc from="<id> dev-...">` 줄의 첫 줄이 위 형식이면 그 워커의 보고 줄(§3)을 `<인박스 폴더>/<워커>.jsonl`에 대신 씁니다(`src: "hc"`). 그래서 데스크·작업 보드·휴대폰이 워커 카드로 보여 줍니다. 종류: `완료`→`done`, `리뷰 반영`→`other`, `막힘`→`stop`, `질문`→`decision`(사람의 답을 기다림). `PR:` 줄의 URL(없으면 본문의 첫 URL)이 `link`입니다. 같은 워커의 다음 보고가 오면 열린 질문을 `answered`로 먼저 닫습니다. 형식이 아닌 `<hc>` 줄은 지금처럼 코디네이터 방의 워커 말로만 보입니다.
+- **답**: 질문 카드에 답하면 데스크가 코디네이터 입력창에 `Panel answer (decision) for dev-x: "..."` 줄을 넣고, 코디네이터가 `hc send`로 워커에게 전합니다.
+- **인수인계**: 상태는 저장소의 `.claude/coordinator/NOTES.md`, 워커 지시는 `.claude/coordinator/prompts/<이름>.md`에 있습니다. 사용자가 새 터미널에서 `/coordinator resume`을 실행하면 새 코디네이터가 위 라벨 규칙으로 같은 방을 이어받고, 살아 있는 워커에게 자기 주소를 `hc send`로 알립니다.
+- 구현: [`herdr/mods/inbox/coordinator.cjs`](../herdr/mods/inbox/coordinator.cjs), 기본 규칙 문서 `herdr/mods/inbox/rules/coordinator.md`(`/coordinator` 스킬이 없는 PC에서 `코디네이터 켜기`가 보내는 규칙).

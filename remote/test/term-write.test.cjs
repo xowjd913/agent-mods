@@ -133,20 +133,20 @@ test("twrite: about 10 writes a second per terminal", async () => {
 test("twrite: the answer carries a fresh screen read; failures say why without echoing hc's text", async () => {
   let hc = fakeHc({ screen: "one\x1b[31m\ntwo\n" });
   let r = await tw({ hub: "main", text: "hello", submit: true }, hc);
-  assert.deepEqual(r, { ok: true, msg: "중재자에 글을 보냈습니다.", lines: ["one", "two"], what: "text 5 chars + enter" });
+  assert.deepEqual(r, { ok: true, msg: "코디네이터에 글을 보냈습니다.", lines: ["one", "two"], what: "text 5 chars + enter" });
   assert.deepEqual(hc.calls.at(-1), ["read", "t3", "--lines", "40"]);
   assert.ok(hc.calls.indexOf(hc.writes()[0]) < hc.calls.length - 1, "the read comes after the write");
-  assert.deepEqual(bridge.twriteAck("r1", r), { t: "twriteack", id: "r1", ok: true, msg: "중재자에 글을 보냈습니다.", lines: ["one", "two"] });
+  assert.deepEqual(bridge.twriteAck("r1", r), { t: "twriteack", id: "r1", ok: true, msg: "코디네이터에 글을 보냈습니다.", lines: ["one", "two"] });
   assert.ok(!JSON.stringify(bridge.twriteAck("r1", r)).includes("hello") && !r.what.includes("hello"), "the text is not in the answer or the log line");
   r = await tw({ agent: "lead-a", key: "esc" }, fakeHc({ readCode: 1 }));
   assert.equal(r.ok, true); assert.equal(r.lines, undefined); assert.match(r.msg, /화면은 읽지 못했습니다/);
   hc = fakeHc({ writeFail: true });
   r = await tw({ hub: "main", text: "hello", submit: true }, hc);
-  assert.equal(r.ok, false); assert.equal(r.msg, "중재자에 글을 보내지 못했습니다 (not_found)");
+  assert.equal(r.ok, false); assert.equal(r.msg, "코디네이터에 글을 보내지 못했습니다 (not_found)");
   assert.ok(!hc.calls.some((a) => a[0] === "read"), "no read after a failed write");
-  assert.deepEqual(bridge.twriteAck("r2", r), { t: "twriteack", id: "r2", ok: false, msg: "중재자에 글을 보내지 못했습니다 (not_found)" });
+  assert.deepEqual(bridge.twriteAck("r2", r), { t: "twriteack", id: "r2", ok: false, msg: "코디네이터에 글을 보내지 못했습니다 (not_found)" });
   r = await tw({ hub: "main", key: "ctrl-c" }, fakeHc({ writeFail: true }));
-  assert.equal(r.msg, "중재자에 ctrl-c를 누르지 못했습니다 (not_found)");
+  assert.equal(r.msg, "코디네이터에 ctrl-c를 누르지 못했습니다 (not_found)");
   assert.deepEqual(bridge.twriteAck("r3", await tw({ hub: "main", text: "x" }, fakeHc())), { t: "twriteack", id: "r3", ok: false, msg: "Enter 없이 글만 넣기는 아직 안 됩니다. Enter와 함께 보내세요", nosubmit: true });
   // the default wait before the read really waits
   const t0 = Date.now();

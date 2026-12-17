@@ -82,7 +82,7 @@ test("#281 draftHeld: 자동 멘션 칩과 공백만 있는 초안은 작성 중
   assert.equal(I.threadDraftKept(m, "z", "po1", "m:1"), false);
   assert.equal(I.roomDraftKept(m, "z", "po1"), false);
 });
-test("#281 draftThreadKey: 리더 스레드는 카드(lead:이름)로 열든 목록(이름)으로 열든 같은 초안 자리다", () => {
+test("#281 draftThreadKey: 워커 스레드는 카드(lead:이름)로 열든 목록(이름)으로 열든 같은 초안 자리다", () => {
   assert.equal(I.draftThreadKey("po1", "lead:lead-a"), I.draftThreadKey("po1", "lead-a"));
   assert.equal(I.draftThreadKey("po1", "m:1"), T("po1", "m:1"));
   const m = new Map([[T("po1", "lead-a"), { text: "쓰던 글" }]]);
@@ -96,7 +96,7 @@ test("#281 syncRoom: 스레드 초안 키를 draftThreadKey로 만들고 예전 
 });
 
 test("#285 draftSpots: 채널의 어디에 초안이 있는지 (메인 입력창은 \"\")", () => {
-  const m = new Map([["po1", { text: "메인" }], [T("po1", "1796-x"), { text: "답" }], [T("po1", "lead-a"), { text: "  " }], [T("po2", "y"), { text: "다른 방" }], [T("po1", "lead-b"), { text: "리더" }]]);
+  const m = new Map([["po1", { text: "메인" }], [T("po1", "1796-x"), { text: "답" }], [T("po1", "lead-a"), { text: "  " }], [T("po2", "y"), { text: "다른 방" }], [T("po1", "lead-b"), { text: "워커" }]]);
   assert.deepEqual(I.draftSpots(m, "z", "po1"), ["", "1796-x", "lead-b"]);
   assert.deepEqual(I.draftSpots(m, "po1", "po1"), ["1796-x", "lead-b"]); // the box on screen is not listed
   assert.deepEqual(I.draftSpots(m, T("po1", "1796-x"), "po1"), ["", "lead-b"]);

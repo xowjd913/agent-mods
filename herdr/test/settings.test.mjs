@@ -728,7 +728,7 @@ test("글자 크기 칸: 기본은 Herdr 글자 크기를 따르고, 지금 Herd
   assert.ok(has(h, /^대화 글자 크기: 16px \(Herdr 글자 크기를 따르는 중\)$/), h.texts.join(" | "));
   assert.ok(h.texts.includes("지금 Herdr 글자 크기: 16px"));
   assert.ok(h.texts.includes("미리보기 (16px)"));
-  assert.ok(has(h, /미리보기|리더 보고/));
+  assert.ok(has(h, /미리보기|워커 보고/));
   assert.equal(h.clicks["font-plus"], undefined);
   assert.equal(h.clicks["font-minus"], undefined);
   assert.ok(!has(h, /준비 중/));

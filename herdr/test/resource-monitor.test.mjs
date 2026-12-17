@@ -154,7 +154,7 @@ test("termLabel: name, where, labels.where, 제목, 주소 순", () => {
 
 test("buildTerms: terminals() 기록의 pid를 쓰고, 원격·live 아님·pid 없음은 뺀다", () => {
   const list = [
-    { address: "t1", pid: 10, program: { agent: true }, name: "a", state: "live", parent: "t0", labels: { "herdr.space": "sp1", where: "Proj / 리더" } },
+    { address: "t1", pid: 10, program: { agent: true }, name: "a", state: "live", parent: "t0", labels: { "herdr.space": "sp1", where: "Proj / 워커" } },
     { address: "m/t2", pid: 11, program: { agent: true }, state: "live" },
     { address: "t3", pid: 12, program: { agent: false }, state: "finished" },
     { address: "t4", pid: 13, program: { agent: false }, labels: { where: "w" }, state: "live" },
@@ -224,7 +224,7 @@ test("splitWhere·shortLabel: 스페이스 이름과 나머지", () => {
 
 const S = (address, rss, o = {}) => ({ address, label: address, short: address, cpu: rss / 10, rss, ai: true, space: "", spaceName: "", parent: null, ...o });
 
-test("groupSessions: 리더는 PO 묶음에서 PO 바로 아래, 묶음은 메모리 큰 순", () => {
+test("groupSessions: 워커는 PO 묶음에서 PO 바로 아래, 묶음은 메모리 큰 순", () => {
   const sessions = [
     S("po1", 100, { space: "spA", spaceName: "Alpha" }),
     S("lead1", 300, { parent: "po1" }),               // 스페이스를 몰라도 부모 묶음에 든다

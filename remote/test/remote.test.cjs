@@ -225,7 +225,7 @@ test("deliver: channel message goes as typed to that channel's hub terminal, wit
   assert.deepEqual(calls.at(-1), ["send", "--json", "--", "t5", img]);
   assert.equal((await bridge.deliver({ hub: "dev", text: " " }, st, names, run)).msg, "빈 답");
   assert.equal((await bridge.deliver({ hub: "Bad Hub", text: "a" }, st, names, run)).msg, "알 수 없는 채널");
-  assert.match((await bridge.deliver({ hub: "none", text: "a" }, st, names, run)).msg, /중재자 터미널/);
+  assert.match((await bridge.deliver({ hub: "none", text: "a" }, st, names, run)).msg, /코디네이터 터미널/);
 });
 
 test("leader names: the desk's remembered session names, cut to the task; junk and a missing store give {}", () => {
@@ -552,7 +552,7 @@ test("bridge: configMoved only on a new relay, room or key", () => {
   assert.equal(bridge.configMoved(a, { ...a, host: "h2" }), true);
 });
 
-test("pwa: a 중재자 reply pairs with the line it answers (queued lines, <hc> turns)", async () => {
+test("pwa: a 코디네이터 reply pairs with the line it answers (queued lines, <hc> turns)", async () => {
   const { pairSays } = await import(pathToFileURL(path.join(__dirname, "../pwa/chat.js")).href);
   const r = (kind, pid, at, body, hc) => ({ kind, pid, at, body, ...(hc ? { hc } : {}) });
   const a = r("me", "p1", 1, "A"), b = r("me", "p1", 2, "B queued"), sa = r("say", "p1", 3, "ansA"), sb = r("say", "p2", 4, "ansB");
@@ -757,7 +757,7 @@ test("app sync: react.jsonl ops (phone and app) laid on the desk list; sent.json
 });
 
 // #289: the desk conversation-mode helpers ported to the phone (chat.js) give the same answers as the desk's (inbox.cjs)
-test("chat: desk parity for pills, 답 buttons, 중재자 추천, notices and run folds", async () => {
+test("chat: desk parity for pills, 답 buttons, 코디네이터 추천, notices and run folds", async () => {
   const c = await import(pathToFileURL(path.join(__dirname, "../pwa/chat.js")).href);
   const d = require("../../herdr/mods/inbox/inbox.cjs");
   const label = (n) => ({ "lead-mobile": "모바일", "lead-ui": "화면" })[n] ?? n;
@@ -838,8 +838,8 @@ test("phone controls: screen reads are ANSI-free and capped; terminals only by h
   const long = bridge.screenLines(Array.from({ length: 100 }, (_, i) => `${i} ${"가".repeat(400)}`).join("\n"));
   assert.ok(long.length <= 40 && long.every((l) => l.length <= 300) && Buffer.byteLength(long.join("\n")) <= 16 * 1024);
   const names = bridge.loadNames("/nonexistent"), st = leadState(), hc = fakeHc({ screen: "hello\x1b[0m\nworld\n" });
-  assert.deepEqual(await bridge.phoneScreen({ hub: "main" }, st, names, hc.run), { ok: true, lines: ["hello", "world"], who: "중재자", status: "idle" });
-  assert.equal((await bridge.phoneScreen({ agent: "lead-a" }, st, names, hc.run)).who, "lead-a 리더");
+  assert.deepEqual(await bridge.phoneScreen({ hub: "main" }, st, names, hc.run), { ok: true, lines: ["hello", "world"], who: "코디네이터", status: "idle" });
+  assert.equal((await bridge.phoneScreen({ agent: "lead-a" }, st, names, hc.run)).who, "lead-a 워커");
   assert.deepEqual(hc.calls.filter((a) => a[0] === "read").map((a) => a[1]), ["t3", "t12"]);
   assert.equal((await bridge.phoneScreen({ hub: "other" }, st, names, hc.run)).ok, false); // no hub terminal with that label
   assert.equal((await bridge.phoneScreen({ hub: "../x" }, st, names, hc.run)).msg, "알 수 없는 채널");
@@ -848,16 +848,16 @@ test("phone controls: screen reads are ANSI-free and capped; terminals only by h
   assert.equal(hc.keys().length, 0);
 });
 
-test("phone controls: 멈추기 is one Esc to a working 중재자, locked against a double press, refused otherwise", async () => {
+test("phone controls: 멈추기 is one Esc to a working 코디네이터, locked against a double press, refused otherwise", async () => {
   const names = bridge.loadNames("/nonexistent"), st = leadState(), locks = new Map();
   let hc = fakeHc();
   // #324: a leader too (from its own conversation), on its own terminal and lock, named in the answer
   let r = await bridge.phoneStop({ agent: "lead-a" }, st, names, hc.run, 1000, locks);
-  assert.deepEqual([r.ok, r.msg], [true, "lead-a 리더에 Esc를 보냈습니다. 멈추는 데 잠시 걸릴 수 있습니다."]);
+  assert.deepEqual([r.ok, r.msg], [true, "lead-a 워커에 Esc를 보냈습니다. 멈추는 데 잠시 걸릴 수 있습니다."]);
   assert.deepEqual(hc.keys(), [["keys", "t12", "esc"]]);
   assert.equal((await bridge.phoneStop({ agent: "lead-zz" }, st, names, hc.run, 1000, locks)).ok, false); // no such leader terminal
   assert.equal((await bridge.phoneStop({ agent: "../x" }, st, names, hc.run, 1000, locks)).ok, false);
-  assert.match((await bridge.phoneStop({ agent: "lead-a" }, st, names, fakeHc({ get: { state: "live", exit_code: null, status: { state: "idle" } } }).run, 9000, new Map())).msg, /^lead-a 리더가 일하는 중이 아니라/);
+  assert.match((await bridge.phoneStop({ agent: "lead-a" }, st, names, fakeHc({ get: { state: "live", exit_code: null, status: { state: "idle" } } }).run, 9000, new Map())).msg, /^lead-a 워커가 일하는 중이 아니라/);
   hc = fakeHc();
   r = await bridge.phoneStop({ hub: "main" }, st, names, hc.run, 1000, locks);
   assert.equal(r.ok, true);
@@ -873,7 +873,7 @@ test("phone controls: 멈추기 is one Esc to a working 중재자, locked agains
   assert.equal(hc.keys().length, 0);
 });
 
-test("phone controls: question panel and its keys -- blocked 중재자 only, same question (sig) before the key", async () => {
+test("phone controls: question panel and its keys -- blocked 코디네이터 only, same question (sig) before the key", async () => {
   const names = bridge.loadNames("/nonexistent"), st = leadState();
   let hc = fakeHc({ status: { t3: "idle" }, screen: QUESTION });
   assert.equal((await bridge.phonePrompt({ hub: "main" }, st, names, hc.run)).off, true);
@@ -1165,7 +1165,7 @@ test("#324 deliver: a thread reply reaches the hub with the context line; the re
   assert.deepEqual(calls.at(-1), ["send", "--json", "--", "t5", "그냥 말"]);
 });
 
-test("#324 pwa: a 중재자 bubble no line of the person's answers is a thread; a reply joins it by its context line", async () => {
+test("#324 pwa: a 코디네이터 bubble no line of the person's answers is a thread; a reply joins it by its context line", async () => {
   const c = await import(pathToFileURL(path.join(__dirname, "../pwa/chat.js")).href);
   const ctx = (q, t) => bridge.poThreadLine(q, t);
   assert.deepEqual(c.poCtx(ctx("원문", "답")), { quote: "원문", text: "답" });
@@ -1191,7 +1191,7 @@ test("#324 pwa: a 중재자 bubble no line of the person's answers is a thread; 
   assert.equal(of.has(stray), false);
   assert.deepEqual(byRoot.get(s1), [t1]);
   assert.equal(byRoot.has(a1), false); // an answer to the person's line is no thread root
-  assert.equal(ans.get(ta), t1); // the 중재자's answer pairs with the thread reply (#259)
+  assert.equal(ans.get(ta), t1); // the 코디네이터's answer pairs with the thread reply (#259)
   assert.equal(c.poRootId(s1), "1|p0");
 });
 
@@ -1266,8 +1266,8 @@ test("appendRemoteAct writes checked ops with rising times; actDone/deskSpaces/a
 test("readTemplates gives the phone's @ menu only names and titles; appendRemoteAct passes a tpl op", () => {
   const dir = tmpInbox();
   assert.deepEqual(bridge.readTemplates(dir), []);
-  fs.writeFileSync(path.join(dir, "agents.json"), JSON.stringify({ v: 1, templates: [{ id: "t1", name: "web", title: "웹 리더", model: "opus", account: "secret" }, { name: "a b" }, { name: "qa", role: "검수" }] }));
-  assert.deepEqual(bridge.readTemplates(dir), [{ name: "web", sub: "웹 리더" }, { name: "qa", sub: "검수" }]);
+  fs.writeFileSync(path.join(dir, "agents.json"), JSON.stringify({ v: 1, templates: [{ id: "t1", name: "web", title: "웹 워커", model: "opus", account: "secret" }, { name: "a b" }, { name: "qa", role: "검수" }] }));
+  assert.deepEqual(bridge.readTemplates(dir), [{ name: "web", sub: "웹 워커" }, { name: "qa", sub: "검수" }]);
   const op = bridge.appendRemoteAct(dir, { kind: "tpl", ch: "c1", tpl: "web", task: "고치기" }, 5000);
   assert.equal(op.task, "고치기"); assert.equal(op.tpl, "web");
 });
@@ -1362,7 +1362,7 @@ test("android app (#324): relay assetlinks from ANDROID_APP, build fields, finge
   } finally { srv.close(); }
 });
 
-// ---- #368 an answer sent from the phone closes its card; the 중재자's "Panel answer" wrapper is not shown again -------------------------------
+// ---- #368 an answer sent from the phone closes its card; the 코디네이터's "Panel answer" wrapper is not shown again -------------------------------
 const hcAnswerRun = (calls) => async (args) => {
   calls.push(args);
   if (args[0] === "ls" && args.includes("--label")) return { code: 0, stdout: JSON.stringify({ terminals: [{ address: "t3" }] }), stderr: "" };

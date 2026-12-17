@@ -1,4 +1,4 @@
-// #210: 리더의 `시작` hc 줄이 본문에 "결정 필요"를 담고 있으면 결정 카드의 자리를 먼저 차지해, 진짜 `결정 필요` hc 줄이 내 말풍선으로 한 번 더 보였다.
+// #210: 워커의 `시작` hc 줄이 본문에 "결정 필요"를 담고 있으면 결정 카드의 자리를 먼저 차지해, 진짜 `결정 필요` hc 줄이 내 말풍선으로 한 번 더 보였다.
 // 종류 줄·전체 글이 맞는 짝을 먼저 맺고, 카드가 없는 `시작` 보고도 제 hc 줄을 가린다.
 const test = require("node:test");
 const assert = require("node:assert/strict");
@@ -26,7 +26,7 @@ test("hcMatch: 종류 줄·전체 글이 맞으면 2, 낱말만 겹치면 1, 아
   assert.equal(I.hcSame(hc(T0, "시작", startBody).text, decision()), true); // hcSame은 그대로 겹침이면 참
 });
 
-test("timeline: 시작 줄이 결정 카드 자리를 빼앗지 않아 결정 필요 원문이 내 말풍선으로 나오지 않는다 (#226 F: 시작 보고도 리더 답으로 나온다)", () => {
+test("timeline: 시작 줄이 결정 카드 자리를 빼앗지 않아 결정 필요 원문이 내 말풍선으로 나오지 않는다 (#226 F: 시작 보고도 워커 답으로 나온다)", () => {
   const says = [hc(T0 + 2000, "시작", startBody), hc(T0 + 13000, "결정 필요", decBody)];
   const tl = I.timeline("devnotes", room(start(), decision()), says, [], [], T0 + 60000);
   assert.equal(meOf(tl).length, 0);

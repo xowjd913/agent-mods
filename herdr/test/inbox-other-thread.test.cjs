@@ -1,4 +1,4 @@
-// #278: in "중재자 모름" (PO_OTHER, no 중재자) a reply typed in an open leader thread goes straight to that leader's own terminal as the "@<leader> text"
+// #278: in "코디네이터 모름" (PO_OTHER, no 코디네이터) a reply typed in an open leader thread goes straight to that leader's own terminal as the "@<leader> text"
 // line, exactly like a thread reply in a normal room; with no thread and no @leader nothing is sent. Fakes only; no terminal is touched.
 const test = require("node:test");
 const assert = require("node:assert/strict");
@@ -15,7 +15,7 @@ const Desk = new Function(...names, `return (class { ${grab("  sendChat(c) {", "
 const TERMS = [
   { address: "p1", name: "", labels: { role: "po", po: "devnotes" } },
   { address: "t1", name: "lead-a", parent: "p1" },
-  { address: "d1", name: "lead-direct" }, // parentless, no channel label: shown in "중재자 모름"
+  { address: "d1", name: "lead-direct" }, // parentless, no channel label: shown in "코디네이터 모름"
 ];
 const OTHER = I.PO_OTHER;
 
@@ -33,7 +33,7 @@ const send = (room, nav, text, terms = TERMS) => {
 };
 const leaderThread = (room, lead) => ({ section: "channel", thread: lead, threadRoom: room, threadKind: null, threadLead: null });
 
-test("중재자 모름: 열린 리더 스레드의 답은 @리더 줄로 그 리더 터미널에 가고 기록은 이 방의 것이다", () => {
+test("코디네이터 모름: 열린 워커 스레드의 답은 @워커 줄로 그 워커 터미널에 가고 기록은 이 방의 것이다", () => {
   const log = send(OTHER, leaderThread(OTHER, "lead-direct"), "확인 완료");
   assert.deepEqual(log.say, []);
   assert.equal(log.deliver.length, 1);
@@ -49,7 +49,7 @@ test("중재자 모름: 열린 리더 스레드의 답은 @리더 줄로 그 리
   assert.equal(log.wipe, 1);
 });
 
-test("중재자 모름: 그 기록은 방 타임라인·스레드에 나오고 다시 보내기 길도 같은 리더 터미널이다", () => {
+test("코디네이터 모름: 그 기록은 방 타임라인·스레드에 나오고 다시 보내기 길도 같은 워커 터미널이다", () => {
   const rec = send(OTHER, leaderThread(OTHER, "lead-direct"), "안녕").deliver[0].rec;
   const mine = [I.chatRecord(rec, "sent", 1000, "s")];
   const me = I.timeline(OTHER, [], [], mine, [], 2000).find((e) => e.who === "me");
@@ -59,19 +59,19 @@ test("중재자 모름: 그 기록은 방 타임라인·스레드에 나오고 �
   assert.deepEqual(I.chatTarget(TERMS, [rec.to], rec.po), { po: "d1", lead: "lead-direct" }); // recordPo: toLead -> chatTarget(list, [r.to], r.po)
 });
 
-test("중재자 모름: 스레드의 리더 터미널이 없으면 중재자에게 가지 않고 리더 없음 안내만 나온다", () => {
+test("코디네이터 모름: 스레드의 워커 터미널이 없으면 코디네이터에게 가지 않고 워커 없음 안내만 나온다", () => {
   const log = send(OTHER, leaderThread(OTHER, "lead-gone"), "안녕");
   assert.deepEqual(log.deliver, []);
-  assert.deepEqual(log.say, ["gone 리더가 지금 열려 있지 않습니다. 중재자에게는 보내지 않았습니다."]);
+  assert.deepEqual(log.say, ["gone 워커가 지금 열려 있지 않습니다. 코디네이터에게는 보내지 않았습니다."]);
 });
 
-test("중재자 모름: 스레드도 @리더도 없으면 예전처럼 보내지 않는다", () => {
+test("코디네이터 모름: 스레드도 @워커도 없으면 예전처럼 보내지 않는다", () => {
   const log = send(OTHER, null, "안녕");
   assert.deepEqual(log.deliver, []);
-  assert.match(log.say[0], /^받을 중재자를 먼저 고르세요/);
+  assert.match(log.say[0], /^받을 코디네이터를 먼저 고르세요/);
 });
 
-test("중재자 모름: 스레드 없이 글에 적은 살아 있는 @리더는 그 리더 터미널로 가고, 모르는 이름은 안 간다", () => {
+test("코디네이터 모름: 스레드 없이 글에 적은 살아 있는 @워커는 그 워커 터미널로 가고, 모르는 이름은 안 간다", () => {
   const ok = send(OTHER, null, "@lead-direct 안녕");
   assert.equal(ok.deliver[0].po, "d1");
   assert.equal(ok.deliver[0].line, "@lead-direct 안녕");
@@ -79,31 +79,31 @@ test("중재자 모름: 스레드 없이 글에 적은 살아 있는 @리더는 
   assert.deepEqual(send(OTHER, null, "@lead-gone 안녕").deliver, []);
 });
 
-test("중재자 모름: 스레드에서 한 번에 한 리더 · 명령 줄(!, /)은 리더에게 가지 않는다", () => {
+test("코디네이터 모름: 스레드에서 한 번에 한 리더 · 명령 줄(!, /)은 워커에게 가지 않는다", () => {
   const two = send(OTHER, leaderThread(OTHER, "lead-direct"), "@lead-a 안녕");
   assert.deepEqual(two.deliver, []);
-  assert.match(two.say[0], /한 번에 한 리더에게만/);
+  assert.match(two.say[0], /한 번에 한 워커에게만/);
   for (const cmd of ["!ls", "/cost"]) {
     const log = send(OTHER, leaderThread(OTHER, "lead-direct"), cmd);
-    assert.deepEqual(log.deliver, [], cmd); // no 중재자 here: a command line is refused like any send with no target
+    assert.deepEqual(log.deliver, [], cmd); // no 코디네이터 here: a command line is refused like any send with no target
     assert.equal(log.say.length, 1, cmd);
   }
 });
 
-test("중재자 모름: 다른 방의 스레드는 닫힌 것으로 보고 보내지 않는다", () => {
+test("코디네이터 모름: 다른 방의 스레드는 닫힌 것으로 보고 보내지 않는다", () => {
   const log = send(OTHER, leaderThread("devnotes", "lead-direct"), "안녕");
   assert.deepEqual(log.deliver, []);
   assert.match(log.say[0], /방의 것이 아니어서 닫혔습니다/);
 });
 
-test("보통 방: 스레드 답은 그대로 @리더 줄로 그 리더 터미널에 가고 기록의 방은 그 방이다", () => {
+test("보통 방: 스레드 답은 그대로 @워커 줄로 그 워커 터미널에 가고 기록의 방은 그 방이다", () => {
   const log = send("devnotes", leaderThread("devnotes", "lead-a"), "확인 완료");
   assert.equal(log.deliver[0].po, "t1");
   assert.equal(log.deliver[0].line, "@lead-a 확인 완료");
   assert.equal(log.deliver[0].rec.po, "devnotes");
 });
 
-test("보통 방: 다른 방의 스레드는 여전히 막고, 스레드 없는 글은 방의 중재자로 간다", () => {
+test("보통 방: 다른 방의 스레드는 여전히 막고, 스레드 없는 글은 방의 코디네이터로 간다", () => {
   const bad = send("devnotes", leaderThread(OTHER, "lead-a"), "안녕");
   assert.deepEqual(bad.deliver, []);
   assert.match(bad.say[0], /방의 것이 아니어서 닫혔습니다/);
@@ -112,7 +112,7 @@ test("보통 방: 다른 방의 스레드는 여전히 막고, 스레드 없는 
   assert.equal(plain.deliver[0].line, "안녕");
 });
 
-test("main.js: 스레드·@리더 계산이 방(PO_OTHER) 여부로 갈리지 않는다", () => {
+test("main.js: 스레드·@워커 계산이 방(PO_OTHER) 여부로 갈리지 않는다", () => {
   const sc = grab("  sendChat(c) {", "    if (!th && !mt && this.tplSend");
   assert.doesNotMatch(sc, /PO_OTHER/);
 });

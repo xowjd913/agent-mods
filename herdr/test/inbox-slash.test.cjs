@@ -43,7 +43,7 @@ test("slashCommands: 명령 폴더(중첩)·스킬(한글 이름, user-invocable
   put(path.join(cfg, "commands", "ship.md"), "---\ndescription: \"배포한다\"\n---\n본문");
   put(path.join(cfg, "commands", "team", "sync.md"), "# 팀 동기화\n내용");
   put(path.join(cfg, "commands", "clear.md"), "내 clear");
-  put(path.join(cfg, "skills", "leader-skill", "SKILL.md"), "---\nname: 리더\ndescription: 리더를 부른다\n---\n");
+  put(path.join(cfg, "skills", "leader-skill", "SKILL.md"), "---\nname: 워커\ndescription: 워커를 부른다\n---\n");
   put(path.join(cfg, "skills", "plain", "SKILL.md"), "---\ndescription: 이름 없음\n---\n");
   put(path.join(cfg, "skills", "hidden", "SKILL.md"), "---\nname: hidden\nuser-invocable: false\n---\n");
   put(path.join(plug, "skills", "deep", "SKILL.md"), "---\nname: deep\ndescription: p\n---\n");
@@ -58,7 +58,7 @@ test("slashCommands: 명령 폴더(중첩)·스킬(한글 이름, user-invocable
   const by = Object.fromEntries(list.map((c) => [c.name, c]));
   assert.equal(by.ship.desc, "배포한다");
   assert.equal(by["team:sync"].desc, "팀 동기화");
-  assert.equal(by["리더"].desc, "리더를 부른다");
+  assert.equal(by["워커"].desc, "워커를 부른다");
   assert.equal(by.plain.desc, "이름 없음");
   assert.ok(!by.hidden && !by["dis:nope"] && !by.nope);
   assert.equal(by["pl:deep"].src, "plugin");
@@ -138,7 +138,7 @@ test("slashNative: 내장 명령 이름만 알아보고, 같은 이름의 내 �
   assert.equal(I.slashNative("  /Model opus"), "model");
   assert.equal(I.slashNative("/exit\n"), "exit");
   assert.equal(I.slashNative("/clear"), "clear");
-  assert.equal(I.slashNative("/리더 시작"), "");
+  assert.equal(I.slashNative("/워커 시작"), "");
   assert.equal(I.slashNative("/costs"), "");
   assert.equal(I.slashNative("/Users/me/cost"), "");
   assert.equal(I.slashNative("see /cost"), "");

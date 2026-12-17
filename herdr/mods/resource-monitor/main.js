@@ -162,7 +162,7 @@ export function buildTerms(list) {
 const byRss = (a, b) => b.rss - a.rss;
 
 // AI 세션을 프로젝트(스페이스)별로 묶는다 -> [{key, name, cpu, rss, items:[{...session, child}]}], 메모리 큰 묶음부터.
-// 리더(parent가 있는 세션)는 부모(PO)의 묶음에 들고 부모 바로 아래에 child: true로 놓인다. 스페이스를 모르면 부모(없으면 자신) 주소로 묶는다.
+// 워커(parent가 있는 세션)는 부모(PO)의 묶음에 들고 부모 바로 아래에 child: true로 놓인다. 스페이스를 모르면 부모(없으면 자신) 주소로 묶는다.
 export function groupSessions(sessions) {
   const ai = (sessions ?? []).filter((s) => s.ai);
   const byAddr = new Map(ai.map((s) => [s.address, s]));
@@ -380,7 +380,7 @@ export default class ResourceMonitor extends View {
       .child(legend("other", `기타 터미널 ${d.other.count}개`, d.other));
   }
 
-  // 세션 한 줄: 이름(리더는 들여쓰기) · 합계 대비 메모리 막대 · CPU · 메모리
+  // 세션 한 줄: 이름(워커는 들여쓰기) · 합계 대비 메모리 막대 · CPU · 메모리
   sessionRow(t, s, m, sumRss) {
     return h_flex().id(`rm-s-${s.address}`).flex_none().h(24).pl(s.child ? 22 : 10).pr(10).gap(8).items_center().text_size(12.5)
       .child(div().flex_1().min_w(0).truncate().text_color(s.child ? t.muted : t.foreground).child(s.child ? `└ ${s.short}` : s.short))

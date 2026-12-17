@@ -18,7 +18,7 @@ const { taskPlan, paneless, subagentList, subagentSubs, subagentTime, SUB_DONE_M
 const term = (address, name, parent, labels = {}) => ({ address, name, parent, state: "live", labels });
 const agent = (address, seq, tab, tab_name) => ({ address, seq, space: "s1", space_name: "repo", tab, tab_name, pane: address });
 
-// 이슈 번호(28)와 PR 번호(29)가 달라도 부모 사슬로 묶인다. 리더 패널은 PO 탭의 다른 서브 탭에 있다.
+// 이슈 번호(28)와 PR 번호(29)가 달라도 부모 사슬로 묶인다. 워커 패널은 PO 탭의 다른 서브 탭에 있다.
 const all = [
   term("t28", "po", null, { role: "po" }),
   term("t137", "lead-po-inbox", "t28", { role: "leader" }),
@@ -39,7 +39,7 @@ const list = [
   agent("t14d", 3, null, "개발 · #25 받은함"),
 ];
 
-test("taskPlan: 리더마다 섹션 하나, 팀원은 부모 사슬의 리더 아래 개발·리뷰 순", () => {
+test("taskPlan: 워커마다 섹션 하나, 팀원은 부모 사슬의 워커 아래 개발·리뷰 순", () => {
   const [sp] = taskPlan(list, all);
   assert.equal(sp.poTiers.length, 1);
   const secs = sp.poTiers[0].sections;
@@ -56,7 +56,7 @@ test("taskPlan: 머리줄 제목은 숫자만이거나 PO 탭과 같은 탭 이�
   assert.deepEqual(sp.poTiers[0].sections.map((s) => s.title), ["po inbox", "sched acct"]);
 });
 
-test("taskPlan: 부모를 알 수 없는 팀원만 이슈 번호 묶음으로 남고, 팀원이 없는 리더도 섹션이 있다", () => {
+test("taskPlan: 부모를 알 수 없는 팀원만 이슈 번호 묶음으로 남고, 팀원이 없는 워커도 섹션이 있다", () => {
   const more = [...all, term("t200", "dev-7-x", null), term("t201", "lead-new", "t28", { role: "leader" })];
   const agents = [...list, agent("t200", 8, null, "개발 · #7 일"), agent("t201", 9, "tab-new", "새 작업")];
   const [sp] = taskPlan(agents, more);
@@ -66,8 +66,8 @@ test("taskPlan: 부모를 알 수 없는 팀원만 이슈 번호 묶음으로 �
   assert.deepEqual(sp.loose.map((g) => g.issue), ["7"]);
 });
 
-// 실제 화면 모양: 창이 있는 건 PO와 리더 t137뿐이고, 리더 t14r·t14x와 팀원은 창 없이 떠 있다.
-test("paneless + taskPlan: 창 없는 리더도 섹션이 되고 loose·중복 행이 없다", () => {
+// 실제 화면 모양: 창이 있는 건 PO와 워커 t137뿐이고, 워커 t14r·t14x와 팀원은 창 없이 떠 있다.
+test("paneless + taskPlan: 창 없는 워커도 섹션이 되고 loose·중복 행이 없다", () => {
   const all2 = [
     term("t28", "po", null, { role: "po" }),
     term("t137", "lead-po-inbox", "t28", { role: "leader" }),
@@ -84,7 +84,7 @@ test("paneless + taskPlan: 창 없는 리더도 섹션이 되고 loose·중복 �
   const ghosts = paneless(real, all2, new Map());
   assert.deepEqual(ghosts.map((g) => g.address), ["t14r", "t14x", "t14d", "t14p", "t14t", "t14w", "t14y", "t150"]);
   assert.ok(ghosts.every((g) => g.ghost && g.space === "s1"));
-  // 행 제목은 진짜 리더처럼 "리더 · ..." 꼴이다. 머리줄 제목은 그대로다.
+  // 행 제목은 진짜 워커처럼 "리더 · ..." 꼴이다. 머리줄 제목은 그대로다.
   assert.deepEqual(ghosts.slice(0, 2).map((g) => g.title), ["리더 · 예약 계정", "리더 · agent groups"]);
   const [sp] = taskPlan([...real, ...ghosts], all2);
   const secs = sp.poTiers[0].sections;
@@ -96,8 +96,8 @@ test("paneless + taskPlan: 창 없는 리더도 섹션이 되고 loose·중복 �
   assert.equal(new Set(sp.order.map((a) => a.address)).size, sp.order.length);
 });
 
-// 리더 머리줄은 리더의 세션 이름(터미널 제목)으로 나온다. 제목이 없으면 기억한 이름, 그것도 없으면 hc 이름.
-test("taskPlan: 리더 머리줄은 터미널 제목 → 기억한 이름 → hc 이름 순이다", () => {
+// 워커 머리줄은 워커의 세션 이름(터미널 제목)으로 나온다. 제목이 없으면 기억한 이름, 그것도 없으면 hc 이름.
+test("taskPlan: 워커 머리줄은 터미널 제목 → 기억한 이름 → hc 이름 순이다", () => {
   const withTitle = (title) => [
     term("t28", "po", null, { role: "po" }),
     { ...term("t137", "lead-po-inbox", "t28", { role: "leader" }), title },
@@ -109,7 +109,7 @@ test("taskPlan: 리더 머리줄은 터미널 제목 → 기억한 이름 → hc
   assert.equal(head(withTitle(""), {}), "po inbox");
 });
 
-test("paneless: 터미널 제목 없는 리더 행은 기억한 이름으로 '리더 · ' 를 붙여 보인다", () => {
+test("paneless: 터미널 제목 없는 워커 행은 기억한 이름으로 '리더 · ' 를 붙여 보인다", () => {
   const all3 = [term("t28", "po", null, { role: "po" }), term("t137", "lead-po-inbox", "t28", { role: "leader" })];
   const real = [agent("t28", 1, "tab1", "PO · repo")];
   assert.equal(paneless(real, all3, new Map(), { "lead-po-inbox": "기억한 이름" })[0].title, "리더 · 기억한 이름");
@@ -199,7 +199,7 @@ test("acctLabel: label --info 답의 이름만 쓰고, 모르면 null이다", ()
   assert.equal(acctLabel("broken"), null);
 });
 
-test("acctWanted: PO·리더·팀원 터미널만 태그를 받고, 일반 셸·꺼진 터미널·다른 기계의 터미널은 받지 않는다", () => {
+test("acctWanted: PO·워커·팀원 터미널만 태그를 받고, 일반 셸·꺼진 터미널·다른 기계의 터미널은 받지 않는다", () => {
   assert.equal(acctWanted(all[0]), true, "PO");
   assert.equal(acctWanted(all[1]), true, "leader");
   assert.equal(acctWanted(all[2]), true, "team member by name");

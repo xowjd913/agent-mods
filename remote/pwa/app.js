@@ -220,7 +220,7 @@ function derive(d = A) {
   }
   for (const name of Object.keys(d.meta.roster ?? {})) leader(name);
   // #329 like the desk (waitAnswered): a later line of the person to that leader closes its wait (확인 완료, a choice, any chat line;
-  // from this phone, the desk, or handed over by the 중재자). A failed send is no answer. A newer report waits again.
+  // from this phone, the desk, or handed over by the 코디네이터). A failed send is no answer. A newer report waits again.
   const toAt = new Map(), mark = (n, at) => { if (n && at > (toAt.get(n) ?? 0)) toAt.set(n, at); };
   for (const m of d.mine) if (!m.failed && m.status?.startsWith("전달")) mark(m.key.startsWith("ag:") ? m.key.slice(3) : m.to?.direct ? m.to.agent : "", m.at);
   for (const x of d.deskmine ?? []) if (x.status === "sent") mark(x.to, x.ms);
@@ -235,8 +235,8 @@ function derive(d = A) {
     // a reply to a leader's <hc> goes to that leader's thread when it is a leader of this desktop (a bare terminal id stays in the channel)
     for (const [say, from] of p.hcFrom) if (leaders.get(from)?.recs.length) { (hcSays.get(from) ?? hcSays.set(from, []).get(from)).push(say); placed.add(say); hcPlaced.add(say); }
   }
-  // #324 every 중재자 bubble in the channel (not one shown in a leader's thread) can start a thread, answers to the person's lines too.
-  // #324 the 중재자 bubble threads: which `me` lines are replies in a bubble's thread (by their context line), per hub
+  // #324 every 코디네이터 bubble in the channel (not one shown in a leader's thread) can start a thread, answers to the person's lines too.
+  // #324 the 코디네이터 bubble threads: which `me` lines are replies in a bubble's thread (by their context line), per hub
   const pthOf = new Map(), pthBy = new Map();
   for (const hub of hubs.values()) { const t = poThreads(hub, hcPlaced); for (const [k, v] of t.of) pthOf.set(k, v); for (const [k, v] of t.byRoot) pthBy.set(k, v); }
   const lastFwd = new Map(); // #329 per hub and leader, the newest hand-over: the desk shows one thread row per leader, so the chip sits there only
@@ -353,18 +353,18 @@ function detailSheet(D) {
   const v = S.view, { sh, item } = sheet();
   if (v.type === "chan" || v.type === "pthread") {
     const c = D.channels.get(v.id);
-    sh.append(h("div", "shead", `# ${c?.name ?? v.id}`), h("div", "cinfo", h("p", "", `리더 ${c?.leaders.size ?? 0}명 · 중재자와 리더 대화`), h("p", "", "알림 받을 범위")));
+    sh.append(h("div", "shead", `# ${c?.name ?? v.id}`), h("div", "cinfo", h("p", "", `워커 ${c?.leaders.size ?? 0}명 · 코디네이터와 워커 대화`), h("p", "", "알림 받을 범위")));
     sh.append(...levelItems(item, "channel", v.id));
     if (c && !c.guess) sh.append(...chanActs(c));
   } else if (v.type === "lead") {
     const L = D.leaders.get(v.name), con = L?.chan && levelOf("channel", L.chan);
-    sh.append(h("div", "shead", short(v.name)), h("div", "cinfo", h("p", "", L?.chan ? `# ${D.channels.get(L.chan)?.name ?? L.chan} 채널의 리더` : "채널 밖 리더"),
-      con === "off" ? h("p", "", "채널 알림이 꺼져 있어 이 리더도 알리지 않습니다") : con === "all" ? h("p", "", "채널이 모든 메시지를 알려 이 리더도 모두 알립니다") : null,
+    sh.append(h("div", "shead", short(v.name)), h("div", "cinfo", h("p", "", L?.chan ? `# ${D.channels.get(L.chan)?.name ?? L.chan} 채널의 워커` : "채널 밖 워커"),
+      con === "off" ? h("p", "", "채널 알림이 꺼져 있어 이 워커도 알리지 않습니다") : con === "all" ? h("p", "", "채널이 모든 메시지를 알려 이 워커도 모두 알립니다") : null,
       h("p", "", "알림 받을 범위")));
     sh.append(...levelItems(item, "lead", v.name));
   }
 }
-// ---- #324 desk actions from the phone: 채널 추가 / 편집 / 보관 / 삭제, 중재자 켜기 / 새로 시작, Claude 새로 시작, 원격 연결 켜기 ----------------------
+// ---- #324 desk actions from the phone: 채널 추가 / 편집 / 보관 / 삭제, 코디네이터 켜기 / 새로 시작, Claude 새로 시작, 원격 연결 켜기 ----------------------
 // Only the desk can run them: the bridge writes the request for the desk ({t:"act"}, answered {t:"actack"} with its id) and the desk's answer comes back
 // in {t:"deskact"}; this phone shows the answers to its own requests as a toast.
 function deskAct(kind, fields, what) {
@@ -380,10 +380,10 @@ function chanActs(c) {
   return [
     h("div", "sgroup", "채널 관리"),
     item("✏️ 이름·설명 바꾸기", () => chanEdit(c)),
-    live ? null : item("▶️ 중재자 켜기", ask(`#${c.name}에 중재자를 켤까요? 데스크톱에 새 터미널이 열립니다`, () => deskAct("med-on", { ch: c.id }, "중재자 켜기"))),
-    live ? item("🔄 중재자 새로 시작", ask("중재자를 새로 시작할까요? (/clear 후 다시 시작합니다. 리더는 그대로입니다)", () => deskAct("med-restart", { ch: c.id }, "중재자 새로 시작"))) : null,
-    item("♻️ Claude 새로 시작", ask("중재자 터미널의 Claude를 끄고 새로 시작할까요?", () => deskAct("claude-restart", { ch: c.id }, "Claude 새로 시작"))),
-    live ? item("📡 원격 연결 켜기", ask("중재자에 Remote Control을 켤까요?", () => deskAct("remote-on", { ch: c.id }, "원격 연결 켜기"))) : null,
+    live ? null : item("▶️ 코디네이터 켜기", ask(`#${c.name}에 코디네이터를 켤까요? 데스크톱에 새 터미널이 열립니다`, () => deskAct("med-on", { ch: c.id }, "코디네이터 켜기"))),
+    live ? item("🔄 코디네이터 새로 시작", ask("코디네이터를 새로 시작할까요? (/clear 후 다시 시작합니다. 워커는 그대로입니다)", () => deskAct("med-restart", { ch: c.id }, "코디네이터 새로 시작"))) : null,
+    item("♻️ Claude 새로 시작", ask("코디네이터 터미널의 Claude를 끄고 새로 시작할까요?", () => deskAct("claude-restart", { ch: c.id }, "Claude 새로 시작"))),
+    live ? item("📡 원격 연결 켜기", ask("코디네이터에 Remote Control을 켤까요?", () => deskAct("remote-on", { ch: c.id }, "원격 연결 켜기"))) : null,
     arch ? item("📤 보관에서 꺼내기", () => deskAct("ch-arch", { ch: c.id, on: false }, "채널 꺼내기"))
       : live ? null : item("📦 채널 보관", ask(`#${c.name}을 보관할까요?`, () => deskAct("ch-arch", { ch: c.id, on: true }, "채널 보관"))),
     live ? null : item("🗑 채널 지우기", ask(`#${c.name} 채널을 지울까요? 대화 기록은 지우지 않습니다`, () => deskAct("ch-del", { ch: c.id }, "채널 지우기")), "bad"),
@@ -404,7 +404,7 @@ function chanForm(title, init, onOk) {
     const chips = h("div", "chips");
     const draw = () => { chips.replaceChildren(...[{ id: "", name: "스페이스 없음" }, ...(A.spaces ?? [])].map((x) => { const b = h("button", "chip" + (x.id === space ? " on" : ""), x.name); b.type = "button"; b.onclick = () => { space = x.id; draw(); }; return b; })); };
     draw();
-    sh.append(h("label", "flab", "스페이스"), chips, h("p", "fnote", "채널은 이름과 스페이스만 기록합니다. 중재자는 채널을 연 뒤 ‘중재자 켜기’로 켭니다."));
+    sh.append(h("label", "flab", "스페이스"), chips, h("p", "fnote", "채널은 이름과 스페이스만 기록합니다. 코디네이터는 채널을 연 뒤 ‘코디네이터 켜기’로 켭니다."));
   }
   const ok = h("button", "item prim", init.edit ? "저장" : "만들기");
   ok.onclick = () => { const n = name.value.trim(); if (!n) { name.focus(); return; } sh.closest(".sheet-bg")?.remove(); onOk({ name: n, desc: desc ? desc.value : "", space }); };
@@ -455,7 +455,7 @@ function spaceFolderForm() {
   draw();
   const closeRow = h("label", "fnote", close, " 옮긴 뒤 예전 스페이스 닫기 (에이전트가 일하지 않을 때만)");
   sh.append(h("div", "shead", "스페이스 폴더 바꾸기"), h("label", "flab", "스페이스"), spChips, cur, h("label", "flab", "새 작업 폴더 (데스크톱 경로)"), box, ...(chips ? [chips] : []), closeRow, busy,
-    h("p", "fnote", "폴더는 만든 뒤 바꿀 수 없어, 새 폴더에 같은 이름의 스페이스를 만들고 채널을 그리로 옮깁니다. 중재자는 새 스페이스에서 다시 켜야 합니다."));
+    h("p", "fnote", "폴더는 만든 뒤 바꿀 수 없어, 새 폴더에 같은 이름의 스페이스를 만들고 채널을 그리로 옮깁니다. 코디네이터는 새 스페이스에서 다시 켜야 합니다."));
   const ok = h("button", "item prim", "바꾸기");
   ok.onclick = () => {
     const f = box.value.trim();
@@ -486,8 +486,8 @@ function unreadAll(d, D) {
 
 // ---- rendering pieces -------------------------------------------------------------------------------------------------------
 function avatar(name, cls = "") {
-  const a = h("span", "av " + cls, name === "중재자" ? "◆" : (short(name).match(/[A-Za-z0-9가-힣]/)?.[0] ?? "?").toUpperCase());
-  a.style.setProperty("--h", name === "중재자" ? 262 : hue(name));
+  const a = h("span", "av " + cls, name === "코디네이터" ? "◆" : (short(name).match(/[A-Za-z0-9가-힣]/)?.[0] ?? "?").toUpperCase());
+  a.style.setProperty("--h", name === "코디네이터" ? 262 : hue(name));
   return a;
 }
 const dot = (status) => h("span", `dot ${status || "off"}`);
@@ -553,7 +553,7 @@ async function copyText(t, btn) {
   } catch { toast("복사하지 못했습니다"); }
 }
 // Blocks: ``` fences (with a 복사 button), # headings, - / 1. bullets, paragraphs. The desk's attachment lines become chips.
-// at: a chat line (the 중재자's or the person's words), where "@lead-x" becomes a pill.
+// at: a chat line (the 코디네이터's or the person's words), where "@lead-x" becomes a pill.
 function md(text, { at = false } = {}) {
   const box = h("div", "md"), chips = [];
   const lines = String(text ?? "").split("\n");
@@ -657,7 +657,7 @@ function openImage(name) {
   timer = setTimeout(() => done({ ok: false, msg: "데스크톱이 답하지 않았습니다" }), 60000);
   post(d, { t: "img", id, name }).catch(() => done({ ok: false, msg: "연결이 끊겼습니다" }));
 }
-// #289 터미널 보기: the last lines of the 중재자's or a leader's terminal; 다시 읽기 reads again.
+// #289 터미널 보기: the last lines of the 코디네이터's or a leader's terminal; 다시 읽기 reads again.
 // 터미널 쓰기 under it: text sent with Enter (hc cannot type without it) and a key bar. The bridge answers with the screen read again.
 const TWRITE_WAIT_MS = 70000; // a text send waits while the person drafts at the desk (up to about 60 s)
 function openScreen(target, title) {
@@ -766,7 +766,7 @@ function options(body) {
   return groups.filter((x) => x.opts.length >= 2);
 }
 const PICKS = new WeakMap(); // decision record -> Map(group index -> picked option)
-// 중재자 추천 (#157): the option the mediator recommends in its own lines after the report, like the desk. Its lines are the says of the leader's
+// 코디네이터 추천 (#157): the option the mediator recommends in its own lines after the report, like the desk. Its lines are the says of the leader's
 // channel hub (one the person's message in that turn was handed to this leader is "about" it) and its replies to this leader's <hc> lines.
 // A line about no leader counts only when this is the channel's only open decision. -> 1..3 | 0
 function mediatorPick(D, L, r, nums) {
@@ -789,7 +789,7 @@ function decisionBox(L, r, again = false, D = derive()) {
     const re = h("button", "linkish", "다시 답하기");
     re.onclick = () => box.replaceWith(decisionBox(L, r, true, D));
     box.classList.add("done");
-    box.append(h("div", "hint", `답을 보냈습니다: “${oneLine(sent.text || "첨부", 40)}” · 리더가 받으면 닫힙니다`), re);
+    box.append(h("div", "hint", `답을 보냈습니다: “${oneLine(sent.text || "첨부", 40)}” · 워커가 받으면 닫힙니다`), re);
     return box;
   }
   if (r.kind === "verify") {
@@ -811,7 +811,7 @@ function decisionBox(L, r, again = false, D = derive()) {
     } else box.append(h("div", "hint", "아래 입력창에 답을 적어 보내세요"));
     return box;
   }
-  // 중재자 추천: only for one group of "N안" options (1..3), the desk's decisionOptions shape
+  // 코디네이터 추천: only for one group of "N안" options (1..3), the desk's decisionOptions shape
   const nums = groups.length === 1 && groups[0].opts.every((o) => /^[1-3]안$/.test(o.id)) ? groups[0].opts.map((o) => Number(o.id[0])) : [];
   const poPick = nums.length >= 2 ? mediatorPick(D, L, r, nums) : 0;
   // the picks live outside the box: the screen is rebuilt when something new comes in (live status every few seconds)
@@ -823,7 +823,7 @@ function decisionBox(L, r, again = false, D = derive()) {
     const row = h("div", "opts");
     if (g.mark) row.append(h("span", "mark", g.mark));
     for (const o of g.opts) {
-      const po = poPick && o.id === `${poPick}안` ? h("span", "potag", "중재자 추천") : null;
+      const po = poPick && o.id === `${poPick}안` ? h("span", "potag", "코디네이터 추천") : null;
       const b = h("button", "opt" + (o.rec ? " rec" : "") + (pick.get(g) === o.id ? " on" : ""), h("b", "", o.id), h("span", "", o.text), po);
       b.onclick = () => {
         pick.set(g, o.id); kept.set(gi, o.id);
@@ -991,7 +991,7 @@ function pickSheet(key, text, more = []) {
 async function pressEnter(m) {
   const d = A;
   if (!(d.linked && d.desk)) { toast("데스크톱이 연결돼 있지 않습니다"); return; }
-  const dst = m.to?.hub !== undefined || m.key?.startsWith("ch:") ? "중재자" : "리더";
+  const dst = m.to?.hub !== undefined || m.key?.startsWith("ch:") ? "코디네이터" : "워커";
   if (!confirm(`${dst}의 입력창에 보낸 글이 아직 있는지 확인한 뒤 Enter만 누릅니다(질문 중이면 누르지 않습니다). 누를까요?`)) return;
   const id = randomId(6);
   try {
@@ -1008,24 +1008,24 @@ function workRows(D, actors, { lead = "" } = {}) {
   for (const a of actors) {
     const t = live[a], what = workLabel(t);
     if (!what) continue;
-    const who = a.startsWith("po:") ? "중재자" : a, step = t.s === "working" || t.s === "blocked" ? stepLine(t.m) || subLine(t) : "";
-    // #289 멈추기: like the desk, for a channel's 중재자 while it works; #324: and for a leader in its own conversation (the desk's leader thread)
+    const who = a.startsWith("po:") ? "코디네이터" : a, step = t.s === "working" || t.s === "blocked" ? stepLine(t.m) || subLine(t) : "";
+    // #289 멈추기: like the desk, for a channel's 코디네이터 while it works; #324: and for a leader in its own conversation (the desk's leader thread)
     let stop = null;
     if (t.s === "working" && (a.startsWith("po:") || (lead && a === lead))) {
       stop = h("button", "stopbtn", "■ 멈추기"); stop.type = "button";
       stop.onclick = () => stopTerm(a.startsWith("po:") ? { hub: a.slice(3) } : { agent: a });
     }
     rows.push(h("div", `working${what === "승인 대기" ? " ask" : ""}`, avatar(who, "sm"), h("div", "col",
-      h("div", "wl", h("b", "", who === "중재자" ? who : short(who)), h("span", "", what), h("span", "dots", h("i"), h("i"), h("i"))),
+      h("div", "wl", h("b", "", who === "코디네이터" ? who : short(who)), h("span", "", what), h("span", "dots", h("i"), h("i"), h("i"))),
       step ? h("div", "step", step) : null), stop));
   }
   return rows.length ? h("div", "workbox", ...rows) : null;
 }
-// #289 멈추기 (the desk's stopPo): one Esc to the channel's 중재자 (or #324 a leader: {agent}), which the bridge sends only while it still works. Asked first.
+// #289 멈추기 (the desk's stopPo): one Esc to the channel's 코디네이터 (or #324 a leader: {agent}), which the bridge sends only while it still works. Asked first.
 async function stopTerm(to) {
   const d = A;
   if (!(d.linked && d.desk)) { toast("데스크톱이 연결돼 있지 않습니다"); return; }
-  if (!confirm(`${to.agent ? `${short(to.agent)} 리더` : "중재자"}의 지금 작업을 멈출까요? (터미널에서 Esc를 누르는 것과 같습니다)`)) return;
+  if (!confirm(`${to.agent ? `${short(to.agent)} 워커` : "코디네이터"}의 지금 작업을 멈출까요? (터미널에서 Esc를 누르는 것과 같습니다)`)) return;
   const id = randomId(6);
   try {
     const r = await request(d, { t: "stop", id, ...to }, "stopack", id, 20000);
@@ -1065,10 +1065,10 @@ function header(D) {
     t.textContent = `# ${c?.name ?? v.id}`;
     if (mutedChan(v.id)) t.append(" ", muteMark());
     const n = [...(c?.leaders ?? [])].filter((x) => statusOf(x) === "working").length, hubW = c ? workLabel(A.live?.[`po:${c.hub}`]) : "";
-    sub.append(`리더 ${c?.leaders.size ?? 0}명${n ? ` · ${n}명 작업 중` : ""}${hubW ? ` · 중재자 ${hubW}` : ""}`);
+    sub.append(`워커 ${c?.leaders.size ?? 0}명${n ? ` · ${n}명 작업 중` : ""}${hubW ? ` · 코디네이터 ${hubW}` : ""}`);
   } else if (v.type === "pthread") { // #324
     t.textContent = "스레드";
-    sub.append(`# ${D.channels.get(v.id)?.name ?? v.id} · 중재자`);
+    sub.append(`# ${D.channels.get(v.id)?.name ?? v.id} · 코디네이터`);
   } else if (v.type === "sched") { // #324
     t.textContent = sched.title(v);
     sub.append(sched.sub(v));
@@ -1082,7 +1082,7 @@ function header(D) {
   if (!tab && v.type !== "sched") { t.setAttribute("role", "button"); t.tabIndex = 0; t.setAttribute("aria-label", "자세히 · 알림 설정"); }
 }
 
-// #289 home, laid out like a team-chat app's mobile home: shortcut cards, then folding one-line sections (답 기다림, 채널, 개별 리더).
+// #289 home, laid out like a team-chat app's mobile home: shortcut cards, then folding one-line sections (답 기다림, 채널, 개별 워커).
 const CARD_ICON = { wait: "⏳", unread: "●", draft: "✎" };
 const draftKeys = (d = A) => Object.keys(d.draft).filter((k) => String(d.draft[k] ?? "").trim());
 // #327 "✏️ 작성 중" like the desk: unsent text waits in that leader's thread or channel box (a channel also counts its leaders' threads)
@@ -1169,7 +1169,7 @@ function homeView(D) {
   }), waiting.length, "warn"));
   const { now: loose, past } = pastSplit([...D.leaders.values()].filter((L) => !L.chan));
   if (loose.length || past.length) {
-    const [hd, list] = section("lead", "개별 리더", loose.map(miniLeader));
+    const [hd, list] = section("lead", "개별 워커", loose.map(miniLeader));
     box.append(hd, list);
     if (past.length && !A.fold.lead) {
       box.append(pastToggle("home", past.length));
@@ -1234,19 +1234,19 @@ function deskSheet() {
   }
   sh.append(item(h("span", "drow add", h("span", "plus", "＋"), h("span", "nm", "데스크톱 추가")), addSheet));
 }
-// 리더 tab: every leader of this desktop, newest first; the closed ones under 지난 스레드.
+// 워커 tab: every leader of this desktop, newest first; the closed ones under 지난 스레드.
 function leadersView(D) {
   const box = h("div", "home");
   const { now, past } = pastSplit([...D.leaders.values()]);
-  if (!now.length && !past.length) { box.append(h("div", "empty", h("div", "big", "🧑‍💻"), "아직 리더가 없습니다")); return box; }
-  box.append(h("div", "sec", `리더 ${now.length}명`), h("div", "list", ...now.map(leaderRow)));
+  if (!now.length && !past.length) { box.append(h("div", "empty", h("div", "big", "🧑‍💻"), "아직 워커가 없습니다")); return box; }
+  box.append(h("div", "sec", `워커 ${now.length}명`), h("div", "list", ...now.map(leaderRow)));
   if (past.length) {
     box.append(pastToggle("leaders", past.length));
     if (PAST.has("leaders")) box.append(h("div", "list past", ...past.map(leaderRow)));
   }
   return box;
 }
-// 활동 tab: the leaders' reports and the 중재자's lines, newest first, under filter chips.
+// 활동 tab: the leaders' reports and the 코디네이터's lines, newest first, under filter chips.
 const ACT_MAX = 100;
 function activityItems(D) {
   const out = [];
@@ -1274,9 +1274,9 @@ function activityView(D) {
   if (!list.length) { box.append(h("div", "empty", S.act === "all" ? "아직 활동이 없습니다" : "이 조건에 맞는 활동이 없습니다")); return box; }
   box.append(h("div", "list", ...list.map((x) => {
     const where = x.po ? x.c.name : D.channels.get(x.chan)?.name;
-    const row = h("button", "arow" + (x.unread ? " unread" : ""), x.po ? avatar("중재자", "sm") : h("span", "avw", avatar(x.name, "sm"), ldot(x.name)),
+    const row = h("button", "arow" + (x.unread ? " unread" : ""), x.po ? avatar("코디네이터", "sm") : h("span", "avw", avatar(x.name, "sm"), ldot(x.name)),
       h("div", "col",
-        h("div", "top", h("b", "", x.po ? "중재자" : short(x.name)), pill(x.kind), x.open ? h("span", "pill orange", "답 기다림") : null, h("time", "", ago(x.at))),
+        h("div", "top", h("b", "", x.po ? "코디네이터" : short(x.name)), pill(x.kind), x.open ? h("span", "pill orange", "답 기다림") : null, h("time", "", ago(x.at))),
         h("div", "pre", oneLine(stripAttach(x.r.body) || x.r.title, 140)),
         where ? h("div", "where", `# ${where}`) : null),
       x.unread ? h("span", "udot") : null);
@@ -1307,7 +1307,7 @@ function mentionList(D) {
   const replies = new Map([...D.leaders].map(([n, L]) => [n, L.recs.filter((r) => !isNote(r))]));
   const seen = new Map([...D.leaders.keys()].map((n) => [n, seenAt(`ag:${n}`)]));
   const rows = mentionRows(mentionItems(D), replies, A.meta.roster ?? {}, seen, ACT_MAX);
-  if (!rows.length) return h("div", "empty", "아직 @리더로 보낸 글이 없습니다");
+  if (!rows.length) return h("div", "empty", "아직 @워커로 보낸 글이 없습니다");
   return h("div", "list", ...rows.map((x) => {
     const [cls, word] = x.state === "sending" ? ["gray", x.status || "보내는 중"] : MENTION_STATE[x.state] ?? [];
     const st = STATUS[statusOf(x.to)];
@@ -1331,7 +1331,7 @@ function searchItems(D) {
     out.push({ at: r.at, text: `${r.title ?? ""}\n${stripAttach(r.body)}`, who: short(L.name), av: L.name, kind: r.kind, v: { type: "lead", name: L.name } });
   }
   for (const c of D.channels.values()) for (const r of D.hubs.get(c.hub) ?? []) if ((r.kind === "me" && !r.hc) || r.kind === "say") {
-    out.push({ at: r.at, text: stripAttach(r.body), who: r.kind === "me" ? "나" : "중재자", av: r.kind === "me" ? "" : "중재자", where: c.name, v: { type: "chan", id: c.id } });
+    out.push({ at: r.at, text: stripAttach(r.body), who: r.kind === "me" ? "나" : "코디네이터", av: r.kind === "me" ? "" : "코디네이터", where: c.name, v: { type: "chan", id: c.id } });
   }
   for (const m of A.mine) {
     if (m.key.startsWith("ch:") && mineMatched(D, m)) continue;
@@ -1381,7 +1381,7 @@ function srvItems(D, list) {
     if (x.file === "po") {
       const hub = x.agent.slice(3), c = [...D.channels.values()].find((y) => y.hub === hub);
       if (!c) continue;
-      out.push({ at: x.at, text: x.snip, who: x.kind === "me" ? "나" : "중재자", av: x.kind === "me" ? "" : "중재자", where: c.name, v: { type: "chan", id: c.id } });
+      out.push({ at: x.at, text: x.snip, who: x.kind === "me" ? "나" : "코디네이터", av: x.kind === "me" ? "" : "코디네이터", where: c.name, v: { type: "chan", id: c.id } });
     } else out.push({ at: x.at, text: x.snip, who: short(x.agent), av: x.agent, kind: x.kind, v: { type: "lead", name: x.agent } });
   }
   return out;
@@ -1389,7 +1389,7 @@ function srvItems(D, list) {
 function fillSearch(res, D) {
   const q = S.q.trim();
   const online = A.linked && A.desk;
-  if (!q) { res.replaceChildren(h("div", "empty", "리더 보고와 채널 대화에서 찾습니다", h("div", "hint", online ? "데스크톱의 기록 전체에서 찾습니다" : "데스크톱이 연결돼 있지 않아 이 폰에 받아 둔 기록만 검색됩니다"))); return; }
+  if (!q) { res.replaceChildren(h("div", "empty", "워커 보고와 채널 대화에서 찾습니다", h("div", "hint", online ? "데스크톱의 기록 전체에서 찾습니다" : "데스크톱이 연결돼 있지 않아 이 폰에 받아 둔 기록만 검색됩니다"))); return; }
   const local = searchHits(searchItems(D), q, SEARCH_MAX);
   let hits = local, note = online ? "" : "오프라인: 이 폰에 받아 둔 기록만 검색했습니다", more = hits.length === SEARCH_MAX;
   if (online && q.length <= 100) {
@@ -1418,10 +1418,10 @@ function composeSheet() {
   const chans = [...D.channels.values()].filter((c) => !c.guess || c.last).sort((a, b) => (b.last?.at ?? 0) - (a.last?.at ?? 0));
   for (const c of chans) sh.append(item(h("span", "drow", h("span", "ch", "#"), h("span", "nm", c.name)), () => open({ type: "chan", id: c.id })));
   const { now } = pastSplit([...D.leaders.values()]);
-  if (now.length) sh.append(h("div", "shead", "리더에게 직접"));
+  if (now.length) sh.append(h("div", "shead", "워커에게 직접"));
   for (const L of now) sh.append(item(h("span", "drow", avatar(L.name, "xs"), h("span", "nm", short(L.name)),
     L.chan ? h("span", "st", `# ${D.channels.get(L.chan)?.name ?? L.chan}`) : null), () => open({ type: "lead", name: L.name })));
-  if (!chans.length && !now.length) sh.append(h("div", "cinfo", h("p", "", "아직 보낼 곳이 없습니다. 데스크톱에서 채널이나 리더가 생기면 여기에 나타납니다.")));
+  if (!chans.length && !now.length) sh.append(h("div", "cinfo", h("p", "", "아직 보낼 곳이 없습니다. 데스크톱에서 채널이나 워커가 생기면 여기에 나타납니다.")));
 }
 // 초안 card: the conversations with unsent text (kept in this phone's storage per desktop, cleared on send).
 function draftSheet(D) {
@@ -1446,7 +1446,7 @@ function leaderRow(L) {
 function chanView(D, id) {
   const c = D.channels.get(id);
   const hub = c ? D.hubs.get(c.hub) ?? [] : [];
-  const ctl = c ? ctlBar({ hub: c.hub }, "중재자 터미널") : null, box = h("div", "conv");
+  const ctl = c ? ctlBar({ hub: c.hub }, "코디네이터 터미널") : null, box = h("div", "conv");
   // this channel's leaders, like the desk's member strip
   const { now: ls, past } = pastSplit([...(c?.leaders ?? [])].map((n) => D.leaders.get(n)).filter(Boolean));
   const chip = (L, cls = "") => {
@@ -1465,17 +1465,17 @@ function chanView(D, id) {
   for (const r of hub) if (r.pid && (r.kind === "fwd" || r.kind === "img")) (byPid.get(r.pid) ?? byPid.set(r.pid, []).get(r.pid)).push(r);
   const items = [], usedPid = new Set();
   for (const r of hub) {
-    if (r.kind === "me" && !r.hc && D.pthOf.has(r)) { usedPid.add(r.pid); continue; } // #324 a reply in a 중재자 bubble's thread shows in that thread
+    if (r.kind === "me" && !r.hc && D.pthOf.has(r)) { usedPid.add(r.pid); continue; } // #324 a reply in a 코디네이터 bubble's thread shows in that thread
     if (r.kind === "me" && !r.hc) {
       const att = byPid.get(r.pid) ?? []; usedPid.add(r.pid);
       const rep = D.ans.get(r) ?? [];
       items.push({ at: r.at, by: rep.length ? "po" : "me", node: (hd) => {
         const row = mineRow({ text: r.body, at: r.at, rx: r.rx }, hd, rxRow(D, r)), ex = threadChips(att, D);
         if (!ex && !rep.length) return row;
-        // the 중재자's answer right under the line it answers, before any later message (the desk puts it in that line's thread)
-        return h("div", "grp", row, ...rep.flatMap((s, i) => [msgRow({ who: "중재자", label: "중재자", at: s.at, body: s.body, rk: rxKeyOf(s), rxEl: rxRow(D, s, rxKeyOf(s), true) }, i === 0), poThreadChip(D, id, s)]), ex);
+        // the 코디네이터's answer right under the line it answers, before any later message (the desk puts it in that line's thread)
+        return h("div", "grp", row, ...rep.flatMap((s, i) => [msgRow({ who: "코디네이터", label: "코디네이터", at: s.at, body: s.body, rk: rxKeyOf(s), rxEl: rxRow(D, s, rxKeyOf(s), true) }, i === 0), poThreadChip(D, id, s)]), ex);
       } });
-    } else if (r.kind === "say" && !D.placed.has(r)) items.push({ at: r.at, by: "po", node: (hd) => h("div", "grp", msgRow({ who: "중재자", label: "중재자", at: r.at, body: r.body, rk: rxKeyOf(r), rxEl: rxRow(D, r, rxKeyOf(r), true) }, hd), poThreadChip(D, id, r)) });
+    } else if (r.kind === "say" && !D.placed.has(r)) items.push({ at: r.at, by: "po", node: (hd) => h("div", "grp", msgRow({ who: "코디네이터", label: "코디네이터", at: r.at, body: r.body, rk: rxKeyOf(r), rxEl: rxRow(D, r, rxKeyOf(r), true) }, hd), poThreadChip(D, id, r)) });
   }
   for (const [pid, att] of byPid) if (!usedPid.has(pid)) items.push({ at: att[0].at, node: () => threadChips(att, D) ?? h("span") });
   // what this phone sent that the hub has not written back yet
@@ -1486,14 +1486,14 @@ function chanView(D, id) {
   if (!items.length) tl.append(h("div", "empty", "이 채널의 대화가 아직 없습니다"));
   if (c) box.append(olderRow(`ch:${id}`, { hub: c.hub }, hub[0]?.at));
   box.append(tl);
-  // #289: the blocked 중재자's question, answered from here (the desk's promptPanel)
+  // #289: the blocked 코디네이터's question, answered from here (the desk's promptPanel)
   if (c && A.live?.[`po:${c.hub}`]?.s === "blocked") box.append(promptPanel(c.hub));
   else if (c && PROMPT?.hub === c.hub) PROMPT = null; // the next question is read afresh
   const wk = workRows(D, c ? [`po:${c.hub}`, ...c.leaders] : []);
   if (wk) box.append(wk);
   return box;
 }
-// #324 under a 중재자 bubble that answers none of the person's lines: 스레드로 답하기, or how many replies its thread has (the desk's #322)
+// #324 under a 코디네이터 bubble that answers none of the person's lines: 스레드로 답하기, or how many replies its thread has (the desk's #322)
 function poThreadChip(D, id, r) {
   const rid = poRootId(r), mine = A.mine.filter((m) => m.key === `ch:${id}` && m.thread === rid && !mineMatched(D, m));
   const n = (D.pthBy.get(r)?.length ?? 0) + mine.length;
@@ -1501,7 +1501,7 @@ function poThreadChip(D, id, r) {
   b.onclick = () => go({ type: "pthread", id, root: rid });
   return h("div", "threads", b);
 }
-// #324 one 중재자 bubble's thread: the bubble, the person's replies in it (context line hidden) with the 중재자's answers, and what this phone sent
+// #324 one 코디네이터 bubble's thread: the bubble, the person's replies in it (context line hidden) with the 코디네이터's answers, and what this phone sent
 // that the hub has not written back yet. The composer under it sends thread replies (the bridge adds the context line).
 function poRootOf(D, v) {
   const c = D.channels.get(v.id);
@@ -1509,7 +1509,7 @@ function poRootOf(D, v) {
 }
 function pthreadView(D, v) {
   const root = poRootOf(D, v), items = [];
-  const say = (s, hd) => msgRow({ who: "중재자", label: "중재자", at: s.at, body: s.body, rk: rxKeyOf(s), rxEl: rxRow(D, s, rxKeyOf(s), true) }, hd);
+  const say = (s, hd) => msgRow({ who: "코디네이터", label: "코디네이터", at: s.at, body: s.body, rk: rxKeyOf(s), rxEl: rxRow(D, s, rxKeyOf(s), true) }, hd);
   if (root) items.push({ at: root.at, by: "po", node: (hd) => say(root, hd) });
   const hub = D.hubs.get(D.channels.get(v.id)?.hub) ?? [];
   for (const r of (root && D.pthBy.get(root)) ?? []) {
@@ -1563,7 +1563,7 @@ async function loadOlder(d, vk, target, oldest) {
   } catch (e) { toast(`이전 기록을 받지 못했습니다: ${e.message}`); }
   st.busy = false; touch(d);
 }
-// #289: the blocked 중재자's question panel. PROMPT = {d, hub, busy, p (cleanPrompt)}: read once when the 중재자 becomes blocked, again on 다시 읽기
+// #289: the blocked 코디네이터's question panel. PROMPT = {d, hub, busy, p (cleanPrompt)}: read once when the 코디네이터 becomes blocked, again on 다시 읽기
 // and after a key. The keys are sent with the signature of the question they were built from; the desk refuses them on any other screen.
 let PROMPT = null;
 function loadPrompt(hub) {
@@ -1578,7 +1578,7 @@ function loadPrompt(hub) {
 async function pressPrompt(hub, key) {
   const d = A, P = PROMPT;
   if (!P || P.hub !== hub || P.busy) return;
-  if (!P.p?.ok || !P.p.sig) { toast(`중재자의 화면을 읽지 못해 처음 본 질문이 없어 ${key}를 누르지 않았습니다. 다시 읽기를 누르세요.`); return; }
+  if (!P.p?.ok || !P.p.sig) { toast(`코디네이터의 화면을 읽지 못해 처음 본 질문이 없어 ${key}를 누르지 않았습니다. 다시 읽기를 누르세요.`); return; }
   P.busy = true; touch(d);
   const id = randomId(6);
   let r;
@@ -1602,7 +1602,7 @@ function promptPanel(hub) {
   const again = h("button", "pk", P.busy ? "읽는 중…" : "다시 읽기"); again.type = "button"; again.disabled = P.busy;
   again.onclick = () => { loadPrompt(hub); touch(A); };
   return h("div", "pp",
-    h("div", "pp-t", "중재자가 질문 중입니다 — 화면 끝"),
+    h("div", "pp-t", "코디네이터가 질문 중입니다 — 화면 끝"),
     note ? h("div", "pp-n", note) : null,
     lines.length ? h("pre", "pp-l", lines.join("\n")) : null,
     h("div", "pp-k", ...opts.map((o) => { const b = key(o.key, optionText(o), o.on ? " on" : ""); b.title = o.label; return b; }),
@@ -1662,7 +1662,7 @@ function leadView(D, name) {
   for (const hub of D.hubs.values()) {
     const fw = new Set(hub.filter((r) => r.kind === "fwd" && r.to === name).map((r) => r.pid));
     if (fw.size) for (const r of hub) if (r.kind === "me" && !r.hc && fw.has(r.pid)) {
-      // #368 the desk's "Panel answer (…) for …" wrapper is how an answer reaches the 중재자, not what the person wrote: shown as their words only, and not at
+      // #368 the desk's "Panel answer (…) for …" wrapper is how an answer reaches the 코디네이터, not what the person wrote: shown as their words only, and not at
       // all when this phone (or the desk) already shows the same answer as its own bubble
       const a = answerParse(A.meta?.answerLine, stripPoCtx(r.body));
       if (a?.agent === name && ownAnswer(name, a.text, r.at)) continue;
@@ -1671,8 +1671,8 @@ function leadView(D, name) {
   }
   for (const m of A.mine.filter((x) => x.key === `ag:${name}`)) items.push({ at: m.at, by: "me", node: (hd) => mineRow(m, hd, rxRow(D, m)) });
   for (const x of A.deskmine.filter((y) => y.to === name)) { const m = deskMsgOf(A, x); items.push({ at: m.at, by: "me", node: (hd) => mineRow(m, hd, rxRow(D, m)) }); }
-  // what the 중재자 answered to this leader's messages (kept out of the channel, like the desk)
-  for (const s of D.hcSays.get(name) ?? []) items.push({ at: s.at, by: "po", node: (hd) => msgRow({ who: "중재자", label: "중재자", at: s.at, body: s.body, rk: rxKeyOf(s), rxEl: rxRow(D, s, rxKeyOf(s), true) }, hd) });
+  // what the 코디네이터 answered to this leader's messages (kept out of the channel, like the desk)
+  for (const s of D.hcSays.get(name) ?? []) items.push({ at: s.at, by: "po", node: (hd) => msgRow({ who: "코디네이터", label: "코디네이터", at: s.at, body: s.body, rk: rxKeyOf(s), rxEl: rxRow(D, s, rxKeyOf(s), true) }, hd) });
   const tl = h("div", "tl", ...timeline(foldItems(items)));
   if (!items.length) tl.append(h("div", "empty", "아직 보고가 없습니다"));
   return h("div", "conv", ctlBar({ agent: name }, `${short(name)} 터미널`), olderRow(`ag:${name}`, { agent: name }, L.recs[0]?.at), tl, workRows(D, [name], { lead: name }));
@@ -1891,7 +1891,7 @@ function render(jump = false, sent = false) {
     main.replaceChildren(v.type === "home" ? homeView(D) : v.type === "leaders" ? leadersView(D) : v.type === "activity" ? activityView(D)
       : v.type === "search" ? searchView(D) : v.type === "chan" ? chanView(D, v.id) : v.type === "pthread" ? pthreadView(D, v) : leadView(D, v.name));
     if (tabV) { if (j) main.scrollTop = 0; else main.scrollTop = prevTop; return; }
-    text.placeholder = v.type === "chan" ? `#${D.channels.get(v.id)?.name ?? v.id}에 메시지 · @로 리더에게` : v.type === "pthread" ? "스레드에 답하기" : "답장 보내기";
+    text.placeholder = v.type === "chan" ? `#${D.channels.get(v.id)?.name ?? v.id}에 메시지 · @로 워커에게` : v.type === "pthread" ? "스레드에 답하기" : "답장 보내기";
     if (v.type !== "chan") hideMention();
     grow(); renderTray(); updateSend();
     if (anchorNext !== null) { main.scrollTop = main.scrollHeight - anchorNext; anchorNext = null; } // 이전 기록 더 보기 (#289)
@@ -1933,7 +1933,7 @@ function knownLeaders(D = derive()) {
   return [...new Set([...(c?.leaders ?? []), ...Object.keys(A.meta.roster ?? {})])];
 }
 function hideMention() { const el = $("mention"); el.hidden = true; el.replaceChildren(); }
-// #324 the desk's "/" menu (#212): "/<query>" typed at the start of the box of a channel, a 중재자 thread or a leader's thread (the bridge sends a
+// #324 the desk's "/" menu (#212): "/<query>" typed at the start of the box of a channel, a 코디네이터 thread or a leader's thread (the bridge sends a
 // "/command" line to that terminal as typed, so it runs there) -> its commands, names that start
 // with the query first, then those that contain it. null when the box does not start with one.
 function slashAt(raw, cur) {
@@ -2025,17 +2025,17 @@ $("form").onsubmit = (e) => {
   if (v.type === "chan") {
     const tp = tplLine(text.value, knownLeaders());
     if (tp) { // #324 "@<template> <task>": the desk starts a leader of that template in this channel
-      if (S.files.length) { toast("템플릿으로 리더를 띄울 때는 첨부를 함께 보낼 수 없습니다"); return; }
+      if (S.files.length) { toast("템플릿으로 워커를 띄울 때는 첨부를 함께 보낼 수 없습니다"); return; }
       if (!tp.task) { toast("할 일을 함께 적어 주세요"); return; }
       if (!(A.linked && A.desk)) { toast("데스크톱이 연결돼 있지 않습니다"); return; }
-      hideMention(); deskAct("tpl", { ch: v.id, tpl: tp.name, task: tp.task }, `@${tp.name} 리더 띄우기`);
+      hideMention(); deskAct("tpl", { ch: v.id, tpl: tp.name, task: tp.task }, `@${tp.name} 워커 띄우기`);
       text.value = ""; grow(); updateSend(); setDraft(A, viewKey(v), "");
       return;
     }
     const hub = derive().channels.get(v.id)?.hub ?? v.id, at = mentionOf(text.value, knownLeaders());
-    if (at?.many) { toast("한 번에 한 리더에게만 보낼 수 있습니다. 리더를 하나만 부르세요."); return; }
+    if (at?.many) { toast("한 번에 한 워커에게만 보낼 수 있습니다. 워커를 하나만 부르세요."); return; }
     target = at ? { agent: at.agent, chan: hub, direct: true, key: `ch:${v.id}` } : { hub, key: `ch:${v.id}` };
-  } else if (v.type === "pthread") { // #324 a reply in a 중재자 bubble's thread: to the hub, with the bubble's text for the context line
+  } else if (v.type === "pthread") { // #324 a reply in a 코디네이터 bubble's thread: to the hub, with the bubble's text for the context line
     const D = derive(), root = poRootOf(D, v);
     if (!root) { toast("이 스레드의 원래 메시지를 찾지 못해 보낼 수 없습니다"); return; }
     target = { hub: D.channels.get(v.id)?.hub ?? v.id, key: `ch:${v.id}`, thread: v.root, quote: String(root.body ?? "").slice(0, QUOTE_MAX) };

@@ -30,7 +30,7 @@ test("#226 mentionPills: a pill survives the Markdown preparation of md() as an 
   assert.match(md, /`🤖 lead-x`/);
 });
 
-test("#226 source: 나 / 중재자 / a leader's say line pass through pills(); known = report logs + live agent terminals", () => {
+test("#226 source: 나 / 코디네이터 / a leader's say line pass through pills(); known = report logs + live agent terminals", () => {
   const row = MAIN.slice(MAIN.indexOf("  entryRow(t, e, v, cx) {"), MAIN.indexOf('    if (e.who === "fold") return this.foldRow'));
   assert.match(row, /const words = this\.pills\(bp\.text, v\);/);
   assert.match(row, /if \(e\.who === "po"\) \{\n      this\.pillV = v;[^\n]*\n[\s\S]*?this\.mdFolded\(id, e\.text, t\)/);

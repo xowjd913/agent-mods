@@ -1,5 +1,5 @@
 // node --test herdr/test/agent-launch.test.cjs
-// #224: 템플릿으로 리더를 띄우는 실행 도구(agent-launch.cjs). 순수 함수는 어디서나, hc를 부르는 시험은 가짜 hc(임시 폴더의 node 스크립트)로 한다. 진짜 hc와 진짜 홈은 쓰지 않는다.
+// #224: 템플릿으로 워커를 띄우는 실행 도구(agent-launch.cjs). 순수 함수는 어디서나, hc를 부르는 시험은 가짜 hc(임시 폴더의 node 스크립트)로 한다. 진짜 hc와 진짜 홈은 쓰지 않는다.
 require("./helpers/po-home.cjs");
 const test = require("node:test");
 const assert = require("node:assert/strict");

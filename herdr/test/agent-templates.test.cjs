@@ -258,10 +258,10 @@ const TPL = { id: "tpl-aaaaaaaa", name: "dev", title: "개발자", role: "구현
 const TPL2 = { ...TPL, id: "tpl-bbbbbbbb", name: "qa", title: "", role: "검증한다" };
 const ST = store([TPL, TPL2]);
 
-test("resolveMention: 살아 있는 리더가 이름이면 leader (대소문자 무시, 목록의 철자로 돌려준다)", () => {
+test("resolveMention: 살아 있는 워커가 이름이면 leader (대소문자 무시, 목록의 철자로 돌려준다)", () => {
   assert.deepEqual(A.resolveMention("@Lead-Foo  고쳐 줘 \n", ST, ["lead-bar", "lead-foo"]), { kind: "leader", name: "lead-foo", text: "고쳐 줘" });
   assert.deepEqual(A.resolveMention("@lead-foo", ST, ["lead-foo"]), { kind: "leader", name: "lead-foo", text: "" });
-  assert.equal(A.resolveMention("@lead-zzz hi", ST, ["lead-foo"]).kind, "none"); // 아무것도 아닌 리더 이름
+  assert.equal(A.resolveMention("@lead-zzz hi", ST, ["lead-foo"]).kind, "none"); // 아무것도 아닌 워커 이름
 });
 test("resolveMention: 템플릿", () => {
   const r = A.resolveMention("@DEV  버튼을 만들어 줘  ", ST, []);
@@ -284,7 +284,7 @@ test("resolveMention: 맨 앞 @가 아니거나 핸들 뒤가 공백·끝이 아
 });
 
 // ---- mentionChoices ----
-test("mentionChoices: 리더, 템플릿 순서와 접두 필터", () => {
+test("mentionChoices: 워커, 템플릿 순서와 접두 필터", () => {
   const st = store([{ ...TPL, name: "dev" }, TPL2, { ...TPL, id: "tpl-cccccccc", name: "docs", title: "", role: "r".repeat(60) }]);
   const all = A.mentionChoices("", st, ["lead-dev"]);
   assert.deepEqual(all.map((c) => [c.kind, c.name]), [["leader", "lead-dev"], ["template", "dev"], ["template", "qa"], ["template", "docs"]]);
@@ -298,7 +298,7 @@ test("mentionChoices: 리더, 템플릿 순서와 접두 필터", () => {
   assert.ok(by["lead-dev"]);
   for (const c of all) assert.deepEqual(Object.keys(c), ["kind", "name", "label"]);
 });
-test("mentionChoices: 최대 20개, 리더가 먼저 잘리지 않고 같은 리더는 한 번만", () => {
+test("mentionChoices: 최대 20개, 워커가 먼저 잘리지 않고 같은 워커는 한 번만", () => {
   const tpls = Array.from({ length: 25 }, (_, i) => ({ ...TPL, id: `tpl-${String(i).padStart(8, "0")}`, name: `t${String(i).padStart(2, "0")}` }));
   const r = A.mentionChoices("", store(tpls), ["lead-a", "lead-a", "lead-b"]);
   assert.equal(r.length, 20);

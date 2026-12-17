@@ -1,6 +1,6 @@
 // Pure chat logic of the phone app (no DOM), shared with the tests in remote/test.
 
-// Which of the person's lines each 중재자 reply answers, like the desk (inbox.cjs timeline, #259 / #264). The PO hook writes {me, pid} when a prompt
+// Which of the person's lines each 코디네이터 reply answers, like the desk (inbox.cjs timeline, #259 / #264). The PO hook writes {me, pid} when a prompt
 // arrives and {say, pid} when the turn ends; a prompt typed while a turn runs gets the running turn's pid, and its answer comes later under a new pid
 // with no `me` line. So a say with pid P answers the oldest unanswered `me` of P, else the oldest unanswered `me` of a pid that already had its say.
 // A leader's <hc> line waits in the same queue but is never the person's: the say answering it gets hcFrom = that leader.
@@ -22,8 +22,8 @@ export function pairSays(hub) {
   return { ans, hcFrom };
 }
 
-// ---- #324 the 중재자 bubble threads (the desk's #322) ---------------------------------------------------------------------------------
-// A reply in a 중재자 bubble's thread reaches the hub with the desk's English context line (inbox.cjs poReplyLine) in front of the person's words:
+// ---- #324 the 코디네이터 bubble threads (the desk's #322) ---------------------------------------------------------------------------------
+// A reply in a 코디네이터 bubble's thread reaches the hub with the desk's English context line (inbox.cjs poReplyLine) in front of the person's words:
 // `[Reply in the thread of your earlier message: "<the bubble's first 160 characters, whitespace folded>…"]`. The line tells which bubble it answers.
 export const PO_CTX_RE = /^\[Reply in the thread of your earlier message: "([^\n]*)"\]\n/;
 export const foldWs = (s) => String(s ?? "").replace(/\s+/g, " ").trim();
@@ -63,7 +63,7 @@ export function quoteFits(quote, body) {
 }
 // A thread's id: the root bubble's time and turn (stable across renders and reloads).
 export const poRootId = (r) => `${r.at}|${r.pid ?? ""}`;
-// Like the desk: every 중재자 line that answers none of the person's lines (not in placed) starts its own thread. A `me` line (not a leader's <hc>)
+// Like the desk: every 코디네이터 line that answers none of the person's lines (not in placed) starts its own thread. A `me` line (not a leader's <hc>)
 // whose context line quotes such a bubble belongs to the newest one at or before it. -> { of: Map(me -> root say), byRoot: Map(root say -> [me]) }
 export function poThreads(hub, placed = new Set()) {
   const roots = hub.filter((r) => r.kind === "say" && !placed.has(r)), of = new Map(), byRoot = new Map();
@@ -167,7 +167,7 @@ const cutPoint = (s, n) => {
 };
 const cutHead = (v, n) => { const s = String(v ?? ""); return s.slice(0, cutPoint(s, Math.max(0, n))); };
 
-// 중재자 추천 (#157): "추천"/"권장"/"recommend" mark a pick unless negated; an "N안: ..." line is an offered option.
+// 코디네이터 추천 (#157): "추천"/"권장"/"recommend" mark a pick unless negated; an "N안: ..." line is an offered option.
 export const REC_MARK = /추천|권장|recommend/i;
 export const REC_NEG = /비\s*추천|비\s*권장|(?:추천|권장)\s*(?:하지\s*(?:않|말)|안\s*함|드리지\s*않|할\s*수\s*없)|(?:not|n['’]t|never)\s+(?:be\s+)?recommend|un-?recommend/i;
 export const OPT_LINE = /^\s*(?:[-*]\s*)?(?:\*\*)?([1-3])안(?:\*\*)?\s*(?:[(（\[［]([^)）\]］\n]{0,24})[)）\]］])?\s*(?:\*\*)?\s*[:：)]\s*(\S.*)$/;
@@ -183,7 +183,7 @@ export function poRecommend(entries, leader, ms, options, only = false) {
     let neg = false;
     for (const seg of text.match(/[^\n.。!?！？]+[.。!?！？]*/g) ?? []) {
       const ns = new Set([...seg.matchAll(/([1-3])\s*안/g)].map((m) => Number(m[1])));
-      if (ns.size !== 1 || !REC_MARK.test(seg) || /리더|보고/.test(seg) || /[?？]\s*$/.test(seg)) continue;
+      if (ns.size !== 1 || !REC_MARK.test(seg) || /리더|워커|보고/.test(seg) || /[?？]\s*$/.test(seg)) continue;
       if (!recMarked(seg) || /추천\s*(?:이|은|는)?\s*아[니닙]|취소|철회/.test(seg)) neg = true;
       else hits.push([...ns][0]);
     }
@@ -449,8 +449,8 @@ export function firstUnread(items, since) {
   items.forEach((it, i) => { if (it.at > since && !it.mine) { if (at < 0) at = i; n++; } });
   return { at, n };
 }
-// The activity feed's filter chips. Items: {kind, po (a 중재자 line), open (still waits), unread}.
-export const ACT_FILTERS = [["all", "전체"], ["mention", "멘션"], ["wait", "답 기다림"], ["report", "보고"], ["po", "중재자"], ["unread", "안 읽음"]];
+// The activity feed's filter chips. Items: {kind, po (a 코디네이터 line), open (still waits), unread}.
+export const ACT_FILTERS = [["all", "전체"], ["mention", "멘션"], ["wait", "답 기다림"], ["report", "보고"], ["po", "코디네이터"], ["unread", "안 읽음"]];
 // #324 멘션: what the person sent to one leader by "@<leader>" (sent = [{at, to, text, failed?, pending?, ...}]), newest first, at most max.
 // Each row gets that leader's newest report after it (reply, from replies: Map leader -> [{at, ...}] in any order; null when none) and a state:
 // "reply" | "failed" | "sending" (not delivered yet) | "wait" (no reply, the leader works now: live[leader] === "working") | "none" (no reply).

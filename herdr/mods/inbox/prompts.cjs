@@ -1,4 +1,4 @@
-// The rules the 중재자 and the leaders start with. A profile's `prompts.mediator` / `prompts.leader` pick them: a value starting with "/" is a slash command sent as it is
+// The rules the 코디네이터 and the leaders start with. A profile's `prompts.mediator` / `prompts.leader` pick them: a value starting with "/" is a slash command sent as it is
 // (e.g. "/PO"), any other value is a rules file path ("~" expanded). Empty = automatic: the private skills when this PC has them, else the rules bundled in ./rules.
 // Pure (paths and the existence check are injected). `node prompts.cjs mediator|leader` prints one JSON line {line, slash} for the desk (mods cannot require .cjs).
 "use strict";
@@ -8,7 +8,8 @@ const fs = require("fs");
 
 const PRIVATE_MEDIATOR = "~/.claude/skills/po/SKILL.md";
 const PRIVATE_LEADER = "~/.claude/skills/leader/leader-start.sh";
-const BUNDLED = { mediator: "mediator.md", leader: "leader.md" };
+const PRIVATE_COORDINATOR = "~/.claude/skills/coordinator/SKILL.md";
+const BUNDLED = { mediator: "mediator.md", leader: "leader.md", coordinator: "coordinator.md" };
 
 const expand = (p, home) => (/^~(?=$|[\\/])/.test(p) ? home + p.slice(1) : p);
 const fileLine = (file, home) => `Read ${path.resolve(home, expand(file, home))} and follow it as your role rules.`;
@@ -24,12 +25,13 @@ function resolveLeaderRule(profile, ctx) {
   return { kind: "line", line: fileLine(path.join(modDir, "rules", BUNDLED.leader), home) };
 }
 
-// -> {line, slash}: the line sent to a new 중재자. A slash command is sent alone; a rules file line also tells the 중재자 to hand the leader rule to the leaders it starts.
+// -> {line, slash}: the line sent to a new 코디네이터. A slash command is sent alone; a rules file line also tells the 코디네이터 to hand the leader rule to the leaders it starts.
 function resolveMediatorLine(profile, ctx) {
   const { home, modDir, exists } = defaults(ctx);
   const value = String(profile?.promptMediator ?? "").trim();
   let line;
   if (value) line = value.startsWith("/") ? value : fileLine(value, home);
+  else if (profile?.preset === "coordinator") return exists(expand(PRIVATE_COORDINATOR, home)) ? { line: "/coordinator", slash: true } : { line: fileLine(path.join(modDir, "rules", BUNDLED.coordinator), home), slash: false };
   else if (exists(expand(PRIVATE_MEDIATOR, home))) line = "/PO";
   else line = fileLine(path.join(modDir, "rules", BUNDLED.mediator), home);
   const slash = line.startsWith("/");
@@ -47,4 +49,4 @@ if (require.main === module) {
   process.stdout.write(`${JSON.stringify(out)}\n`);
 }
 
-module.exports = { resolveMediatorLine, resolveLeaderRule, PRIVATE_MEDIATOR, PRIVATE_LEADER };
+module.exports = { resolveMediatorLine, resolveLeaderRule, PRIVATE_MEDIATOR, PRIVATE_LEADER, PRIVATE_COORDINATOR };

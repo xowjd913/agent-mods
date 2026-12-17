@@ -81,9 +81,9 @@ test("agentRows: 창 없는 터미널은 paneless, panes를 모르면 null", () 
 
 test("agentRows: 호출자의 이름, 계정, 에이전트 판정을 쓴다", () => {
   const rows = agentRows([T({ address: "z", name: "lead-z", program: { agent: false }, labels: { "herdr.space": "s1" } })], SP, {
-    now: NOW, isAgent: (t) => t.name.startsWith("lead-"), label: (t) => `리더 ${t.name}`, acct: () => "work",
+    now: NOW, isAgent: (t) => t.name.startsWith("lead-"), label: (t) => `워커 ${t.name}`, acct: () => "work",
   });
-  assert.deepEqual(rows.map((r) => [r.label, r.acct]), [["리더 lead-z", "work"]]);
+  assert.deepEqual(rows.map((r) => [r.label, r.acct]), [["워커 lead-z", "work"]]);
 });
 
 test("agStatus: 상태 단어를 색 키로", () => {

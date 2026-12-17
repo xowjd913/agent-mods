@@ -1,0 +1,124 @@
+// The coordinator model (coordinator.cjs): the "coordinator" preset, the hub labels a `/coordinator` terminal takes, and worker reports sent with `hc send`
+// becoming the worker's report lines.
+require("./helpers/po-home.cjs");
+const test = require("node:test");
+const assert = require("node:assert/strict");
+const fs = require("node:fs");
+const os = require("node:os");
+const path = require("node:path");
+const I = require("../mods/inbox/inbox.cjs");
+const P = require("../mods/inbox/profile.cjs");
+const C = require("../mods/inbox/coordinator.cjs");
+const PR = require("../mods/inbox/prompts.cjs");
+const HOOK = require("../mods/inbox/po-hook.cjs");
+const tmp = () => fs.mkdtempSync(path.join(os.tmpdir(), "coord-"));
+const NAMES = { labelRole: "role", hubRole: "coordinator", hubIdLabel: "coordinator" };
+
+function coordProfile() {
+  const f = path.join(tmp(), "profile.json");
+  fs.writeFileSync(f, JSON.stringify({ preset: "coordinator" }));
+  return f;
+}
+
+test("coordinator preset: dev-* workers with role=worker, role=coordinator hubs, no arrange script", () => {
+  const p = P.loadProfile({ HERDR_INBOX_PROFILE: coordProfile(), HOME: os.tmpdir() });
+  assert.equal(p.preset, "coordinator");
+  assert.ok(p.agentName.test("dev-12-login-fix"));
+  assert.ok(p.agentName.test("dev-12-login-fix-r2"));
+  assert.ok(!p.agentName.test("lead-x"));
+  assert.equal(p.agentRole, "worker");
+  assert.equal(p.hubRole, "coordinator");
+  assert.equal(p.hubIdLabel, "coordinator");
+  assert.equal(p.agentTitlePrefix, "개발 · ");
+  assert.equal(p.arrangeScript, "");
+});
+
+test("no profile file: the coordinator preset when the /coordinator skill is installed, else po", () => {
+  const home = tmp();
+  const env = { HOME: home, HERDR_INBOX_DIR: path.join(home, "inbox") };
+  assert.equal(P.explainPreset({}, false, env).preset, "po");
+  const skill = path.join(home, ".claude", "skills", "coordinator", "SKILL.md");
+  fs.mkdirSync(path.dirname(skill), { recursive: true });
+  fs.writeFileSync(skill, "x");
+  assert.deepEqual(P.explainPreset({}, false, env), { preset: "coordinator", why: "skill" });
+  assert.equal(P.explainPreset({ preset: "po" }, true, env).preset, "po"); // a file that names its preset wins
+});
+
+test("start line: /coordinator when the skill exists, else the bundled coordinator rules", () => {
+  const ctx = (has) => ({ home: "/h", modDir: "/m", exists: (p) => has && p === "/h/.claude/skills/coordinator/SKILL.md" });
+  assert.deepEqual(PR.resolveMediatorLine({ preset: "coordinator" }, ctx(true)), { line: "/coordinator", slash: true });
+  const r = PR.resolveMediatorLine({ preset: "coordinator" }, ctx(false));
+  assert.equal(r.slash, false);
+  assert.match(r.line, /\/m\/rules\/coordinator\.md/);
+  assert.ok(fs.existsSync(path.join(__dirname, "..", "mods", "inbox", "rules", "coordinator.md")));
+});
+
+test("workerReport: the report format's first line and fields", () => {
+  const opt = { unwrap: I.unwrapTags, isAgent: (n) => /^dev-/.test(n) };
+  const text = '<hc from="t1ab dev-12-login">\n[dev-12-login] 완료\n브랜치: feature/12-login\nSHA: abc1234\nPR: https://github.com/o/r/pull/7.\n검증: node --test 통과\n</hc>';
+  assert.deepEqual(C.workerReport(text, opt), { name: "dev-12-login", terminal: "t1ab", kind: "done", title: "[dev-12-login] 완료", body: "브랜치: feature/12-login\nSHA: abc1234\nPR: https://github.com/o/r/pull/7.\n검증: node --test 통과", link: "https://github.com/o/r/pull/7" });
+  const q = C.workerReport('<hc from="t2 dev-3-x">[dev-3-x] 질문\n질문: 어느 쪽?</hc>', opt);
+  assert.equal(q.kind, "decision");
+  assert.equal(q.link, "");
+  assert.equal(C.workerReport('<hc from="t2 dev-3-x">[dev-3-x] 막힘\n막힘: 권한</hc>', opt).kind, "stop");
+  assert.equal(C.workerReport('<hc from="t2 dev-3-x">[dev-3-x] 리뷰 반영\nSHA: 1</hc>', opt).kind, "other");
+  assert.equal(C.workerReport('<hc from="t2 dev-3-x">그냥 한 말</hc>', opt), null); // not the format
+  assert.equal(C.workerReport('<hc from="t2 lead-x">[lead-x] 완료</hc>', opt), null); // not a worker
+  assert.equal(C.workerReport('<hc from="t2">[dev-3-x] 완료</hc>', opt), null); // an unnamed sender
+  assert.equal(C.workerReport("[dev-3-x] 완료", opt), null); // typed by the person, not sent by hc
+  assert.equal(C.workerReport('<hc from="t2 dev-3-x">[dev-3-x] 완료했다는 말</hc>', opt), null);
+});
+
+test("coordinatorPlan: a new repository gets its folder name; a resume takes the older coordinator's id and channel", () => {
+  const valid = (id) => /^[a-z0-9-]{1,40}$/.test(id);
+  const repoOf = (c) => (c.startsWith("/r/app") ? "/r/app" : c.startsWith("/r/web") ? "/r/web" : "");
+  const base = { me: "t9", cwd: "/r/app", repo: "/r/app", repoOf, names: NAMES, valid };
+  assert.deepEqual(C.coordinatorPlan({ ...base, terms: [] }), { id: "app", channel: "", old: [] });
+  const old = { address: "t1", cwd: "/r/app", labels: { role: "coordinator", coordinator: "app-main", channel: "c7" } };
+  assert.deepEqual(C.coordinatorPlan({ ...base, terms: [old, { address: "t9", cwd: "/r/app", labels: {} }] }), { id: "app-main", channel: "c7", old: ["t1"] });
+  const other = { address: "t2", cwd: "/r/web", labels: { role: "coordinator", coordinator: "app" } }; // another repository took the name
+  assert.deepEqual(C.coordinatorPlan({ ...base, terms: [other] }), { id: "app-2", channel: "", old: [] });
+  assert.equal(C.coordinatorPlan({ ...base, cwd: "/x/My Repo!", repo: "", terms: [] }).id, "my-repo");
+});
+
+test("claimCoordinator: labels only an unlabelled terminal, and clears the older coordinator's hub labels", () => {
+  I.setNames({ ...I.DEFAULT_NAMES, hubRole: "coordinator", hubIdLabel: "coordinator" });
+  try {
+    const runs = [];
+    const terms = { terminals: [{ address: "t1", cwd: "/r/app/sub", labels: { role: "coordinator", coordinator: "app", channel: "c1" } }, { address: "t9", cwd: "/r/app", labels: {} }] };
+    const plan = C.claimCoordinator({ me: "t9", terminal: { labels: {} }, cwd: "/r/app", I, names: NAMES, json: () => terms, run: (a) => runs.push(a), repoOf: () => "/r/app" });
+    assert.deepEqual(plan, { id: "app", channel: "c1", old: ["t1"] });
+    assert.deepEqual(runs, [["label", "t1", "role=", "coordinator="], ["label", "t9", "role=coordinator", "coordinator=app", "channel=c1"]]);
+    assert.equal(C.claimCoordinator({ me: "t9", terminal: { labels: { role: "coordinator" } }, cwd: "/r/app", I, names: NAMES, json: () => terms, run: () => assert.fail("no label") }), null);
+    assert.equal(C.claimCoordinator({ me: "t9", terminal: { labels: {} }, I, names: NAMES, json: () => { throw new Error("no hc"); }, run: () => {} }), null);
+  } finally { I.setNames(null); }
+});
+
+test("po-hook: /coordinator labels the terminal, and a worker report becomes the worker's card that a newer report closes", () => {
+  const d = tmp();
+  const env = { HC_TERMINAL_ID: "t9", HERDR_INBOX_PROFILE: coordProfile() };
+  const prev = process.env.HERDR_INBOX_DIR;
+  process.env.HERDR_INBOX_DIR = d;
+  try {
+    let labels = {};
+    const get = () => ({ address: "t9", name: "", labels });
+    const claim = (o) => { assert.equal(o.me, "t9"); labels = { role: "coordinator", coordinator: "app" }; return { id: "app" }; };
+    const at = (n) => Date.UTC(2026, 0, 1, 9, n);
+    const r = HOOK.run(env, { hook_event_name: "UserPromptSubmit", prompt: "/coordinator resume", prompt_id: "p1", cwd: "/r/app" }, I, get, at(0), null, claim);
+    assert.equal(r.file, path.join(d, "po", "app.jsonl"));
+    const send = (text, n) => HOOK.run(env, { hook_event_name: "UserPromptSubmit", prompt: text, prompt_id: `p${n}` }, I, get, at(n), null, () => assert.fail("already labelled"));
+    send('<hc from="t3 dev-12-login">\n[dev-12-login] 질문\n브랜치: feature/12-login\n질문: A안과 B안 중 어느 쪽?\n</hc>', 1);
+    let s = I.summarize("dev-12-login", fs.readFileSync(path.join(d, "dev-12-login.jsonl"), "utf8"));
+    assert.equal(s.open?.kind, "decision");
+    assert.equal(s.po, "app");
+    assert.equal(s.terminal, "t3");
+    send('<hc from="t3 dev-12-login">\n[dev-12-login] 완료\nPR: https://github.com/o/r/pull/7\n검증: 통과\n</hc>', 2);
+    s = I.summarize("dev-12-login", fs.readFileSync(path.join(d, "dev-12-login.jsonl"), "utf8"));
+    assert.equal(s.open, null);
+    assert.equal(s.last.kind, "done");
+    assert.equal(s.last.link, "https://github.com/o/r/pull/7");
+    send('<hc from="t3 dev-12-login">그냥 한 말</hc>', 3); // not a report: only the coordinator's file has it
+    assert.equal(fs.readFileSync(path.join(d, "dev-12-login.jsonl"), "utf8").trim().split("\n").length, 3);
+    assert.equal(fs.readFileSync(path.join(d, "po", "app.jsonl"), "utf8").trim().split("\n").length, 4);
+  } finally { if (prev === undefined) delete process.env.HERDR_INBOX_DIR; else process.env.HERDR_INBOX_DIR = prev; I.setNames(null); }
+});

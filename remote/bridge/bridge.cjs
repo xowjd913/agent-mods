@@ -286,7 +286,7 @@ const readTurns = (dir) => { try { return (turns_ ??= require(path.join(__dirnam
 // remembers in its shared store (main.js NAMES_KEY "leader.names"), cut like main.js sessionName (leading marks, "리더 · ") plus a leading
 // status word ("대기 · ", "완료 · ") so the phone shows the task, not its state. A missing or unreadable store gives {} (the phone falls back).
 const NAMES_KEY = "leader.names";
-const cleanSession = (s) => String(s ?? "").replace(/^[^\p{L}\p{N}\p{Ps}\p{Pi}]+/u, "").replace(/^\s*리더\s*·\s*/, "").replace(/^[^\s·]{1,4}\s*·\s*/, "").trim().slice(0, 40);
+const cleanSession = (s) => String(s ?? "").replace(/^[^\p{L}\p{N}\p{Ps}\p{Pi}]+/u, "").replace(/^\s*(?:리더|워커|개발)\s*·\s*/, "").replace(/^[^\s·]{1,4}\s*·\s*/, "").trim().slice(0, 40);
 function readLeaderNames(home = appHome()) {
   try {
     const memo = JSON.parse(fs.readFileSync(path.join(home, "shared.json"), "utf8"))?.[NAMES_KEY];
@@ -395,7 +395,7 @@ class State { // the newest record per agent, and whether its latest decision/ve
     if (rec.channel) st.channel = rec.channel;
     this.last.set(agent, st);
   }
-  // #368 the person answered `agent`'s open card at `ms` (a phone answer that reached the 중재자): the card counts as answered now, like the desk's waitAnswered
+  // #368 the person answered `agent`'s open card at `ms` (a phone answer that reached the 코디네이터): the card counts as answered now, like the desk's waitAnswered
   // (a later line of the person to that leader), so the next phone message goes to the leader as a plain line, not as a second "Panel answer". The
   // leader's own `answered` line may come much later (or never). A card newer than `ms` is left open.
   close(agent, ms) {
@@ -411,7 +411,7 @@ function closeSent(state, dir) {
   for (const x of desk().readRemoteSent(dir)) if (x.to && (x.kind === "verify" || x.kind === "answer")) state.close(x.to, x.ms);
 }
 
-// #324 a phone reply in a 중재자 bubble's thread carries that bubble's text as quote (hub only). -> "" (no thread), the cleaned quote, or null (bad: refuse).
+// #324 a phone reply in a 코디네이터 bubble's thread carries that bubble's text as quote (hub only). -> "" (no thread), the cleaned quote, or null (bad: refuse).
 const QUOTE_MAX = 2000;
 function threadQuote(m) {
   if (m?.quote === undefined || m.quote === null) return "";
@@ -448,17 +448,17 @@ async function deliver({ agent, hub, text, lines = [], direct = false, chan = ""
     else if (st.open && st.po && SAFE_HUB.test(st.po)) { target = await hubTerm(st.po); line = answerLine(names.answerLine, st.open.kind, agent, text, st.open.link) + tail; via = "hub"; sent = { to: agent, po: st.po, kind: st.open.kind === "verify" ? "verify" : "answer" }; }
     else { target = st.terminal; line = `@${agent} ${text}${tail}`; via = "agent"; sent = { to: agent, po: SAFE_HUB.test(st.po ?? "") ? st.po : "", kind: "chat", direct: true }; }
   }
-  if (!direct && !slash && !SAFE_TERM.test(String(target))) return { ok: false, msg: via === "hub" ? "중재자 터미널을 찾지 못했습니다" : "에이전트 터미널을 알 수 없습니다" };
+  if (!direct && !slash && !SAFE_TERM.test(String(target))) return { ok: false, msg: via === "hub" ? "코디네이터 터미널을 찾지 못했습니다" : "에이전트 터미널을 알 수 없습니다" };
   const ls = parseJson((await run(["ls", "--json"])).stdout), all = Array.isArray(ls?.terminals) ? ls.terminals : [];
   // a direct line finds the leader by name when its reported terminal is gone (or it has not reported yet)
   const t = all.find((x) => target && x.address === target) ?? (direct || (slash && agent) ? all.find((x) => x?.name === agent && SAFE_TERM.test(String(x.address ?? ""))) : null);
-  if (!t) return { ok: false, msg: direct ? "그 리더의 터미널이 지금 열려 있지 않습니다" : "터미널이 지금 없습니다" };
+  if (!t) return { ok: false, msg: direct ? "그 워커의 터미널이 지금 열려 있지 않습니다" : "터미널이 지금 없습니다" };
   target = t.address;
   if (String(t.status ?? "").toLowerCase() === "blocked") return { ok: false, msg: "그 터미널이 질문에 답을 기다리는 중이라 보내지 않았습니다" }; // desk: isBlocked()
   const r = await run(["send", "--json", "--", target, line]);
   if (r.code !== 0) return { ok: false, msg: `보내지 못했습니다: ${r.stderr.trim().slice(0, 120)}` };
   if (sent?.to && (sent.kind === "verify" || sent.kind === "answer")) state.close(agent, startedAt); // #368
-  const who = via === "hub" ? "중재자" : `${agent} 리더`, out = { ok: true, msg: via === "hub" ? "중재자에게 보냈습니다" : "에이전트에게 보냈습니다", sent: { ...sent, text: text + tail, line }, addr: target, who };
+  const who = via === "hub" ? "코디네이터" : `${agent} 워커`, out = { ok: true, msg: via === "hub" ? "코디네이터에게 보냈습니다" : "에이전트에게 보냈습니다", sent: { ...sent, text: text + tail, line }, addr: target, who };
   // Like the desk (restartSendResult + its screen read): exit 0 and started:false with no error means no turn started. When the line is still in the
   // input box it only needs Enter (the phone offers 'Enter 누르기'); else it may be queued behind a running turn, so it still counts as sent.
   const j = parseJson(r.stdout);
@@ -490,17 +490,17 @@ async function findTerm({ agent, hub }, state, names, run = hcRun) {
   let addr = "", who = "", byName = "";
   if (hub !== undefined) {
     if (!SAFE_HUB.test(String(hub))) return { msg: "알 수 없는 채널" };
-    addr = await hubAddress(names, String(hub), run).catch(() => ""); who = "중재자";
+    addr = await hubAddress(names, String(hub), run).catch(() => ""); who = "코디네이터";
   } else {
     if (!SAFE_AGENT.test(String(agent ?? ""))) return { msg: "알 수 없는 에이전트" };
-    addr = state.last.get(agent)?.terminal ?? ""; who = `${agent} 리더`; byName = agent;
+    addr = state.last.get(agent)?.terminal ?? ""; who = `${agent} 워커`; byName = agent;
   }
   const all = await termsOf(run);
   const t = (SAFE_TERM.test(String(addr)) ? all.find((x) => x?.address === addr) : null) ?? (byName ? all.find((x) => x?.name === byName && SAFE_TERM.test(String(x.address ?? ""))) : null);
   if (!t) return { msg: `${who} 터미널이 지금 열려 있지 않습니다` };
   return { addr: String(t.address), who, status: String(t.status ?? "").toLowerCase() };
 }
-// 멈추기 (the desk's stopPo): ONE Esc to a channel's 중재자, only when its status, read again right before, is "working" (a second Esc in a row opens
+// 멈추기 (the desk's stopPo): ONE Esc to a channel's 코디네이터, only when its status, read again right before, is "working" (a second Esc in a row opens
 // Claude Code's rewind menu, so a terminal is locked for STOP_LOCK_MS after a press; the lock is given back on a refusal). #324: a leader too, from its
 // own conversation, like the desk's 멈추기 in a leader's thread.
 const stopLocks = new Map(); // address -> ms of the last press
@@ -524,38 +524,38 @@ async function phoneScreen(target, state, names, run = hcRun) {
   if (r.code !== 0) return { ok: false, msg: `${f.who}의 화면을 읽지 못했습니다`, who: f.who, status: f.status };
   return { ok: true, lines: screenLines(r.stdout), who: f.who, status: f.status };
 }
-// The question panel of a blocked 중재자 (the desk's promptPanel): the screen's end, its numbered choices and the signature of the question the
+// The question panel of a blocked 코디네이터 (the desk's promptPanel): the screen's end, its numbered choices and the signature of the question the
 // buttons are built from. Hubs only, like the desk.
 const SIG_MAX = 4000;
 async function phonePrompt(target, state, names, run = hcRun) {
   if (target.hub === undefined) return { ok: false, msg: "알 수 없는 채널" };
   const f = await findTerm({ hub: target.hub }, state, names, run);
   if (!f.addr) return { ok: false, msg: f.msg };
-  if (f.status !== "blocked") return { ok: false, off: true, msg: "중재자가 지금 질문 중이 아닙니다" };
+  if (f.status !== "blocked") return { ok: false, off: true, msg: "코디네이터가 지금 질문 중이 아닙니다" };
   const r = await run(["read", f.addr, "--lines", String(SCREEN_LINES)]);
   if (r.code !== 0) return { ok: false, msg: "화면을 읽지 못했습니다. '다시 읽기'를 누르세요" };
   const text = stripAnsi(r.stdout), p = desk().promptParse(text);
   return { ok: true, lines: screenLines(desk().promptTail(text, SCREEN_LINES).join("\n")), options: p.options.map((o) => ({ key: o.key, label: o.label, on: o.on })),
     head: p.head, tabs: p.tabs, sig: desk().promptSig(text).slice(0, SIG_MAX) };
 }
-// A key from the question panel (the desk's pressPrompt): never on a stale panel. The 중재자 must still be blocked, its screen is read again right
+// A key from the question panel (the desk's pressPrompt): never on a stale panel. The 코디네이터 must still be blocked, its screen is read again right
 // before the key and must show the question the phone's buttons were built from (sig), and it must still be blocked after that read.
 const PROMPT_KEY = /^([1-8]|enter|esc|left|right)$/;
 async function phonePkey(target, state, names, run = hcRun) {
   const key = String(target.key ?? ""), want = typeof target.sig === "string" ? target.sig.slice(0, SIG_MAX) : "";
   if (target.hub === undefined || !PROMPT_KEY.test(key)) return { ok: false, msg: "알 수 없는 키" };
-  if (!want) return { ok: false, msg: `중재자의 화면을 읽지 못해 처음 본 질문이 없어 ${key}를 누르지 않았습니다. 다시 읽기를 누르세요.` };
+  if (!want) return { ok: false, msg: `코디네이터의 화면을 읽지 못해 처음 본 질문이 없어 ${key}를 누르지 않았습니다. 다시 읽기를 누르세요.` };
   const f = await findTerm({ hub: target.hub }, state, names, run);
   if (!f.addr) return { ok: false, msg: f.msg };
-  const off = { ok: false, off: true, msg: `중재자가 이제 질문 중이 아니라 ${key}를 누르지 않았습니다.` };
+  const off = { ok: false, off: true, msg: `코디네이터가 이제 질문 중이 아니라 ${key}를 누르지 않았습니다.` };
   if (f.status !== "blocked") return off;
   const r = await run(["read", f.addr, "--lines", String(SCREEN_LINES)]);
-  if (r.code !== 0) return { ok: false, msg: `중재자의 화면을 다시 읽지 못해 ${key}를 누르지 않았습니다.` };
+  if (r.code !== 0) return { ok: false, msg: `코디네이터의 화면을 다시 읽지 못해 ${key}를 누르지 않았습니다.` };
   if (desk().promptSig(stripAnsi(r.stdout)).slice(0, SIG_MAX) !== want) return { ok: false, changed: true, msg: "질문이 바뀌었습니다, 다시 확인하세요" };
   const again = (await termsOf(run)).find((x) => x?.address === f.addr);
   if (!isBlocked(again)) return off;
   const k = await run(["keys", f.addr, key]);
-  return k.code === 0 ? { ok: true, msg: `중재자에 ${key}를 눌렀습니다.` } : { ok: false, msg: `중재자에 ${key}를 누르지 못했습니다.` };
+  return k.code === 0 ? { ok: true, msg: `코디네이터에 ${key}를 눌렀습니다.` } : { ok: false, msg: `코디네이터에 ${key}를 누르지 못했습니다.` };
 }
 // Enter 누르기 (the desk's enterNow) for a line this bridge pasted: ref = {addr, line, who, at} kept per phone message for ENTER_TTL_MS. Only when
 // the terminal is not on a question, before and after the screen read, and the pasted line is still in its input box.
@@ -882,7 +882,7 @@ async function phonePr(m, state, { run = hcRun, gh = ghRun, git = gitRun } = {})
   const n = Number(m?.n);
   if (!Number.isInteger(n) || n < 1 || n > 1e7) return { ok: false, msg: "PR 번호가 올바르지 않습니다" };
   const repo = m?.repo ? String(m.repo) : await agentRepo(m?.agent, state, run, git).catch(() => "");
-  if (!repo) return { ok: false, msg: "이 리더의 저장소를 알 수 없습니다" };
+  if (!repo) return { ok: false, msg: "이 워커의 저장소를 알 수 없습니다" };
   if (!okRepo(repo)) return { ok: false, msg: "저장소 이름이 올바르지 않습니다" };
   const [v, d] = await Promise.all([gh(["pr", "view", String(n), "-R", repo, "--json", PR_FIELDS]),
     gh(["pr", "diff", String(n), "-R", repo, "--color", "never"], { maxBuffer: 16 << 20 })]);
@@ -976,7 +976,7 @@ function appendRemoteReact(dir, x, now = Date.now()) {
   return appendCapped(dir, "react.jsonl", { v: 1, id: `x-${ms}-${++reactSeq}`, ms, k: x.k, e: x.e, on: x.on, src: "phone" });
 }
 // ---- desk actions started on the phone (#324) -------------------------------------------------------------------------------------
-// 채널 추가 / 편집 / 보관 / 삭제, 중재자 켜기 / 새로 시작, Claude 새로 시작, 원격 연결 켜기: only the desk can run them, so each becomes one line in
+// 채널 추가 / 편집 / 보관 / 삭제, 코디네이터 켜기 / 새로 시작, Claude 새로 시작, 원격 연결 켜기: only the desk can run them, so each becomes one line in
 // <inbox>/remote/act.jsonl ({v:1, id, ms strictly increasing, kind, ...}; inbox.cjs remoteActOp checks it) and the desk runs the lines newer than its
 // mark (ACT_PHONE_KEY) on its next load. What came of each is in the desk's shared ACT_DONE_KEY [{id, text, bad, at}], sent to the phone as {t:"deskact"}.
 const ACT_PHONE_KEY = "inbox.actPhone", ACT_DONE_KEY = "inbox.actDone", SPACES_KEY = "inbox.spaces", ARCHIVE_KEY = "inbox.archive";

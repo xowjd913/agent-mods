@@ -15,27 +15,27 @@ const LEADER_SH = "/h/.claude/skills/leader/leader-start.sh";
 const readLine = (...p) => `Read ${path.resolve(...p)} and follow it as your role rules.`;
 const esc = (s) => s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 
-test("중재자: 슬래시 값은 그대로 보낸다", () => {
+test("코디네이터: 슬래시 값은 그대로 보낸다", () => {
   assert.deepEqual(P.resolveMediatorLine({ promptMediator: "/mine" }, ctx()), { line: "/mine", slash: true });
 });
-test("중재자: 파일 경로 값은 읽기 줄이 되고 리더 규칙이 덧붙는다", () => {
+test("코디네이터: 파일 경로 값은 읽기 줄이 되고 워커 규칙이 덧붙는다", () => {
   const r = P.resolveMediatorLine({ promptMediator: "~/rules/med.md" }, ctx());
   assert.equal(r.slash, false);
   assert.ok(r.line.startsWith(readLine("/h/rules/med.md")));
   assert.match(r.line, new RegExp(`put this line in its first message: ${esc(readLine("/m/rules/leader.md"))}`));
 });
-test("중재자: 비어 있으면 사설 스킬이 있을 때 /PO", () => {
+test("코디네이터: 비어 있으면 사설 스킬이 있을 때 /PO", () => {
   assert.deepEqual(P.resolveMediatorLine({}, ctx([SKILL])), { line: "/PO", slash: true });
 });
-test("중재자: 비어 있고 스킬이 없으면 번들 규칙 줄", () => {
+test("코디네이터: 비어 있고 스킬이 없으면 번들 규칙 줄", () => {
   const r = P.resolveMediatorLine({}, ctx());
   assert.equal(r.slash, false);
   assert.ok(r.line.startsWith(readLine("/m/rules/mediator.md")));
 });
-test("리더: 사설 스크립트가 있으면 private", () => {
+test("워커: 사설 스크립트가 있으면 private", () => {
   assert.deepEqual(P.resolveLeaderRule({}, ctx([LEADER_SH])), { kind: "private" });
 });
-test("리더: 없으면 번들 leader.md 줄, 값이 있으면 그 값", () => {
+test("워커: 없으면 번들 leader.md 줄, 값이 있으면 그 값", () => {
   assert.deepEqual(P.resolveLeaderRule({}, ctx()), { kind: "line", line: readLine("/m/rules/leader.md") });
   assert.deepEqual(P.resolveLeaderRule({ promptLeader: "/lead" }, ctx([LEADER_SH])), { kind: "line", line: "/lead" });
   assert.deepEqual(P.resolveLeaderRule({ promptLeader: "~/l.md" }, ctx()), { kind: "line", line: readLine("/h/l.md") });
@@ -50,7 +50,7 @@ test("explainPreset: 프로필 파일도 팀 스크립트도 없으면 po/builti
   assert.equal(r.preset, "po");
   assert.equal(r.why, "builtin");
 });
-test("inbox-write: 리더 say(--hub 없음)는 자기 받은함 파일에 channel과 함께 쓴다", () => {
+test("inbox-write: 워커 say(--hub 없음)는 자기 받은함 파일에 channel과 함께 쓴다", () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "iw-say-"));
   const hc = (id) => (id === "t5" ? { name: "lead-x", labels: { channel: "chan-a" } } : null);
   const r = W.run(["say", "--terminal", "t5", "--body", "안녕"], { HERDR_INBOX_DIR: dir }, hc);

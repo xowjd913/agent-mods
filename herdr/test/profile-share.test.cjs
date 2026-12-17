@@ -90,7 +90,7 @@ test("모드 코드에는 기본 이름이 굳어 있지 않다(블록 밖)", ()
     assert.ok(!/role\s*===?\s*["']po["']/.test(outside), `${f}: role po`);
     assert.ok(!/["']leader["']\s*===/.test(outside), `${f}: role leader`);
     assert.ok(!/labels\??\.session\b/.test(outside), `${f}: session label name`);
-    assert.ok(!/\/\^리더|\/\^PO\(\?:/.test(outside), `${f}: leader/PO tab-name pattern`);
+    assert.ok(!/\/\^워커|\/\^PO\(\?:/.test(outside), `${f}: leader/PO tab-name pattern`);
     assert.ok(!/`리더 · \$\{/.test(outside), `${f}: leader title prefix`);
   }
 });
@@ -147,7 +147,7 @@ test("설치기: settings 모드에 profile.cjs와 rules.cjs가 함께 설치되
   assert.equal(out.preset, "po");
 });
 
-test("agent-groups: PO·리더 탭 이름 규칙은 프로필의 허브 이름·접두어를 따른다", () => {
+test("agent-groups: PO·워커 탭 이름 규칙은 프로필의 허브 이름·접두어를 따른다", () => {
   const src = read("agent-groups/main.js");
   const fn = (name) => { const m = src.match(new RegExp(`^const ${name} = .*$`, "m")); assert.ok(m, name); return m[0]; };
   const run = (names) => new Function(`${blockOf("agent-groups/main.js")}\n${fn("poTab")}\n${fn("leaderTab")}\nsetNames(${JSON.stringify(names)});\nreturn { poTab, leaderTab };`)();
@@ -156,18 +156,18 @@ test("agent-groups: PO·리더 탭 이름 규칙은 프로필의 허브 이름·
   assert.equal(d.poTab("PO"), true);
   assert.equal(d.poTab("POLICY"), false);
   assert.equal(d.poTab("DESK · x"), false);
-  assert.equal(d.poTab("중재자 · repo"), true); // #226: a channel mediator's tab
-  assert.equal(d.poTab("중재자"), true);
-  assert.equal(d.poTab("중재자들 · repo"), false);
+  assert.equal(d.poTab("코디네이터 · repo"), true); // #226: a channel mediator's tab
+  assert.equal(d.poTab("코디네이터"), true);
+  assert.equal(d.poTab("코디네이터들 · repo"), false);
   assert.equal(d.leaderTab("리더 · repo"), true);
   assert.equal(d.leaderTab("봇 · repo"), false);
   const b = run(PROFILE.namesOf(PROFILE.loadProfile({ HERDR_INBOX_DIR: botDir() })));
   assert.equal(b.poTab("DESK · x"), true);
   assert.equal(b.poTab("DESKTOP"), false);
   assert.equal(b.poTab("PO · x"), false);
-  assert.equal(b.poTab("중재자 · x"), true);
+  assert.equal(b.poTab("코디네이터 · x"), true);
   const n = run(PROFILE.namesOf(PROFILE.loadProfile({ HERDR_INBOX_DIR: botDir({ v: 1, preset: "none" }) })));
-  assert.equal(n.poTab("중재자 · x"), false); // no rules: no hub tab at all
+  assert.equal(n.poTab("코디네이터 · x"), false); // no rules: no hub tab at all
   assert.equal(b.leaderTab("봇 · x"), true);
   assert.equal(b.leaderTab("리더 · x"), false);
 });
