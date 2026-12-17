@@ -1720,8 +1720,8 @@ async function run() {
 
   let threadsBusy = false;
   const sessionCache = new Map();
-  let channels = readChannels(dir), alias = {}, roster = {}, labels = {}, hubOf = {}, repos = {}, rosterSig = "";
-  const meta = () => send({ t: "meta", channels, alias, acct: readAcct(dir), gone: readGone(dir), left: readLeft(dir), archived: readArchived(dir), templates: readTemplates(dir), slash: readSlash(), roster, names: labels, answerLine: names.answerLine, preset: names.preset, strip: names.strip, hubOf, repos, mute: readMute(dir), loud: readLoud(dir), host: os.hostname().replace(/\.local$/i, "").slice(0, 64) }, false);
+  let channels = readChannels(dir), alias = {}, roster = {}, labels = {}, hubOf = {}, repos = {}, left = [], rosterSig = "";
+  const meta = () => send({ t: "meta", channels, alias, acct: readAcct(dir), gone: readGone(dir), left, archived: readArchived(dir), templates: readTemplates(dir), slash: readSlash(), roster, names: labels, answerLine: names.answerLine, preset: names.preset, strip: names.strip, hubOf, repos, mute: readMute(dir), loud: readLoud(dir), host: os.hostname().replace(/\.local$/i, "").slice(0, 64) }, false);
   const refresh = async (force) => {
     if (ws?.readyState !== 1) return;
     const mc = await phoneChannels(dir, names).catch(() => ({ channels: readChannels(dir), alias: {} })), chs = mc.channels, al = mc.alias;
@@ -1729,8 +1729,9 @@ async function run() {
     const nm = { ...readLeaderNames(), ...await readSessionLabels(r, sessionCache, { label: names.sessionLabel }).catch(() => ({})) }, ho = await readRosterHubs(names).catch(() => hubOf);
     const rp = {}; // each coordinator room's GitHub repo, for the phone's #N / sha links
     if (names.preset === "coordinator") for (const c of chs) { try { const x = desk().hubRepo(dir, c.po); if (x) rp[c.po] = x; } catch {} }
-    const sig = JSON.stringify([chs, al, readAcct(dir), readGone(dir), readLeft(dir), r, nm, ho, rp, readMute(dir), readLoud(dir), readArchived(dir), readTemplates(dir), readSlash()]); // a mute set on the desk reaches the phone here
-    if (force || sig !== rosterSig) { channels = chs; alias = al; roster = r; labels = nm; hubOf = ho; repos = rp; rosterSig = sig; meta(); }
+    const lf = readLeft(dir);
+    const sig = JSON.stringify([chs, al, readAcct(dir), readGone(dir), lf, r, nm, ho, rp, readMute(dir), readLoud(dir), readArchived(dir), readTemplates(dir), readSlash()]); // a mute set on the desk reaches the phone here
+    if (force || sig !== rosterSig) { channels = chs; alias = al; roster = r; labels = nm; hubOf = ho; repos = rp; left = lf; rosterSig = sig; meta(); }
   };
   setInterval(() => refresh(false), 10000).unref?.();
 
