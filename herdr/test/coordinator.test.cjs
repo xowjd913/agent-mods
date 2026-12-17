@@ -195,3 +195,12 @@ test("coordinator reply card: title, ## or - **라벨** sections, option lines l
   } finally { I.setNames(null); }
   assert.equal(I.parsePoLines(JSON.stringify({ ts: new Date().toISOString(), kind: "say", text: "**정리**\n## 상태" }))[0].card, undefined); // PO preset: unchanged
 });
+
+test("coordinator card links: #N and a bare sha go to the room's GitHub repo, not inside code or existing links", () => {
+  assert.equal(I.githubRepoOf("git@github.com:xowjd913/agent-mods.git"), "xowjd913/agent-mods");
+  assert.equal(I.githubRepoOf("https://gitlab.com/a/b"), "");
+  assert.equal(I.linkRefsMd("#198·#200, 69dabd1, `#5` [#7](https://x)", "o/r"),
+    "[#198](https://github.com/o/r/issues/198)·[#200](https://github.com/o/r/issues/200), [69dabd1](https://github.com/o/r/commit/69dabd1), `#5` [#7](https://x)");
+  assert.equal(I.linkRefsHtml('<li>#198 <code>#5</code> <a href="u">#7</a></li>', "o/r"), '<li><a href="https://github.com/o/r/issues/198">#198</a> <code>#5</code> <a href="u">#7</a></li>');
+  assert.equal(I.linkRefsMd("#1", ""), "#1");
+});

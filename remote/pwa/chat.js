@@ -679,3 +679,18 @@ export function poCardText(text) {
   const links = [...new Set(String(text ?? "").match(/https:\/\/github\.com\/[\w.-]+\/[\w.-]+\/pull\/\d+/g) ?? [])].slice(0, 4);
   return { title, body, links };
 }
+
+// "#198" and a bare commit sha in a coordinator card become links to the room's GitHub repo (its folder's origin remote): no tokens spent on links.
+const REF_SHA = /\b(?=[0-9a-f]*\d)(?=[0-9a-f]*[a-f])[0-9a-f]{7,40}\b/g;
+const REF_NUM = /(^|[^\w&/#\[])#(\d{1,6})\b/g;
+export function githubRepoOf(url) {
+  const m = /github\.com[:/]([\w.-]+)\/([\w.-]+?)(?:\.git)?\/?$/.exec(String(url ?? "").trim());
+  return m ? `${m[1]}/${m[2]}` : "";
+}
+// Markdown text (the phone): outside code spans and existing links.
+export function linkRefsMd(text, repo) {
+  if (!/^[\w.-]+\/[\w.-]+$/.test(String(repo ?? ""))) return String(text ?? "");
+  const base = `https://github.com/${repo}`;
+  return String(text ?? "").split(/(`[^`\n]*`|\[[^\]\n]*\]\([^)\n]*\)|https?:\/\/\S+)/).map((seg, i) => (i % 2 ? seg
+    : seg.replace(REF_NUM, (_, p, n) => `${p}[#${n}](${base}/issues/${n})`).replace(REF_SHA, (s) => `[${s.slice(0, 7)}](${base}/commit/${s})`))).join("");
+}

@@ -7426,13 +7426,17 @@ export default class Inbox extends View {
     const parts = long && !open ? card.parts.slice(0, 4) : card.parts;
     const links = (card.links ?? []).filter((l) => typeof l?.url === "string");
     const box = v_flex().min_w(0).px(12).py(8).gap(6).flex_1();
-    if (card.title) box.child(div().min_w(0).child(this.heading_text(t, `${id}-ct`, escHtml(card.title), 16)));
+    if (card.title) box.child(div().min_w(0).child(this.heading_text(t, `${id}-ct`, `<b>${escHtml(card.title)}</b>`, 16)));
     box.child(v_flex().min_w(0).gap(5).children(parts.map((p, i) => {
       const key = `${id}-c${i}`;
-      if (p.t === "h") return div().min_w(0).pt(4).child(this.heading_text(t, key, p.html, 14.5));
+      // the HTML view ignores font_weight, so a section heading is bold in its HTML
+      if (p.t === "h") return div().min_w(0).pt(6).child(this.heading_text(t, key, `<b>${p.html}</b>`, 14));
       if (p.t === "code") return div().min_w(0).child(this.codeBlock(t, p.text, p.html, `copy-${key}`));
       return div().min_w(0).text_size(fz(12.5)).text_color(t.foreground).child(this.text(key, p.html));
     })));
+    if (long && !open) box.child(v_flex().items_center().gap(0).text_color(t.dim)
+      .child(div().text_size(fz(14)).line_height(fz(10)).child("⋮"))
+      .child(div().text_size(fz(10.5)).child(`접힌 내용 ${card.parts.length - parts.length}개`)));
     if (long || links.length) box.child(h_flex().gap(6).items_center().flex_wrap()
       .children(links.map((l, i) => this.button(t, `${id}-l${i}`, `${l.label || "링크"} 보기`, (c) => onLink(l.url, c))))
       .child(div().flex_1())

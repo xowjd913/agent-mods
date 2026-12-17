@@ -107,6 +107,8 @@ svg { fill: none; stroke: currentColor; stroke-width: 2; stroke-linecap: round; 
 .card.ask { border-left: 3px solid var(--warn); }
 .card.pocard { border-left: 3px solid var(--blue); }
 .card.pocard .mt { font-size: 17px; }
+.card.pocard .md .hd { font-weight: 800; color: var(--fg); font-size: 15.5px; margin-top: 10px; }
+.fold:not(.open)::after { content: "⋮"; display: block; text-align: center; color: var(--dim); font-size: 18px; line-height: 1; margin-top: -4px; }
 .ch { display: flex; align-items: center; gap: 6px; }
 .ch:empty { display: none; }
 .mt { font-weight: 700; font-size: 15.5px; line-height: 1.4; }

@@ -4,7 +4,7 @@ import { Channel, importKey, randomId, ROOM_RE, KEY_RE } from "./crypto.js";
 import { pairSays, reactModel, workLabel, stepLine, subLine, untag, mentionOf, mentionAt, decisionHints, poRecommend, noticeText, foldRuns, foldLabel,
   mentionPills, chatPills, pillRepo, pillRepos, PILL_BOT, cleanScreen, tidyScreen, screenKinds, cleanPrompt, optionText, imgNameOf, imgPart, enterable, ENTER_TTL_MS,
   leaderAlert, TWRITE_MAX, TWRITE_KEYBAR, twriteLen, twriteMsg, cleanTwriteAck,
-  isTab, shortcuts, firstUnread, ACT_FILTERS, activityPick, mentionRows, searchHits, hitParts, cleanSearch, mergeHits, stripPoCtx, answerParse, foldWs, poRootId, poThreads, workerCard, poChoices, poCardText,
+  isTab, shortcuts, firstUnread, ACT_FILTERS, activityPick, mentionRows, searchHits, hitParts, cleanSearch, mergeHits, stripPoCtx, answerParse, foldWs, poRootId, poThreads, workerCard, poChoices, poCardText, linkRefsMd,
   prRefs, prChipLabel, prPart, prStateLabel, mergeLabel, prChecksText, diffRows, canMerge, mergeAsk } from "./chat.js";
 import { initSched } from "./sched.js";
 
@@ -1519,7 +1519,8 @@ function poSayRow(D, id, s, head) {
   const wrap = pc ? h("div", "card pocard") : null;
   if (pc) {
     if (pc.title) wrap.append(h("div", "mt", pc.title));
-    if (pc.body) wrap.append(foldable(md(pc.body), pc.body, () => openReader({ label: "코디네이터", at: s.at, title: pc.title, body: pc.body })));
+    const body = linkRefsMd(pc.body, A.meta?.repos?.[c?.hub]);
+    if (pc.body) wrap.append(foldable(md(body), pc.body, () => openReader({ label: "코디네이터", at: s.at, title: pc.title, body })));
     const pr = prChips(`po:${c?.hub ?? id}`, s.body, "");
     if (pr) wrap.append(pr);
   }
