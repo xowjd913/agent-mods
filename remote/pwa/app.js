@@ -9,7 +9,7 @@ import { pairSays, reactModel, workLabel, stepLine, subLine, untag, mentionOf, m
 import { initSched } from "./sched.js";
 
 // The build the phone runs: the same name as sw.js CACHE (a test keeps them equal), shown in the desktop sheet.
-const APP_VERSION = "herdr-remote-v63";
+const APP_VERSION = "herdr-remote-v64";
 
 // ---- small helpers ----------------------------------------------------------------------------------------------------------
 const $ = (id) => document.getElementById(id);
