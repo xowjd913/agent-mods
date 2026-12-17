@@ -5,7 +5,7 @@ import { pairSays, reactModel, workLabel, stepLine, subLine, untag, mentionOf, m
   mentionPills, chatPills, pillRepo, pillRepos, PILL_BOT, cleanScreen, tidyScreen, screenKinds, cleanPrompt, optionText, imgNameOf, imgPart, enterable, ENTER_TTL_MS,
   leaderAlert, TWRITE_MAX, TWRITE_KEYBAR, twriteLen, twriteMsg, cleanTwriteAck,
   isTab, shortcuts, firstUnread, ACT_FILTERS, activityPick, mentionRows, searchHits, hitParts, cleanSearch, mergeHits, stripPoCtx, answerParse, foldWs, poRootId, poThreads, workerCard, poChoices, poCardText, linkRefsMd,
-  prRefs, prChipLabel, prPart, prStateLabel, mergeLabel, prChecksText, diffRows, canMerge, mergeAsk, cleanThreads, threadSearch } from "./chat.js";
+  prChipRefs, prChipLabel, prPart, prStateLabel, mergeLabel, prChecksText, diffRows, canMerge, mergeAsk, cleanThreads, threadSearch } from "./chat.js";
 import { initSched } from "./sched.js";
 
 // The build the phone runs: the same name as sw.js CACHE (a test keeps them equal), shown in the desktop sheet.
@@ -1694,7 +1694,7 @@ function poSayRow(D, id, s, head) {
     if (pc.title) wrap.append(h("div", "mt", pc.title));
     const body = linkRefsMd(pc.body, A.meta?.repos?.[c?.hub]);
     if (pc.body) wrap.append(foldable(md(body), pc.body, () => openReader({ label: "코디네이터", at: s.at, title: pc.title, body })));
-    const pr = prChips(`po:${c?.hub ?? id}`, s.body, "");
+    const pr = prChips("", s.body, A.meta?.repos?.[c?.hub] ?? "");
     if (pr) wrap.append(pr);
   }
   if (!ch) return msgRow({ ...base, body: "", extra: wrap }, head);
@@ -2364,12 +2364,13 @@ async function upload(d, f, progress) {
 
 // ---- #324 PR review on the phone --------------------------------------------------------------------------------------------
 // A leader card that names a PR gets a "PR 보기" chip; it opens the PR (state, branch, +/-, CI, mergeable, files with their diff) read by
-// the bridge's gh in "pr" frames. A bare "PR #N" with no known repo goes as {agent} and the bridge asks that leader's checkout.
+// the bridge's gh in "pr" frames. A bare "PR #N" with no known repo goes as {agent} and the bridge asks that leader's checkout; a coordinator
+// card has no agent, so it uses its room's repo (meta.repos) or shows no chip.
 // Opened from an open verify card, the sheet ends with the same ✅ 확인 완료 as the card. Nothing is kept: a new open reads again.
 const PR_WAIT_MS = 60000;
 const prWaits = new Map(); // request id -> {d, acc, done}
 function prChips(agent, text, repo, verify = false) {
-  const refs = prRefs(text, repo);
+  const refs = prChipRefs(text, repo, agent);
   if (!refs.length) return null;
   return h("div", "prchips", ...refs.map((ref) => { const b = h("button", "chip prchip", prChipLabel(refs, ref)); b.onclick = () => openPr(ref, { agent, verify }); return b; }));
 }
