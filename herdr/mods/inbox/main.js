@@ -826,6 +826,23 @@ const noticeText = (name, kind, it) => {
   if (!head || head === kind) head = String(it?.body ?? "").replace(/\r/g, "").split("\n").map(noticePlain).find(Boolean) ?? "";
   return [name, kind, head].filter(Boolean).join(" · ");
 };
+// #378: a 시작 prompt opens with a "요약:" block (a Korean one-liner, then its non-blank lines) right after the "# Task" heading. -> {title, rest, more}:
+// with the block, the card shows it and the prompt is `more` (folded); without, a short head of the prompt is shown and `more` says whether anything is cut.
+const START_BLOCK_LINES = 8, START_PREVIEW_LINES = 3, START_PREVIEW_CHARS = 140;
+const startCard = (body) => {
+  const lines = String(body ?? "").replace(/\r/g, "").split("\n");
+  const at = lines.findIndex((l) => /^\s*요약\s*[:：]/.test(l));
+  if (at >= 0 && !lines.slice(0, at).some((l) => l.trim() && !/^\s*#/.test(l))) {
+    const block = [];
+    for (const l of lines.slice(at)) { if (!l.trim() || (block.length && /^\s*#/.test(l)) || block.length >= START_BLOCK_LINES) break; block.push(l.trim()); }
+    const title = block[0].replace(/^요약\s*[:：]\s*/, "").trim();
+    if (title) return { title, rest: block.slice(1).join("\n"), more: true };
+  }
+  const kept = lines.map((l) => l.trim()).filter(Boolean);
+  const cut = (l) => (l.length > START_PREVIEW_CHARS ? `${l.slice(0, START_PREVIEW_CHARS)}…` : l);
+  const shown = kept.slice(0, START_PREVIEW_LINES);
+  return { title: "", rest: shown.map(cut).join("\n"), more: kept.length > shown.length || shown.some((l) => l.length > START_PREVIEW_CHARS) };
+};
 // A line pasted into the PO terminal that another terminal sent (`<hc from="t137 lead-x">`) is that terminal's words, not the person's. -> the sender's
 // hc name ("lead-x", the last word of `from`), "" when the line is not such a message.
 // #174: a long report is pasted as <pasted_content ...>\n<hc from=...>, so that wrapper may come first.
@@ -9606,9 +9623,11 @@ export default class Inbox extends View {
   }
   // One run command from the row or its menu; a failure is said in the status line and logged.
   agRun(cmd, args, fail, c) {
+    let ok = true;
     try { run(cmd, args); }
-    catch (e) { const msg = cutHead(String(e?.message ?? e), 120); this.diag(`agent tree: ${cmd} failed: ${msg}`); this.say(`${fail}: ${msg}`, true); }
+    catch (e) { ok = false; const msg = cutHead(String(e?.message ?? e), 120); this.diag(`agent tree: ${cmd} failed: ${msg}`); this.say(`${fail}: ${msg}`, true); }
     c.notify();
+    return ok;
   }
   openAgMenu(r, c) {
     this.agMenu = { address: r.address };
@@ -9626,11 +9645,32 @@ export default class Inbox extends View {
       { id: "peek", label: "미리보기", act: (c) => this.agRun("terminal.peek", { terminal: r.address }, "미리보기를 열지 못했습니다", c) },
       { id: "focus", label: "Herdr에서 열기", act: (c) => this.agRun("agent.focus", { terminal: r.address }, "Herdr에서 열지 못했습니다", c) },
       ...(r.paneless === false ? [] : [{ id: "keep", label: "고정", act: (c) => this.agRun("terminal.keep", { terminal: r.address }, "고정하지 못했습니다", c) }]),
+      { id: "close", label: "닫기", danger: true, keep: true, act: (c) => { this.agMenu = { address: r.address, confirm: true }; c.notify(); } },
     ];
+    if (this.agMenu?.confirm) return this.agCloseView(t, r);
     return v_flex().id(`ag-menu-${r.address}`).flex_none().mx(6).p(4).gap(1).rounded(8).bg(t.popover ?? t.raised).border(1).border_color(t.border).shadow_md()
       .on_mouse_down("left", stop).on_mouse_down_out((_e, c) => this.closeAgMenu(c, r.address))
-      .children(items.map((it) => div().id(`ag-menu-${it.id}`).h(fz(28)).px(8).gap(8).rounded(6).flex().items_center().cursor_pointer().text_size(fz(12)).text_color(t.foreground)
-        .on_mouse_down("left", stop).hover((s) => s.bg(t.hover)).on_click((_e, c) => { this.agMenu = null; it.act(c); }).child(it.label)));
+      .children(items.map((it) => div().id(`ag-menu-${it.id}`).h(fz(28)).px(8).gap(8).rounded(6).flex().items_center().cursor_pointer().text_size(fz(12)).text_color(it.danger ? t.blocked : t.foreground)
+        .on_mouse_down("left", stop).hover((s) => s.bg(t.hover)).on_click((_e, c) => { if (!it.keep) this.agMenu = null; it.act(c); }).child(it.label)));
+  }
+  agCloseView(t, r) {
+    const rows = this.agRows(), at = rows.findIndex((x) => x.address === r.address);
+    const leads = at >= 0 && rows[at + 1]?.depth > r.depth;
+    const warn = r.hub ? "중재자입니다. 닫으면 이 채널의 에이전트 대화가 끊깁니다."
+      : leads ? "아래 서브에이전트를 거느린 리더입니다. 닫으면 팀 작업이 끊깁니다."
+      : r.status === "working" ? "지금 작업 중입니다. 닫으면 하던 일이 끊깁니다."
+      : r.status === "blocked" ? "답을 기다리는 중입니다. 닫으면 대기 중인 일이 끊깁니다." : "";
+    return v_flex().id(`ag-menu-${r.address}`).flex_none().mx(6).p(8).gap(6).rounded(8).bg(t.popover ?? t.raised).border(1).border_color(t.border).shadow_md()
+      .on_mouse_down("left", stop).on_mouse_down_out((_e, c) => this.closeAgMenu(c, r.address))
+      .child(div().id("ag-close-ask").min_w(0).text_size(fz(11.5)).text_color(t.foreground).child(`"${r.label}" 에이전트를 닫을까요?`))
+      .when(Boolean(warn), (el) => el.child(div().id("ag-close-warn").min_w(0).text_size(fz(11)).text_color(t.blocked).child(warn)))
+      .child(h_flex().gap(6).justify_end()
+        .child(this.button(t, "ag-close-no", "취소", (c) => this.closeAgMenu(c, r.address)))
+        .child(this.button(t, "ag-close-yes", "닫기", (c) => this.agClose(r, c), { primary: true, danger: true })));
+  }
+  agClose(r, c) {
+    this.agMenu = null;
+    if (this.agRun("terminal.kill", { terminal: r.address }, "에이전트를 닫지 못했습니다", c)) this.agCache = this.agRows().filter((x) => x.address !== r.address);
   }
   // The head line of the Agents panel and the Inbox view.
   navHead(t, title, sub) {
@@ -11710,9 +11750,24 @@ export default class Inbox extends View {
         .when(e.head, (el) => el.child(div().min_w(0).truncate().text_size(fz(12)).font_semibold().text_color(tint(t, e.leader)).child(shortName(e.leader))))
         .when(e.head && Boolean(it.ms), (el) => el.child(this.headTime(t, it.ms)))
         .child(this.tag(t, word, (KIND[it.kind] ?? KIND.other)[1])))
-      .when(Boolean(text), (el) => el.child(div().min_w(0).max_w(this.capOf() ?? "90%").px(12).py(9).rounded(10).bg(t.raised).border(1).border_color(t.border).text_size(fz(12.5)).text_color(t.foreground).child(this.mdFolded(`rr-${id}`, reportMd(text), t))))
+      .when(Boolean(text) && it.kind !== "start", (el) => el.child(div().min_w(0).max_w(this.capOf() ?? "90%").px(12).py(9).rounded(10).bg(t.raised).border(1).border_color(t.border).text_size(fz(12.5)).text_color(t.foreground).child(this.mdFolded(`rr-${id}`, reportMd(text), t))))
+      .when(Boolean(text) && it.kind === "start", (el) => el.child(this.startBody(t, e, id, text)))
       .when(Boolean(rxb), (el) => el.child(rxb));
     return this.flatRow(t, this.spot(e.s, it), top, e.head, this.msgAvatar(t, tint(t, e.leader), initial(shortName(e.leader))), col, this.sideTools(t, id, text, e.head ? 0 : it.ms, "", e), e);
+  }
+
+  // #378: the 시작 bubble. The "요약:" block is the card (title + scope); the prompt itself is folded under "원문 보기" and opens in full, same shared state as 자세히.
+  startBody(t, e, id, text) {
+    const card = startCard(text);
+    const open = this.isOpen(e.s, e.it);
+    const flip = (_e, c) => { this.holdPlace(); this.toggleOpen(e.s, e.it); c.notify(); };
+    const box = v_flex().min_w(0).gap(4).text_size(fz(12.5)).text_color(t.foreground);
+    if (card.title) box.child(div().min_w(0).font_semibold().text_size(fz(13.5)).child(card.title));
+    if (card.rest && (card.title || !open)) box.child(div().min_w(0).text_color(card.title ? t.foreground : t.muted).child(this.mdFolded(`rr-${id}`, reportMd(card.rest), t)));
+    if (card.more && open) box.child(div().min_w(0).pt(4).child(this.mdFolded(`rr-${id}-raw`, reportMd(text), t)));
+    if (card.more) box.child(h_flex().child(div().id(`sr-${id}`).flex_none().px(8).h(fz(20)).rounded(10).flex().items_center().text_size(fz(10.5)).cursor_pointer().bg(t.raised)
+      .border(1).border_color(t.border).text_color(t.muted).hover((x) => x.bg(t.hover).text_color(t.foreground)).on_mouse_down("left", stop).on_click(flip).child(open ? "접기" : "원문 보기")));
+    return card.title ? v_flex().min_w(0).rounded(8).bg(t.raised).border(1).border_color(t.border).px(12).py(8).child(box) : box;
   }
 
   // #171: the grey caret line that folds a run of old announcements ("작업 N개 · 중간 메시지 M개"); a click opens / closes it (per window, not saved).
