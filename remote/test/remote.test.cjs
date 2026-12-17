@@ -1505,3 +1505,18 @@ test("deleted channels: the bridge tells the phone their rooms (gone), and leave
   assert.deepEqual(bridge.readGone(dir, { publisher: "/p/MascozPublisher", mascozpublisher: "/p/MascozPublisher", a: "/p/a" }), ["publisher", "mascozpublisher"]);
   assert.deepEqual(bridge.readGone("/nonexistent"), []);
 });
+
+test("merged rooms: the phone gets the desk's channel list, one channel per room after the folder merge, and the alias", async () => {
+  const chs = [{ id: "herdr-mods", name: "herdr 모드 작업", po: "herdr-mods" }, { id: "ch-a", name: "데스크탑 앱", po: "ch-a" }, { id: "ch-b", name: "rust 앱", po: "ch-b" }, { id: "m", name: "Mascoz", po: "m" }];
+  const folders = { "herdr-mods": "/p/herdr-mods", "ch-a": "/p/herdr-mods", "ch-b": "/p/herdr-mods", m: "/p/Mascoz" };
+  const r = bridge.mergedChannels(chs, { folders, liveIds: ["herdr-mods"], lastMs: { "ch-a": 9, "ch-b": 5, "herdr-mods": 1 } });
+  assert.deepEqual(r.channels.map((c) => c.id), ["herdr-mods", "m"]);
+  assert.deepEqual(r.alias, { "ch-a": "herdr-mods", "ch-b": "herdr-mods" });
+  const off = bridge.mergedChannels(chs, { folders, liveIds: [], lastMs: { "ch-a": 9, "ch-b": 5, "herdr-mods": 1 } });
+  assert.deepEqual(off.channels.map((c) => [c.id, c.po]), [["ch-a", "ch-a"], ["m", "m"]], "all off: the newest room stays, under its own channel");
+  assert.deepEqual(bridge.mergedChannels(chs, { folders: { m: "/p/Mascoz" } }), { channels: chs, alias: {} });
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "rc-merge-"));
+  fs.writeFileSync(path.join(dir, "channels.json"), JSON.stringify({ channels: chs }));
+  const none = await bridge.phoneChannels(dir, { hubRole: "coordinator", labelRole: "role", hubIdLabel: "coordinator" }, async () => ({ stdout: "{}" }));
+  assert.deepEqual(none.channels.map((c) => c.id), ["herdr-mods", "ch-a", "ch-b", "m"], "no session records: nothing merges");
+});
