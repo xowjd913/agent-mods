@@ -284,6 +284,25 @@ async function readRoster(names, run = hcRun) {
   for (const t of Array.isArray(ls?.terminals) ? ls.terminals : []) if (SAFE_AGENT.test(String(t.name ?? ""))) out[t.name] = String(t.status ?? "").slice(0, 20);
   return out;
 }
+// The agents' session labels ({<name>: "#411 채널 되살아남"}). hc ls prints no labels, so live agents are asked with hc get and remembered in `cache`
+// (a Map kept by the caller: {label, at}). A label is asked again after ttlMs (an empty one after retryMs), at most perCall asks a call, oldest first, each cut
+// at askMs; a failed ask keeps the old label. Agents that left stay (the newest `keep`), so a finished worker keeps its Korean name.
+async function readSessionLabels(roster, cache, { run = hcRun, label = "session", now = Date.now(), ttlMs = 60000, retryMs = 10000, perCall = 4, askMs = 3000, keep = 200 } = {}) {
+  const due = Object.keys(roster ?? {}).filter((n) => { const c = cache.get(n); return !c || now - c.at >= (c.label ? ttlMs : retryMs); })
+    .sort((a, b) => (cache.get(a)?.at ?? 0) - (cache.get(b)?.at ?? 0)).slice(0, perCall);
+  await Promise.all(due.map(async (n) => {
+    let timer;
+    const res = await Promise.race([run(["get", "--json", n]), new Promise((r) => { timer = setTimeout(() => r(null), askMs); })]);
+    clearTimeout(timer);
+    const t = parseJson(res?.stdout);
+    if (t && typeof t === "object") cache.set(n, { label: cleanSession(t.labels?.[label]), at: now });
+    else if (cache.has(n)) cache.get(n).at = now;
+  }));
+  for (const [k] of [...cache].sort((a, b) => b[1].at - a[1].at).slice(keep)) cache.delete(k);
+  const out = {};
+  for (const [k, v] of cache) if (v.label) out[k] = v.label;
+  return out;
+}
 // Which hub each live agent runs under, from its parent terminal's hub id label ({<name>: <hub id>}), so the phone counts a worker in its channel before it reports.
 async function readRosterHubs(names, run = hcRun) {
   if (!names.agentRole || !names.hubRole) return {};
@@ -349,7 +368,7 @@ const readTurns = (dir) => { try { return (turns_ ??= require(path.join(__dirnam
 // remembers in its shared store (main.js NAMES_KEY "leader.names"), cut like main.js sessionName (leading marks, "리더 · ") plus a leading
 // status word ("대기 · ", "완료 · ") so the phone shows the task, not its state. A missing or unreadable store gives {} (the phone falls back).
 const NAMES_KEY = "leader.names";
-const cleanSession = (s) => String(s ?? "").replace(/^[^\p{L}\p{N}\p{Ps}\p{Pi}]+/u, "").replace(/^\s*(?:리더|워커|개발)\s*·\s*/, "").replace(/^[^\s·]{1,4}\s*·\s*/, "").trim().slice(0, 40);
+const cleanSession = (s) => String(s ?? "").replace(/^[^\p{L}\p{N}\p{Ps}\p{Pi}]+/u, "").replace(/^\s*(?:리더|워커|개발)\s*·\s*/, "").replace(/^[^\s·#]{1,4}\s*·\s*/, "").trim().slice(0, 40);
 function readLeaderNames(home = appHome()) {
   try {
     const memo = JSON.parse(fs.readFileSync(path.join(home, "shared.json"), "utf8"))?.[NAMES_KEY];
@@ -424,7 +443,7 @@ function loadNames(dir, env = process.env) {
     const P = require(path.join(__dirname, "..", "..", "herdr", "mods", "inbox", "profile.cjs"));
     const n = P.namesOf(P.loadProfile({ ...env, HERDR_INBOX_DIR: dir }));
     if (![n.hubRole, n.hubIdLabel, n.labelRole].every((v) => SAFE_LABEL.test(v)) || (n.agentRole && !SAFE_LABEL.test(n.agentRole))) return DEFAULT_NAMES;
-    return { hubRole: n.hubRole, hubIdLabel: n.hubIdLabel, labelRole: n.labelRole, agentRole: n.agentRole, preset: n.preset, strip: n.strip, answerLine: n.answerLine };
+    return { hubRole: n.hubRole, hubIdLabel: n.hubIdLabel, labelRole: n.labelRole, agentRole: n.agentRole, preset: n.preset, strip: n.strip, answerLine: n.answerLine, sessionLabel: SAFE_LABEL.test(String(n.labelSession ?? "")) ? n.labelSession : "session" };
   } catch { return DEFAULT_NAMES; }
 }
 function answerLine(tpl, kind, agent, text, link) {
@@ -1680,13 +1699,14 @@ async function run() {
   setInterval(poll, 2000).unref?.(); // fs.watch is best effort (missed events, new files)
 
   let threadsBusy = false;
+  const sessionCache = new Map();
   let channels = readChannels(dir), alias = {}, roster = {}, labels = {}, hubOf = {}, repos = {}, rosterSig = "";
   const meta = () => send({ t: "meta", channels, alias, acct: readAcct(dir), gone: readGone(dir), archived: readArchived(dir), templates: readTemplates(dir), slash: readSlash(), roster, names: labels, answerLine: names.answerLine, preset: names.preset, strip: names.strip, hubOf, repos, mute: readMute(dir), loud: readLoud(dir), host: os.hostname().replace(/\.local$/i, "").slice(0, 64) }, false);
   const refresh = async (force) => {
     if (ws?.readyState !== 1) return;
     const mc = await phoneChannels(dir, names).catch(() => ({ channels: readChannels(dir), alias: {} })), chs = mc.channels, al = mc.alias;
     const r = await readRoster(names).catch(() => roster);
-    const nm = readLeaderNames(), ho = await readRosterHubs(names).catch(() => hubOf);
+    const nm = { ...readLeaderNames(), ...await readSessionLabels(r, sessionCache, { label: names.sessionLabel }).catch(() => ({})) }, ho = await readRosterHubs(names).catch(() => hubOf);
     const rp = {}; // each coordinator room's GitHub repo, for the phone's #N / sha links
     if (names.preset === "coordinator") for (const c of chs) { try { const x = desk().hubRepo(dir, c.po); if (x) rp[c.po] = x; } catch {} }
     const sig = JSON.stringify([chs, al, readAcct(dir), readGone(dir), r, nm, ho, rp, readMute(dir), readLoud(dir), readArchived(dir), readTemplates(dir), readSlash()]); // a mute set on the desk reaches the phone here
@@ -2021,7 +2041,7 @@ async function status(opts) {
   return 0;
 }
 
-module.exports = { phoneThreads, schedCli, schedExec, schedRequest, schedSpec, schedItem, schedFit, schedAnswer, transcriptAnswer, runResult, SCHED_PROMPT_MAX, BATCH_BYTES, readArchived, readTemplates, readSlash, appendRemoteAct, actDone, deskSpaces, archRooms, readMute, writeMute, mutedRec, readLoud, writeLevel, recIn, hcEnv, appendRemoteReact, myReacts, rxOf, hubMeRx, readShared, Tail, State, closeSent, Uploads, toRecord, liveState, stepOf, deliver, threadQuote, poThreadLine, appendRemoteSent, configMoved, answerLine, loadNames, readChannels, readGone, mergedChannels, phoneChannels, readRoster, readRosterHubs, readLeaderNames, batches, cleanText, SAFE_TERM, SAFE_AGENT, CHUNK_MAX,
+module.exports = { phoneThreads, schedCli, schedExec, schedRequest, schedSpec, schedItem, schedFit, schedAnswer, transcriptAnswer, runResult, SCHED_PROMPT_MAX, BATCH_BYTES, readArchived, readTemplates, readSlash, appendRemoteAct, actDone, deskSpaces, archRooms, readMute, writeMute, mutedRec, readLoud, writeLevel, recIn, hcEnv, appendRemoteReact, myReacts, rxOf, hubMeRx, readShared, Tail, State, closeSent, Uploads, toRecord, liveState, stepOf, deliver, threadQuote, poThreadLine, appendRemoteSent, configMoved, answerLine, loadNames, readChannels, readGone, mergedChannels, phoneChannels, readRoster, readRosterHubs, readSessionLabels, readLeaderNames, batches, cleanText, SAFE_TERM, SAFE_AGENT, CHUNK_MAX,
   stripAnsi, screenLines, findTerm, phoneStop, phoneScreen, phonePrompt, phonePkey, phoneEnter, phoneTwrite, twriteAck, TWRITE_KEYS, readOlder, olderOf, searchInbox, searchSnip, writeSeen, readSeenFile, seenMap, deskDirect, fileReacts, appDirect, directAll, usageInfo, usageKick, readImage, imageFrames, rememberEnter,
   prRepoOf, gitPath, splitDiff, checkSummary, prSummary, prFiles, prFrames, ghFail, agentRepo, phonePr, mergeBlock, mergeFail, phonePrMerge, SAFE_REPO,
   shouldNotify, noteOf, readMarks, deskUrl, takeLock, releaseLock, lockHolder, plistXml, launchEnv, launchPaths, install, uninstall, status, LABEL };
