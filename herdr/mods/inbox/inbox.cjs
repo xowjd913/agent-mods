@@ -5478,14 +5478,13 @@ function msgReplyTo(th, live = null) {
 // The channel's thread list (the side panel, like Claude's 스레드 list): the threads a worker works in (a "lead" thread, or a message thread a worker
 // holds or answered), newest activity first, split into open ones and resolved ones (no status left, or ✅ 완료). `q` filters on the title, the summary and
 // the message. -> {open: [row], idle: [row], done: [row]}, row = {key, kind, lead, workers, status, title, summary, ms, unread}.
-// #401: a thread no worker works on (all rest) or that was quiet for THREAD_IDLE_MS (when `now` is given) is idle, unless it waits on the person or hit an error.
+// #401: a thread with no working worker that was quiet for THREAD_IDLE_MS (when `now` is given) is idle, unless it waits on the person or hit an error.
 const THREAD_IDLE_MS = 30 * 60 * 1000;
 const threadGroup = (row, live = {}, now = 0, idleMs = THREAD_IDLE_MS) => {
   if (!row.status || row.status === "done") return "done";
   if (row.status === "err" || row.status === "decision" || row.status === "verify" || row.status === "ask") return "open";
   if (row.workers.some((n) => live?.working?.has?.(n))) return "open";
-  const rest = row.status === "work" && live?.working instanceof Set;
-  return rest || (now > 0 && now - row.ms >= idleMs) ? "idle" : "open";
+  return now > 0 && now - row.ms >= idleMs ? "idle" : "open";
 };
 function threadList(threads, live = {}, q = "", now = 0) {
   const firstLine = (s) => String(s ?? "").replace(/\r/g, "").split("\n").map((l) => l.replace(/^\s*(?:[-*•>]|#{1,6})\s*/, "").replace(/\*\*/g, "").trim()).find(Boolean) ?? "";
