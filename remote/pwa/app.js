@@ -2,14 +2,14 @@
 // Text from reports is never parsed as HTML: everything is built with DOM nodes and textContent.
 import { Channel, importKey, randomId, ROOM_RE, KEY_RE } from "./crypto.js";
 import { pairSays, reactModel, workLabel, stepLine, subLine, untag, mentionOf, mentionAt, decisionHints, poRecommend, noticeText, foldRuns, foldLabel,
-  mentionPills, chatPills, pillRepo, pillRepos, PILL_BOT, cleanScreen, tidyScreen, screenKinds, cleanPrompt, optionText, imgNameOf, imgPart, enterable, ENTER_TTL_MS,
+  hiddenLeads, mentionPills, chatPills, pillRepo, pillRepos, PILL_BOT, cleanScreen, tidyScreen, screenKinds, cleanPrompt, optionText, imgNameOf, imgPart, enterable, ENTER_TTL_MS,
   leaderAlert, TWRITE_MAX, TWRITE_KEYBAR, twriteLen, twriteMsg, cleanTwriteAck,
   isTab, shortcuts, firstUnread, ACT_FILTERS, activityPick, mentionRows, searchHits, hitParts, cleanSearch, mergeHits, stripPoCtx, answerParse, foldWs, poRootId, poThreads, workerCard, poChoices, poCardText, linkRefsMd,
   prChipRefs, prChipLabel, prPart, prStateLabel, mergeLabel, prChecksText, diffRows, canMerge, mergeAsk, cleanThreads, cleanHide, lineHome, threadSearch } from "./chat.js";
 import { initSched } from "./sched.js";
 
 // The build the phone runs: the same name as sw.js CACHE (a test keeps them equal), shown in the desktop sheet.
-const APP_VERSION = "herdr-remote-v70";
+const APP_VERSION = "herdr-remote-v71";
 
 // ---- small helpers ----------------------------------------------------------------------------------------------------------
 const $ = (id) => document.getElementById(id);
@@ -210,16 +210,18 @@ function derive(d = A) {
   const al = d.meta.alias ?? {}, room = (po) => (po && Object.hasOwn(al, po) ? al[po] : po); // #192 a merged-away room's records go to its target, as on the desk
   const leader = (name) => { let L = leaders.get(name); if (!L) leaders.set(name, (L = { name, recs: [], chan: null, open: null, last: null })); return L; };
   const reacts = [];
+  const hide = hiddenLeads(d.recs, { left: d.meta.left, gone, live: new Set(channels.keys()), hubOf: d.meta.hubOf }); // #420/#421
   for (const r of d.recs) {
     if (r.kind === "react") { if (r.emoji || r.op === "clear") reacts.push({ actor: r.agent, at: r.at, emoji: r.emoji, op: r.op, pid: r.file === "po" ? r.pid : undefined }); continue; }
     if (r.file === "po" && gone.has(r.agent.slice(3))) continue;
     if (r.file === "po") {
       const po = room(r.agent.slice(3)), c = hubChan(po);
       (hubs.get(po) ?? hubs.set(po, []).get(po)).push(r);
-      if (r.kind === "fwd") { const L = leader(r.to); L.chan ??= c.id; c.leaders.add(r.to); }
+      if (r.kind === "fwd" && !hide.has(r.to)) { const L = leader(r.to); L.chan ??= c.id; c.leaders.add(r.to); }
       if ((r.kind === "me" && !r.hc) || r.kind === "say") c.last = r;
       continue;
     }
+    if (hide.has(r.agent)) continue;
     const L = leader(r.agent);
     L.recs.push(r);
     if (ALERT_KINDS.has(r.kind)) L.rep = r; // #324 the newest report, for leaderAlert
@@ -229,6 +231,7 @@ function derive(d = A) {
     if (r.kind === "decision" || r.kind === "verify") L.open = r; else if (r.kind === "answered") L.open = null;
   }
   for (const name of Object.keys(d.meta.roster ?? {})) {
+    if (hide.has(name)) continue;
     const L = leader(name), po = gone.has(d.meta.hubOf?.[name]) ? "" : room(d.meta.hubOf?.[name]);
     if (po && !L.chan) { const c = hubChan(po); L.chan = c.id; c.leaders.add(name); }
   }
@@ -372,8 +375,20 @@ function detailSheet(D) {
     sh.append(h("div", "shead", short(v.name)), h("div", "cinfo", h("p", "", L?.chan ? `# ${D.channels.get(L.chan)?.name ?? L.chan} 채널의 워커` : "채널 밖 워커"),
       con === "off" ? h("p", "", "채널 알림이 꺼져 있어 이 워커도 알리지 않습니다") : con === "all" ? h("p", "", "채널이 모든 메시지를 알려 이 워커도 모두 알립니다") : null,
       h("p", "", "알림 받을 범위")));
-    sh.append(...levelItems(item, "lead", v.name));
+    sh.append(...levelItems(item, "lead", v.name), h("div", "sgroup", "세션 관리"), item("🚪 세션 나가기", () => leaveLead(L, v.name), "bad"));
   }
+}
+// #421 세션 나가기 (Slack's leave): the desk moves the session's log into its archive; it leaves the lists and the unread counts, and 나간 세션 brings it back.
+function leaveLead(L, name) {
+  if (L?.open) { alert("답을 기다리는 결정·확인 요청이 있어 나갈 수 없습니다"); return; }
+  if (["working", "blocked"].includes(statusOf(name))) { alert("작업 중인 세션은 나갈 수 없습니다. 작업이 끝난 뒤 나가세요"); return; }
+  if (confirm(`${short(name)} 세션에서 나갈까요? 목록과 안 읽음에서 빠지고, 홈의 나간 세션에서 되돌릴 수 있습니다`)) deskAct("lead-leave", { name }, "세션 나가기");
+}
+// #420 모두 읽음: every channel and leader of this desktop with something unread is read now (each mark reaches the desk and the other phones like an opened one).
+function markAllRead(D) {
+  for (const c of D.channels.values()) if (unreadChan(c, D)) markSeen(`ch:${c.id}`);
+  for (const L of D.leaders.values()) if (unreadLeader(L)) markSeen(`ag:${L.name}`);
+  render();
 }
 // ---- #324 desk actions from the phone: 채널 추가 / 편집 / 보관 / 삭제, 코디네이터 켜기 / 새로 시작, Claude 새로 시작, 원격 연결 켜기 ----------------------
 // Only the desk can run them: the bridge writes the request for the desk ({t:"act"}, answered {t:"actack"} with its id) and the desk's answer comes back
@@ -1280,6 +1295,12 @@ function homeView(D) {
       item("🗑 채널 지우기", () => { if (confirm(`#${x.name} 채널을 지울까요?`)) deskAct("ch-del", { ch: x.id }, "채널 지우기"); }, "bad")); };
     return { node: row, hot: false };
   }), ar.length));
+  const left = (A.meta.left ?? []).slice(0, LEFT_SHOWN); // #421 like the desk's 보관함: the newest sessions left
+  if (left.length) box.append(...section("left", "나간 세션", left.map((name) => {
+    const row = h("button", "crow muted", h("span", "avw", avatar(name, "xs")), h("span", "nm", short(name)));
+    row.onclick = () => { const { sh, item } = sheet(); sh.append(h("div", "shead", `${short(name)} (나간 세션)`), item("↩️ 세션 되돌리기", () => deskAct("lead-back", { name }, "세션 되돌리기"))); };
+    return { node: row, hot: false };
+  }), left.length));
   if (waiting.length) box.append(...section("wait", "답 기다림", waiting.map((L) => {
     const c = D.channels.get(L.chan);
     const row = h("button", "wait-card", avatar(L.name), h("div", "col",
@@ -1328,7 +1349,7 @@ function miniLeader(L) {
 }
 // The desk's "지난 스레드" (#219): leaders that wait on the person or have a live terminal stay in sight, the others (closed after their
 // report) fold under one toggle, newest first, at most PAST_MAX.
-const PAST_MAX = 20, PAST = new Set();
+const PAST_MAX = 20, PAST = new Set(), LEFT_SHOWN = 20;
 function pastSplit(ls) {
   const now = [], past = [];
   for (const L of ls) (L.open || statusOf(L.name) ? now : L.last ? past : null)?.push(L);
@@ -1392,6 +1413,7 @@ function activityView(D) {
     b.onclick = () => { S.act = k; render(); };
     return b;
   })));
+  if (unreadAll(A, D)) { const b = h("button", "chip", "✓ 모두 읽음"); b.type = "button"; b.onclick = () => markAllRead(D); box.lastChild.append(b); } // #420
   if (S.act === "mention") { box.append(mentionList(D)); return box; }
   const list = activityPick(activityItems(D), S.act).slice(0, ACT_MAX);
   if (!list.length) { box.append(h("div", "empty", S.act === "all" ? "아직 활동이 없습니다" : "이 조건에 맞는 활동이 없습니다")); return box; }
@@ -2492,6 +2514,7 @@ function onDesk(d, m) {
       slash: Array.isArray(m.slash) ? m.slash.filter((x) => x && typeof x.name === "string" && /^[^\s/]{1,64}$/.test(x.name)).slice(0, 300).map((x) => ({ name: x.name, desc: String(x.desc ?? "").slice(0, 60) })) : [],
       // every field the phone reads must be copied here: one left out is dropped before derive() sees it (gone, preset, ... were, and did nothing)
       gone: Array.isArray(m.gone) ? m.gone.filter((x) => typeof x === "string" && /^[a-z0-9-]{1,40}$/.test(x)).slice(0, 200) : [],
+      left: Array.isArray(m.left) ? m.left.filter((x) => typeof x === "string" && /^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/.test(x)).slice(0, 500) : [], // #421 sessions left, newest first
       preset: typeof m.preset === "string" ? m.preset.slice(0, 20) : "", strip: typeof m.strip === "string" ? m.strip.slice(0, 80) : "",
       answerLine: typeof m.answerLine === "string" ? m.answerLine.slice(0, 300) : "",
       hubOf: cleanMap(m.hubOf, /^[a-z0-9-]{1,40}$/), alias: cleanMap(m.alias, /^[a-z0-9-]{1,40}$/),

@@ -45,6 +45,7 @@ const ACT_PHONE_KEY = "inbox.actPhone"; // #324: the ms of the newest phone desk
 const ACT_DONE_KEY = "inbox.actDone"; // #324: what came of each phone desk action [{id, text, bad, at}] (the bridge tells the phone that sent it)
 const SPACES_KEY = "inbox.spaces"; // #324: the live spaces [{id, name, folder, busy}] for the phone's 새 채널 sheet (#362: and its 스페이스 sheets)
 const ACT_STALE_MS = 5 * 60 * 1000, ACT_WATCH_MS = 6 * 60 * 1000, ACT_DONE_MAX = 30;
+const LEFT_SHOWN = 20; // #421 the 보관함 lists this many of the sessions left, newest first
 const CHAT_KEY = "inbox.chat"; // the lines the person sent through the chat box [{ts, ms, text, to, po}] (po: the PO id they went to)
 const MAX_CHAT = 100, MAX_ENTRIES = 12, MORE_STEP = 12; // MAX_ENTRIES: the newest timeline entries drawn per redraw (a waiting one is always drawn); "이전 보기" adds MORE_STEP. Every drawn bubble is rebuilt on each redraw (a keystroke, a click), and 80+ of them made the host cut the render off ("interrupted")
 const SOFT_GAP_MS = 700; // a background redraw waits until the last draw is this old, so it never lands on top of a draw still being laid out (the host drops a superseded draw: "interrupted")
@@ -1520,6 +1521,12 @@ function tlRetime(out, now) {
   const at = rest.findIndex((e) => e.ms > t || (e.ms === t && !e.it));
   const moved = out.filter(made).map((e) => ({ ...e, ms: t }));
   return at < 0 ? rest.concat(moved) : rest.slice(0, at).concat(moved, rest.slice(at));
+}
+// #420 모두 읽음: every room's marker (SEEN_KEY) and every thread marker (THREAD_SEEN_KEY, the ones kept and `threads` = "<room>|<leader>" of the listed rows) at `now`.
+// A marker already past `now` stays. -> {seen, tseen}
+function allReadMarks(seen, tseen, rooms, threads, now) {
+  const up = (o, keys) => { const out = { ...(o ?? {}) }; for (const k of keys) if (k && !((Number(out[k]) || 0) >= now)) out[k] = now; return out; };
+  return { seen: up(seen, rooms ?? []), tseen: up(tseen, [...Object.keys(tseen ?? {}), ...(threads ?? [])]) };
 }
 // The new {room: last opened ms} after opening `room` with these entries; null when nothing changes.
 function seenNext(seenMap, room, entries) {
@@ -7616,6 +7623,7 @@ export default class Inbox extends View {
       return fin(`${o.name ? `'${o.name}' ` : ""}스페이스를 ${folder} 폴더로 만들었습니다`);
     }
     if (o.kind === "sp-folder") return this.spaceFolderRun(o.space, o.folder, o.on, cx, fin, false); // #362 폴더 바꾸기 from the phone (o.on: close the old space when no agent works there)
+    if (o.kind === "lead-leave" || o.kind === "lead-back") return this.leaveLead(o.name, o.kind === "lead-leave", cx, fin); // #421
     if (o.kind !== "ch-add" && !ch) return fin("그 채널을 찾지 못했습니다", true);
     if (o.kind === "ch-add") {
       const name = o.name.trim(), space = o.space || "";
@@ -8730,7 +8738,7 @@ export default class Inbox extends View {
   archiveBar(t, x, mode) {
     const mark = x.open ? "▾" : "▸";
     const el = h_flex().id("po-archive").flex_none().items_center().justify_center().gap(4).cursor_pointer().on_mouse_down("left", stop).hover((s) => s.bg(t.hover))
-      .on_click((_e, c) => { this.archOpen = !this.archOpen; c.notify(); }).tooltip("보관한 방 — 눌러서 열고 닫습니다. 방을 열면 '꺼내기'로 되돌릴 수 있습니다");
+      .on_click((_e, c) => { this.archOpen = !this.archOpen; c.notify(); }).tooltip("보관한 방과 나간 세션 — 눌러서 열고 닫습니다. 방을 열면 '꺼내기'로, 나간 세션은 눌러서 되돌릴 수 있습니다");
     const text = mode === "slim" ? div().text_size(fz(9.5)).text_color(t.dim).child(`${mark}${x.n}`)
       : mode === "row" ? h_flex().gap(8).items_center().child(svg(OWN("archive")).size(fz(15)).text_color(t.dim).flex_none()).child(div().text_size(fz(12)).text_color(t.muted).child(`보관함 ${x.n}`)).child(svg(ICON(x.open ? "chevron-down" : "chevron-right")).size(fz(12)).text_color(t.dim).flex_none())
       : div().text_size(fz(10.5)).text_color(t.dim).child(`${mark} 보관함 ${x.n}`);
@@ -9025,9 +9033,10 @@ export default class Inbox extends View {
     const agents = sel ? channelLeaders(sel, v.terms, this.data?.leaders, namesMemo(), this.roomAlias(v.terms), v.inb?.mineIn) : [];
     const kept = keptRooms(v.tabs, cleanChannels(this.data?.channels), this.roomAlias(v.terms));
     const keptCh = this.chans(v.terms).filter((c) => c.archived && !c.po); // #219: channels with no PO put in the 보관함 (their row is the same as a kept room's)
-    const nKept = kept.length + keptCh.length;
+    const left = (Array.isArray(this.data?.left) ? this.data.left : []).slice(0, LEFT_SHOWN); // #421 the sessions left (or archived after a quiet week), newest first
+    const nKept = kept.length + keptCh.length + left.length;
     const inbox = this.inboxThreads(v); // #219: the 받은함 pill counts only what its rows show (a finished thread's unread stays on its channel)
-    return { rows, sel, chans, total, inbox, agents, kept, keptCh, nKept, archOpen: nKept > 0 && (this.archOpen || kept.some((x) => x.id === v.pick) || keptCh.some((c) => c.id === sel?.id)) };
+    return { rows, sel, chans, total, inbox, agents, kept, keptCh, left, nKept, archOpen: nKept > 0 && (this.archOpen || kept.some((x) => x.id === v.pick) || keptCh.some((c) => c.id === sel?.id)) };
   }
   // The channel rows, under a small header per Claude account when there are two or more accounts (acctGroups), else as they are.
   chGrouped(t, v, list, row) {
@@ -9098,6 +9107,8 @@ export default class Inbox extends View {
           click: (cx) => this.openChannel({ id: x.id, po: x.id }, cx), menu: (cx) => this.openChMenu(ch, cx), badges: this.navBadges(t, channelStat({ po: x.id }, v.tabs)), tip: `보관한 방 · po=${x.id} · 우클릭: 꺼내기, 삭제` });
         return this.chMenu?.id === ch.id ? v_flex().id(`archw-${x.id}`).flex_none().gap(2).child(row).child(this.chMenuView(t, v, ch, channelStat(ch, v.tabs))) : row;
       })))
+      .when(f.archOpen, (el) => el.children(f.left.map((name) => this.navRow(t, { id: `left-${name}`, faded: true, icon: OWN("user"), title: shortName(name),
+        click: (cx) => this.leaveLead(name, false, cx), tip: "나간 세션 · 눌러서 되돌리기" })))) // #421
       .children(this.spSection(t, f)) // #241: the 스페이스 section (the Herdr sidebar's spaces list)
       .children(this.agSection(t)) // #242: the 실행 중인 에이전트 section (the Herdr sidebar's agents list)
       .child(div().flex_1().min_h(0))
@@ -9179,6 +9190,8 @@ export default class Inbox extends View {
         tip: `보관한 채널 · ${c.name}${c.desc ? `\n${c.desc}` : ""}\n우클릭: 편집`, click: (cx) => this.openChannel(c, cx), menu: (cx) => this.openChEdit(c, cx) }))))
       .when(f.archOpen, (el) => el.children(f.kept.map((x) => this.navCell(t, { id: `arch-${x.id}`, on: sec === "channel" && f.sel?.id === x.id, faded: true, title: x.label, letter: initial(x.label), color: t.dim,
         tip: `보관한 방 · po=${x.id}`, click: (cx) => this.openChannel({ id: x.id, po: x.id }, cx), badges: this.navBadges(t, channelStat({ po: x.id }, v.tabs)) }))))
+      .when(f.archOpen, (el) => el.children(f.left.map((name) => this.navCell(t, { id: `left-${name}`, faded: true, title: shortName(name), letter: initial(shortName(name)), color: t.dim,
+        tip: "나간 세션 · 눌러서 되돌리기", click: (cx) => this.leaveLead(name, false, cx) })))) // #421
       .children(this.spSlim(t, f)); // #241: a divider, the new-space "+" and one cell per space (#280: not in a lite draw)
   }
   // ---- #241: the 스페이스 section of the chat sidebar (the Herdr sidebar's spaces list, ported). Rows come from spaces() through spacelist.js.
@@ -10089,7 +10102,11 @@ export default class Inbox extends View {
       .on_click((_e, c) => { if (next) this.openInboxItem(next, c); })
       .child(div().text_size(fz(13)).font_semibold().text_color(t.muted).child("›"));
     const chips = h_flex().id("inbox-filter-chips").flex_1().min_w(0).overflow_hidden().gap(4).items_center().child(fchip("all", "전체")).child(fchip("waiting", "기다림")).child(fchip("unread", "안 읽음")).child(fchip("mention", "멘션"));
-    const bar = h_flex().id("inbox-filter").min_w(0).px(12).pt(8).pb(2).gap(4).items_center().child(chips).child(jump);
+    const allRead = div().id("inbox-read-all").flex_none().w(fz(24)).h(fz(22)).flex().items_center().justify_center().rounded(11).cursor_pointer().on_mouse_down("left", stop)
+      .bg(t.raised).hover((s) => s.bg(t.hover)).when(!counts.unread, (s) => s.opacity(0.5)).tooltip("모두 읽음으로 표시") // #420
+      .on_click((_e, c) => this.markAllRead(v, c))
+      .child(svg(OWN("check")).size(fz(13)).text_color(t.muted));
+    const bar = h_flex().id("inbox-filter").min_w(0).px(12).pt(8).pb(2).gap(4).items_center().child(chips).child(allRead).child(jump);
     const body = srOn ? v_flex().id("inbox-hits").flex_1().min_h(0).overflow_y_scrollbar().p(8).gap(2).children(hits.map(srow))
         .when(!hits.length, (el) => el.child(div().p(6).text_size(fz(12)).text_color(t.dim).child(`‘${q.slice(0, 40)}’에 맞는 메시지가 없습니다.`)))
       : mentOn ? v_flex().id("inbox-ment").flex_1().min_h(0).overflow_y_scrollbar().p(8).gap(2).children(ments.map(mrow))
@@ -11333,6 +11350,34 @@ export default class Inbox extends View {
     if (this.tp && (this.tp.where ?? this.tp.room) !== this.tp.room) { this.tp = null; this.tpGen++; } // #233: a thread's preview closes with it (the draft stays)
     cx?.notify?.();
   }
+  // #420 모두 읽음: every room and every thread listed in the 받은함 is read now (the phone gets it through seen.json's merge).
+  markAllRead(v, cx) {
+    try {
+      const all = this.inboxThreads(v), now = Date.now(), poOf = new Map(this.chCur(v).rows.map((r) => [r.id, r.po]));
+      const threads = [...(all.rows ?? []), ...(all.past ?? [])].map((r) => (poOf.get(r.channel) ? `${poOf.get(r.channel)}|${r.lead}` : ""));
+      const m = allReadMarks(sharedNow(SEEN_KEY) ?? {}, this.lateGet(THREAD_SEEN_KEY) ?? {}, (v.tabs ?? []).map((x) => x.id), threads, now);
+      putShared(SEEN_KEY, m.seen);
+      this.lateWant(THREAD_SEEN_KEY, m.tseen);
+      this.say("모두 읽음으로 표시했습니다");
+    } catch (e) { this.say(`읽음으로 표시하지 못했습니다: ${cutHead(String(e?.message ?? e), 100)}`, true); }
+    cx?.notify?.();
+  }
+  // #421 세션 나가기 (on) / 되돌리기: the leader's log moves into the archive or back (inbox.cjs leaveLeader / restoreLeader). A working session or one that
+  // waits on an answer stays. done(text, bad) tells the person (the phone, for a phone request).
+  leaveLead(name, on, cx, done = (text, bad) => this.say(text, bad)) {
+    const term = this.liveTerms().find((x) => x?.name === name);
+    if (on && term && isBusy(term)) { done("작업 중인 세션은 나갈 수 없습니다. 작업이 끝난 뒤 나가세요", true); cx?.notify?.(); return; }
+    cx.spawn(async (c) => {
+      let out = {};
+      try { const r = await exec("node", [HELPER(), on ? "leader-leave" : "leader-restore", name], { timeout: 8000 }); out = JSON.parse(r.stdout || "{}"); } catch {}
+      if (out.ok) {
+        if (on && this.nav?.thread === name) this.closeThread(c);
+        done(on ? `${shortName(name)} 세션에서 나갔습니다. 보관함에서 되돌릴 수 있습니다` : `${shortName(name)} 세션을 되돌렸습니다`);
+        this.load(c);
+      } else done(out.error === "open" ? "답을 기다리는 결정·확인 요청이 있어 나갈 수 없습니다" : on ? "세션에서 나가지 못했습니다" : "세션을 되돌리지 못했습니다", true);
+      try { c.notify(); } catch {}
+    });
+  }
 
   // #255: true on the first draw of the thread `id` just opened (openThread): that draw builds firstRows with no picture and asks for one more
   // draw (dirty: after the redraw gap), which builds the rest and goes to the end again (tJump: the rows above the newest moved it), or to the
@@ -11394,6 +11439,7 @@ export default class Inbox extends View {
             .child(div().min_w(0).truncate().text_color(alert?.key === "gone" ? t.blocked : t.dim).when(Boolean(alert), (el) => el.font_semibold()).child(state))))
         .child(this.iconBtn(t, "thread-mute", OWN(lmu ? "bell-off" : "bell"), lmu ? "이 워커 알림 꺼짐 · 눌러서 다시 켜기" : "이 워커 알림 끄기 (폰 알림이 오지 않습니다)", (c) => this.setMute("lead", lead, !lmu, c), { tier: "bar" }))
         .child(this.button(t, "thread-peek", "들여다보기", () => this.peek(s), { tip: "그 워커 터미널 들여다보기", disabled: term ? "" : "그 워커 터미널이 지금 없습니다." }))
+        .child(this.iconBtn(t, "thread-leave", OWN("archive"), "세션 나가기: 목록과 안 읽음에서 뺍니다(기록은 보관함에 남고 되돌릴 수 있습니다)", (c) => this.leaveLead(lead, true, c), { tier: "bar" })) // #421
         .when(side, (el) => el.child(this.iconBtn(t, "thread-back", OWN("close"), "스레드 닫기", (c) => this.closeThread(c), { tier: "bar" }))))
       .child(this.threadBox(t, v_flex().id("thread-items").flex_1().min_h(0).overflow_y_scrollbar().pb(10).when(Boolean(this.tscroll), (el) => el.track_scroll(this.tscroll))
         .children(items.length ? [...trows, div().id("thread-end").flex_none().h(1)] : [div().id("thread-empty").px(14).pt(14).text_size(fz(12)).text_color(t.dim).child("이 워커의 글이 아직 없습니다.")])))
