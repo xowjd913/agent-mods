@@ -284,18 +284,23 @@ async function readRoster(names, run = hcRun) {
   for (const t of Array.isArray(ls?.terminals) ? ls.terminals : []) if (SAFE_AGENT.test(String(t.name ?? ""))) out[t.name] = String(t.status ?? "").slice(0, 20);
   return out;
 }
-// The agents' session labels ({<name>: "#411 채널 되살아남"}). hc ls prints no labels, so each new agent is asked once with hc get and remembered
-// in `cache` (a Map, kept by the caller); agents no longer live are dropped. A failed ask is retried on the next call.
-async function readSessionLabels(roster, cache, run = hcRun) {
-  const live = Object.keys(roster ?? {});
-  for (const k of [...cache.keys()]) if (!live.includes(k)) cache.delete(k);
-  await Promise.all(live.filter((n) => !cache.has(n)).map(async (n) => {
-    const res = await run(["get", "--json", n]);
-    const t = parseJson(res.stdout);
-    if (t && typeof t === "object") cache.set(n, cleanSession(t.labels?.session));
+// The agents' session labels ({<name>: "#411 채널 되살아남"}). hc ls prints no labels, so live agents are asked with hc get and remembered in `cache`
+// (a Map kept by the caller: {label, at}). A label is asked again after ttlMs (an empty one after retryMs), at most perCall asks a call, oldest first, each cut
+// at askMs; a failed ask keeps the old label. Agents that left stay (the newest `keep`), so a finished worker keeps its Korean name.
+async function readSessionLabels(roster, cache, { run = hcRun, label = "session", now = Date.now(), ttlMs = 60000, retryMs = 10000, perCall = 4, askMs = 3000, keep = 200 } = {}) {
+  const due = Object.keys(roster ?? {}).filter((n) => { const c = cache.get(n); return !c || now - c.at >= (c.label ? ttlMs : retryMs); })
+    .sort((a, b) => (cache.get(a)?.at ?? 0) - (cache.get(b)?.at ?? 0)).slice(0, perCall);
+  await Promise.all(due.map(async (n) => {
+    let timer;
+    const res = await Promise.race([run(["get", "--json", n]), new Promise((r) => { timer = setTimeout(() => r(null), askMs); })]);
+    clearTimeout(timer);
+    const t = parseJson(res?.stdout);
+    if (t && typeof t === "object") cache.set(n, { label: cleanSession(t.labels?.[label]), at: now });
+    else if (cache.has(n)) cache.get(n).at = now;
   }));
+  for (const [k] of [...cache].sort((a, b) => b[1].at - a[1].at).slice(keep)) cache.delete(k);
   const out = {};
-  for (const [k, v] of cache) if (v) out[k] = v;
+  for (const [k, v] of cache) if (v.label) out[k] = v.label;
   return out;
 }
 // Which hub each live agent runs under, from its parent terminal's hub id label ({<name>: <hub id>}), so the phone counts a worker in its channel before it reports.
@@ -363,7 +368,7 @@ const readTurns = (dir) => { try { return (turns_ ??= require(path.join(__dirnam
 // remembers in its shared store (main.js NAMES_KEY "leader.names"), cut like main.js sessionName (leading marks, "리더 · ") plus a leading
 // status word ("대기 · ", "완료 · ") so the phone shows the task, not its state. A missing or unreadable store gives {} (the phone falls back).
 const NAMES_KEY = "leader.names";
-const cleanSession = (s) => String(s ?? "").replace(/^[^\p{L}\p{N}\p{Ps}\p{Pi}]+/u, "").replace(/^\s*(?:리더|워커|개발)\s*·\s*/, "").replace(/^[^\s·]{1,4}\s*·\s*/, "").trim().slice(0, 40);
+const cleanSession = (s) => String(s ?? "").replace(/^[^\p{L}\p{N}\p{Ps}\p{Pi}]+/u, "").replace(/^\s*(?:리더|워커|개발)\s*·\s*/, "").replace(/^[^\s·#]{1,4}\s*·\s*/, "").trim().slice(0, 40);
 function readLeaderNames(home = appHome()) {
   try {
     const memo = JSON.parse(fs.readFileSync(path.join(home, "shared.json"), "utf8"))?.[NAMES_KEY];
@@ -438,7 +443,7 @@ function loadNames(dir, env = process.env) {
     const P = require(path.join(__dirname, "..", "..", "herdr", "mods", "inbox", "profile.cjs"));
     const n = P.namesOf(P.loadProfile({ ...env, HERDR_INBOX_DIR: dir }));
     if (![n.hubRole, n.hubIdLabel, n.labelRole].every((v) => SAFE_LABEL.test(v)) || (n.agentRole && !SAFE_LABEL.test(n.agentRole))) return DEFAULT_NAMES;
-    return { hubRole: n.hubRole, hubIdLabel: n.hubIdLabel, labelRole: n.labelRole, agentRole: n.agentRole, preset: n.preset, strip: n.strip, answerLine: n.answerLine };
+    return { hubRole: n.hubRole, hubIdLabel: n.hubIdLabel, labelRole: n.labelRole, agentRole: n.agentRole, preset: n.preset, strip: n.strip, answerLine: n.answerLine, sessionLabel: SAFE_LABEL.test(String(n.labelSession ?? "")) ? n.labelSession : "session" };
   } catch { return DEFAULT_NAMES; }
 }
 function answerLine(tpl, kind, agent, text, link) {
@@ -1701,7 +1706,7 @@ async function run() {
     if (ws?.readyState !== 1) return;
     const mc = await phoneChannels(dir, names).catch(() => ({ channels: readChannels(dir), alias: {} })), chs = mc.channels, al = mc.alias;
     const r = await readRoster(names).catch(() => roster);
-    const nm = { ...readLeaderNames(), ...await readSessionLabels(r, sessionCache).catch(() => ({})) }, ho = await readRosterHubs(names).catch(() => hubOf);
+    const nm = { ...readLeaderNames(), ...await readSessionLabels(r, sessionCache, { label: names.sessionLabel }).catch(() => ({})) }, ho = await readRosterHubs(names).catch(() => hubOf);
     const rp = {}; // each coordinator room's GitHub repo, for the phone's #N / sha links
     if (names.preset === "coordinator") for (const c of chs) { try { const x = desk().hubRepo(dir, c.po); if (x) rp[c.po] = x; } catch {} }
     const sig = JSON.stringify([chs, al, readAcct(dir), readGone(dir), r, nm, ho, rp, readMute(dir), readLoud(dir), readArchived(dir), readTemplates(dir), readSlash()]); // a mute set on the desk reaches the phone here

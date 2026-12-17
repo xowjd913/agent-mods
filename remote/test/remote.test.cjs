@@ -1527,14 +1527,24 @@ test("hub records: the typed /coordinator resume handoff is dropped, other typed
   assert.equal(bridge.toRecord(f, JSON.stringify({ ts: "t", kind: "me", text: "/clear", pid: "p2" })).rec.body, "/clear");
 });
 
-test("session labels: each live agent is asked once, the Korean label is cut to the task, gone agents are dropped", async () => {
+test("session labels: asked again after the ttl, a failed ask keeps the old label, gone agents keep theirs, cut to the task", async () => {
   const calls = [], cache = new Map();
-  const labels = { "dev-1": "개발 · #411 채널 되살아남", "dev-2": "", "dev-3": "개발 · #412 PR 보기 버튼" };
-  const run = async (args) => { calls.push(args); return { stdout: JSON.stringify({ labels: labels[args[2]] ? { role: "worker", session: labels[args[2]] } : { role: "worker" } }) }; };
-  assert.deepEqual(await bridge.readSessionLabels({ "dev-1": "working", "dev-2": "idle" }, cache, run), { "dev-1": "#411 채널 되살아남" });
-  assert.deepEqual(await bridge.readSessionLabels({ "dev-1": "done", "dev-2": "idle", "dev-3": "working" }, cache, run), { "dev-1": "#411 채널 되살아남", "dev-3": "#412 PR 보기 버튼" });
-  assert.equal(calls.length, 3);
-  assert.deepEqual(await bridge.readSessionLabels({ "dev-3": "done" }, cache, run), { "dev-3": "#412 PR 보기 버튼" });
+  const labels = { "dev-1": "개발 · #411 채널 되살아남", "dev-2": "", "dev-3": "개발 · #412 · 버튼" };
+  const run = async (args) => { calls.push(args[2]); return { stdout: JSON.stringify({ labels: labels[args[2]] ? { session: labels[args[2]] } : { role: "worker" } }) }; };
+  const ask = (roster, now, extra = {}) => bridge.readSessionLabels(roster, cache, { run, now, ...extra });
+  assert.deepEqual(await ask({ "dev-1": "working", "dev-2": "idle" }, 1000), { "dev-1": "#411 채널 되살아남" });
+  assert.deepEqual(await ask({ "dev-1": "working", "dev-2": "idle" }, 2000), { "dev-1": "#411 채널 되살아남" });
+  assert.deepEqual(calls, ["dev-1", "dev-2"]);
+  labels["dev-1"] = "개발 · #411 새 이름"; labels["dev-2"] = "개발 · #5 늦은 이름";
+  assert.deepEqual(await ask({ "dev-1": "done", "dev-2": "idle" }, 12000), { "dev-1": "#411 채널 되살아남", "dev-2": "#5 늦은 이름" });
+  assert.deepEqual(await ask({ "dev-1": "done", "dev-2": "idle" }, 70000), { "dev-1": "#411 새 이름", "dev-2": "#5 늦은 이름" });
+  assert.deepEqual(await ask({ "dev-3": "working" }, 71000), { "dev-1": "#411 새 이름", "dev-2": "#5 늦은 이름", "dev-3": "#412 · 버튼" });
+  assert.deepEqual(await ask({}, 72000), { "dev-1": "#411 새 이름", "dev-2": "#5 늦은 이름", "dev-3": "#412 · 버튼" });
   const bad = async () => ({ stdout: "oops" });
-  assert.deepEqual(await bridge.readSessionLabels({ "dev-9": "idle" }, new Map(), bad), {});
+  assert.deepEqual(await bridge.readSessionLabels({ "dev-1": "idle" }, cache, { run: bad, now: 200000 }), { "dev-1": "#411 새 이름", "dev-2": "#5 늦은 이름", "dev-3": "#412 · 버튼" });
+  const slow = () => new Promise(() => {});
+  assert.deepEqual(await bridge.readSessionLabels({ "dev-9": "idle" }, new Map(), { run: slow, askMs: 5 }), {});
+  const many = new Map();
+  await bridge.readSessionLabels(Object.fromEntries(["a1", "a2", "a3", "a4", "a5", "a6"].map((n) => [n, "idle"])), many, { run, perCall: 4, keep: 3 });
+  assert.equal(many.size, 3);
 });
