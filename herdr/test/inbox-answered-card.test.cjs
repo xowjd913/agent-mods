@@ -116,3 +116,8 @@ test("#377 phone: leader card and coordinator card only count button answers (bt
   assert.match(app, /m\.key === `ch:\$\{id\}` && m\.btn/);
   assert.match(app, /key: `ag:\$\{target\.agent\}`, btn: true/);
 });
+
+test("#377 phone: the decision box closes only on a button answer, a plain message to the leader does not", () => {
+  const app = require("node:fs").readFileSync(require("node:path").join(__dirname, "../../remote/pwa/app.js"), "utf8");
+  assert.match(app, /const sent = !again && A\.mine\.find\(\(m\) => m\.key === `ag:\$\{L\.name\}` && m\.btn && !m\.failed/);
+});
