@@ -130,20 +130,21 @@ test("#410 claimCoordinator: reads hub labels with hc get (hc ls prints none), s
   } finally { I.setNames(null); }
 });
 
-test("#411 coordinatorPlan: with no older coordinator, the folder's own channel without a running hub is taken again (no -3, -4 ...)", () => {
+test("#437 coordinatorPlan: with no live older coordinator a fresh id is picked each time (never a kept or deleted room, never a running hub)", () => {
   const valid = (id) => /^[a-z0-9-]{1,40}$/.test(id);
   const base = { me: "t9", cwd: "/r/herdr-mods", repo: "/r/herdr-mods", repoOf: (c) => c, names: NAMES, valid };
   const channels = [{ id: "herdr-mods", name: "herdr-mods", po: "herdr-mods", deleted: true }, { id: "herdr-mods-2", name: "herdr-mods-2", po: "herdr-mods-2" }];
-  assert.equal(C.coordinatorPlan({ ...base, terms: [], channels }).id, "herdr-mods-2");
-  const running = { address: "t4", cwd: "/r/elsewhere", labels: { role: "coordinator", coordinator: "herdr-mods-2" } };
-  assert.equal(C.coordinatorPlan({ ...base, terms: [running], channels }).id, "herdr-mods-3"); // its hub runs: a fresh one
-  assert.equal(C.coordinatorPlan({ ...base, terms: [], channels: [{ ...channels[1], deleted: true }, channels[0]] }).id, "herdr-mods-3"); // deleted: never again
+  assert.equal(C.coordinatorPlan({ ...base, terms: [], channels }).id, "herdr-mods-3", "an off room is not taken again");
+  const more = [...channels, { id: "herdr-mods-3", name: "x", po: "herdr-mods-3" }];
+  assert.equal(C.coordinatorPlan({ ...base, terms: [], channels: more }).id, "herdr-mods-4");
+  const running = { address: "t4", cwd: "/r/elsewhere", labels: { role: "coordinator", coordinator: "herdr-mods-3" } };
+  assert.equal(C.coordinatorPlan({ ...base, terms: [running], channels }).id, "herdr-mods-4", "a running hub id is skipped");
 });
 
-test("#433 coordinatorPlan: the next session in a folder takes its own room again (no folder merge needed); a different-work room of the folder is never taken", () => {
+test("#433 coordinatorPlan: a handoff carries the running room over; a room with no channel record is not special", () => {
   const valid = (id) => /^[a-z0-9-]{1,40}$/.test(id);
   const base = { me: "t9", cwd: "/r/herdr-mods", repo: "/r/herdr-mods", repoOf: (c) => c, names: NAMES, valid };
-  assert.equal(C.coordinatorPlan({ ...base, terms: [], channels: [] }).id, "herdr-mods", "a room with no channel record (older data) continues");
+  assert.equal(C.coordinatorPlan({ ...base, terms: [], channels: [] }).id, "herdr-mods");
   const prev = { address: "t1", cwd: "/r/herdr-mods", labels: { role: "coordinator", coordinator: "herdr-mods-2" } };
   assert.equal(C.coordinatorPlan({ ...base, terms: [prev], channels: [] }).id, "herdr-mods-2", "a handoff carries the running room over");
   const other = [{ id: "ch-aonfzv3lf", name: "Herdr 마개조", po: "ch-aonfzv3lf" }];
