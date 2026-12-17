@@ -231,9 +231,29 @@ const noticePlain = (l) => {
 };
 export const noticeText = (name, kind, it) => {
   let head = noticeLine(it?.head || it?.lead || it?.title);
-  if (!head || head === kind) head = String(it?.body ?? "").replace(/\r/g, "").split("\n").map(noticePlain).find(Boolean) ?? "";
+  if (!head || head === kind) head = kind === "시작" ? startHead(it?.body) : String(it?.body ?? "").replace(/\r/g, "").split("\n").map(noticePlain).find(Boolean) ?? "";
   return [name, kind, head].filter(Boolean).join(" · ");
 };
+// #378: a 시작 prompt opens with a "요약:" block (a Korean one-liner, then its non-blank lines) right after the "# Task" heading. -> {title, rest, more}:
+// with the block, the card shows it and the prompt is `more` (folded); without, `head` (first plain line, `english` when it has no Hangul) and up to two plain lines in `rest` show, `more` says whether anything is cut.
+const START_BLOCK_LINES = 8, START_PREVIEW_LINES = 3, START_PREVIEW_CHARS = 140;
+export const startCard = (body) => {
+  const lines = String(body ?? "").replace(/\r/g, "").split("\n");
+  const at = lines.findIndex((l) => /^\s*요약\s*[:：]/.test(l));
+  if (at >= 0 && !lines.slice(0, at).some((l) => l.trim() && !/^\s*#/.test(l))) {
+    const block = [];
+    for (const l of lines.slice(at)) { if (!l.trim() || (block.length && /^\s*#/.test(l)) || block.length >= START_BLOCK_LINES) break; block.push(l.trim()); }
+    const title = block[0].replace(/^요약\s*[:：]\s*/, "").trim();
+    if (title) return { title, rest: block.slice(1).join("\n"), more: true };
+  }
+  const kept = lines.map(noticePlain).filter(Boolean);
+  const cut = (l) => (l.length > START_PREVIEW_CHARS ? `${l.slice(0, START_PREVIEW_CHARS)}…` : l);
+  const shown = kept.slice(0, START_PREVIEW_LINES);
+  const head = shown[0] ?? "";
+  return { title: "", head: cut(head), english: /[A-Za-z]/.test(head) && !/[가-힣ㄱ-ㅎ]/.test(head), rest: shown.slice(1).map(cut).join("\n"), more: kept.length > shown.length || shown.some((l) => l.length > START_PREVIEW_CHARS) };
+};
+// The start line in a one-line notice: the card's 요약 title, else the prompt's first plain line, marked when it is English.
+export const startHead = (body) => { const c = startCard(body); return c.title || (c.head && c.english ? `${c.head} (영어 원문)` : c.head); };
 
 // Run folds: 2+ neighbouring notices become one {who: "fold", key, n (완료), m (others), open, count} row; a leader's newest row and newest 완료 stay.
 // entries: [{key, who: "l:<name>" | ..., leader, ms, it: {kind}, waiting?, wait?}]
