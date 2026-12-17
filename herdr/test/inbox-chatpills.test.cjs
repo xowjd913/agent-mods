@@ -109,3 +109,26 @@ test("#304 chatPills: empty label falls back to the hc name, backticks are strip
   assert.equal(r.s, "`🤖 엑스` `t1kt`");
   assert.deepEqual(r.spans.map((x) => x.kind), ["mention", "term"]);
 });
+
+test("#397 chatPills: a huge single-line paste (JSON, hex, dotted words) returns fast and stays plain, desk and phone", async () => {
+  const phone = await import("../../remote/pwa/chat.js");
+  const huge = [JSON.stringify({ a: "x".repeat(300000) }), "deadbeef".repeat(40000), "abc.def-".repeat(40000), "ab-".repeat(100000) + "#", "a/b.".repeat(100000), "[1,".repeat(100000), "[a](".repeat(50000), "<http://a".repeat(50000)];
+  for (const fn of [I.chatPills, phone.chatPills])
+    for (const s of huge) {
+      const t = Date.now();
+      assert.deepEqual(fn(s, { names: ["lead-x"], repo: "o/r" }), { s, spans: [] });
+      assert.ok(Date.now() - t < 5000, `${s.slice(0, 20)}… took ${Date.now() - t} ms`);
+    }
+  const mixed = `lead-x 가 ${"x".repeat(200000)} ${"{\"k\":1}".repeat(1000)} 392a500ae #12`;
+  for (const fn of [I.chatPills, phone.chatPills]) assert.deepEqual(fn(mixed, { names: ["lead-x"], repo: "o/r" }).spans.map((x) => x.kind), ["mention", "sha", "issue"]);
+});
+
+test("#397 chatPills: at most 500 pills per message, the rest of a #N flood stays plain, desk and phone", async () => {
+  const phone = await import("../../remote/pwa/chat.js");
+  const src = "#1 ".repeat(100000);
+  for (const fn of [I.chatPills, phone.chatPills]) {
+    const r = fn(src, { repo: "o/r" });
+    assert.equal(r.spans.length, 500);
+    assert.ok(r.s.endsWith("#1 #1 #1 "));
+  }
+});
