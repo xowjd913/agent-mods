@@ -2,7 +2,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import fs from "node:fs";
-import { agentRows, agentGroups, agStatus, agAge, agStamps, AG_STATUS_LABEL } from "../mods/inbox/agenttree.js";
+import { agentRows, agentGroups, agentSplit, agStatus, agAge, agStamps, AG_STATUS_LABEL } from "../mods/inbox/agenttree.js";
 
 const SP = [
   { id: "s2", index: 2, name: "beta", machine: null, tabs: [{ id: "tb2" }] },
@@ -123,4 +123,19 @@ test("agStamps: 상태가 같으면 시각을 지키고, 바뀌면 새로 찍는
 test("agenttree.js는 herdr 모듈을 불러오지 않는다", () => {
   const src = fs.readFileSync(new URL("../mods/inbox/agenttree.js", import.meta.url), "utf8");
   assert.doesNotMatch(src, /^\s*import\b/m);
+});
+
+test("agentRows: a worker's running subagents are rows right under it; agentSplit folds a quiet tree older than a day (never a hub)", () => {
+  const terms = [
+    T({ address: "t1", name: "hub", labels: { role: "po", "herdr.space": "s1" }, status: "idle" }),
+    T({ address: "t2", name: "dev-1", parent: "t1", status: "working" }),
+    T({ address: "t3", name: "old", labels: { "herdr.space": "s1" }, status: "idle" }),
+  ];
+  const stamps = new Map([["t1", { key: "idle", at: NOW - 3 * 86400000 }], ["t3", { key: "idle", at: NOW - 3 * 86400000 }]]);
+  const rows = agentRows(terms, SP, { now: NOW, stamps, subs: (a) => (a === "t2" ? [{ id: "s9", label: "reviewer · 리뷰", started: NOW - 60000 }] : []) });
+  assert.deepEqual(rows.map((r) => [r.address, r.depth, r.lead, r.sub ?? false]), [["t1", 0, "", false], ["t2", 1, "└", false], ["t2#sub:s9", 2, " └", true], ["t3", 0, "", false]]);
+  assert.equal(rows[2].parent, "t2");
+  const { rows: keep, old } = agentSplit(rows);
+  assert.deepEqual(keep.map((r) => r.address), ["t1", "t2", "t2#sub:s9"]);
+  assert.deepEqual(old.map((r) => r.address), ["t3"]);
 });

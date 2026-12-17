@@ -300,3 +300,14 @@ test("hc's exit notice is a system line (no bubble of the person), a replacement
   assert.equal(I.msgReplyTo(ths[0], new Set(["dev-7-dot-r2"])), "dev-7-dot-r2");
   assert.equal(I.reportMd("브랜치: feature/7\n인수인계:\n/x/y.md\nPR: https://github.com/o/r/pull/1"), "- **브랜치** feature/7\n- **인수인계**\n  - /x/y.md\n- **PR** https://github.com/o/r/pull/1");
 });
+
+test("thread list: worker threads only, open ones (🔄 / 🙋) apart from resolved ones, newest first, the search filters", () => {
+  const rep = (lead, ms, kind, body = "") => ({ key: `l|${lead}|${ms}|${kind}`, who: `l:${lead}`, ms, ts: String(ms), leader: lead, it: { kind, ms, ts: String(ms), title: `[${lead}] ${kind}`, body } });
+  const me = (ms, text) => ({ key: `me|${ms}|${text}`, who: "me", id: `${ms}-`, ms, at: ms, text, to: "", kind: "chat", status: "sent" });
+  const po = (ms, text) => ({ key: `po|${ms}|${text}`, who: "po", ms, text });
+  const ths = I.msgThreads([me(10, "개발 진행하자"), rep("lead-a", 20, "start", "- 작업: 표시점"), po(25, "알겠습니다"), me(30, "다른 일"), rep("lead-b", 40, "start"), rep("lead-b", 50, "done", "PR: 열림")]);
+  const l = I.threadList(ths, { working: new Set(["lead-a"]) });
+  assert.deepEqual(l.open.map((r) => [r.lead, r.status, r.title, r.summary]), [["lead-a", "work", "개발 진행하자", "작업: 표시점"]]);
+  assert.deepEqual(l.done.map((r) => [r.lead, r.status, r.summary]), [["lead-b", "done", "PR: 열림"]]);
+  assert.equal(I.threadList(ths, {}, "표시점").done.length + I.threadList(ths, {}, "표시점").open.length, 1);
+});

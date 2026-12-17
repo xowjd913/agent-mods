@@ -1725,3 +1725,19 @@ test("#255: a 40-reply thread's first draw is short (root + newest rows, no pict
     fs.rmSync(app, { recursive: true, force: true });
   }
 });
+
+test("thread list panel: the 스레드 button opens the channel's thread list beside the timeline; a row opens its thread", async () => {
+  const { d, cx, store, log } = await ready("main", WORKING);
+  store.set("inbox.po", "herdr-mods");
+  d.nav = { section: "channel", channel: "herdr-mods", thread: null };
+  d.winW = 2400;
+  d.thList = true;
+  log.length = 0;
+  d.render(cx);
+  assert.ok(log.some((s) => s.id === "thread-list"), "the list pane is drawn");
+  assert.ok(log.some((s) => String(s.id ?? "").startsWith("thl-") && s.id !== "thl-head" && s.id !== "thl-items" && s.id !== "thl-open" && s.id !== "thl-close"), "a thread row");
+  const v = d.view();
+  const r = threadListOf(v, d);
+  assert.ok(r.open.length + r.done.length > 0, "the channel has worker threads");
+});
+function threadListOf(v, d) { return require("../mods/inbox/inbox.cjs").threadList(v.roots ?? [], d.liveOf(v)); }

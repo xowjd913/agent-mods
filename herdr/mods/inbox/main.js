@@ -21,7 +21,7 @@ import { View, div, svg, image } from "gpui-kit";
 import { v_flex, h_flex, InputState, Input, TextareaState, Textarea, TextView, ScrollHandle } from "gpui-base";
 import { newSpaceArgs, reopenSpaceArgs, withAccount, PICK_FOLDER } from "./newspace.js";
 import { spaceRows, spaceGroups, spaceMove, spaceDropSide, anySpace, spaceBadge, gitTail, parseAheadBehind, spaceColor, spaceStatus, SP_GIT_MS, AHEAD_BEHIND, spaceFolder, spaceBusy, spaceFolderPlan, spaceMade } from "./spacelist.js";
-import { agentRows, agentGroups, agStamps, agAge, AG_STATUS_LABEL } from "./agenttree.js";
+import { agentRows, agentGroups, agentSplit, agStamps, agAge, AG_STATUS_LABEL } from "./agenttree.js";
 import { SpotifyCard, spotifyStyle } from "./spotifycard.js";
 import { settings, theme, exec, appHome, checking, window, run, hc, layout, terminals, panes, focused, setBadge, shared, layouts, setShared, props, openOverlay, closeOverlay, watchFolder, pickFiles, home, readTextFile, spaces, agents, machines } from "herdr";
 
@@ -3731,6 +3731,27 @@ function msgReplyTo(th, live = null) {
   for (const n of th?.repliers ?? []) { const w = pick(n); if (w) return w; }
   return pick(th?.kind === "lead" ? th.lead : (th?.targets ?? [])[0] ?? "");
 }
+// The channel's thread list (the side panel, like Claude's 스레드 list): the threads a worker works in (a "lead" thread, or a message thread a worker
+// holds or answered), newest activity first, split into open ones and resolved ones (no status left, or ✅ 완료). `q` filters on the title, the summary and
+// the message. -> {open: [row], done: [row]}, row = {key, kind, lead, workers, status, title, summary, ms, unread}.
+function threadList(threads, live = {}, q = "") {
+  const firstLine = (s) => String(s ?? "").replace(/\r/g, "").split("\n").map((l) => l.replace(/^\s*(?:[-*•>]|#{1,6})\s*/, "").replace(/\*\*/g, "").trim()).find(Boolean) ?? "";
+  const lineOf = (e) => (e.it ? firstLine(e.it.body) || firstLine(String(e.it.title ?? "").replace(/^\s*\[[^\]]*\]\s*/, "")) : firstLine(e.text));
+  const want = String(q ?? "").trim().toLowerCase();
+  const open = [], done = [];
+  for (const th of threads ?? []) {
+    const workers = [...new Set([th.kind === "lead" ? th.lead : "", ...(th.holds ?? []), ...(th.repliers ?? []), ...th.items.map(entryLeader)].filter((n) => n && n !== "po"))];
+    if (!workers.length) continue;
+    const shown = th.items.filter((e) => !isAuto(e) && !(e.wait && String(e.key).startsWith("w|")));
+    const last = [...shown].reverse().find((e) => entryLeader(e)) ?? shown[shown.length - 1]; // the worker's newest line says what it does
+    const status = msgStatus(th, live);
+    const row = { key: th.key, kind: th.kind, lead: th.kind === "lead" ? th.lead : workers[0], workers, status, title: th.root ? firstLine(th.root.text) : "", summary: last && last !== th.root ? lineOf(last) : "", ms: Number(th.last) || Number(th.ms) || 0, unread: Number(th.unread) || 0 };
+    if (want && ![row.title, row.summary, ...workers].some((x) => String(x).toLowerCase().includes(want))) continue;
+    (status && status !== "done" ? open : done).push(row);
+  }
+  const by = (a, b) => b.ms - a.ms;
+  return { open: open.sort(by), done: done.sort(by) };
+}
 // A replacement worker the coordinator started for `name` ("<name>-r2", "-r3" ...: the newest live one), "" when none. `live` = a Set of open worker names.
 function successorOf(name, live) {
   const base = String(name ?? "").replace(/-r\d+$/, "");
@@ -4527,6 +4548,12 @@ export default class Inbox extends View {
     this.spDownId = null; // #243: the space row the last left press went down on (cleared by any release in the section)
     this.spMenu = null; // #243: the space whose in-sidebar fallback menu is open (only when the Herdr menu overlay cannot open): {id}
     this.agFold = false; // #242: the sidebar's 실행 중인 에이전트 section is folded (the header stays), not saved
+    this.agOld = false; // the 오래 쉬는 에이전트 fold is open
+    this.thList = false; this.thDone = false; this.thQ = ""; // the channel's thread list beside the timeline (open, its 해결됨 fold open, the search words)
+    try {
+      this.thQS = InputState.new({ value: "", placeholder: "스레드 검색" });
+      this.thQS.on("change", (_e, c) => { let q = ""; try { q = this.thQS.value(); } catch {} if (q !== this.thQ) { this.thQ = q; c.notify(); } });
+    } catch { this.thQS = null; }
     this.agMenu = null; // #242: the agent row whose right-click menu is open: {address}
     this.agStampM = new Map(); // #242: address -> {key, at}: when a terminal without an agents() `since` last changed status (agStamps)
     this.inPastAuto = ""; // #219: the opened thread ("channel|leader") the fold was opened for by itself (once: closing it again sticks)
@@ -8839,6 +8866,13 @@ export default class Inbox extends View {
     const sel = this.chCur(v).sel;
     this.step("b-sel");
     if (sel && (!sel.po || this.roomless(v, sel))) return this.shellPanel(t, "channel-panel", this.channelEmpty(t, sel, v));
+    if (this.thList && this.mained && this.inboxWide() && this.roomCol) {
+      const rp = this.shellPanel(t, "room-panel", this.roomCol);
+      return h_flex().id("nav-body").flex_1().min_w(0).min_h(0).h_full()
+        .child(rp)
+        .child(this.threadGrip(t))
+        .child(this.shellPanel(t, "thread-list-pane", this.threadListPanel(t, v), this.threadWidthNow()));
+    }
     const out = this.shellPanel(t, "channel-panel", this.roomCol ?? this.channelEmpty(t, sel, v));
     this.step("b-panel");
     return out;
@@ -9435,7 +9469,7 @@ export default class Inbox extends View {
     if (cx && !first) this.softNotify(cx, `host:${hostWhat(prev, terms ?? prev)}`); // #255: the reason names what changed (diag "redraws 10s")
   }
   // The rows as drawn (the age as its label): a redraw is asked only when this changes.
-  agSigOf(rows) { return rows.map((r) => [r.address, r.label, r.depth, r.lead, r.status, r.acct, agAge(r.age), r.space, r.spaceName, r.paneless].join("\u0001")).join("\n"); }
+  agSigOf(rows) { return rows.map((r) => [r.address, r.label, r.depth, r.lead, r.hub, r.status, r.acct, agAge(r.age), r.space, r.spaceName, r.paneless].join("\u0001")).join("\n"); }
   agPoll(cx) {
     if (this.narrow || window()?.visible === false) return; // the narrow sidebar draws no agent rows; a hidden window needs none
     let rows = [];
@@ -9461,10 +9495,41 @@ export default class Inbox extends View {
       isHub: (t) => isHubTerm(t),
       label: (t) => (isHubTerm(t) ? (poId(t) ? `${hubWord()} · ${poId(t)}` : hubWord()) : isAgentName(t?.name) || isAgentTerm(t) ? leaderName(t?.name, t, memo) : liveName(t) || String(t?.name ?? "") || String(t?.program?.name ?? "")),
       acct: (t) => this.accts?.get(isAgentName(t?.name) ? t.name : isHubTerm(t) ? acctHubKey(t.address) : "")?.label ?? "",
+      subs: (addr) => { const raw = this.subs?.[addr] ?? []; return subRunning(this.subs, addr, now).map((x) => { const ty = stepLine(raw.find((r) => r?.id === x.id)?.type, 24); return { id: x.id, label: ty && ty !== x.name ? `${ty} · ${x.name}` : x.name, started: x.started }; }); },
     });
   }
+  // The channel's thread list (Claude's 스레드 panel): search, the open threads (status, worker, newest line, time, unread dot), then 해결됨 folded. A click
+  // opens the thread in this pane; closing it comes back here.
+  threadListPanel(t, v) {
+    const { open, done } = threadList(v.roots ?? [], this.liveOf(v), this.thQ);
+    const icon = (st) => (st ? MSG_CHIP[st]?.[0] ?? "·" : "✓");
+    const row = (r) => h_flex().id(`thl-${tlId(r.key)}`).flex_none().min_w(0).px(10).py(8).gap(8).items_start().rounded(8).cursor_pointer().on_mouse_down("left", stop)
+      .hover((x) => x.bg(t.hover)).tooltip(r.title ? `${r.title}\n눌러서 스레드 열기` : "눌러서 스레드 열기")
+      .on_click((_e, c) => (r.kind === "m" ? this.openThread(r.key, c, "m") : this.openThread(r.lead, c)))
+      .child(div().flex_none().w(fz(18)).text_size(fz(12)).text_color(t.dim).child(icon(r.status)))
+      .child(v_flex().flex_1().min_w(0).gap(2)
+        .child(div().min_w(0).truncate().text_size(fz(12.5)).font_semibold().text_color(r.status ? t.foreground : t.muted).child(r.workers.map(shortName).join(", ")))
+        .child(div().min_w(0).text_size(fz(11)).text_color(t.dim).truncate().child(r.summary || r.title || "(내용 없음)")))
+      .child(v_flex().flex_none().items_end().gap(4)
+        .child(div().text_size(fz(10)).text_color(t.dim).child(r.ms ? clock(r.ms) : ""))
+        .when(r.unread > 0, (el) => el.child(div().size(7).rounded(4).bg(t.working))));
+    const head = (id, text, fold) => h_flex().id(id).flex_none().h(fz(26)).px(10).mt(6).gap(4).items_center().text_size(fz(11)).text_color(t.dim)
+      .when(fold != null, (el) => el.rounded(6).cursor_pointer().on_mouse_down("left", stop).hover((x) => x.bg(t.hover)).on_click((_e, c) => { this.thDone = !this.thDone; c.notify(); }).child(svg(ICON(fold ? "chevron-down" : "chevron-right")).size(fz(11)).flex_none()))
+      .child(div().child(text));
+    return v_flex().id("thread-list").flex_1().min_h(0).min_w(0)
+      .child(h_flex().id("thl-head").flex_none().h(fz(44)).px(10).gap(8).items_center().border_b(1).border_color(t.border)
+        .child(div().flex_1().min_w(0).text_size(fz(12.5)).font_semibold().text_color(t.foreground).child("스레드"))
+        .child(this.iconBtn(t, "thl-close", OWN("close"), "스레드 목록 닫기", (c) => { this.thList = false; c.notify(); }, { tier: "bar" })))
+      .when(Boolean(this.thQS), (el) => el.child(h_flex().flex_none().mx(10).mt(8).h(fz(28)).px(8).rounded(8).bg(t.background).border(1).border_color(t.input).items_center()
+        .child(div().flex_1().min_w(0).child(Input.new(this.thQS).text_size(fz(12)).text_color(t.foreground)))))
+      .child(v_flex().id("thl-items").flex_1().min_h(0).overflow_y_scrollbar().px(4).pb(10)
+        .child(head("thl-open", `진행 중 · ${open.length}`, null))
+        .children(open.length ? open.map(row) : [div().px(10).py(6).text_size(fz(11)).text_color(t.dim).child(this.thQ ? "찾는 스레드가 없습니다" : "진행 중인 스레드가 없습니다")])
+        .when(done.length > 0, (el) => el.child(head("thl-done", `해결됨 · ${done.length}`, this.thDone)))
+        .when(this.thDone, (el) => el.children(done.map(row))));
+  }
   agSection(t) {
-    const rows = this.agRows();
+    const { rows, old } = agentSplit(this.agRows());
     const head = h_flex().id("ag-head").flex_none().h(fz(30)).px(8).mt(2).items_center()
       .child(h_flex().id("ag-fold").flex_1().min_w(0).h_full().gap(4).items_center().rounded(6).cursor_pointer().on_mouse_down("left", stop).hover((s) => s.bg(t.hover))
         .on_click((_e, c) => { this.agFold = !this.agFold; c.notify(); }).tooltip("실행 중인 에이전트 목록 접기/펼치기")
@@ -9479,7 +9544,13 @@ export default class Inbox extends View {
         .child(this.spBadge(t, { id: g.space, name: g.name }, fz(16)))
         .child(div().flex_1().min_w(0).truncate().text_size(fz(11)).font_semibold().text_color(t.foreground).child(g.name)),
       ...g.rows.map((r) => this.agWithMenu(t, r)),
-    ])];
+    ]), ...(old.length ? [
+      h_flex().id("ag-old").flex_none().h(fz(24)).px(8).mt(4).gap(4).items_center().rounded(6).cursor_pointer().on_mouse_down("left", stop).hover((s) => s.bg(t.hover))
+        .on_click((_e, c) => { this.agOld = !this.agOld; c.notify(); }).tooltip("하루 넘게 쉬고 있는 에이전트(코디네이터 제외). 눌러서 펼치기/접기")
+        .child(svg(ICON(this.agOld ? "chevron-down" : "chevron-right")).size(fz(11)).text_color(t.dim).flex_none())
+        .child(div().text_size(fz(11)).text_color(t.dim).child(`오래 쉬는 에이전트 · ${old.length}`)),
+      ...(this.agOld ? old.map((r) => this.agWithMenu(t, r)) : []),
+    ] : [])];
   }
   // One row: the tree lines, the status dot, the label, the account tag, the age at the right. A click opens the terminal; a right-click, its menu.
   agRow(t, r) {
@@ -9487,8 +9558,8 @@ export default class Inbox extends View {
     const age = agAge(r.age);
     return h_flex().id(`ag-${r.address}`).flex_none().h(fz(22)).pl(16).pr(8).gap(6).items_center().rounded(6).cursor_pointer().on_mouse_down("left", stop)
       .bg(this.agMenu?.address === r.address ? t.hover : t.chrome).hover((s) => s.bg(t.hover))
-      .on_click((_e, c) => this.agOpen(r, c)).on_mouse_down("right", (_e, c) => { c.stop_propagation(); this.openAgMenu(r, c); })
-      .tooltip(`${r.label} · ${st.label}${r.acct ? ` · ${r.acct}` : ""}\n눌러서 터미널 보기 · 우클릭: 메뉴`)
+      .on_click((_e, c) => this.agOpen(r.sub ? { ...r, address: r.parent } : r, c)).on_mouse_down("right", (_e, c) => { c.stop_propagation(); if (!r.sub) this.openAgMenu(r, c); })
+      .tooltip(r.sub ? `서브에이전트 · ${r.label}\n눌러서 그 워커 터미널 보기` : `${r.label} · ${st.label}${r.acct ? ` · ${r.acct}` : ""}\n눌러서 터미널 보기 · 우클릭: 메뉴`)
       .when(Boolean(r.lead), (el) => el.child(div().flex_none().text_size(fz(11)).text_color(t.dim).child(r.lead)))
       .child(div().flex_none().size(6).rounded(3).bg(t[st.key] ?? t.dim))
       .child(div().flex_1().min_w(0).truncate().text_size(fz(11.5)).text_color(r.depth === 0 ? t.foreground : t.muted).child(r.label))
@@ -11840,6 +11911,7 @@ export default class Inbox extends View {
     const poModel = curRoom?.off || !v.pick || v.pick === PO_OTHER ? "" : String(this.data?.poModels?.[v.pick] || (rpo && this.data?.models?.[rpo]) || ""); // #194: the PO's model badge (none in an off room); #200: a PO opened before the hook ran has only its terminal's session record
     this.step("restart");
     const chSel = this.mained ? this.chCur(v).sel : null; // #219: the channel on screen (its 편집 button and description in the header)
+    const thOpen = chSel && v.msgModel ? threadList(v.roots ?? [], this.liveOf(v)).open.length : 0;
     const usage = this.usageLine(t, v.pick); // null before the first read (and when there is no cost to show either)
     this.step("usage");
     const panel = this.promptPanel(t, v, cx); // a blocked PO's screen + its keys (null while the room's PO is not waiting on a prompt)
@@ -11855,6 +11927,7 @@ export default class Inbox extends View {
             .text_size(fz(9)).font_semibold().text_color(tint(t, x.id)).child(initial(x.label))))))
         .child(div().flex_none().text_size(fz(10.5)).text_color(t.dim).child(curRoom?.off ? "코디네이터 꺼짐" : v.pick === PO_OTHER ? "채팅 없음" : v.solo ? "터미널" : `워커 ${v.choices?.length ?? 0}명`))
         .when(Boolean(rcb), (el) => el.child(rcb))
+        .when(Boolean(chSel) && this.inboxWide(), (el) => el.child(this.button(t, "ch-threads", `스레드${thOpen ? ` ${thOpen}` : ""}`, (c) => { this.thList = !this.thList; c.notify(); }, { primary: this.thList, tip: "이 채널의 스레드 목록을 오른쪽에 열거나 닫습니다" })))
         .when(Boolean(chSel), (el) => el.child(this.button(t, "ch-edit", "편집", (c) => this.openChEdit(chSel, c), { tip: "채널 이름과 설명을 고칩니다" })))))
       .when(!strip && Boolean(head) && Boolean(chSel?.desc), (el) => el.child(div().flex_none().px(14).py(4).text_size(fz(11.5)).text_color(t.muted).border_b(1).border_color(t.border).child(chSel.desc)))
       .when(strip && Boolean(rcb), (el) => el.child(h_flex().flex_none().min_w(0).px(14).pb(4).justify_end().child(rcb))) // the picker layout has no room header

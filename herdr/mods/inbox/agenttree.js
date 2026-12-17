@@ -135,16 +135,52 @@ export function agentRows(terms, spaces, o = {}) {
     let space = ownSpace(r);
     if (!space) for (const k of kids.get(str(r.address)) ?? []) { space = ownSpace(k); if (space) break; }
     if (!space) continue; // no local space: a remote or unplaced terminal
-    const out = [row(r, 0, "", space)];
-    walk(r, 1, [], space, out, new Set([str(r.address)]));
+    const out0 = [row(r, 0, "", space)];
+    walk(r, 1, [], space, out0, new Set([str(r.address)]));
     if (!groups.has(space)) groups.set(space, []);
     let hub = false;
     try { hub = Boolean(isHub(r)); } catch {}
+    out0[0].hub = hub;
+    const out = typeof o.subs === "function" ? withSubs(out0, o.subs, now) : out0;
     groups.get(space).push({ hub, rows: out });
   }
   // Spaces in index order; within one, hub (PO) trees first, then the others in host order.
   return [...groups.entries()].sort((x, y) => order.get(x[0]) - order.get(y[0]))
     .flatMap(([, trees]) => [...trees.filter((g) => g.hub), ...trees.filter((g) => !g.hub)].flatMap((g) => g.rows));
+}
+
+// The subagents a terminal runs, as rows right under it (one level deeper): o.subs(address) -> [{id, label, started}]. A sub row's address is
+// "<terminal>#sub:<id>" and `parent` is its terminal (a click opens that terminal).
+function withSubs(rows, subs, now) {
+  const out = [];
+  for (const r of rows) {
+    out.push(r);
+    let list = [];
+    try { list = Array.isArray(subs(r.address)) ? subs(r.address) : []; } catch {}
+    const base = str(r.lead).replace(/└/g, " ").replace(/├/g, "│");
+    list.forEach((x, i) => {
+      if (!x || !str(x.id)) return;
+      const started = Number(x.started) || 0;
+      out.push({ address: `${r.address}#sub:${str(x.id)}`, parent: r.address, sub: true, label: str(x.label) || "서브에이전트", depth: r.depth + 1, lead: `${base}${i === list.length - 1 ? "└" : "├"}`, status: "working", acct: "", age: started ? Math.max(0, now - started) : null, space: r.space, spaceName: r.spaceName, paneless: false });
+    });
+  }
+  return out;
+}
+
+// A tree (a depth-0 row and the rows under it) that has sat idle or done for longer than AG_OLD_MS, not a hub: folded at the end of the list
+// ("오래 쉬는 에이전트"), not shown as running. -> { rows, old }, both in the given order.
+export const AG_OLD_MS = 24 * 60 * 60 * 1000;
+export function agentSplit(rows, oldMs = AG_OLD_MS) {
+  const list = Array.isArray(rows) ? rows : [], keep = [], old = [];
+  for (let i = 0; i < list.length;) {
+    let j = i + 1;
+    while (j < list.length && list[j].depth !== 0) j++;
+    const tree = list.slice(i, j);
+    const quiet = (r) => !r.sub && (r.status === "idle" || r.status === "done") && typeof r.age === "number" && r.age > oldMs;
+    (tree[0].depth === 0 && !tree[0].hub && tree.every(quiet) ? old : keep).push(...tree);
+    i = j;
+  }
+  return { rows: keep, old };
 }
 
 // The rows split into consecutive space groups: [{ space, name, rows }].
