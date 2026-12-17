@@ -622,3 +622,32 @@ export function screenKinds(lines) {
   }
   return out;
 }
+
+// ---- the coordinator preset (agent-playbook /coordinator; the desk's coordinator.cjs workerReport) --------------------------------------------
+// A worker's `hc send` report in the coordinator's file: "[<name>] 완료|막힘|질문|리뷰 반영" then "브랜치: / SHA: / PR: / 검증: / 질문: / 막힘:" lines.
+// -> { kind, line, link } for a one-line card, or null when the text is not such a report.
+const REPORT_WORD = { 완료: "done", 막힘: "stop", 질문: "decision", "리뷰 반영": "other" };
+export function workerCard(body) {
+  const lines = String(body ?? "").replace(/<\/?(?:hc|pasted_content)\b[^>]*>/g, "").split(/\r?\n/).map((l) => l.trim()).filter(Boolean);
+  const m = /^\[[^\]\n]+\]\s*(완료|막힘|질문|리뷰 반영)(?=\s|$)\s*(.*)$/.exec(lines[0] ?? "");
+  if (!m) return null;
+  const field = (k) => { const l = lines.find((x) => new RegExp(`^${k}\\s*[:：]`).test(x)); return l ? l.replace(/^[^:：]+[:：]\s*/, "") : ""; };
+  const kind = REPORT_WORD[m[1]];
+  const pr = field("PR"), url = /https?:\/\/\S+/.exec(pr || lines.join("\n"))?.[0] ?? "";
+  const line = (kind === "decision" ? field("질문") : kind === "stop" ? field("막힘") : "") || m[2] || field("검증") || pr || field("브랜치");
+  return { kind, line: line.length > 120 ? `${line.slice(0, 120)}…` : line, link: url };
+}
+// A coordinator line asking the person to pick: one group of 2..3 "N안:" lines (the desk's poDecision). -> { intro, opts: [{n, text}], rec, why } | null
+export function poChoices(body) {
+  const lines = String(body ?? "").split(/\r?\n/), opts = [], intro = [];
+  let rec = 0, why = "";
+  for (const l of lines) {
+    const o = OPT_LINE.exec(l);
+    if (o) { const n = Number(o[1]); if (!opts.some((x) => x.n === n)) opts.push({ n, text: o[3].replace(/\*\*/g, "").trim() }); continue; }
+    const r = /^\s*(?:[-*]\s*)?(?:\*\*)?추천(?:\*\*)?\s*[:：]\s*(.*)$/.exec(l);
+    if (r) { const n = /([1-3])\s*안/.exec(r[1]); if (n) rec = Number(n[1]); why = r[1].replace(/^[1-3]\s*안\s*[,.·:-]?\s*/, "").replace(/\*\*/g, "").trim(); continue; }
+    if (!opts.length) intro.push(l);
+  }
+  if (opts.length < 2) return null;
+  return { intro: intro.join("\n").trim(), opts, rec: opts.some((x) => x.n === rec) ? rec : 0, why };
+}

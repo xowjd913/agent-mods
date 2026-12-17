@@ -224,11 +224,22 @@ function recIn(set, r, channels = [], chanOf = new Map()) {
   const id = ch?.id ?? chanOf.get(r.agent);
   return (set?.leads ?? []).includes(r.agent) || Boolean(id && (set?.channels ?? []).includes(id));
 }
-// The live leaders: {<name>: status} from `hc ls --json --label role=leader` (idle | working | blocked | done ...).
+// The live leaders: {<name>: status} from `hc ls --json --label role=<agent role>` (leader, or worker in the coordinator preset; idle | working | blocked | done ...).
 async function readRoster(names, run = hcRun) {
-  const ls = parseJson((await run(["ls", "--json", "--label", `${names.labelRole}=leader`])).stdout);
+  if (!names.agentRole) return {};
+  const ls = parseJson((await run(["ls", "--json", "--label", `${names.labelRole}=${names.agentRole}`])).stdout);
   const out = {};
   for (const t of Array.isArray(ls?.terminals) ? ls.terminals : []) if (SAFE_AGENT.test(String(t.name ?? ""))) out[t.name] = String(t.status ?? "").slice(0, 20);
+  return out;
+}
+// Which hub each live agent runs under, from its parent terminal's hub id label ({<name>: <hub id>}), so the phone counts a worker in its channel before it reports.
+async function readRosterHubs(names, run = hcRun) {
+  if (!names.agentRole || !names.hubRole) return {};
+  const [ag, hb] = await Promise.all([names.agentRole, names.hubRole].map(async (r) => parseJson((await run(["ls", "--json", "--label", `${names.labelRole}=${r}`])).stdout)?.terminals));
+  const hubAt = new Map();
+  for (const t of Array.isArray(hb) ? hb : []) { const id = String(t?.labels?.[names.hubIdLabel] ?? ""); if (t?.address && SAFE_HUB.test(id)) hubAt.set(t.address, id); }
+  const out = {};
+  for (const t of Array.isArray(ag) ? ag : []) { const id = hubAt.get(t?.parent); if (id && SAFE_AGENT.test(String(t.name ?? ""))) out[t.name] = id; }
   return out;
 }
 // Who is working right now, like the desk's chat mode (#226 status, #237 automatic 👀 / ✅): for each channel's hub ("po:<id>") and each leader,
@@ -354,14 +365,14 @@ class Uploads {
 // A message to a channel's own conversation ({hub}) goes as typed into that channel's hub (mediator) terminal, like the desk's main input box.
 // The desk delivers with `hc send --json -- <terminal> <text>` (main.js:5868). The desk does not write a record itself; the hub's po-hook writes the `me` line
 // and the agent writes `answered`. Attachments are the desk's own "[image: …]" / "[file: …]" lines on lines of their own after the text.
-const DEFAULT_NAMES = { hubRole: "po", hubIdLabel: "po", labelRole: "role", answerLine: 'Panel answer ({kind}) for {agent}: "{text}".{ Target: {link}}' };
-function loadNames(dir) {
+const DEFAULT_NAMES = { hubRole: "po", hubIdLabel: "po", labelRole: "role", agentRole: "leader", preset: "po", strip: "^lead-", answerLine: 'Panel answer ({kind}) for {agent}: "{text}".{ Target: {link}}' };
+// The desk's own profile reading (profile.cjs), so a coordinator preset chosen by the installed /coordinator skill (no profile file) is seen here too.
+function loadNames(dir, env = process.env) {
   try {
-    const raw = JSON.parse(fs.readFileSync(path.join(dir, "profile.json"), "utf8"));
-    const n = { ...DEFAULT_NAMES };
-    for (const k of ["hubRole", "hubIdLabel", "labelRole"]) if (typeof raw[k] === "string" && SAFE_LABEL.test(raw[k])) n[k] = raw[k];
-    if (typeof raw.answerLine === "string" && ["{kind}", "{agent}", "{text}"].every((x) => raw.answerLine.includes(x))) n.answerLine = raw.answerLine;
-    return n;
+    const P = require(path.join(__dirname, "..", "..", "herdr", "mods", "inbox", "profile.cjs"));
+    const n = P.namesOf(P.loadProfile({ ...env, HERDR_INBOX_DIR: dir }));
+    if (![n.hubRole, n.hubIdLabel, n.labelRole].every((v) => SAFE_LABEL.test(v)) || (n.agentRole && !SAFE_LABEL.test(n.agentRole))) return DEFAULT_NAMES;
+    return { hubRole: n.hubRole, hubIdLabel: n.hubIdLabel, labelRole: n.labelRole, agentRole: n.agentRole, preset: n.preset, strip: n.strip, answerLine: n.answerLine };
   } catch { return DEFAULT_NAMES; }
 }
 function answerLine(tpl, kind, agent, text, link) {
@@ -1549,15 +1560,15 @@ async function run() {
   try { fs.watch(path.join(dir, "po"), kick); } catch {}
   setInterval(poll, 2000).unref?.(); // fs.watch is best effort (missed events, new files)
 
-  let channels = readChannels(dir), roster = {}, labels = {}, rosterSig = "";
-  const meta = () => send({ t: "meta", channels, archived: readArchived(dir), templates: readTemplates(dir), slash: readSlash(), roster, names: labels, answerLine: names.answerLine, mute: readMute(dir), loud: readLoud(dir), host: os.hostname().replace(/\.local$/i, "").slice(0, 64) }, false);
+  let channels = readChannels(dir), roster = {}, labels = {}, hubOf = {}, rosterSig = "";
+  const meta = () => send({ t: "meta", channels, archived: readArchived(dir), templates: readTemplates(dir), slash: readSlash(), roster, names: labels, answerLine: names.answerLine, preset: names.preset, strip: names.strip, hubOf, mute: readMute(dir), loud: readLoud(dir), host: os.hostname().replace(/\.local$/i, "").slice(0, 64) }, false);
   const refresh = async (force) => {
     if (ws?.readyState !== 1) return;
     const chs = readChannels(dir);
     const r = await readRoster(names).catch(() => roster);
-    const nm = readLeaderNames();
-    const sig = JSON.stringify([chs, r, nm, readMute(dir), readLoud(dir), readArchived(dir), readTemplates(dir), readSlash()]); // a mute set on the desk reaches the phone here
-    if (force || sig !== rosterSig) { channels = chs; roster = r; labels = nm; rosterSig = sig; meta(); }
+    const nm = readLeaderNames(), ho = await readRosterHubs(names).catch(() => hubOf);
+    const sig = JSON.stringify([chs, r, nm, ho, readMute(dir), readLoud(dir), readArchived(dir), readTemplates(dir), readSlash()]); // a mute set on the desk reaches the phone here
+    if (force || sig !== rosterSig) { channels = chs; roster = r; labels = nm; hubOf = ho; rosterSig = sig; meta(); }
   };
   setInterval(() => refresh(false), 10000).unref?.();
 
@@ -1876,7 +1887,7 @@ async function status(opts) {
   return 0;
 }
 
-module.exports = { schedCli, schedExec, schedRequest, schedSpec, schedItem, schedFit, schedAnswer, transcriptAnswer, runResult, SCHED_PROMPT_MAX, BATCH_BYTES, readArchived, readTemplates, readSlash, appendRemoteAct, actDone, deskSpaces, archRooms, readMute, writeMute, mutedRec, readLoud, writeLevel, recIn, hcEnv, appendRemoteReact, myReacts, rxOf, hubMeRx, readShared, Tail, State, closeSent, Uploads, toRecord, liveState, stepOf, deliver, threadQuote, poThreadLine, appendRemoteSent, configMoved, answerLine, loadNames, readChannels, readRoster, readLeaderNames, batches, cleanText, SAFE_TERM, SAFE_AGENT, CHUNK_MAX,
+module.exports = { schedCli, schedExec, schedRequest, schedSpec, schedItem, schedFit, schedAnswer, transcriptAnswer, runResult, SCHED_PROMPT_MAX, BATCH_BYTES, readArchived, readTemplates, readSlash, appendRemoteAct, actDone, deskSpaces, archRooms, readMute, writeMute, mutedRec, readLoud, writeLevel, recIn, hcEnv, appendRemoteReact, myReacts, rxOf, hubMeRx, readShared, Tail, State, closeSent, Uploads, toRecord, liveState, stepOf, deliver, threadQuote, poThreadLine, appendRemoteSent, configMoved, answerLine, loadNames, readChannels, readRoster, readRosterHubs, readLeaderNames, batches, cleanText, SAFE_TERM, SAFE_AGENT, CHUNK_MAX,
   stripAnsi, screenLines, findTerm, phoneStop, phoneScreen, phonePrompt, phonePkey, phoneEnter, phoneTwrite, twriteAck, TWRITE_KEYS, readOlder, olderOf, searchInbox, searchSnip, writeSeen, readSeenFile, seenMap, deskDirect, fileReacts, appDirect, directAll, usageInfo, readImage, imageFrames, rememberEnter,
   prRepoOf, gitPath, splitDiff, checkSummary, prSummary, prFiles, prFrames, ghFail, agentRepo, phonePr, mergeBlock, mergeFail, phonePrMerge, SAFE_REPO,
   shouldNotify, noteOf, readMarks, deskUrl, takeLock, releaseLock, lockHolder, plistXml, launchEnv, launchPaths, install, uninstall, status, LABEL };

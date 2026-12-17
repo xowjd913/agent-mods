@@ -70,7 +70,7 @@ test("tail: backlog, partial lines, truncation, po say lines, unknown kinds skip
 });
 
 test("deliver: open decision with hub -> hub terminal answer line; otherwise @agent to its own terminal; validation", async () => {
-  const names = bridge.loadNames("/nonexistent");
+  const names = bridge.loadNames("/nonexistent", { HOME: "/nonexistent" });
   const st = new bridge.State();
   st.add({ agent: "lead-demo", file: "agent", rec: { kind: "decision", link: "https://x/y/pull/2", terminal: "t12", po: "main" } });
   const calls = [];
@@ -98,7 +98,7 @@ test("deliver: open decision with hub -> hub terminal answer line; otherwise @ag
 });
 
 test("deliver: a direct @leader line from a channel goes to the leader's own terminal, even with an open card, and is kept in that channel", async () => {
-  const names = bridge.loadNames("/nonexistent");
+  const names = bridge.loadNames("/nonexistent", { HOME: "/nonexistent" });
   const st = new bridge.State();
   st.add({ agent: "lead-demo", file: "agent", rec: { kind: "decision", link: "https://x/y/pull/2", terminal: "t12", po: "main" } });
   const calls = [];
@@ -210,7 +210,7 @@ test("uploads: chunks join into a saved image / file, bad chunks refused, lines(
 });
 
 test("deliver: channel message goes as typed to that channel's hub terminal, with attachment lines", async () => {
-  const names = bridge.loadNames("/nonexistent"), st = new bridge.State(), calls = [];
+  const names = bridge.loadNames("/nonexistent", { HOME: "/nonexistent" }), st = new bridge.State(), calls = [];
   const run = async (args) => {
     calls.push(args);
     if (args[0] === "ls" && args.includes("po=dev")) return { code: 0, stdout: JSON.stringify({ terminals: [{ address: "t5" }] }), stderr: "" };
@@ -507,7 +507,7 @@ test("bridge: install / status / uninstall with a fake launchctl and a temp HOME
 
 test("phone sends: deliver says what went where; appendRemoteSent writes records the desk accepts (0600, trimmed)", async () => {
   const desk = require("../../herdr/mods/inbox/inbox.cjs");
-  const names = bridge.loadNames("/nonexistent"), st = new bridge.State();
+  const names = bridge.loadNames("/nonexistent", { HOME: "/nonexistent" }), st = new bridge.State();
   st.add({ agent: "lead-demo", file: "agent", rec: { kind: "verify", link: "", terminal: "t12", po: "main", channel: "c1" } });
   assert.equal(st.last.get("lead-demo").channel, "c1");
   const run = async (args) => {
@@ -837,7 +837,7 @@ test("phone controls: screen reads are ANSI-free and capped; terminals only by h
   assert.deepEqual(bridge.screenLines("x\x1b[1my\n\x07z\n\n\n"), ["xy", "z"]);
   const long = bridge.screenLines(Array.from({ length: 100 }, (_, i) => `${i} ${"가".repeat(400)}`).join("\n"));
   assert.ok(long.length <= 40 && long.every((l) => l.length <= 300) && Buffer.byteLength(long.join("\n")) <= 16 * 1024);
-  const names = bridge.loadNames("/nonexistent"), st = leadState(), hc = fakeHc({ screen: "hello\x1b[0m\nworld\n" });
+  const names = bridge.loadNames("/nonexistent", { HOME: "/nonexistent" }), st = leadState(), hc = fakeHc({ screen: "hello\x1b[0m\nworld\n" });
   assert.deepEqual(await bridge.phoneScreen({ hub: "main" }, st, names, hc.run), { ok: true, lines: ["hello", "world"], who: "코디네이터", status: "idle" });
   assert.equal((await bridge.phoneScreen({ agent: "lead-a" }, st, names, hc.run)).who, "lead-a 워커");
   assert.deepEqual(hc.calls.filter((a) => a[0] === "read").map((a) => a[1]), ["t3", "t12"]);
@@ -849,7 +849,7 @@ test("phone controls: screen reads are ANSI-free and capped; terminals only by h
 });
 
 test("phone controls: 멈추기 is one Esc to a working 코디네이터, locked against a double press, refused otherwise", async () => {
-  const names = bridge.loadNames("/nonexistent"), st = leadState(), locks = new Map();
+  const names = bridge.loadNames("/nonexistent", { HOME: "/nonexistent" }), st = leadState(), locks = new Map();
   let hc = fakeHc();
   // #324: a leader too (from its own conversation), on its own terminal and lock, named in the answer
   let r = await bridge.phoneStop({ agent: "lead-a" }, st, names, hc.run, 1000, locks);
@@ -874,7 +874,7 @@ test("phone controls: 멈추기 is one Esc to a working 코디네이터, locked 
 });
 
 test("phone controls: question panel and its keys -- blocked 코디네이터 only, same question (sig) before the key", async () => {
-  const names = bridge.loadNames("/nonexistent"), st = leadState();
+  const names = bridge.loadNames("/nonexistent", { HOME: "/nonexistent" }), st = leadState();
   let hc = fakeHc({ status: { t3: "idle" }, screen: QUESTION });
   assert.equal((await bridge.phonePrompt({ hub: "main" }, st, names, hc.run)).off, true);
   hc = fakeHc({ status: { t3: "blocked" }, screen: QUESTION });
@@ -904,7 +904,7 @@ test("phone controls: question panel and its keys -- blocked 코디네이터 onl
 });
 
 test("phone controls: Enter 누르기 -- deliver flags a pasted line that did not start; Enter only while it is still in the input box", async () => {
-  const names = bridge.loadNames("/nonexistent"), st = leadState();
+  const names = bridge.loadNames("/nonexistent", { HOME: "/nonexistent" }), st = leadState();
   let hc = fakeHc({ sent: { started: false }, screen: "│ > @lead-a 다음 단계 진행해 │\n" });
   const res = await bridge.deliver({ agent: "lead-a", text: "다음 단계 진행해" }, st, names, hc.run);
   assert.equal(res.noenter, true);
@@ -1146,7 +1146,7 @@ test("#324 threadQuote: only a string on a channel reply; absent is no thread", 
 });
 
 test("#324 deliver: a thread reply reaches the hub with the context line; the record keeps only the reply", async () => {
-  const names = bridge.loadNames("/nonexistent"), st = new bridge.State(), calls = [];
+  const names = bridge.loadNames("/nonexistent", { HOME: "/nonexistent" }), st = new bridge.State(), calls = [];
   const run = async (args) => {
     calls.push(args);
     if (args[0] === "ls" && args.includes("po=dev")) return { code: 0, stdout: JSON.stringify({ terminals: [{ address: "t5" }] }), stderr: "" };
@@ -1286,7 +1286,7 @@ test("readSlash gives the phone's / menu the desk's commands, cleaned and read a
 });
 
 test("deliver: a /command line goes to the terminal as typed (no @ head, card answer or thread context line); with files it is a normal line", async () => {
-  const names = bridge.loadNames("/nonexistent");
+  const names = bridge.loadNames("/nonexistent", { HOME: "/nonexistent" });
   const st = new bridge.State();
   st.add({ agent: "lead-demo", file: "agent", rec: { kind: "decision", link: "https://x/y/pull/2", terminal: "t12", po: "main" } });
   const calls = [];
@@ -1372,7 +1372,7 @@ const hcAnswerRun = (calls) => async (args) => {
 const openCard = (st, kind, ts) => st.add({ agent: "lead-demo", file: "agent", rec: { ts, kind, link: "https://x/y/pull/2", terminal: "t12", po: "main" } });
 
 test("#368 deliver: a phone answer closes its card, so the next message is a plain line to the leader", async () => {
-  const names = bridge.loadNames("/nonexistent"), st = new bridge.State(), calls = [];
+  const names = bridge.loadNames("/nonexistent", { HOME: "/nonexistent" }), st = new bridge.State(), calls = [];
   const run = hcAnswerRun(calls);
   openCard(st, "verify", "2026-12-12T01:00:00.000Z");
   let r = await bridge.deliver({ agent: "lead-demo", text: "확인 완료" }, st, names, run);
@@ -1392,7 +1392,7 @@ test("#368 deliver: a phone answer closes its card, so the next message is a pla
 });
 
 test("#368 deliver: a failed send keeps the card open; State.close leaves a newer card alone", async () => {
-  const names = bridge.loadNames("/nonexistent"), st = new bridge.State(), calls = [];
+  const names = bridge.loadNames("/nonexistent", { HOME: "/nonexistent" }), st = new bridge.State(), calls = [];
   const run = hcAnswerRun(calls);
   openCard(st, "decision", "2026-12-12T01:00:00.000Z");
   const bad = await bridge.deliver({ agent: "lead-demo", text: "1안" }, st, names, async (a) => (a[0] === "send" ? { code: 1, stdout: "", stderr: "no" } : run(a)));
@@ -1407,7 +1407,7 @@ test("#368 deliver: a failed send keeps the card open; State.close leaves a newe
 
 test("#368 answerParse reads the answer line back with the bridge's template; anything else is not one", async () => {
   const { answerParse, ANSWER_LINE } = await import(pathToFileURL(path.join(__dirname, "../pwa/chat.js")).href);
-  const names = bridge.loadNames("/nonexistent");
+  const names = bridge.loadNames("/nonexistent", { HOME: "/nonexistent" });
   assert.equal(ANSWER_LINE, names.answerLine); // the phone's fallback is the bridge's default
   const line = bridge.answerLine(names.answerLine, "verify", "lead-demo", "확인 완료", "https://x/y/pull/2");
   assert.deepEqual(answerParse(names.answerLine, line), { kind: "verify", agent: "lead-demo", text: "확인 완료", link: "https://x/y/pull/2" });
@@ -1427,4 +1427,36 @@ test("#368 the bridge replays the phone's own answers (sent.jsonl) so a restart 
   assert.equal(st.last.get("lead-demo").open, null);
   openCard(st, "decision", "2026-12-12T02:00:00.000Z"); // a card written after the answer is open
   assert.equal(st.last.get("lead-demo").open.kind, "decision");
+});
+
+test("coordinator preset: names come from the desk profile (skill installed, no profile file), workers by role=worker, each under its coordinator", async () => {
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), "rc-home-")), dir = fs.mkdtempSync(path.join(os.tmpdir(), "rc-inbox-"));
+  fs.mkdirSync(path.join(home, ".claude/skills/coordinator"), { recursive: true });
+  fs.writeFileSync(path.join(home, ".claude/skills/coordinator/SKILL.md"), "x");
+  const names = bridge.loadNames(dir, { HOME: home });
+  assert.deepEqual([names.preset, names.hubRole, names.hubIdLabel, names.agentRole, names.strip], ["coordinator", "coordinator", "coordinator", "worker", "^dev-"]);
+  assert.equal(bridge.loadNames(dir, { HOME: dir }).preset, "po");
+  const calls = [];
+  const run = async (args) => {
+    calls.push(args.join(" "));
+    const role = args[args.indexOf("--label") + 1];
+    const terminals = role === "role=worker" ? [{ address: "t5", name: "dev-12-app", status: "working", parent: "t1" }, { address: "t6", name: "dev-13-x", status: "idle", parent: "t9" }]
+      : role === "role=coordinator" ? [{ address: "t1", name: "", labels: { role: "coordinator", coordinator: "agent-mods" } }] : [];
+    return { code: 0, stdout: JSON.stringify({ terminals }), stderr: "" };
+  };
+  assert.deepEqual(await bridge.readRoster(names, run), { "dev-12-app": "working", "dev-13-x": "idle" });
+  assert.ok(calls.includes("ls --json --label role=worker"));
+  assert.deepEqual(await bridge.readRosterHubs(names, run), { "dev-12-app": "agent-mods" });
+});
+
+test("coordinator preset (phone): a worker's hc report is one line, a single N안 group is a choice card", async () => {
+  const { workerCard, poChoices } = await import(pathToFileURL(path.join(__dirname, "../pwa/chat.js")).href);
+  assert.deepEqual(workerCard('<hc from="t5 dev-12-app">\n[dev-12-app] 완료\n브랜치: feature/a\nPR: https://github.com/o/r/pull/3\n검증: node --test 통과\n</hc>'),
+    { kind: "done", line: "node --test 통과", link: "https://github.com/o/r/pull/3" });
+  assert.equal(workerCard("<pasted_content>\n[dev-1-a] 질문\n질문: A로 갈까요?\n</pasted_content>").line, "A로 갈까요?");
+  assert.equal(workerCard("[dev-1-a] 완료된 것 같아요"), null);
+  assert.equal(workerCard("그냥 말"), null);
+  assert.deepEqual(poChoices("무엇부터 할까요?\n1안: 앱부터\n2안: 문서부터\n추천: 1안, 지금 앱을 보고 있음"),
+    { intro: "무엇부터 할까요?", opts: [{ n: 1, text: "앱부터" }, { n: 2, text: "문서부터" }], rec: 1, why: "지금 앱을 보고 있음" });
+  assert.equal(poChoices("1안: 하나뿐"), null);
 });

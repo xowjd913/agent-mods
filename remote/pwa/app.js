@@ -4,7 +4,7 @@ import { Channel, importKey, randomId, ROOM_RE, KEY_RE } from "./crypto.js";
 import { pairSays, reactModel, workLabel, stepLine, subLine, untag, mentionOf, mentionAt, decisionHints, poRecommend, noticeText, foldRuns, foldLabel,
   mentionPills, chatPills, pillRepo, pillRepos, PILL_BOT, cleanScreen, tidyScreen, screenKinds, cleanPrompt, optionText, imgNameOf, imgPart, enterable, ENTER_TTL_MS,
   leaderAlert, TWRITE_MAX, TWRITE_KEYBAR, twriteLen, twriteMsg, cleanTwriteAck,
-  isTab, shortcuts, firstUnread, ACT_FILTERS, activityPick, mentionRows, searchHits, hitParts, cleanSearch, mergeHits, stripPoCtx, answerParse, foldWs, poRootId, poThreads,
+  isTab, shortcuts, firstUnread, ACT_FILTERS, activityPick, mentionRows, searchHits, hitParts, cleanSearch, mergeHits, stripPoCtx, answerParse, foldWs, poRootId, poThreads, workerCard, poChoices,
   prRefs, prChipLabel, prPart, prStateLabel, mergeLabel, prChecksText, diffRows, canMerge, mergeAsk } from "./chat.js";
 import { initSched } from "./sched.js";
 
@@ -42,7 +42,10 @@ const since = (t) => {
 const load = (k, d) => { try { const v = JSON.parse(localStorage.getItem(k)); return v ?? d; } catch { return d; } };
 const save = (k, v) => { try { localStorage.setItem(k, JSON.stringify(v)); return true; } catch { return false; } };
 // A leader's shown name: the desk's session name (the one its @ menu tags, sent in meta.names), else the hc name without "lead-".
-const short = (name) => A.meta?.names?.[name] || String(name).replace(/^lead-/, "");
+const stripRe = () => { try { return new RegExp(A.meta?.strip || "^lead-"); } catch { return /^lead-/; } };
+const short = (name) => A.meta?.names?.[name] || String(name).replace(stripRe(), "");
+// The coordinator preset: the coordinator answers only in the channel (never in a worker's thread), and its bubbles start no thread.
+const coordMode = () => A.meta?.preset === "coordinator";
 const hue = (s) => { let x = 0; for (const c of String(s)) x = (x * 31 + c.charCodeAt(0)) >>> 0; return x % 360; };
 const oneLine = (s, n = 90) => String(s ?? "").replace(/\[(image|file): [^\]]*\]/g, (_, k) => (k === "image" ? "📷 사진" : "📎 파일")).replace(/[#*`>]/g, "").replace(/\s+/g, " ").trim().slice(0, n);
 
@@ -218,7 +221,10 @@ function derive(d = A) {
     if (c) { L.chan = c.id; c.leaders.add(r.agent); }
     if (r.kind === "decision" || r.kind === "verify") L.open = r; else if (r.kind === "answered") L.open = null;
   }
-  for (const name of Object.keys(d.meta.roster ?? {})) leader(name);
+  for (const name of Object.keys(d.meta.roster ?? {})) {
+    const L = leader(name), po = d.meta.hubOf?.[name];
+    if (po && !L.chan) { const c = hubChan(po); L.chan = c.id; c.leaders.add(name); }
+  }
   // #329 like the desk (waitAnswered): a later line of the person to that leader closes its wait (확인 완료, a choice, any chat line;
   // from this phone, the desk, or handed over by the 코디네이터). A failed send is no answer. A newer report waits again.
   const toAt = new Map(), mark = (n, at) => { if (n && at > (toAt.get(n) ?? 0)) toAt.set(n, at); };
@@ -233,12 +239,12 @@ function derive(d = A) {
     const p = pairSays(hub);
     for (const [say, me] of p.ans) { (ans.get(me) ?? ans.set(me, []).get(me)).push(say); placed.add(say); }
     // a reply to a leader's <hc> goes to that leader's thread when it is a leader of this desktop (a bare terminal id stays in the channel)
-    for (const [say, from] of p.hcFrom) if (leaders.get(from)?.recs.length) { (hcSays.get(from) ?? hcSays.set(from, []).get(from)).push(say); placed.add(say); hcPlaced.add(say); }
+    if (!coordMode()) for (const [say, from] of p.hcFrom) if (leaders.get(from)?.recs.length) { (hcSays.get(from) ?? hcSays.set(from, []).get(from)).push(say); placed.add(say); hcPlaced.add(say); }
   }
   // #324 every 코디네이터 bubble in the channel (not one shown in a leader's thread) can start a thread, answers to the person's lines too.
   // #324 the 코디네이터 bubble threads: which `me` lines are replies in a bubble's thread (by their context line), per hub
   const pthOf = new Map(), pthBy = new Map();
-  for (const hub of hubs.values()) { const t = poThreads(hub, hcPlaced); for (const [k, v] of t.of) pthOf.set(k, v); for (const [k, v] of t.byRoot) pthBy.set(k, v); }
+  if (!coordMode()) for (const hub of hubs.values()) { const t = poThreads(hub, hcPlaced); for (const [k, v] of t.of) pthOf.set(k, v); for (const [k, v] of t.byRoot) pthBy.set(k, v); }
   const lastFwd = new Map(); // #329 per hub and leader, the newest hand-over: the desk shows one thread row per leader, so the chip sits there only
   for (const [po, hub] of hubs) for (const r of hub) if (r.kind === "fwd") lastFwd.set(`${po}|${r.to}`, r);
   const D = { channels, leaders, hubs, ans, hcSays, placed, hcPlaced, lastFwd, pthOf, pthBy };
@@ -529,7 +535,7 @@ function inline(el, text) {
 // mentionPills only runs on chat lines (`at`), like the desk; chatPills on every line. Converted lines are cached per context.
 let PX = { names: [], repo: "", repos: [], label: (n) => n, sig: "", cache: new Map() };
 function pillCtx(D) {
-  const names = [...D.leaders.keys()].filter((n) => /^lead-[a-z0-9_-]+$/.test(n));
+  const names = [...D.leaders.keys()].filter((n) => /^(?:lead|dev)-[a-z0-9_-]+$/.test(n));
   const links = A.recs.map((r) => r.link).filter((l) => typeof l === "string");
   const repo = pillRepo(links), repos = pillRepos(links), labels = names.map((n) => short(n));
   const sig = `${repo}\u0001${repos.join(",")}\u0001${names.join(",")}\u0001${labels.join(",")}`;
@@ -1473,9 +1479,10 @@ function chanView(D, id) {
         const row = mineRow({ text: r.body, at: r.at, rx: r.rx }, hd, rxRow(D, r)), ex = threadChips(att, D);
         if (!ex && !rep.length) return row;
         // the 코디네이터's answer right under the line it answers, before any later message (the desk puts it in that line's thread)
-        return h("div", "grp", row, ...rep.flatMap((s, i) => [msgRow({ who: "코디네이터", label: "코디네이터", at: s.at, body: s.body, rk: rxKeyOf(s), rxEl: rxRow(D, s, rxKeyOf(s), true) }, i === 0), poThreadChip(D, id, s)]), ex);
+        return h("div", "grp", row, ...rep.flatMap((s, i) => [poSayRow(D, id, s, i === 0), poThreadChip(D, id, s)]), ex);
       } });
-    } else if (r.kind === "say" && !D.placed.has(r)) items.push({ at: r.at, by: "po", node: (hd) => h("div", "grp", msgRow({ who: "코디네이터", label: "코디네이터", at: r.at, body: r.body, rk: rxKeyOf(r), rxEl: rxRow(D, r, rxKeyOf(r), true) }, hd), poThreadChip(D, id, r)) });
+    } else if (r.kind === "say" && !D.placed.has(r)) items.push({ at: r.at, by: "po", node: (hd) => h("div", "grp", poSayRow(D, id, r, hd), poThreadChip(D, id, r)) });
+    else if (r.kind === "me" && r.hc && coordMode()) { const w = workerCard(r.body); if (w) items.push({ at: r.at, by: r.hc, node: () => reportRow(r.hc, w, r.at) }); }
   }
   for (const [pid, att] of byPid) if (!usedPid.has(pid)) items.push({ at: att[0].at, node: () => threadChips(att, D) ?? h("span") });
   // what this phone sent that the hub has not written back yet
@@ -1495,11 +1502,37 @@ function chanView(D, id) {
 }
 // #324 under a 코디네이터 bubble that answers none of the person's lines: 스레드로 답하기, or how many replies its thread has (the desk's #322)
 function poThreadChip(D, id, r) {
+  if (coordMode()) return null; // free answers go in the channel's own input
   const rid = poRootId(r), mine = A.mine.filter((m) => m.key === `ch:${id}` && m.thread === rid && !mineMatched(D, m));
   const n = (D.pthBy.get(r)?.length ?? 0) + mine.length;
   const b = h("button", "thread", h("span", "n", n ? `답글 ${n}개` : "스레드로 답하기"), h("span", "go", "›"));
   b.onclick = () => go({ type: "pthread", id, root: rid });
   return h("div", "threads", b);
+}
+// A 코디네이터 bubble; in the coordinator preset one with a single "N안:" group gets a choice card (the desk's poDecision).
+function poSayRow(D, id, s, head) {
+  const base = { who: "코디네이터", label: "코디네이터", at: s.at, rk: rxKeyOf(s), rxEl: rxRow(D, s, rxKeyOf(s), true) };
+  const ch = coordMode() ? poChoices(untag(s.body)) : null;
+  if (!ch) return msgRow({ ...base, body: s.body }, head);
+  const c = D.channels.get(id), hub = D.hubs.get(c?.hub) ?? [];
+  const done = hub.some((x) => x.kind === "me" && !x.hc && x.at > s.at) || A.mine.some((m) => m.key === `ch:${id}` && !m.failed && m.at > s.at);
+  const card = h("div", "pochoice" + (done ? " done" : ""), h("div", "pch", "결정 필요"));
+  for (const o of ch.opts) {
+    const rec = o.n === ch.rec;
+    const b = h("button", "pco" + (rec ? " rec" : ""), h("b", "", `${o.n}안`), h("span", "t", o.text), rec ? h("span", "tag", "추천") : null);
+    b.disabled = done;
+    if (!done) b.onclick = () => send({ hub: c?.hub ?? id, key: `ch:${id}` }, `${o.n}안 선택`, []);
+    card.append(b);
+  }
+  if (ch.rec && ch.why) card.append(h("div", "why", `추천 이유: ${ch.why}`));
+  card.append(h("div", "hint", done ? "답한 질문입니다" : "다른 답은 아래 입력창에 적어 보내세요"));
+  return msgRow({ ...base, body: ch.intro, extra: card }, head);
+}
+// A worker's report to the coordinator, as one line in the channel: who, what kind, the line that matters. Tapping opens the worker.
+function reportRow(name, w, at) {
+  const b = h("button", "rline", avatar(name, "sm"), h("b", "nm", short(name)), pill(w.kind), h("span", "t", w.line || KIND[w.kind]), h("time", "", hm(at)));
+  b.onclick = () => go({ type: "lead", name });
+  return h("div", "rlinew", b);
 }
 // #324 one 코디네이터 bubble's thread: the bubble, the person's replies in it (context line hidden) with the 코디네이터's answers, and what this phone sent
 // that the hub has not written back yet. The composer under it sends thread replies (the bridge adds the context line).
