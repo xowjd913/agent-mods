@@ -2368,9 +2368,9 @@ const folderKey = (p) => {
   return /^[A-Za-z]:/.test(p) ? (s.replace(/\\/g, "/") || p.slice(0, 2)).toLowerCase() : s || p.slice(0, 1);
 };
 // #192: rooms of one project folder become ONE room: {fromId: intoId} for every OFF room that shares its folder with another room. Two LIVE rooms are never merged and a live room is never
-// merged away; the target is the live room with the newest activity (else the off room with the newest; a tie takes the smaller id). Ids without an absolute folder and "코디네이터 모름" never merge. No chains.
-function mergeRooms({ ids = [], folderById = {}, liveIds = [], lastMsById = {} } = {}) {
-  const live = new Set(liveIds ?? []);
+// merged away; the target is the live room with the newest activity (else the off room with the newest; a tie takes the smaller id). Ids without an absolute folder, "코디네이터 모름" and keepIds (#431: a channel's own room) are never merged away. No chains.
+function mergeRooms({ ids = [], folderById = {}, liveIds = [], lastMsById = {}, keepIds = [] } = {}) {
+  const live = new Set(liveIds ?? []), keep = new Set(keepIds ?? []);
   const groups = new Map();
   for (const id of new Set(ids ?? [])) {
     const folder = folderById?.[id];
@@ -2384,7 +2384,7 @@ function mergeRooms({ ids = [], folderById = {}, liveIds = [], lastMsById = {} }
     if (group.length < 2) continue;
     const pool = group.some((id) => live.has(id)) ? group.filter((id) => live.has(id)) : group;
     const target = pool.reduce((best, id) => (ms(id) > ms(best) || (ms(id) === ms(best) && id < best) ? id : best));
-    for (const id of group) if (id !== target && !live.has(id)) alias[id] = target;
+    for (const id of group) if (id !== target && !live.has(id) && !keep.has(id)) alias[id] = target;
   }
   return alias;
 }

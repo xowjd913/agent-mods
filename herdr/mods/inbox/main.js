@@ -600,9 +600,9 @@ const folderKey = (p) => {
   return /^[A-Za-z]:/.test(p) ? (s.replace(/\\/g, "/") || p.slice(0, 2)).toLowerCase() : s || p.slice(0, 1);
 };
 // #192: rooms of one project folder become ONE room: {fromId: intoId} for every OFF room that shares its folder with another room. Two LIVE rooms are never merged and a live room is never
-// merged away; the target is the live room with the newest activity (else the off room with the newest; a tie takes the smaller id). Ids without an absolute folder and "코디네이터 모름" never merge. No chains.
-function mergeRooms({ ids = [], folderById = {}, liveIds = [], lastMsById = {} } = {}) {
-  const live = new Set(liveIds ?? []);
+// merged away; the target is the live room with the newest activity (else the off room with the newest; a tie takes the smaller id). Ids without an absolute folder, "코디네이터 모름" and keepIds (#431: a channel's own room) are never merged away. No chains.
+function mergeRooms({ ids = [], folderById = {}, liveIds = [], lastMsById = {}, keepIds = [] } = {}) {
+  const live = new Set(liveIds ?? []), keep = new Set(keepIds ?? []);
   const groups = new Map();
   for (const id of new Set(ids ?? [])) {
     const folder = folderById?.[id];
@@ -616,7 +616,7 @@ function mergeRooms({ ids = [], folderById = {}, liveIds = [], lastMsById = {} }
     if (group.length < 2) continue;
     const pool = group.some((id) => live.has(id)) ? group.filter((id) => live.has(id)) : group;
     const target = pool.reduce((best, id) => (ms(id) > ms(best) || (ms(id) === ms(best) && id < best) ? id : best));
-    for (const id of group) if (id !== target && !live.has(id)) alias[id] = target;
+    for (const id of group) if (id !== target && !live.has(id) && !keep.has(id)) alias[id] = target;
   }
   return alias;
 }
@@ -5937,7 +5937,8 @@ export default class Inbox extends View {
     for (const [id, lines] of Object.entries(this.data?.po ?? {})) for (const x of lines ?? []) note(id, Number(x?.ms) || 0);
     for (const s of this.data?.leaders ?? []) for (const it of s.items ?? []) note(cleanPoId(s.po), Number(it?.ms) || 0);
     const ids = [...new Set([...Object.keys(this.data?.po ?? {}), ...liveIds, ...this.roomFolders.keys()])];
-    const alias = mergeRooms({ ids, folderById: Object.fromEntries(this.roomFolders), liveIds, lastMsById });
+    const keepIds = liveChannels(cleanChannels(this.data?.channels)).map((c) => c.po).filter(Boolean);
+    const alias = mergeRooms({ ids, folderById: Object.fromEntries(this.roomFolders), liveIds, lastMsById, keepIds });
     this.aliasMemo = { data: this.data, folders: this.roomFolders, key, alias: Object.keys(alias).length ? alias : NO_ALIAS };
     return this.aliasMemo.alias;
   }
