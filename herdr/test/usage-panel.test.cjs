@@ -55,6 +55,21 @@ test("usage-detail: 아직 안 쓴 모델 한도(utilization 없음, 초기화 �
   assert.deepEqual(D.parseAnswer({ seven_day_fable: { utilization: null, resets_at: null } }, NOW).detail.models, [], "nothing to show");
 });
 
+test("usage-detail: CLAUDE_CONFIG_DIR가 기본 폴더(~/.claude)면 접미사 없는 Keychain 항목을 먼저 읽고, 다른 계정 폴더는 그 폴더 항목만 읽는다", () => {
+  const home = "/Users/me", crypto = require("node:crypto");
+  const suf = (d) => `Claude Code-credentials-${crypto.createHash("sha256").update(d).digest("hex").slice(0, 8)}`;
+  assert.deepEqual(D.keychainServices({}, home), ["Claude Code-credentials"]);
+  assert.deepEqual(D.keychainServices({ CLAUDE_CONFIG_DIR: "/Users/me/.claude" }, home), ["Claude Code-credentials", suf("/Users/me/.claude")]);
+  assert.deepEqual(D.keychainServices({ CLAUDE_CONFIG_DIR: "/Users/me/.claude-accounts/a" }, home), [suf("/Users/me/.claude-accounts/a")]);
+  const asked = [];
+  const items = { "Claude Code-credentials": JSON.stringify({ claudeAiOauth: { accessToken: "T", subscriptionType: "team" } }), [suf("/Users/me/.claude")]: JSON.stringify({ mcpOAuth: {} }) };
+  const run = (_cmd, args) => { const s = args[args.indexOf("-s") + 1]; asked.push(s); if (!(s in items)) throw new Error("no item"); return items[s]; };
+  assert.equal(D.readLogin({ CLAUDE_CONFIG_DIR: "/Users/me/.claude" }, home, run, "darwin")?.accessToken, "T");
+  delete items["Claude Code-credentials"];
+  assert.equal(D.readLogin({ CLAUDE_CONFIG_DIR: "/Users/me/.claude" }, "/nonexistent-home", run, "darwin"), null, "an item without claudeAiOauth is not a login");
+  assert.equal(D.readLogin({ CLAUDE_CONFIG_DIR: "/Users/me/.claude-accounts/a" }, home, () => { throw new Error("x"); }, "darwin"), null);
+});
+
 test("usage-detail: fetchOnce는 가짜 로그인·fetch로 파일에 detail을 합치고, 토큰은 파일에 남기지 않는다", async () => {
   const home = tmp(), env = {};
   fs.writeFileSync(path.join(home, ".claude.json"), JSON.stringify({ oauthAccount: { emailAddress: "a@b.c", accountUuid: "u" } }));

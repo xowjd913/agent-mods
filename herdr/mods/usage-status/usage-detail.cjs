@@ -32,20 +32,33 @@ function setEnabled(on, home) {
 const configDir = (env, home = os.homedir()) => env.CLAUDE_CONFIG_DIR || path.join(home, ".claude");
 const limitsFile = (env, home) => path.join(configDir(env, home), "usage-limits.json");
 // Claude Code keeps the default login in ~/.claude.json and a CLAUDE_CONFIG_DIR login in <dir>/.claude.json.
-const accountFile = (env, home = os.homedir()) => (env.CLAUDE_CONFIG_DIR ? path.join(env.CLAUDE_CONFIG_DIR, ".claude.json") : path.join(home, ".claude.json"));
+const accountFiles = (env, home = os.homedir()) => (isDefaultDir(env.CLAUDE_CONFIG_DIR, home) ? [path.join(home, ".claude.json"), ...(env.CLAUDE_CONFIG_DIR ? [path.join(env.CLAUDE_CONFIG_DIR, ".claude.json")] : [])] : [path.join(env.CLAUDE_CONFIG_DIR, ".claude.json")]);
 
-// The stored login {accessToken, subscriptionType, rateLimitTier} or null. macOS: the Keychain item Claude Code writes ("Claude Code-credentials",
-// with "-<first 8 hex of sha256(dir)>" for a CLAUDE_CONFIG_DIR folder); elsewhere <dir>/.credentials.json.
-function readLogin(env, home, run = execFileSync, platform = process.platform) {
-  let raw = null;
+// Whether a CLAUDE_CONFIG_DIR value is just the default folder (~/.claude); the launcher sets it for the default account too.
+const isDefaultDir = (dir, home = os.homedir()) => !dir || path.resolve(dir) === path.resolve(home, ".claude");
+// The Keychain services to try, best first. Claude Code adds "-<first 8 hex of sha256(dir)>" when CLAUDE_CONFIG_DIR is set, but the default folder's live
+// login is usually under the plain name (a suffixed item for it can be an old, empty one), so for the default folder both are tried, plain first.
+function keychainServices(env, home = os.homedir()) {
+  const dir = env.CLAUDE_CONFIG_DIR;
+  const suffixed = dir ? `Claude Code-credentials-${crypto.createHash("sha256").update(dir).digest("hex").slice(0, 8)}` : null;
+  if (!dir) return ["Claude Code-credentials"];
+  return isDefaultDir(dir, home) ? ["Claude Code-credentials", suffixed] : [suffixed];
+}
+const oauthOf = (raw) => { try { const o = JSON.parse(raw)?.claudeAiOauth; return o && typeof o.accessToken === "string" && o.accessToken ? o : null; } catch { return null; } };
+
+// The stored login {accessToken, subscriptionType, rateLimitTier} or null: macOS Keychain (keychainServices), then <dir>/.credentials.json.
+function readLogin(env, home = os.homedir(), run = execFileSync, platform = process.platform) {
   if (platform === "darwin") {
-    const suffix = env.CLAUDE_CONFIG_DIR ? `-${crypto.createHash("sha256").update(env.CLAUDE_CONFIG_DIR).digest("hex").slice(0, 8)}` : "";
-    try { raw = String(run("security", ["find-generic-password", "-s", `Claude Code-credentials${suffix}`, "-w"], { encoding: "utf8", timeout: 5000, stdio: ["ignore", "pipe", "ignore"] })); } catch {}
+    for (const service of keychainServices(env, home)) {
+      let raw = null;
+      try { raw = String(run("security", ["find-generic-password", "-s", service, "-w"], { encoding: "utf8", timeout: 5000, stdio: ["ignore", "pipe", "ignore"] })); } catch {}
+      const o = raw && oauthOf(raw);
+      if (o) return o;
+    }
   }
-  if (!raw) try { raw = fs.readFileSync(path.join(configDir(env, home), ".credentials.json"), "utf8"); } catch {}
-  let o = null;
-  try { o = JSON.parse(raw)?.claudeAiOauth; } catch {}
-  return o && typeof o.accessToken === "string" && o.accessToken ? o : null;
+  let raw = null;
+  try { raw = fs.readFileSync(path.join(configDir(env, home), ".credentials.json"), "utf8"); } catch {}
+  return raw ? oauthOf(raw) : null;
 }
 
 // "team" + "default_claude_max_5x" -> "Team 5x"; null when unknown.
@@ -120,7 +133,7 @@ function store(env, home, result, nowMs = Date.now()) {
 async function fetchOnce(env = process.env, home = os.homedir(), deps = {}) {
   const login = (deps.readLogin ?? readLogin)(env, home);
   let email = null;
-  try { email = JSON.parse(fs.readFileSync(accountFile(env, home), "utf8"))?.oauthAccount?.emailAddress ?? null; } catch {}
+  for (const f of accountFiles(env, home)) { try { email = JSON.parse(fs.readFileSync(f, "utf8"))?.oauthAccount?.emailAddress ?? null; } catch {} if (email) break; }
   const base = { plan: planName(login), account: typeof email === "string" ? email : null };
   if (!login) return store(env, home, { error: "login", detail: base });
   let res;
@@ -150,7 +163,7 @@ function kick(prev, env = {}, nowMs = Date.now(), start = spawn) {
   return true;
 }
 
-module.exports = { URL, EVERY_MS, flagFile, enabled, setEnabled, readLogin, planName, parseAnswer, store, fetchOnce, kick };
+module.exports = { URL, EVERY_MS, flagFile, enabled, setEnabled, keychainServices, readLogin, planName, parseAnswer, store, fetchOnce, kick };
 
 if (require.main === module) {
   const a = process.argv[2];
