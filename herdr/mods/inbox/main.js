@@ -3966,7 +3966,7 @@ function quickRows(threads = [], channels = [], query = "", nameOf = (x) => x, l
 // #219-threads:end
 const REMOTE_RECHECK_MS = 60 * 1000; // #257: a room not known to be on is checked again this often (see remoteRecheck)
 const CLAUDE_STOP_MS = 15 * 1000, CLAUDE_EXIT_MS = 20 * 1000, CLAUDE_BACK_MS = 30 * 1000, CLAUDE_READY_MS = 30 * 1000, CLAUDE_POLL_MS = 500, CLAUDE_REMOTE_POLLS = 15; // #188: waits (Esc -> stopped, /exit -> shell, line -> claude back, back -> ready for /PO; the screen is read 1 s apart)
-const MED_SHELL_MS = 15 * 1000; // #287: how long a new mediator terminal may take to show its shell
+const MED_SHELL_MS = 15 * 1000, MED_ASK_MS = 5 * 60 * 1000; // #287: how long a new mediator terminal may take to show its shell
 const GONE_TTL_MS = 4000, GONE_TIMEOUT_MS = 3000, GONE_READS = 2; // #192: a PO terminal is read again after 4 s; a read of 3 s gives nothing; "Claude gone" must be seen twice in a row
 const STEP_TTL_MS = 4000, STEP_TIMEOUT_MS = 3000, SUB_EVERY = 3; // #171: the step line is read again after 4 s; a `hc get` that takes 3 s gives no line; subagents are read every 3rd status poll
 // #250: terminals() and spaces() are Live (herdr.d.ts): a read during render makes every change of them (a terminal title's spinner, about every
@@ -6739,7 +6739,10 @@ export default class Inbox extends View {
     }).catch(() => say(`코디네이터(${po})에 ${key}를 누르지 못했습니다.`));
   }
   promptPanel(t, v, cx) {
-    const po = v.pick && v.pick !== PO_OTHER ? chatTarget(v.terms, [], v.pick).po : ""; // #90: a solo room works too (the room is its terminal); the same re-read check before every key
+    const po = v.pick && v.pick !== PO_OTHER ? chatTarget(v.terms, [], v.pick).po : "";
+    return this.promptPanelOf(t, v, cx, this.promptFor || po);
+  }
+  promptPanelOf(t, v, cx, po) { // #90: a solo room works too (the room is its terminal); the same re-read check before every key
     if (!po || !this.isBlocked(po)) { this.prompt = null; return null; }
     try { this.readPrompt(po, cx); } catch { this.promptBusy = false; this.prompt = { po, at: Date.now(), text: "", failed: true }; }
     const shown = this.prompt?.po === po ? this.prompt : null;
@@ -6765,6 +6768,11 @@ export default class Inbox extends View {
         .child(this.button(t, "pp-reread", "다시 읽기", (c) => { this.prompt = null; this.promptBusy = false; c.notify(); }, { tip: soloWords("코디네이터 화면을 다시 읽습니다") })));
   }
 
+  // The question panel for the coordinator that 코디네이터 켜기 is starting (medAsk): the same panel, aimed at that terminal for this one call.
+  medPrompt(t, v, cx) {
+    this.promptFor = this.medAsk?.po ?? "";
+    try { return this.promptPanel(t, v, cx); } finally { this.promptFor = ""; }
+  }
   // #297: the first line of a new 코디네이터. Falls back to "/PO" (today's behavior) when the helper cannot answer.
   async medLine() {
     try {
@@ -8750,6 +8758,7 @@ export default class Inbox extends View {
   threadBeside() { return Boolean(this.nav?.thread) && this.nav.section === "channel" && Boolean(this.mained) && this.inboxWide(); }
   // The body of a channel: an open thread (the thread view of the thread work), else the room's timeline and chat box (built by full()), else the empty state of a channel with no PO.
   channelBody(t, v, cx) {
+    this.drawCx = cx; // channelEmpty's question panel reads the screen with this draw's cx
     if (this.nav.thread && typeof this.threadView === "function") {
       const sel0 = this.chCur(v).sel;
       this.step("b-sel"); // #313: finer checkpoints in the shell span (names only)
@@ -8790,6 +8799,7 @@ export default class Inbox extends View {
   }
   // A channel with no PO (or #287: with a po whose mediator is not running and has no room): its timeline is empty and there is no input (nothing could receive a line).
   channelEmpty(t, ch, v) {
+    const cx = this.drawCx ?? null;
     const space = ch?.space ? (this.liveSpaces() ?? []).find((s) => s.id === ch.space) : null;
     const gone = spaceMissing(ch, this.spaceIds(ch, this.liveTerms()));
     // #287: the 코디네이터 켜기 button (a channel with no PO, or one whose PO is not running, that is not archived or deleted); built whole here, before .child() hands it to
@@ -8811,6 +8821,7 @@ export default class Inbox extends View {
         .when(Boolean(ch?.archived), (el) => el.child(this.button(t, "ch-restore", "꺼내기", (c) => this.chArchive(ch, false, c), { tip: "보관함에서 꺼내 채널 목록으로 되돌립니다" }))))
       .when(Boolean(ch?.desc), (el) => el.child(div().flex_none().px(14).py(6).text_size(fz(11.5)).text_color(t.muted).border_b(1).border_color(t.border).child(ch.desc)))
       .child(v_flex().flex_1().min_h(0).p(14).gap(6).items_start()
+        .children([ch && cx && this.medAsk?.ch === ch.id ? this.medPrompt(t, v, cx) : null].filter(Boolean)) // a question the new coordinator asks while it starts (folder trust, first run): its keys here
         .child(div().text_size(fz(12)).text_color(t.muted).child(!ch ? "채널이 없습니다." : off ? "이 채널의 코디네이터가 꺼져 있습니다." : "이 채널에는 아직 연결된 코디네이터가 없습니다."))
         .child(div().text_size(fz(11)).text_color(t.dim).child(off ? "코디네이터가 켜지면 대화와 에이전트의 보고가 여기에 나타납니다. 지금은 대화를 보낼 수 없어 입력칸도 없습니다." : "코디네이터가 연결되면 대화와 에이전트의 보고가 여기에 나타납니다. 지금은 대화를 보낼 수 없어 입력칸도 없습니다."))
         .when(Boolean(medBtn), (el) => el.child(medBtn))
@@ -10348,10 +10359,22 @@ export default class Inbox extends View {
       if (!back) return "Claude가 실행되지 않았습니다. 터미널을 확인한 뒤 다시 누르세요";
     }
     // 3. claude is ready (not working, not on a question), then /PO (a user-only skill: typed text through sendLine).
-    const ready = await wait(CLAUDE_READY_MS, (x) => x.live && x.pid && x.status !== "working" && x.status !== "blocked");
+    // A question on the way (folder trust, a first run's setup, an MCP approval) is shown on the channel as the question panel (medAsk); the wait goes on while it is open.
+    let ready = null, until = Date.now() + CLAUDE_READY_MS, askAt = 0;
+    try {
+      while (!ready && Date.now() < until) {
+        const x = await this.claudeTerm(po);
+        if (x?.live && x.pid && x.status === "blocked") {
+          if (this.medAsk?.po !== po) { this.medAsk = { ch: ch.id, po }; this.prompt = null; this.diag(`mediator start: ${po} asks a question, shown on the channel`); this.softNotify(cx, "prompt"); }
+          askAt ||= Date.now();
+          until = Math.max(until, askAt + MED_ASK_MS);
+        } else if (x?.live && x.pid && x.status !== "working") ready = x;
+        if (!ready) await this.sleepOn(cx, CLAUDE_POLL_MS);
+      }
+    } finally { if (this.medAsk?.po === po) { this.medAsk = null; this.softNotify(cx, "prompt"); } }
     if (!ready) {
       const last = await this.claudeTerm(po);
-      return last?.status === "blocked" ? "Claude가 터미널에서 질문을 하고 있습니다(폴더 신뢰 확인 등). 답한 뒤 다시 누르세요" : "Claude가 준비되지 않았습니다. 터미널을 확인한 뒤 다시 누르세요";
+      return last?.status === "blocked" ? "Claude의 질문에 답이 없어 멈췄습니다. 채널의 선택지나 터미널에서 답한 뒤 다시 누르세요" : "Claude가 준비되지 않았습니다. 터미널을 확인한 뒤 다시 누르세요";
     }
     await this.sleepOn(cx, 800); // the new claude draws its input box
     const mline = await this.medLine();
