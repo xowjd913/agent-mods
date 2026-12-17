@@ -5398,10 +5398,14 @@ function rootRows(entries, threads) {
 }
 // #226: the agent a reply typed in a message's thread goes to: the newest replier ("" when that is the 코디네이터); with no reply yet, the leader the message
 // named (a "lead" thread: its leader), else "" (the 코디네이터).
-function msgReplyTo(th) {
-  const r = (th?.repliers ?? [])[0];
-  if (r) return r === "po" ? "" : r;
-  return th?.kind === "lead" ? th.lead : (th?.targets ?? [])[0] ?? "";
+// A worker in the thread wins over the 코디네이터: the newest worker that replied, then the thread's own worker or the one addressed; "" (the 코디네이터) when
+// none. `live` (a Set of open worker names), when given, skips a worker whose terminal is gone, so the reply then goes to the 코디네이터.
+function msgReplyTo(th, live = null) {
+  const ok = (n) => Boolean(n) && n !== "po" && (!live || live.has(n));
+  const r = (th?.repliers ?? []).find(ok);
+  if (r) return r;
+  const own = th?.kind === "lead" ? th.lead : (th?.targets ?? [])[0] ?? "";
+  return ok(own) ? own : "";
 }
 // A line that is a command, not a message to the leader: "!cmd" (#163 shell) or "/cmd" (slash command). It keeps its meaning inside a thread.
 const threadCommand = (text) => /^[!/]/.test(String(text ?? "").trim());

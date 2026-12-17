@@ -656,3 +656,10 @@ test("#250: 지금 스레드가 이미 그 번호를 다뤘거나, 링크에 번
   const au = rep("lead-a", 40, "auto", { it: { kind: "auto", ms: 40, title: "[lead-a] 자동 전달", body: "#250 구현 중", link: "https://github.com/o/r/pull/250" } });
   assert.deepEqual(I.msgThreads([old, r1, next2, au]).find((t) => t.root === next2).items.map((e) => e.ms), [30, 40]);
 });
+
+test("msgReplyTo: 스레드에 워커가 있으면 코디네이터가 마지막에 답해도 워커에게, 워커 터미널이 없으면 코디네이터에게", () => {
+  assert.equal(I.msgReplyTo({ kind: "m", repliers: ["po", "lead-a"], targets: [] }), "lead-a");
+  assert.equal(I.msgReplyTo({ kind: "m", repliers: ["po", "lead-a"], targets: [] }, new Set()), "");
+  assert.equal(I.msgReplyTo({ kind: "m", repliers: ["po"], targets: ["lead-b"] }, new Set(["lead-b"])), "lead-b");
+  assert.equal(I.msgReplyTo({ kind: "m", repliers: ["po"], targets: [] }), "");
+});

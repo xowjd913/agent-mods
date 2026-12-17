@@ -1074,7 +1074,7 @@ test("#233 thread toolbar: a message's thread opens its tagged leader's terminal
   d.render(cx);
   got["thread-term"].click(cx);
   assert.deepEqual(calls.at(-1), ["herdr-mods", "t1kn", `herdr-mods\u0001m:${th.key}`, "agent templates"]);
-  d.nav = { ...d.nav, threadLead: "" }; // the 코디네이터 chip
+  d.nav = { ...d.nav, threadLead: "", threadPin: true }; // the 코디네이터 chip (its x pins the choice)
   got = iconsOf(d);
   d.render(cx);
   assert.match(got["thread-term"].tip, /^터미널 보기 \(코디네이터 터미널\): /);

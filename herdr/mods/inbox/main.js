@@ -3696,10 +3696,14 @@ function rootRows(entries, threads) {
 }
 // #226: the agent a reply typed in a message's thread goes to: the newest replier ("" when that is the 코디네이터); with no reply yet, the leader the message
 // named (a "lead" thread: its leader), else "" (the 코디네이터).
-function msgReplyTo(th) {
-  const r = (th?.repliers ?? [])[0];
-  if (r) return r === "po" ? "" : r;
-  return th?.kind === "lead" ? th.lead : (th?.targets ?? [])[0] ?? "";
+// A worker in the thread wins over the 코디네이터: the newest worker that replied, then the thread's own worker or the one addressed; "" (the 코디네이터) when
+// none. `live` (a Set of open worker names), when given, skips a worker whose terminal is gone, so the reply then goes to the 코디네이터.
+function msgReplyTo(th, live = null) {
+  const ok = (n) => Boolean(n) && n !== "po" && (!live || live.has(n));
+  const r = (th?.repliers ?? []).find(ok);
+  if (r) return r;
+  const own = th?.kind === "lead" ? th.lead : (th?.targets ?? [])[0] ?? "";
+  return ok(own) ? own : "";
 }
 // A line that is a command, not a message to the leader: "!cmd" (#163 shell) or "/cmd" (slash command). It keeps its meaning inside a thread.
 const threadCommand = (text) => /^[!/]/.test(String(text ?? "").trim());
@@ -8445,6 +8449,7 @@ export default class Inbox extends View {
     if (v.tabs.find((x) => x.id === v.pick)?.off) { this.say(ROOM_OFF_HINT, true); c.notify(); return; } // #192: an off room takes no chat (its PO is gone)
     const known = terms.filter((t) => isAgentName(t?.name) && t.address).map((t) => t.name); // #226: any live leader can be named; one outside this room still goes straight to its own terminal (#278: also in "코디네이터 모름", where a named leader is the only target)
     const mt = Boolean(th0) && this.nav?.threadKind === "m"; // #226: a message's thread: the reply goes to the chip's agent ("" = the 코디네이터) and joins that thread (re)
+    if (mt) this.threadAuto(v);
     const th = mt ? this.nav?.threadLead || "" : this.nav?.thread || ""; // #219: a send from an open leader thread is an "@<leader> text" line (the PO passes it on); #278: "코디네이터 모름" threads too
     if (th0 && ((!th && !mt) || !this.threadInRoom(terms, v.pick))) { this.say("이 스레드는 지금 방의 것이 아니어서 닫혔습니다. 채널에서 다시 보내세요.", true); c.notify(); return; } // never "@<leader> ..." to another room's PO
     if (!th && !mt && this.tplSend?.(v, known, c)) return; // #224: "@<template> <task>" (no live leader of that name) starts a leader; nothing goes to the PO
@@ -8484,7 +8489,7 @@ export default class Inbox extends View {
       if (r === "sent" || r === "held" || r === "opening") { // opening: the bubble holds the text and sends it by itself once the pane opens
         this.sentAt2 = Date.now(); // the draw that shows the new bubble goes to the end once (sendFollow)
         if (th || mt) { this.tSentAt = this.sentAt2; this.tJump = true; } // #226: the open thread's list follows the send too (threadFollow)
-        if (mt) this.nav = { ...this.nav, threadLead: p.to[0] ?? "" }; // the next reply goes to the one just addressed
+        if (mt) this.nav = { ...this.nav, threadLead: p.to[0] ?? "", threadPin: named || this.nav?.threadPin === true }; // the next reply goes to the one just addressed
         this.wipe("chat", this.chat);
         this.pics = [];
         this.menu = null;
@@ -11099,6 +11104,15 @@ export default class Inbox extends View {
 
   // #219: open / close a leader's thread inside the channel (the sidebar part owns `this.nav`; without it a thread is opened in a plain channel nav).
   // #226: kind "m" = a message's thread (`lead` = its key in view().roots); its reply goes to the newest replier (threadLead, "" = the 코디네이터).
+  // A message's thread follows its worker until the person picks the addressee (x, or an @name): a worker that joins later, or one whose terminal is gone,
+  // moves the reply target (msgReplyTo with the live workers).
+  threadAuto(v, th = null) {
+    if (this.nav?.threadKind !== "m" || this.nav.threadPin) return;
+    const t = th ?? (v.roots ?? []).find((x) => x.key === this.nav.thread);
+    if (!t) return;
+    const to = msgReplyTo(t, new Set((v.terms ?? []).filter((x) => isAgentName(x?.name)).map((x) => x.name)));
+    if (to !== (this.nav.threadLead || "")) this.nav = { ...this.nav, threadLead: to };
+  }
   openThread(lead, cx, kind = "lead") {
     if (!lead) return;
     const was = this.nav ?? { section: "channel", channel: null };
@@ -11106,12 +11120,12 @@ export default class Inbox extends View {
     try {
       const v = this.view(); room = v.pick || null;
       const th = kind === "m" ? (v.roots ?? []).find((x) => x.key === lead) : (v.threads ?? []).find((x) => x.lead === lead);
-      if (kind === "m") to = msgReplyTo(th);
+      if (kind === "m") to = msgReplyTo(th, new Set((v.terms ?? []).filter((x) => isAgentName(x?.name)).map((x) => x.name)));
       since = th?.unread > 0 ? Number(th.since) || 0 : 0; // #324 (Slack): the "새 메시지" line stays where the unread began while the thread is open
     } catch {}
     this.tSince = { id: `${kind === "m" ? "m" : "t"}:${lead}`, ms: since };
     this.tJumpOn = false;
-    this.nav = { ...was, section: "channel", thread: lead, threadRoom: room, threadKind: kind === "m" ? "m" : null, threadLead: kind === "m" ? to ?? "" : null }; // #219: the room the thread belongs to (view() closes it when the room on screen is another one)
+    this.nav = { ...was, section: "channel", thread: lead, threadRoom: room, threadKind: kind === "m" ? "m" : null, threadLead: kind === "m" ? to ?? "" : null, threadPin: false }; // #219: the room the thread belongs to (view() closes it when the room on screen is another one)
     this.tFresh = `${kind === "m" ? "m" : "t"}:${lead}`; // #255: its first draw is a short one (threadFirst)
     try { this.markThread(null, true); } catch {} // #255: queued, no setShared during the open
     cx?.notify?.();
@@ -11201,6 +11215,7 @@ export default class Inbox extends View {
   msgThreadView(t, v, cx) {
     const key = this.nav?.thread;
     const th = (v.roots ?? []).find((x) => x.key === key) ?? null;
+    this.threadAuto(v, th);
     const to = this.nav?.threadLead || "";
     const s = to ? (this.data?.leaders ?? []).find((l) => l.leader === to) ?? { leader: to } : null;
     const term = to ? (v.terms ?? []).find((x) => x.name === to) ?? null : null;
@@ -11238,7 +11253,7 @@ export default class Inbox extends View {
       ? h_flex().id("thread-to-chip").flex_none().h(fz(20)).pl(8).pr(2).gap(2).rounded(10).bg(tint(t, to) + "26").items_center().text_size(fz(11)).font_semibold().text_color(tint(t, to))
         .tooltip(`여기서 보낸 글은 ${shortName(to)}의 터미널로 바로 들어갑니다. x를 누르면 코디네이터에게 보냅니다.`)
         .child(div().flex_none().child(`@${shortName(to)}`))
-        .child(this.iconBtn(t, "thread-to-x", OWN("close"), "코디네이터에게 보내기로 바꾸기", (c) => { this.nav = { ...this.nav, threadLead: "" }; c.notify(); }, { tier: "chip", color: tint(t, to) }))
+        .child(this.iconBtn(t, "thread-to-x", OWN("close"), "코디네이터에게 보내기로 바꾸기", (c) => { this.nav = { ...this.nav, threadLead: "", threadPin: true }; c.notify(); }, { tier: "chip", color: tint(t, to) }))
       : div().id("thread-to-chip").flex_none().h(fz(20)).px(8).rounded(10).bg(t.working + "26").flex().items_center().text_size(fz(11)).font_semibold().text_color(t.working)
         .tooltip("여기서 보낸 글은 이 방의 코디네이터에게 갑니다. @워커를 적으면 그 워커에게 바로 갑니다.").child("코디네이터");
     return v_flex().id("thread-view").flex_1().min_h(0).min_w(0)
