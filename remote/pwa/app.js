@@ -399,6 +399,7 @@ function deskAct(kind, fields, what) {
   A.actReq.set(rid, what);
   post(A, { t: "act", rid, kind, ...fields }).then(() => toast(`데스크톱에 요청했습니다: ${what}`)).catch(() => { A.actReq.delete(rid); toast("보내지 못했습니다. 연결을 확인하세요"); });
 }
+const CH_DEL_LIVE = "실행 중인 코디네이터가 연결돼 있어 지울 수 없습니다. 코디네이터를 끝낸 뒤 지우세요.";
 const poLive = (c) => Boolean(A.live?.[`po:${c.hub}`]);
 function chanActs(c) {
   const { item } = sheetItem(), live = poLive(c), arch = (A.arch ?? []).includes(c.po);
@@ -412,7 +413,7 @@ function chanActs(c) {
     live ? item("📡 원격 연결 켜기", ask("코디네이터에 Remote Control을 켤까요?", () => deskAct("remote-on", { ch: c.id }, "원격 연결 켜기"))) : null,
     arch ? item("📤 보관에서 꺼내기", () => deskAct("ch-arch", { ch: c.id, on: false }, "채널 꺼내기"))
       : live ? null : item("📦 채널 보관", ask(`#${c.name}을 보관할까요?`, () => deskAct("ch-arch", { ch: c.id, on: true }, "채널 보관"))),
-    live ? null : item("🗑 채널 지우기", ask(`#${c.name} 채널을 지울까요? 대화 기록은 지우지 않습니다`, () => deskAct("ch-del", { ch: c.id }, "채널 지우기")), "bad"),
+    item("🗑 채널 지우기", live ? () => toast(CH_DEL_LIVE) : ask(`#${c.name} 채널을 지울까요? 대화 기록은 지우지 않습니다`, () => deskAct("ch-del", { ch: c.id }, "채널 지우기")), "bad"),
   ].filter(Boolean);
 }
 // item() of sheet() for rows built before the sheet opens: closes whichever sheet holds it.
