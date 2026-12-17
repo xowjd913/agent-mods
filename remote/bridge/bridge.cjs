@@ -370,7 +370,7 @@ const readTurns = (dir) => { try { return (turns_ ??= require(path.join(__dirnam
 // remembers in its shared store (main.js NAMES_KEY "leader.names"), cut like main.js sessionName (leading marks, "리더 · ") plus a leading
 // status word ("대기 · ", "완료 · ") so the phone shows the task, not its state. A missing or unreadable store gives {} (the phone falls back).
 const NAMES_KEY = "leader.names";
-const cleanSession = (s) => String(s ?? "").replace(/^[^\p{L}\p{N}\p{Ps}\p{Pi}]+/u, "").replace(/^\s*(?:리더|워커|개발)\s*·\s*/, "").replace(/^[^\s·#]{1,4}\s*·\s*/, "").trim().slice(0, 40);
+const cleanSession = (s) => String(s ?? "").replace(/^[^\p{L}\p{N}\p{Ps}\p{Pi}#]+/u, "").replace(/^\s*(?:리더|워커|개발)\s*·\s*/, "").replace(/^[^\s·#]{1,4}\s*·\s*/, "").trim().slice(0, 40);
 function readLeaderNames(home = appHome()) {
   try {
     const memo = JSON.parse(fs.readFileSync(path.join(home, "shared.json"), "utf8"))?.[NAMES_KEY];

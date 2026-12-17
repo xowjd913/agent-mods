@@ -4,12 +4,12 @@ import { Channel, importKey, randomId, ROOM_RE, KEY_RE } from "./crypto.js";
 import { pairSays, choicePressed, reactModel, workLabel, stepLine, subLine, untag, mentionOf, mentionAt, decisionHints, poRecommend, noticeText, foldRuns, foldLabel,
   hiddenLeads, mentionPills, chatPills, pillRepo, pillRepos, PILL_BOT, cleanScreen, tidyScreen, screenKinds, cleanPrompt, optionText, imgNameOf, imgPart, enterable, ENTER_TTL_MS,
   leaderAlert, TWRITE_MAX, TWRITE_KEYBAR, twriteLen, twriteMsg, cleanTwriteAck,
-  isTab, shortcuts, firstUnread, ACT_FILTERS, activityPick, mentionRows, searchHits, hitParts, cleanSearch, mergeHits, stripPoCtx, answerParse, foldWs, poRootId, poThreads, workerCard, poChoices, poCardText, linkRefsMd,
+  isTab, shortcuts, firstUnread, ACT_FILTERS, activityRows, mentionRows, searchHits, hitParts, cleanSearch, mergeHits, stripPoCtx, answerParse, foldWs, poRootId, poThreads, workerCard, poChoices, poCardText, linkRefsMd,
   prChipRefs, prChipLabel, prPart, prStateLabel, mergeLabel, prChecksText, diffRows, canMerge, mergeAsk, cleanThreads, cleanHide, lineHome, threadSearch } from "./chat.js";
 import { initSched } from "./sched.js";
 
 // The build the phone runs: the same name as sw.js CACHE (a test keeps them equal), shown in the desktop sheet.
-const APP_VERSION = "herdr-remote-v71";
+const APP_VERSION = "herdr-remote-v72";
 
 // ---- small helpers ----------------------------------------------------------------------------------------------------------
 const $ = (id) => document.getElementById(id);
@@ -1422,17 +1422,17 @@ function activityView(D) {
   })));
   if (unreadAll(A, D)) { const b = h("button", "chip", "✓ 모두 읽음"); b.type = "button"; b.onclick = () => markAllRead(D); box.lastChild.append(b); } // #420
   if (S.act === "mention") { box.append(mentionList(D)); return box; }
-  const list = activityPick(activityItems(D), S.act).slice(0, ACT_MAX);
+  const list = activityRows(activityItems(D), S.act).slice(0, ACT_MAX);
   if (!list.length) { box.append(h("div", "empty", S.act === "all" ? "아직 활동이 없습니다" : "이 조건에 맞는 활동이 없습니다")); return box; }
-  box.append(h("div", "list", ...list.map((x) => {
-    const where = x.po ? x.c.name : D.channels.get(x.chan)?.name;
-    const row = h("button", "arow" + (x.unread ? " unread" : ""), x.po ? avatar("코디네이터", "sm") : h("span", "avw", avatar(x.name, "sm"), ldot(x.name)),
+  box.append(h("div", "list", ...list.map((g) => {
+    const x = g.last, where = g.po ? g.c.name : D.channels.get(g.chan)?.name;
+    const row = h("button", "arow" + (g.unread ? " unread" : ""), g.po ? avatar("코디네이터", "sm") : h("span", "avw", avatar(g.name, "sm"), ldot(g.name)),
       h("div", "col",
-        h("div", "top", h("b", "", x.po ? "코디네이터" : short(x.name)), pill(x.kind), x.open ? h("span", "pill orange", "답 기다림") : null, h("time", "", ago(x.at))),
+        h("div", "top", h("b", "", g.po ? "코디네이터" : short(g.name)), pill(x.kind), g.open ? h("span", "pill orange", "답 기다림") : null, h("time", "", ago(x.at))),
         h("div", "pre", oneLine(stripAttach(x.r.body) || x.r.title, 140)),
-        where ? h("div", "where", `# ${where}`) : null),
-      x.unread ? h("span", "udot") : null);
-    row.onclick = () => go(x.po ? { type: "chan", id: x.c.id } : { type: "lead", name: x.name });
+        h("div", "where", [where ? `# ${where}` : "", `${g.po ? "대화" : "보고"} ${g.count}개`].filter(Boolean).join(" · "))),
+      countBadge(g.unread));
+    row.onclick = () => go(g.po ? { type: "chan", id: g.c.id } : { type: "lead", name: g.name });
     return row;
   })));
   return box;

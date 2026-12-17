@@ -464,6 +464,7 @@ body.termopen #toast { bottom: auto; top: calc(env(safe-area-inset-top) + 64px);
 .arow .avw, .arow > .av { margin-top: 2px; }
 .arow.unread { background: color-mix(in srgb, var(--blue) 6%, transparent); } .arow.unread b { font-weight: 800; } .arow.unread .pre { color: var(--fg); }
 .arow .udot { margin-top: 8px; }
+.arow .badge { margin-top: 6px; }
 /* #324 멘션: my line, then the leader's newest reply under a left rule (Slack's mentions list); the leader's live state next to its name */
 .mrow .mst { flex: none; font-size: 11.5px; color: var(--mut); }
 .mrow .pre .me { color: var(--mut); font-weight: 600; }
