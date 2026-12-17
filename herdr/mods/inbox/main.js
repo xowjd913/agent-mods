@@ -8822,14 +8822,28 @@ export default class Inbox extends View {
     const sel = this.chCur(v).sel;
     if (!sel) return null;
     const cur = sel.po ? v.tabs.find((x) => x.id === sel.po) : null;
-    const status = !sel.po ? "없음" : !cur || cur.off ? "쉬는 중" : cur.blocked || cur.n > 0 ? "기다림" : cur.working ? "일하는 중" : "쉬는 중";
-    const color = !sel.po || !cur || cur.off ? t.dim : cur.blocked || cur.n > 0 ? t.blocked : cur.working ? t.working : t.dim;
-    return h_flex().id("nav-po").flex_none().h(fz(46)).px(8).gap(8).items_center().rounded(6).cursor_pointer().on_mouse_down("left", stop).hover((s) => s.bg(t.hover))
-      .on_click((_e, c) => this.openMediator(sel, c)).tooltip(sel.po ? `# ${sel.name}의 코디네이터 방 열기 · po=${sel.po}` : NO_MEDIATOR)
-      .child(this.msgAvatar(t, color, initial("코디네이터")))
-      .child(v_flex().flex_1().min_w(0).gap(1)
-        .child(div().min_w(0).truncate().text_size(fz(12.5)).font_semibold().text_color(t.foreground).child("코디네이터"))
-        .child(div().min_w(0).truncate().text_size(fz(10.5)).text_color(color).child(status)));
+    const status = !sel.po ? "없음" : !cur || cur.off ? "꺼짐" : cur.blocked || cur.n > 0 ? "답 기다림" : cur.working ? "일하는 중" : "쉬는 중";
+    const color = !sel.po || !cur || cur.off ? t.dim : cur.blocked || cur.n > 0 ? t.blocked : cur.working ? t.working : t.muted;
+    // which coordinator: the channel's space (its name, color and branch), else the room's last folder, else the channel name
+    let sp = null;
+    try { sp = sel.space ? spaceRows(this.spList(), null).find((r) => r.id === String(sel.space)) ?? null : null; } catch {}
+    const folder = this.roomFolders?.get(sel.po) ?? sp?.folder ?? "";
+    const name = sp?.name || String(folder).split(/[\\/]/).filter(Boolean).pop() || sel.name;
+    const tone = sp ? this.spColor(t, sp.id) : tint(t, name);
+    const branch = sp ? this.spTail(sp) : "";
+    const workers = sel.po ? (v.terms ?? []).filter((x) => isAgentName(x?.name) && leaderOwner(v.terms, x.name, x.address) === sel.po).length : 0;
+    const meta = [branch, sel.po && cur && !cur.off ? `워커 ${workers}명` : ""].filter(Boolean).join(" · ");
+    return h_flex().id("nav-po").flex_none().px(8).py(7).gap(9).items_center().rounded(8).border(1).border_color(t.border).bg(t.raised).cursor_pointer().on_mouse_down("left", stop).hover((s) => s.bg(t.hover))
+      .on_click((_e, c) => this.openMediator(sel, c)).tooltip(sel.po ? [`# ${sel.name}의 코디네이터 방 열기`, folder, branch].filter(Boolean).join("\n") : NO_MEDIATOR)
+      .child(div().flex_none().size(fz(30)).rounded(7).bg(tone + "33").flex().items_center().justify_center().text_size(fz(13)).font_bold().text_color(tone).child(initial(name)))
+      .child(v_flex().flex_1().min_w(0).gap(2)
+        .child(h_flex().min_w(0).gap(6).items_center()
+          .child(div().min_w(0).truncate().text_size(fz(12.5)).font_bold().text_color(t.foreground).child(name))
+          .child(div().flex_none().px(5).rounded(4).bg(t.hover).text_size(fz(9.5)).text_color(t.muted).child("코디네이터")))
+        .child(h_flex().min_w(0).gap(5).items_center()
+          .child(div().flex_none().size(fz(7)).rounded(fz(4)).bg(color))
+          .child(div().flex_none().text_size(fz(10.5)).text_color(color === t.muted ? t.muted : color).child(status))
+          .when(Boolean(meta), (el) => el.child(div().min_w(0).truncate().text_size(fz(10.5)).text_color(t.dim).child(`· ${meta}`)))));
   }
   // The 코디네이터 row's click: the channel's 코디네이터 room (the channel view, its PO room) on screen; a channel with no 코디네이터 says so.
   openMediator(ch, c) {
