@@ -63,6 +63,15 @@ test("mediatorName: a channel name with a-z0-9 words names the session; a Korean
   assert.ok(!/^po-/.test(I.mediatorName("ch-abc", [], "")));
 });
 
+test("mediatorName: a name an ended terminal still holds (passed as taken) moves to the next number, also past 32 chars", () => {
+  const first = I.mediatorName("ch-1", [], "Same Name");
+  assert.equal(first, "coord-same-name");
+  assert.equal(I.mediatorName("ch-1", [{ name: first }], "Same Name"), "coord-same-name-2");
+  assert.equal(I.mediatorName("ch-1", [{ name: first }, { name: "coord-same-name-2" }], "Same Name"), "coord-same-name-3");
+  const longName = "a".repeat(50), l1 = I.mediatorName("ch-1", [], longName), l2 = I.mediatorName("ch-1", [{ name: l1 }], longName);
+  assert.ok(l1.length === 32 && l2.length <= 32 && l2 !== l1 && /-2$/.test(l2));
+});
+
 test("#402: the Remote Control name and the new session's tab/argv carry no PO wording", async () => {
   assert.ok(!/\bPO\b/.test(I.rcName("/a/my repo")) && !/\bPO\b/.test(I.rcName("")));
   assert.ok(!/\bPO\b/.test(I.remoteCmd("/a/b")));

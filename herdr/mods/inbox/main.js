@@ -10523,7 +10523,9 @@ export default class Inbox extends View {
     };
     if (!po) {
       let r = null;
-      try { r = await hc(mediatorRunArgs({ name, cwd, id, space: ch.space || "", channelId: ch.id })); } catch (e) { r = { code: -1, stdout: "", stderr: String(e?.message ?? e) }; }
+      const runOnce = async () => { try { return await hc(mediatorRunArgs({ name, cwd, id, space: ch.space || "", channelId: ch.id })); } catch (e) { return { code: -1, stdout: "", stderr: String(e?.message ?? e) }; } };
+      r = await runOnce();
+      if (!r || Number(r.code) !== 0) { name = mediatorName(id, [...this.liveTerms(), { name }], ch.name); r = await runOnce(); } // the name may be held by an ended terminal: try the next number once
       if (!r || Number(r.code) !== 0) { this.diag(`mediator start: hc run failed (code ${r?.code}): ${cutHead(String(r?.stderr ?? r?.stdout ?? ""), 160)}`); return `터미널을 만들지 못했습니다(${cutHead(String(r?.stderr || r?.stdout || `종료 코드 ${r?.code}`).replace(/\s+/g, " ").trim(), 80)})`; }
       const run = mediatorRunResult(r.stdout);
       if (run.error) return run.error;
