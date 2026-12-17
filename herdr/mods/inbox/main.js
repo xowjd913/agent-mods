@@ -8930,7 +8930,6 @@ export default class Inbox extends View {
   }
   // A click on a channel row: select it and (when it has a PO) make that PO the room on screen.
   openChannel(ch, c) {
-    this.thMore = false;
     this.nav = { section: "channel", channel: ch.id, thread: null };
     if (ch.po) this.pickPo(ch.po, c); else { this.menu = null; c.notify(); }
   }
@@ -9505,6 +9504,7 @@ export default class Inbox extends View {
   // The channel's thread list (Claude's 스레드 panel): search, the open threads (status, worker, newest line, time, unread dot), then 해결됨 folded. A click
   // opens the thread in this pane; closing it comes back here.
   threadListPanel(t, v) {
+    if (this.thMoreCh !== this.nav?.channel) { this.thMoreCh = this.nav?.channel; this.thMore = false; }
     const { open, done } = threadList(v.roots ?? [], this.liveOf(v), this.thQ);
     const icon = (st) => (st ? MSG_CHIP[st]?.[0] ?? "·" : "✓");
     const row = (r) => h_flex().id(`thl-${tlId(r.key)}`).flex_none().min_w(0).px(10).py(8).gap(8).items_start().rounded(8).cursor_pointer().on_mouse_down("left", stop)
