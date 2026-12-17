@@ -470,6 +470,24 @@ export function firstUnread(items, since) {
   items.forEach((it, i) => { if (it.at > since && !it.mine) { if (at < 0) at = i; n++; } });
   return { at, n };
 }
+// #420/#421 the leaders the phone leaves out of its lists and unread counts: the ones left (`left`: their log is in the desk's archive) and the ones whose
+// records name only deleted channels' rooms (`gone`), as the desk hides that room. `live` = channel ids; `hubOf` = {leader: room} of the live sessions.
+// A live session (`roster` {leader: status}) stays in sight while it works or waits on an answer (an open decision/verify in `recs`); a closed one's old
+// decision does not count (one answered in words leaves no answered line).
+export function hiddenLeads(recs, { left = [], gone = new Set(), live = new Set(), hubOf = {}, roster = {} } = {}) {
+  const out = new Set(left), placed = new Set(), lost = new Set(), open = new Map();
+  for (const r of recs ?? []) {
+    if (r?.kind === "react") continue;
+    if (r?.file === "po") { if (r.kind === "fwd" && !gone.has(String(r.agent).slice(3))) placed.add(r.to); continue; }
+    if ((r?.channel && live.has(r.channel)) || (r?.po && !gone.has(r.po))) placed.add(r.agent);
+    else if (r?.po) lost.add(r.agent);
+    if (r?.kind === "decision" || r?.kind === "verify") open.set(r.agent, true); else if (r?.kind === "answered") open.set(r.agent, false);
+  }
+  for (const [name, po] of Object.entries(hubOf ?? {})) if (po) (gone.has(po) ? lost : placed).add(name);
+  for (const n of lost) if (!placed.has(n)) out.add(n);
+  for (const n of out) if (Object.hasOwn(roster ?? {}, n) && (open.get(n) || isBusy(roster[n]))) out.delete(n);
+  return out;
+}
 // The activity feed's filter chips. Items: {kind, po (a 코디네이터 line), open (still waits), unread}.
 export const ACT_FILTERS = [["all", "전체"], ["mention", "멘션"], ["wait", "답 기다림"], ["report", "보고"], ["po", "코디네이터"], ["unread", "안 읽음"]];
 // #324 멘션: what the person sent to one leader by "@<leader>" (sent = [{at, to, text, failed?, pending?, ...}]), newest first, at most max.
