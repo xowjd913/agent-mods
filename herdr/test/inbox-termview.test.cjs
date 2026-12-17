@@ -258,7 +258,7 @@ test("tpOpen: 영역이 있으면 agent.focus 뒤 layout.show, 미리보기는 �
   assert.equal(o.log.ticked, undefined);
 });
 
-test("tpOpen: 영역이 없는 예전 -ui 레이아웃은 창, 창도 안 되면 미리보기", () => {
+test("tpOpen: 영역이 없는 예전 -ui 레이아웃은 창, 창을 못 띄우는 호스트만 미리보기(창을 띄울 수 있으면 색 없는 미리보기 대신 안내)", () => {
   const w = opener({ tree: { id: "root", children: [{ id: "main" }] } });
   assert.equal(w.self.tpOpen("po-a", "t7", w.cx), "window");
   assert.equal(w.log.overlay.length, 1);
@@ -268,15 +268,16 @@ test("tpOpen: 영역이 없는 예전 -ui 레이아웃은 창, 창도 안 되면
   assert.equal(noOverlay.self.tpOpen("po-a", "t7", noOverlay.cx), "preview");
   assert.ok(noOverlay.log.ticked && noOverlay.self.tp);
   const noTerm = opener({ terms: [] });
-  assert.equal(noTerm.self.tpOpen("po-a", "t7", noTerm.cx), "preview");
+  assert.equal(noTerm.self.tpOpen("po-a", "t7", noTerm.cx), "");
+  assert.match(noTerm.log.say.at(-1).t, /터미널을 열지 못했습니다/);
 });
 
-test("tpOpen: 영역 열기가 실패하면 창으로, 창 열기도 실패하면 미리보기로 내려간다", () => {
+test("tpOpen: 영역 열기가 실패하면 창으로, 창 열기도 실패하면 미리보기 없이 안내한다", () => {
   const a = opener({ failRun: true });
   assert.equal(a.self.tpOpen("po-a", "t7", a.cx), "window");
   assert.ok(a.log.diag.some((d) => /terminal area failed/.test(d)));
   const b = opener({ failRun: true, failOverlay: true });
-  assert.equal(b.self.tpOpen("po-a", "t7", b.cx), "preview");
+  assert.equal(b.self.tpOpen("po-a", "t7", b.cx), "");
   assert.ok(b.log.diag.some((d) => /terminal window failed/.test(d)));
 });
 

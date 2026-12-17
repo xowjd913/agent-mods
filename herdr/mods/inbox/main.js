@@ -2878,6 +2878,7 @@ function shellSendResult(r) {
   return { ok: false, why, detail };
 }
 // chat:end
+const TERM_FULL_W = 0.98, TERM_FULL_H = 0.96; // 터미널 모드: the window covers the chat screen
 // #324 (copy of inbox.cjs remoteActPick): which phone ops the desk runs now: those newer than its mark (an op older than staleMs is answered as too old instead). mark null = the desk never took any:
 // it starts at the newest op and runs none (an op sent while no desk of this version ran is not run hours later). Pure.
 function remoteActPick(ops, mark, now, staleMs = 5 * 60 * 1000) {
@@ -5963,8 +5964,23 @@ export default class Inbox extends View {
   }
 
   // UI mode -> terminal mode: the layout this `<name>-ui` was made from (the terminals stay alive in the core; only the main area changes).
+  // 터미널 모드: the picked room's coordinator terminal (Herdr's own terminal block, colors and input as in the terminal layout) drawn over the chat screen, with
+  // "터미널 모드 닫기" in its bar. With no coordinator terminal to show (or an old host without overlays) it switches to the terminal layout as before.
   toTerminalMode() {
     this.msg = null;
+    try {
+      const v = this.view();
+      const po = v?.pick && v.pick !== PO_OTHER ? chatTarget(v.terms, [], v.pick).po : "";
+      const term = po ? this.liveTerms().find((x) => x.address === po) : null;
+      const spec = term && typeof openOverlay === "function" ? termWindowSpec(term, poList(v.terms).find((x) => x.address === po)?.label || v.pick) : null;
+      if (spec) {
+        spec.width = TERM_FULL_W; spec.height = TERM_FULL_H;
+        spec.layout.children[0].content.props.full = true;
+        openOverlay(spec);
+        termKeys(po);
+        return;
+      }
+    } catch (e) { this.diag(`terminal mode overlay failed: ${cutHead(String(e?.message ?? e), 160)}`); }
     try {
       const cur = String(shared("layout") ?? "");
       const base = cur.endsWith("-ui") ? cur.slice(0, -3) : "";
@@ -8067,6 +8083,7 @@ export default class Inbox extends View {
     if (!room || !po || room === PO_OTHER) return "";
     const shown = this.tpWindow(room, po, where === room ? room : who);
     if (shown) { try { c.notify(); } catch {} return shown; }
+    if (typeof openOverlay === "function") { this.say(`${who} 터미널을 열지 못했습니다. 터미널이 꺼졌는지 확인하세요`, true); try { c.notify(); } catch {} return ""; } // no colorless text copy where the real terminal can be shown
     if (!(this.tp?.where === where && this.tp?.po === po)) this.tp = { room, po, where, who, text: null, failed: false };
     this.tpTick(++this.tpGen, c);
     try { c.notify(); } catch {}
@@ -11620,7 +11637,7 @@ export default class Inbox extends View {
     return h_flex().w_full().h_full().px(10).gap(8).items_center().bg(t.raised)
       .child(div().flex_1().min_w(0).truncate().text_size(fz(12)).font_semibold().text_color(t.muted).child(p.title || p.po ? `코디네이터 터미널 — ${String(p.title ?? p.po)}` : "코디네이터 터미널"))
       .child(this.button(t, "termbar-type", "입력하기", typeIn, { tip: "키보드를 이 코디네이터 터미널로 옮깁니다(터미널을 눌러도 됩니다). 데스크로 돌아가려면 채팅칸을 누르세요" }))
-      .child(this.button(t, "termbar-close", "닫기", () => { try { if (p.overlay) closeOverlay(p.overlay); else run("layout.hide", { id: TERM_AREA_ID }); } catch {} }, { tip: "이 터미널 화면을 닫습니다(터미널은 꺼지지 않습니다)" }));
+      .child(this.button(t, "termbar-close", p.full ? "터미널 모드 닫기" : "닫기", () => { try { if (p.overlay) closeOverlay(p.overlay); else run("layout.hide", { id: TERM_AREA_ID }); } catch {} }, { tip: "이 터미널 화면을 닫습니다(터미널은 꺼지지 않습니다)" }));
   }
 
   render(cx) {
