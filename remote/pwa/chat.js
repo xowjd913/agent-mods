@@ -507,6 +507,22 @@ export function activityPick(items, f = "all") {
   const ok = { all: () => true, wait: (x) => x.open, report: (x) => !x.po && REPORT_KINDS.has(x.kind), po: (x) => x.po, unread: (x) => x.unread }[f] ?? (() => true);
   return items.filter(ok);
 }
+// #428 the activity feed as a messenger's chat list: one row per session (a leader's thread, or a channel's 코디네이터 lines), newest first.
+// Row: {key, po, name, c, chan, last (its newest item), count, unread (how many of its items are unread), open (any item still waits), items}.
+// A filter keeps the rows with at least one item that passes it, so a row waits if any of its items waits.
+export function activityRows(items, f = "all") {
+  const rows = new Map();
+  for (const x of items) {
+    const key = x.po ? `ch:${x.c.id}` : `ag:${x.name}`;
+    let row = rows.get(key);
+    if (!row) rows.set(key, row = { key, po: Boolean(x.po), name: x.name, c: x.c, chan: x.chan, last: x, count: 0, unread: 0, open: false, items: [] });
+    if (x.at > row.last.at) row.last = x;
+    row.count++; row.items.push(x);
+    if (x.unread) row.unread++;
+    if (x.open) row.open = true;
+  }
+  return [...rows.values()].filter((row) => activityPick(row.items, f).length).sort((a, b) => b.last.at - a.last.at);
+}
 // Search over the messages this phone holds: every word must appear (case ignored); newest first, at most max.
 export const searchWords = (q) => String(q ?? "").toLowerCase().split(/\s+/).filter(Boolean).slice(0, 8);
 export function searchHits(items, q, max = 50) {
