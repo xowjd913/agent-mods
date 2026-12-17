@@ -46,7 +46,7 @@ test("timeline: a session break adds one thin 'sep' divider that never counts as
   const t = I.timeline("p1", [], says, []);
   const seps = t.filter((e) => e.who === "sep");
   assert.equal(seps.length, 1);
-  assert.equal(seps[0].text, "새 세션 시작");
+  assert.equal(seps[0].text, "새 세션 시작 · 중재자");
   assert.equal(seps[0].wait, true);
   assert.equal(t.length, 3);
   assert.equal(t[1].who, "sep"); // the divider sits between the two sessions
@@ -309,4 +309,11 @@ test("Windows paths: transcriptCwd and mergeRooms accept C:\\x, C:/x and \\\\ser
   assert.deepEqual(I.mergeRooms({ ids: ["a", "b"], folderById: { a: W, b: "D:\\Users\\me\\Proj" }, liveIds: ["a"] }), {}, "another drive");
   assert.deepEqual(I.mergeRooms({ ids: ["a", "b"], folderById: { a: "/Users/me/Proj", b: "/users/me/proj" }, liveIds: ["a"] }), {}, "POSIX paths stay case-sensitive");
   assert.match(MAIN, /folder\.split\(\/\[\\\\\/\]\/\)\.filter\(Boolean\)\.pop\(\)/); // reopenRow's folder name on any OS
+});
+
+test("timeline: the session break names the role of the hub (코디네이터 in the coordinator preset, else 중재자)", () => {
+  const says = [line(1000, "a"), line(2000, "b")];
+  I.setNames({ preset: "coordinator" });
+  try { assert.equal(I.timeline("p1", [], says, []).find((e) => e.who === "sep").text, "새 세션 시작 · 코디네이터"); } finally { I.setNames(null); }
+  assert.equal(I.timeline("p1", [], says, []).find((e) => e.who === "sep").text, "새 세션 시작 · 중재자");
 });
