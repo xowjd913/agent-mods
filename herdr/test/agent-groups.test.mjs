@@ -232,5 +232,5 @@ test("계정 태그 배선 (#206): 그리는 중에는 묻지 않고 타이머�
   assert.match(src, /exec\("node", \[ACCT\(\), "label", "--info", JSON\.stringify\(info\)\]/);
   assert.match(src, /\.tooltip\("이 세션이 쓰는 Claude 계정"\)/);
   const inst = fs.readFileSync(new URL("../install.cjs", import.meta.url), "utf8");
-  assert.match(inst, /"agent-groups": \[CLAUDE_ACCOUNT\]/);
+  assert.match(inst, /"agent-groups": \[CLAUDE_ACCOUNT[,\]]/);
 });

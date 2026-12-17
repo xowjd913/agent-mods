@@ -69,5 +69,5 @@ test("inbox-write: report 줄에도 channel이 실린다", () => {
 });
 test("install BUNDLE: inbox 모드에 inbox-write.cjs가 들어 있다", () => {
   const src = fs.readFileSync(path.join(__dirname, "..", "install.cjs"), "utf8");
-  assert.match(src, /inbox: \[CLAUDE_ACCOUNT, \["tools\/inbox-write\.cjs", "inbox-write\.cjs"\]\]/);
+  assert.match(src, /inbox: \[CLAUDE_ACCOUNT, \["tools\/inbox-write\.cjs", "inbox-write\.cjs"\][,\]]/);
 });
