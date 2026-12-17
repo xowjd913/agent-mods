@@ -74,3 +74,9 @@ test("phone: the bridge answers {t:\"threads\"} and the app waits for it, lists 
   assert.match(APP, /go\(\{ type: "threads", id \}\)/);
   assert.match(APP, /go\(\{ type: "lead", name: r\.kind === "lead"/);
 });
+
+test("phone: the thread list draws a 유휴 section (count in its header, folded by default) from the bridge's idle rows", () => {
+  assert.match(APP, /`유휴 · \$\{idle\.length\}`/);
+  assert.match(APP, /thIdle \? idle\.map/);
+  assert.match(APP, /let thr = null, thDone = false, thIdle = false/);
+});

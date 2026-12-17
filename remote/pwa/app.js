@@ -1566,13 +1566,13 @@ function leaderRow(L) {
   return row;
 }
 
-// ---- #400 the channel's thread list (the desk's 스레드 panel): the bridge answers with the desk's own rows (진행 중 / 해결됨; 유휴 rows come too, not drawn here) ----------------------
+// ---- #400 the channel's thread list (the desk's 스레드 panel): the bridge answers with the desk's own rows (진행 중 / 유휴 / 해결됨) ----------------------
 const TH_ICON = { err: "⚠️", decision: "🙋", verify: "🙋", ask: "🙋", work: "🔄", eyes: "👀", done: "✓", "": "✓" };
-let thr = null, thDone = false; // thr: {r, id, st: "wait" | "ok" | "fail", data, msg, at, busy, q}
+let thr = null, thDone = false, thIdle = false; // thr: {r, id, st: "wait" | "ok" | "fail", data, msg, at, busy, q}
 const THR_STALE_MS = 15000;
 function deskThreads(id) {
   const d = A;
-  if (!thr || thr.r !== d.r || thr.id !== id) { thr = { r: d.r, id, st: "wait", data: null, msg: "", at: 0, busy: false, q: "" }; thDone = false; }
+  if (!thr || thr.r !== d.r || thr.id !== id) { thr = { r: d.r, id, st: "wait", data: null, msg: "", at: 0, busy: false, q: "" }; thDone = false; thIdle = false; }
   const cur = thr;
   if (!cur.busy && Date.now() - cur.at > THR_STALE_MS) {
     cur.busy = true; cur.at = Date.now();
@@ -1586,22 +1586,26 @@ function deskThreads(id) {
   }
   return cur;
 }
-function threadRow(r) {
+function threadRow(r, resting = false) {
   const row = h("button", "crow th" + (r.unread ? " unread" : ""), h("span", "avw", avatar(r.lead, "xs"), ldot(r.lead)),
     h("span", "col", h("span", "nm", r.task || r.workers.map(short).join(", ")), h("span", "sum", oneLine((r.task ? `${r.workers.map(short).join(", ")} · ` : "") + (r.summary || r.title || "(내용 없음)"), 90))),
-    h("span", "ti", TH_ICON[r.status] ?? "·"), h("time", "", ago(r.ms)), r.unread ? h("span", "udot") : null);
+    h("span", "ti", resting ? "💤" : TH_ICON[r.status] ?? "·"), h("time", "", ago(r.ms)), r.unread ? h("span", "udot") : null);
   row.onclick = () => go({ type: "lead", name: r.kind === "lead" ? r.lead : r.workers[0] ?? r.lead });
   return row;
 }
 function fillThreads(res, D, id) {
   const st = deskThreads(id);
   if (!st.data) { res.replaceChildren(h("div", "hint", st.st === "fail" ? st.msg || "스레드 목록을 불러오지 못했습니다" : "스레드 목록을 불러오는 중…")); return; }
-  const open = threadSearch(st.data.open, st.q), done = threadSearch(st.data.done, st.q);
+  const open = threadSearch(st.data.open, st.q), idle = threadSearch(st.data.idle, st.q), done = threadSearch(st.data.done, st.q);
+  const ih = h("button", "sec fold" + (thIdle ? "" : " shut"), h("span", "caret", "▾"), h("span", "", `유휴 · ${idle.length}`));
+  ih.type = "button"; ih.setAttribute("aria-expanded", String(thIdle));
+  ih.onclick = () => { thIdle = !thIdle; fillThreads(res, D, id); };
   const dh = h("button", "sec fold" + (thDone ? "" : " shut"), h("span", "caret", "▾"), h("span", "", `해결됨 · ${done.length}`));
   dh.type = "button"; dh.setAttribute("aria-expanded", String(thDone));
   dh.onclick = () => { thDone = !thDone; fillThreads(res, D, id); };
   res.replaceChildren(h("div", "sec", `진행 중 · ${open.length}`),
     ...(open.length ? open.map(threadRow) : [h("div", "hint", st.q ? "찾는 스레드가 없습니다" : "진행 중인 스레드가 없습니다")]),
+    ...(idle.length ? [ih, ...(thIdle ? idle.map((r) => threadRow(r, true)) : [])] : []),
     ...(done.length ? [dh, ...(thDone ? done.map(threadRow) : [])] : []));
 }
 function threadsView(D, id) {
