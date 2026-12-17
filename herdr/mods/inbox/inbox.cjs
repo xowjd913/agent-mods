@@ -2211,8 +2211,8 @@ function termViewPlan(terms, po, room = "", caps = {}) {
 // address, which changes on a restart). Everything in the window is for the one picked PO.
 const PO_OTHER = "~"; // the pick that holds leaders and reports no live PO owns ("코디네이터 모름"); not a valid id, so it never clashes
 // The project a PO terminal is for: its tab's name "PO · <project>" (`where` is "<space> / <tab>"), else "" (the caller falls back to the id).
-// The word a hub's tab and row start with: "코디네이터" in the coordinator preset, else "PO".
-const hubWord = () => (NAMES.preset === "coordinator" ? "코디네이터" : "PO");
+// The word a hub's tab and row start with (tabs of older sessions may still start with "PO").
+const hubWord = () => "코디네이터";
 const poProject = (t) => {
   const tab = String(t?.where ?? "").split(" / ").slice(1).join(" / ").trim();
   const m = /^(?:PO|코디네이터)\s*[·:\-]?\s*(\S.*)$/.exec(tab);
@@ -2814,7 +2814,7 @@ function timeline(room, leaders, says, mine, waits = [], now = 0) {
   // record that has a `to`. Only the 1:1 view reads it (`about`); the bubble does not say "→ leader", since the reply is to the person.
   const about = new Map();
   const fwdOf = new Map(); // desk record -> the forwards of the hook line it matched (the hook line is not drawn then, so the mark moves onto the desk bubble)
-  if (room && room !== PO_OTHER) for (const b of sessionBreaks(says)) out.push({ key: `sep|${b.ms}`, who: "sep", ms: b.ms, ts: b.ts, text: `새 세션 시작 · ${hubWord() === "PO" ? "중재자" : hubWord()}`, wait: true }); // #192: a divider where a new Claude session began (wait: it never counts as unread)
+  if (room && room !== PO_OTHER) for (const b of sessionBreaks(says)) out.push({ key: `sep|${b.ms}`, who: "sep", ms: b.ms, ts: b.ts, text: `새 세션 시작 · ${NAMES.preset === "coordinator" ? "코디네이터" : "중재자"}`, wait: true }); // #192: a divider where a new Claude session began (wait: it never counts as unread)
   // #87: the PO hook also records a leader's report that arrived as `<hc from=...>`; the report is already on the desk (card or notice), so that copy is not a bubble of the person. One report covers one such line (hcCopyOf).
   // #226 (F): a hub line that only restates a report is not drawn either (restatedSays).
   let hcCopies = new Set(), restated = new Set(); // indexes into `says`
@@ -4404,8 +4404,8 @@ function restartBlock({ po = "", status = "", running = false } = {}) {
 // press it for the person any other way (a skill cannot run the command). Pure part: why it cannot be pressed now ("" when it can).
 const REMOTE_CMD = "/remote-control";
 // The Remote Control title: without a name Claude Code titles the session from its prompts ("Coordinator session for …"), so a coordinator gets `코디네이터 · <folder>`.
-const rcName = (cwd) => { if (hubWord() === "PO") return "PO"; const f = String(cwd ?? "").split(/[\\/]/).filter(Boolean).pop(); return f ? `코디네이터 · ${f}` : "코디네이터"; };
-const remoteCmd = (cwd) => (hubWord() === "PO" ? REMOTE_CMD : `${REMOTE_CMD} ${rcName(cwd)}`);
+const rcName = (cwd) => { const f = String(cwd ?? "").split(/[\\/]/).filter(Boolean).pop(); return f ? `코디네이터 · ${f}` : "코디네이터"; };
+const remoteCmd = (cwd) => `${REMOTE_CMD} ${rcName(cwd)}`;
 function remoteBlock({ po = "", status = "", running = false, sending = false } = {}) {
   if (sending) return "원격 연결 명령을 보내는 중입니다";
   return restartBlock({ po, status, running });
@@ -4630,7 +4630,7 @@ function restartClaudeLine({ cwd = "", remote = false, dir = null } = {}) {
   if (!claudeCwdOk(cwd)) return "";
   const q = (s) => `'${s.replace(/'/g, "'\\''")}'`;
   const env = typeof dir === "string" && claudeCwdOk(dir) ? `CLAUDE_CONFIG_DIR=${q(dir)} ` : "";
-  return `cd ${q(cwd)} && ${env}claude --model ${MEDIATOR_MODEL} --effort ${MEDIATOR_EFFORT}${remote ? ` --remote-control ${hubWord() === "PO" ? "PO" : q(rcName(cwd))}` : ""}`;
+  return `cd ${q(cwd)} && ${env}claude --model ${MEDIATOR_MODEL} --effort ${MEDIATOR_EFFORT}${remote ? ` --remote-control ${q(rcName(cwd))}` : ""}`;
 }
 // #206: the account folder a new PO session should use, from the answer of `claude-account.cjs resolve --cwd <folder>` (its stdout): the dir only when it is exactly
 // <home>/.claude-accounts/<id> with a valid id (the same check as `herdr-team.sh spawn`), else null = the default account (also for a broken or failed answer).
@@ -4910,10 +4910,11 @@ function mediatorPlan({ ch, channels = [], terms = [] } = {}) {
   for (let n = 2; (taken(id) || !cleanPoId(id)) && n < 1000; n++) id = `${medCut(base, MED_ID_MAX - String(n).length - 1)}-${n}`;
   return { id, reuse: "" };
 }
-// The terminal name of a mediator: po-<id> cut to 32, with a number when a live terminal has it (names are unique among the live ones).
-function mediatorName(id, terms = []) {
+// The terminal name of a mediator: coord-<channel name, else id> cut to 32, with a number when a live terminal has it (names are unique among the live ones).
+function mediatorName(id, terms = [], channelName = "") {
   const names = new Set((terms ?? []).map((t) => String(t?.name ?? "")));
-  const base = `po-${String(id ?? "").toLowerCase().replace(/[^a-z0-9_-]+/g, "-")}`;
+  const slug = (v) => String(v ?? "").toLowerCase().replace(/[^a-z0-9_-]+/g, "-").replace(/^-+|-+$/g, "");
+  const base = `coord-${slug(channelName) || slug(id)}`;
   let name = medCut(base, MED_NAME_MAX);
   for (let n = 2; names.has(name) && n < 1000; n++) name = `${medCut(base, MED_NAME_MAX - String(n).length - 1)}-${n}`;
   return name;
