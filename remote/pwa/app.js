@@ -4,7 +4,7 @@ import { Channel, importKey, randomId, ROOM_RE, KEY_RE } from "./crypto.js";
 import { pairSays, reactModel, workLabel, stepLine, subLine, untag, mentionOf, mentionAt, decisionHints, poRecommend, noticeText, foldRuns, foldLabel,
   mentionPills, chatPills, pillRepo, pillRepos, PILL_BOT, cleanScreen, tidyScreen, screenKinds, cleanPrompt, optionText, imgNameOf, imgPart, enterable, ENTER_TTL_MS,
   leaderAlert, TWRITE_MAX, TWRITE_KEYBAR, twriteLen, twriteMsg, cleanTwriteAck,
-  isTab, shortcuts, firstUnread, ACT_FILTERS, activityPick, mentionRows, searchHits, hitParts, cleanSearch, mergeHits, stripPoCtx, answerParse, foldWs, poRootId, poThreads, workerCard, poChoices,
+  isTab, shortcuts, firstUnread, ACT_FILTERS, activityPick, mentionRows, searchHits, hitParts, cleanSearch, mergeHits, stripPoCtx, answerParse, foldWs, poRootId, poThreads, workerCard, poChoices, poCardText, linkRefsMd,
   prRefs, prChipLabel, prPart, prStateLabel, mergeLabel, prChecksText, diffRows, canMerge, mergeAsk } from "./chat.js";
 import { initSched } from "./sched.js";
 
@@ -1512,9 +1512,19 @@ function poThreadChip(D, id, r) {
 // A 코디네이터 bubble; in the coordinator preset one with a single "N안:" group gets a choice card (the desk's poDecision).
 function poSayRow(D, id, s, head) {
   const base = { who: "코디네이터", label: "코디네이터", at: s.at, rk: rxKeyOf(s), rxEl: rxRow(D, s, rxKeyOf(s), true) };
-  const ch = coordMode() ? poChoices(untag(s.body)) : null;
-  if (!ch) return msgRow({ ...base, body: s.body }, head);
+  const ch = coordMode() ? poChoices(untag(s.body)) : null, pc = coordMode() ? poCardText(untag(s.body)) : null;
+  if (!ch && !pc) return msgRow({ ...base, body: s.body }, head);
   const c = D.channels.get(id), hub = D.hubs.get(c?.hub) ?? [];
+  // the leader report cards' look: title, sections, PR buttons; the choice card (if any) sits inside it
+  const wrap = pc ? h("div", "card pocard") : null;
+  if (pc) {
+    if (pc.title) wrap.append(h("div", "mt", pc.title));
+    const body = linkRefsMd(pc.body, A.meta?.repos?.[c?.hub]);
+    if (pc.body) wrap.append(foldable(md(body), pc.body, () => openReader({ label: "코디네이터", at: s.at, title: pc.title, body })));
+    const pr = prChips(`po:${c?.hub ?? id}`, s.body, "");
+    if (pr) wrap.append(pr);
+  }
+  if (!ch) return msgRow({ ...base, body: "", extra: wrap }, head);
   const done = hub.some((x) => x.kind === "me" && !x.hc && x.at > s.at) || A.mine.some((m) => m.key === `ch:${id}` && !m.failed && m.at > s.at);
   const card = h("div", "pochoice" + (done ? " done" : ""), h("div", "pch", "결정 필요"));
   for (const o of ch.opts) {
@@ -1526,6 +1536,7 @@ function poSayRow(D, id, s, head) {
   }
   if (ch.rec && ch.why) card.append(h("div", "why", `추천 이유: ${ch.why}`));
   card.append(h("div", "hint", done ? "답한 질문입니다" : "다른 답은 아래 입력창에 적어 보내세요"));
+  if (wrap) { wrap.append(card); return msgRow({ ...base, body: "", extra: wrap }, head); }
   return msgRow({ ...base, body: ch.intro, extra: card }, head);
 }
 // A worker's report to the coordinator, as one line in the channel: who, what kind, the line that matters. Tapping opens the worker.
