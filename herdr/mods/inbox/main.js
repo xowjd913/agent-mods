@@ -3773,12 +3773,22 @@ function msgReplyTo(th, live = null) {
 }
 // The channel's thread list (the side panel, like Claude's 스레드 list): the threads a worker works in (a "lead" thread, or a message thread a worker
 // holds or answered), newest activity first, split into open ones and resolved ones (no status left, or ✅ 완료). `q` filters on the title, the summary and
-// the message. -> {open: [row], done: [row]}, row = {key, kind, lead, workers, status, title, summary, ms, unread}.
-function threadList(threads, live = {}, q = "") {
+// the message. -> {open: [row], idle: [row], done: [row]}, row = {key, kind, lead, workers, status, title, summary, ms, unread}.
+// #401: a thread no worker works on (all rest) for THREAD_REST_GRACE_MS, or quiet for THREAD_IDLE_MS (when `now` is given), is idle, unless it waits on the person or hit an error.
+const THREAD_IDLE_MS = 30 * 60 * 1000;
+const THREAD_REST_GRACE_MS = 2 * 60 * 1000;
+const threadGroup = (row, live = {}, now = 0, idleMs = THREAD_IDLE_MS) => {
+  if (!row.status || row.status === "done") return "done";
+  if (row.status === "err" || row.status === "decision" || row.status === "verify" || row.status === "ask") return "open";
+  if (row.workers.some((n) => live?.working?.has?.(n))) return "open";
+  const quiet = now > 0 ? now - row.ms : 0;
+  return quiet >= idleMs || (row.status === "work" && live?.working instanceof Set && quiet >= THREAD_REST_GRACE_MS) ? "idle" : "open";
+};
+function threadList(threads, live = {}, q = "", now = 0) {
   const firstLine = (s) => String(s ?? "").replace(/\r/g, "").split("\n").map((l) => l.replace(/^\s*(?:[-*•>]|#{1,6})\s*/, "").replace(/\*\*/g, "").trim()).find(Boolean) ?? "";
   const lineOf = (e) => (e.it ? firstLine(e.it.body) || firstLine(String(e.it.title ?? "").replace(/^\s*\[[^\]]*\]\s*/, "")) : firstLine(e.text));
   const want = String(q ?? "").trim().toLowerCase();
-  const open = [], done = [];
+  const groups = { open: [], idle: [], done: [] };
   for (const th of threads ?? []) {
     const workers = [...new Set([th.kind === "lead" ? th.lead : "", ...(th.holds ?? []), ...(th.repliers ?? []), ...th.items.map(entryLeader)].filter((n) => n && n !== "po"))];
     if (!workers.length) continue;
@@ -3787,10 +3797,10 @@ function threadList(threads, live = {}, q = "") {
     const status = msgStatus(th, live);
     const row = { key: th.key, kind: th.kind, lead: th.kind === "lead" ? th.lead : workers[0], workers, status, title: th.root ? firstLine(th.root.text) : th.origin ? firstLine(th.origin.text) : "", task: th.task ?? "", summary: last && last !== th.root ? lineOf(last) : "", ms: Number(th.last) || Number(th.ms) || 0, unread: Number(th.unread) || 0 };
     if (want && ![row.title, row.task, row.summary, ...workers].some((x) => String(x).toLowerCase().includes(want))) continue;
-    (status && status !== "done" ? open : done).push(row);
+    groups[threadGroup(row, live, now)].push(row);
   }
   const by = (a, b) => b.ms - a.ms;
-  return { open: open.sort(by), done: done.sort(by) };
+  return { open: groups.open.sort(by), idle: groups.idle.sort(by), done: groups.done.sort(by) };
 }
 // The resolved rows the thread list draws: the newest THREAD_DONE_MAX until "더 보기" is pressed; a search word shows every match, folded ones included.
 const THREAD_DONE_MAX = 20;
@@ -4592,7 +4602,7 @@ export default class Inbox extends View {
     this.spMenu = null; // #243: the space whose in-sidebar fallback menu is open (only when the Herdr menu overlay cannot open): {id}
     this.agFold = false; // #242: the sidebar's 실행 중인 에이전트 section is folded (the header stays), not saved
     this.agOld = false; // the 오래 쉬는 에이전트 fold is open
-    this.thList = false; this.thDone = false; this.thMore = false; this.thQ = ""; // the channel's thread list beside the timeline (open, its 해결됨 fold open, the search words)
+    this.thList = false; this.thIdle = false; this.thDone = false; this.thMore = false; this.thQ = ""; // the channel's thread list beside the timeline (open, its 유휴 and 해결됨 folds open, the search words)
     try {
       this.thQS = InputState.new({ value: "", placeholder: "스레드 검색" });
       this.thQS.on("change", (_e, c) => { let q = ""; try { q = this.thQS.value(); } catch {} if (q !== this.thQ) { this.thQ = q; c.notify(); } });
@@ -9546,20 +9556,20 @@ export default class Inbox extends View {
   // opens the thread in this pane; closing it comes back here.
   threadListPanel(t, v) {
     if (this.thMoreCh !== this.nav?.channel) { this.thMoreCh = this.nav?.channel; this.thMore = false; }
-    const { open, done } = threadList(v.roots ?? [], this.liveOf(v), this.thQ);
+    const { open, idle, done } = threadList(v.roots ?? [], this.liveOf(v), this.thQ, Date.now());
     const icon = (st) => (st ? MSG_CHIP[st]?.[0] ?? "·" : "✓");
-    const row = (r) => h_flex().id(`thl-${tlId(r.key)}`).flex_none().min_w(0).px(10).py(8).gap(8).items_start().rounded(8).cursor_pointer().on_mouse_down("left", stop)
+    const row = (r, resting = false) => h_flex().id(`thl-${tlId(r.key)}`).flex_none().min_w(0).px(10).py(8).gap(8).items_start().rounded(8).cursor_pointer().on_mouse_down("left", stop)
       .hover((x) => x.bg(t.hover)).tooltip(r.title ? `${r.title}\n눌러서 스레드 열기` : "눌러서 스레드 열기")
       .on_click((_e, c) => (r.kind === "m" ? this.openThread(r.key, c, "m") : this.openThread(r.lead, c)))
-      .child(div().flex_none().w(fz(18)).text_size(fz(12)).text_color(t.dim).child(icon(r.status)))
+      .child(div().flex_none().w(fz(18)).text_size(fz(12)).text_color(t.dim).child(resting ? "💤" : icon(r.status)))
       .child(v_flex().flex_1().min_w(0).gap(2)
         .child(div().min_w(0).truncate().text_size(fz(12.5)).font_semibold().text_color(r.status ? t.foreground : t.muted).child(r.task || r.workers.map(shortName).join(", ")))
         .child(div().min_w(0).text_size(fz(11)).text_color(t.dim).truncate().child((r.task ? `${r.workers.map(shortName).join(", ")} · ` : "") + (r.summary || r.title || "(내용 없음)"))))
       .child(v_flex().flex_none().items_end().gap(4)
         .child(div().text_size(fz(10)).text_color(t.dim).child(r.ms ? clock(r.ms) : ""))
         .when(r.unread > 0, (el) => el.child(div().size(7).rounded(4).bg(t.working))));
-    const head = (id, text, fold) => h_flex().id(id).flex_none().h(fz(26)).px(10).mt(6).gap(4).items_center().text_size(fz(11)).text_color(t.dim)
-      .when(fold != null, (el) => el.rounded(6).cursor_pointer().on_mouse_down("left", stop).hover((x) => x.bg(t.hover)).on_click((_e, c) => { this.thDone = !this.thDone; c.notify(); }).child(svg(ICON(fold ? "chevron-down" : "chevron-right")).size(fz(11)).flex_none()))
+    const head = (id, text, fold, toggle) => h_flex().id(id).flex_none().h(fz(26)).px(10).mt(6).gap(4).items_center().text_size(fz(11)).text_color(t.dim)
+      .when(fold != null, (el) => el.rounded(6).cursor_pointer().on_mouse_down("left", stop).hover((x) => x.bg(t.hover)).on_click((_e, c) => { toggle(); c.notify(); }).child(svg(ICON(fold ? "chevron-down" : "chevron-right")).size(fz(11)).flex_none()))
       .child(div().child(text));
     return v_flex().id("thread-list").flex_1().min_h(0).min_w(0)
       .child(h_flex().id("thl-head").flex_none().h(fz(44)).px(10).gap(8).items_center().border_b(1).border_color(t.border)
@@ -9570,7 +9580,9 @@ export default class Inbox extends View {
       .child(v_flex().id("thl-items").flex_1().min_h(0).overflow_y_scrollbar().px(4).pb(10)
         .child(head("thl-open", `진행 중 · ${open.length}`, null))
         .children(open.length ? open.map(row) : [div().px(10).py(6).text_size(fz(11)).text_color(t.dim).child(this.thQ ? "찾는 스레드가 없습니다" : "진행 중인 스레드가 없습니다")])
-        .when(done.length > 0, (el) => el.child(head("thl-done", `해결됨 · ${done.length}`, this.thDone)))
+        .when(idle.length > 0, (el) => el.child(head("thl-idle", `유휴 · ${idle.length}`, this.thIdle, () => { this.thIdle = !this.thIdle; })))
+        .when(this.thIdle, (el) => el.children(idle.map((r) => row(r, true))))
+        .when(done.length > 0, (el) => el.child(head("thl-done", `해결됨 · ${done.length}`, this.thDone, () => { this.thDone = !this.thDone; })))
         .when(this.thDone, (el) => el.children(threadDoneShown(done, this.thMore, this.thQ).map(row)))
         .when(this.thDone && threadDoneShown(done, this.thMore, this.thQ).length < done.length, (el) => el.child(h_flex().id("thl-more").flex_none().h(fz(28)).px(10).items_center().rounded(6).cursor_pointer().on_mouse_down("left", stop)
           .hover((x) => x.bg(t.hover)).on_click((_e, c) => { this.thMore = true; c.notify(); }).text_size(fz(11)).text_color(t.dim).child(`더 보기 · ${done.length - THREAD_DONE_MAX}개`))));
@@ -12003,7 +12015,7 @@ export default class Inbox extends View {
     const poModel = curRoom?.off || !v.pick || v.pick === PO_OTHER ? "" : String(this.data?.poModels?.[v.pick] || (rpo && this.data?.models?.[rpo]) || ""); // #194: the PO's model badge (none in an off room); #200: a PO opened before the hook ran has only its terminal's session record
     this.step("restart");
     const chSel = this.mained ? this.chCur(v).sel : null; // #219: the channel on screen (its 편집 button and description in the header)
-    const thOpen = chSel && v.msgModel ? threadList(v.roots ?? [], this.liveOf(v)).open.length : 0;
+    const thOpen = chSel && v.msgModel ? threadList(v.roots ?? [], this.liveOf(v), "", Date.now()).open.length : 0;
     const usage = this.usageLine(t, v.pick); // null before the first read (and when there is no cost to show either)
     this.step("usage");
     const panel = this.promptPanel(t, v, cx); // a blocked PO's screen + its keys (null while the room's PO is not waiting on a prompt)
