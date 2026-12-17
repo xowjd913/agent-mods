@@ -116,7 +116,7 @@ test("Claude 새로 시작 #206: 줄을 만들기 바로 전에 PO 폴더의 계
   assert.match(fn, /exec\("node", \[ACCT\(\), "resolve", "--cwd", cwd\], \{ timeout: 8000 \}\)/);
   assert.match(fn, /claudeAcctDir\(r\.stdout, home\(\)\)/);
   assert.match(fn, /catch \{ return null; \}/);
-  assert.match(MAIN, /const dir = kind === "claude" \? await this\.acctDirFor\(term\.cwd\) : null;[^\n]*\n\s*if \(!alive\(\)\) return;\n[^\n]*\n\s*const line = restartClaudeLine\(\{ cwd: term\.cwd, remote: useRemote, dir, launch \}\);/);
+  assert.match(MAIN, /const dir = kind === "claude" \? await this\.acctDirFor\(term\.cwd\) : await this\.kindDirFor\(kind, term\.cwd\);[^\n]*\n\s*if \(!alive\(\)\) return;\n[^\n]*\n\s*const line = restartClaudeLine\(\{ cwd: term\.cwd, remote: useRemote, dir, launch \}\);/);
   const ACC = fs.readFileSync(path.join(__dirname, "../claude-account/claude-account.cjs"), "utf8");
   assert.match(ACC, new RegExp(`const ID_RE = /${I.CLAUDE_ACCT_ID.source.replace(/[\\[\]{}()^$.*+?|-]/g, "\\$&")}/;`), "ID rule matches claude-account.cjs");
 });
