@@ -4652,7 +4652,7 @@ export default class Inbox extends View {
     this.spSig = ""; // the inline Spotify card's sig at the last redraw asked for it
     this.navScroll = null; // the sidebar list keeps its place across redraws
     try { this.navScroll = ScrollHandle.new(); } catch {}
-    if (NEW_SPACE_OK()) { try { this.spotify = cx.new(SpotifyCard); } catch (e) { this.diag(`spotify card: ${cutHead(String(e?.message ?? e), 120)}`); } }
+    this.spMake(cx);
     this.watch = null; // the pending watchFolder call on the inbox folder (null: not watching)
     this.watchGen = 0;
     this.debounced = false;
@@ -4682,7 +4682,7 @@ export default class Inbox extends View {
     cx.timer.every(AG_POLL_MS, (cx) => { this.hostPoll(cx); this.agPoll(cx); }); // #250: the agent rows are read here, not in render (see agRows)
     cx.timer.every(MSG_TICK_MS, (cx) => { if (this.msg && Date.now() - this.msg.at >= MSG_MS) { this.msg = null; this.softNotify(cx, "msg"); } });
     cx.timer.every(DIAG_FLUSH_MS, () => this.flushDiag());
-    cx.timer.every(SP_INLINE_MS, (cx) => { const c = spotifyStyle.card; if (this.spotify && c?.inline && c.sig !== this.spSig) { this.spSig = c.sig; this.softNotify(cx, "spotify"); } });
+    cx.timer.every(SP_INLINE_MS, (cx) => { if (this.spMake(cx)) this.softNotify(cx, "spotify"); const c = spotifyStyle.card; if (this.spotify && c?.inline && c.sig !== this.spSig) { this.spSig = c.sig; this.softNotify(cx, "spotify"); } });
     try { // #219: Up/Down for the open "@" / "/" menu through host key bindings (see MENU_BINDINGS); once per process, never from render
       if (!globalThis.__inboxMenuKeys && typeof cx.bind_keys === "function") {
         globalThis.__inboxMenuKeys = true;
@@ -8819,6 +8819,15 @@ export default class Inbox extends View {
       .child(list)
       .when(Boolean(this.spotify), (el) => el.child(this.spotify)) // #299: floating footer; zero height unless Spotify plays
       .children([this.spInline(t)].filter(Boolean));
+  }
+  // #299: makes the Spotify card once the window says macOS. Right after Herdr starts, window() can still be null in init, and a card not made
+  // then never came (the sidebar had no card until the Inbox was made again), so the timer asks again. True when it made the card now.
+  spMake(cx) {
+    if (this.spotify || this.spNo) return false;
+    const w = window();
+    if (!w) { if (!this.spWait) { this.spWait = true; this.diag("spotify: no window yet, card later"); } return false; }
+    if (w.platform !== "macos") { this.spNo = true; return false; }
+    try { this.spotify = cx.new(SpotifyCard); return true; } catch (e) { this.spNo = true; this.diag(`spotify card: ${cutHead(String(e?.message ?? e), 120)}`); return false; }
   }
   // #299: the Spotify card drawn by the sidebar itself, once the card's own view turned out not to be drawn (SpotifyCard.inline)
   spInline(t) {

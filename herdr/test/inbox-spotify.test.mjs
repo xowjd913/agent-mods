@@ -59,14 +59,25 @@ test("스크립트: Spotify를 켜지 않도록 is running으로 감싸고, 제�
   assert.equal(controlScript("quit"), null);
 });
 
-test("Inbox: 카드는 init에서 한 번 만들고 render에서는 만들지 않는다", () => {
+test("Inbox: 카드는 spMake 한 곳에서만 만들고, init과 타이머가 부르며 render에서는 만들지 않는다", () => {
   const main = fs.readFileSync(new URL("../mods/inbox/main.js", import.meta.url), "utf8");
   assert.equal((main.match(/cx\.new\(SpotifyCard\)/g) || []).length, 1);
   const head = main.slice(0, main.indexOf("cx.new(SpotifyCard)"));
-  assert.equal([...head.matchAll(/\n  ([A-Za-z]+)\([^)\n]*\) \{\n/g)].pop()[1], "init");
+  assert.equal([...head.matchAll(/\n  ([A-Za-z]+)\([^)\n]*\) \{\n/g)].pop()[1], "spMake");
+  const init = main.slice(main.indexOf("\n  init(_props, cx) {") + 1);
+  const initBody = init.slice(0, init.search(/\n  [A-Za-z]+\([^)\n]*\) \{\n/));
+  assert.match(initBody, /this\.spMake\(cx\);/);
+  // window() can be null in init right after Herdr starts: a timer must try again, or the sidebar never gets the card
+  assert.match(initBody, /cx\.timer\.every\([^\n]*this\.spMake\(cx\)/);
+  assert.match(main, /spMake\(cx\) \{\n[^]*?if \(!w\) \{[^\n]*return false; \}/);
   // the card is a footer of the non-scrolling nav-rail, below the scrolling list (not inside it)
   assert.match(main, /id\("nav-rail"\)[^\n]*\n\s*\.child\(list\)\n\s*\.when\(Boolean\(this\.spotify\)[^\n]*el\.child\(this\.spotify\)/);
   assert.doesNotMatch(main, /\.children\(this\.agSection\(t\)\)[^\n]*\n\s*\.when\(Boolean\(this\.spotify\)/);
+  // the coordinator block (navPo) sits inside the scrolling list; the card and its inline fallback stay after the list in the rail
+  const rail = main.slice(main.indexOf("\n  navRail(t, v) {"), main.indexOf("\n  spMake(cx) {"));
+  assert.ok(rail.indexOf("this.navPo(t, v)") < rail.indexOf(".child(list)"));
+  assert.ok(rail.indexOf(".child(list)") < rail.indexOf("el.child(this.spotify)"));
+  assert.match(rail, /\.children\(\[this\.spInline\(t\)\]\.filter\(Boolean\)\)/);
 });
 
 test("readPoll: 결과 없음·실패·권한 거부를 나눈다", async () => {
