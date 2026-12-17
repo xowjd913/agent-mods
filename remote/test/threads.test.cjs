@@ -1,0 +1,76 @@
+"use strict";
+// #400: the phone's thread list comes from the desk's own pipeline, so the sections and counts are the desk's.
+const test = require("node:test");
+const assert = require("node:assert/strict");
+const fs = require("fs");
+const os = require("os");
+const path = require("path");
+const bridge = require("../bridge/bridge.cjs");
+const desk = require("../../herdr/mods/inbox/inbox.cjs");
+
+const T0 = Date.parse("2026-12-17T09:00:00Z"), MIN = 60 * 1000;
+const iso = (ms) => new Date(ms).toISOString();
+const rep = (leader, ms, kind, extra = {}) => JSON.stringify({ v: 1, ts: iso(ms), leader, terminal: `t-${leader}`, kind, title: kind, body: "", ...extra }) + "\n";
+const term = (name, status, parent = "t1") => ({ address: `t-${name}`, name, status, parent, labels: { role: "worker" } });
+const hub = { address: "t1", name: "", status: "idle", labels: { role: "coordinator", coordinator: "main" } };
+
+function fixture(files) {
+  const d = fs.mkdtempSync(path.join(os.tmpdir(), "inbox-thr-")); fs.mkdirSync(path.join(d, "po"));
+  for (const [n, text] of Object.entries(files)) fs.writeFileSync(path.join(d, `${n}.jsonl`), text);
+  return d;
+}
+const asCoordinator = (fn) => {
+  desk.setNames({ ...desk.DEFAULT_NAMES, preset: "coordinator", hubRole: "coordinator", hubIdLabel: "coordinator", agentRole: "worker", agentName: "^dev-[a-z0-9_-]+$", strip: "^dev-" });
+  try { return fn(); } finally { desk.setNames(null); }
+};
+const channels = [{ id: "main", po: "main", name: "main" }];
+
+test("phone thread list: working → 진행 중, 쉰 지 오래 → 유휴, 완료 → 해결됨, with the desk's counts and the lines of each thread", () => asCoordinator(() => {
+  const now = T0 + 60 * MIN;
+  const d = fixture({
+    "dev-a": rep("dev-a", T0, "start", { title: "[dev-a] 시작", body: "- 작업: 로그인" }) + rep("dev-a", T0 + MIN, "auto"),
+    "dev-b": rep("dev-b", T0, "start") + rep("dev-b", T0 + MIN, "auto"),
+    "dev-c": rep("dev-c", T0, "start") + rep("dev-c", T0 + 2 * MIN, "done", { title: "[dev-c] 완료" }),
+  });
+  const terms = [hub, term("dev-a", "working"), term("dev-b", "idle"), term("dev-c", "idle")];
+  const r = bridge.phoneThreads("main", { data: desk.collect(d), terms, channels, now });
+  assert.equal(r.ok, true);
+  assert.deepEqual(r.open.map((x) => x.lead), ["dev-a"]);
+  assert.deepEqual(r.idle.map((x) => x.lead), ["dev-b"]);
+  assert.deepEqual(r.done.map((x) => x.lead), ["dev-c"]);
+  assert.deepEqual(r.counts, { open: 1, idle: 1, done: 1 });
+  assert.ok(r.open[0].lines.length >= 1 && r.open[0].lines.every((l) => l.length === 2));
+}));
+
+test("phone thread list: the same rows as the desk's threadList on the same timeline; unknown channel is refused", () => asCoordinator(() => {
+  const now = T0 + 10 * MIN;
+  const d = fixture({ "dev-a": rep("dev-a", T0, "start") + rep("dev-a", T0 + MIN, "decision", { title: "[dev-a] 결정", body: "A or B" }) });
+  const data = desk.collect(d), terms = [hub, { ...term("dev-a", "idle"), labels: { role: "worker", wait: "decision" } }];
+  const r = bridge.phoneThreads("main", { data, terms, channels, now });
+  assert.deepEqual(r.open.map((x) => [x.lead, x.status]), [["dev-a", "decision"]]);
+  assert.equal(bridge.phoneThreads("nope", { data, terms, channels, now }).ok, false);
+}));
+
+const chat_ = () => import(require("url").pathToFileURL(path.join(__dirname, "../pwa/chat.js")).href);
+const APP = fs.readFileSync(path.join(__dirname, "../pwa/app.js"), "utf8");
+
+test("phone: the bridge's rows pass cleanThreads unchanged in count, odd fields are dropped, an old bridge's answer is empty lists", async () => {
+  const { cleanThreads, threadSearch } = await chat_();
+  const now = T0 + 60 * MIN;
+  const d = fixture({ "dev-a": rep("dev-a", T0, "start") + rep("dev-a", T0 + MIN, "auto"), "dev-c": rep("dev-c", T0, "start") + rep("dev-c", T0 + 2 * MIN, "done") });
+  const r = asCoordinator(() => bridge.phoneThreads("main", { data: desk.collect(d), terms: [hub, term("dev-a", "working"), term("dev-c", "idle")], channels, now }));
+  const m = JSON.parse(JSON.stringify(r)), c = cleanThreads({ ...m, open: [...m.open, { key: 1 }, null] });
+  assert.deepEqual([c.open.length, c.idle.length, c.done.length], [r.counts.open, r.counts.idle, r.counts.done]);
+  assert.deepEqual(cleanThreads({}), { open: [], idle: [], done: [] });
+  assert.deepEqual(threadSearch(c.open, "dev-a").map((x) => x.lead), ["dev-a"]);
+  assert.deepEqual(threadSearch(c.open, "없는말"), []);
+  assert.equal(threadSearch(c.open, "  ").length, c.open.length);
+});
+
+test("phone: the bridge answers {t:\"threads\"} and the app waits for it, lists it and opens a worker's thread from a row", () => {
+  const BR = fs.readFileSync(path.join(__dirname, "../bridge/bridge.cjs"), "utf8");
+  assert.match(BR, /m\?\.t === "threads"/);
+  assert.match(APP, /"prmergeack", "threads"\]/);
+  assert.match(APP, /go\(\{ type: "threads", id \}\)/);
+  assert.match(APP, /go\(\{ type: "lead", name: r\.kind === "lead"/);
+});
