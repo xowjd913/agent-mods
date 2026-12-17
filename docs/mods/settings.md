@@ -35,7 +35,7 @@
 
 - **워커가 일하는 중이면 먼저 묻습니다.** 일하는(또는 질문 중인) 워커나 일하는 코디네이터가 있으면 아무것도 보내지 않고 `지금 다시 시작`/`이번엔 건너뛰기`를 띄웁니다. 다시 시작하면 일하던 코디네이터는 Esc로 턴을 멈춘 뒤 종료합니다. 질문 중인 코디네이터와 셸에서 띄우지 않은 터미널은 건너뛰고 이유를 남깁니다.
 - **창을 닫아도 계속 돕니다.** 창은 도우미(`update.cjs`)를 떼어 놓고 시작만 하고, 도우미가 `<Herdr 설정 폴더>/data/settings/update-state.json`(단계)과 `update.log`(명령과 출력)를 씁니다. 창은 도는 동안 1초마다 이 둘을 읽어 단계와 로그 마지막 40줄을 보여 줍니다.
-- **폴더와 브랜치**는 칸 아래에서 고쳐 저장합니다(`update.json`). 비운 칸은 기본값입니다: 모드 저장소는 설치 출처(`.source.json`)의 저장소, 규칙 저장소는 그 옆의 `agent-playbook`, 설치 워크트리는 `<모드 저장소>-worktrees/install`, 브랜치는 `develop`.
+- **폴더와 브랜치**는 칸 아래에서 고쳐 저장합니다(`update.json`). 비운 칸은 기본값입니다: 모드 저장소는 설치 출처(`.source.json`)의 저장소, 규칙 저장소는 그 옆의 `agent-playbook`, 설치 워크트리는 `<모드 저장소>-worktrees/install`, 브랜치는 `feature/usage-panel`(develop에 합쳐지면 develop으로 바꿉니다).
 - 도우미는 Dock에서 켠 Herdr처럼 PATH가 짧아도 node 폴더, `~/.local/bin`, Homebrew 폴더를 PATH 뒤에 붙여 `git`·`npx`·`hc`를 찾습니다(`HERDR_HC`가 있으면 그 hc).
 - `wrangler deploy`는 `wrangler login`이 되어 있어야 합니다. 실패하면 단계에 마지막 출력 줄이 보입니다.
 

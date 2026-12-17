@@ -8,7 +8,7 @@ const { spawn, spawnSync } = require("child_process");
 
 const REF_RE = /^[A-Za-z0-9][A-Za-z0-9._/-]{0,99}$/;
 const PATH_MAX = 500;
-const DEFAULT_BRANCH = "develop";
+const DEFAULT_BRANCH = "feature/usage-panel"; // develop에 합쳐지면 develop으로
 const STEP_TIMEOUT_MS = 20 * 60 * 1000;
 const BEAT_MS = 5000;
 const STALE_MS = 30000;

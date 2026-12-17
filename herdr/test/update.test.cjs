@@ -124,7 +124,7 @@ function world() {
 
 test("run: 처음엔 모두 돌리고, 워커가 일하면 묻고, 확인하면 코디네이터를 다시 시작한다. 다음엔 바뀐 것만", { timeout: 120000 }, async () => {
   const w = world();
-  const cfg = w.cli("config", encodeURIComponent(JSON.stringify({ playbookDir: path.join(w.root, "agent-playbook"), modsRepo: path.join(w.root, "herdr-mods"), branch: "develop", worktree: path.join(w.root, "wt", "install") })));
+  const cfg = w.cli("config", encodeURIComponent(JSON.stringify({ playbookDir: path.join(w.root, "agent-playbook"), modsRepo: path.join(w.root, "herdr-mods"), branch: "develop", worktree: path.join(w.root, "wt", "install"), branch: "develop" })));
   assert.equal(cfg.saved, true, JSON.stringify(cfg));
 
   await w.run();
@@ -180,7 +180,7 @@ test("run: 처음엔 모두 돌리고, 워커가 일하면 묻고, 확인하면 
 test("run: 규칙 저장소가 main이 아니거나 고친 파일이 있으면 건드리지 않고, 코디네이터도 다시 시작하지 않는다", { timeout: 60000 }, async () => {
   const w = world();
   const pb = path.join(w.root, "agent-playbook");
-  w.cli("config", encodeURIComponent(JSON.stringify({ playbookDir: pb, modsRepo: path.join(w.root, "herdr-mods"), worktree: path.join(w.root, "wt", "install") })));
+  w.cli("config", encodeURIComponent(JSON.stringify({ playbookDir: pb, modsRepo: path.join(w.root, "herdr-mods"), worktree: path.join(w.root, "wt", "install"), branch: "develop" })));
   git(pb, "checkout", "-qb", "feature/x");
   await w.run();
   let s = w.state().steps.find((x) => x.id === "playbook");
@@ -200,7 +200,7 @@ test("run: 규칙 저장소가 main이 아니거나 고친 파일이 있으면 �
 
 test("start: 떼어 놓고 돌린 뒤 바로 돌아오고, 도는 중에는 두 번 시작하지 않는다. skip은 묻는 질문을 닫는다", { timeout: 60000 }, async () => {
   const w = world();
-  w.cli("config", encodeURIComponent(JSON.stringify({ playbookDir: path.join(w.root, "agent-playbook"), modsRepo: path.join(w.root, "herdr-mods"), worktree: path.join(w.root, "wt", "install") })));
+  w.cli("config", encodeURIComponent(JSON.stringify({ playbookDir: path.join(w.root, "agent-playbook"), modsRepo: path.join(w.root, "herdr-mods"), worktree: path.join(w.root, "wt", "install"), branch: "develop" })));
   const r = w.cli("start");
   assert.equal(r.ok, true);
   assert.equal(w.state().run.phase, "running", "창은 시작 직후부터 도는 중으로 본다");
