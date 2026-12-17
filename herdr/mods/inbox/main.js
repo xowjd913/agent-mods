@@ -562,15 +562,15 @@ function settlePick(pos, last, hasOther, liveAt, now) {
   return { pick: l, ghost: true };
 }
 // #192 room lifecycle: a room stays after its PO goes away, gray ("꺼짐") with its history. Pure rules (view() feeds them; nothing here reads a terminal).
-// sessionBreaks: where a new Claude session began in a room's lines, [{index, ms, ts}]: a line whose non-empty `sid` differs from the one before. A line without sid never breaks.
+// sessionBreaks: where a new Claude session began in a room's lines, [{index, ms, ts}]: the first line of each non-empty `sid` not seen earlier in the room (not the very first sid). A line without sid never breaks; returning to a seen sid does not.
 function sessionBreaks(lines) {
   const out = [];
-  let prev = "";
+  const seen = new Set();
   (lines ?? []).forEach((x, index) => {
     const sid = typeof x?.sid === "string" ? x.sid : "";
-    if (!sid) return;
-    if (prev && sid !== prev) out.push({ index, ms: Number(x.ms) || 0, ts: x.ts });
-    prev = sid;
+    if (!sid || seen.has(sid)) return;
+    if (seen.size) out.push({ index, ms: Number(x.ms) || 0, ts: x.ts });
+    seen.add(sid);
   });
   return out;
 }
