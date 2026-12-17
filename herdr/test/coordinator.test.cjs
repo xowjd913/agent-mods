@@ -242,3 +242,13 @@ test("account of an off room: the config folder of its last session's transcript
   assert.equal(CA.emailOf({ home, env: {} }, null), "me@example.com");
   assert.equal(CA.emailOf({ home, env: {} }, path.join(home, "nope")), null);
 });
+
+test("new channel: the Claude account picked in the dialog is kept on the channel (default or an account id), anything else is dropped", () => {
+  assert.equal(I.createChannel([], { name: "a", account: "default" }).channel.account, "default");
+  assert.equal(I.createChannel([], { name: "a", account: "acct-1" }).channel.account, "acct-1");
+  assert.equal("account" in I.createChannel([], { name: "a", account: "../x" }).channel, false);
+  assert.equal("account" in I.createChannel([], { name: "a" }).channel, false);
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "chadd-"));
+  assert.equal(I.addChannelFile(dir, { name: "b", account: "default" }).channel.account, "default");
+  assert.equal(I.cleanChannels(JSON.parse(fs.readFileSync(path.join(dir, "channels.json"), "utf8"))).find((c) => c.name === "b").account, "default");
+});

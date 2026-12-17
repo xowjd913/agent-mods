@@ -3071,7 +3071,7 @@ function migrateChannels(channels, rooms, now = Date.now()) {
 }
 // A new channel: {channels: <the list with it>, channel} or {error} (a Korean reason). The name is trimmed, 1..CHANNEL_NAME_MAX chars, unique ignoring case; it only
 // names a place: no PO and no space is started (`po` is null until something is attached).
-function createChannel(channels, { name, space } = {}, now = Date.now()) {
+function createChannel(channels, { name, space, account } = {}, now = Date.now()) {
   const list = cleanChannels(channels);
   const nm = String(name ?? "").trim();
   if (!nm) return { error: "채널 이름을 입력하세요." };
@@ -3079,7 +3079,8 @@ function createChannel(channels, { name, space } = {}, now = Date.now()) {
   if (list.some((c) => !c.deleted && c.name.toLowerCase() === nm.toLowerCase())) return { error: "같은 이름의 채널이 이미 있습니다." };
   let id = "";
   do { id = `ch-${Number(now).toString(36).slice(-5)}${Math.random().toString(36).slice(2, 6)}`; } while (list.some((c) => c.id === id));
-  const channel = { id, name: nm, space: typeof space === "string" && space ? space : null, po: null, created: new Date(Number(now) || Date.now()).toISOString() };
+  const channel = { id, name: nm, space: typeof space === "string" && space ? space : null, po: null, created: new Date(Number(now) || Date.now()).toISOString(),
+    ...(typeof account === "string" && /^[a-z0-9][a-z0-9-]{0,18}$/.test(account) ? { account } : {}) }; // account: the Claude account its coordinator starts on ("default" or an id)
   return { channels: [...list, channel], channel };
 }
 // The channel a leader reports into: the one whose po is the leader's PO (never inferred from the space).
@@ -4755,6 +4756,7 @@ export default class Inbox extends View {
     const p = poList(terms ?? []).find((x) => x.id === c.po);
     const e = p ? this.accts?.get(acctHubKey(p.address)) : null;
     if (e?.label) return byDir(e.dir ?? null) ?? e.label;
+    if (c.account) { const s = segs.find((x) => (x.id ?? "default") === c.account); if (s) return s.label; } // the account picked when the channel was made
     const cfg = String(this.roomCfg?.get(c.po) ?? "").replace(/[\\/]+$/, ""); // an off coordinator: the account its last session ran on
     if (cfg) { const s = segs.find((x) => String(x.dir).replace(/[\\/]+$/, "") === cfg); if (s) return s.label; }
     const f = this.roomFolders?.get(c.po);
@@ -5429,6 +5431,8 @@ export default class Inbox extends View {
   // #233: after NAV_FOCUS_MS (the text boxes report their focus by then), the shell takes the keyboard unless a drawn text box has it, a selection
   // is held (the TextView that holds it has the keyboard for Cmd+C, and inside the shell an Esc still reaches navKey), a new press is going on, or
   // the mod just gave the keyboard to a terminal (keysAway: 터미널 보기, a send's paste). Only the last release's timer acts. true = it took it.
+  // A click on a dialog's chip leaves its text box with the keyboard, so typing goes on there.
+  keepTyping(st) { try { st?.focus(); } catch {} }
   navFocusSoon(cx) {
     if (!this.navH) return;
     const gen = this.navGen = (this.navGen ?? 0) + 1;
@@ -5437,6 +5441,7 @@ export default class Inbox extends View {
   navFocus() {
     const h = this.navH;
     if (!h || !this.shellOn || this.ui.sel || this.ui.press) return false;
+    if (this.chDlg || this.qs || this.tpl?.edit || this.tpl?.run) return false; // a dialog is open: a click on its chips must not take the keyboard from its box (and break a Hangul composition)
     if (Date.now() - keysAwayAt < NAV_TERM_MS) return false;
     const k = this.kbBox;
     if (k && this.kbDrawn?.has(k.st)) return false;
@@ -7064,6 +7069,14 @@ export default class Inbox extends View {
   claudeClose(room, c) { this.cr.delete(room); this.rgen++; try { c.notify(); } catch {} }
   // #206: the Claude account folder a new PO session in `cwd` starts on: `claude-account.cjs resolve --cwd` (folder/repo rules, else the account
   // selected for new sessions), kept only when claudeAcctDir accepts it. null = the default account, also when node or the tool fails (the old behavior).
+  // The account folder a channel's coordinator starts on: the account picked for the channel (null = default), else the folder rule (acctDirFor).
+  async chAcctDir(ch, cwd) {
+    const want = typeof ch?.account === "string" ? ch.account : "";
+    if (want === "default") return null;
+    const s = want ? (this.usageSegs ?? []).find((x) => x.id === want) : null;
+    if (s?.dir && claudeAcctDir(JSON.stringify({ ok: true, dir: s.dir }), home())) return s.dir;
+    return this.acctDirFor(cwd);
+  }
   async acctDirFor(cwd) {
     if (typeof cwd !== "string" || !cwd) return null;
     try {
@@ -9907,7 +9920,9 @@ export default class Inbox extends View {
     if (this.chDlg) return;
     const name = InputState.new({ value: "", placeholder: "예: 결제 개선" });
     name.on("submit", (_e, cx) => this.chCreate(cx));
-    this.chDlg = { name, space: "", error: "", busy: false };
+    const segs = this.usageSegs ?? [];
+    const sel = segs.find((x) => x.selected);
+    this.chDlg = { name, space: "", acct: segs.length >= 2 ? (sel?.id ?? "default") : "", error: "", busy: false };
     try { c.timer.after(50, () => { try { this.chDlg?.name.focus(); } catch {} }); } catch {}
     c.notify();
   }
@@ -10004,15 +10019,15 @@ export default class Inbox extends View {
     const d = this.chDlg;
     if (!d || d.busy || d.mode) return;
     const name = String(d.name.value() ?? "").trim();
-    const pre = createChannel(cleanChannels(this.data?.channels), { name, space: d.space });
+    const pre = createChannel(cleanChannels(this.data?.channels), { name, space: d.space, account: d.acct });
     if (pre.error) { d.error = pre.error; c.notify(); return; }
     d.busy = true;
     d.error = "";
     c.notify();
     c.spawn(async (cx) => {
       try {
-        const args = [HELPER(), "channel-add", name];
-        if (d.space) args.push(d.space);
+        const args = [HELPER(), "channel-add", name, d.space || ""];
+        if (d.acct) args.push(d.acct);
         const r = await exec("node", args, { timeout: 8000 });
         const out = JSON.parse(r.stdout || "{}");
         if (out.channel) {
@@ -10030,7 +10045,11 @@ export default class Inbox extends View {
     const list = this.liveSpaces();
     const chip = (id, label, on) => div().id(`chsp-${id || "none"}`).flex_none().max_w(200).truncate().h(fz(24)).px(10).rounded(12).flex().items_center().cursor_pointer().text_size(fz(11.5)).on_mouse_down("left", stop)
       .bg(on ? t.selected : t.raised).border(1).border_color(on ? t.foreground + "40" : t.border).text_color(on ? t.foreground : t.muted)
-      .hover((x) => x.bg(t.hover).text_color(t.foreground)).on_click((_e, c) => { d.space = id; c.notify(); }).child(label);
+      .hover((x) => x.bg(t.hover).text_color(t.foreground)).on_click((_e, c) => { d.space = id; this.keepTyping(d.name); c.notify(); }).child(label);
+    const segs = this.usageSegs ?? [];
+    const achip = (s) => { const id = s.id ?? "default", on = d.acct === id; return div().id(`chac-${id}`).flex_none().max_w(260).truncate().h(fz(24)).px(10).rounded(12).flex().items_center().cursor_pointer().text_size(fz(11.5)).on_mouse_down("left", stop)
+      .bg(on ? t.selected : t.raised).border(1).border_color(on ? t.foreground + "40" : t.border).text_color(on ? t.foreground : t.muted).tooltip(s.account ? `${s.label} · ${s.account}` : s.label)
+      .hover((x) => x.bg(t.hover).text_color(t.foreground)).on_click((_e, c) => { d.acct = id; this.keepTyping(d.name); c.notify(); }).child(s.account ? `${s.label} · ${s.account}` : s.label); };
     const card = v_flex().id("ch-dlg").w(420).max_w_full().p(20).gap(12).rounded(12).bg(t.chrome).border(1).border_color(t.border).shadow_md().on_mouse_down("left", stop)
       .child(div().text_size(fz(15)).font_semibold().text_color(t.foreground).child("새 채널"))
       .child(div().text_size(fz(11)).text_color(t.dim).child("이름"))
@@ -10038,8 +10057,10 @@ export default class Inbox extends View {
       .child(div().text_size(fz(11)).text_color(t.dim).child("스페이스"))
       .child(h_flex().gap(5).flex_wrap().child(chip("", "스페이스 없음", !d.space)).children((list ?? []).map((s) => chip(s.id, s.name, d.space === s.id))))
       .when(list === null, (el) => el.child(div().text_size(fz(10.5)).text_color(t.dim).child("스페이스 목록을 읽지 못했습니다.")))
+      .when(segs.length >= 2 && Boolean(d.acct), (el) => el.child(div().text_size(fz(11)).text_color(t.dim).child("Claude 계정"))
+        .child(h_flex().gap(5).flex_wrap().children(segs.map(achip))))
       .when(Boolean(d.error), (el) => el.child(div().text_size(fz(11)).text_color(t.blocked).child(d.error)))
-      .child(div().text_size(fz(10.5)).text_color(t.dim).child("채널은 이름과 스페이스만 기록합니다. 코디네이터나 스페이스를 새로 시작하지 않습니다."))
+      .child(div().text_size(fz(10.5)).text_color(t.dim).child("채널은 이름, 스페이스, 계정만 기록합니다. 코디네이터는 켤 때 이 계정으로 시작합니다."))
       .child(h_flex().gap(8).justify_end()
         .child(this.button(t, "ch-dlg-cancel", "취소", (c) => this.closeChDlg(c)))
         .child(this.button(t, "ch-dlg-ok", d.busy ? "만드는 중…" : "만들기", (c) => this.chCreate(c), { primary: true })));
@@ -10059,6 +10080,7 @@ export default class Inbox extends View {
   }
   openChMenu(ch, c) {
     this.chMenu = { id: ch.id };
+    this.chMenuArm = null;
     c.notify();
   }
   closeChMenu(c, id) {
@@ -10066,13 +10088,29 @@ export default class Inbox extends View {
     this.chMenu = null;
     c.notify();
   }
+  // 코디네이터 끄기: closes the pane of the channel's coordinator terminal. The first click arms it (the menu stays open with "한 번 더 눌러 끄기"), the second closes.
+  chStop(ch, v, c) {
+    if (this.chMenuArm !== ch.id) { this.chMenuArm = ch.id; this.chMenu = { id: ch.id, stopAsk: ch.id }; c.notify(); return; }
+    this.chMenuArm = null;
+    const addr = poList(v.terms ?? []).find((x) => x.id === ch.po)?.address;
+    let pane = "";
+    try { pane = (panes() ?? []).find((p) => p.terminal === addr)?.pane ?? ""; } catch {}
+    if (!addr || !pane) { this.say("코디네이터 터미널을 찾지 못했습니다. 터미널 모드에서 그 창을 직접 닫아 주세요", true); c.notify(); return; }
+    try { run("pane.close", { pane }); this.say(`# ${ch.name}의 코디네이터를 껐습니다. 이제 삭제할 수 있습니다`); } catch (e) { this.say(`코디네이터를 끄지 못했습니다: ${cutHead(String(e?.message ?? e), 120)}`, true); }
+    c.notify();
+  }
   // The small menu drawn under the row (inside the sidebar, not an overlay): 편집 / 보관 (꺼내기) / 삭제. A click outside it closes it.
   chMenuView(t, v, ch, st) {
     const mu = this.muted("channel", ch.id);
     const items = channelMenuItems(ch, { live: st.live, canArchive: Boolean(v.tabs.find((x) => x.id === ch.po)?.canArchive) });
     items.splice(1, 0, { id: "mute", label: mu ? "알림 다시 켜기" : "알림 끄기" }); // #324
-    const act = { mute: (c) => this.setMute("channel", ch.id, !mu, c), edit: (c) => this.openChEdit(ch, c), archive: (c) => this.chArchive(ch, true, c), restore: (c) => this.chArchive(ch, false, c), delete: (c) => this.openChDel(ch, c) };
-    const ico = { mute: mu ? "bell" : "bell-off", edit: "edit", archive: "archive", restore: "restore", delete: "trash" };
+    if (st.live) { // the coordinator's terminal is closed (its pane), after which 삭제 works; with workers busy a second click is asked first
+      const busy = ch.po ? (v.terms ?? []).filter((x) => isAgentName(x?.name) && leaderOwner(v.terms, x.name, x.address) === ch.po && String(x.status ?? "").toLowerCase() === "working").length : 0;
+      const ask = this.chMenu?.stopAsk === ch.id;
+      items.splice(items.length - 1, 0, { id: "stop", label: ask ? `한 번 더 눌러 끄기${busy ? ` (워커 ${busy}명 일하는 중)` : ""}` : "코디네이터 끄기", busy });
+    }
+    const act = { stop: (c) => this.chStop(ch, v, c), mute: (c) => this.setMute("channel", ch.id, !mu, c), edit: (c) => this.openChEdit(ch, c), archive: (c) => this.chArchive(ch, true, c), restore: (c) => this.chArchive(ch, false, c), delete: (c) => this.openChDel(ch, c) };
+    const ico = { stop: "power", mute: mu ? "bell" : "bell-off", edit: "edit", archive: "archive", restore: "restore", delete: "trash" };
     const mark = (it, c) => svg(OWN(ico[it.id] ?? "more")).size(fz(ICON_TIER.row.size)).text_color(c).flex_none();
     return v_flex().id(`ch-menu-${ch.id}`).flex_none().mx(6).p(4).gap(1).rounded(8).bg(t.popover ?? t.raised).border(1).border_color(t.border).shadow_md()
       .on_mouse_down("left", stop).on_mouse_down_out((_e, c) => this.closeChMenu(c, ch.id))
@@ -10081,7 +10119,7 @@ export default class Inbox extends View {
           .child(h_flex().h(fz(20)).gap(8).items_center().text_size(fz(12)).text_color(t.dim).opacity(0.5).child(mark(it, t.dim)).child(it.label))
           .when(Boolean(it.hint), (el) => el.child(div().pl(fz(ICON_TIER.row.size) + 8).text_size(fz(10.5)).text_color(t.muted).child(it.hint)))
         : div().id(`ch-menu-${it.id}`).h(fz(28)).px(8).gap(8).rounded(6).flex().items_center().cursor_pointer().text_size(fz(12)).text_color(it.id === "delete" ? t.blocked : t.foreground)
-          .on_mouse_down("left", stop).hover((s) => s.bg(t.hover)).on_click((_e, c) => { this.chMenu = null; act[it.id](c); }).child(mark(it, it.id === "delete" ? t.blocked : t.muted)).child(it.label)));
+          .on_mouse_down("left", stop).hover((s) => s.bg(t.hover)).on_click((_e, c) => { this.chMenu = null; if (it.id !== "stop") this.chMenuArm = null; act[it.id](c); }).child(mark(it, it.id === "delete" ? t.blocked : t.muted)).child(it.label)));
   }
   // Escape closes the open row menu or dialog (it reaches here while something inside the shell has the focus).
   // #226: with none open, it closes the open thread; the box's @ / "/" menu closes first (menuKey stops the key), and the thread's draft stays in its own slot (syncRoom).
@@ -10297,7 +10335,7 @@ export default class Inbox extends View {
     if (!shell) return "새 터미널이 준비되지 않았습니다. 터미널을 확인한 뒤 다시 누르세요";
     // 2. claude in the shell: the same line as the Claude 새로 시작 (the account rule of the folder, Remote Control on as "PO").
     if (!shell.pid) {
-      const dir = await this.acctDirFor(cwd);
+      const dir = await this.chAcctDir(ch, cwd);
       const line = restartClaudeLine({ cwd, remote: true, dir });
       if (!line) return "스페이스 폴더 경로를 쓸 수 없어 Claude를 실행하지 못했습니다";
       await this.sleepOn(cx, 300); // the shell draws its prompt

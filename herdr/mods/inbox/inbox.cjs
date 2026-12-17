@@ -4645,7 +4645,7 @@ function migrateChannels(channels, rooms, now = Date.now()) {
 }
 // A new channel: {channels: <the list with it>, channel} or {error} (a Korean reason). The name is trimmed, 1..CHANNEL_NAME_MAX chars, unique ignoring case; it only
 // names a place: no PO and no space is started (`po` is null until something is attached).
-function createChannel(channels, { name, space } = {}, now = Date.now()) {
+function createChannel(channels, { name, space, account } = {}, now = Date.now()) {
   const list = cleanChannels(channels);
   const nm = String(name ?? "").trim();
   if (!nm) return { error: "채널 이름을 입력하세요." };
@@ -4653,7 +4653,8 @@ function createChannel(channels, { name, space } = {}, now = Date.now()) {
   if (list.some((c) => !c.deleted && c.name.toLowerCase() === nm.toLowerCase())) return { error: "같은 이름의 채널이 이미 있습니다." };
   let id = "";
   do { id = `ch-${Number(now).toString(36).slice(-5)}${Math.random().toString(36).slice(2, 6)}`; } while (list.some((c) => c.id === id));
-  const channel = { id, name: nm, space: typeof space === "string" && space ? space : null, po: null, created: new Date(Number(now) || Date.now()).toISOString() };
+  const channel = { id, name: nm, space: typeof space === "string" && space ? space : null, po: null, created: new Date(Number(now) || Date.now()).toISOString(),
+    ...(typeof account === "string" && /^[a-z0-9][a-z0-9-]{0,18}$/.test(account) ? { account } : {}) }; // account: the Claude account its coordinator starts on ("default" or an id)
   return { channels: [...list, channel], channel };
 }
 // The channel a leader reports into: the one whose po is the leader's PO (never inferred from the space).
@@ -6056,7 +6057,7 @@ if (require.main === module) {
   else if (cmd === "room-folders") process.stdout.write(JSON.stringify(roomFolders(inboxDir()))); // #192: {po id: folder of its last session}
   else if (cmd === "subagents") { let r = {}; try { r = require("./subagents.cjs").readAll(inboxDir()); } catch {} process.stdout.write(JSON.stringify(r)); } // {<terminal id>: [{id, type, state, started, ended}]} (#160)
   else if (cmd === "channels-migrate") { let r = { channels: readChannels(), changed: false, ok: false }; try { r = migrateChannelsFile(inboxDir(), JSON.parse(arg)); } catch {} process.stdout.write(JSON.stringify(r)); } // #219: add a channel for each PO room [{id, name, space}] that has none -> {channels, changed, ok}
-  else if (cmd === "channel-add") { let r = { channels: readChannels(), error: "채널을 만들지 못했습니다." }; try { r = addChannelFile(inboxDir(), { name: arg, space: process.argv[4] ?? "" }); } catch {} process.stdout.write(JSON.stringify(r)); } // #219: `channel-add <name> [space id]` -> {channels, channel} or {channels, error}
+  else if (cmd === "channel-add") { let r = { channels: readChannels(), error: "채널을 만들지 못했습니다." }; try { r = addChannelFile(inboxDir(), { name: arg, space: process.argv[4] ?? "", account: process.argv[5] ?? "" }); } catch {} process.stdout.write(JSON.stringify(r)); } // #219: `channel-add <name> [space id] [account]` -> {channels, channel} or {channels, error}
   else if (cmd === "channel-space") { let r = { channels: readChannels(), moved: [], error: "채널을 옮기지 못했습니다." }; try { r = moveChannelSpaceFile(inboxDir(), arg, process.argv[4] ?? ""); } catch {} process.stdout.write(JSON.stringify(r)); } // #362: `channel-space <from space id> <to space id>` -> {channels, moved} or {channels, moved, error}
   else if (cmd === "channel-edit") { let r = { channels: readChannels(), error: "채널을 고치지 못했습니다." }; try { r = updateChannelFile(inboxDir(), arg, JSON.parse(process.argv[4]), process.argv[5] ? JSON.parse(process.argv[5]) : null); } catch {} process.stdout.write(JSON.stringify(r)); } // #219: `channel-edit <id> <json {name?, desc?, po? (#287: binds a started mediator)}> [json {name, po, space}]` (the last: a room's plain row not in the file yet) -> {channels, channel} or {channels, error}
   else if (cmd === "channel-del") { let r = { channels: readChannels(), error: "채널을 지우지 못했습니다." }; try { r = updateChannelFile(inboxDir(), arg, { deleted: true }, process.argv[4] ? JSON.parse(process.argv[4]) : null); } catch {} process.stdout.write(JSON.stringify(r)); } // #219: `channel-del <id> [seed json]`: no PO = removed, with a PO = a tombstone (the migration skips it)

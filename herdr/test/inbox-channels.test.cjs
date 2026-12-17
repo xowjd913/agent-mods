@@ -203,7 +203,7 @@ test("#219 main.js: the sidebar rows, the missing-space badge and the create dia
   assert.match(body("openInboxItem"), /section: "inbox", channel: r\.channel, thread: r\.lead/); // #219: the Inbox row opens that leader's thread in the Inbox section
   const dlg = body("chDialog");
   assert.match(dlg, /스페이스 없음/);
-  assert.match(dlg, /코디네이터나 스페이스를 새로 시작하지 않습니다/);
+  assert.match(dlg, /코디네이터는 켤 때 이 계정으로 시작합니다/);
   assert.match(body("chCreate"), /"channel-add"/);
   assert.match(body("chMigrate"), /"channels-migrate"/);
   assert.match(body("channelEmpty"), /입력칸도 없습니다/);
