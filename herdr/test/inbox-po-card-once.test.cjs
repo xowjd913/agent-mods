@@ -16,7 +16,16 @@ test("the card holds the text without the option lines, while decisionView's que
   assert.match(g.question, /워커 없음/);
 });
 
-test("main.js poDecision: with a card the question is not drawn again", () => {
-  const src = fs.readFileSync(path.join(__dirname, "..", "mods", "inbox", "main.js"), "utf8");
-  assert.match(src, /q = card \? "" : String\(g\.question \?\? ""\)\.trim\(\)/);
+test("poAskLine: the whole question without a card, nothing under an open or short card, only the last line under a folded card", () => {
+  const q = "배경 줄\n\n어느 쪽으로 갈까요?";
+  assert.equal(I.poAskLine(q, null, false), q);
+  assert.equal(I.poAskLine(q, { parts: [1, 2, 3, 4, 5] }, true), "");
+  assert.equal(I.poAskLine(q, { parts: [1, 2] }, false), "");
+  assert.equal(I.poAskLine(q, { parts: [1, 2, 3, 4, 5] }, false), "어느 쪽으로 갈까요?");
+});
+
+test("main.js poDecision draws the question through poAskLine, and main.js and inbox.cjs share its body", () => {
+  const pick = (f) => { const s = fs.readFileSync(path.join(__dirname, "..", "mods", "inbox", f), "utf8"); const i = s.indexOf("function poAskLine("); assert.ok(i > 0, f); return s.slice(i, s.indexOf("\n}\n", i)); };
+  assert.equal(pick("main.js"), pick("inbox.cjs"));
+  assert.match(fs.readFileSync(path.join(__dirname, "..", "mods", "inbox", "main.js"), "utf8"), /q = poAskLine\(g\.question, card,/);
 });

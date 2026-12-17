@@ -1829,6 +1829,14 @@ function decisionFoldPlan(view, head) {
   });
   return { multi, intro, groups, foldable: Boolean(intro) || groups.some((g) => Boolean(g.lead) || Boolean(g.rest)) };
 }
+// #379: the question line a coordinator choice card draws above its options. A reply card holds the whole text, so the question is not repeated; only when the card is
+// folded (more than 4 parts, not open) is its last non-empty line kept, so the buttons never stand alone. Without a card the whole question is drawn.
+function poAskLine(question, card, open) {
+  const q = String(question ?? "").trim();
+  if (!card) return q;
+  if (open || (card.parts?.length ?? 0) <= 4) return "";
+  return q.split("\n").map((l) => l.trim()).filter(Boolean).pop() ?? "";
+}
 // What a decision report offers when it has no "N안:" lines (#62): its "추천: ..." and "답: ..." lines, shown on the card without opening it,
 // and the quoted answers after "답:" ("둘 다 진행" / "#59만" / "보류", also “…” and 「…」) as answer buttons when there are at least two.
 // Read strictly from the body; "답" must start a word (not "정답:" / "답변:"). The "추천" line may carry the "답:" part after it on the same line.
@@ -7768,7 +7776,7 @@ export default class Inbox extends View {
         .on_click((_e, c) => this.poChoice(v, `${o.n}안 선택`, c));
     };
     const card = e.card?.parts?.length ? e.card : null; // the collector's card has the text without the option lines
-    const intro = card ? "" : String(dv.intro ?? "").trim(), q = card ? "" : String(g.question ?? "").trim(), rest = card ? "" : String(g.rest ?? "").trim();
+    const intro = card ? "" : String(dv.intro ?? "").trim(), q = poAskLine(g.question, card, Boolean(this.poOpen?.has(id))), rest = card ? "" : String(g.rest ?? "").trim();
     return v_flex().id(`po-dec-${id}`).min_w(0).gap(6)
       .when(Boolean(card), (el) => el.child(this.poCard(t, id, card)))
       .when(Boolean(intro), (el) => el.child(div().min_w(0).text_size(fz(12.5)).text_color(t.foreground).child(this.mdFolded(`${id}-intro`, intro, t))))
