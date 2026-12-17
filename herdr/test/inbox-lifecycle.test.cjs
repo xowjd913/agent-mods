@@ -123,7 +123,7 @@ test("main.js wiring: archive key, off hints, divider row, gone detection, gone 
   assert.match(MAIN, /ROOM_OFF_HINT = "코디네이터가 꺼져 있습니다\. 'Claude 새로 시작'을 누르면 이어서 대화할 수 있어요"/);
   assert.match(MAIN, /if \(e\.who === "sep"\) return this\.sepRow\(t, e\)/);
   assert.match(MAIN, /this\.loadGone\?\.\(cx, terms\)/);
-  assert.match(MAIN, /this\.roomLife\(pos, leaders, reps, asks, hasOther, now, alias\)/);
+  assert.match(MAIN, /this\.roomLife\(pos, leaders, reps, asks, hasOther, now\)/);
   assert.match(MAIN, /\.child\(off \? this\.offInput\(t\) : Textarea\.new\(this\.chat\)/); // the draft stays in this.chat
   assert.match(MAIN, /if \(v\.tabs\.find\(\(x\) => x\.id === v\.pick\)\?\.off\) \{ this\.say\(ROOM_OFF_HINT, true\)/); // sendChat refuses an off room
   assert.match(MAIN, /\.when\(Boolean\(x\.off\), \(s\) => s\.opacity\(0\.6\)\)/);
@@ -181,88 +181,12 @@ test("main.js wiring: closed off room gets the 새 세션 시작 row; a gone roo
   const fresh = MAIN.slice(MAIN.indexOf("  async newSpace() {"), MAIN.indexOf("  // #192: \"새 세션 시작\" of a closed off room"));
   assert.match(fresh, /run\("space\.new", withAccount\(args, await this\.acctDirFor\(args\.folder\)\)\)/);
   assert.match(reopen, /finally \{ this\.pickingSpace = false; \}/);
-  const load = MAIN.slice(MAIN.indexOf("  loadRoomFolders(cx, terms) {"), MAIN.indexOf("  roomAlias(terms) {"));
+  const load = MAIN.slice(MAIN.indexOf("  loadRoomFolders(cx, terms) {"), MAIN.indexOf("  // #226: a room tab's unread count"));
   assert.match(load, /"room-folders"\]/); // ONE helper call for every room, off the render path (polled, cached)
   assert.match(MAIN, /this\.loadRoomFolders\?\.\(cx, terms\)/);
   const restart = MAIN.slice(MAIN.indexOf("  restartIcons(t, v) {"), MAIN.indexOf("  restartRow(t, v, cx) {")); // #226: the toolbar icons
   assert.match(restart, /if \(!k\.gone\) out\.push\(icon\("rs-open", "eraser", "코디네이터 새로 시작"/);
   assert.match(restart, /k\.cwhy, \(c\) => this\.claudeOpen\(k\.room, c\), k\.gone\)/);
-});
-
-// ---- #192 follow-up 2: rooms of one project folder are one room
-const F = "/Users/me/Proj";
-const live = (...ids) => ids;
-
-test("mergeRooms: an off room joins the live room of its folder; the target is that live room", () => {
-  const a = I.mergeRooms({ ids: ["mascozpublisher", "publisher"], folderById: { mascozpublisher: F, publisher: F }, liveIds: ["publisher"], lastMsById: { mascozpublisher: 900, publisher: 100 } });
-  assert.deepEqual(a, { mascozpublisher: "publisher" }); // the live one wins even with older activity
-});
-
-test("mergeRooms: two LIVE rooms in one folder never merge (and a live room is never merged away)", () => {
-  const a = I.mergeRooms({ ids: ["devnotes", "herdr-mods", "old"], folderById: { devnotes: F, "herdr-mods": F, old: F }, liveIds: live("devnotes", "herdr-mods"), lastMsById: { old: 5 } });
-  assert.ok(["devnotes", "herdr-mods"].includes(a.old));
-  assert.equal(Object.keys(a).length, 1);
-  assert.deepEqual(I.mergeRooms({ ids: ["a", "b"], folderById: { a: F, b: F }, liveIds: ["a", "b"] }), {});
-});
-
-test("mergeRooms: the live target is the one with the newest activity, a tie takes the smaller id", () => {
-  const base = { ids: ["x", "y", "off"], folderById: { x: F, y: F, off: F }, liveIds: ["x", "y"] };
-  assert.deepEqual(I.mergeRooms({ ...base, lastMsById: { x: 1, y: 2 } }), { off: "y" });
-  assert.deepEqual(I.mergeRooms({ ...base, lastMsById: { x: 3, y: 2 } }), { off: "x" });
-  assert.deepEqual(I.mergeRooms({ ...base, lastMsById: { x: 2, y: 2 } }), { off: "x" });
-});
-
-test("mergeRooms: all off in a folder -> the newest one is the target, no chains, no self-alias", () => {
-  const a = I.mergeRooms({ ids: ["a", "b", "c"], folderById: { a: F, b: F, c: F }, liveIds: [], lastMsById: { a: 1, b: 9, c: 5 } });
-  assert.deepEqual(a, { a: "b", c: "b" });
-  for (const [from, to] of Object.entries(a)) { assert.notEqual(from, to); assert.equal(a[to], undefined); }
-  assert.deepEqual(I.mergeRooms({ ids: ["a", "b"], folderById: { a: F, b: F }, liveIds: [] }), { b: "a" }); // no activity: the smaller id
-});
-
-test("mergeRooms: no folder, a relative or non-string folder, PO_OTHER and different folders never merge", () => {
-  assert.deepEqual(I.mergeRooms({ ids: ["a", "b"], folderById: { a: F } }), {});
-  assert.deepEqual(I.mergeRooms({ ids: ["a", "b"], folderById: { a: "rel", b: "rel" } }), {});
-  assert.deepEqual(I.mergeRooms({ ids: ["a", "b"], folderById: { a: 7, b: 7 } }), {});
-  assert.deepEqual(I.mergeRooms({ ids: ["~", "b"], folderById: { "~": F, b: F } }), {});
-  assert.deepEqual(I.mergeRooms({ ids: ["a", "b"], folderById: { a: F, b: "/Users/me/Other" }, liveIds: ["a"] }), {});
-  assert.deepEqual(I.mergeRooms({ ids: ["a", "b"], folderById: { a: F, b: F + "/" }, liveIds: ["a"] }), { b: "a" }); // a trailing slash is the same folder
-  assert.deepEqual(I.mergeRooms(), {});
-  assert.deepEqual(I.mergeRooms({ ids: ["only"], folderById: { only: F } }), {});
-});
-
-test("mergeRooms: the real case - an off devnotes joins the live herdr-mods (same folder), other folders are untouched", () => {
-  const D = "/Volumes/MascozSSD/GitProjects/DevNotes";
-  const a = I.mergeRooms({
-    ids: ["devnotes", "herdr-mods", "publisher", "mascozpublisher", "solo"],
-    folderById: { devnotes: D, "herdr-mods": D, publisher: "/p/MascozPublisher", mascozpublisher: "/p/MascozPublisher", solo: "/s" },
-    liveIds: ["herdr-mods", "publisher"], lastMsById: {},
-  });
-  assert.deepEqual(a, { devnotes: "herdr-mods", mascozpublisher: "publisher" });
-});
-
-test("mergePoData: the history of a merged-away room joins its target sorted by ms, identical lines once, and the input stays untouched", () => {
-  const po = {
-    old: [line(10, "s1", { text: "a" }), line(20, "s1", { text: "b" })],
-    cur: [line(30, "s2", { text: "c" }), line(20, "s1", { text: "b" })],
-    other: [line(5, "z")],
-  };
-  const copy = JSON.parse(JSON.stringify(po));
-  const out = I.mergePoData(po, { old: "cur" });
-  assert.deepEqual(Object.keys(out).sort(), ["cur", "other"]);
-  assert.deepEqual(out.cur.map((x) => x.text), ["a", "b", "c"]);
-  assert.equal(out.other, po.other);
-  assert.deepEqual(po, copy);
-  assert.equal(I.mergePoData(po, {}), po);
-  assert.deepEqual(I.mergePoData({ old: [line(1, "s1")] }, { old: "new" }).new.length, 1); // the target had no history
-  assert.deepEqual(I.mergePoData({}, { a: "b" }), {});
-  assert.deepEqual(I.mergePoData(undefined, undefined), {});
-});
-
-test("mergePoData + sessionBreaks: the divider is drawn where the old session meets the new one", () => {
-  const out = I.mergePoData({ old: [line(10, "s1"), line(20, "s1")], cur: [line(30, "s2")] }, { old: "cur" });
-  const b = I.sessionBreaks(out.cur);
-  assert.equal(b.length, 1);
-  assert.equal(b[0].index, 2);
 });
 
 test("roomFolders: {id: folder} for every PO session record with an existing folder, others left out", () => {
@@ -282,37 +206,21 @@ test("roomFolders: {id: folder} for every PO session record with an existing fol
   } finally { fs.rmSync(dir, { recursive: true, force: true }); }
 });
 
-test("main.js wiring: the alias hides merged-away rooms, merges their history, reports, chat lines and pick; nothing is written", () => {
-  const block = MAIN.slice(MAIN.indexOf("// chat:begin"), MAIN.indexOf("// chat:end"));
-  for (const name of ["mergeRooms", "mergePoData", "NO_ALIAS"]) assert.ok(block.includes(name), name);
-  const view = MAIN.slice(MAIN.indexOf("    const alias = solo ? NO_ALIAS : this.roomAlias(terms);"), MAIN.indexOf("    const room = (id) => timeline("));
-  assert.match(view, /owner: aliasOf\(leaderOwner\(terms, s\.leader, s\.terminal, s\.po, s\.channel\)\)/);
-  assert.match(view, /last = aliasOf\(this\.lateGet\(PICK_KEY\) \?\? ""\)/);
-  assert.match(view, /this\.mergedPo\(alias\)/);
-  assert.match(view, /mine\.map\(\(m\) => \(Object\.hasOwn\(alias, m\?\.po\) \? \{ \.\.\.m, po: alias\[m\.po\] \} : m\)\)/);
-  const ra = MAIN.slice(MAIN.indexOf("  roomAlias(terms) {"), MAIN.indexOf("  mergedPo(alias) {"));
-  assert.match(ra, /if \(soloMode\(terms\)\) return NO_ALIAS/); // UI mode is one room: no merge
-  assert.match(ra, /poList\(terms\)\.map\(\(p\) => p\.id\)/); // an open PO terminal (Claude gone or not) counts as live: only closed rooms merge
-  assert.match(ra, /mergeRooms\(\{ ids, folderById/);
-  assert.match(MAIN, /const owner0 = leaderOwner\(list, s\.leader, s\.terminal, s\.po, s\.channel\), owner = Object\.hasOwn\(alias, owner0\)/); // reports()
-  const life = MAIN.slice(MAIN.indexOf("  roomLife(pos, leaders"), MAIN.indexOf("  roomLife(pos, leaders") + 1800);
-  assert.match(life, /note\(into\(id\)/);
-  assert.match(life, /\.map\(into\)\)\]\.filter/);
-  assert.match(MAIN, /같은 폴더의 새 코디네이터가 이 방으로 합쳐져/);
+test("#433: rooms of one folder are never merged: no alias in main.js, each room keeps its own history, reports and pick", () => {
+  for (const name of ["mergeRooms", "mergePoData", "NO_ALIAS", "roomAlias", "mergedPo"]) assert.equal(MAIN.includes(name), false, name);
+  assert.equal("mergeRooms" in I || "mergePoData" in I, false);
+  const view = MAIN.slice(MAIN.indexOf("    const leaders = solo ? [] : (this.data?.leaders ?? [])"), MAIN.indexOf("    const room = (id) => timeline("));
+  assert.match(view, /owner: leaderOwner\(terms, s\.leader, s\.terminal, s\.po, s\.channel\) \}/);
+  assert.match(view, /const poData = solo \? soloData : this\.data\?\.po \?\? \{\}/);
+  assert.match(MAIN, /'새 세션 시작'은 이 방의 마지막 폴더에서 새 코디네이터를 시작하며 다른 방으로 이어질 수 있어요\. 채널이면 '코디네이터 켜기'로 이 방에서 이어 갈 수 있어요/);
+  assert.doesNotMatch(MAIN, /이 방으로 합쳐/);
   assert.ok(/"room-folders"\) process\.stdout\.write/.test(fs.readFileSync(path.join(__dirname, "../mods/inbox/inbox.cjs"), "utf8")));
 });
 
-test("Windows paths: transcriptCwd and mergeRooms accept C:\\x, C:/x and \\\\server\\x; the same drive folder in another spelling is one folder", () => {
+test("Windows paths: transcriptCwd accepts C:\\x, C:/x and \\\\server\\x", () => {
   assert.equal(I.transcriptCwd(JSON.stringify({ cwd: "C:\\Users\\me\\repo" })), "C:\\Users\\me\\repo");
   assert.equal(I.transcriptCwd(JSON.stringify({ cwd: "\\\\srv\\share\\repo" })), "\\\\srv\\share\\repo");
   assert.equal(I.transcriptCwd(JSON.stringify({ cwd: "relative\\repo" })), "");
-  const W = "C:\\Users\\me\\Proj";
-  assert.deepEqual(I.mergeRooms({ ids: ["a", "b"], folderById: { a: W, b: W }, liveIds: ["a"] }), { b: "a" });
-  assert.deepEqual(I.mergeRooms({ ids: ["a", "b"], folderById: { a: W, b: W + "\\" }, liveIds: ["a"] }), { b: "a" }, "trailing backslash");
-  assert.deepEqual(I.mergeRooms({ ids: ["a", "b"], folderById: { a: W, b: "c:/users/me/proj/" }, liveIds: ["a"] }), { b: "a" }, "case and slash kind on a drive path");
-  assert.deepEqual(I.mergeRooms({ ids: ["a", "b"], folderById: { a: "\\\\srv\\x", b: "\\\\srv\\x" }, liveIds: ["a"] }), { b: "a" });
-  assert.deepEqual(I.mergeRooms({ ids: ["a", "b"], folderById: { a: W, b: "D:\\Users\\me\\Proj" }, liveIds: ["a"] }), {}, "another drive");
-  assert.deepEqual(I.mergeRooms({ ids: ["a", "b"], folderById: { a: "/Users/me/Proj", b: "/users/me/proj" }, liveIds: ["a"] }), {}, "POSIX paths stay case-sensitive");
   assert.match(MAIN, /folder\.split\(\/\[\\\\\/\]\/\)\.filter\(Boolean\)\.pop\(\)/); // reopenRow's folder name on any OS
 });
 

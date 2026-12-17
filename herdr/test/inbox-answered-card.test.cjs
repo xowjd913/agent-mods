@@ -87,7 +87,7 @@ test("Agents panel: channelLeaders shows a leader whose report the person answer
   sums[0].po = "p1";
   const T = (name, extra = {}) => ({ name, address: `1:${name}`, title: "", labels: {}, status: "idle", ...extra });
   const terms = [T("po-p1", { labels: { role: "po", po: "p1" }, address: "1:po-p1" }), T("lead-a", { parent: "1:po-p1", labels: { role: "leader", wait: "decision" } })];
-  const mk = (lines) => I.channelLeaders({ id: "p1", po: "p1" }, terms, sums, {}, null, lines);
+  const mk = (lines) => I.channelLeaders({ id: "p1", po: "p1" }, terms, sums, {}, lines);
   assert.equal(mk(null)[0].waiting, "decision");
   assert.equal(mk([desk("lead-a", 5)])[0].waiting, "");
   assert.equal(mk([desk("lead-b", 5)])[0].waiting, "decision");

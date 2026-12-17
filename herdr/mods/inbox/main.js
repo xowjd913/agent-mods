@@ -88,7 +88,7 @@ const NO_MEDIATOR = "이 채널에는 코디네이터가 없습니다 · @워커
 const ARCHIVE_KEY = "inbox.archive"; // #192: {po id: archivedAtMs, negative = restored at}: the rooms put away in the 보관함 (shared: every copy agrees)
 const SLASH_TTL_MS = 60000; // #212: how long a loaded "/" command list is reused
 const ROOM_OFF_HINT = "코디네이터가 꺼져 있습니다. 'Claude 새로 시작'을 누르면 이어서 대화할 수 있어요";
-const ROOM_CLOSED_HINT = "코디네이터가 꺼져 있습니다. '새 세션 시작'을 누르면 같은 폴더의 새 코디네이터가 이 방으로 합쳐져 이어서 대화할 수 있어요";
+const ROOM_CLOSED_HINT = "코디네이터가 꺼져 있습니다. '새 세션 시작'은 이 방의 마지막 폴더에서 새 코디네이터를 시작하며 다른 방으로 이어질 수 있어요. 채널이면 '코디네이터 켜기'로 이 방에서 이어 갈 수 있어요";
 const ROOM_OFF_WHY = "코디네이터가 꺼져 있어 보낼 수 없습니다";
 const OTHER_TIP = "코디네이터를 알 수 없는 워커와 보고: 이미 닫힌 워커인데 보고 줄에 po가 없고 그 코디네이터도 지금 없는 것(이 변경 전에 쓴 보고 줄 등). 여기서는 채팅을 보낼 수 없습니다";
 const CLIP = "답을 클립보드에 담아 코디네이터 터미널에 붙여 넣고 Enter까지 눌러 보냅니다(코디네이터가 질문 중이면 붙여 넣기만 합니다). 클립보드 내용이 바뀝니다.";
@@ -558,7 +558,6 @@ function choosePick(pos, last, hasOther) {
 // that was live within PICK_GRACE_MS is held as a "ghost" room (no PO to send to, but the pick, the draft and the room list stay).
 // `liveAt` = the last time `last` was seen live (ms, 0 = unknown). -> {pick, ghost}
 const PICK_GRACE_MS = 30000;
-const NO_ALIAS = Object.freeze({}); // #192: the room alias when nothing merges (compared by identity)
 function settlePick(pos, last, hasOther, liveAt, now) {
   const l = String(last ?? "");
   const pick = choosePick(pos, last, hasOther);
@@ -597,50 +596,6 @@ function offRooms({ histIds = [], liveIds = [], archive = {}, now = 0, lastMsByI
 }
 // An absolute folder path of any OS: "/x", "C:\x" or "C:/x", "\\server\x" (the sandbox has no node:path).
 const isAbsFolder = (p) => typeof p === "string" && /^(\/|[A-Za-z]:[\\/]|\\\\)/.test(p);
-// The key two spellings of one folder share: no trailing slash; a drive-letter path ignores case and the slash kind.
-const folderKey = (p) => {
-  const s = p.replace(/[\\/]+$/, "");
-  return /^[A-Za-z]:/.test(p) ? (s.replace(/\\/g, "/") || p.slice(0, 2)).toLowerCase() : s || p.slice(0, 1);
-};
-// #192: rooms of one project folder become ONE room: {fromId: intoId} for every OFF room that shares its folder with another room. Two LIVE rooms are never merged and a live room is never
-// merged away; the target is the live room with the newest activity (else the off room with the newest; a tie takes the smaller id). Ids without an absolute folder, "코디네이터 모름" and keepIds (#431: a channel's own room) are never merged away. No chains.
-function mergeRooms({ ids = [], folderById = {}, liveIds = [], lastMsById = {}, keepIds = [] } = {}) {
-  const live = new Set(liveIds ?? []), keep = new Set(keepIds ?? []);
-  const groups = new Map();
-  for (const id of new Set(ids ?? [])) {
-    const folder = folderById?.[id];
-    if (!id || id === PO_OTHER || !isAbsFolder(folder)) continue;
-    const key = folderKey(folder);
-    groups.set(key, [...(groups.get(key) ?? []), id]);
-  }
-  const alias = {};
-  const ms = (id) => Number(lastMsById?.[id]) || 0;
-  for (const group of groups.values()) {
-    if (group.length < 2) continue;
-    const pool = group.some((id) => live.has(id)) ? group.filter((id) => live.has(id)) : group;
-    const target = pool.reduce((best, id) => (ms(id) > ms(best) || (ms(id) === ms(best) && id < best) ? id : best));
-    for (const id of group) if (id !== target && !live.has(id) && !keep.has(id)) alias[id] = target;
-  }
-  return alias;
-}
-// The PO history {id: lines} with the lines of every merged-away room moved into its target (sorted by ms, identical ts+kind+text lines once). The input is not changed.
-function mergePoData(po, alias) {
-  const src = po ?? {}, from = Object.keys(alias ?? {}).filter((id) => Array.isArray(src[id]));
-  if (!from.length) return src;
-  const out = {};
-  for (const [id, lines] of Object.entries(src)) if (!Object.hasOwn(alias, id)) out[id] = lines;
-  const into = {};
-  for (const id of from) (into[alias[id]] ??= []).push(...src[id]);
-  for (const [to, extra] of Object.entries(into)) {
-    const seen = new Set(), all = [];
-    for (const x of [...(out[to] ?? []), ...extra]) {
-      const key = `${x?.ts}|${x?.kind}|${x?.text}`;
-      if (!seen.has(key)) { seen.add(key); all.push(x); }
-    }
-    out[to] = all.sort((a, b) => (Number(a?.ms) || 0) - (Number(b?.ms) || 0));
-  }
-  return out;
-}
 // #57: an answer-box draft of a leader that stopped waiting is cleared only after the leader has been gone for DRAFT_GRACE_MS (a leader
 // missing from one poll must not wipe what the person was typing). `seen`: leader -> last ms it was waiting. -> the leaders to clear.
 const DRAFT_GRACE_MS = 60000;
@@ -1411,16 +1366,16 @@ function remoteMine(list, leaders) {
   return out;
 }
 // #324: what the person read on the phone (inbox.cjs readRemoteSeen: remote/seen.json, {"ch:<channel id>" | "ag:<leader>": ms}) as the desk's marks:
-// {rooms: {<room>: ms}, leads: {<leader>: ms}}. A channel's mark is its room's (the channel's po, a merged room's target; a key no channel has is taken as a
+// {rooms: {<room>: ms}, leads: {<leader>: ms}}. A channel's mark is its room's (the channel's po; a key no channel has is taken as a
 // room id, as the bridge also sends a room's mark as "ch:<room>"); a leader's covers its thread in any room. Never written to the desk's own marks.
-function phoneSeen(map, channels = [], alias = {}) {
-  const rooms = {}, leads = {}, al = alias ?? {};
+function phoneSeen(map, channels = []) {
+  const rooms = {}, leads = {};
   const list = Array.isArray(channels) ? channels : Array.isArray(channels?.channels) ? channels.channels : [];
   for (const [k, v0] of Object.entries(map && typeof map === "object" && !Array.isArray(map) ? map : {})) {
     const v = Number(v0), m = /^(ch|ag):([A-Za-z0-9._-]{1,64})$/.exec(k);
     if (!m || !Number.isFinite(v) || v <= 0) continue;
     let o = leads, id = m[2];
-    if (m[1] === "ch") { o = rooms; id = String(list.find((c) => c?.id === id)?.po || id); if (Object.hasOwn(al, id)) id = al[id]; }
+    if (m[1] === "ch") { o = rooms; id = String(list.find((c) => c?.id === id)?.po || id); }
     if (id && v > (o[id] ?? 0)) o[id] = v;
   }
   return { rooms, leads };
@@ -1584,7 +1539,7 @@ function roomUnread(room, leaders, says, seen) {
   }
   return n;
 }
-// #195: what the picked room's timeline() result depends on, as one string (the caller adds `gen`: the data generation, and `extra`: the owners/alias
+// #195: what the picked room's timeline() result depends on, as one string (the caller adds `gen`: the data generation, and `extra`: the owners
 // part it knows). The room's own desk records enter whole; for those still "sending"/"opening" the string also says whether liveStatus() has
 // already turned them stale. Equal strings = timeline() would return the same entries (except the made-up waiting ones: see tlRetime).
 function tlMemoKey(gen, room, extra, mine, waits, now) {
@@ -3236,15 +3191,14 @@ const channelOfLeader = (channels, leaderPo) => (leaderPo ? (channels ?? []).fin
 // #260: `lines` = the person's lines (the desk's records): a wait whose report they already answered is shown as not waiting (waitAnswered), as in the timeline.
 const waitOf = (t, s, lines) => { const w = leaderWait(t), it = s?.ask ?? s?.open; return w && it && waitAnswered(t.name, it.ms, lines) ? "" : w; };
 // The live leaders of a channel for the Agents panel: [{id (hc name), label, address, waiting ("decision"|"verify"|""), working, title (its latest report), ms}], waiting first.
-// `sums` = the collector's leaders (summaries), `memo` = the remembered names, `alias` = the room alias map ({off id: target id}). A channel with no PO has none.
-function channelLeaders(channel, terms, sums, memo, alias = null, lines = null) {
+// `sums` = the collector's leaders (summaries), `memo` = the remembered names. A channel with no PO has none.
+function channelLeaders(channel, terms, sums, memo, lines = null) {
   if (!channel?.po) return [];
   const out = [];
   for (const t of terms ?? []) {
     if (!isAgentName(t?.name)) continue;
     const s = (sums ?? []).find((l) => l.leader === t.name) ?? (sums ?? []).find((l) => t.address && l.terminal === t.address);
-    const own = leaderOwner(terms, t.name, t.address, s?.po, s?.channel);
-    if ((alias && Object.hasOwn(alias, own) ? alias[own] : own) !== channel.po) continue; // #192: a merged-away room's leaders belong to its target
+    if (leaderOwner(terms, t.name, t.address, s?.po, s?.channel) !== channel.po) continue;
     const rep = (s?.items ?? []).find((it) => it.kind !== "answered" && it.kind !== "say");
     out.push({ id: t.name, label: leaderName(t.name, t, memo), address: t.address, waiting: waitOf(t, s, lines), working: isWorking(t), title: rep?.title ?? "", ms: Number(rep?.ms) || 0 });
   }
@@ -3290,23 +3244,14 @@ function channelStat(channel, tabs) {
   const tab = channel?.po ? (tabs ?? []).find((x) => x.id === channel.po) : null;
   return { unread: tab?.unread ?? 0, n: tab?.n ?? 0, blocked: Boolean(tab?.blocked), off: Boolean(tab?.off), live: Boolean(tab) && !tab.off, remote: Boolean(tab?.remote) };
 }
-// Each channel's `po` resolved through the room alias (#192: a merged-away room follows the room it was merged into). Two channels can then share one po: keep one per
-// resolved po, preferring the channel whose own stored po is not aliased (the newest room's own record), else the first. Channels without a po are all kept, in order.
-function dedupeChannels(channels, alias) {
-  const al = alias ?? {};
-  const out = [];
-  for (const c of channels ?? []) {
-    const moved = Boolean(c.po) && Object.hasOwn(al, c.po);
-    const r = moved ? { ...c, po: al[c.po] } : c;
-    const i = r.po ? out.findIndex((x) => x.r.po === r.po) : -1;
-    if (i < 0) out.push({ r, moved });
-    else if (out[i].moved && !moved) out[i] = { r, moved };
-  }
-  return out.map((x) => x.r);
+// One channel per po (the first record of it); channels without a po are all kept, in order.
+function dedupeChannels(channels) {
+  const pos = new Set();
+  return (channels ?? []).filter((c) => !c.po || (!pos.has(c.po) && pos.add(c.po)));
 }
 // The channels to show: the ones not deleted (a tombstone stays in the file, see updateChannel).
 const liveChannels = (channels) => (channels ?? []).filter((c) => !c?.deleted);
-// The room ids a deleted channel keeps hidden: its own PO id, also while that PO runs again (#391); never the room it was merged into or another room of its folder.
+// The room ids a deleted channel keeps hidden: its own PO id, also while that PO runs again (#391); never another room of its folder.
 // The archived rooms the 보관함 shows: not one whose channel was deleted (its tombstone hides the room, as deletedRooms does for the live list).
 // Channel rows grouped by the Claude account their coordinator uses: [{label, rows}] in the accounts' order (기본 계정 first, unknown labels last), only groups with
 // a channel. null with fewer than two accounts, so the list stays flat. acctOf(row) -> label or null; null goes to the account new sessions use (selected, else the first).
@@ -3319,7 +3264,7 @@ function acctGroups(rows, acctOf, accounts) {
   const rank = (l) => { const i = order.indexOf(l); return i < 0 ? order.length : i; };
   return [...by.keys()].sort((a, b) => rank(a) - rank(b)).map((label) => ({ label, rows: by.get(label) }));
 }
-function keptRooms(tabs, channels, alias) {
+function keptRooms(tabs, channels) {
   const gone = new Set(deletedRooms(channels));
   return (tabs ?? []).filter((x) => x?.archived && !gone.has(x.id));
 }
@@ -3327,18 +3272,16 @@ const deletedRooms = (channels) => (channels ?? []).filter((c) => c?.deleted && 
 // Edit one channel of the list: `patch` {name?, desc?, deleted?, archived?, po?} -> {channels, channel, removed?} or {error} (a Korean reason). The name follows createChannel's rules
 // (trimmed, 1..CHANNEL_NAME_MAX, unique ignoring case among the channels not deleted, not counting itself); desc is cut by nothing, it must fit CHANNEL_DESC_MAX (empty clears it).
 // deleted: a channel with no PO is removed (nothing recreates it); one with a PO stays as a tombstone ({deleted: true}) so the migration does not add it again, and so does every
-// other record whose po resolves (through `seed.alias`, the #192 room alias) to the same room, so a merged-away twin does not show up in its place. Saving an edit on a tombstone
-// brings it back. `seed` {name, po, space, alias?} is the room a plain row stands for: when `id` is not in the file the record of that room is found by its po (resolved through
-// the alias, a live one first, a tombstone too), and only when there is none is one made (id = po). So one room never gets a second record.
+// other record of the same po, so a twin does not show up in its place. Saving an edit on a tombstone brings it back. `seed` {name, po, space} is the room a plain row
+// stands for: when `id` is not in the file the record of that room is found by its po (a live one first, a tombstone too), and only when there is none is one made
+// (id = po). So one room never gets a second record.
 function updateChannel(channels, id, patch = {}, seed = null, now = Date.now()) {
   const list = cleanChannels(channels);
-  const al = seed?.alias && typeof seed.alias === "object" ? seed.alias : {};
-  const res = (p) => (Object.hasOwn(al, p) ? al[p] : p);
   let i = list.findIndex((c) => c.id === id);
   if (i < 0) {
     const po = typeof seed?.po === "string" ? seed.po.trim() : "";
     if (!po) return { error: "채널을 찾지 못했습니다." };
-    const same = (c) => c.po && res(c.po) === res(po);
+    const same = (c) => c.po === po;
     i = list.findIndex((c) => same(c) && !c.deleted);
     if (i < 0) i = list.findIndex(same);
     if (i < 0) i = list.findIndex((c) => c.id === po);
@@ -3377,8 +3320,7 @@ function updateChannel(channels, id, patch = {}, seed = null, now = Date.now()) 
   if (patch.deleted === true) {
     if (!next.po) return { channels: list.filter((_, j) => j !== i), channel: next, removed: true };
     next.deleted = true;
-    const room = res(next.po);
-    return { channels: list.map((c, j) => (j === i ? next : c.po && res(c.po) === room ? { ...c, deleted: true } : c)), channel: next };
+    return { channels: list.map((c, j) => (j === i ? next : c.po === next.po ? { ...c, deleted: true } : c)), channel: next };
   }
   return { channels: list.map((c, j) => (j === i ? next : c)), channel: next };
 }
@@ -3393,7 +3335,7 @@ function channelMenuItems(channel, o = {}) {
   return out;
 }
 // The name a room (= the PO id `po`) shows wherever it names the channel (room header, room lists, thread head): the name of the channel whose po is that room
-// (`channels` with each po already resolved through the #192 alias, deleted ones left out, as chans() gives them), else `fallback` (the PO label, as before channels).
+// (`channels` with deleted ones left out, as chans() gives them), else `fallback` (the PO label, as before channels).
 const channelTitle = (channels, po, fallback = "") => (po && (channels ?? []).find((c) => c?.po === po)?.name) || fallback;
 // #287: start a mediator (PO) for a channel that has none. The pure parts: which PO id it gets, the name and `hc run` arguments of its terminal, the answer of `hc run`, and why the
 // button is not offered. The id is the channel's own id when that is a valid PO id nobody else uses, else a safe unique one; a live terminal of the same channel (label `channel`)
@@ -4029,7 +3971,7 @@ function inboxSplit(rows, live, max = INBOX_PAST_MAX) {
 }
 // The keys "<channel id>|<leader>" of the live leaders of every channel: exactly the leaders channelLeaders lists for each (the Agents panel's signal), in one pass
 // over the terminals (the summaries are looked up by name, then by terminal, like channelLeaders does).
-function inboxLive(channels, terms, sums, alias = null) {
+function inboxLive(channels, terms, sums) {
   const byName = new Map(), byTerm = new Map();
   for (const l of sums ?? []) {
     if (!byName.has(l?.leader)) byName.set(l?.leader, l);
@@ -4039,8 +3981,7 @@ function inboxLive(channels, terms, sums, alias = null) {
   for (const t of terms ?? []) {
     if (!isAgentName(t?.name)) continue;
     const s = byName.get(t.name) ?? (t.address ? byTerm.get(t.address) : undefined);
-    const own = leaderOwner(terms, t.name, t.address, s?.po, s?.channel);
-    const po = alias && Object.hasOwn(alias, own) ? alias[own] : own;
+    const po = leaderOwner(terms, t.name, t.address, s?.po, s?.channel);
     const list = into.get(po);
     if (list) list.push(t.name); else into.set(po, [t.name]);
   }
@@ -4050,13 +3991,12 @@ function inboxLive(channels, terms, sums, alias = null) {
 }
 // #226: a channel with no PO (direct mode: its leaders were started from a template, no parent PO) still has rows. The desk lists such a channel as a room of its own
 // (id = the channel id) once a live leader belongs to it: directChannels gives it `po: <its id>, direct: true` (the channel's PO id is what every thread function keys on).
-function directChannels(channels, terms, sums, alias = null) {
+function directChannels(channels, terms, sums) {
   const owned = new Set();
   for (const t of terms ?? []) {
     if (!isAgentName(t?.name)) continue;
     const s = (sums ?? []).find((l) => l.leader === t.name) ?? (sums ?? []).find((l) => t.address && l.terminal === t.address);
-    const own = leaderOwner(terms, t.name, t.address, s?.po, s?.channel);
-    owned.add(alias && Object.hasOwn(alias, own) ? alias[own] : own);
+    owned.add(leaderOwner(terms, t.name, t.address, s?.po, s?.channel));
   }
   return (channels ?? []).map((c) => (c && !c.po && !c.deleted && owned.has(c.id) ? { ...c, po: c.id, direct: true } : c));
 }
@@ -4765,11 +4705,10 @@ export default class Inbox extends View {
     this.med = new Map(); // #287: channel id -> {po, addr} while its "코디네이터 켜기" runs, label watch included (blocks a second press; chMigrate leaves that po id and that terminal alone)
     this.cr = new Map(); // #188: room -> the state of its "Claude 새로 시작" {phase: confirm | run | done | fail, n (steps done, see restartClaudeSteps), gen, remote, why, unsure} (see claudeRow)
     this.goneAt = new Map(); // #192: PO terminal address -> {n (reads in a row that saw Claude gone), at, busy} (see loadGone)
-    this.roomFolders = new Map(); // #192: po id -> the folder of its last session (see loadRoomFolders); rooms of one folder are merged (see roomAlias)
+    this.roomFolders = new Map(); // #192: po id -> the folder of its last session (see loadRoomFolders)
     this.folderAt = 0; this.folderBusy = false;
     this.seedAt = 0; this.seedBusy = false; // #200: see loadSeeds
     this.archAt = Date.now() - ARCHIVE_EVERY_MS + ARCHIVE_FIRST_MS; this.archBusy = false; // #308: see loadArchive
-    this.aliasMemo = null; this.poMemo = null;
     this.roomLabels = new Map(); // #192: room id -> its label while the PO was live (an off room keeps its name)
     this.archOpen = false; // #192: the 보관함 of the room list is open
     this.ss = new Map(); // #90: solo room (terminal address) -> the state of its "새로 시작" {phase: confirm | run | done | fail, gen, why} (see soloRow)
@@ -6005,38 +5944,10 @@ export default class Inbox extends View {
       finally { this.archBusy = false; }
     });
   }
-  // #192: {off id: target id} for the rooms of one project folder (mergeRooms). A room whose PO terminal is open (even with Claude gone) counts as live, so only closed rooms merge. Cached per data/folders/live set.
-  roomAlias(terms) {
-    if (soloMode(terms)) return NO_ALIAS;
-    const now = Date.now(), liveIds = poList(terms).map((p) => p.id);
-    if (this.pickLive.id && !liveIds.includes(this.pickLive.id) && now - this.pickLive.at < PICK_GRACE_MS) liveIds.push(this.pickLive.id);
-    const key = liveIds.join(",");
-    const memo = this.aliasMemo;
-    if (memo && memo.data === this.data && memo.folders === this.roomFolders && memo.key === key) return memo.alias;
-    const lastMsById = {};
-    const note = (id, ms) => { if (id && ms > (lastMsById[id] ?? 0)) lastMsById[id] = ms; };
-    for (const [id, lines] of Object.entries(this.data?.po ?? {})) for (const x of lines ?? []) note(id, Number(x?.ms) || 0);
-    for (const s of this.data?.leaders ?? []) for (const it of s.items ?? []) note(cleanPoId(s.po), Number(it?.ms) || 0);
-    const ids = [...new Set([...Object.keys(this.data?.po ?? {}), ...liveIds, ...this.roomFolders.keys()])];
-    const keepIds = liveChannels(cleanChannels(this.data?.channels)).map((c) => c.po).filter(Boolean);
-    const alias = mergeRooms({ ids, folderById: Object.fromEntries(this.roomFolders), liveIds, lastMsById, keepIds });
-    this.aliasMemo = { data: this.data, folders: this.roomFolders, key, alias: Object.keys(alias).length ? alias : NO_ALIAS };
-    return this.aliasMemo.alias;
-  }
-  // The PO history with merged-away rooms folded into their target (cached while the data and the alias stay the same objects).
-  mergedPo(alias) {
-    const po = this.data?.po ?? {};
-    if (alias === NO_ALIAS) return po;
-    if (this.poMemo && this.poMemo.po === po && this.poMemo.alias === alias) return this.poMemo.out;
-    const out = mergePoData(po, alias);
-    this.poMemo = { po, alias, out };
-    return out;
-  }
-  // #226: a room tab's unread count, kept per room while its inputs (roomVer, the rooms folded into it) and its read marker stay the same. roomUnread pairs
+  // #226: a room tab's unread count, kept per room while its inputs (roomVer) and its read marker stay the same. roomUnread pairs
   // every hub line with the room's reports (hcCopyOf, restatedSays): redone for every tab on every draw, a real history took the render past its time.
-  roomUnreadOf(id, leaders, says, seen, alias, solo) {
-    const merged = solo ? "" : Object.keys(alias).filter((k) => alias[k] === id).join(",");
-    const key = `${this.roomVer(id, leaders, alias, solo)}|${solo ? 1 : 0}|${merged}|${Object.hasOwn(alias, id) ? alias[id] : ""}|${Number(seen) || 0}`;
+  roomUnreadOf(id, leaders, says, seen, solo) {
+    const key = `${this.roomVer(id, leaders, solo)}|${solo ? 1 : 0}|${Number(seen) || 0}`;
     const hit = this.unCache.get(id);
     if (hit && hit.key === key) return hit.n;
     const n = roomUnread(id, leaders, says, seen);
@@ -6045,15 +5956,14 @@ export default class Inbox extends View {
   }
   claudeIsGone(address) { return (this.goneAt.get(address)?.n ?? 0) >= GONE_READS; }
   // #192: which rooms are off (no live PO: history only, gray) and which are archived (the 보관함). `gone` = the PO terminal is there but its Claude is not (not while a restart of it runs).
-  roomLife(pos, leaders, reps, asks, hasOther, now, alias = NO_ALIAS) {
-    const into = (id) => (Object.hasOwn(alias, id) ? alias[id] : id); // #192: a merged-away room's history and activity count for its target
+  roomLife(pos, leaders, reps, asks, hasOther, now) {
     let archive = {};
     try { archive = sharedNow(ARCHIVE_KEY) ?? {}; } catch {}
     const lastMsById = {};
     const note = (id, ms) => { if (id && ms > (lastMsById[id] ?? 0)) lastMsById[id] = ms; };
-    for (const [id, lines] of Object.entries(this.data?.po ?? {})) for (const x of lines ?? []) note(into(id), Number(x?.ms) || 0);
-    for (const { s, owner } of leaders) for (const it of s.items ?? []) note(into(owner), Number(it?.ms) || 0);
-    const histIds = [...new Set([...Object.keys(this.data?.po ?? {}), ...leaders.map((l) => l.owner)].map(into))].filter((id) => id !== PO_OTHER);
+    for (const [id, lines] of Object.entries(this.data?.po ?? {})) for (const x of lines ?? []) note(id, Number(x?.ms) || 0);
+    for (const { s, owner } of leaders) for (const it of s.items ?? []) note(owner, Number(it?.ms) || 0);
+    const histIds = [...new Set([...Object.keys(this.data?.po ?? {}), ...leaders.map((l) => l.owner)])].filter((id) => id !== PO_OTHER);
     const gone = new Set(pos.filter((p) => this.claudeIsGone(p.address) && !this.restartBusy(p.id)).map((p) => p.id));
     const liveIds = pos.filter((p) => !gone.has(p.id)).map((p) => p.id);
     if (this.pickLive.id && !pos.some((p) => p.id === this.pickLive.id) && now - this.pickLive.at < PICK_GRACE_MS) liveIds.push(this.pickLive.id); // the pick-grace ghost still counts as live
@@ -6235,7 +6145,7 @@ export default class Inbox extends View {
         this.changed = sig !== this.sigData || err !== this.error || !this.data || Date.now() - this.drawnAt > LOAD_REDRAW_MS;
         this.sigData = sig;
         this.data = d;
-        setChannelRooms(dedupeChannels(liveChannels(cleanChannels(d?.channels)), {})); // #226: leaderOwner reads the channel map: fill it as soon as the data is new (chans() refines it with the room alias)
+        setChannelRooms(dedupeChannels(liveChannels(cleanChannels(d?.channels)))); // #226: leaderOwner reads the channel map: fill it as soon as the data is new
         this.error = err;
         setAutoWaits(d?.leaders); // #226 (F): a wait label an auto-forward's guess set is no wait
         rememberLeaders();
@@ -6292,19 +6202,18 @@ export default class Inbox extends View {
   }
   // The content version of a room's inputs (#219): its leaders' summaries in order, the PO line lists folded into it, and the name profile. Unknown objects fall back to the
   // data generation (a change anywhere), as before.
-  roomVer(id, leaders, alias, solo) {
+  roomVer(id, leaders, solo) {
     if (solo) return `g${this.dataGen}`;
     const ver = (o) => this.vers.get(o) ?? `g${this.dataGen}`;
     const owned = [];
     for (const l of leaders) if (l.owner === id) owned.push(ver(l.s));
     const po = this.data?.po ?? {};
-    const src = [id, ...Object.keys(alias).filter((k) => alias[k] === id)].map((k) => (po[k] ? ver(po[k]) : "-"));
-    return `${this.partVer.get("names")?.ver ?? 0}|${owned.join(",")}|${src.join(",")}`;
+    return `${this.partVer.get("names")?.ver ?? 0}|${owned.join(",")}|${po[id] ? ver(po[id]) : "-"}`;
   }
   // A room's timeline, kept per room while what it reads stays the same (#219: the room view and the Inbox share it; a poll that changed another room's data reuses it).
   // -> the cache entry {key, out} (draw it through tlRetime).
-  roomTl(id, leaders, says, mineIn, wl, now, alias, solo) {
-    const key = this.roomTlKey(id, leaders, mineIn, wl, now, alias, solo);
+  roomTl(id, leaders, says, mineIn, wl, now, solo) {
+    const key = this.roomTlKey(id, leaders, mineIn, wl, now, solo);
     const list = this.tlCache.get(id) ?? [];
     const hit = list.find((x) => x.key === key);
     if (hit) return hit;
@@ -6320,9 +6229,8 @@ export default class Inbox extends View {
     return memo;
   }
   // roomTl's cache key (also used to ask whether a room's timeline is cached without building it).
-  roomTlKey(id, leaders, mineIn, wl, now, alias, solo) {
-    const merged = solo ? "" : Object.keys(alias).filter((k) => alias[k] === id).join(","); // the rooms merged into this one (their history is in its `says`)
-    return tlMemoKey(this.roomVer(id, leaders, alias, solo), id, `${solo ? 1 : 0}|${merged}|${Object.hasOwn(alias, id) ? alias[id] : ""}`, mineIn, wl, now);
+  roomTlKey(id, leaders, mineIn, wl, now, solo) {
+    return tlMemoKey(this.roomVer(id, leaders, solo), id, `${solo ? 1 : 0}`, mineIn, wl, now);
   }
   // A room's threads (threadsOf) for the timeline with memo key `tlKey` and the read markers `sn`, kept per room (#219; `entries` may be a function that makes them). -> the cache entry {key, out} (draw it through threadsRetime).
   roomThreads(id, tlKey, entries, mineIn, sn) {
@@ -6422,9 +6330,8 @@ export default class Inbox extends View {
   reports(asks) {
     const shownKeys = asks.map((a) => `${a.s.leader}|${a.item?.ts}`);
     const list = this.liveTerms();
-    const alias = this.roomAlias(list);
     const leaders = this.data?.leaders ?? [];
-    const owners = leaders.map((s) => { const owner0 = leaderOwner(list, s.leader, s.terminal, s.po, s.channel), owner = Object.hasOwn(alias, owner0) ? alias[owner0] : owner0; return owner; }); // #192: a merged-away room's reports belong to its target
+    const owners = leaders.map((s) => leaderOwner(list, s.leader, s.terminal, s.po, s.channel));
     const key = `${shownKeys.join("\u0001")}\u0002${owners.join("\u0001")}`, m = this.repMemo;
     if (m && m.leaders === leaders && m.key === key) return m.out;
     const shown = new Set(shownKeys);
@@ -6474,15 +6381,13 @@ export default class Inbox extends View {
     const reps = solo ? [] : this.reports(all);
     this.step("v-asks"); // #280
     const hasOther = asks.some((a) => a.owner === PO_OTHER) || reps.some((r) => r.owner === PO_OTHER);
-    const alias = solo ? NO_ALIAS : this.roomAlias(terms); // #192: rooms of one project folder are one room (history, reports and the pick of a merged-away room go to the target; nothing on disk changes)
-    const aliasOf = (id) => (Object.hasOwn(alias, id) ? alias[id] : id);
-    const leaders = solo ? [] : (this.data?.leaders ?? []).map((s) => ({ s, owner: aliasOf(leaderOwner(terms, s.leader, s.terminal, s.po, s.channel)) }));
+    const leaders = solo ? [] : (this.data?.leaders ?? []).map((s) => ({ s, owner: leaderOwner(terms, s.leader, s.terminal, s.po, s.channel) }));
     let last = "";
-    try { last = aliasOf(this.lateGet(PICK_KEY) ?? ""); } catch {} // #255: with a pick a draw queued and pinTick has not written yet
+    try { last = this.lateGet(PICK_KEY) ?? ""; } catch {} // #255: with a pick a draw queued and pinTick has not written yet
     if (solo) { try { last = this.lateGet(SOLO_PICK_KEY) ?? ""; } catch {} }
     const now = Date.now();
     for (const p of pos) this.roomLabels.set(p.id, p.label);
-    const life = solo ? null : this.roomLife(pos, leaders, reps, asks, hasOther, now, alias); // #192: off rooms stay (history); archived ones sit in the 보관함
+    const life = solo ? null : this.roomLife(pos, leaders, reps, asks, hasOther, now); // #192: off rooms stay (history); archived ones sit in the 보관함
     const labelOf = (id) => this.roomLabels.get(id) || (this.pickLive.id === id ? this.pickLive.label : "") || id;
     const offIds = life ? [...new Set([...life.off, ...life.archived])].filter((id) => id !== PO_OTHER && !pos.some((p) => p.id === id)) : [];
     const pickPos = life ? [...pos, ...offIds.map((id) => ({ id, address: "", label: labelOf(id), title: "", n: 0 }))].filter((p) => !life.archived.has(p.id) || p.id === last) : pos; // an archived room is never picked by itself
@@ -6497,18 +6402,17 @@ export default class Inbox extends View {
     const phone = remoteMine(this.data?.remoteSent, leaders); // the person's sends from the phone (remote/sent.jsonl): read-only "me" records, never written to CHAT_KEY
     if (phone.length) mine = [...(Array.isArray(mine) ? mine : []), ...phone];
     try { seen = sharedNow(SEEN_KEY) ?? {}; } catch {}
-    const ph = phoneSeen(this.data?.remoteSeen, this.data?.channels, alias); // #324: what the person read on the phone (remote/seen.json): the newer of the two marks counts
+    const ph = phoneSeen(this.data?.remoteSeen, this.data?.channels); // #324: what the person read on the phone (remote/seen.json): the newer of the two marks counts
     seen = seenMax(seen, ph.rooms);
     let rstore = [];
     try { rstore = sharedNow(REACT_KEY) ?? []; } catch {}
     const waits = (id) => asks.filter((a) => a.owner === id).map((a) => ({ leader: a.s.leader, ts: a.item?.ts ?? "", kind: a.kind }));
-    const poData = solo ? soloData : this.mergedPo(alias);
-    const mineIn = alias === NO_ALIAS ? mine : mine.map((m) => (Object.hasOwn(alias, m?.po) ? { ...m, po: alias[m.po] } : m));
+    const poData = solo ? soloData : this.data?.po ?? {};
     const says = (id) => (id === PO_OTHER ? [] : poData[id] ?? []);
     // #195: only the picked room's entries are used (and its timeline is reused while nothing it reads changed); the other tabs only need their unread count
     // #219: kept per room on the versions of what the room reads (roomTl), so a poll that changed only another room's data does not rebuild it
     const room = (id) => {
-      const memo = this.tlMemo = this.roomTl(id, leaders, says(id), mineIn, waits(id), now, alias, solo);
+      const memo = this.tlMemo = this.roomTl(id, leaders, says(id), mine, waits(id), now, solo);
       return tlRetime(memo.out, now);
     };
     const busy = solo ? new Set(pos.filter((p) => isWorking(terms.find((x) => x.address === p.address))).map((p) => p.id)) : roomWorking(terms); // #69: the rooms with work going on (a dot beside the name)
@@ -6518,7 +6422,7 @@ export default class Inbox extends View {
     if (hasOther) rooms.push({ id: PO_OTHER, label: OTHER_LABEL, title: "", blocked: false, working: busy.has(PO_OTHER), archived: Boolean(life?.archived.has(PO_OTHER)) });
     if (settled.ghost && !rooms.some((r) => r.id === pick)) rooms.push({ id: pick, label: this.pickLive.label, title: "", blocked: false, ghost: true }); // held for a moment: the room list does not lose it
     if (!solo) { // #219: a room with a channel shows the channel's name (a rename shows at once: the channel list is read each frame), else its PO label as before
-      const chs = dedupeChannels(liveChannels(cleanChannels(this.data?.channels)), alias);
+      const chs = dedupeChannels(liveChannels(cleanChannels(this.data?.channels)));
       for (const r of rooms) if (r.id !== PO_OTHER) r.label = channelTitle(chs, r.id, r.label);
     }
     if (life) rooms.sort((a, b) => (a.id === PO_OTHER ? 2 : a.off ? 1 : 0) - (b.id === PO_OTHER ? 2 : b.off ? 1 : 0)); // live rooms first, then the off ones, "코디네이터 모름" last (stable)
@@ -6527,7 +6431,7 @@ export default class Inbox extends View {
     const tabs = rooms.map((r) => {
       if (r.id === pick) raw = room(r.id);
       const n = asks.filter((a) => a.owner === r.id).length;
-      return { ...r, n, unread: r.id === pick ? 0 : this.roomUnreadOf(r.id, leaders, says(r.id), seen[r.id], alias, solo), canArchive: Boolean(r.off) || (r.id === PO_OTHER && n === 0) };
+      return { ...r, n, unread: r.id === pick ? 0 : this.roomUnreadOf(r.id, leaders, says(r.id), seen[r.id], solo), canArchive: Boolean(r.off) || (r.id === PO_OTHER && n === 0) };
     });
     this.step("v-tabs"); // #305: the picked room's timeline (cold: built here) + every other room's unread count
     // #226: the kind chips and the leader row above the timeline are gone (the 받은함 list keeps its own filter row): every room shows all of it
@@ -6554,13 +6458,13 @@ export default class Inbox extends View {
         sn[x.id] = Math.max(Number(tseen[k] ?? seeds[k]) || 0, ph.rooms[pick] ?? 0, ph.leads[x.id] ?? 0); // #324: the phone's channel or leader read too
       }
       if (Object.keys(seeds).length) this.lateWant(THREAD_SEEN_KEY, seeds, "seed"); // #255: queued, written by pinTick after the draw (lateTick)
-      this.thMemo = this.roomThreads(pick, this.tlMemo?.key, raw, mineIn, sn); // the room timeline's memo key plus the read markers (shared with the Inbox)
+      this.thMemo = this.roomThreads(pick, this.tlMemo?.key, raw, mine, sn); // the room timeline's memo key plus the read markers (shared with the Inbox)
       threads = threadsRetime(this.thMemo.out, now);
       this.step("v-threads"); // #305
       // #226 (the thread model): the channel shows the person's messages; the agents' lines are replies in each message's thread (msgThreads)
       const mk = `${pick}|m:`, snM = { "*": Number(base) || 0 };
       for (const k of Object.keys(tseen)) if (k.startsWith(mk)) snM[k.slice(mk.length)] = Math.max(Number(tseen[k]) || 0, ph.rooms[pick] ?? 0); // #324: a channel read on the phone covers its threads
-      this.rtMemo = this.roomRoots(pick, this.tlMemo?.key, raw, mineIn, snM);
+      this.rtMemo = this.roomRoots(pick, this.tlMemo?.key, raw, mine, snM);
       roots = threadsRetime(this.rtMemo.out, now);
       this.step("v-roots"); // #305
       const rseeds = {}; // a message's thread never opened counts from the room's marker from before opening, saved once
@@ -6571,8 +6475,7 @@ export default class Inbox extends View {
     }
     const nt = this.nav?.thread; // #219: an open thread that no longer belongs here (the room was changed from the Dock or the pane, archived, the leader left it) closes
     const ntGone = this.nav?.threadKind === "m" ? !roots.some((x) => x.key === nt) : !threads.some((x) => x.lead === nt);
-    if (nt && (aliasOf(this.nav.threadRoom ?? "") !== pick || ntGone)) this.nav = { ...this.nav, thread: null, threadRoom: null, threadKind: null, threadLead: null };
-    else if (nt && this.nav.threadRoom !== pick) this.nav = { ...this.nav, threadRoom: pick }; // #192: the room was merged into this one: the thread follows it (sendChat compares the same room)
+    if (nt && (this.nav.threadRoom !== pick || ntGone)) this.nav = { ...this.nav, thread: null, threadRoom: null, threadKind: null, threadLead: null };
     const cap = this.lastCap = MAX_ENTRIES + (this.moreN.get(pick) ?? 0);
     const rows = keep.filter((e, i) => i >= keep.length - cap || e.waiting);
     const entries = groupTimeline(foldRuns(rows, (k) => this.foldOpen.has(k), (e) => this.isOpen(e.s, e.it))); // #171: old announcements of a leader fold into one line
@@ -6580,7 +6483,7 @@ export default class Inbox extends View {
     const { rx, work: rxWork } = this.reactView(pick, raw, rstore, terms); // #251: rxWork = the sessions working on a message now (entry key -> [{actor, addr}])
     this.step("v-rx"); // #305
     return { terms, solo, tabs, pick, raw, shown, filter, who, choices, counts: filterCounts(scope, base), entries, threads, roots, msgModel, asks: asks.filter((a) => a.owner === pick), reports: reps.filter((r) => r.owner === pick),
-      rx, rxWork, inb: solo ? null : { leaders, all: asks, alias, mineIn, poData, ph } }; // #219: what the Inbox reads too (made once per frame here)
+      rx, rxWork, inb: solo ? null : { leaders, all: asks, mineIn: mine, poData, ph } }; // #219: what the Inbox reads too (made once per frame here)
   }
 
   // Remembers that the person has the picked room's newest message on screen. Both the window and the dock show a room, so both
@@ -7184,7 +7087,7 @@ export default class Inbox extends View {
     return h_flex().id("po-reopen").flex_none().min_w(0).mx(10).mb(4).gap(8).items_center().justify_end()
       .child(div().id("po-reopen-folder").min_w(0).truncate().text_size(fz(10.5)).text_color(t.dim).child(name ? `폴더: ${name}에서 새로 엽니다` : "폴더를 골라서 새로 엽니다"))
       .when(Boolean(med), (el) => el.child(med))
-      .child(this.button(t, "po-reopen", "새 세션 시작", () => { this.reopenSpace(room); }, { primary: true, disabled: noPicker ? "이 컴퓨터에서는 폴더 선택창을 쓸 수 없어 폴더를 알 수 없습니다" : "", tip: "새 스페이스에서 코디네이터를 시작합니다(이 방의 마지막 폴더. 모르면 폴더를 고릅니다). 새 코디네이터는 같은 폴더의 이 방으로 합쳐지고, 기록은 그대로 남습니다" }));
+      .child(this.button(t, "po-reopen", "새 세션 시작", () => { this.reopenSpace(room); }, { primary: true, disabled: noPicker ? "이 컴퓨터에서는 폴더 선택창을 쓸 수 없어 폴더를 알 수 없습니다" : "", tip: "새 스페이스에서 코디네이터를 시작합니다(이 방의 마지막 폴더. 모르면 폴더를 고릅니다). 새 코디네이터는 다른 방으로 이어질 수 있고, 이 방의 기록은 그대로 남습니다. 이 방에서 이어 가려면 '코디네이터 켜기'를 쓰세요" }));
   }
   // #226: the room's own buttons (보관 / 꺼내기), each a fresh element per call, in the channel chat box's head row (only when one applies; never in a thread).
   // #233: "터미널 보기" is back as an icon in the input's toolbar, beside "Claude 새로 시작" (restartIcons) and in a thread's toolbar (threadTermIcon);
@@ -8662,7 +8565,7 @@ export default class Inbox extends View {
     const mt = Boolean(th0) && this.nav?.threadKind === "m"; // #226: a message's thread: the reply goes to the chip's agent ("" = the 코디네이터) and joins that thread (re)
     if (mt) this.threadAuto(v);
     const th = mt ? this.nav?.threadLead || "" : this.nav?.thread || ""; // #219: a send from an open leader thread is an "@<leader> text" line (the PO passes it on); #278: "코디네이터 모름" threads too
-    if (th0 && ((!th && !mt) || !this.threadInRoom(terms, v.pick))) { this.say("이 스레드는 지금 방의 것이 아니어서 닫혔습니다. 채널에서 다시 보내세요.", true); c.notify(); return; } // never "@<leader> ..." to another room's PO
+    if (th0 && ((!th && !mt) || !this.threadInRoom(v.pick))) { this.say("이 스레드는 지금 방의 것이 아니어서 닫혔습니다. 채널에서 다시 보내세요.", true); c.notify(); return; } // never "@<leader> ..." to another room's PO
     if (!th && !mt && this.tplSend?.(v, known, c)) return; // #224: "@<template> <task>" (no live leader of that name) starts a leader; nothing goes to the PO
     let p, cmdLine = false;
     let named = false;
@@ -8936,25 +8839,24 @@ export default class Inbox extends View {
     if (remote) return null;
     try { const all = spacesNow(); return all ? all.map((s) => String(s.id)) : null; } catch { return null; }
   }
-  // #219: is the open thread's room the room on screen, through the #192 alias (the same compare view() makes)?
-  threadInRoom(terms, pick) {
-    const alias = this.roomAlias(terms), room = this.nav?.threadRoom ?? "";
-    return (Object.hasOwn(alias, room) ? alias[room] : room) === pick;
+  // #219: is the open thread's room the room on screen (the same compare view() makes)?
+  threadInRoom(pick) {
+    return (this.nav?.threadRoom ?? "") === pick;
   }
-  // The channels of the file with each `po` resolved through the room alias (#192): a channel of a merged-away room follows the room it was merged into.
+  // The channels of the file (deleted ones left out, one per po).
   chans(terms) {
-    const alias = this.roomAlias(terms), m = this.chansMemo;
-    if (m && m.ch === this.data?.channels && m.lead === this.data?.leaders && m.terms === terms && m.alias === alias) { setChannelRooms(m.base); return m.out; } // same inputs as the last call: one frame calls this many times
+    const m = this.chansMemo;
+    if (m && m.ch === this.data?.channels && m.lead === this.data?.leaders && m.terms === terms) { setChannelRooms(m.base); return m.out; } // same inputs as the last call: one frame calls this many times
     // A channel whose space is gone follows the live space its running hub terminal is in (herdr.space label), so a re-made space reconnects by itself.
     const liveSp = (() => { try { const a = spacesNow(); return a ? new Set(a.map((x) => String(x.id))) : null; } catch { return null; } })();
-    const base = dedupeChannels(liveChannels(cleanChannels(this.data?.channels)), alias).map((c) => {
+    const base = dedupeChannels(liveChannels(cleanChannels(this.data?.channels))).map((c) => {
       if (!liveSp || !c.po || (c.space && liveSp.has(c.space))) return c;
       const sp = poSpaceId(terms, c.po);
       return sp && liveSp.has(sp) ? { ...c, space: sp } : c;
     });
     setChannelRooms(base); // #226: a leader's `channel` label / report names its channel's room (set before any owner is computed)
-    const out = directChannels(base, terms, this.data?.leaders, alias); // #226: a channel with no PO but live leaders is a room of its own (direct mode)
-    this.chansMemo = { ch: this.data?.channels, lead: this.data?.leaders, terms, alias, base, out };
+    const out = directChannels(base, terms, this.data?.leaders); // #226: a channel with no PO but live leaders is a room of its own (direct mode)
+    this.chansMemo = { ch: this.data?.channels, lead: this.data?.leaders, terms, base, out };
     return out;
   }
   // The channels on screen (the file's, plus a plain row for each live room not in the file yet) and the selected one.
@@ -9119,8 +9021,8 @@ export default class Inbox extends View {
     const { rows, sel } = this.chCur(v);
     const chans = rows.map((c) => ({ c, st: channelStat(c, v.tabs), gone: spaceMissing(c, this.spaceIds(c, v.terms)) }));
     const total = chans.reduce((a, x) => ({ unread: a.unread + x.st.unread, n: a.n + x.st.n }), { unread: 0, n: 0 });
-    const agents = sel ? channelLeaders(sel, v.terms, this.data?.leaders, namesMemo(), this.roomAlias(v.terms), v.inb?.mineIn) : [];
-    const kept = keptRooms(v.tabs, cleanChannels(this.data?.channels), this.roomAlias(v.terms));
+    const agents = sel ? channelLeaders(sel, v.terms, this.data?.leaders, namesMemo(), v.inb?.mineIn) : [];
+    const kept = keptRooms(v.tabs, cleanChannels(this.data?.channels));
     const keptCh = this.chans(v.terms).filter((c) => c.archived && !c.po); // #219: channels with no PO put in the 보관함 (their row is the same as a kept room's)
     const left = (Array.isArray(this.data?.left) ? this.data.left : []).slice(0, LEFT_SHOWN); // #421 the sessions left (or archived after a quiet week), newest first
     const nKept = kept.length + keptCh.length + left.length;
@@ -9616,7 +9518,7 @@ export default class Inbox extends View {
     try { sp = spaces() ?? []; } catch {}
     const tSig = terms ? termsSig(terms) : "", sSig = sp ? spacesSig(sp) : "", sig = `${tSig}\n${sSig}`;
     const prev = this.hTerms;
-    // #255: the copy stays the same object while what a draw shows of it is the same, so the memos kept per list object (chans, pills, the room alias, reports) hold across draws
+    // #255: the copy stays the same object while what a draw shows of it is the same, so the memos kept per list object (chans, pills, reports) hold across draws
     if (terms && (!this.hTerms || tSig !== this.hTSig)) { this.hTerms = terms; this.hTSig = tSig; }
     if (sp && (!this.hSpaces || sSig !== this.hSSig)) { this.hSpaces = sp; this.hSSig = sSig; }
     if (sig === this.hSig) return;
@@ -9809,7 +9711,7 @@ export default class Inbox extends View {
   // The Agents panel (read only): the head, one row per live leader (agentRow), then agentsExtra (the append point for more sections).
   agentsPanel(t, v) {
     const { sel } = this.chCur(v);
-    const list = sel ? channelLeaders(sel, v.terms, this.data?.leaders, namesMemo(), this.roomAlias(v.terms), v.inb?.mineIn) : [];
+    const list = sel ? channelLeaders(sel, v.terms, this.data?.leaders, namesMemo(), v.inb?.mineIn) : [];
     const body = v_flex().id("agents-list").flex_1().min_h(0).overflow_y_scrollbar().p(10).gap(6);
     const rows = list.map((a) => this.agentRow(t, a));
     return v_flex().id("nav-body").flex_1().min_w(0).min_h(0).h_full()
@@ -10038,10 +9940,9 @@ export default class Inbox extends View {
     let tseen = {}, rseen = {};
     try { tseen = this.lateGet(THREAD_SEEN_KEY) ?? {}; } catch {} // #255: with the seeds view() queued
     try { rseen = sharedNow(SEEN_KEY) ?? {}; } catch {}
-    const { leaders, all, alias, mineIn, poData, ph } = v.inb; // made by view() for this frame (no second asks() / leaderOwner pass)
-    const aliasOf = (id) => (Object.hasOwn(alias, id) ? alias[id] : id);
+    const { leaders, all, mineIn, poData, ph } = v.inb; // made by view() for this frame (no second asks() / leaderOwner pass)
     const waitsBy = {};
-    for (const a of all) (waitsBy[aliasOf(a.owner)] ??= []).push({ leader: a.s.leader, ts: a.item?.ts ?? "", kind: a.kind });
+    for (const a of all) (waitsBy[a.owner] ??= []).push({ leader: a.s.leader, ts: a.item?.ts ?? "", kind: a.kind });
     const sums = this.data?.leaders ?? [];
     const now = Date.now();
     // Not shown (only the pill reads it): a frame builds at most INBOX_LAZY_ROOMS channels' timelines; a channel left for later keeps its last rows and the
@@ -10052,14 +9953,14 @@ export default class Inbox extends View {
     const parts = [], mparts = [];
     for (const c of chans) {
       const id = c.po, wl = waitsBy[id] ?? [];
-      if ((!(budget > 0) || !roomBuildOk(built, this.rOpen, Date.now())) && !(this.tlCache.get(id) ?? []).some((x) => x.key === this.roomTlKey(id, leaders, mineIn, wl, now, alias, false))) {
+      if ((!(budget > 0) || !roomBuildOk(built, this.rOpen, Date.now())) && !(this.tlCache.get(id) ?? []).some((x) => x.key === this.roomTlKey(id, leaders, mineIn, wl, now, false))) {
         lag = true;
         parts.push(this.inRows.get(c.id) ?? []);
         mparts.push((this.inMent ??= new Map()).get(c.id) ?? []);
         continue;
       }
       const n0 = this.tlCache.get(id)?.[0];
-      const memo = this.roomTl(id, leaders, poData[id] ?? [], mineIn, wl, now, alias, false);
+      const memo = this.roomTl(id, leaders, poData[id] ?? [], mineIn, wl, now, false);
       if (memo !== n0 && this.tlCache.get(id)?.[0] === memo) { budget--; built++; } // built just now (a hit is an entry that was already there)
       const sn = {};
       for (const l of (memo.leads ??= roomLeaders(memo.out))) sn[l.id] = Math.max(Number(tseen?.[`${id}|${l.id}`] ?? rseen?.[id]) || 0, ph?.rooms[id] ?? 0, ph?.leads[l.id] ?? 0); // #324: and the phone's reads
@@ -10076,7 +9977,7 @@ export default class Inbox extends View {
       (this.inTh ??= new Map()).set(c.id, th.out); // #324 the search reads these (a channel left for later keeps its last threads)
     }
     if (lag) { this.dirty = true; this.dirtyWhy ||= "lag"; } // pinTick draws again shortly: the channels left out are built then
-    const live = inboxLive(chans, v.terms, sums, alias);
+    const live = inboxLive(chans, v.terms, sums);
     const lk = [...live].join(",");
     const m = this.inMemo;
     let out;
@@ -10497,17 +10398,15 @@ export default class Inbox extends View {
     this.escHeldAt = now;
     return true;
   }
-  // What the file needs to find or make the record of a channel row: its room (name, po, space) and the #192 room alias, so a twin of the same room is edited or deleted with it.
+  // What the file needs to find or make the record of a channel row: its room (name, po, space), so a twin of the same room is edited or deleted with it.
   chSeed(ch) {
     if (!ch?.po) return null;
-    let alias = {};
-    try { alias = this.roomAlias(this.liveTerms()); } catch {}
-    return { name: ch.name, po: ch.po, space: ch.space ?? null, alias: { ...alias } };
+    return { name: ch.name, po: ch.po, space: ch.space ?? null };
   }
   // After a channel is deleted: nothing on screen may still point at it. The navigated channel, and the room on screen when it is this channel's room (nav and the remembered pick).
   chGone(ch) {
     let pick = "";
-    try { const al = this.roomAlias(this.liveTerms()); const raw = sharedNow(PICK_KEY) ?? ""; pick = Object.hasOwn(al, raw) ? al[raw] : raw; } catch {}
+    try { pick = sharedNow(PICK_KEY) ?? ""; } catch {}
     const room = ch.po && pick === ch.po;
     if (this.nav.channel === ch.id || room) this.nav = { section: "inbox", channel: null, thread: null }; // the channel on screen is gone: back to the Inbox
     if (room) { try { putShared(PICK_KEY, ""); } catch {} } // the room shown moves on to another one
@@ -10620,7 +10519,7 @@ export default class Inbox extends View {
     const why = mediatorBlock({ ch, running: this.med.has(ch.id), cwd: this.medCwd(ch), live: !ch?.po || !v || this.medLive(v, ch) });
     if (why) { this.say(why, true); try { c.notify(); } catch {} return; }
     const terms = this.liveTerms(), cwd = this.medCwd(ch);
-    const own = cleanChannels(this.data?.channels).find((x) => x.id === ch.id) ?? ch; // the stored po (not its #192 alias): the one channel-edit takes again as a no-op
+    const own = cleanChannels(this.data?.channels).find((x) => x.id === ch.id) ?? ch; // the stored po: the one channel-edit takes again as a no-op
     const plan = mediatorPlan({ ch: own, channels: cleanChannels(this.data?.channels), terms });
     const name = mediatorName(plan.id, terms, own.name);
     this.med.set(ch.id, { po: plan.id, addr: plan.reuse });

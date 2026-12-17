@@ -10,7 +10,7 @@ const MAIN = fs.readFileSync(path.join(__dirname, "../mods/inbox/main.js"), "utf
 const grab = (a, b) => { const i = MAIN.indexOf(a), j = MAIN.indexOf(b, i + a.length); assert.ok(i >= 0 && j > i, a); return MAIN.slice(i, j); };
 const G = { ...I, shortName: (n) => String(n).replace(/^lead-/, ""), hubTag: () => "role=po", NAMES: { hubIdLabel: "po" }, NO_MEDIATOR: "NO_MEDIATOR", cutHead: I.cutHead, shellIntent: I.shellIntent };
 const names = Object.keys(G);
-const Desk = new Function(...names, `return (class { ${grab("  sendChat(c) {", "  // The chat footer:")} ${grab("  threadInRoom(terms, pick) {", "  // The channels of the file")} });`)(...names.map((k) => G[k]));
+const Desk = new Function(...names, `return (class { ${grab("  sendChat(c) {", "  // The chat footer:")} ${grab("  threadInRoom(pick) {", "  // The channels of the file")} });`)(...names.map((k) => G[k]));
 
 const TERMS = [
   { address: "p1", name: "", labels: { role: "po", po: "devnotes" } },
@@ -25,7 +25,7 @@ const send = (room, nav, text, terms = TERMS) => {
   const d = new Desk();
   Object.assign(d, {
     nav, pics: [], menu: null, mained: false, chat: { content: () => ({ text, tokens: [] }) },
-    view: () => ({ pick: room, terms, tabs: [{ id: room }] }), roomAlias: () => ({}),
+    view: () => ({ pick: room, terms, tabs: [{ id: room }] }),
     say: (m) => log.say.push(m), wipe: () => { log.wipe++; }, deliver: (po, line, cx, rec) => { log.deliver.push({ po, line, rec }); return "sent"; },
   });
   d.sendChat({ notify() {} });

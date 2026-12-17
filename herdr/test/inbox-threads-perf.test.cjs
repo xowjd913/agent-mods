@@ -166,10 +166,8 @@ test("inboxLive: 에이전트 구역(channelLeaders)과 같은 워커를 살아 
   ];
   const sums = [{ leader: "lead-c", terminal: "tc", po: "po-a", items: [] }, { leader: "x", terminal: "td", po: "po-b", items: [] }];
   const channels = [{ id: "c1", po: "po-a" }, { id: "c2", po: "po-b" }, { id: "c3", po: "" }, { id: "c4", po: "po-new" }];
-  for (const alias of [null, { "po-old": "po-new" }, { "po-b": "po-a" }]) {
-    const want = new Set(channels.flatMap((c) => I.channelLeaders(c, terms, sums, {}, alias).map((a) => `${c.id}|${a.id}`)));
-    assert.deepEqual([...I.inboxLive(channels, terms, sums, alias)].sort(), [...want].sort(), JSON.stringify(alias));
-  }
+  const want = new Set(channels.flatMap((c) => I.channelLeaders(c, terms, sums, {}).map((a) => `${c.id}|${a.id}`)));
+  assert.deepEqual([...I.inboxLive(channels, terms, sums)].sort(), [...want].sort());
   assert.ok(!I.inboxLive(channels, terms, sums).has("c1|worker-1"));
 });
 
@@ -177,7 +175,7 @@ test("UI: 받은함은 기본 줄 + '지난 스레드' 접기를 그리고 머�
   const it = grabM("  inboxThreads(v) {", "  // Is the window wide enough");
   assert.match(it, /this\.roomTl\(id, leaders, /); // the per-room caches the channel view also uses
   assert.match(it, /this\.roomThreads\(id, memo\.key, /);
-  assert.match(it, /inboxLive\(chans, v\.terms, sums, alias\)/);
+  assert.match(it, /inboxLive\(chans, v\.terms, sums\)/);
   assert.match(it, /inboxSplit\(inboxOrder\(parts\.flat\(\)\), live\)/);
   assert.doesNotMatch(it, /this\.dataGen/); // no rebuild on a change anywhere
   const iv = grabM("  inboxView(t, v, cx) {", "  // The UI mode's whole screen");
@@ -197,18 +195,18 @@ test("UI: 받은함은 기본 줄 + '지난 스레드' 접기를 그리고 머�
 });
 
 test("UI: 방의 타임라인과 스레드는 방마다 그 방이 읽는 것의 판(version)으로 기억한다", () => {
-  const ds = grabM("  dataSig(d, shown) {", "  roomVer(id, leaders, alias, solo) {");
+  const ds = grabM("  dataSig(d, shown) {", "  roomVer(id, leaders, solo) {");
   assert.match(ds, /const same = old && old\.str === str;/);
   assert.match(ds, /const ver = same \? old\.ver : \+\+this\.verSeq;/);
   assert.match(ds, /this\.vers\.set\(obj, ver\)/);
-  const rv = grabM("  roomVer(id, leaders, alias, solo) {", "  roomTl(");
+  const rv = grabM("  roomVer(id, leaders, solo) {", "  roomTl(");
   assert.match(rv, /if \(solo\) return `g\$\{this\.dataGen\}`/);
   assert.match(rv, /this\.vers\.get\(o\) \?\? `g\$\{this\.dataGen\}`/);
-  const rt = grabM("  roomTl(id, leaders, says, mineIn, wl, now, alias, solo) {", "  roomThreads(");
-  assert.match(rt, /tlMemoKey\(this\.roomVer\(id, leaders, alias, solo\), id, /);
+  const rt = grabM("  roomTl(id, leaders, says, mineIn, wl, now, solo) {", "  roomThreads(");
+  assert.match(rt, /tlMemoKey\(this\.roomVer\(id, leaders, solo\), id, /);
   assert.match(rt, /this\.tlCache\.set\(id, \[memo, \.\.\.list\]\.slice\(0, 2\)\)/);
   const vw = grabM("  view() {", "  markSeen() {");
-  assert.match(vw, /const memo = this\.tlMemo = this\.roomTl\(id, leaders, says\(id\), mineIn, waits\(id\), now, alias, solo\);\s*return tlRetime\(memo\.out, now\);/);
+  assert.match(vw, /const memo = this\.tlMemo = this\.roomTl\(id, leaders, says\(id\), mine, waits\(id\), now, solo\);\s*return tlRetime\(memo\.out, now\);/);
 });
 
 // ---- the Inbox method (main.js) run over a fake desk: once per frame, a lazy build while the Inbox is not shown, retimed only on a rebuild
@@ -225,15 +223,15 @@ const G = {
 };
 const GN = Object.keys(G), GV = Object.values(G);
 const M = {
-  roomVer: method("  roomVer(id, leaders, alias, solo) {", "  // A room's timeline, kept per room", GN, GV),
-  roomTl: method("  roomTl(id, leaders, says, mineIn, wl, now, alias, solo) {", "  // roomTl's cache key", GN, GV),
-  roomTlKey: method("  roomTlKey(id, leaders, mineIn, wl, now, alias, solo) {", "  // A room's threads", GN, GV),
+  roomVer: method("  roomVer(id, leaders, solo) {", "  // A room's timeline, kept per room", GN, GV),
+  roomTl: method("  roomTl(id, leaders, says, mineIn, wl, now, solo) {", "  // roomTl's cache key", GN, GV),
+  roomTlKey: method("  roomTlKey(id, leaders, mineIn, wl, now, solo) {", "  // A room's threads", GN, GV),
   roomThreads: method("  roomThreads(id, tlKey, entries, mineIn, sn) {", "\n  // #226: a room's message threads", GN, GV),
   inboxThreads: method("  inboxThreads(v) {", "  // Is the window wide enough", GN, GV),
 };
 const inDesk = (f, chans, section) => ({ ...M, tlCache: new Map(), thCache: new Map(), vers: new WeakMap(), partVer: new Map(), dataGen: 1, data: { leaders: f.sums, po: {} },
   mained: true, nav: { section }, diag: () => {}, inMemo: null, inFrame: null, inRows: new Map(), dirty: false, chCur: () => ({ rows: chans }) });
-const inView = (f) => ({ solo: false, terms: [], inb: { leaders: f.leaders, all: [], alias: {}, mineIn: f.mine, poData: f.says } });
+const inView = (f) => ({ solo: false, terms: [], inb: { leaders: f.leaders, all: [], mineIn: f.mine, poData: f.says } });
 const zero = () => { count.tl = 0; count.retime = 0; };
 
 test("받은함 메서드: 한 프레임(같은 view)에는 한 번만 만들고, 바뀐 것 없는 다음 프레임은 다시 만들지도 다시 맞추지도 않는다", () => {
