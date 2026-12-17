@@ -88,7 +88,7 @@ test("claimCoordinator: labels only an unlabelled terminal, and clears the older
     const terms = { terminals: [{ address: "t1", cwd: "/r/app/sub", labels: { role: "coordinator", coordinator: "app" } }, { address: "t9", cwd: "/r/app", labels: {} }] };
     const plan = C.claimCoordinator({ me: "t9", terminal: { labels: {} }, cwd: "/r/app", I, names: NAMES, json: () => terms, run: (a) => runs.push(a), repoOf: () => "/r/app", channels: [] });
     assert.deepEqual(plan, { id: "app", channel: "", old: ["t1"] });
-    assert.deepEqual(runs, [["label", "t1", "role=", "coordinator="], ["label", "t9", "role=coordinator", "coordinator=app"]]);
+    assert.deepEqual(runs, [["label", "t9", "role=coordinator", "coordinator=app"], ["label", "t1", "role=", "coordinator="]]);
     assert.equal(C.claimCoordinator({ me: "t9", terminal: { labels: { role: "coordinator" } }, cwd: "/r/app", I, names: NAMES, json: () => terms, run: () => assert.fail("no label") }), null);
     assert.equal(C.claimCoordinator({ me: "t9", terminal: { labels: {} }, I, names: NAMES, json: () => { throw new Error("no hc"); }, run: () => {} }), null);
   } finally { I.setNames(null); }
@@ -125,7 +125,33 @@ test("#410 claimCoordinator: reads hub labels with hc get (hc ls prints none), s
     const plan = C.claimCoordinator({ me: "t9", terminal: { labels: {} }, cwd: "/r/devnotes", I, names: NAMES, json, run: (a) => runs.push(a), repoOf, channels: [] });
     assert.equal(calls[0], "ls --json --label role=coordinator");
     assert.deepEqual(plan, { id: "devnotes", channel: "", old: ["t1"] });
-    assert.deepEqual(runs, [["label", "t1", "role=", "coordinator="], ["label", "t9", "role=coordinator", "coordinator=devnotes"]]);
+    assert.deepEqual(runs, [["label", "t9", "role=coordinator", "coordinator=devnotes"], ["label", "t1", "role=", "coordinator="]]);
+    assert.ok(!calls.includes("get t5 --json")); // another repository is not read
+  } finally { I.setNames(null); }
+});
+
+test("#411 coordinatorPlan: with no older coordinator, the folder's own channel without a running hub is taken again (no -3, -4 ...)", () => {
+  const valid = (id) => /^[a-z0-9-]{1,40}$/.test(id);
+  const base = { me: "t9", cwd: "/r/herdr-mods", repo: "/r/herdr-mods", repoOf: (c) => c, names: NAMES, valid };
+  const channels = [{ id: "herdr-mods", name: "herdr-mods", po: "herdr-mods", deleted: true }, { id: "herdr-mods-2", name: "herdr-mods-2", po: "herdr-mods-2" }];
+  assert.equal(C.coordinatorPlan({ ...base, terms: [], channels }).id, "herdr-mods-2");
+  const running = { address: "t4", cwd: "/r/elsewhere", labels: { role: "coordinator", coordinator: "herdr-mods-2" } };
+  assert.equal(C.coordinatorPlan({ ...base, terms: [running], channels }).id, "herdr-mods-3"); // its hub runs: a fresh one
+  assert.equal(C.coordinatorPlan({ ...base, terms: [], channels: [{ ...channels[1], deleted: true }, channels[0]] }).id, "herdr-mods-3"); // deleted: never again
+});
+
+test("#411 claimCoordinator: a hub whose labels cannot be read is left out, so a mediator is never cleared", () => {
+  I.setNames({ ...I.DEFAULT_NAMES, hubRole: "coordinator", hubIdLabel: "coordinator" });
+  try {
+    const runs = [];
+    const json = (a) => {
+      if (a[0] === "ls") return { terminals: [{ address: "t2", cwd: "/r/herdr-mods" }, { address: "t1", cwd: "/r/herdr-mods" }] };
+      if (a[1] === "t2") throw new Error("timeout");
+      return { address: a[1], labels: { role: "coordinator", coordinator: "herdr-mods-2" } };
+    };
+    const plan = C.claimCoordinator({ me: "t9", terminal: { labels: {} }, cwd: "/r/herdr-mods", I, names: NAMES, json, run: (a) => runs.push(a), repoOf: (c) => c, channels: [] });
+    assert.deepEqual(plan.old, ["t1"]);
+    assert.ok(!runs.some((a) => a[1] === "t2"));
   } finally { I.setNames(null); }
 });
 

@@ -118,7 +118,8 @@ const gitTop = (cwd) => {
 // `repo` = its repository's main folder ("" = not a repository: the folder itself), `terms` = the live terminals [{address, cwd, labels}],
 // `repoOf` = a terminal folder -> its repository's main folder, `names` = {labelRole, hubRole, hubIdLabel}, `valid` = a hub id test,
 // `channels` = channels.json's records (tombstones too). A hub with a `channel` label is a channel's mediator: never taken over nor cleared.
-// A new id skips every channel's id and po, so a deleted channel's room is never taken again (#411).
+// With no older coordinator, the folder's own room (base, base-2, ...) whose channel is not deleted and has no running hub is taken again; a new id skips
+// every channel's id and po, so a deleted channel's room is never taken again (#411).
 function coordinatorPlan({ me, cwd, repo, terms, repoOf, names, valid, channels = [] }) {
   const home = repo || cwd;
   const hubs = (terms ?? []).filter((t) => t && t.address !== me && String(t.labels?.[names.labelRole] ?? "").toLowerCase() === names.hubRole.toLowerCase());
@@ -127,30 +128,36 @@ function coordinatorPlan({ me, cwd, repo, terms, repoOf, names, valid, channels 
   const dead = new Set((channels ?? []).filter((c) => c?.deleted && c.po).map((c) => c.po));
   const prev = same.map((t) => String(t.labels?.[names.hubIdLabel] ?? "").trim()).find((id) => valid(id) && !dead.has(id));
   if (prev) return { id: prev, channel: "", old };
-  const taken = new Set([...hubs.map((t) => String(t.labels?.[names.hubIdLabel] ?? "").trim()), ...(channels ?? []).flatMap((c) => [c?.id, c?.po])]);
+  const running = new Set(hubs.map((t) => String(t.labels?.[names.hubIdLabel] ?? "").trim()));
+  const taken = new Set([...running, ...(channels ?? []).flatMap((c) => [c?.id, c?.po])]);
   const base = repoId(path.basename(home)) || "coordinator";
-  let id = base;
-  for (let n = 2; (taken.has(id) || !valid(id)) && n < 100; n++) id = `${base.slice(0, ID_MAX - String(n).length - 1).replace(/-+$/, "")}-${n}`;
-  return { id: valid(id) ? id : "", channel: "", old };
+  const nth = (n) => (n < 2 ? base : `${base.slice(0, ID_MAX - String(n).length - 1).replace(/-+$/, "")}-${n}`);
+  const ids = Array.from({ length: 99 }, (_, i) => nth(i + 1)).filter(valid);
+  const kept = ids.find((id) => !running.has(id) && (channels ?? []).some((c) => c && !c.deleted && c.po === id));
+  if (kept) return { id: kept, channel: "", old };
+  const id = ids.find((x) => !taken.has(x)) ?? "";
+  return { id, channel: "", old };
 }
 
 // Labels terminal `me` as the coordinator of its repository (only when it has no role label yet: a terminal the desk launched already carries its labels).
 // -> the plan, or null when nothing was done. Never throws.
-// `hc ls --json` prints no labels: the hubs are listed with a label filter and each one's labels are read with `hc get`.
+// `hc ls --json` prints no labels: the hubs are listed with a label filter and those of this repository are read with `hc get`; one that cannot be read is left out.
 function claimCoordinator({ me, terminal, cwd, I, names, json = hcJson, run = hcRun, repoOf = gitTop, channels = null }) {
   try {
     if (!me || String(terminal?.labels?.[names.labelRole] ?? "").trim() || !names.hubRole) return null;
     const list = json(["ls", "--json", "--label", `${names.labelRole}=${names.hubRole}`]);
     const found = (Array.isArray(list?.terminals) ? list.terminals : Array.isArray(list) ? list : []).filter((t) => t?.address && t.address !== me);
-    const labelsOf = (t) => { try { return json(["get", t.address, "--json"])?.labels ?? {}; } catch { return {}; } };
-    const terms = found.map((t) => ({ ...t, labels: { [names.labelRole]: names.hubRole, ...(t.labels ?? labelsOf(t)) } }));
     const memo = new Map(), top = (c) => { if (!memo.has(c)) memo.set(c, repoOf(c)); return memo.get(c); };
     const dir = String(cwd || terminal?.cwd || "");
+    const home = dir ? top(dir) || dir : "";
+    const labelsOf = (t) => { try { const l = json(["get", t.address, "--json"])?.labels; return l && typeof l === "object" ? l : null; } catch { return null; } };
+    const mine = (t) => { const c = String(t.cwd ?? ""); return Boolean(c) && (top(c) || c) === home; };
+    const terms = found.filter(mine).map((t) => ({ ...t, labels: t.labels ?? labelsOf(t) })).filter((t) => t.labels);
     const plan = coordinatorPlan({ me, cwd: dir, repo: dir ? top(dir) : "", terms, repoOf: top, names, valid: (id) => Boolean(I.cleanPoId(id)),
       channels: channels ?? I.readChannels(I.inboxDir()) });
     if (!plan.id) return null;
-    for (const a of plan.old) { try { run(["label", a, `${names.labelRole}=`, `${names.hubIdLabel}=`]); } catch {} }
     run(["label", me, `${names.labelRole}=${names.hubRole}`, `${names.hubIdLabel}=${plan.id}`, ...(plan.channel ? [`channel=${plan.channel}`] : [])]);
+    for (const a of plan.old) { try { run(["label", a, `${names.labelRole}=`, `${names.hubIdLabel}=`]); } catch {} }
     return plan;
   } catch { return null; }
 }
