@@ -736,6 +736,18 @@ export function cleanThreads(m) {
   }));
   return { open: rows(m?.open), idle: rows(m?.idle), done: rows(m?.done) };
 }
+// #404 the bridge's `hide` (bridge.cjs hiddenLines): the hub lines that sit in a worker's thread on the desk -> {ms: Map(time -> worker), pid: Map(prompt id -> worker)}.
+// A bridge that sends none hides nothing.
+export function cleanHide(m) {
+  const pick = (o, key, n) => new Map(Object.entries(o && typeof o === "object" ? o : {}).filter(([k, v]) => key(k) && typeof v === "string" && v && v.length <= 64).slice(-n));
+  return { ms: pick(m?.hide?.ms, (k) => Number.isFinite(Number(k)), 2000), pid: pick(m?.hide?.pid, (k) => k && k.length <= 80, 2000) };
+}
+// The worker whose thread a hub line belongs to ("" for a line of the channel body): a 코디네이터 line by its time, a person's line by its prompt id (or its time).
+export function lineHome(hide, r) {
+  if (!hide || r.hc) return "";
+  if (r.kind === "say") return hide.ms.get(String(r.at)) ?? "";
+  return r.kind === "me" ? (r.pid && hide.pid.get(r.pid)) || hide.ms.get(String(r.at)) || "" : "";
+}
 // The desk's search (inbox.cjs threadList `q`): the words, case ignored, in the title, the task, the summary or a worker's name.
 export function threadSearch(rows, q) {
   const want = String(q ?? "").trim().toLowerCase();
