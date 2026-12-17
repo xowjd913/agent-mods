@@ -122,3 +122,30 @@ test("po-hook: /coordinator labels the terminal, and a worker report becomes the
     assert.equal(fs.readFileSync(path.join(d, "po", "app.jsonl"), "utf8").trim().split("\n").length, 4);
   } finally { if (prev === undefined) delete process.env.HERDR_INBOX_DIR; else process.env.HERDR_INBOX_DIR = prev; I.setNames(null); }
 });
+
+test("workerReport: a send without the <hc> wrapper counts only for a live worker's bracket name", () => {
+  const opt = { unwrap: I.unwrapTags, isAgent: (n) => /^dev-/.test(n), lookup: (n) => (n === "dev-0-x" ? "t1p5" : "") };
+  const r = C.workerReport("[dev-0-x] 완료\nPR: https://github.com/o/r/pull/1", opt);
+  assert.equal(r.terminal, "t1p5");
+  assert.equal(r.bare, true);
+  assert.equal(r.kind, "done");
+  assert.equal(C.workerReport("[dev-9-gone] 완료", opt), null); // no live terminal of that name
+  assert.equal(C.workerReport("[lead-x] 완료", opt), null);
+  assert.equal(C.wrapReport("[dev-0-x] 완료", r), '<hc from="t1p5 dev-0-x">\n[dev-0-x] 완료\n</hc>');
+});
+
+test("po-hook: a bare worker report is wrapped in the coordinator's file and still becomes the worker's card", () => {
+  const d = tmp();
+  const env = { HC_TERMINAL_ID: "t9", HERDR_INBOX_PROFILE: coordProfile() };
+  const prev = process.env.HERDR_INBOX_DIR;
+  process.env.HERDR_INBOX_DIR = d;
+  try {
+    const get = (id) => (id === "dev-0-x" ? { address: "t1p5", name: "dev-0-x", parent: "t9", labels: { role: "worker" } } : { address: "t9", name: "", labels: { role: "coordinator", coordinator: "app" } });
+    HOOK.run(env, { hook_event_name: "UserPromptSubmit", prompt: "[dev-0-x] 질문\n질문: 어느 쪽?", prompt_id: "p1" }, I, get, Date.UTC(2026, 0, 1), null, () => null);
+    const hub = JSON.parse(fs.readFileSync(path.join(d, "po", "app.jsonl"), "utf8").trim());
+    assert.equal(I.hcSender(hub.text), "dev-0-x");
+    const s = I.summarize("dev-0-x", fs.readFileSync(path.join(d, "dev-0-x.jsonl"), "utf8"));
+    assert.equal(s.open?.kind, "decision");
+    assert.equal(s.terminal, "t1p5");
+  } finally { if (prev === undefined) delete process.env.HERDR_INBOX_DIR; else process.env.HERDR_INBOX_DIR = prev; I.setNames(null); }
+});

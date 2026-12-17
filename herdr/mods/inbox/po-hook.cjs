@@ -126,10 +126,15 @@ function run(env = process.env, payload = readPayload(), I = null, get = termina
   const solo = !po && !t.labels?.role && I.soloEnabled(I.inboxDir());
   const file = po ? I.poFile(I.inboxDir(), po) : solo ? I.soloFile(I.inboxDir(), id) : null;
   if (!file) return null;
+  // A worker's report to its coordinator (`hc send`) becomes that worker's report line, so the desk shows it as the worker's card.
+  let rep = null;
+  if (po && line.kind === "me") {
+    try { rep = C.workerReport(line.text, { unwrap: I.unwrapTags, isAgent: I.isAgentName, lookup: (n) => { const w = get(n); return w && w.name === n ? w.address ?? "" : ""; } }); } catch {}
+    if (rep?.bare) line = { ...line, text: C.wrapReport(line.text, rep) };
+  }
   fs.mkdirSync(path.dirname(file), { recursive: true, mode: 0o700 });
   appendLine(file, JSON.stringify(line) + "\n");
-  // A worker's report to its coordinator (`hc send`) becomes that worker's report line, so the desk shows it as the worker's card.
-  if (po && line.kind === "me") { try { const rep = C.workerReport(line.text, { unwrap: I.unwrapTags, isAgent: I.isAgentName }); if (rep) C.recordReport(I.inboxDir(), rep, po, I, appendLine, now); } catch {} }
+  if (rep) { try { C.recordReport(I.inboxDir(), rep, po, I, appendLine, now); } catch {} }
   // Which transcript this PO's session writes, so the desk can sum its cost (after a /clear the next prompt records the new session).
   // #90: a solo room records it too, under its terminal id (the usage line of the room reads it back).
   if (po || solo) { try { I.writePoSession(I.inboxDir(), po || id, payload, now); } catch {} }

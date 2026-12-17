@@ -459,7 +459,7 @@ agent-playbook의 `/coordinator` 스킬을 쓰는 방식입니다. 저장소마�
   막힘: <막힘일 때만>
   ```
 
-- **데스크 쪽 처리**: 코디네이터 훅이 받은 `<hc from="<id> dev-...">` 줄의 첫 줄이 위 형식이면 그 워커의 보고 줄(§3)을 `<인박스 폴더>/<워커>.jsonl`에 대신 씁니다(`src: "hc"`). 그래서 데스크·작업 보드·휴대폰이 워커 카드로 보여 줍니다. 종류: `완료`→`done`, `리뷰 반영`→`other`, `막힘`→`stop`, `질문`→`decision`(사람의 답을 기다림). `PR:` 줄의 URL(없으면 본문의 첫 URL)이 `link`입니다. 같은 워커의 다음 보고가 오면 열린 질문을 `answered`로 먼저 닫습니다. 형식이 아닌 `<hc>` 줄은 지금처럼 코디네이터 방의 워커 말로만 보입니다.
+- **데스크 쪽 처리**: 코디네이터 훅이 받은 `<hc from="<id> dev-...">` 줄의 첫 줄이 위 형식이면 그 워커의 보고 줄(§3)을 `<인박스 폴더>/<워커>.jsonl`에 대신 씁니다(`src: "hc"`). 그래서 데스크·작업 보드·휴대폰이 워커 카드로 보여 줍니다. 종류: `완료`→`done`, `리뷰 반영`→`other`, `막힘`→`stop`, `질문`→`decision`(사람의 답을 기다림). `PR:` 줄의 URL(없으면 본문의 첫 URL)이 `link`입니다. 같은 워커의 다음 보고가 오면 열린 질문을 `answered`로 먼저 닫습니다. 형식이 아닌 `<hc>` 줄은 지금처럼 코디네이터 방의 워커 말로만 보입니다. hc가 `<hc from=...>` 껍질 없이 넣은 보고(hc 0.1.23의 셸에서 보낸 경우 확인)는 첫 줄의 `[dev-...]` 이름이 살아 있는 워커 터미널일 때만 보고로 보고, 코디네이터 파일에는 그 워커의 `<hc from=...>` 껍질을 씌워 적어 내 말풍선으로 보이지 않게 합니다.
 - **답**: 질문 카드에 답하면 데스크가 코디네이터 입력창에 `Panel answer (decision) for dev-x: "..."` 줄을 넣고, 코디네이터가 `hc send`로 워커에게 전합니다.
 - **인수인계**: 상태는 저장소의 `.claude/coordinator/NOTES.md`, 워커 지시는 `.claude/coordinator/prompts/<이름>.md`에 있습니다. 사용자가 새 터미널에서 `/coordinator resume`을 실행하면 새 코디네이터가 위 라벨 규칙으로 같은 방을 이어받고, 살아 있는 워커에게 자기 주소를 `hc send`로 알립니다.
 - 구현: [`herdr/mods/inbox/coordinator.cjs`](../herdr/mods/inbox/coordinator.cjs), 기본 규칙 문서 `herdr/mods/inbox/rules/coordinator.md`(`/coordinator` 스킬이 없는 PC에서 `코디네이터 켜기`가 보내는 규칙).

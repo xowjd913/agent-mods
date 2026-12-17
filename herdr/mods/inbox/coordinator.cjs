@@ -32,8 +32,15 @@ function hcFrom(text) {
 // A worker report the coordinator received -> {name, terminal, kind, title, body, link} or null. `unwrap` removes the wrapper tags (inbox.cjs unwrapTags),
 // `isAgent` tests a worker name. The first line is "[<name>] <완료|막힘|질문|리뷰 반영>" (words after the status are kept in the title); the sender's name wins
 // over the bracket. The link is the URL of the "PR:" line, else the first URL of the report.
-function workerReport(text, { unwrap, isAgent }) {
-  const from = hcFrom(text);
+// hc 0.1.23 delivers some sends without the <hc from=...> wrapper: then the bracket name must be a worker name and `lookup(name)` (its live terminal's
+// address, "" when none) must find it, so a line the person typed that merely looks like a report is not taken.
+function workerReport(text, { unwrap, isAgent, lookup = () => "" }) {
+  let from = hcFrom(text);
+  if (!from) {
+    const b = /^\s*\[([A-Za-z0-9][A-Za-z0-9._-]{0,63})\]/.exec(String(text ?? ""));
+    const terminal = b && isAgent(b[1]) ? String(lookup(b[1]) ?? "") : "";
+    if (terminal) from = { terminal, name: b[1], bare: true };
+  }
   if (!from || !isAgent(from.name)) return null;
   const body = String(unwrap(text) ?? "").replace(/\r/g, "").trim();
   const lines = body.split("\n");
@@ -44,7 +51,7 @@ function workerReport(text, { unwrap, isAgent }) {
   const rest = lines.slice(1).join("\n").trim();
   const url = (s) => (/https?:\/\/[^\s<>()"'`]+/.exec(s ?? "") ?? [""])[0].replace(/[.,;:]+$/, "");
   const prLine = lines.slice(1).find((l) => /^\s*[-*]?\s*PR\s*[:：]/i.test(l));
-  return { name: from.name, terminal: from.terminal, kind, title: `[${from.name}] ${first.replace(/^\[[^\]\n]*\]\s*/, "")}`, body: rest, link: url(prLine) || url(rest) };
+  return { name: from.name, terminal: from.terminal, ...(from.bare ? { bare: true } : {}), kind, title: `[${from.name}] ${first.replace(/^\[[^\]\n]*\]\s*/, "")}`, body: rest, link: url(prLine) || url(rest) };
 }
 
 function readTail(file) {
@@ -112,4 +119,7 @@ function claimCoordinator({ me, terminal, cwd, I, names, json = hcJson, run = hc
   } catch { return null; }
 }
 
-module.exports = { REPORT_KINDS, isCoordinatorPrompt, repoId, hcFrom, workerReport, recordReport, coordinatorPlan, claimCoordinator };
+// The hub line of a bare report, wrapped the way hc wraps a send, so the desk draws it as the worker's words (and as the card's copy), never as the person's.
+const wrapReport = (text, rep) => `<hc from="${rep.terminal} ${rep.name}">\n${String(text ?? "").trim()}\n</hc>`;
+
+module.exports = { wrapReport, REPORT_KINDS, isCoordinatorPrompt, repoId, hcFrom, workerReport, recordReport, coordinatorPlan, claimCoordinator };
