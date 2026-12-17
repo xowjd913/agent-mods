@@ -674,6 +674,8 @@ export function workerCard(body) {
   const line = (kind === "decision" ? field("질문") : kind === "stop" ? field("막힘") : "") || m[2] || field("검증") || pr || field("브랜치");
   return { kind, line: line.length > 120 ? `${line.slice(0, 120)}…` : line, link: url };
 }
+// #422 like the desk (choicePressed in inbox.cjs): the "N안" card closes only on a later press of its button; `lines` = [{at, text, btn}]
+export const choicePressed = (lines, at) => lines.some((x) => x.at > at && (x.btn || /^\d+안 선택$/.test(String(x.text ?? "").trim())));
 // A coordinator line asking the person to pick: one group of 2..3 "N안:" lines (the desk's poDecision). -> { intro, opts: [{n, text}], rec, why } | null
 export function poChoices(body) {
   const lines = String(body ?? "").split(/\r?\n/), opts = [], intro = [];

@@ -1,7 +1,7 @@
 // Phone side of Herdr 원격: the same channels → conversation → leader threads as the desk's conversation mode, over the encrypted relay.
 // Text from reports is never parsed as HTML: everything is built with DOM nodes and textContent.
 import { Channel, importKey, randomId, ROOM_RE, KEY_RE } from "./crypto.js";
-import { pairSays, reactModel, workLabel, stepLine, subLine, untag, mentionOf, mentionAt, decisionHints, poRecommend, noticeText, foldRuns, foldLabel,
+import { pairSays, choicePressed, reactModel, workLabel, stepLine, subLine, untag, mentionOf, mentionAt, decisionHints, poRecommend, noticeText, foldRuns, foldLabel,
   hiddenLeads, mentionPills, chatPills, pillRepo, pillRepos, PILL_BOT, cleanScreen, tidyScreen, screenKinds, cleanPrompt, optionText, imgNameOf, imgPart, enterable, ENTER_TTL_MS,
   leaderAlert, TWRITE_MAX, TWRITE_KEYBAR, twriteLen, twriteMsg, cleanTwriteAck,
   isTab, shortcuts, firstUnread, ACT_FILTERS, activityPick, mentionRows, searchHits, hitParts, cleanSearch, mergeHits, stripPoCtx, answerParse, foldWs, poRootId, poThreads, workerCard, poChoices, poCardText, linkRefsMd,
@@ -1723,7 +1723,7 @@ function poSayRow(D, id, s, head) {
     if (pr) wrap.append(pr);
   }
   if (!ch) return msgRow({ ...base, body: "", extra: wrap }, head);
-  const done = hub.some((x) => x.kind === "me" && !x.hc && x.at > s.at && /^\d+안 선택$/.test(stripAttach(x.body).trim())) || A.mine.some((m) => m.key === `ch:${id}` && m.btn && !m.failed && m.at > s.at);
+  const done = choicePressed([...hub.filter((x) => x.kind === "me" && !x.hc).map((x) => ({ at: x.at, text: stripAttach(x.body) })), ...A.mine.filter((m) => m.key === `ch:${id}` && !m.failed).map((m) => ({ at: m.at, btn: m.btn }))], s.at);
   const card = h("div", "pochoice" + (done ? " done" : ""), h("div", "pch", "결정 필요"));
   for (const o of ch.opts) {
     const rec = o.n === ch.rec;

@@ -1554,6 +1554,8 @@ function decisionClosed(e, entries) {
 }
 // #377: only an answer made with a card's button (kind answer / verify / choice) answers the card; a chat line to the leader does not.
 const buttonAnswer = (x) => ["answer", "verify", "choice"].includes(x.kind);
+// #422: the coordinator's "N안" card closes only on a later press of its own button; other lines leave it answerable.
+const choicePressed = (lines, ms) => (lines ?? []).some((x) => x?.who === "me" && (Number(x.ms) || 0) > (Number(ms) || 0) && (x.kind === "choice" || /^\d+안 선택$/.test(String(x.text ?? "").trim())));
 // #260: a line of the person is addressed to `leader` (`to` / `tos`, or forwarded by the PO: `fwd`).
 const toLeader = (x, leader) => x.to === leader || (x.tos ?? []).includes(leader) || (x.fwd ?? []).some((f) => f.to === leader);
 // #260: the person already answered the wait on a report of `leader` made at `ms`: a LATER button answer of theirs went to that leader (the desk's answer / choice / verify;
@@ -7812,7 +7814,7 @@ export default class Inbox extends View {
     const g = dv?.groups?.length === 1 ? dv.groups[0] : null;
     if (!g || (g.options ?? []).length < 2) return null;
     const ms = Number(e.ms) || 0;
-    const live = !(v.raw ?? []).some((x) => x.who === "me" && (Number(x.ms) || 0) > ms && (buttonAnswer(x) || /^\d+안 선택$/.test(String(x.text ?? "").trim())));
+    const live = !choicePressed(v.raw, ms);
     const accent = t.working;
     const rec = (o) => Boolean(o.recommended) || g.recommended === o.n;
     const row = (o) => {
