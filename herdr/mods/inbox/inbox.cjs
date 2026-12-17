@@ -3279,7 +3279,7 @@ function decisionClosed(e, entries) {
 }
 // #377: only an answer made with a card's button (kind answer / verify / choice) answers the card; a chat line to the leader does not.
 const buttonAnswer = (x) => ["answer", "verify", "choice"].includes(x.kind);
-// #422: the coordinator's "N안" card closes only when one of its own buttons was pressed later ("N안 선택", kind choice); another line of the person, or the coordinator's next reply, leaves it answerable.
+// #422: the coordinator's "N안" card closes only on a later press of its own button; other lines leave it answerable.
 const choicePressed = (lines, ms) => (lines ?? []).some((x) => x?.who === "me" && (Number(x.ms) || 0) > (Number(ms) || 0) && (x.kind === "choice" || /^\d+안 선택$/.test(String(x.text ?? "").trim())));
 // #260: a line of the person is addressed to `leader` (`to` / `tos`, or forwarded by the PO: `fwd`).
 const toLeader = (x, leader) => x.to === leader || (x.tos ?? []).includes(leader) || (x.fwd ?? []).some((f) => f.to === leader);
