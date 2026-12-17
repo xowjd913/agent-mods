@@ -80,7 +80,7 @@ test("restartClaudeConfirm: 새 대화로 시작·유지되는 것·바쁨·원�
 test("restartClaudeLine #206: 계정 폴더가 있으면 CLAUDE_CONFIG_DIR를 따옴표로 감싸 claude 앞에 붙이고, 없거나 쓸 수 없으면 그냥 claude", () => {
   const d = "/Users/me/.claude-accounts/work";
   assert.equal(I.restartClaudeLine({ cwd: "/work/app", dir: d }), "cd '/work/app' && CLAUDE_CONFIG_DIR='/Users/me/.claude-accounts/work' claude --model claude-sonnet-5-5 --effort medium");
-  assert.equal(I.restartClaudeLine({ cwd: "/work/app", remote: true, dir: d }), "cd '/work/app' && CLAUDE_CONFIG_DIR='/Users/me/.claude-accounts/work' claude --model claude-sonnet-5-5 --effort medium --remote-control PO");
+  assert.equal(I.restartClaudeLine({ cwd: "/work/app", remote: true, dir: d }), "cd '/work/app' && CLAUDE_CONFIG_DIR='/Users/me/.claude-accounts/work' claude --model claude-sonnet-5-5 --effort medium --remote-control '코디네이터 · app'");
   assert.equal(I.restartClaudeLine({ cwd: "/work/app", dir: "/Users/it's me/.claude-accounts/a" }), "cd '/work/app' && CLAUDE_CONFIG_DIR='/Users/it'\\''s me/.claude-accounts/a' claude --model claude-sonnet-5-5 --effort medium", "quote escaped like cwd");
   for (const bad of [null, "", "rel/dir", "/a\nb", 5]) assert.equal(I.restartClaudeLine({ cwd: "/work/app", dir: bad }), "cd '/work/app' && claude --model claude-sonnet-5-5 --effort medium", String(bad));
   assert.equal(I.restartClaudeLine({ cwd: "", dir: d }), "", "no folder: no line, even with an account");
@@ -120,12 +120,12 @@ test("restartClaudeLine #294: the mediator model and effort flags come before --
   const { MEDIATOR_CLAUDE } = await import("../mods/inbox/newspace.js");
   assert.deepEqual(MEDIATOR_CLAUDE, { model: I.MEDIATOR_MODEL, effort: I.MEDIATOR_EFFORT });
   assert.match(MAIN, /const MEDIATOR_MODEL = "claude-sonnet-5-5", MEDIATOR_EFFORT = "medium";/);
-  assert.equal(I.restartClaudeLine({ cwd: "/w", remote: true }), "cd '/w' && claude --model claude-sonnet-5-5 --effort medium --remote-control PO");
+  assert.equal(I.restartClaudeLine({ cwd: "/w", remote: true }), "cd '/w' && claude --model claude-sonnet-5-5 --effort medium --remote-control '코디네이터 · w'");
 });
 
-test("restartClaudeLine: cd + claude(새 대화), --remote-control PO는 마지막, 따옴표·공백 경로는 안전하게 감싼다", () => {
+test("restartClaudeLine: cd + claude(새 대화), --remote-control은 마지막, 따옴표·공백 경로는 안전하게 감싼다", () => {
   assert.equal(I.restartClaudeLine({ cwd: "/work/app" }), "cd '/work/app' && claude --model claude-sonnet-5-5 --effort medium");
-  assert.equal(I.restartClaudeLine({ cwd: "/work/app", remote: true }), "cd '/work/app' && claude --model claude-sonnet-5-5 --effort medium --remote-control PO");
+  assert.equal(I.restartClaudeLine({ cwd: "/work/app", remote: true }), "cd '/work/app' && claude --model claude-sonnet-5-5 --effort medium --remote-control '코디네이터 · app'");
   assert.equal(I.restartClaudeLine({ cwd: "/work/my app" }), "cd '/work/my app' && claude --model claude-sonnet-5-5 --effort medium", "space");
   assert.equal(I.restartClaudeLine({ cwd: "/work/it's" }), "cd '/work/it'\\''s' && claude --model claude-sonnet-5-5 --effort medium", "single quote");
   assert.equal(I.restartClaudeLine({ cwd: "/w/$(rm -rf x);`y`" }), "cd '/w/$(rm -rf x);`y`' && claude --model claude-sonnet-5-5 --effort medium", "metacharacters stay inside the quotes");

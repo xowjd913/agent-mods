@@ -187,8 +187,8 @@ const RULE_FIELDS = [
   { id: "agent.strip", label: "이름 접두어 패턴", hint: "정규식. 워커 이름에서 잘라내 보여 줍니다(예: ^dev-)" },
   { id: "hub.role", label: "코디네이터 role 값", hint: "채널의 코디네이터 터미널을 찾는 role 값(기본 po). 규칙 없음에서는 비웁니다" },
   { id: "hub.id", label: "코디네이터 id 패턴", hint: "정규식. 채널 하나의 코디네이터를 가리키는 id 모양입니다" },
-  { id: "arrangeScript", label: "배치 스크립트", hint: "옛 PO 방식(/PO legacy)에서 워커 칸을 다시 앉히는 스크립트 경로. 비우면 꺼집니다" },
-  { id: "prompts.mediator", label: "코디네이터 규칙", hint: "새 코디네이터에게 줄 규칙: /명령(예: /PO) 또는 규칙 파일 경로. 비우면 자동(내 /PO가 있으면 그것, 없으면 기본 규칙)" },
+  { id: "arrangeScript", label: "배치 스크립트", hint: "옛 중재자 방식에서 워커 칸을 다시 앉히는 스크립트 경로. 비우면 꺼집니다" },
+  { id: "prompts.mediator", label: "코디네이터 규칙", hint: "새 코디네이터에게 줄 규칙: /명령(예: /coordinator) 또는 규칙 파일 경로. 비우면 자동(내 규칙 명령이 있으면 그것, 없으면 기본 규칙)" },
   { id: "prompts.leader", label: "워커 규칙", hint: "새 워커에게 줄 규칙 파일 경로. 비우면 자동(내 워커 스킬이 있으면 그것, 없으면 기본 규칙)" },
 ];
 const RULE_PRESETS = [

@@ -47,14 +47,28 @@ test("mediatorPlan: a live PO terminal of this channel is continued (a retry), n
   assert.equal(I.mediatorPlan({ ch: c, channels: [c], terms: [term("t8", "x", { role: "leader", po: "mixed-id", channel: "Mixed Id" })] }).reuse, "");
 });
 
-test("mediatorName: po-<id> within 32 chars of a-z0-9-_, numbered while a live terminal has it", () => {
-  assert.equal(I.mediatorName("ch-abc123", []), "po-ch-abc123");
+test("mediatorName: coord-<channel name, else id> within 32 chars of a-z0-9-_, numbered while a live terminal has it", () => {
+  assert.equal(I.mediatorName("ch-abc123", []), "coord-ch-abc123");
   const long = I.mediatorName("a".repeat(40), []);
   assert.equal(long.length, 32);
   assert.ok(/^[a-z0-9_-]{1,32}$/.test(long));
-  assert.equal(I.mediatorName("room", [{ name: "po-room" }]), "po-room-2");
+  assert.equal(I.mediatorName("room", [{ name: "coord-room" }]), "coord-room-2");
   const n2 = I.mediatorName("a".repeat(40), [{ name: long }]);
   assert.ok(n2.length <= 32 && n2 !== long && /-2$/.test(n2));
+});
+
+test("mediatorName: a channel name with a-z0-9 words names the session; a Korean-only name falls back to the id; no po- prefix", () => {
+  assert.equal(I.mediatorName("ch-abc", [], "Herdr Mods"), "coord-herdr-mods");
+  assert.equal(I.mediatorName("ch-abc", [], "작업"), "coord-ch-abc");
+  assert.ok(!/^po-/.test(I.mediatorName("ch-abc", [], "")));
+});
+
+test("#402: the Remote Control name and the new session's tab/argv carry no PO wording", async () => {
+  assert.ok(!/\bPO\b/.test(I.rcName("/a/my repo")) && !/\bPO\b/.test(I.rcName("")));
+  assert.ok(!/\bPO\b/.test(I.remoteCmd("/a/b")));
+  const { newSpaceArgs } = await import("../mods/inbox/newspace.js");
+  const a = newSpaceArgs({ code: 0, stdout: "/x/repo\n" });
+  assert.ok(!/\bPO\b/.test(a.tab + a.argv.join(" ")));
 });
 
 test("mediatorRunArgs: a shell with no argv, kept, no parent, labelled as the channel's mediator", () => {
