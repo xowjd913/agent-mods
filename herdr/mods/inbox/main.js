@@ -9589,9 +9589,11 @@ export default class Inbox extends View {
   }
   // One run command from the row or its menu; a failure is said in the status line and logged.
   agRun(cmd, args, fail, c) {
+    let ok = true;
     try { run(cmd, args); }
-    catch (e) { const msg = cutHead(String(e?.message ?? e), 120); this.diag(`agent tree: ${cmd} failed: ${msg}`); this.say(`${fail}: ${msg}`, true); }
+    catch (e) { ok = false; const msg = cutHead(String(e?.message ?? e), 120); this.diag(`agent tree: ${cmd} failed: ${msg}`); this.say(`${fail}: ${msg}`, true); }
     c.notify();
+    return ok;
   }
   openAgMenu(r, c) {
     this.agMenu = { address: r.address };
@@ -9617,21 +9619,24 @@ export default class Inbox extends View {
       .children(items.map((it) => div().id(`ag-menu-${it.id}`).h(fz(28)).px(8).gap(8).rounded(6).flex().items_center().cursor_pointer().text_size(fz(12)).text_color(it.danger ? t.blocked : t.foreground)
         .on_mouse_down("left", stop).hover((s) => s.bg(t.hover)).on_click((_e, c) => { if (!it.keep) this.agMenu = null; it.act(c); }).child(it.label)));
   }
-  // 닫기 asks once inside the menu; a working or waiting agent gets a warning. 닫기 = terminal.kill, and the row leaves the list at once.
   agCloseView(t, r) {
-    const busy = r.status === "working" || r.status === "blocked";
+    const rows = this.agRows(), at = rows.findIndex((x) => x.address === r.address);
+    const leads = at >= 0 && rows[at + 1]?.depth > r.depth;
+    const warn = r.hub ? "중재자입니다. 닫으면 이 채널의 에이전트 대화가 끊깁니다."
+      : leads ? "아래 서브에이전트를 거느린 리더입니다. 닫으면 팀 작업이 끊깁니다."
+      : r.status === "working" ? "지금 작업 중입니다. 닫으면 하던 일이 끊깁니다."
+      : r.status === "blocked" ? "답을 기다리는 중입니다. 닫으면 대기 중인 일이 끊깁니다." : "";
     return v_flex().id(`ag-menu-${r.address}`).flex_none().mx(6).p(8).gap(6).rounded(8).bg(t.popover ?? t.raised).border(1).border_color(t.border).shadow_md()
       .on_mouse_down("left", stop).on_mouse_down_out((_e, c) => this.closeAgMenu(c, r.address))
       .child(div().id("ag-close-ask").min_w(0).text_size(fz(11.5)).text_color(t.foreground).child(`"${r.label}" 에이전트를 닫을까요?`))
-      .when(busy, (el) => el.child(div().id("ag-close-warn").min_w(0).text_size(fz(11)).text_color(t.blocked).child(r.status === "working" ? "지금 작업 중입니다. 닫으면 하던 일이 끊깁니다." : "답을 기다리는 중입니다. 닫으면 대기 중인 일이 끊깁니다.")))
+      .when(Boolean(warn), (el) => el.child(div().id("ag-close-warn").min_w(0).text_size(fz(11)).text_color(t.blocked).child(warn)))
       .child(h_flex().gap(6).justify_end()
         .child(this.button(t, "ag-close-no", "취소", (c) => this.closeAgMenu(c, r.address)))
         .child(this.button(t, "ag-close-yes", "닫기", (c) => this.agClose(r, c), { primary: true, danger: true })));
   }
   agClose(r, c) {
     this.agMenu = null;
-    this.agRun("terminal.kill", { terminal: r.address }, "에이전트를 닫지 못했습니다", c);
-    this.agCache = this.agRows().filter((x) => x.address !== r.address);
+    if (this.agRun("terminal.kill", { terminal: r.address }, "에이전트를 닫지 못했습니다", c)) this.agCache = this.agRows().filter((x) => x.address !== r.address);
   }
   // The head line of the Agents panel and the Inbox view.
   navHead(t, title, sub) {
