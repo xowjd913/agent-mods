@@ -6,7 +6,7 @@
 // `규칙` 칸(#126)은 리더·중재자 규칙 / 규칙 없음 중 하나를 고르고 이름 규칙 몇 가지를 고친다. 쓰기는 모두 같은 폴더의 rules.cjs(node)가 하고
 // (프로필 파일을 inbox의 loadProfile로 검사한 뒤 백업하고 한 번에 바꾼다), 이 창은 herdr `exec`로 부르기만 한다.
 // `리소스 모니터` 칸(#214)은 상태 줄 resource-monitor의 갱신 간격(5·10·30·60초, 기본 10초)을 공유 값(settings.resourceRefreshSec)에 올린다.
-// 설치·제거는 `모드` 칸에서 한다.
+// 설치·제거는 `모드` 칸에서 한다. `갱신` 칸은 같은 폴더의 update.cjs를 떼어 놓고(detached) 돌려 규칙·모드·폰 앱·코디네이터를 한 번에 최신으로 맞춘다.
 // `모드` 칸은 설치기(install.sh, Windows는 install.ps1)를 herdr `exec`로 돌려 설치·제거한다(기본 모드는 제거하지 않는다).
 // 원격 설치기는 임시 파일로 받아 돌리고, 기록된 브랜치를 못 받으면 main에서 돌린다(#238). HEAD는 저장소 기본 브랜치다(#372). 다른 모드가 쓰는 모드는 쓰는 모드까지 함께 지운다.
 import { View, div, svg } from "gpui-kit";
@@ -17,7 +17,7 @@ import { theme, props, openOverlay, closeOverlay, setShared, appHome, readTextFi
 // 설정 창의 모양. tabs-mine/main.js와 settings/main.js에 이 블록을 그대로 복사해 둔다(모드끼리 파일을 불러올 수 없다. 테스트가 둘이 같은지 본다).
 // 칸을 바꾸면 SETTINGS_BODY와 settings/main.js의 SECTIONS를 함께 고친다.
 const SETTINGS_SHARED = "settings.section"; // 마지막으로 본 칸. 버튼으로 다시 열면 그 칸으로 연다
-const SETTINGS_BODY = { accounts: { mod: "gh-accounts" }, mods: { mod: "settings", props: { part: "mods" } }, rules: { mod: "settings", props: { part: "rules" } }, fontsize: { mod: "settings", props: { part: "fontsize" } }, resources: { mod: "settings", props: { part: "resources" } } };
+const SETTINGS_BODY = { accounts: { mod: "gh-accounts" }, update: { mod: "settings", props: { part: "update" } }, mods: { mod: "settings", props: { part: "mods" } }, rules: { mod: "settings", props: { part: "rules" } }, fontsize: { mod: "settings", props: { part: "fontsize" } }, resources: { mod: "settings", props: { part: "resources" } } };
 const settingsWindow = (section) => {
   const id = SETTINGS_BODY[section] ? section : "accounts"; // 옛 이름(github)이 기억돼 있어도 계정 칸으로 간다
   return { kind: "window", key: "settings", width: 900, height: 720, layout: { id: "settings", type: "column", children: [
@@ -40,8 +40,9 @@ const INSET_R = 24;
 // 칸 목록. soon은 아직 없는 칸(켜지 않는다), issue는 그 칸이 기다리는 이슈다.
 const SECTIONS = [
   { id: "accounts", label: "계정", hint: "GitHub 계정(저장소별)과 Claude 계정" },
+  { id: "update", label: "갱신", hint: "규칙·스킬·훅, 모드, 폰 앱, 코디네이터를 버튼 하나로 최신으로" },
   { id: "mods", label: "모드", hint: "설치된 모드를 설치·제거" },
-  { id: "rules", label: "규칙", hint: "리더·중재자 이름 규칙 고르기" },
+  { id: "rules", label: "규칙", hint: "워커·코디네이터 이름 규칙 고르기" },
   { id: "fontsize", label: "대화 글자 크기", hint: "대화 글자를 Herdr 크기에 맞추거나 따로 정하기" },
   { id: "resources", label: "리소스 모니터", hint: "아래 상태 줄 CPU·메모리 표시의 갱신 간격" },
 ];
@@ -49,7 +50,7 @@ const SECTIONS = [
 // install.cjs의 MODS와 같은 이름·설명·기본 여부(테스트가 install.cjs와 같은지 본다). 모드 폴더에서는 install.cjs를 읽을 수 없어 적어 둔다.
 const MODS = [
   { name: "tabs-mine", desc: "탭 줄. 오른쪽 패널 버튼과 설정 버튼을 더하고 예약 실행을 맡는다", core: true },
-  { name: "settings", desc: "설정 창: 계정·규칙·글자 크기·설치된 모드", core: true },
+  { name: "settings", desc: "설정 창: 계정·갱신·규칙·글자 크기·설치된 모드", core: true },
   { name: "gh-accounts", desc: "계정 패널: 스페이스·저장소마다 쓸 GitHub 계정과 Claude 계정 고르기 (설정 창 계정 칸)", core: true },
   { name: "work", desc: "Work 패널: 누가 무엇을 하고 있나", core: true },
   { name: "prs", desc: "PRs 패널: 무엇을 손봐야 하나", core: true },
@@ -58,10 +59,10 @@ const MODS = [
   { name: "usage-status", desc: "아래 상태 줄에 Claude 사용률을 보여 준다" },
   { name: "resource-monitor", desc: "아래 상태 줄 오른쪽에 Herdr와 모든 터미널의 CPU·메모리 합계를 보여 준다(누르면 프로젝트별 AI 세션)" },
   { name: "agent-groups", desc: "왼쪽 사이드바 에이전트 목록을 작업별로 묶는다" },
-  { name: "leader-tabs", desc: "칸 머리줄에 리더 탭을 보여 준다" },
+  { name: "leader-tabs", desc: "칸 머리줄에 워커 탭을 보여 준다" },
   { name: "path-menu", desc: "터미널 경로를 Cmd·Ctrl+클릭하면 폴더 열기·파일 열기·경로 복사 메뉴를 띄운다" },
-  { name: "inbox", desc: "대화 패널: 리더 보고를 스레드로 보고 리더에게 바로 답한다" },
-  { name: "memo", desc: "메모 패널: 폴더 안의 .md 파일로 메모를 쓰고, 눌러서 중재자에게 보낸다" },
+  { name: "inbox", desc: "대화 패널: 워커 보고를 스레드로 보고 워커에게 바로 답한다" },
+  { name: "memo", desc: "메모 패널: 폴더 안의 .md 파일로 메모를 쓰고, 눌러서 코디네이터에게 보낸다" },
 ];
 // install.cjs의 MODS[이름].deps 중 비어 있지 않은 것(테스트가 install.cjs와 같은지 본다). 설치기는 남는 모드가 지우려는 모드를 쓰면 아무것도 지우지 않으므로, 누르기 전에 미리 알린다.
 const DEPS = {
@@ -176,27 +177,29 @@ const busyNow = () => {
   return null;
 };
 const setBusy = (v) => { try { setShared(BUSY_KEY, v); } catch {} };
-const BUSY_VERB = { remove: "제거", save: "저장", reset: "되돌리기" }; // 그 밖의 action(add)은 설치다
+const BUSY_VERB = { remove: "제거", save: "저장", reset: "되돌리기", update: "갱신" }; // 그 밖의 action(add)은 설치다
 const busyText = (b) => `${b.name} ${BUSY_VERB[b.action] ?? "설치"} 중이라 기다립니다`;
 // 규칙 칸: 프로필 파일의 키 중 이 창이 고치는 것(rules.cjs FIELDS와 같은 id). 테스트가 둘이 같은지 본다.
 const RULE_FIELDS = [
-  { id: "agent.name", label: "리더 이름 패턴", hint: "정규식. 이 이름의 터미널을 결과를 보고하는 리더로 봅니다" },
-  { id: "agent.role", label: "리더 role 값", hint: "터미널 role 라벨이 이 값이면 리더로 봅니다" },
-  { id: "agent.titlePrefix", label: "제목 접두어", hint: "탭·카드 제목 앞에서 잘라내는 글자(예: 리더 · )" },
-  { id: "agent.strip", label: "이름 접두어 패턴", hint: "정규식. 리더 이름에서 잘라내 보여 줍니다(예: ^lead-)" },
-  { id: "hub.role", label: "중재자 role 값", hint: "채널의 중재자 터미널을 찾는 role 값(기본 po). 규칙 없음에서는 비웁니다" },
-  { id: "hub.id", label: "중재자 id 패턴", hint: "정규식. 채널 하나의 중재자를 가리키는 id 모양입니다" },
-  { id: "arrangeScript", label: "배치 스크립트", hint: "옛 PO 방식(/PO legacy)에서 리더 칸을 다시 앉히는 스크립트 경로. 비우면 꺼집니다" },
-  { id: "prompts.mediator", label: "중재자 규칙", hint: "새 중재자에게 줄 규칙: /명령(예: /PO) 또는 규칙 파일 경로. 비우면 자동(내 /PO가 있으면 그것, 없으면 기본 규칙)" },
-  { id: "prompts.leader", label: "리더 규칙", hint: "새 리더에게 줄 규칙 파일 경로. 비우면 자동(내 리더 스킬이 있으면 그것, 없으면 기본 규칙)" },
+  { id: "agent.name", label: "워커 이름 패턴", hint: "정규식. 이 이름의 터미널을 결과를 보고하는 워커로 봅니다" },
+  { id: "agent.role", label: "워커 role 값", hint: "터미널 role 라벨이 이 값이면 워커로 봅니다" },
+  { id: "agent.titlePrefix", label: "제목 접두어", hint: "탭·카드 제목 앞에서 잘라내는 글자(예: 개발 · )" },
+  { id: "agent.strip", label: "이름 접두어 패턴", hint: "정규식. 워커 이름에서 잘라내 보여 줍니다(예: ^dev-)" },
+  { id: "hub.role", label: "코디네이터 role 값", hint: "채널의 코디네이터 터미널을 찾는 role 값(기본 po). 규칙 없음에서는 비웁니다" },
+  { id: "hub.id", label: "코디네이터 id 패턴", hint: "정규식. 채널 하나의 코디네이터를 가리키는 id 모양입니다" },
+  { id: "arrangeScript", label: "배치 스크립트", hint: "옛 PO 방식(/PO legacy)에서 워커 칸을 다시 앉히는 스크립트 경로. 비우면 꺼집니다" },
+  { id: "prompts.mediator", label: "코디네이터 규칙", hint: "새 코디네이터에게 줄 규칙: /명령(예: /PO) 또는 규칙 파일 경로. 비우면 자동(내 /PO가 있으면 그것, 없으면 기본 규칙)" },
+  { id: "prompts.leader", label: "워커 규칙", hint: "새 워커에게 줄 규칙 파일 경로. 비우면 자동(내 워커 스킬이 있으면 그것, 없으면 기본 규칙)" },
 ];
 const RULE_PRESETS = [
   { id: "none", label: "규칙 없음", hint: "이름 규칙을 쓰지 않습니다. 부모 링크와 wait 라벨만으로 보여 줍니다" },
-  { id: "po", label: "리더·중재자 규칙", hint: "lead-* 리더와 role=po 중재자라는 이름 규칙" },
+  { id: "po", label: "리더·중재자 규칙", hint: "lead-* 리더와 role=po 중재자라는 이름 규칙(옛 방식)" },
+  { id: "coordinator", label: "코디네이터 규칙", hint: "저장소마다 role=coordinator 코디네이터 하나와 role=worker인 dev-* 워커라는 이름 규칙(/coordinator 스킬)" },
 ];
 const RULE_WHY = {
   file: "프로필 파일의 preset 값입니다",
   "file-default": "프로필 파일에 preset이 없어 리더·중재자 규칙으로 봅니다",
+  skill: "프로필 파일이 없고 /coordinator 스킬이 있어 코디네이터 규칙으로 봅니다",
   script: "프로필 파일이 없고 팀 스크립트(herdr-team.sh)가 있어 리더·중재자 규칙으로 봅니다",
   builtin: "프로필 파일과 팀 스크립트(herdr-team.sh)가 없어 기본 제공 리더·중재자 규칙으로 봅니다",
 };
@@ -215,7 +218,20 @@ const REFRESH_KEY = "settings.resourceRefreshSec";
 const REFRESH_CHOICES = [5, 10, 30, 60];
 const REFRESH_DEFAULT = 10;
 const refreshSec = (v) => (REFRESH_CHOICES.includes(v) ? v : REFRESH_DEFAULT);
-const FONT_SAMPLE = "리더 보고를 채팅처럼 봅니다 · Aa 가나다 0123";
+// 갱신 칸. update.cjs가 상태 파일과 로그를 쓰고, 이 창은 도는 동안 1초마다 읽기만 한다.
+const UPDATE_DIR = "data/settings";
+const UPDATE_POLL_MS = 1000;
+const UPDATE_STALE_MS = 30000; // update.cjs STALE_MS: 이보다 오래 소식이 없으면 멈춘 것으로 본다
+const UPDATE_LOG_LINES = 40;
+const UPDATE_FIELDS = [
+  { id: "playbookDir", label: "규칙 저장소 폴더", hint: "agent-playbook 로컬 checkout. main을 받아 setup.sh를 돌립니다(main이 아니거나 고친 파일이 있으면 건드리지 않습니다)" },
+  { id: "modsRepo", label: "모드 저장소 폴더", hint: "agent-mods 로컬 checkout. 이 폴더는 바꾸지 않고 브랜치만 받아 옵니다" },
+  { id: "branch", label: "모드 브랜치", hint: "설치할 브랜치(예: develop, feature/usage-panel)" },
+  { id: "worktree", label: "설치 워크트리", hint: "설치 전용 워크트리. 없으면 만들고, 이 폴더의 herdr/install.sh --add inbox 를 돌립니다" },
+];
+const UPDATE_MARK = { done: "✓", fail: "✕", run: "…", ask: "?", skip: "–", user: "!", todo: "·" };
+const updateRunning = (st, now = Date.now()) => st?.run?.phase === "running" && now - Number(st.run.beat ?? 0) < UPDATE_STALE_MS;
+const FONT_SAMPLE = "워커 보고를 채팅처럼 봅니다 · Aa 가나다 0123";
 const NAMES_SHARED = "inbox.names"; // 모드들이 따르는 이름 규칙(NAMES 블록의 공유 값). 저장하면 여기에 바로 올려 열린 패널이 다음 갱신에 따른다
 const lastLine = (r) => [...String(r.stderr || "").split("\n"), ...String(r.stdout || "").split("\n")].map((l) => l.trim()).filter((l) => l && !l.startsWith("[installer]")).pop() ?? "";
 // 설치기 결과를 한 줄로. 까닭 순서: 내려받기 실패 → 다른 모드가 써서 막힘 → 끝났는데 모드가 남음 → 성공 → 그 밖의 실패.
@@ -266,6 +282,15 @@ export default class Settings extends View {
       this.loadRules(cx);
     }
     if (this.part === "mods" || this.part === "resources") this.load(cx);
+    if (this.part === "update") {
+      this.up = null; // update.cjs show의 답(읽기 전 null)
+      this.upNote = null; // { ok, text }
+      this.upLog = "";
+      this.upInputs = {};
+      for (const f of UPDATE_FIELDS) this.upInputs[f.id] = this.input(f.id);
+      this.loadUpdate(cx, true);
+      cx.timer.every(UPDATE_POLL_MS, (cx) => this.pollUpdate(cx));
+    }
     if (this.part === "fontsize") { // Herdr 글자 크기는 바뀜 알림이 없어 몇 초마다 다시 읽고, 달라졌을 때만 다시 그린다
       this.herdrPx = this.herdrFont();
       cx.timer.every(2000, (cx) => { const n = this.herdrFont(); if (n !== this.herdrPx) { this.herdrPx = n; cx.notify(); } });
@@ -495,7 +520,7 @@ export default class Settings extends View {
     this.runRules(["set", encodeURIComponent(JSON.stringify({ preset: this.preset, fields }))]).then((s) => {
       this.applyRules(s, cx, s.saved === true);
       this.rulesNote = s.saved
-        ? { ok: true, text: `저장했습니다(이전 파일은 ${s.file}.bak). 이미 도는 Work·PRs·리더 탭·에이전트 묶음 같은 패널은 다음 새로고침에 새 규칙을 따릅니다. 바뀌지 않는 패널이 있으면 Herdr를 다시 시작하세요. 리더 보고 훅은 다음 실행부터 새 규칙을 읽습니다.` }
+        ? { ok: true, text: `저장했습니다(이전 파일은 ${s.file}.bak). 이미 도는 Work·PRs·워커 탭·에이전트 묶음 같은 패널은 다음 새로고침에 새 규칙을 따릅니다. 바뀌지 않는 패널이 있으면 Herdr를 다시 시작하세요. 워커 보고 훅은 다음 실행부터 새 규칙을 읽습니다.` }
         : { ok: false, text: `저장하지 못했습니다(파일은 그대로입니다): ${String(s.error ?? "").slice(0, 200)}` };
     }).finally(() => { this.rulesRunning = false; setBusy(null); cx.notify(); });
   }
@@ -535,13 +560,13 @@ export default class Settings extends View {
       .child(div().id("rules-refresh").p(3).rounded(5).text_color(t.dim).hover((s) => s.bg(t.hover).text_color(t.foreground)).on_mouse_down("left", stop)
         .on_click((_e, cx) => { this.rules = null; this.loadRules(cx); cx.notify(); }).tooltip("새로고침").child(div().text_size(14).child("↻")));
     const intro = div().pl(14).pr(INSET_R).pb(8).text_size(12).text_color(t.dim)
-      .child("리더 보고와 중재자를 알아보는 이름 규칙입니다. 이 규칙을 쓰지 않는 사람은 \"규칙 없음\"으로 두고, 자기 규칙이 있으면 아래에서 맞추세요. 프로필 파일(profile.json)에 저장합니다.");
+      .child("워커 보고와 코디네이터를 알아보는 이름 규칙입니다. 이 규칙을 쓰지 않는 사람은 \"규칙 없음\"으로 두고, 자기 규칙이 있으면 아래에서 맞추세요. 프로필 파일(profile.json)에 저장합니다.");
     if (!r) {
       return v_flex().size_full().min_h(0).bg(t.chrome).text_size(13).child(head).child(intro)
         .child(div().pl(14).pr(INSET_R).text_size(12).text_color(this.rulesNote ? t.blocked : t.muted).child(this.rulesNote?.text ?? "프로필을 읽는 중…"));
     }
     const status = v_flex().id("rules-status").ml(14).mr(INSET_R).mb(8).px(10).py(8).gap(3).rounded(6).bg(t.chrome).border_1().border_color(t.border)
-      .child(div().text_size(12).text_color(t.foreground).child(r.broken ? "프로필 파일을 읽을 수 없습니다" : `지금 쓰는 규칙: ${r.preset === "none" ? "규칙 없음" : "리더·중재자 규칙"}`))
+      .child(div().text_size(12).text_color(t.foreground).child(r.broken ? "프로필 파일을 읽을 수 없습니다" : `지금 쓰는 규칙: ${RULE_PRESETS.find((p) => p.id === r.preset)?.label ?? "리더·중재자 규칙"}`))
       .child(div().text_size(11).text_color(t.muted).child(`프로필 파일: ${r.file}${r.source === "env" ? " (HERDR_INBOX_PROFILE)" : ""} · ${r.exists ? "있음" : "없음"}${r.backup ? " · 백업(.bak) 있음" : ""}`))
       .when(Boolean(r.why) && !r.broken, (el) => el.child(div().text_size(11).text_color(t.muted).child(`이유: ${RULE_WHY[r.why] ?? r.why}`)))
       .when(Boolean(r.error), (el) => el.child(div().text_size(11).text_color(t.blocked).child(r.error)));
@@ -605,7 +630,7 @@ export default class Settings extends View {
     };
     const head = h_flex().h(38).px(14).flex_none().items_center().child(div().text_size(15).font_semibold().text_color(t.foreground).child("대화 글자 크기"));
     const intro = div().pl(14).pr(INSET_R).pb(8).text_size(12).text_color(t.dim)
-      .child("대화(리더 결과 보고 패널)의 글자 크기입니다. 기본은 Herdr 글자 크기를 따라가고, 따로 정하면 Herdr 글자 크기와 상관없이 그 크기로 보입니다.");
+      .child("대화(워커 결과 보고 패널)의 글자 크기입니다. 기본은 Herdr 글자 크기를 따라가고, 따로 정하면 Herdr 글자 크기와 상관없이 그 크기로 보입니다.");
     const status = v_flex().id("font-status").ml(14).mr(INSET_R).mb(8).px(10).py(8).gap(3).rounded(6).bg(t.chrome).border_1().border_color(t.border)
       .child(div().text_size(12).text_color(t.foreground).child(`대화 글자 크기: ${px}px (${over === null ? "Herdr 글자 크기를 따르는 중" : "직접 정한 크기"})`))
       .child(div().text_size(11).text_color(t.muted).child(`지금 Herdr 글자 크기: ${herdr === null ? "알 수 없음" : `${herdr}px`}`));
@@ -651,6 +676,137 @@ export default class Settings extends View {
     return v_flex().size_full().min_h(0).bg(t.chrome).text_size(13).child(head).child(intro).child(status).child(pills).child(note);
   }
 
+  // ---- 갱신 칸 ----
+  async runUpdate(args) {
+    const home = String(appHome() ?? "");
+    try {
+      const r = await exec("node", [`${home}/mods/settings/update.cjs`, ...args, "--home", home], { timeout: 60000 });
+      const out = JSON.parse(String(r?.stdout ?? "").trim().split("\n").pop());
+      if (out && typeof out === "object") return out;
+    } catch (e) { return { ok: false, error: `갱신 도우미(update.cjs)를 돌리지 못했습니다(node와 settings 모드 설치를 확인하세요): ${String(e?.message ?? e).slice(0, 120)}` }; }
+    return { ok: false, error: "갱신 도우미가 알아볼 수 없는 답을 냈습니다" };
+  }
+
+  applyUpdate(out, fresh) {
+    if (!out || out.ok === false && !out.config) { this.upNote = { ok: false, text: out?.error ?? "읽지 못했습니다" }; return; }
+    this.up = out;
+    if (fresh) for (const f of UPDATE_FIELDS) { try { this.upInputs[f.id]?.set_value(String(out.saved?.[f.id] ?? out.config?.[f.id] ?? "")); } catch {} }
+  }
+
+  loadUpdate(cx, fresh = false) {
+    this.runUpdate(["show"]).then((out) => { this.applyUpdate(out, fresh); return this.readUpdateLog(); }).finally(() => cx.notify());
+  }
+
+  async readUpdateLog() {
+    try { this.upLog = String((await readTextFile(`${String(appHome() ?? "")}/${UPDATE_DIR}/update.log`)) ?? ""); } catch {}
+  }
+
+  // 도는 동안(또는 막 시작한 뒤) 상태 파일과 로그를 읽는다. 쉬는 동안에는 아무것도 읽지 않는다.
+  pollUpdate(cx) {
+    const st = this.up?.state;
+    if (!this.upWatch && !updateRunning(st)) return;
+    const home = String(appHome() ?? "");
+    Promise.all([readTextFile(`${home}/${UPDATE_DIR}/update-state.json`).catch(() => null), this.readUpdateLog()]).then(([text]) => {
+      let next = null;
+      try { next = JSON.parse(String(text ?? "")); } catch {}
+      if (next && this.up) this.up = { ...this.up, state: next };
+      const run = updateRunning(next);
+      if (run) this.upWatch = 0;
+      else if (this.upWatch && Date.now() - this.upWatch < 10000) { cx.notify(); return; } // start가 상태를 쓰기 전
+      else {
+        this.upWatch = 0;
+        setBusy(null);
+        if (next?.run?.phase === "done") this.upNote = { ok: true, text: next.steps?.some((x) => x.state === "user") ? "끝났습니다. 모드를 새로 설치했으니 Herdr를 다시 시작하세요." : "끝났습니다." };
+        else if (next?.run?.phase === "fail") this.upNote = { ok: false, text: "끝났지만 실패한 단계가 있습니다. 아래 단계와 로그를 보세요." };
+        else if (next?.run?.phase === "ask") this.upNote = null;
+      }
+      cx.notify();
+    });
+  }
+
+  startUpdate(cx, flags = []) {
+    if (busyNow() || updateRunning(this.up?.state)) return;
+    this.upNote = null;
+    this.upWatch = Date.now();
+    setBusy({ name: "규칙·모드", action: "update", at: Date.now() });
+    cx.notify();
+    this.runUpdate(["start", ...flags]).then((out) => {
+      if (out.ok === false) { this.upWatch = 0; setBusy(null); this.upNote = { ok: false, text: out.error }; }
+    }).finally(() => cx.notify());
+  }
+
+  skipRestart(cx) {
+    this.runUpdate(["skip"]).then((out) => {
+      if (out.ok === false) this.upNote = { ok: false, text: out.error };
+      else if (this.up && out.state) this.up = { ...this.up, state: out.state };
+    }).finally(() => cx.notify());
+  }
+
+  saveUpdateConfig(cx) {
+    const patch = {};
+    for (const f of UPDATE_FIELDS) patch[f.id] = String(this.upInputs[f.id]?.value?.() ?? "").trim();
+    this.runUpdate(["config", encodeURIComponent(JSON.stringify(patch))]).then((out) => {
+      this.applyUpdate(out, out.saved === true);
+      this.upNote = out.saved ? { ok: true, text: "저장했습니다. 비운 칸은 기본값을 씁니다." } : { ok: false, text: `저장하지 못했습니다: ${String(out.error ?? "").slice(0, 160)}` };
+    }).finally(() => cx.notify());
+  }
+
+  updateBody(t) {
+    const up = this.up;
+    const st = up?.state;
+    const running = updateRunning(st) || Boolean(this.upWatch);
+    const ask = st?.run?.phase === "ask" ? st.ask : null;
+    const locked = running || Boolean(busyNow() && !running);
+    const btn = (id, label, fn, tone, off = locked) => {
+      const el = div().id(id).flex_none().h(24).px(10).rounded(5).flex().items_center().text_size(12)
+        .bg(tone === "danger" ? t.blocked : tone === "primary" ? t.accent : t.raised).text_color(tone ? t.foreground : t.muted).on_mouse_down("left", stop);
+      if (off) return el.opacity(0.5).child(label);
+      return el.cursor_pointer().hover((x) => x.bg(t.hover).text_color(t.foreground)).on_click((_e, cx) => fn(cx)).child(label);
+    };
+    const head = h_flex().h(38).px(14).flex_none().items_center().gap(8)
+      .child(div().text_size(15).font_semibold().text_color(t.foreground).child("갱신"))
+      .child(div().id("update-refresh").p(3).rounded(5).text_color(t.dim).hover((s) => s.bg(t.hover).text_color(t.foreground)).on_mouse_down("left", stop)
+        .on_click((_e, cx) => { this.loadUpdate(cx, true); cx.notify(); }).tooltip("새로고침").child(div().text_size(14).child("↻")));
+    const intro = div().pl(14).pr(INSET_R).pb(8).text_size(12).text_color(t.dim)
+      .child("규칙 저장소를 main으로 받아 setup.sh(전역 규칙·스킬·훅)를 돌리고, 모드를 정한 브랜치로 설치하고, 폰 앱(relay)·bridge가 바뀌었으면 다시 배포하고, 규칙이 바뀌었으면 도는 코디네이터를 다시 시작(/exit → 같은 원격 이름으로 실행 → /coordinator resume)합니다. 바뀐 단계만 돌립니다.");
+    if (!up) {
+      return v_flex().size_full().min_h(0).bg(t.chrome).text_size(13).child(head).child(intro)
+        .child(div().pl(14).pr(INSET_R).text_size(12).text_color(this.upNote ? t.blocked : t.muted).child(this.upNote?.text ?? "읽는 중…"));
+    }
+    const actions = h_flex().id("update-actions").pl(14).pr(INSET_R).pb(8).gap(8).items_center().flex_wrap()
+      .child(btn("update-run", running ? "갱신하는 중…" : "모두 갱신", (cx) => this.startUpdate(cx), "primary", locked || Boolean(ask)))
+      .child(btn("update-force", "바뀐 것 없어도 모두 다시", (cx) => this.startUpdate(cx, ["--force"]), null, locked || Boolean(ask)))
+      .when(Boolean(busyNow()) && !running, (el) => el.child(div().text_size(11).text_color(t.dim).child(busyText(busyNow()))));
+    const color = (s) => (s === "done" ? t.working : s === "fail" ? t.blocked : s === "ask" || s === "user" ? t.accent : s === "run" ? t.foreground : t.dim);
+    const steps = v_flex().id("update-steps").ml(14).mr(INSET_R).mb(8).px(10).py(8).gap(4).rounded(6).bg(t.chrome).border_1().border_color(t.border)
+      .children((st?.steps ?? []).map((x) => h_flex().id(`update-step-${x.id}`).gap(8).items_start()
+        .child(div().flex_none().w(14).text_size(12).text_color(color(x.state)).child(UPDATE_MARK[x.state] ?? "·"))
+        .child(v_flex().flex_1().min_w(0).gap(1)
+          .child(div().text_size(12).text_color(x.state === "todo" || x.state === "skip" ? t.muted : t.foreground).child(x.label))
+          .when(Boolean(x.note), (el) => el.child(div().text_size(11).text_color(x.state === "fail" ? t.blocked : t.dim).child(x.note))))));
+    const askBox = !ask ? null : v_flex().id("update-ask").ml(14).mr(INSET_R).mb(8).px(10).py(8).gap(6).rounded(6).bg(t.raised).border_1().border_color(t.accent)
+      .child(div().text_size(12).text_color(t.foreground).child(`일하는 중인 세션이 있습니다: ${[...(ask.coords ?? []), ...(ask.workers ?? [])].join(", ")}. 코디네이터(${(ask.all ?? []).join(", ")})를 지금 다시 시작할까요?`))
+      .child(div().text_size(11).text_color(t.muted).child("코디네이터가 일하는 중이면 하던 턴을 Esc로 멈춘 뒤 종료합니다. 워커는 그대로 두지만, 다시 시작하는 동안 워커 보고는 새 코디네이터가 받습니다."))
+      .child(h_flex().gap(6).items_center()
+        .child(btn("update-ask-yes", "지금 다시 시작", (cx) => this.startUpdate(cx, ["--only", "restart", "--confirmed"]), "primary", running))
+        .child(btn("update-ask-no", "이번엔 건너뛰기", (cx) => this.skipRestart(cx), null, running)));
+    const note = this.upNote ? div().pl(14).pr(INSET_R).pb(8).text_size(11).text_color(this.upNote.ok ? t.working : t.blocked).child(this.upNote.text) : null;
+    const lines = String(this.upLog ?? "").split("\n").filter((l) => l.trim()).slice(-UPDATE_LOG_LINES);
+    const log = v_flex().id("update-log").ml(14).mr(INSET_R).mb(8).px(10).py(8).gap(1).rounded(6).bg(t.background).border_1().border_color(t.border).max_h(220).overflow_y_scrollbar()
+      .child(div().text_size(11).text_color(t.dim).child(lines.length ? `로그 (마지막 ${lines.length}줄, 전체: ${up.files?.log ?? "update.log"})` : "로그 없음"))
+      .children(lines.map((l) => div().text_size(10.5).text_color(t.muted).child(l.slice(0, 300))));
+    const form = v_flex().id("update-form").pl(14).pr(INSET_R).pb(8).gap(8)
+      .child(div().text_size(12).text_color(t.foreground).child("폴더와 브랜치"))
+      .children(UPDATE_FIELDS.map((f) => v_flex().id(`update-field-${f.id}`).gap(3)
+        .child(div().text_size(12).text_color(t.foreground).child(f.label))
+        .child(this.textInput(t, this.upInputs[f.id]))
+        .child(div().text_size(11).text_color(t.dim).child(`${f.hint}. 비우면 ${up.defaults?.[f.id] || "알 수 없음"}`))))
+      .child(h_flex().gap(8).items_center().child(btn("update-save", "저장", (cx) => this.saveUpdateConfig(cx), null, running)));
+    return v_flex().size_full().min_h(0).bg(t.chrome).text_size(13).child(head)
+      .child(v_flex().id("update-scroll").flex_1().min_h(0).overflow_y_scrollbar().mode("always")
+        .child(intro).child(actions).when(Boolean(note), (el) => el.child(note)).when(Boolean(askBox), (el) => el.child(askBox)).child(steps).child(log).child(form));
+  }
+
   render(cx) {
     const t = theme();
     if (this.part === "mods") { // 다른 창이 돌리던 설치기가 끝나면 목록을 다시 읽는다
@@ -664,6 +820,7 @@ export default class Settings extends View {
     if (this.part === "rules") return this.rulesBody(t);
     if (this.part === "fontsize") return this.fontBody(t);
     if (this.part === "resources") return this.resourcesBody(t);
+    if (this.part === "update") return this.updateBody(t);
     return this.modsBody(t);
   }
 }

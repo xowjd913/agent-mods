@@ -1,4 +1,4 @@
-// #287: 중재자 켜기 (a channel with no PO): the id choice, the hc run arguments, the run answer, the button's block, the channels.json po write, and the wiring in main.js.
+// #287: 코디네이터 켜기 (a channel with no PO): the id choice, the hc run arguments, the run answer, the button's block, the channels.json po write, and the wiring in main.js.
 require("./helpers/po-home.cjs"); // a PO machine: the default names (role=po, po=<id>)
 const test = require("node:test");
 const assert = require("node:assert/strict");
@@ -138,8 +138,8 @@ test("updateChannelFile po: written to channels.json atomically; a second writer
 });
 
 test("main.js: the button is wired (mediatorBlock, medRun), the po is bound through channel-edit only after /PO, and chMigrate leaves a starting mediator alone", () => {
-  assert.match(MAIN, /this\.button\(t, "ch-med-on", "중재자 켜기"/);
-  assert.match(MAIN, /"중재자를 켜는 중…"/);
+  assert.match(MAIN, /this\.button\(t, "ch-med-on", "코디네이터 켜기"/);
+  assert.match(MAIN, /"코디네이터를 켜는 중…"/);
   const flow = MAIN.slice(MAIN.indexOf("async medFlow("), MAIN.indexOf("// On load (the UI mode only)"));
   assert.ok(flow.indexOf("mediatorRunArgs(") > 0 && flow.indexOf("restartClaudeLine(") > flow.indexOf("mediatorRunArgs("));
   assert.ok(flow.indexOf("this.medLine()") > flow.indexOf("restartClaudeLine("));

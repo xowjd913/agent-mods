@@ -122,7 +122,7 @@ test("inboxThreads: 옛 코드와 같은 줄을 같은 순서로 낸다(합성 �
   assert.deepEqual(I.inboxOrder(per), a);
 });
 
-test("inboxThreads: 큰 합성 데이터(리더 150명 × 글 40개)도 넉넉한 시간 안에 끝난다", () => {
+test("inboxThreads: 큰 합성 데이터(워커 150명 × 글 40개)도 넉넉한 시간 안에 끝난다", () => {
   const f = fixture({ nLead: 150, per: 40, seed: 11 });
   const ch = [{ id: "c1", po: "A" }, { id: "c2", po: "B" }];
   const t0 = process.hrtime.bigint();
@@ -134,7 +134,7 @@ test("inboxThreads: 큰 합성 데이터(리더 150명 × 글 40개)도 넉넉�
 
 const row = (key, ms, extra = {}) => { const [channel, lead] = key.split("|"); return { key, channel, lead, source: "thread", ms, preview: "p", unread: 0, waiting: "", replies: 0, ...extra }; };
 
-test("inboxSplit: 기본 줄은 나를 기다리는 리더 먼저, 그다음 살아 있는 리더(최근 활동 순); 워커·리뷰어는 줄이 없다", () => {
+test("inboxSplit: 기본 줄은 나를 기다리는 워커 먼저, 그다음 살아 있는 워커(최근 활동 순); 워커·리뷰어는 줄이 없다", () => {
   const rows = I.inboxOrder([
     row("c1|lead-a", 50), row("c1|lead-b", 40, { waiting: "verify" }), row("c2|lead-c", 60), row("c1|worker-1", 99, { waiting: "decision" }),
     row("c2|lead-d", 30, { waiting: "decision" }), row("c1|reviewer-2", 98), row("c2|lead-e", 10), row("c1|lead-f", 70),
@@ -158,7 +158,7 @@ test("inboxSplit: 지난 스레드는 최근 것 20개까지만", () => {
   assert.equal(I.inboxSplit(rows, new Set(), 3).past.length, 3);
 });
 
-test("inboxLive: 에이전트 구역(channelLeaders)과 같은 리더를 살아 있다고 본다", () => {
+test("inboxLive: 에이전트 구역(channelLeaders)과 같은 워커를 살아 있다고 본다", () => {
   const term = (name, address, po, extra = {}) => ({ name, address, labels: { "herdr.po": po }, ...extra });
   const terms = [
     { name: "po-a", address: "pa", labels: { "herdr.role": "po" } }, { name: "po-b", address: "pb", labels: { "herdr.role": "po" } },

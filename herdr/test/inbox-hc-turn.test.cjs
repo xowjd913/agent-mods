@@ -1,4 +1,4 @@
-// #264: a 중재자 turn that began with another agent's <hc> (not with a line of the person) has no thread of the person: its reply goes to the leader's
+// #264: a 코디네이터 turn that began with another agent's <hc> (not with a line of the person) has no thread of the person: its reply goes to the leader's
 // thread when a leader of this room sent it, else to a thread of its own (#322), never to the person's newest thread.
 const test = require("node:test");
 const assert = require("node:assert/strict");
@@ -18,11 +18,11 @@ const HC = '<pasted_content id="42af">\n<hc from="t1jm">Request from the herdr-m
 test("a reply to another mediator's <hc> stays out of the person's newest thread (the DevNotes case)", () => {
   const { e, ths } = run([
     hook("me", 0, "많이 쓰는 ui 프레임워크야?", "A"), hook("say", 5, "무료는 맞습니다.", "A"),
-    hook("me", 95, HC, "B"), hook("say", 120, "lead-report-once 리더를 띄웠습니다.", "B"),
+    hook("me", 95, HC, "B"), hook("say", 120, "lead-report-once 워커를 띄웠습니다.", "B"),
   ]);
   assert.deepEqual(inThread(ths, "무료는 맞습니다.").items.map((x) => x.text), ["많이 쓰는 ui 프레임워크야?", "무료는 맞습니다."]);
-  ownRoot(ths, "lead-report-once 리더를 띄웠습니다.");
-  const po = e.find((x) => x.text === "lead-report-once 리더를 띄웠습니다.");
+  ownRoot(ths, "lead-report-once 워커를 띄웠습니다.");
+  const po = e.find((x) => x.text === "lead-report-once 워커를 띄웠습니다.");
   assert.equal(po.hcFrom, "t1jm");
   assert.ok(I.rootRows(e, ths).some((x) => x.key === po.key), "drawn in the channel");
   const hc = e.find((x) => x.hc && x.leader === "t1jm");
@@ -30,9 +30,9 @@ test("a reply to another mediator's <hc> stays out of the person's newest thread
   assert.equal(ths.find((t) => t.items.includes(hc))?.kind, "lead", "the <hc> line itself is not routed into the person's thread either");
 });
 
-test("a leader's <hc> (from=\"<id> <name>\") right after a message to the 중재자 is still routed to that message's thread (#226 unchanged)", () => {
+test("a leader's <hc> (from=\"<id> <name>\") right after a message to the 코디네이터 is still routed to that message's thread (#226 unchanged)", () => {
   const { ths } = run([
-    hook("me", 0, "이거 리더 띄워서 해줘", "A"), hook("say", 5, "lead-y를 띄웠습니다.", "A"),
+    hook("me", 0, "이거 워커 띄워서 해줘", "A"), hook("say", 5, "lead-y를 띄웠습니다.", "A"),
     hook("me", 30, '<hc from="t1kz lead-y">[lead-y] 시작합니다</hc>', "B"), hook("say", 32, "lead-y가 시작했습니다.", "B"),
   ]);
   const th = inThread(ths, "lead-y를 띄웠습니다.");

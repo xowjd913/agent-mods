@@ -101,8 +101,8 @@ test("배선: 입력칸 Esc와 멈추기 버튼은 같은 stopPo로 가고, 글�
 });
 
 test("stopBlock / stopPo: #324 a leader in its own thread is named and stopped on its own terminal", async () => {
-  assert.match(I.stopBlock(live("idle"), "lead-x 리더"), /^lead-x 리더가 일하는 중이 아니라/);
-  assert.match(I.stopBlock(null, "lead-x 리더"), /^lead-x 리더 터미널의 상태를/);
+  assert.match(I.stopBlock(live("idle"), "lead-x 워커"), /^lead-x 워커가 일하는 중이 아니라/);
+  assert.match(I.stopBlock(null, "lead-x 워커"), /^lead-x 워커 터미널의 상태를/);
   const D = new Function("stopLocked", "stopBlock", "chatTarget", "PO_OTHER", "hc", `return class Desk {
     constructor() { this.stopAt = 0; this.msgs = []; }
     view() { return { pick: "p1", terms: [] }; }
@@ -112,7 +112,7 @@ test("stopBlock / stopPo: #324 a leader in its own thread is named and stopped o
   }`);
   const calls = [];
   const d = new (D(I.stopLocked, I.stopBlock, () => ({ po: "t7" }), "__other__", async (a) => { calls.push(a); return { code: 0 }; }))();
-  await d.stopPo(c, { po: "t9", who: "lead-x 리더" });
+  await d.stopPo(c, { po: "t9", who: "lead-x 워커" });
   assert.deepEqual(calls, [["keys", "t9", "esc"]]);
-  assert.match(d.msgs[0].t, /^lead-x 리더\(t9\)에 Esc를 보냈습니다/);
+  assert.match(d.msgs[0].t, /^lead-x 워커\(t9\)에 Esc를 보냈습니다/);
 });

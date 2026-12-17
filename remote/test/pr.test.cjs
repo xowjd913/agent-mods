@@ -153,7 +153,7 @@ test("phonePr: no repo -> the leader's terminal cwd -> git remote; refusals", as
   assert.equal(r.ok, true);
   assert.equal(r.pr.repo, "o/r");
   assert.deepEqual(f.calls.find((c) => c[0] === "git"), ["git", "-C", "/w/r", "remote", "get-url", "origin"]);
-  assert.equal((await bridge.phonePr({ n: 12, agent: "lead-a" }, state(), fakes({ terms: [] }))).msg, "이 리더의 저장소를 알 수 없습니다");
+  assert.equal((await bridge.phonePr({ n: 12, agent: "lead-a" }, state(), fakes({ terms: [] }))).msg, "이 워커의 저장소를 알 수 없습니다");
   assert.equal((await bridge.phonePr({ n: 12, agent: "lead-a" }, state(), fakes({ git: { err: new Error("x"), stdout: "", stderr: "" } }))).ok, false);
   assert.equal((await bridge.phonePr({ n: 12, agent: "lead-a" }, state(), fakes({ terms: [{ address: "t12", cwd: "relative" }] }))).ok, false);
   for (const n of [0, -1, 1.5, "x", null, 1e8]) assert.equal((await bridge.phonePr({ n, repo: "o/r" }, state(), fakes())).msg, "PR 번호가 올바르지 않습니다", String(n));

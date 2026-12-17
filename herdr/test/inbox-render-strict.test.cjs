@@ -121,7 +121,7 @@ function loadInbox(log, mode, terms = TERMS) {
     "./newspace.js": { newSpaceArgs: () => null, reopenSpaceArgs: () => null, withAccount: (a) => a, PICK_FOLDER: [] },
     "gpui-base": { v_flex: mk("v_flex"), h_flex: mk("h_flex"), TextView: factory("TextView"), Input: factory("Input"), Textarea: factory("Textarea"), InputState: loose, TextareaState: host.live ? { new: (o) => liveBox(o?.value) } : loose, ScrollHandle: loose },
     herdr: {
-      settings: () => ({}), theme: () => ({}), exec, appHome: () => ROOT, checking: () => false, window: () => ({ platform: "macos" }), run: (...a) => { host.runs?.push(a); return loose(...a); }, hc: () => Promise.resolve({}), layout: () => host.layout, layouts: () => [],
+      settings: () => ({}), theme: () => ({}), exec, appHome: () => ROOT, checking: () => false, window: () => ({ platform: "macos" }), run: (...a) => { host.runs?.push(a); if (host.runThrow?.(a)) throw new Error("boom"); return loose(...a); }, hc: () => Promise.resolve({}), layout: () => host.layout, layouts: () => [],
       terminals: () => terms, panes: () => host.panes ?? [], agents: () => host.agents ?? [], focused: () => null, setBadge: () => {}, shared: (k) => store.get(k), setShared: (k, v) => store.set(k, v), props: () => ({ mode }),
       openOverlay: (spec) => { if (host.overlayFails) throw new Error("no overlay"); host.overlays?.push(spec); return "ov"; }, closeOverlay: () => {}, watchFolder: () => {}, pickFiles: () => Promise.resolve([]), home: () => "/nonexistent-home", readTextFile: () => Promise.resolve(""), spaces: () => host.spaces ?? [], machines: () => host.machines ?? [],
     },
@@ -253,7 +253,7 @@ test("every UI-mode section (channel, 에이전트, 받은함) draws on the sing
   }
 });
 
-test("#226 pills: '@lead-x' of a known leader in a 나 / 중재자 / say row draws as a pill (inline code) on the single-use runtime", async () => {
+test("#226 pills: '@lead-x' of a known leader in a 나 / 코디네이터 / say row draws as a pill (inline code) on the single-use runtime", async () => {
   const { d, cx, store } = await ready("main", WAITING);
   store.set("inbox.po", "herdr-mods");
   const v = d.view();
@@ -272,7 +272,7 @@ test("#226 pills: '@lead-x' of a known leader in a 나 / 중재자 / say row dra
   d.render(cx); // the whole room still draws
 });
 
-test("#226 room buttons: Claude 새로 시작 / 터미널 보기 (#233) / 중재자 새로 시작 are icons in the input's toolbar after the attach icon; no restart row; 멈추기 in the chat box head", async () => {
+test("#226 room buttons: Claude 새로 시작 / 터미널 보기 (#233) / 코디네이터 새로 시작 are icons in the input's toolbar after the attach icon; no restart row; 멈추기 in the chat box head", async () => {
   const BUSY = [{ ...TERMS[0], status: "working" }, TERMS[1]];
   const { d, cx, store } = await ready("main", BUSY);
   store.set("inbox.po", "herdr-mods");
@@ -300,8 +300,8 @@ test("#226 room buttons: Claude 새로 시작 / 터미널 보기 (#233) / 중재
   assert.match(meta["rs-open"].path, /icons\/eraser\.svg$/);
   assert.match(meta["chat-stop"].path, /icons\/stop\.svg$/);
   assert.equal(new Set([meta["cr-open"].path, meta["rs-open"].path, meta["chat-stop"].path]).size, 3, "no two of them share an icon");
-  assert.match(meta["cr-open"].tip, /^Claude 새로 시작 \(중재자 터미널의 Claude를 끄고 다시 실행한 뒤 중재자 시작 줄 보내기\)/);
-  assert.match(meta["rs-open"].tip, /^중재자 새로 시작 \(중재자의 대화를 지움: \/clear 뒤 시작 줄\)/);
+  assert.match(meta["cr-open"].tip, /^Claude 새로 시작 \(코디네이터 터미널의 Claude를 끄고 다시 실행한 뒤 코디네이터 시작 줄 보내기\)/);
+  assert.match(meta["rs-open"].tip, /^코디네이터 새로 시작 \(코디네이터의 대화를 지움: \/clear 뒤 시작 줄\)/);
   // the restart in its confirm phase: its box draws above the input, the icons step aside, 멈추기 stays in the head
   ids.length = 0; icons.length = 0; rows.length = 0;
   d.rs.set("herdr-mods", { phase: "confirm", gen: 1 });
@@ -429,7 +429,7 @@ test("#226 thread model, thread: a message's thread draws the message, the repli
   assert.ok(autos.length >= 1, `opened, 자동 전달 rows go through autoRow: ${autos.length}`);
   assert.equal(auto.length, 0, "no 자동 전달 bubble");
   assert.ok(n.v >= 1, "the leader's reports are drawn as its messages");
-  // the chip's x sends to the 중재자 instead; the thread still draws
+  // the chip's x sends to the 코디네이터 instead; the thread still draws
   d.nav = { ...d.nav, threadLead: "" };
   d.render(cx);
 });
@@ -514,7 +514,7 @@ test("#226 look: the main screen is rounded panels on the tinted window backgrou
   assert.match(MAIN, /svg\(OWN\("send"\)\)[^\n]*\.text_color\(off \? t\.dim : t\.solid_foreground\)/);
 });
 
-// the same channel with its 중재자 and leader working now (hc status only)
+// the same channel with its 코디네이터 and leader working now (hc status only)
 const WORKING = [{ ...TERMS[0], status: "working" }, { ...TERMS[1], status: "working" }];
 
 test("#226 fix + G: working agents are no '···' row anywhere; their open message reads ⚙️ in the channel and right under it inside its thread", async () => {
@@ -538,7 +538,7 @@ test("#226 fix + G: working agents are no '···' row anywhere; their open mess
   log.length = 0;
   d.render(cx);
   assert.deepEqual(typed, [], "no typing bubble in the channel");
-  assert.ok(tags.includes("⚙️ 작업 중"), `the root's chip is ⚙️: ${tags}`);
+  assert.ok(tags.includes("🔄 진행 중"), `the root's chip is ⚙️: ${tags}`);
   // the thread is closed: the meta row under the message says what its agent does now
   const act = drawn("rm-act-");
   assert.equal(act.length, 1, `one live activity line under the message: ${act}`);
@@ -564,7 +564,7 @@ test("#226 fix + G: working agents are no '···' row anywhere; their open mess
   const ids = log.map((s) => s.id).filter(Boolean);
   assert.equal(seq.filter((x) => x === "STATUS").length, 1, `one status row in the thread: ${seq}`);
   assert.equal(seq[seq.indexOf("STATUS") - 1], th.root.key, `the status row sits right under the root: ${seq}`);
-  assert.ok(tags.includes("⚙️ 작업 중"), `the root inside the thread reads ⚙️: ${tags}`);
+  assert.ok(tags.includes("🔄 진행 중"), `the root inside the thread reads ⚙️: ${tags}`);
   const tact = drawn("thread-act");
   assert.equal(tact.length, 1, `'작업 중…' once in the thread: ${tact}`);
   assert.match(tact[0], /^작업 중… Reading ~\/work\/.+\.png$/);
@@ -619,8 +619,8 @@ test("#226 E/G: a reply typed in the thread brings ⚙️ back (channel meta row
   const a = drawThread(w.d, w.cx, swap(v, thW), thW);
   assert.equal(a.seq.filter((x) => x === "STATUS").length, 1, `one status row: ${a.seq}`);
   assert.equal(a.seq[a.seq.indexOf("STATUS") - 1], reply.key, `the status row sits under the reply being worked on: ${a.seq}`);
-  assert.ok(a.tags.includes("⚙️ 작업 중"), `the reply reads ⚙️ inside the thread: ${a.tags}`);
-  assert.ok(a.meta.includes("⚙️ 작업 중"), `the channel's meta row reads ⚙️ again next to the reply count: ${a.meta}`);
+  assert.ok(a.tags.includes("🔄 진행 중"), `the reply reads ⚙️ inside the thread: ${a.tags}`);
+  assert.ok(a.meta.includes("🔄 진행 중"), `the channel's meta row reads ⚙️ again next to the reply count: ${a.meta}`);
   // nobody works now: the unanswered reply reads 👀; once an agent answers after it, no chip anywhere
   const i = await ready("main");
   i.store.set("inbox.po", "herdr-mods");
@@ -638,7 +638,7 @@ test("#226 E/G: a reply typed in the thread brings ⚙️ back (channel meta row
   assert.deepEqual(c.meta, [], "and the channel's chip");
 });
 
-// #251: a session working on a message: its reaction row reads "⚙️ 작업 중" and the step (short Korean only); the channel's meta row and the thread's
+// #251: a session working on a message: its reaction row reads "🔄 진행 중" and the step (short Korean only); the channel's meta row and the thread's
 // status row then leave out their own ⚙️ chip and "작업 중… <step>" (not shown twice). A raw English step shows only the chip (full line on hover).
 test("#251: the reaction row carries ⚙️ 작업 중 and the Korean step; the meta row and the thread status skip their ⚙️ then", async () => {
   const { d, cx, log, store } = await ready("main", WORKING);
@@ -662,16 +662,16 @@ test("#251: the reaction row carries ⚙️ 작업 중 and the Korean step; the 
     d.entryRow({}, th.root, vw, cx);
     const drawn = log.slice(from);
     assert.ok(drawn.some((x) => String(x.id ?? "").startsWith("rxw-")), "the work piece is drawn in the message's reaction row");
-    assert.ok(tags.includes("⚙️ 작업 중"), `the piece's chip: ${tags}`);
+    assert.ok(tags.includes("🔄 진행 중"), `the piece's chip: ${tags}`);
     assert.ok(drawn.some((x) => (x.texts ?? []).includes("테스트 실행 중")), "the Korean step next to it");
     tags.length = 0;
     d.rootMeta({}, { key: `rm|${thW.key}`, who: "root-meta", thread: thW }, vw);
-    assert.ok(!tags.includes("⚙️ 작업 중"), `the meta row leaves its ⚙️ out: ${tags}`);
+    assert.ok(!tags.includes("🔄 진행 중"), `the meta row leaves its ⚙️ out: ${tags}`);
     assert.ok(!log.some((x) => String(x.id ?? "").startsWith("rm-act-")), "and its 작업 중… line");
     d.nav = { section: "channel", channel: "herdr-mods", thread: thW.key, threadKind: "m", threadLead: "" };
     const at = log.length;
     d.msgThreadView({}, vw, cx);
-    assert.ok(!inPane.includes("⚙️ 작업 중"), `the thread status leaves its ⚙️ out: ${inPane}`);
+    assert.ok(!inPane.includes("🔄 진행 중"), `the thread status leaves its ⚙️ out: ${inPane}`);
     assert.ok(!log.slice(at).some((x) => x.id === "thread-act"), "and its 작업 중… line");
     assert.ok(log.slice(at).some((x) => String(x.id ?? "").startsWith("rxw-")), "the reply's own reaction row reads ⚙️ inside the thread");
     // an English step: the chip only (the line is its tooltip)
@@ -687,7 +687,7 @@ test("#251: the reaction row carries ⚙️ 작업 중 and the Korean step; the 
     d.entryRow({}, th.root, off, cx);
     assert.ok(!log.slice(n0).some((x) => String(x.id ?? "").startsWith("rxw-")), "no piece without a working session");
     d.rootMeta({}, { key: `rm|${thW.key}`, who: "root-meta", thread: thW }, off);
-    assert.ok(tags.includes("⚙️ 작업 중"), `the meta row's own chip is back: ${tags}`);
+    assert.ok(tags.includes("🔄 진행 중"), `the meta row's own chip is back: ${tags}`);
   } finally { d.tag = ot; d.paneStatus = ops; }
 });
 
@@ -699,7 +699,7 @@ test("#226 D: the root's chip reads ❓ 결정 필요 / ✅ 확인 필요; a cli
   const th = (v.roots ?? []).find((x) => x.open?.length);
   assert.ok(th, "a thread holds the card");
   const kind = th.open[th.open.length - 1].waiting;
-  const want = kind === "verify" ? "✅ 확인 필요" : "❓ 결정 필요";
+  const want = kind === "verify" ? "🙋 확인 필요" : "🙋 결정 필요";
   const tags = [];
   const ot = d.tag.bind(d);
   d.tag = (...a) => { tags.push(a[1]); return ot(...a); };
@@ -877,7 +877,7 @@ test("#226 thread after a 전달: only folded raw lines -> 'x 에 전달됨 · �
   const sent = texts("thread-sent");
   assert.equal(sent.length, 1, `${sent}`);
   assert.match(sent[0], /quiet.* 에 전달됨 ·$/);
-  assert.ok(a.tags.includes("⚙️ 작업 중"), `${a.tags}`);
+  assert.ok(a.tags.includes("🔄 진행 중"), `${a.tags}`);
   assert.ok(log.some((s) => (s.texts ?? []).includes("에이전트 간 메시지 1개")), "the raw line stays folded");
   // (2) the leader's 재개 report that came only as <hc>: a reply in the thread, its words drawn, no fold for it
   const res = { key: `hc|${last + 2000}|lead-agent-templates|r`, who: "l:lead-agent-templates", ms: last + 2000, ts: "", hc: true, leader: "lead-agent-templates", s: { leader: "lead-agent-templates", items: [] }, it: { kind: "resume", ms: last + 2000, ts: "", title: "[lead-agent-templates] 재개", body: "원인: 설정 파일이 빠져 다시 시작합니다" } };
@@ -1031,7 +1031,7 @@ async function leadThread(terms = TERMS) {
   return r;
 }
 
-test("#233 room toolbar: 터미널 보기 (cr-term) draws beside the power icon and its click opens the room's 중재자 terminal", async () => {
+test("#233 room toolbar: 터미널 보기 (cr-term) draws beside the power icon and its click opens the room's 코디네이터 terminal", async () => {
   const { d, cx, store } = await ready("main");
   store.set("inbox.po", "herdr-mods");
   d.nav = { section: "channel", channel: "herdr-mods", thread: null };
@@ -1039,7 +1039,7 @@ test("#233 room toolbar: 터미널 보기 (cr-term) draws beside the power icon 
   d.render(cx);
   assert.ok(got["cr-term"], "drawn");
   assert.match(got["cr-term"].path, /icons\/terminal\.svg$/);
-  assert.match(got["cr-term"].tip, /^터미널 보기 \(중재자 터미널\): /);
+  assert.match(got["cr-term"].tip, /^터미널 보기 \(코디네이터 터미널\): /);
   got["cr-term"].click(cx);
   assert.deepEqual(calls, [["herdr-mods", "1:po"]]);
 });
@@ -1063,7 +1063,7 @@ test("#233 thread toolbar: a leader's thread has 터미널 보기 (thread-term) 
   assert.deepEqual(calls, [["herdr-mods", "t1kn", "herdr-mods\u0001t:lead-agent-templates", "agent templates"]]);
 });
 
-test("#233 thread toolbar: a message's thread opens its tagged leader's terminal; with the 중재자 chip, the room's 중재자 terminal", async () => {
+test("#233 thread toolbar: a message's thread opens its tagged leader's terminal; with the 코디네이터 chip, the room's 코디네이터 terminal", async () => {
   const { d, cx, store } = await ready("main", WAITING);
   store.set("inbox.po", "herdr-mods");
   d.nav = { section: "channel", channel: "herdr-mods", thread: null };
@@ -1074,12 +1074,12 @@ test("#233 thread toolbar: a message's thread opens its tagged leader's terminal
   d.render(cx);
   got["thread-term"].click(cx);
   assert.deepEqual(calls.at(-1), ["herdr-mods", "t1kn", `herdr-mods\u0001m:${th.key}`, "agent templates"]);
-  d.nav = { ...d.nav, threadLead: "" }; // the 중재자 chip
+  d.nav = { ...d.nav, threadLead: "", threadPin: true }; // the 코디네이터 chip (its x pins the choice)
   got = iconsOf(d);
   d.render(cx);
-  assert.match(got["thread-term"].tip, /^터미널 보기 \(중재자 터미널\): /);
+  assert.match(got["thread-term"].tip, /^터미널 보기 \(코디네이터 터미널\): /);
   got["thread-term"].click(cx);
-  assert.deepEqual(calls.at(-1), ["herdr-mods", "1:po", `herdr-mods\u0001m:${th.key}`, "중재자"]);
+  assert.deepEqual(calls.at(-1), ["herdr-mods", "1:po", `herdr-mods\u0001m:${th.key}`, "코디네이터"]);
 });
 
 test("#233 no terminal: both 터미널 보기 icons are dim, say why and do nothing", async () => {
@@ -1090,13 +1090,13 @@ test("#233 no terminal: both 터미널 보기 icons are dim, say why and do noth
   assert.match(got["thread-term"].tip, / — agent templates의 터미널이 지금 없습니다$/);
   got["thread-term"].click(cx);
   assert.equal(calls.length, 0);
-  // the room with its 중재자 known but its terminal gone for a moment: the icon stays, dim
+  // the room with its 코디네이터 known but its terminal gone for a moment: the icon stays, dim
   d.closeThread(cx);
   const k = d.restartCtx(d.view());
   d.restartCtx = () => ({ ...k, po: "", offRoom: false });
   got = iconsOf(d);
   d.render(cx);
-  assert.match(got["cr-term"].tip, / — 이 방의 중재자 터미널이 지금 없습니다$/);
+  assert.match(got["cr-term"].tip, / — 이 방의 코디네이터 터미널이 지금 없습니다$/);
   got["cr-term"].click(cx);
   assert.equal(calls.length, 0);
 });
@@ -1207,7 +1207,7 @@ test("#233 Esc: the thread's preview closes first, then the thread; a room previ
   assert.equal(d.nav.thread, null);
   // a room preview (not drawn in the thread) does not take the Esc, and stays for the room
   const r = await leadThread();
-  r.d.tp = { room: "herdr-mods", po: "1:po", where: "herdr-mods", who: "중재자", text: "x", failed: false };
+  r.d.tp = { room: "herdr-mods", po: "1:po", where: "herdr-mods", who: "코디네이터", text: "x", failed: false };
   r.d.navKey(ESC, keyCx());
   assert.equal(r.d.nav.thread, null);
   assert.ok(r.d.tp, "the room's preview stays");
@@ -1641,11 +1641,49 @@ test("#242 실행 중인 에이전트 section: grouped rows draw on the single-u
     d.openAgMenu(rows.find((r) => r.address === "t9"), cx);
     log.length = 0;
     d.render(cx);
-    assert.deepEqual(drawn().filter((x) => x.startsWith("ag-menu-")), ["ag-menu-t9", "ag-menu-peek", "ag-menu-focus", "ag-menu-keep"]);
+    assert.deepEqual(drawn().filter((x) => x.startsWith("ag-menu-")), ["ag-menu-t9", "ag-menu-peek", "ag-menu-focus", "ag-menu-keep", "ag-menu-close"]);
     d.openAgMenu(rows.find((r) => r.address === "t5"), cx);
     log.length = 0;
     d.render(cx);
-    assert.deepEqual(drawn().filter((x) => x.startsWith("ag-menu-")), ["ag-menu-t5", "ag-menu-peek", "ag-menu-focus"], "a terminal with a pane has no 고정");
+    assert.deepEqual(drawn().filter((x) => x.startsWith("ag-menu-")), ["ag-menu-t5", "ag-menu-peek", "ag-menu-focus", "ag-menu-close"], "a terminal with a pane has no 고정");
+    // 닫기: asks first (a working agent gets the warning), cancel keeps it, confirm runs terminal.kill and drops the row at once
+    host.runs.length = 0;
+    d.openAgMenu(rows.find((r) => r.address === "t9"), cx);
+    d.agMenu = { address: "t9", confirm: true };
+    log.length = 0;
+    d.render(cx);
+    assert.deepEqual(drawn().filter((x) => x.startsWith("ag-close-")), ["ag-close-ask", "ag-close-warn", "ag-close-no", "ag-close-yes"], "a working agent: the warning shows");
+    d.closeAgMenu(cx, "t9");
+    assert.equal(host.runs.some(([m]) => m === "terminal.kill"), false, "cancel runs nothing");
+    assert.ok(d.agRows().some((r) => r.address === "t9"), "cancel keeps the row");
+    d.agMenu = { address: "t5", confirm: true };
+    log.length = 0;
+    d.render(cx);
+    assert.deepEqual(drawn().filter((x) => x.startsWith("ag-close-")), ["ag-close-ask", "ag-close-no", "ag-close-yes"], "an idle agent: no warning");
+    const warnOf = (addr) => { d.agMenu = { address: addr, confirm: true }; log.length = 0; d.render(cx); return log.find((x) => x.id === "ag-close-warn")?.texts?.[0] ?? ""; };
+    assert.match(warnOf("1:po"), /중재자/, "the hub gets its own warning");
+    assert.match(warnOf("t1kn"), /서브에이전트/, "a leader with sub-agents gets its own warning");
+    const blockedRow = d.agRows().find((r) => r.address === "t5");
+    blockedRow.status = "blocked";
+    assert.match(warnOf("t5"), /답을 기다리는/, "a waiting agent is warned");
+    blockedRow.status = "done";
+    // the menu's 닫기 item opens the ask and keeps the menu (no command yet)
+    d.openAgMenu(rows.find((r) => r.address === "t5"), cx);
+    log.length = 0;
+    d.render(cx);
+    log.find((x) => x.id === "ag-menu-close").click(null, cx);
+    assert.deepEqual(d.agMenu, { address: "t5", confirm: true });
+    assert.equal(host.runs.some(([m]) => m === "terminal.kill"), false);
+    // a failed kill keeps the row
+    host.runThrow = ([m]) => m === "terminal.kill";
+    d.agClose(rows.find((r) => r.address === "t5"), cx);
+    host.runThrow = null;
+    assert.ok(d.agRows().some((r) => r.address === "t5"), "a failed kill keeps the row");
+    host.runs.length = 0;
+    d.agClose(rows.find((r) => r.address === "t5"), cx);
+    assert.deepEqual(host.runs.filter(([m]) => m === "terminal.kill"), [["terminal.kill", { terminal: "t5" }]]);
+    assert.equal(d.agMenu, null);
+    assert.equal(d.agRows().some((r) => r.address === "t5"), false, "the closed row leaves the list at once");
     host.runs.length = 0;
     d.agRun("terminal.keep", { terminal: "t9" }, "x", cx);
     d.agRun("terminal.peek", { terminal: "t9" }, "x", cx);
@@ -1725,3 +1763,19 @@ test("#255: a 40-reply thread's first draw is short (root + newest rows, no pict
     fs.rmSync(app, { recursive: true, force: true });
   }
 });
+
+test("thread list panel: the 스레드 button opens the channel's thread list beside the timeline; a row opens its thread", async () => {
+  const { d, cx, store, log } = await ready("main", WORKING);
+  store.set("inbox.po", "herdr-mods");
+  d.nav = { section: "channel", channel: "herdr-mods", thread: null };
+  d.winW = 2400;
+  d.thList = true;
+  log.length = 0;
+  d.render(cx);
+  assert.ok(log.some((s) => s.id === "thread-list"), "the list pane is drawn");
+  assert.ok(log.some((s) => String(s.id ?? "").startsWith("thl-") && s.id !== "thl-head" && s.id !== "thl-items" && s.id !== "thl-open" && s.id !== "thl-close"), "a thread row");
+  const v = d.view();
+  const r = threadListOf(v, d);
+  assert.ok(r.open.length + r.done.length > 0, "the channel has worker threads");
+});
+function threadListOf(v, d) { return require("../mods/inbox/inbox.cjs").threadList(v.roots ?? [], d.liveOf(v)); }

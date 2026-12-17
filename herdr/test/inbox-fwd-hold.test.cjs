@@ -1,4 +1,4 @@
-// #270: a leader handed a message (a fwd, an @leader) keeps answering in that message's thread when the 중재자 only names it in the answer to a newer
+// #270: a leader handed a message (a fwd, an @leader) keeps answering in that message's thread when the 코디네이터 only names it in the answer to a newer
 // message; and a fwd belongs to the person's line of its prompt id, not to an agent's <hc> logged under the same id during that turn.
 const test = require("node:test");
 const assert = require("node:assert/strict");
@@ -32,16 +32,16 @@ test("a fwd with one line for its prompt id is unchanged", () => {
   assert.deepEqual(says[0].fwd, [{ to: "lead-a", exact: true }]);
 });
 
-test("the 원격 딱지 case: a handed leader's report stays in its thread when the 중재자 names it in the answer to a newer message", () => {
+test("the 원격 딱지 case: a handed leader's report stays in its thread when the 코디네이터 names it in the answer to a newer message", () => {
   const { ths } = run([
     hook("me", 3, "원격 딱지를 오른쪽에 고정해 줘", "A"), hook("me", 8, HC, "A"), fwd(12, "lead-a", "A"), hook("say", 15, "`lead-a`에 넘겼습니다.", "A"),
-    hook("me", 114, "리더를 재활용한다는 규칙 확인해봐", "B"), hook("say", 128, "맞습니다. 재사용하면서 `lead-a` 이름을 바꿨습니다.", "B"),
+    hook("me", 114, "워커를 재활용한다는 규칙 확인해봐", "B"), hook("say", 128, "맞습니다. 재사용하면서 `lead-a` 이름을 바꿨습니다.", "B"),
   ], [lead("lead-a", [{ kind: "start", s: 32, title: "시작" }, { kind: "verify", s: 135, title: "확인 요청" }])]);
   const home = homeOf(ths, (x) => x.text === "원격 딱지를 오른쪽에 고정해 줘");
   assert.ok(home.items.some((x) => x.it?.kind === "start"));
   assert.ok(home.items.some((x) => x.it?.kind === "verify"), "the verify report follows the handoff, not the mention");
-  const rule = homeOf(ths, (x) => x.text === "리더를 재활용한다는 규칙 확인해봐");
-  assert.ok(rule.items.some((x) => x.text?.startsWith("맞습니다.")), "the 중재자's answer stays with the message it answers");
+  const rule = homeOf(ths, (x) => x.text === "워커를 재활용한다는 규칙 확인해봐");
+  assert.ok(rule.items.some((x) => x.text?.startsWith("맞습니다.")), "the 코디네이터's answer stays with the message it answers");
   assert.ok(!rule.items.some((x) => x.leader === "lead-a"));
 });
 
@@ -55,7 +55,7 @@ test("an @leader message holds the leader the same way", () => {
   assert.ok(homeOf(ths, (x) => x.text === "규칙 확인해봐").items.some((x) => x.it?.kind === "verify"), "without the @ message the mention still binds");
 });
 
-test("a leader nobody handed a message still follows the thread whose answer names it (the 중재자 launching it)", () => {
+test("a leader nobody handed a message still follows the thread whose answer names it (the 코디네이터 launching it)", () => {
   const { ths } = run([
     hook("me", 0, "이거 고쳐 줘", "A"), hook("say", 5, "`lead-new`를 띄웠습니다.", "A"),
   ], [lead("lead-new", [{ kind: "start", s: 3000, title: "시작" }])]);

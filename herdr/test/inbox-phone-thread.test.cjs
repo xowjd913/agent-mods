@@ -1,4 +1,4 @@
-// #324: the phone's read marks (remote/seen.json) and its replies in a 중재자 bubble's thread, as the desk takes them.
+// #324: the phone's read marks (remote/seen.json) and its replies in a 코디네이터 bubble's thread, as the desk takes them.
 const test = require("node:test");
 const assert = require("node:assert/strict");
 const fs = require("node:fs");
@@ -13,7 +13,7 @@ const lines = (...ls) => I.parsePoLines(ls.map((l) => JSON.stringify(l)).join("\
 const inThread = (ths, text) => ths.find((t) => t.items.some((x) => x.text === text)) ?? null;
 const HC = '<hc from="t1jm">Request from another mediator</hc>';
 const ASK = "DevNotes 쪽 규칙도 고칠까요?";
-// What the bridge writes for a phone reply in a 중재자 bubble's thread (deliver + appendRemoteSent), as the desk reads it back.
+// What the bridge writes for a phone reply in a 코디네이터 bubble's thread (deliver + appendRemoteSent), as the desk reads it back.
 const phoneRec = (n, s, quoteOf, text) => I.remoteSentRecord({ v: 1, id: `r-${T0}-${n}`, ts: iso(s), ms: T0 + s * 1000, text, line: I.poReplyLine({ root: { who: "po", text: quoteOf } }, text), to: "", po: "demo", kind: "chat", src: "phone" });
 const mineOf = (...rs) => I.remoteMine(rs, []);
 
@@ -35,7 +35,7 @@ test("poQuoteFits: the whole text, or its first 160 characters and an ellipsis",
   assert.ok(!I.poQuoteFits("", ASK));
 });
 
-test("a phone reply to a 중재자 line with no home goes to that line's thread, with the 중재자's answer", () => {
+test("a phone reply to a 코디네이터 line with no home goes to that line's thread, with the 코디네이터's answer", () => {
   const rec = phoneRec(1, 60, ASK, "그래 진행해");
   const mine = mineOf(rec);
   const e = I.timeline("demo", [], lines(hook("me", 29, HC, "A"), hook("say", 39, ASK, "A"), hook("me", 60.5, rec.line, "B"), hook("say", 70, "네, 진행합니다.", "B")), mine);
@@ -47,7 +47,7 @@ test("a phone reply to a 중재자 line with no home goes to that line's thread,
   assert.equal(ths.filter((t) => t.kind === "m").length, 1, "no thread of its own for the reply");
 });
 
-test("a phone reply to a 중재자 answer that is already in a message's thread goes to that thread", () => {
+test("a phone reply to a 코디네이터 answer that is already in a message's thread goes to that thread", () => {
   const Q = "배포 상태 알려줘", A = "지금 배포는 끝났습니다. 다음은 문서입니다.";
   const rec = phoneRec(1, 100, A, "문서도 진행해");
   const mine = mineOf(rec);

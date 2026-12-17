@@ -5,7 +5,7 @@
 // default file is the default profile, a broken one is an error (never a silent fallback to other names).
 // A profile starts from a PRESET (`preset`: "po" = today's names, "none" = no agent names, hub or prefix rules at all) and the file's own keys
 // override it. With no `preset` key (no profile file, or a file without one) the preset is "po"; "none" is only chosen by a file or the settings window.
-// `prompts.mediator` / `prompts.leader` (see prompts.cjs) name the rules the 중재자 and the leaders are started with; empty = automatic.
+// `prompts.mediator` / `prompts.leader` (see prompts.cjs) name the rules the 코디네이터 and the leaders are started with; empty = automatic.
 "use strict";
 const fs = require("fs");
 const os = require("os");
@@ -37,10 +37,22 @@ const NONE_PROFILE = Object.freeze({
   answerLine: DEFAULT_PROFILE.answerLine,
   kinds: Object.freeze({}),
 });
-const PRESETS = Object.freeze({ po: DEFAULT_PROFILE, none: NONE_PROFILE });
+// The "coordinator" preset (agent-playbook /coordinator skill): one coordinator terminal per repository (labels role=coordinator, coordinator=<repo id>) and
+// Herdr workers named dev-<issue>-<summary> (label role=worker, session "개발 · #<issue> <summary>") that report to it with `hc send`; no 코디네이터 / leader / PO.
+const COORDINATOR_PROFILE = Object.freeze({
+  v: 1,
+  agent: Object.freeze({ name: "^dev-[a-z0-9-]+$", role: "worker", titlePrefix: "개발 · ", strip: "^dev-" }),
+  hub: Object.freeze({ role: "coordinator", idLabel: "coordinator", id: "^[a-z0-9-]{1,40}$", dir: "po" }),
+  labels: DEFAULT_PROFILE.labels,
+  answerLine: DEFAULT_PROFILE.answerLine,
+  kinds: Object.freeze({}),
+});
+const PRESETS = Object.freeze({ po: DEFAULT_PROFILE, none: NONE_PROFILE, coordinator: COORDINATOR_PROFILE });
 const PRESET_NAMES = Object.keys(PRESETS);
 // The script the PO arrange feature runs (leader-tabs reseats the PO panes with it, prs writes the pane list it reads). `~` is this user's home.
 const PO_ARRANGE_SCRIPT = "~/.claude/skills/leader/herdr-team.sh";
+// The /coordinator skill: with no profile file, a PC that has it starts from the "coordinator" preset.
+const COORDINATOR_SKILL = "~/.claude/skills/coordinator/SKILL.md";
 
 class ProfileError extends Error {}
 
@@ -48,8 +60,8 @@ const homeOf = (env = process.env) => env.HOME || env.USERPROFILE || os.homedir(
 const expandHome = (p, env = process.env) => (/^~(?=$|[\\/])/.test(p) ? homeOf(env) + p.slice(1) : p);
 const fileExists = (p) => { try { return fs.statSync(p).isFile(); } catch { return false; } };
 
-// Which preset a profile starts from and why: the file's `preset` ("file"), a file without one ("file-default"), else (no file at all) "po", with why
-// "script" when the arrange script exists here and "builtin" otherwise (the bundled rules).
+// Which preset a profile starts from and why: the file's `preset` ("file"), a file without one ("file-default"), else (no file at all) "coordinator" when the
+// /coordinator skill is installed here (why "skill"), else "po", with why "script" when the arrange script exists here and "builtin" otherwise (the bundled rules).
 function explainPreset(raw, hasFile, env = process.env) {
   if (raw && raw.preset !== undefined) {
     const name = String(raw.preset);
@@ -57,6 +69,7 @@ function explainPreset(raw, hasFile, env = process.env) {
     return { preset: name, why: "file" };
   }
   if (hasFile) return { preset: "po", why: "file-default" };
+  if (fileExists(expandHome(COORDINATOR_SKILL, env))) return { preset: "coordinator", why: "skill" };
   return { preset: "po", why: fileExists(expandHome(PO_ARRANGE_SCRIPT, env)) ? "script" : "builtin" };
 }
 const resolvePreset = (raw, hasFile, env = process.env) => explainPreset(raw, hasFile, env).preset;
@@ -168,4 +181,4 @@ function namesOf(p) {
   };
 }
 
-module.exports = { loadProfile, compileProfile, readProfileFile, profilePath, namesOf, prefixRegex, inboxDir, resolvePreset, explainPreset, ProfileError, DEFAULT_PROFILE, NONE_PROFILE, PRESETS, PO_ARRANGE_SCRIPT, PROMPT_MAX, KINDS, REPORT_KINDS, SAFE_NAME, SAFE_DIR };
+module.exports = { loadProfile, compileProfile, readProfileFile, profilePath, namesOf, prefixRegex, inboxDir, resolvePreset, explainPreset, ProfileError, DEFAULT_PROFILE, NONE_PROFILE, PRESETS, PO_ARRANGE_SCRIPT, COORDINATOR_SKILL, COORDINATOR_PROFILE, PROMPT_MAX, KINDS, REPORT_KINDS, SAFE_NAME, SAFE_DIR };

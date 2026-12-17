@@ -225,6 +225,7 @@ function parseBody(text) {
     const t = line.trim();
     if (!t) { if (blocks.length && blocks[blocks.length - 1].t !== "gap") blocks.push({ t: "gap" }); continue; }
     let m;
+    if ((m = t.match(/^\*\*([^*\n]+?)\*\*\s*[:：]?$/))) { blocks.push({ t: "h", segs: inlineSegs(m[1]) }); continue; } // a bold line of its own is a heading
     if ((m = t.match(/^#{1,6}\s+(.+)$/))) { blocks.push({ t: "h", segs: inlineSegs(m[1].replace(/\s*#+$/, "")) }); continue; }
     if ((m = t.match(/^\$\s+(.+)$/))) { blocks.push({ t: "code", text: m[1] }); continue; }
     if ((m = t.match(/^`([^`]+)`$/)) && /\s/.test(m[1])) { blocks.push({ t: "code", text: m[1] }); continue; }
@@ -257,7 +258,9 @@ const MAX_LEAD = 110;
 // Selectable text: the body goes to the screen as HTML for a selectable TextView (drag to select, Cmd+C), cut at every command block so a
 // command keeps its own box and copy button. Everything is escaped here; only our own tags (p, strong, ul, li, code, a) are written.
 const escapeHtml = (v) => String(v ?? "").replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
-const segsHtml = (segs) => (segs ?? []).map((g) => (g.k === "c" ? `<code>${escapeHtml(g.v)}</code>` : g.k === "l" ? `<a href="${escapeHtml(g.v)}">${escapeHtml(g.label || g.v)}</a>` : escapeHtml(g.v))).join("");
+const segsHtml = (segs) => (segs ?? []).map((g) => (g.k === "c" ? `<code>${escapeHtml(g.v)}</code>` : g.k === "l" ? `<a href="${escapeHtml(g.v)}">${escapeHtml(g.label || g.v)}</a>` : boldHtml(escapeHtml(g.v)))).join("");
+// "**굵게**" inside a line: never the raw stars on screen (TextView draws <strong>, or at worst the plain words)
+const boldHtml = (h) => h.replace(/\*\*(\S|\S.*?\S)\*\*/g, "<strong>$1</strong>");
 const INDENT = "\u00a0\u00a0\u00a0\u00a0";
 
 // [{t:"prose", html} | {t:"h", html, text} | {t:"code", text, html, depth}]: headings are their own parts (the screen styles them; TextView ignores <strong>), "- " items a real list, numbered items paragraphs that keep their own number.
@@ -265,12 +268,12 @@ function toParts(blocks) {
   const parts = [];
   let html = "", list = false, md = [];
   const closeList = () => { if (list) { html += "</ul>"; list = false; } };
-  const flush = () => { closeList(); if (html) parts.push({ t: "prose", html, md: md.join("\n") }); html = ""; md = []; };
+  const flush = () => { closeList(); if (html) parts.push({ t: "prose", html, md: md.join("\n").trim() }); html = ""; md = []; };
   // the Markdown source of a prose line (the segments keep the writer's ** and _): used by the bubble, which draws it as Markdown
   const src = (segs) => (segs ?? []).map((x) => x.k === "c" ? "`" + x.v + "`" : x.k === "l" ? x.v : x.v).join("");
   for (const b of blocks ?? []) {
     if (b.t === "code") { flush(); parts.push({ t: "code", text: b.text, html: escapeHtml(b.text), depth: b.depth ?? 0 }); continue; }
-    if (b.t === "gap") { closeList(); continue; }
+    if (b.t === "gap") { closeList(); if (md.length && md[md.length - 1] !== "") md.push(""); continue; } // a blank line keeps the paragraphs apart in the Markdown too
     if (b.t === "h") { flush(); parts.push({ t: "h", html: segsHtml(b.segs), text: plain(b.segs) }); continue; }
     if (b.t === "li" && b.mark === "•" && !b.depth) {
       if (!list) { html += "<ul>"; list = true; }
@@ -363,7 +366,76 @@ const MAX_PO_TEXT = 2000;
 // what the person said). Linked by the prompt id only, never by guessing from the text; a `fwd` with no `pid`, a `to` that is not an agent name, or no `me` line
 // with that `pid` is dropped, and the same pid + agent counts once (a resend).
 const fwdHash = (text) => require("crypto").createHash("sha256").update(String(text ?? "").replace(/[ \t\r\n]+/g, " ").replace(/^ | $/g, ""), "utf8").digest("hex").slice(0, 16);
-function parsePoLines(text) {
+// A coordinator reply drawn as a report card (the leader cards' look): "# 제목" or a lone "**제목**" first line is the title; "## 라벨" and the project's
+// "- **라벨**" outer bullets are section headings (their indented bullets move up one level); beside a choice card (one question with 2+ "N안:" lines; otherwise the lines stay in the text) the option and 추천 lines go.
+// -> { title, body, links } or null for a plain chat line (no title and no heading).
+function poCardText(text) {
+  const OPT = /^\s*(?:[-*]\s*)?(?:\*\*)?[1-3]안(?:\*\*)?\s*(?:[(（\[［][^)）\]］\n]{0,24}[)）\]］])?\s*(?:\*\*)?\s*[:：)]\s*\S/;
+  const REC = /^\s*(?:[-*]\s*)?(?:\*\*)?추천(?:\*\*)?\s*[:：]/;
+  let lines = String(text ?? "").replace(/\r/g, "").split("\n");
+  const view = decisionView(String(text ?? ""));
+  if (view?.groups?.length === 1 && view.groups[0].options.length >= 2) lines = lines.filter((l) => !OPT.test(l) && !REC.test(l)); // only when poDecision draws buttons
+  let title = "";
+  const first = lines.findIndex((l) => l.trim());
+  const tm = first >= 0 ? /^\s*(?:#\s+(.+?)|\*\*([^*\n]+)\*\*)\s*$/.exec(lines[first]) : null;
+  if (tm) { title = (tm[1] ?? tm[2]).trim(); lines.splice(first, 1); }
+  let heads = 0, inSec = false;
+  const out = [];
+  for (const l of lines) {
+    const lab = /^[-*]\s+\*\*([^*\n]+)\*\*\s*[:：]?\s*(.*)$/.exec(l);
+    if (lab) { heads++; inSec = true; out.push(`## ${lab[1].trim()}`); if (lab[2]) out.push(lab[2]); continue; }
+    const lone = /^\s*\*\*([^*\n]+?)\*\*\s*[:：]?\s*$/.exec(l); // a bold line of its own ("**방법 두 가지**") is a section head too
+    if (lone) { heads++; inSec = false; out.push(`## ${lone[1].trim()}`); continue; }
+    if (/^#{2,3}\s+\S/.test(l)) { heads++; inSec = false; out.push(l.replace(/^###/, "##")); continue; }
+    if (inSec && /^ {2,4}\S/.test(l)) { out.push(l.replace(/^ {2,4}/, "")); continue; }
+    if (/^\S/.test(l)) inSec = false;
+    out.push(l);
+  }
+  if (!title && !heads) return null;
+  const body = out.join("\n").replace(/\n{3,}/g, "\n\n").trim();
+  const links = [...new Set(String(text ?? "").match(/https:\/\/github\.com\/[\w.-]+\/[\w.-]+\/pull\/\d+/g) ?? [])].slice(0, 4);
+  return { title, body, links };
+}
+
+// "#198" and a bare commit sha in a coordinator card become links to the room's GitHub repo (its folder's origin remote): no tokens spent on links.
+const REF_SHA = /\b(?=[0-9a-f]*\d)(?=[0-9a-f]*[a-f])[0-9a-f]{7,40}\b/g;
+const REF_NUM = /(^|[^\w&/#\[])#(\d{1,6})\b/g;
+function githubRepoOf(url) {
+  const m = /github\.com[:/]([\w.-]+)\/([\w.-]+?)(?:\.git)?\/?$/.exec(String(url ?? "").trim());
+  return m ? `${m[1]}/${m[2]}` : "";
+}
+// Markdown text (the phone): outside code spans and existing links.
+function linkRefsMd(text, repo) {
+  if (!/^[\w.-]+\/[\w.-]+$/.test(String(repo ?? ""))) return String(text ?? "");
+  const base = `https://github.com/${repo}`;
+  return String(text ?? "").split(/(`[^`\n]*`|\[[^\]\n]*\]\([^)\n]*\)|https?:\/\/\S+)/).map((seg, i) => (i % 2 ? seg
+    : seg.replace(REF_NUM, (_, p, n) => `${p}[#${n}](${base}/issues/${n})`).replace(REF_SHA, (s) => `[${s.slice(0, 7)}](${base}/commit/${s})`))).join("");
+}
+// HTML from parseBody (the desk card): text outside tags, <a> and <code>.
+function linkRefsHtml(html, repo) {
+  if (!/^[\w.-]+\/[\w.-]+$/.test(String(repo ?? ""))) return html;
+  const base = `https://github.com/${repo}`;
+  let skip = 0;
+  return String(html ?? "").split(/(<[^>]+>)/).map((seg) => {
+    if (seg.startsWith("<")) { if (/^<(a|code|pre)\b/i.test(seg)) skip++; else if (/^<\/(a|code|pre)>/i.test(seg)) skip = Math.max(0, skip - 1); return seg; }
+    return skip ? seg : seg.replace(REF_NUM, (_, p, n) => `${p}<a href="${base}/issues/${n}">#${n}</a>`).replace(REF_SHA, (s) => `<a href="${base}/commit/${s}">${s.slice(0, 7)}</a>`);
+  }).join("");
+}
+// The room's repo from its folder's origin remote, kept a few minutes per room (a git call per read would be too many).
+const repoMemo = new Map();
+function hubRepo(dir, id, now = Date.now()) {
+  const m = repoMemo.get(id);
+  if (m && now - m.at < 300000) return m.repo;
+  let repo = "";
+  try {
+    const { folder } = roomFolder(dir, id);
+    if (folder) repo = githubRepoOf(require("child_process").execFileSync("git", ["-C", folder, "remote", "get-url", "origin"], { timeout: 2000, stdio: ["ignore", "pipe", "ignore"], windowsHide: true }).toString("utf8"));
+  } catch {}
+  repoMemo.set(id, { at: now, repo });
+  return repo;
+}
+
+function parsePoLines(text, repo = "") {
   const out = [];
   const fwds = []; // {kind:"fwd"} lines, joined to their `me` line below
   const pics = []; // {kind:"img"} lines: the images of a prompt, written by the hook after it read them from the transcript
@@ -387,6 +459,8 @@ function parsePoLines(text) {
     if (!body.trim()) continue;
     const ms = Date.parse(o.ts);
     if (!(ms > 0)) continue;
+    const card = o.kind === "say" && NAMES.preset === "coordinator" ? poCardText(cutHead(body.trim(), MAX_PO_TEXT)) : null;
+    if (card) { const parts = toParts(parseBody(card.body)).map((p) => (p.html && p.t !== "code" ? { ...p, html: linkRefsHtml(p.html, repo) } : p)); out.push({ ts: new Date(ms).toISOString(), ms, text: cutHead(body.trim(), MAX_PO_TEXT), to: typeof o.to === "string" ? o.to.trim() : "", card: { title: card.title, parts, links: card.links.map((u) => ({ url: u, label: linkLabel(u) })) }, pid: typeof o.pid === "string" ? o.pid : "", ...(typeof o.sid === "string" && o.sid ? { sid: o.sid.slice(0, 80) } : {}) }); continue; }
     out.push({ ts: new Date(ms).toISOString(), ms, text: cutHead(body.trim(), MAX_PO_TEXT), to: typeof o.to === "string" ? o.to.trim() : "", ...(o.kind === "me" ? { me: true, raw: o.text, from: hcSender(o.text), ...(hcAnon(o.text) ? { anon: true } : {}) } : {}), pid: typeof o.pid === "string" ? o.pid : "", ...(typeof o.sid === "string" && o.sid ? { sid: o.sid.slice(0, 80) } : {}) });
   }
   // #270: one prompt id can carry several `me` lines: an agent's <hc> that came in during the turn is logged under the id of the person's line that
@@ -765,7 +839,7 @@ function readPo(dir = inboxDir(), reacts = null) { // #237: `reacts`, when given
     if (!file) continue;
     try {
       const text = readTail(file);
-      const lines = parsePoLines(text);
+      const lines = parsePoLines(text, NAMES.preset === "coordinator" ? hubRepo(dir, id) : "");
       if (lines.length) out[id] = lines;
       if (reacts) { const r = parsePoReacts(text); if (r.length) reacts[id] = r; }
     } catch {}
@@ -826,7 +900,7 @@ function remoteSentRecord(o) {
   if (to === null || po === null || (!to && !po)) return null;
   const kind = o.kind === undefined ? "chat" : o.kind;
   if (!REMOTE_SENT_KINDS.includes(kind)) return null;
-  const rq = PO_CTX_RE.exec(line)?.[1] ?? ""; // #324: a reply in a 중재자 bubble's thread: the quote of its context line (msgThreads puts it in that bubble's thread)
+  const rq = PO_CTX_RE.exec(line)?.[1] ?? ""; // #324: a reply in a 코디네이터 bubble's thread: the quote of its context line (msgThreads puts it in that bubble's thread)
   return { id, ts, ms, text, line: line || text, to, po, kind, ...(o.direct === true ? { direct: true } : {}), ...(rq ? { rq } : {}), src: "phone" };
 }
 function readRemoteSent(dir = inboxDir()) {
@@ -901,7 +975,7 @@ function readRemoteReact(dir = inboxDir()) {
   return out.sort((a, b) => a.ms - b.ms).slice(-REMOTE_REACT_MAX);
 }
 
-// #324: desk actions the person started on the phone (channel add / edit / archive / delete, 중재자 켜기, 중재자 새로 시작, Claude 새로 시작, 원격 연결):
+// #324: desk actions the person started on the phone (channel add / edit / archive / delete, 코디네이터 켜기, 코디네이터 새로 시작, Claude 새로 시작, 원격 연결):
 // the bridge appends ops {v:1, id, ms strictly increasing, kind, ch?, name?, desc?, space?, on?} to remote/act.jsonl; the desk runs the ones newer than
 // its mark (main.js phoneActs) through its own flows, and writes what came of each to its shared store (ACT_DONE_KEY) for the bridge to tell the phone.
 const REMOTE_ACT_FILE = "act.jsonl", REMOTE_ACT_MAX = 100, ACT_ID = /^[A-Za-z0-9._-]{1,64}$/;
@@ -1261,6 +1335,21 @@ function roomFolders(dir) {
     const id = name.endsWith(".json") ? name.slice(0, -5) : "";
     const folder = id && cleanPoId(id) === id ? roomFolder(dir, id).folder : "";
     if (folder) out[id] = folder;
+  }
+  return out;
+}
+// {id: Claude config folder} of each PO's last session: the part of its transcript path before /projects/ (~/.claude or an account folder), so the desk can
+// file an off channel under the account it last ran on.
+function roomConfigDirs(dir) {
+  const out = {};
+  let names = [];
+  try { names = fs.readdirSync(path.join(dir, PO_SESSION_DIR)); } catch { return out; }
+  for (const name of names) {
+    const id = name.endsWith(".json") ? name.slice(0, -5) : "";
+    if (!id || cleanPoId(id) !== id) continue;
+    const p = readPoSession(dir, id)?.path ?? "";
+    const i = p.lastIndexOf(`${path.sep}projects${path.sep}`);
+    if (i > 0) out[id] = p.slice(0, i);
   }
   return out;
 }
@@ -1755,6 +1844,47 @@ function usageAccountsTip(segs, now) {
     return `${s.label}${s.selected ? "(새 세션에 사용)" : ""}: ${body} — ${usageFileName(s.dir)}`;
   }).join("\n");
 }
+// The usage panel (a click on the line): the file's 5h/7d rows plus the opt-in `detail` that usage-status/usage-detail.cjs merges in (plan, account,
+// per-model weekly rows, extra usage). null when the file is missing or broken; rows are [] when there is no fresh 5h/7d number.
+function usageDetail(raw, now) {
+  let data;
+  try { data = JSON.parse(String(raw ?? "")); } catch { return null; }
+  if (!data || typeof data !== "object") return null;
+  const t = (v) => Math.max(0, Date.parse(v ?? "") || 0);
+  const row = (name, l) => ({ name, percent: Math.round(l.percentUsed), resetsAt: t(l.resetsAt) });
+  const rows = (parseUsage(raw, now) ?? []).map((r) => ({ name: r.label === "5h" ? "세션" : "주간", percent: r.percent, resetsAt: r.resetsAt }));
+  const d = data.detail && typeof data.detail === "object" ? data.detail : {};
+  const models = (Array.isArray(d.models) ? d.models : []).filter((m) => typeof m?.name === "string" && Number.isFinite(m.percentUsed)).slice(0, 6).map((m) => row(`Weekly · ${m.name}`, m));
+  const e = d.extra && typeof d.extra === "object" ? d.extra : null;
+  const extra = e ? { enabled: e.enabled === true, used: Number.isFinite(e.usedUsd) ? e.usedUsd : null, limit: Number.isFinite(e.limitUsd) ? e.limitUsd : null, percent: Number.isFinite(e.percentUsed) ? e.percentUsed : null } : null;
+  const str = (v) => (typeof v === "string" && v.trim() ? v.trim().slice(0, 80) : "");
+  return { rows, models, extra, plan: str(d.plan), account: str(d.account), fetchedAt: t(d.fetchedAt), error: str(d.error), updatedAt: t(data.updatedAt) };
+}
+// The wall-clock time of a reset in local time: "오후 5:00" today, "월 오후 10:00" on another day; "" when unknown.
+function usageClock(ms, now) {
+  if (!ms) return "";
+  const d = new Date(ms), n = new Date(now);
+  const h = d.getHours(), hm = `${h < 12 ? "오전" : "오후"} ${h % 12 || 12}:${String(d.getMinutes()).padStart(2, "0")}`;
+  return d.toDateString() === n.toDateString() ? hm : `${"일월화수목금토"[d.getDay()]} ${hm}`;
+}
+// "4시간 47분 후 재설정 · 오후 5:00"; "" without a reset time.
+function usageResetText(ms, now) {
+  const left = usageLeft(ms, now);
+  return left ? `${left} 후 재설정 · ${usageClock(ms, now)}` : "";
+}
+// "US$49.98 / US$50.00" (the limit part only when known).
+function usageMoney(x) {
+  const f = (n) => `US$${n.toFixed(2)}`;
+  return x && Number.isFinite(x.used) ? (Number.isFinite(x.limit) ? `${f(x.used)} / ${f(x.limit)}` : f(x.used)) : "";
+}
+// The header rows with the 5h row always first: a file with only 7d means no request in the current 5-hour window yet (Claude Code drops a window once
+// it resets), so 5h is shown as 0% (idle: no reset time) instead of disappearing.
+function usageWith5h(rows) {
+  if (!Array.isArray(rows) || !rows.length || rows.some((r) => r.label === "5h")) return rows;
+  return [{ label: "5h", percent: 0, resetsAt: 0, idle: true }, ...rows];
+}
+// The detail fetch's error code -> what the panel says.
+const USAGE_DETAIL_ERR = { login: "이 계정의 Claude Code 로그인을 찾지 못했습니다.", token: "로그인이 만료됐습니다. Claude Code를 한 번 쓰면 다시 받아 옵니다.", network: "사용량 API에 연결하지 못했습니다." };
 // usageLine:end
 
 // costLine:begin
@@ -1771,7 +1901,7 @@ function costTip(c) {
   if (!c || !Number.isFinite(c.usd)) return "";
   const unk = Array.isArray(c.unknown) && c.unknown.length;
   return [
-    "이 중재자의 현재 세션에서 쓴 금액: API 기준 추정 금액, 구독 청구액 아님",
+    "이 코디네이터의 현재 세션에서 쓴 금액: API 기준 추정 금액, 구독 청구액 아님",
     unk ? "" : `달러로는 $${c.usd >= 1000 ? Math.round(c.usd).toLocaleString("en-US") : c.usd.toFixed(2)}`,
     c.rate > 0 ? `환율 ${Number(c.rate).toLocaleString("en-US")}원/$ (${c.rateNote || "고정값"})` : "",
     c.sub > 0 ? "서브에이전트 포함" : "메인 세션만",
@@ -2025,7 +2155,7 @@ function slashNative(text, own = []) {
 // The terminal preview of the desk (#212): how many lines of the PO terminal it shows (`hc read --lines`), how often it is read again while open, and the line it
 // says when a send did not get into the PO's input (a window of the terminal may be holding the keys).
 const TERM_PREVIEW_LINES = 40, TERM_PREVIEW_MS = 2000;
-const TERM_STUCK_HINT = "중재자 터미널에 창이 떠 있으면 글이 들어가지 않습니다 — 터미널 보기에서 확인하고 Esc 보내기로 닫은 뒤 다시 보내세요.";
+const TERM_STUCK_HINT = "코디네이터 터미널에 창이 떠 있으면 글이 들어가지 않습니다 — 터미널 보기에서 확인하고 Esc 보내기로 닫은 뒤 다시 보내세요.";
 // The last `max` lines of a terminal read: CR and control characters (tab kept) dropped, blank lines at the end cut.
 function termTail(text, max = TERM_PREVIEW_LINES) {
   const lines = String(text ?? "").replace(/\r\n?/g, "\n").replace(/[\u0000-\u0008\u000b-\u001f\u007f]/g, "").split("\n");
@@ -2034,15 +2164,15 @@ function termTail(text, max = TERM_PREVIEW_LINES) {
 }
 // Why the preview's "Esc 보내기" sends nothing ("" when it can): the terminal must be known and running, and not working (Esc would stop its turn). Same safety as remoteClose.
 function termEscBlock(term) {
-  if (!term) return "중재자 터미널의 상태를 읽지 못해 Esc를 보내지 않았습니다";
-  if (!term.live) return "중재자 터미널이 실행 중이 아니라 Esc를 보내지 않았습니다";
-  if (term.status === "working") return "중재자가 일하는 중이라 Esc를 보내지 않았습니다(Esc가 작업을 멈춥니다)";
+  if (!term) return "코디네이터 터미널의 상태를 읽지 못해 Esc를 보내지 않았습니다";
+  if (!term.live) return "코디네이터 터미널이 실행 중이 아니라 Esc를 보내지 않았습니다";
+  if (term.status === "working") return "코디네이터가 일하는 중이라 Esc를 보내지 않았습니다(Esc가 작업을 멈춥니다)";
   return "";
 }
 // #212: the interactive PO terminal as a floating window (Herdr openOverlay {kind: "window"} with a layout of a small bar + a `{terminal: <address>}` block). Esc goes to a terminal block
 // (agents use it), so the bar (this mod, props {mode: "termbar"}) has the way to close. The block takes the terminal's `address` (terminals() record: "t7", "<machine>/t7").
 const TERM_WIN_KEY = "inbox-po-term", TERM_WIN_W = 0.6, TERM_WIN_H = 0.7, TERM_BAR_PX = 30;
-const TERM_WINDOW_HINT = "중재자 터미널 창을 띄웠습니다 — 떠 있는 선택창이 있으면 그 창에서 Esc로 닫은 뒤 글을 다시 보내세요.";
+const TERM_WINDOW_HINT = "코디네이터 터미널 창을 띄웠습니다 — 떠 있는 선택창이 있으면 그 창에서 Esc로 닫은 뒤 글을 다시 보내세요.";
 // The overlay spec for one terminal record (null without an address: nothing to show). `title` is the bar's PO name.
 function termWindowSpec(term, title = "") {
   const address = String(term?.address ?? "").trim();
@@ -2078,11 +2208,13 @@ function termViewPlan(terms, po, room = "", caps = {}) {
 }
 // ---- The PO picker. A PO terminal carries the labels role=po and po=<id>; the id is lowercase [a-z0-9-], 1-40 long (never the terminal
 // address, which changes on a restart). Everything in the window is for the one picked PO.
-const PO_OTHER = "~"; // the pick that holds leaders and reports no live PO owns ("중재자 모름"); not a valid id, so it never clashes
+const PO_OTHER = "~"; // the pick that holds leaders and reports no live PO owns ("코디네이터 모름"); not a valid id, so it never clashes
 // The project a PO terminal is for: its tab's name "PO · <project>" (`where` is "<space> / <tab>"), else "" (the caller falls back to the id).
+// The word a hub's tab and row start with: "코디네이터" in the coordinator preset, else "PO".
+const hubWord = () => (NAMES.preset === "coordinator" ? "코디네이터" : "PO");
 const poProject = (t) => {
   const tab = String(t?.where ?? "").split(" / ").slice(1).join(" / ").trim();
-  const m = /^PO\s*[·:\-]?\s*(\S.*)$/.exec(tab);
+  const m = /^(?:PO|코디네이터)\s*[·:\-]?\s*(\S.*)$/.exec(tab);
   return m ? m[1].trim() : "";
 };
 // The live PO terminals that have a po id, in terminal order: [{id, address, label, n}]. `label` is the terminal title ("PO · DevNotes"),
@@ -2198,7 +2330,7 @@ const folderKey = (p) => {
   return /^[A-Za-z]:/.test(p) ? (s.replace(/\\/g, "/") || p.slice(0, 2)).toLowerCase() : s || p.slice(0, 1);
 };
 // #192: rooms of one project folder become ONE room: {fromId: intoId} for every OFF room that shares its folder with another room. Two LIVE rooms are never merged and a live room is never
-// merged away; the target is the live room with the newest activity (else the off room with the newest; a tie takes the smaller id). Ids without an absolute folder and "중재자 모름" never merge. No chains.
+// merged away; the target is the live room with the newest activity (else the off room with the newest; a tie takes the smaller id). Ids without an absolute folder and "코디네이터 모름" never merge. No chains.
 function mergeRooms({ ids = [], folderById = {}, liveIds = [], lastMsById = {} } = {}) {
   const live = new Set(liveIds ?? []);
   const groups = new Map();
@@ -2332,7 +2464,8 @@ function leaderMenu(terms, memo, query = "", limit = 8, pick = "") {
 }
 // #90 solo mode: with NO live PO and NO live lead-* leader, every plain Claude terminal the hook has written lines for is a room of its own (the room id
 // is the terminal's address). One PO or one leader anywhere and the desk is the PO structure again (solo rooms are hidden, nothing else changes).
-const soloMode = (terms) => drawMemo(DRAW.solo, terms, () => { const l = terms ?? []; return poList(l).length === 0 && !l.some((t) => isAgentName(t?.name)); });
+// The coordinator preset never is a solo desk: no coordinator running yet keeps the channels.
+const soloMode = (terms) => drawMemo(DRAW.solo, terms, () => { const l = terms ?? []; if (NAMES.preset === "coordinator") return false; return poList(l).length === 0 && !l.some((t) => isAgentName(t?.name)); });
 // A terminal the solo hook records: no agent name, no parent, no role label (the same test the hook makes).
 const soloTerm = (t) => Boolean(t?.address) && !isAgentName(t.name) && !t.parent && !t.labels?.role;
 // The solo rooms, in terminal order, as poList's rows ({id, address, label, title, n}): a live plain terminal with at least one recorded line
@@ -2347,7 +2480,7 @@ function soloRooms(terms, solo) {
   }
   return out;
 }
-// The terminal a line is pasted into: the leader it names (#226: its own live terminal, `lead` = its name), else the picked room's 중재자 (`pick`, a PO id).
+// The terminal a line is pasted into: the leader it names (#226: its own live terminal, `lead` = its name), else the picked room's 코디네이터 (`pick`, a PO id).
 // {po} or {po:null, why:"orphan"|"many"|"none"}.
 function chatTarget(terms, to = [], pick = "") {
   const list = terms ?? [];
@@ -2425,12 +2558,53 @@ const noticeText = (name, kind, it) => {
   if (!head || head === kind) head = String(it?.body ?? "").replace(/\r/g, "").split("\n").map(noticePlain).find(Boolean) ?? "";
   return [name, kind, head].filter(Boolean).join(" · ");
 };
+// #378: a 시작 prompt opens with a "요약:" block (a Korean one-liner, then its non-blank lines) right after the "# Task" heading. -> {title, rest, more}:
+// with the block, the card shows it and the prompt is `more` (folded); without, a short head of the prompt is shown and `more` says whether anything is cut.
+const START_BLOCK_LINES = 8, START_PREVIEW_LINES = 3, START_PREVIEW_CHARS = 140;
+const startCard = (body) => {
+  const lines = String(body ?? "").replace(/\r/g, "").split("\n");
+  const at = lines.findIndex((l) => /^\s*요약\s*[:：]/.test(l));
+  if (at >= 0 && !lines.slice(0, at).some((l) => l.trim() && !/^\s*#/.test(l))) {
+    const block = [];
+    for (const l of lines.slice(at)) { if (!l.trim() || (block.length && /^\s*#/.test(l)) || block.length >= START_BLOCK_LINES) break; block.push(l.trim()); }
+    const title = block[0].replace(/^요약\s*[:：]\s*/, "").trim();
+    if (title) return { title, rest: block.slice(1).join("\n"), more: true };
+  }
+  const kept = lines.map((l) => l.trim()).filter(Boolean);
+  const cut = (l) => (l.length > START_PREVIEW_CHARS ? `${l.slice(0, START_PREVIEW_CHARS)}…` : l);
+  const shown = kept.slice(0, START_PREVIEW_LINES);
+  return { title: "", rest: shown.map(cut).join("\n"), more: kept.length > shown.length || shown.some((l) => l.length > START_PREVIEW_CHARS) };
+};
 // A line pasted into the PO terminal that another terminal sent (`<hc from="t137 lead-x">`) is that terminal's words, not the person's. -> the sender's
 // hc name ("lead-x", the last word of `from`), "" when the line is not such a message.
 // #174: a long report is pasted as <pasted_content ...>\n<hc from=...>, so that wrapper may come first.
 const hcSender = (text) => { const m = /^\s*(?:<[\\/]{0,2}pasted_content\b[^<>\n]*>\s*)?<hc\s+from="([^"]*)"/.exec(String(text ?? "")); return m ? (m[1].trim().split(/\s+/).pop() ?? "") : ""; };
-// #264: an <hc> whose from is a bare terminal id ("t1jm": another room's 중재자, an unnamed agent) and not "<id> <name>" (a leader: "t1kt lead-x").
+// #264: an <hc> whose from is a bare terminal id ("t1jm": another room's 코디네이터, an unnamed agent) and not "<id> <name>" (a leader: "t1kt lead-x").
 const hcAnon = (text) => { const m = /^\s*(?:<[\\/]{0,2}pasted_content\b[^<>\n]*>\s*)?<hc\s+from="([^"]*)"/.exec(String(text ?? "")); return Boolean(m && m[1].trim() && !/\s/.test(m[1].trim())); };
+// A worker report's field lines ("브랜치: x", "검증: y", "인수인계:" + lines under it) as a card's list: each label bold, a line under a bare label nested.
+function reportMd(body) {
+  let under = false;
+  return String(body ?? "").replace(/\r/g, "").split("\n").map((raw) => {
+    const l = raw.trim();
+    if (!l) return "";
+    const m = /^[-*•]?\s*([^:：\s/][^:：/\n]{0,15}?)\s*[:：](?!\/)\s*(.*)$/.exec(l);
+    if (m) { under = !m[2]; return `- **${m[1]}**${m[2] ? ` ${m[2]}` : ""}`; }
+    return under ? `  - ${l.replace(/^[-*•]\s*/, "")}` : l;
+  }).filter(Boolean).join("\n");
+}
+// hc's own notice pasted into the coordinator ("t1pn <title> exited (exit 127). Last lines:\n...\nRead: hc read t1pn"): no line of the person. -> one Korean
+// line for a divider row, "" when the text is not such a notice.
+function hcExitNotice(text) {
+  const m = /^\s*(t[a-z0-9]+)\s+([^\n]*?)\s+exited\s+\(exit\s+(-?\d+)\)\.?\s*(?:Last lines:)?([\s\S]*)$/i.exec(String(unwrapTags(text) ?? ""));
+  if (!m) return "";
+  const name = m[2].replace(/^[^\p{L}\p{N}#]+/u, "").trim() || m[1];
+  const tail = m[4].split("\n").map((l) => l.trim()).filter((l) => l && !/^Read:\s*hc read/i.test(l));
+  const why = m[3] === "0" ? "" : m[3] === "127" || tail.some((l) => /No such file or directory|command not found/i.test(l)) ? "실행 파일을 찾지 못해 시작하지 못함" : cutHead(tail[tail.length - 1] ?? "", 80);
+  return `${m[3] === "0" ? "" : "⚠️ "}터미널 종료: ${name} (exit ${m[3]}${why ? `, ${why}` : ""})`;
+}
+const HANDOFF_NOTICE = "다른 코디네이터에게 인수인계합니다";
+// hc-handoff.sh types "/coordinator resume" into the successor with hc keys: a command, not a line of the person.
+function handoffNotice(text) { return /^\s*\/coordinator\s+resume\s*$/.test(String(text ?? "")) ? HANDOFF_NOTICE : ""; }
 const HC_REPORT_MS = 5 * 60 * 1000; // an hc line and the report it carries are written within this gap
 // Is this <hc> line a copy of that report? Its words (wrapper and a leading "[leader]" tag removed, spaces squeezed, case ignored) must overlap the
 // report's title / head / lead (one contains the other, at least 3 characters): the same leader within 5 minutes is not enough, since an unrelated
@@ -2515,19 +2689,19 @@ function hcLineItem(x) {
   if (rep) return { kind: HC_REPORT[rep[1]], ts: x.ts, ms: Number(x.ms) || 0, title: first, body: body.split("\n").slice(1).join("\n").trim() };
   return { kind: auto ? "auto" : "say", ts: x.ts, ms: Number(x.ms) || 0, title: first, body: auto ? body.split("\n").slice(1).join("\n").trim() : body.replace(/^\[[^\]]*\]\s*/, "") };
 }
-// #226 (F): one report = one entry. A 중재자 (hub) line that only restates a leader's report is not drawn and not counted: the report is already the
+// #226 (F): one report = one entry. A 코디네이터 (hub) line that only restates a leader's report is not drawn and not counted: the report is already the
 // leader's own reply in its thread. Dedupe key, in order:
 //  (1) the hook's prompt id: the hub's reply (`pid`) to the prompt that was a formal report's <hc> copy restates it;
 //  (2) without one: the newest formal report at most RESTATE_MS before the line whose leader name and kind word ("결정 필요", "완료", "Opus 필요" ...)
 //      the line both names.
 // Only formal reports (herdr-team.sh report: the leader's summary items) are keys: a leader's raw line to the hub (<hc> say, 자동 전달) is hidden in the
-// thread (rawFold), so the 중재자's words about it are the one copy the person reads.
+// thread (rawFold), so the 코디네이터's words about it are the one copy the person reads.
 // Either way the line is dropped only when it adds nothing beyond the card: at most RESTATE_EXTRA of its words, and at most a quarter of them, are not
 // found in the card's leader / title / body / link / kind word (words of 2+ characters, a trailing particle cut off, relay filler like "보고" ignored).
 // A line that adds a recommendation, a question or an answer stays.
 const RESTATE_MS = 10 * 60 * 1000, RESTATE_EXTRA = 2;
 const REPORT_WORD = { start: "시작", decision: "결정 필요", verify: "최종 확인 요청", done: "완료", stop: "멈춤", resume: "재개", auto: "자동 전달" };
-const RESTATE_FILL = new Set(["보고", "보고가", "보고를", "보고입니다", "리더", "리더가", "리더의", "왔습니다", "보냈습니다", "받았습니다", "올렸습니다", "했습니다", "입니다", "요청", "전달", "알림", "내용", "from"]);
+const RESTATE_FILL = new Set(["보고", "보고가", "보고를", "보고입니다", "워커", "워커가", "워커의", "왔습니다", "보냈습니다", "받았습니다", "올렸습니다", "했습니다", "입니다", "요청", "전달", "알림", "내용", "from"]);
 // the names a line may call a leader by: its hc name, that without "lead-", and (in the app) its shown session name
 const leadNames = (l) => [...new Set([String(l ?? ""), (String(l ?? "").startsWith("lead-") ? String(l).slice(5) : ""), typeof shortName === "function" ? String(shortName(l) ?? "") : ""].filter((n) => n.length >= 2))];
 const reportWord = (it) => REPORT_WORD[it?.kind] ?? (noticeLine(it?.title) || "알림");
@@ -2561,7 +2735,7 @@ function restates(text, r, card = restateCard(r)) {
 }
 // -> the indexes of `says` (hub lines, not me) that restate a report of `reps` (see above). `copy` = hcCopyOf(reps, says).
 function restatedSays(reps, says, copy) {
-  const formal = (r) => r?.it && r.it.kind !== "auto"; // raw traffic (자동 전달) is no key: the 중재자's summary of it stays
+  const formal = (r) => r?.it && r.it.kind !== "auto"; // raw traffic (자동 전달) is no key: the 코디네이터's summary of it stays
   const pidRep = new Map(), drop = new Set();
   // a report's names, kind word and card are made once per call, not once per hub line (one call sees one names profile)
   const cands = (reps ?? []).filter(formal).map((c, i) => ({ c, i, ms: Number(c.ms) || 0, names: null, word: null })), cards = new Map();
@@ -2636,7 +2810,7 @@ function timeline(room, leaders, says, mine, waits = [], now = 0) {
   // record that has a `to`. Only the 1:1 view reads it (`about`); the bubble does not say "→ leader", since the reply is to the person.
   const about = new Map();
   const fwdOf = new Map(); // desk record -> the forwards of the hook line it matched (the hook line is not drawn then, so the mark moves onto the desk bubble)
-  if (room && room !== PO_OTHER) for (const b of sessionBreaks(says)) out.push({ key: `sep|${b.ms}`, who: "sep", ms: b.ms, ts: b.ts, text: "새 세션 시작", wait: true }); // #192: a divider where a new Claude session began (wait: it never counts as unread)
+  if (room && room !== PO_OTHER) for (const b of sessionBreaks(says)) out.push({ key: `sep|${b.ms}`, who: "sep", ms: b.ms, ts: b.ts, text: `새 세션 시작 · ${hubWord() === "PO" ? "중재자" : hubWord()}`, wait: true }); // #192: a divider where a new Claude session began (wait: it never counts as unread)
   // #87: the PO hook also records a leader's report that arrived as `<hc from=...>`; the report is already on the desk (card or notice), so that copy is not a bubble of the person. One report covers one such line (hcCopyOf).
   // #226 (F): a hub line that only restates a report is not drawn either (restatedSays).
   let hcCopies = new Set(), restated = new Set(); // indexes into `says`
@@ -2653,6 +2827,8 @@ function timeline(room, leaders, says, mine, waits = [], now = 0) {
       const k = hookKey(x.text);
       const i = sentBy.findIndex((m, j) => !taken.has(j) && tlWindow(x.ms, Number(m.ms) || 0) && tlMatches(k, m));
       if (i >= 0) { taken.add(i); proven.add(sentBy[i]); turns.push({ me: true, pid: x.pid, ms: Number(x.ms) || 0, rec: sentBy[i] }); if (x.pid) pidOf.set(sentBy[i], x.pid); if (x.pid && sentBy[i].to) about.set(x.pid, sentBy[i].to); if (x.fwd?.length) fwdOf.set(sentBy[i], x.fwd); continue; }
+      const exit = hcExitNotice(x.text) || handoffNotice(x.text);
+      if (exit) { out.push({ key: `sys|${x.ms}|${x.text}`, who: "sep", sys: true, ms: Number(x.ms) || 0, ts: x.ts, text: exit, wait: true }); turns.push({ me: true, pid: x.pid, ms: Number(x.ms) || 0, hc: true }); continue; }
       const from = x.from || hcSender(x.text);
       if (from) { // #226: a leader's line the hub received as <hc from=...> that matched no report: the leader's own (an auto-forward is a status, see msgThreads), never "나"
         const s = (leaders ?? []).find((l) => l.owner === room && l.s?.leader === from)?.s ?? { leader: from, items: [] };
@@ -2667,7 +2843,7 @@ function timeline(room, leaders, says, mine, waits = [], now = 0) {
       continue;
     }
     if (restated.has(n)) { turns.push({ pid: x.pid, ms: Number(x.ms) || 0 }); continue; } // #226 (F): only restates a report that is already the leader's reply (#259: it still answered a prompt)
-    const po = { key: `po|${x.ms}|${x.text}`, who: "po", ms: Number(x.ms) || 0, ts: x.ts, text: unwrapTags(x.text), to: x.to || "", ...(!x.to && x.pid && about.get(x.pid) ? { about: about.get(x.pid) } : {}) };
+    const po = { key: `po|${x.ms}|${x.text}`, who: "po", ms: Number(x.ms) || 0, ts: x.ts, text: unwrapTags(x.text), to: x.to || "", ...(!x.to && x.pid && about.get(x.pid) ? { about: about.get(x.pid) } : {}), ...(x.card ? { card: x.card } : {}) };
     out.push(po);
     turns.push({ pid: x.pid, ms: po.ms, ent: po });
   }
@@ -2683,7 +2859,7 @@ function timeline(room, leaders, says, mine, waits = [], now = 0) {
     used.set(e.key, n + 1);
     if (n) e.key = `${e.key}#${n}`;
   }
-  // #259: a hook `say` answers one of the person's `me` lines; the 중재자's reply goes to the thread of the one it answers (`ans` = that entry's final key). The hook gives a
+  // #259: a hook `say` answers one of the person's `me` lines; the 코디네이터's reply goes to the thread of the one it answers (`ans` = that entry's final key). The hook gives a
   // prompt typed while a turn runs the pid of that running turn, and the reply to the queued line comes later under a new pid with no `me` line of its own. So a say with
   // pid P answers (a) the oldest unanswered me line of pid P, else (b) the oldest unanswered me line of a pid that already had its say (a leftover queued line), else
   // nothing (the old placement stays). A leader's traffic (<hc>) is a line in the queue but never an answer target (#264: the say answering it gets hcFrom = its sender). A pid that never said (an interrupted turn) leaves no
@@ -2904,7 +3080,7 @@ function seenMax(desk, phone) {
 // The small dim note under a bubble that is not (fully) sent: "" when it was sent. `blocked`: the PO still waits on a prompt; `age`: ms since
 // the status last changed (an Enter button older than ENTER_TTL_MS is gone: the pasted line may not be in the input any more).
 const ENTER_TTL_MS = 10 * 60 * 1000;
-const MINE_NOTE = { sending: "보내는 중…", opening: "중재자 칸을 여는 중 — 열리면 자동으로 보냅니다", held: "중재자가 질문 중이라 붙여 넣기만 했습니다 — 아래 질문에 먼저 답하세요", noenter: "붙여 넣었지만 Enter가 눌리지 않았습니다", gone: "보낸 글이 입력창에 없습니다 — 다시 보내세요", nopane: "보내지 못함 — 중재자 칸이 열리지 않았습니다", failed: "보내지 못함 — 붙여 넣기 실패" };
+const MINE_NOTE = { sending: "보내는 중…", opening: "코디네이터 칸을 여는 중 — 열리면 자동으로 보냅니다", held: "코디네이터가 질문 중이라 붙여 넣기만 했습니다 — 아래 질문에 먼저 답하세요", noenter: "붙여 넣었지만 Enter가 눌리지 않았습니다", gone: "보낸 글이 입력창에 없습니다 — 다시 보내세요", nopane: "보내지 못함 — 코디네이터 칸이 열리지 않았습니다", failed: "보내지 못함 — 붙여 넣기 실패" };
 function mineNote(status, blocked = true, age = 0) {
   const old = Number(age) > ENTER_TTL_MS;
   if (status === "held" && !blocked) return old ? "오래되어 입력창에 없을 수 있습니다 — 다시 보내세요" : "질문에 답했습니다 — Enter를 눌러 보내거나 다시 보내세요";
@@ -3095,16 +3271,18 @@ function decisionClosed(e, entries) {
   if (e.it?.answered) return true;
   const leader = entryLeader(e);
   const ms = Number(e.ms) || 0;
-  return Boolean(leader) && (entries ?? []).some((x) => x?.who === "me" && (Number(x.ms) || 0) > ms && toLeader(x, leader));
+  return Boolean(leader) && (entries ?? []).some((x) => x?.who === "me" && (Number(x.ms) || 0) > ms && buttonAnswer(x) && toLeader(x, leader));
 }
+// #377: only an answer made with a card's button (kind answer / verify / choice) answers the card; a chat line to the leader does not.
+const buttonAnswer = (x) => ["answer", "verify", "choice"].includes(x.kind);
 // #260: a line of the person is addressed to `leader` (`to` / `tos`, or forwarded by the PO: `fwd`).
 const toLeader = (x, leader) => x.to === leader || (x.tos ?? []).includes(leader) || (x.fwd ?? []).some((f) => f.to === leader);
-// #260: the person already answered the wait on a report of `leader` made at `ms`: a LATER line of theirs went to that leader (the desk's answer / choice / verify
-// or chat line, or a PO-forwarded one), judged from `lines` (the timeline's "me" entries or the desk's own records). A leader that never ran `answered` keeps its wait label,
+// #260: the person already answered the wait on a report of `leader` made at `ms`: a LATER button answer of theirs went to that leader (the desk's answer / choice / verify;
+// #377: a chat line or a PO-forwarded one is no answer), judged from `lines` (the timeline's "me" entries or the desk's own records). A leader that never ran `answered` keeps its wait label,
 // so the label alone must not keep the card open. A line that did not reach the PO (failed / nopane / gone) is no answer. A NEWER report has a newer `ms`, so it waits again.
 function waitAnswered(leader, ms, lines) {
   const at = Number(ms) || 0;
-  return Boolean(leader) && at > 0 && (lines ?? []).some((x) => x && (!x.who || x.who === "me") && (Number(x.ms) || 0) > at && !["failed", "nopane", "gone"].includes(x.status) && toLeader(x, leader));
+  return Boolean(leader) && at > 0 && (lines ?? []).some((x) => x && (!x.who || x.who === "me") && (Number(x.ms) || 0) > at && buttonAnswer(x) && !["failed", "nopane", "gone"].includes(x.status) && toLeader(x, leader));
 }
 function filterEntries(entries, filter, seen) {
   const list = entries ?? [];
@@ -3119,7 +3297,7 @@ function keepWaiting(raw, shown) {
   const have = new Set(shown ?? []);
   return (raw ?? []).filter((e) => have.has(e) || e.waiting);
 }
-// #58: "특정 리더만" — the 1:1 view of one leader inside the picked room, on top of the chips (the chip then filters that leader's entries).
+// #58: "특정 워커만" — the 1:1 view of one leader inside the picked room, on top of the chips (the chip then filters that leader's entries).
 // A leader's entries are its reports (who "l:<leader>", also the made-up waiting one) and the person's lines to it (who "me", `to` = the leader).
 const entryLeader = (e) => (String(e?.who ?? "").startsWith("l:") ? String(e.who).slice(2) : "");
 // The leaders that have an entry in the room, by shown name: [{id, label, waiting}] (waiting = one of its entries waits on the person).
@@ -3267,7 +3445,7 @@ function poRecommend(entries, leader, ms, options, only = false) {
     let neg = false;
     for (const seg of text.match(/[^\n.。!?！？]+[.。!?！？]*/g) ?? []) {
       const ns = new Set([...seg.matchAll(/([1-3])\s*안/g)].map((m) => Number(m[1])));
-      if (ns.size !== 1 || !REC_MARK.test(seg) || /리더|보고/.test(seg) || /[?？]\s*$/.test(seg)) continue;
+      if (ns.size !== 1 || !REC_MARK.test(seg) || /리더|워커|보고/.test(seg) || /[?？]\s*$/.test(seg)) continue;
       if (!recMarked(seg) || /추천\s*(?:이|은|는)?\s*아[니닙]|취소|철회/.test(seg)) neg = true;
       else hits.push([...ns][0]);
     }
@@ -3405,6 +3583,14 @@ function decisionFoldPlan(view, head) {
   });
   return { multi, intro, groups, foldable: Boolean(intro) || groups.some((g) => Boolean(g.lead) || Boolean(g.rest)) };
 }
+// #379: the question line a coordinator choice card draws above its options. A reply card holds the whole text, so the question is not repeated; only when the card is
+// folded (more than 4 parts, not open) is its last non-empty line kept, so the buttons never stand alone. Without a card the whole question is drawn.
+function poAskLine(question, card, open) {
+  const q = String(question ?? "").trim();
+  if (!card) return q;
+  if (open || (card.parts?.length ?? 0) <= 4) return "";
+  return q.split("\n").map((l) => l.trim()).filter(Boolean).pop() ?? "";
+}
 // What a decision report offers when it has no "N안:" lines (#62): its "추천: ..." and "답: ..." lines, shown on the card without opening it,
 // and the quoted answers after "답:" ("둘 다 진행" / "#59만" / "보류", also “…” and 「…」) as answer buttons when there are at least two.
 // Read strictly from the body; "답" must start a word (not "정답:" / "답변:"). The "추천" line may carry the "답:" part after it on the same line.
@@ -3433,7 +3619,7 @@ function decisionHintsRaw(body) {
 }
 // Who is writing right now: the room's PO (its own terminal is working) and its leaders that have work going on -> [{who, name}] (PO first,
 // then the leaders by shown name). `who` is the timeline owner key ("po" or "l:<hc name>"), the same the entries use. Pure; the dots
-// bubbles read this, never the unread counts. For the "중재자 모름" room only leaders count (there is no PO terminal to watch).
+// bubbles read this, never the unread counts. For the "코디네이터 모름" room only leaders count (there is no PO terminal to watch).
 // A leader's own hc status is "working" only during its own turns: while it waits for a team member it reads "done" or idle. So a leader has
 // work going on when its terminal OR any terminal below it (the `parent` chain) is working or blocked (waiting for a permission), and for
 // TYPING_GRACE_MS after the last such moment (`track`, kept by typingSync) so a short gap does not make the dots flicker. The grace ends
@@ -4191,12 +4377,12 @@ function bubbleCap(colW, minInner = 0) {
   return pic > cap && pic <= room ? pic : cap;
 }
 
-// ---- "중재자 새로 시작": the desk clears the 중재자 (/clear) and starts it again (/PO). Everything here is pure.
-// #226: a channel's 중재자 needs no note (the channel's threads hold what was said): MEDIATOR_RESTART_STEPS 대화 비움 -> 중재자 다시 시작.
-// Only a legacy /PO hub (a room no channel names as its 중재자) still writes a handoff note first: ~/.herdr-inbox/po/<po id>.handoff.md,
-// RESTART_STEPS 노트 요청 -> 노트 작성됨 -> 대화 비움 -> 중재자 다시 시작. `n` = how many are done.
-const RESTART_STEPS = ["노트 요청", "노트 작성됨", "대화 비움", "중재자 다시 시작"];
-const MEDIATOR_RESTART_STEPS = ["대화 비움", "중재자 다시 시작"];
+// ---- "코디네이터 새로 시작": the desk clears the 코디네이터 (/clear) and starts it again (/PO). Everything here is pure.
+// #226: a channel's 코디네이터 needs no note (the channel's threads hold what was said): MEDIATOR_RESTART_STEPS 대화 비움 -> 코디네이터 다시 시작.
+// Only a legacy /PO hub (a room no channel names as its 코디네이터) still writes a handoff note first: ~/.herdr-inbox/po/<po id>.handoff.md,
+// RESTART_STEPS 노트 요청 -> 노트 작성됨 -> 대화 비움 -> 코디네이터 다시 시작. `n` = how many are done.
+const RESTART_STEPS = ["노트 요청", "노트 작성됨", "대화 비움", "코디네이터 다시 시작"];
+const MEDIATOR_RESTART_STEPS = ["대화 비움", "코디네이터 다시 시작"];
 const RESTART_WAIT_MS = 5 * 60 * 1000; // a note that has not appeared by then: 다시 / 취소, nothing is cleared
 const RESTART_POLL_MS = 2000; // how often the note file and the PO's state are looked at
 const RESTART_CLEAR_MS = 20 * 1000; // how long the PO gets to finish /clear (its turn counter goes up) before /PO is given up on
@@ -4204,15 +4390,18 @@ const RESTART_MARK = "[desk:handoff]"; // first words of the request (the PO's o
 // Why the button cannot be pressed ("" when it can): the PO must be idle (not working, not on a prompt), a restart of it must not already run.
 function restartBlock({ po = "", status = "", running = false } = {}) {
   const s = String(status ?? "").trim().toLowerCase();
-  if (!po) return "중재자 터미널을 찾지 못했습니다";
-  if (running) return "이 중재자를 새로 시작하는 중입니다";
-  if (s === "blocked") return "중재자가 질문 중입니다 — 먼저 질문에 답하세요";
-  if (s === "working") return "중재자가 작업 중입니다 — 끝난 뒤에 누르세요";
+  if (!po) return "코디네이터 터미널을 찾지 못했습니다";
+  if (running) return "이 코디네이터를 새로 시작하는 중입니다";
+  if (s === "blocked") return "코디네이터가 질문 중입니다 — 먼저 질문에 답하세요";
+  if (s === "working") return "코디네이터가 작업 중입니다 — 끝난 뒤에 누르세요";
   return "";
 }
 // ---- "원격 연결 켜기" (#79): one click sends `/remote-control` to the room's terminal through the same `hc send` path as 새로 시작 (sendLine). The desk cannot
 // press it for the person any other way (a skill cannot run the command). Pure part: why it cannot be pressed now ("" when it can).
 const REMOTE_CMD = "/remote-control";
+// The Remote Control title: without a name Claude Code titles the session from its prompts ("Coordinator session for …"), so a coordinator gets `코디네이터 · <folder>`.
+const rcName = (cwd) => { if (hubWord() === "PO") return "PO"; const f = String(cwd ?? "").split(/[\\/]/).filter(Boolean).pop(); return f ? `코디네이터 · ${f}` : "코디네이터"; };
+const remoteCmd = (cwd) => (hubWord() === "PO" ? REMOTE_CMD : `${REMOTE_CMD} ${rcName(cwd)}`);
 function remoteBlock({ po = "", status = "", running = false, sending = false } = {}) {
   if (sending) return "원격 연결 명령을 보내는 중입니다";
   return restartBlock({ po, status, running });
@@ -4252,9 +4441,9 @@ function handoffAsk(file) {
 // What the confirm line says: what will happen and how many decisions / final checks still wait on the person. `hand` = the legacy run with a handoff note.
 function restartConfirm(decisions = 0, verifies = 0, hand = true) {
   const d = Math.max(0, Number(decisions) || 0), v = Math.max(0, Number(verifies) || 0);
-  const wait = d + v ? `결정 대기 ${d}건 · 확인 대기 ${v}건이 있습니다(새로 시작해도 리더 쪽 대기는 그대로입니다).` : "결정·확인 대기는 없습니다.";
-  const what = hand ? "중재자에게 인수인계 노트를 쓰게 한 뒤 대화를 비우고(/clear) 시작 줄로 다시 시작합니다." : "중재자의 대화를 비우고(/clear) 시작 줄로 다시 시작합니다(대화 기록은 채널에 남습니다).";
-  return `${what} 중재자 입력칸은 비어 있어야 합니다(남은 글이 있으면 함께 보내집니다). ${wait}`;
+  const wait = d + v ? `결정 대기 ${d}건 · 확인 대기 ${v}건이 있습니다(새로 시작해도 워커 쪽 대기는 그대로입니다).` : "결정·확인 대기는 없습니다.";
+  const what = hand ? "코디네이터에게 인수인계 노트를 쓰게 한 뒤 대화를 비우고(/clear) 시작 줄로 다시 시작합니다." : "코디네이터의 대화를 비우고(/clear) 시작 줄로 다시 시작합니다(대화 기록은 채널에 남습니다).";
+  return `${what} 코디네이터 입력칸은 비어 있어야 합니다(남은 글이 있으면 함께 보내집니다). ${wait}`;
 }
 // The steps for the room (four with the handoff note, `hand`, else two): `n` done, `fail` = the step at index n failed (so it shows as stopped).
 function restartSteps(n = 0, fail = false, hand = true) {
@@ -4290,10 +4479,10 @@ function restartSendResult(r) {
   }
   const kind = String(j?.error?.kind ?? "");
   // exit 0 and started:false with no error: `hc send` waited and gave up (a person's unfinished draft in the PO's input) — the text may or may not be in the box
-  if (code === 0 && j && j.started === false && !j.error) return { ok: false, notStarted: true, turn: null, status: "", why: "중재자가 받아 시작하지 않았습니다(입력창에 쓰던 글이 있는지 확인하세요)", detail };
-  const why = kind === "blocked" ? "중재자가 질문 중이라 받지 않았습니다"
-    : kind === "status_mismatch" ? "중재자가 일하는 중이라 받지 않았습니다"
-    : j?.error?.message ? `중재자가 받지 않았습니다(${cutHead(String(j.error.message), 80)})`
+  if (code === 0 && j && j.started === false && !j.error) return { ok: false, notStarted: true, turn: null, status: "", why: "코디네이터가 받아 시작하지 않았습니다(입력창에 쓰던 글이 있는지 확인하세요)", detail };
+  const why = kind === "blocked" ? "코디네이터가 질문 중이라 받지 않았습니다"
+    : kind === "status_mismatch" ? "코디네이터가 일하는 중이라 받지 않았습니다"
+    : j?.error?.message ? `코디네이터가 받지 않았습니다(${cutHead(String(j.error.message), 80)})`
     : `hc send가 실패했습니다(종료 코드 ${code})`;
   return { ok: false, turn: null, status: "", why, detail };
 }
@@ -4317,17 +4506,17 @@ function termPid(r) {
 }
 // Why nothing is sent now ("" when it can be): the terminal must be known and running, not on a prompt, not working (idle or done are both fine).
 function restartSendBlock(term) {
-  if (!term) return "중재자 터미널의 상태를 읽지 못했습니다";
-  if (!term.live) return "중재자 터미널이 실행 중이 아닙니다";
-  if (term.status === "blocked") return "중재자가 질문 중입니다";
-  if (term.status === "working") return "중재자가 일하는 중입니다";
+  if (!term) return "코디네이터 터미널의 상태를 읽지 못했습니다";
+  if (!term.live) return "코디네이터 터미널이 실행 중이 아닙니다";
+  if (term.status === "blocked") return "코디네이터가 질문 중입니다";
+  if (term.status === "working") return "코디네이터가 일하는 중입니다";
   return "";
 }
 // #133: Esc in the chat box stops the PO's running turn (the way Esc does in its terminal). One Esc only: a second one in a row opens Claude Code's rewind menu,
 // so a press locks the key and the button for STOP_LOCK_MS. Why no Esc goes out now ("" when one can): the terminal must be known, running and working.
 const STOP_LOCK_MS = 2500;
-// #324: `who` names the terminal in the note ("중재자", or a leader in its own thread).
-function stopBlock(term, who = "중재자") {
+// #324: `who` names the terminal in the note ("코디네이터", or a leader in its own thread).
+function stopBlock(term, who = "코디네이터") {
   if (!term) return `${who} 터미널의 상태를 읽지 못해 Esc를 보내지 않았습니다`;
   if (!term.live) return `${who} 터미널이 실행 중이 아니라 Esc를 보내지 않았습니다`;
   if (term.status === "blocked") return `${who}가 질문 중이라 Esc를 보내지 않았습니다(질문 카드의 Esc를 쓰세요)`;
@@ -4337,7 +4526,7 @@ function stopBlock(term, who = "중재자") {
 const stopLocked = (at, now) => Number(at) > 0 && Number(now) - Number(at) >= 0 && Number(now) - Number(at) < STOP_LOCK_MS;
 // Is the Esc key of the chat box a stop? Only with no menu open, an empty box (text is never touched), the room's PO working now and no press just before.
 const stopKey = (key, o) => String(key ?? "").toLowerCase() === "escape" && !o.menu && !String(o.text ?? "").trim() && Boolean(o.working) && !stopLocked(o.at, o.now);
-// The room's PO terminal is working right now (its own hc status), from the live terminals: false for "중재자 모름" and for no PO.
+// The room's PO terminal is working right now (its own hc status), from the live terminals: false for "코디네이터 모름" and for no PO.
 function stopWorking(terms, pick) {
   const po = pick && pick !== PO_OTHER ? chatTarget(terms, [], pick).po : null;
   return Boolean(po) && String((terms ?? []).find((t) => t?.address === po)?.status ?? "").trim().toLowerCase() === "working";
@@ -4355,7 +4544,7 @@ function restartClearState(sent, term) {
 const RESTART_DRAFT_MS = 10 * 60 * 1000;
 function restartDraft(mine, room, now) {
   return (mine ?? []).some((m) => m && m.po === room && (m.status === "held" || m.status === "noenter") && Number(now) - (Number(m.at ?? m.ms) || 0) < RESTART_DRAFT_MS)
-    ? "먼저 중재자 입력칸에 남은 글을 보내거나 지우세요(남아 있으면 함께 보내집니다). 채팅 말풍선의 Enter 버튼으로 보낼 수 있습니다" : "";
+    ? "먼저 코디네이터 입력칸에 남은 글을 보내거나 지우세요(남아 있으면 함께 보내집니다). 채팅 말풍선의 Enter 버튼으로 보낼 수 있습니다" : "";
 }
 // What the PO's hook recorded as submitted (UserPromptSubmit -> kind "me" lines of po/<id>.jsonl) is the proof of what `hc send` really sent.
 // The step-1 request must come back as exactly itself: a draft left in the input box is sent in front of it ("<draft><request>"), and the run stops.
@@ -4407,12 +4596,12 @@ const claudeGone = (term) => Boolean(term && term.live && term.shell && !term.pi
 // `gone` (#192, claudeGone(term)): Claude is already gone from the shell, so no claude in front is expected.
 function restartClaudeBlock({ po = "", status = "", running = false, term, gone = false } = {}) {
   const s = String(status || term?.status || "").trim().toLowerCase();
-  if (!po) return "중재자 터미널을 찾지 못했습니다";
-  if (running) return "이 중재자를 재시작하는 중입니다";
-  if (s === "blocked") return "중재자가 질문 중입니다 — 먼저 질문에 답하세요";
+  if (!po) return "코디네이터 터미널을 찾지 못했습니다";
+  if (running) return "이 코디네이터를 재시작하는 중입니다";
+  if (s === "blocked") return "코디네이터가 질문 중입니다 — 먼저 질문에 답하세요";
   if (term === undefined) return "";
-  if (term === null) return "중재자 터미널의 상태를 읽지 못했습니다";
-  if (!term.live) return "중재자 터미널이 실행 중이 아닙니다";
+  if (term === null) return "코디네이터 터미널의 상태를 읽지 못했습니다";
+  if (!term.live) return "코디네이터 터미널이 실행 중이 아닙니다";
   if (!term.shell || !term.keep) return "이 터미널은 Claude가 끝나면 터미널이 닫힙니다(셸에서 실행한 터미널만 새로 시작할 수 있습니다)";
   if (!term.pid && !gone) return "Claude가 이 터미널에서 실행 중이 아닙니다";
   if (!term.cwd) return "Claude가 실행 중인 폴더를 알 수 없어 새로 시작할 수 없습니다";
@@ -4421,11 +4610,11 @@ function restartClaudeBlock({ po = "", status = "", running = false, term, gone 
 // The confirm sentence: what happens, what stays, the warnings (busy PO, a typed draft) and what still waits on the person.
 function restartClaudeConfirm({ status = "", decisions = 0, verifies = 0, remote = false, gone = false } = {}) {
   const d = Math.max(0, Number(decisions) || 0), v = Math.max(0, Number(verifies) || 0);
-  const busy = String(status ?? "").trim().toLowerCase() === "working" ? "중재자가 지금 일하는 중입니다 — 하던 작업은 먼저 멈춘(Esc) 뒤에 새로 시작합니다. " : "";
-  const wait = d + v ? `결정 대기 ${d}건 · 확인 대기 ${v}건이 있습니다(새로 시작해도 리더 쪽 대기는 그대로입니다).` : "결정·확인 대기는 없습니다.";
+  const busy = String(status ?? "").trim().toLowerCase() === "working" ? "코디네이터가 지금 일하는 중입니다 — 하던 작업은 먼저 멈춘(Esc) 뒤에 새로 시작합니다. " : "";
+  const wait = d + v ? `결정 대기 ${d}건 · 확인 대기 ${v}건이 있습니다(새로 시작해도 워커 쪽 대기는 그대로입니다).` : "결정·확인 대기는 없습니다.";
   const rc = remote ? "원격 연결(Remote Control)이 켜져 있어 다시 켭니다." : "";
-  if (gone) return `Claude가 꺼진 이 터미널에서 Claude를 새로 실행한 뒤 중재자 시작 줄을 보냅니다. 이 방의 대화 기록은 그대로 두고 "새 세션 시작" 구분선 아래로 이어집니다. 역할 라벨(role=po)은 그대로 남습니다. ${rc ? `${rc} ` : ""}입력칸에 쓰던 글은 사라집니다. ${wait}`;
-  return `${busy}이 터미널의 Claude를 종료(/exit)하고, 같은 터미널에서 Claude를 새로 실행한 뒤 중재자 시작 줄을 보냅니다. 지금 대화는 이어지지 않고 새 대화로 시작합니다(맥락을 비우는 용도). 역할 라벨(role=po)은 그대로 남습니다. ${rc ? `${rc} ` : ""}입력칸에 쓰던 글은 사라집니다. ${wait}`;
+  if (gone) return `Claude가 꺼진 이 터미널에서 Claude를 새로 실행한 뒤 코디네이터 시작 줄을 보냅니다. 이 방의 대화 기록은 그대로 두고 "새 세션 시작" 구분선 아래로 이어집니다. 역할 라벨(role=po)은 그대로 남습니다. ${rc ? `${rc} ` : ""}입력칸에 쓰던 글은 사라집니다. ${wait}`;
+  return `${busy}이 터미널의 Claude를 종료(/exit)하고, 같은 터미널에서 Claude를 새로 실행한 뒤 코디네이터 시작 줄을 보냅니다. 지금 대화는 이어지지 않고 새 대화로 시작합니다(맥락을 비우는 용도). 역할 라벨(role=po)은 그대로 남습니다. ${rc ? `${rc} ` : ""}입력칸에 쓰던 글은 사라집니다. ${wait}`;
 }
 // The mediator (this terminal, role=po) runs on this model and effort; it follows agent-playbook MODEL_ASSIGNMENT (PO/mediator row). Keep it equal to MEDIATOR_CLAUDE in newspace.js
 // (a test checks that); a model change is one edit in each. Without these flags the app's claude would start on the account default model.
@@ -4437,7 +4626,7 @@ function restartClaudeLine({ cwd = "", remote = false, dir = null } = {}) {
   if (!claudeCwdOk(cwd)) return "";
   const q = (s) => `'${s.replace(/'/g, "'\\''")}'`;
   const env = typeof dir === "string" && claudeCwdOk(dir) ? `CLAUDE_CONFIG_DIR=${q(dir)} ` : "";
-  return `cd ${q(cwd)} && ${env}claude --model ${MEDIATOR_MODEL} --effort ${MEDIATOR_EFFORT}${remote ? " --remote-control PO" : ""}`;
+  return `cd ${q(cwd)} && ${env}claude --model ${MEDIATOR_MODEL} --effort ${MEDIATOR_EFFORT}${remote ? ` --remote-control ${hubWord() === "PO" ? "PO" : q(rcName(cwd))}` : ""}`;
 }
 // #206: the account folder a new PO session should use, from the answer of `claude-account.cjs resolve --cwd <folder>` (its stdout): the dir only when it is exactly
 // <home>/.claude-accounts/<id> with a valid id (the same check as `herdr-team.sh spawn`), else null = the default account (also for a broken or failed answer).
@@ -4454,10 +4643,10 @@ function claudeAcctDir(stdout, home) {
   }
   return null;
 }
-// The steps of the strip: Claude 종료 -> 새로 실행 -> (remote only) 원격 연결 확인 -> 중재자 시작. `n` done, `fail` = step n failed. Same shape as restartSteps.
+// The steps of the strip: Claude 종료 -> 새로 실행 -> (remote only) 원격 연결 확인 -> 코디네이터 시작. `n` done, `fail` = step n failed. Same shape as restartSteps.
 // `unsure` (remote only): the run went on, but the remote step could not be confirmed (it shows as failed although the later step ran).
 function restartClaudeSteps(n = 0, fail = false, remote = false, unsure = false) {
-  const labels = remote ? ["Claude 종료", "새로 실행", "원격 연결 확인", "중재자 시작"] : ["Claude 종료", "새로 실행", "중재자 시작"];
+  const labels = remote ? ["Claude 종료", "새로 실행", "원격 연결 확인", "코디네이터 시작"] : ["Claude 종료", "새로 실행", "코디네이터 시작"];
   const k = Math.max(0, Math.min(labels.length, Number(n) || 0));
   return labels.map((label, i) => ({ label, state: remote && unsure && i === 2 ? "fail" : i < k ? "done" : i === k ? (fail ? "fail" : "active") : "todo" }));
 }
@@ -4515,7 +4704,7 @@ function migrateChannels(channels, rooms, now = Date.now()) {
 }
 // A new channel: {channels: <the list with it>, channel} or {error} (a Korean reason). The name is trimmed, 1..CHANNEL_NAME_MAX chars, unique ignoring case; it only
 // names a place: no PO and no space is started (`po` is null until something is attached).
-function createChannel(channels, { name, space } = {}, now = Date.now()) {
+function createChannel(channels, { name, space, account } = {}, now = Date.now()) {
   const list = cleanChannels(channels);
   const nm = String(name ?? "").trim();
   if (!nm) return { error: "채널 이름을 입력하세요." };
@@ -4523,7 +4712,8 @@ function createChannel(channels, { name, space } = {}, now = Date.now()) {
   if (list.some((c) => !c.deleted && c.name.toLowerCase() === nm.toLowerCase())) return { error: "같은 이름의 채널이 이미 있습니다." };
   let id = "";
   do { id = `ch-${Number(now).toString(36).slice(-5)}${Math.random().toString(36).slice(2, 6)}`; } while (list.some((c) => c.id === id));
-  const channel = { id, name: nm, space: typeof space === "string" && space ? space : null, po: null, created: new Date(Number(now) || Date.now()).toISOString() };
+  const channel = { id, name: nm, space: typeof space === "string" && space ? space : null, po: null, created: new Date(Number(now) || Date.now()).toISOString(),
+    ...(typeof account === "string" && /^[a-z0-9][a-z0-9-]{0,18}$/.test(account) ? { account } : {}) }; // account: the Claude account its coordinator starts on ("default" or an id)
   return { channels: [...list, channel], channel };
 }
 // The channel a leader reports into: the one whose po is the leader's PO (never inferred from the space).
@@ -4563,8 +4753,8 @@ const spaceMissing = (channel, liveIds) => Boolean(channel?.space) && Array.isAr
 // The space id a PO terminal runs in (its `herdr.space` label), "" when unknown.
 const poSpaceId = (terms, id) => String((terms ?? []).find((t) => id && poId(t) === id)?.labels?.["herdr.space"] ?? "");
 // The rows of the channel list: the channels, plus a plain row for every live room (`rooms` = the view's tabs) no channel has yet (a room whose migration is not written
-// yet, or "중재자 모름"), so no room is ever hidden. A room in the 보관함 has no row, and neither has a channel whose PO it is (it shows under 보관함 only).
-// `gone` = room ids of deleted channels whose PO is not running (deletedRooms): they get no plain row either. A channel with no PO that sits in the 보관함 has no row.
+// yet, or "코디네이터 모름"), so no room is ever hidden. A room in the 보관함 has no row, and neither has a channel whose PO it is (it shows under 보관함 only).
+// `gone` = room ids of deleted channels (deletedRooms): they get no plain row either. A channel with no PO that sits in the 보관함 has no row.
 function channelRows(channels, rooms, gone = []) {
   const hidden = new Set((rooms ?? []).filter((r) => r?.archived).map((r) => r.id));
   const out = (channels ?? []).filter((c) => !(c.po && hidden.has(c.po)) && !(c.archived && !c.po));
@@ -4601,17 +4791,24 @@ function dedupeChannels(channels, alias) {
 }
 // The channels to show: the ones not deleted (a tombstone stays in the file, see updateChannel).
 const liveChannels = (channels) => (channels ?? []).filter((c) => !c?.deleted);
-// The room ids a deleted channel keeps hidden: its PO (through the #192 alias) while that room is off or gone. A room whose PO runs is never hidden (its reports must stay visible).
-function deletedRooms(channels, alias, tabs) {
-  const al = alias ?? {}, out = [];
-  for (const c of channels ?? []) {
-    if (!c?.deleted || !c.po) continue;
-    const po = Object.hasOwn(al, c.po) ? al[c.po] : c.po;
-    const tab = (tabs ?? []).find((x) => x.id === po);
-    if (!tab || tab.off) out.push(po);
-  }
-  return out;
+// The room ids a deleted channel keeps hidden: its own PO id, also while that PO runs again (#391); never the room it was merged into or another room of its folder.
+// The archived rooms the 보관함 shows: not one whose channel was deleted (its tombstone hides the room, as deletedRooms does for the live list).
+// Channel rows grouped by the Claude account their coordinator uses: [{label, rows}] in the accounts' order (기본 계정 first, unknown labels last), only groups with
+// a channel. null with fewer than two accounts, so the list stays flat. acctOf(row) -> label or null; null goes to the account new sessions use (selected, else the first).
+function acctGroups(rows, acctOf, accounts) {
+  if (!Array.isArray(accounts) || accounts.length < 2) return null;
+  const order = accounts.map((a) => a.label);
+  const fallback = (accounts.find((a) => a.selected) ?? accounts[0]).label;
+  const by = new Map();
+  for (const x of rows ?? []) { const l = acctOf(x) || fallback; if (!by.has(l)) by.set(l, []); by.get(l).push(x); }
+  const rank = (l) => { const i = order.indexOf(l); return i < 0 ? order.length : i; };
+  return [...by.keys()].sort((a, b) => rank(a) - rank(b)).map((label) => ({ label, rows: by.get(label) }));
 }
+function keptRooms(tabs, channels, alias) {
+  const gone = new Set(deletedRooms(channels));
+  return (tabs ?? []).filter((x) => x?.archived && !gone.has(x.id));
+}
+const deletedRooms = (channels) => (channels ?? []).filter((c) => c?.deleted && c.po).map((c) => c.po);
 // Edit one channel of the list: `patch` {name?, desc?, deleted?, archived?, po?} -> {channels, channel, removed?} or {error} (a Korean reason). The name follows createChannel's rules
 // (trimmed, 1..CHANNEL_NAME_MAX, unique ignoring case among the channels not deleted, not counting itself); desc is cut by nothing, it must fit CHANNEL_DESC_MAX (empty clears it).
 // deleted: a channel with no PO is removed (nothing recreates it); one with a PO stays as a tombstone ({deleted: true}) so the migration does not add it again, and so does every
@@ -4651,14 +4848,15 @@ function updateChannel(channels, id, patch = {}, seed = null, now = Date.now()) 
     if (d) next.desc = d; else delete next.desc;
   }
   if (patch.archived !== undefined) { if (patch.archived) next.archived = true; else delete next.archived; }
+  if (patch.space !== undefined) { const sp = typeof patch.space === "string" ? patch.space.trim() : ""; if (sp && !/^[A-Za-z0-9._:-]{1,80}$/.test(sp)) return { error: "스페이스 id가 올바르지 않습니다." }; next.space = sp || null; } // connects the channel to a space (null: none)
   if (patch.po !== undefined) {
     // #287: binds a started mediator (PO id) to a channel that has none. Once, never over another PO, never to an id another channel uses; the same id again is a no-op.
     const po = cleanPoId(patch.po);
-    if (!po) return { error: "중재자 이름이 올바르지 않습니다." };
-    if (next.deleted || next.archived) return { error: "지웠거나 보관한 채널에는 중재자를 연결할 수 없습니다." };
-    if (next.po && next.po !== po) return { error: "이 채널에는 이미 다른 중재자가 연결돼 있습니다." };
+    if (!po) return { error: "코디네이터 이름이 올바르지 않습니다." };
+    if (next.deleted || next.archived) return { error: "지웠거나 보관한 채널에는 코디네이터를 연결할 수 없습니다." };
+    if (next.po && next.po !== po) return { error: "이 채널에는 이미 다른 코디네이터가 연결돼 있습니다." };
     // #287: the same po again (a mediator started again for its channel) changes nothing and is not checked against the others
-    if (next.po !== po && list.some((c, j) => j !== i && (c.id === po || c.po === po))) return { error: "다른 채널이 쓰는 중재자 이름입니다." };
+    if (next.po !== po && list.some((c, j) => j !== i && (c.id === po || c.po === po))) return { error: "다른 채널이 쓰는 코디네이터 이름입니다." };
     next.po = po;
   }
   if (patch.deleted === true) {
@@ -4676,7 +4874,7 @@ function channelMenuItems(channel, o = {}) {
   const out = [{ id: "edit", label: "편집" }];
   if (channel.archived) out.push({ id: "restore", label: "꺼내기" });
   else if (!channel.po || o.canArchive) out.push({ id: "archive", label: "보관" });
-  out.push(o.live ? { id: "delete", label: "삭제", disabled: "실행 중인 중재자가 연결돼 있어 지울 수 없습니다. 중재자를 끝낸 뒤 지우세요" } : { id: "delete", label: "삭제" });
+  out.push(o.live ? { id: "delete", label: "삭제", disabled: "실행 중인 코디네이터가 연결돼 있어 지울 수 없습니다. 코디네이터를 끝낸 뒤 지우세요", hint: "코디네이터를 끈 뒤 삭제할 수 있습니다" } : { id: "delete", label: "삭제" });
   return out;
 }
 // The name a room (= the PO id `po`) shows wherever it names the channel (room header, room lists, thread head): the name of the channel whose po is that room
@@ -4727,14 +4925,14 @@ function mediatorRunResult(stdout) {
   if (typeof j.address !== "string" || !j.address) return { error: "hc의 결과에 터미널 주소가 없습니다" };
   return { address: j.address };
 }
-// Why the 중재자 켜기 button is not offered ("" = it is): `running` = a start of this channel is under way, `cwd` = the folder of the channel's space ("" = unknown),
+// Why the 코디네이터 켜기 button is not offered ("" = it is): `running` = a start of this channel is under way, `cwd` = the folder of the channel's space ("" = unknown),
 // `live` = the channel's po has a running mediator (a channel with a po and none running gets the button too).
 function mediatorBlock({ ch, running = false, cwd = "", live = true } = {}) {
   if (!ch) return "채널을 고르세요.";
   if (ch.deleted) return "지운 채널입니다.";
   if (ch.archived) return "보관함에 있는 채널입니다. 꺼낸 뒤에 켜세요.";
-  if (ch.po && live) return "이미 중재자가 연결돼 있습니다.";
-  if (running) return "중재자를 켜는 중입니다.";
+  if (ch.po && live) return "이미 코디네이터가 연결돼 있습니다.";
+  if (running) return "코디네이터를 켜는 중입니다.";
   if (!cwd) return "이 채널의 공간 폴더를 찾지 못했습니다. 채널을 공간에 연결한 뒤에 켜세요.";
   return "";
 }
@@ -4788,6 +4986,26 @@ function mediatorNoteAfter(st, ok, now = Date.now()) {
   return { ...s, noteFails, pending: noteFails < MED_NOTE_TRIES };
 }
 // #219-nav:end
+// The account grouping the desk drew (acctGroups), for the phone: {order: [label], by: {channel id: label}}. The desk writes it through `chan-accts`, the bridge reads it.
+const CHAN_ACCT_FILE = "channel-accounts.json";
+const ACCT_LABEL = (x) => typeof x === "string" && x.trim() && x.length <= 40 && !/[\u0000-\u001f]/.test(x);
+function readChanAccts(dir = inboxDir(), raw = null) {
+  let j = null;
+  try { j = JSON.parse(raw ?? fs.readFileSync(path.join(dir, CHAN_ACCT_FILE), "utf8")); } catch { return { order: [], by: {} }; }
+  const order = (Array.isArray(j?.order) ? j.order : []).filter(ACCT_LABEL).slice(0, 9);
+  const by = {};
+  for (const [k, v] of Object.entries(j?.by && typeof j.by === "object" ? j.by : {}).slice(0, 200)) if (/^[A-Za-z0-9._-]{1,64}$/.test(k) && ACCT_LABEL(v)) by[k] = v;
+  return order.length >= 2 ? { order, by } : { order: [], by: {} };
+}
+function writeChanAccts(dir, data) {
+  const clean = readChanAccts(dir, JSON.stringify(data ?? {}));
+  const file = path.join(dir, CHAN_ACCT_FILE);
+  if (!clean.order.length) { try { fs.rmSync(file, { force: true }); } catch {} return clean; }
+  fs.mkdirSync(dir, { recursive: true });
+  fs.writeFileSync(`${file}.tmp`, JSON.stringify(clean));
+  fs.renameSync(`${file}.tmp`, file);
+  return clean;
+}
 
 // #219: channels.json on disk (the file side of the block above; main.js writes it only through the `channels-*` subcommands below).
 const CHANNELS_FILE = "channels.json";
@@ -5016,16 +5234,23 @@ function agentError(text) {
 // - a line sent from inside a thread (`re` = the thread key) is a reply in that thread, and the agents it names answer there from now on;
 // - an answer / verify / choice to a leader goes to the thread that leader last spoke in;
 // - a leader's report goes to the newest message addressed to it (to, tos, the hub's forwards) before the report; a leader no message named yet that first
-//   speaks after the newest @-less message (one for the 중재자) was routed there by the 중재자, so it goes to that message too, and stays there;
-// - a 중재자 line goes to the message it answers (`ans`, #259: the person's entry the hook's reply was paired with, see timeline()), else the message it is about
+//   speaks after the newest @-less message (one for the 코디네이터) was routed there by the 코디네이터, so it goes to that message too, and stays there;
+// - a 코디네이터 line goes to the message it answers (`ans`, #259: the person's entry the hook's reply was paired with, see timeline()), else the message it is about
 //   (`about`), else the newest @-less message; the leaders it names or addresses answer there from now on;
-// - a leader line with no message before it goes to a thread of its own ("lead:<name>", kind "lead"); a 중재자 line with none (#322: it speaks first, or
-//   answers another room's 중재자) starts a thread of its own (kind "m", the 중재자 line as its root), so the person can answer it in a thread.
+// - a leader line with no message before it goes to a thread of its own ("lead:<name>", kind "lead"); a 코디네이터 line with none (#322: it speaks first, or
+//   answers another room's 코디네이터) starts a thread of its own (kind "m", the 코디네이터 line as its root), so the person can answer it in a thread.
 // Known limit: two messages to one leader before it answers: the answer goes to the second one.
-// -> [{key, kind: "m" | "lead", root (the person's entry, #322: or the 중재자 line that started it; null for "lead"), lead, items (the root first), replies, repliers, last, unread, open, waiting,
+// -> [{key, kind: "m" | "lead", root (the person's entry, #322: or the 코디네이터 line that started it; null for "lead"), lead, items (the root first), replies, repliers, last, unread, open, waiting,
 //      head, reports, auto ({it, ms, ask, err} of an auto-forward after the last reply), err (that error line), targets, holds (agents, "po" too, answering here now)}],
 // in the order of their roots. Items are the entries themselves (the same objects).
-const HUB_ROUTE_MS = 30 * 60 * 1000; // #226 (F): how long after an @-less message a leader's first line still counts as routed there by the 중재자
+const HUB_ROUTE_MS = 30 * 60 * 1000; // #226 (F): how long after an @-less message a leader's first line still counts as routed there by the 코디네이터
+// #382: a worker thread's title, the task name: its newest start line's title (the session label) unless that is the default "[name] 시작", else the start's first body line.
+function workerTask(items) {
+  const it = [...(items ?? [])].reverse().find((e) => e?.it?.kind === "start")?.it;
+  const line = (s) => String(s ?? "").split("\n").map((l) => l.replace(/^\s*(?:[-*•>]|#{1,6})\s*/, "").replace(/\*\*/g, "").trim()).find(Boolean) ?? "";
+  const title = String(it?.title ?? "").trim();
+  return (title && !/^\[[^\]]*\]\s*시작$/.test(title) ? title : line(it?.body)) || "";
+}
 function msgThreads(entries, chatLines = [], seen = {}) {
   const list = [...(entries ?? [])];
   const ids = new Set(list.filter((e) => e?.who === "me" && e.id).map((e) => e.id));
@@ -5036,19 +5261,21 @@ function msgThreads(entries, chatLines = [], seen = {}) {
   const sorted = list.map((e, i) => ({ e, i })).sort((a, b) => (Number(a.e.ms) || 0) - (Number(b.e.ms) || 0) || a.i - b.i).map((x) => x.e);
   const leads = new Set(roomLeaders(sorted).map((x) => x.id));
   const byKey = new Map(), order = [];
-  const openBy = new Map(); // agent ("po" = the 중재자) -> the thread it answers in now
+  const openBy = new Map(); // agent ("po" = the 코디네이터) -> the thread it answers in now
   const lastRoot = new Map(); // leader -> the thread it last spoke in
-  const homeOf = new Map(); // #259: entry key of the person's line -> the thread it was placed in (a 중재자 reply with `ans` follows it)
-  const poAt = []; // #324: [{e, th}] each 중재자 line so far and the thread it went to (a phone reply quoting one goes there)
+  const homeOf = new Map(); // #259: entry key of the person's line -> the thread it was placed in (a 코디네이터 reply with `ans` follows it)
+  const poAt = []; // #324: [{e, th}] each 코디네이터 line so far and the thread it went to (a phone reply quoting one goes there)
   const spoke = new Map(); // leader -> ms of its newest line
+  const hubTaken = new Map(); // #382: 코디네이터 model: message key -> who took it (workers routed from it, "po" when the 코디네이터 answered it itself)
+  const take = (key, who) => { const w = hubTaken.get(key); if (w) w.add(who); else hubTaken.set(key, new Set([who])); };
   const make = (key, kind, root, lead, ms) => { const th = { key, kind, root, lead, ms: Number(ms) || 0, items: [], targets: [] }; byKey.set(key, th); order.push(th); return th; };
-  // #270: the thread a leader was handed on purpose (a fwd, an @leader, a reply in its thread) -> a 중재자 line that only names the leader elsewhere
+  // #270: the thread a leader was handed on purpose (a fwd, an @leader, a reply in its thread) -> a 코디네이터 line that only names the leader elsewhere
   // ("`lead-x`는 작업 중입니다") does not move it; a line that moves it another way (openBy no longer that thread) ends the hold.
   const firm = new Map();
   const bind = (who, key) => { openBy.set(who, key); firm.set(who, key); };
   const point = (who, th) => { if (firm.has(who) && firm.get(who) === openBy.get(who)) return; const cur = byKey.get(openBy.get(who)); if (!cur || cur.ms <= th.ms) openBy.set(who, th.key); };
   const targetsOf = (e) => [...new Set([e.to, ...(Array.isArray(e.tos) ? e.tos : []), ...(Array.isArray(e.fwd) ? e.fwd.map((x) => x?.to) : [])].filter(Boolean).map(String))];
-  const toHub = (e) => !e.to && !(Array.isArray(e.tos) && e.tos.length); // no @leader typed: the 중재자 took it (its forwards, fwd, are its own routing)
+  const toHub = (e) => !e.to && !(Array.isArray(e.tos) && e.tos.length); // no @leader typed: the 코디네이터 took it (its forwards, fwd, are its own routing)
   // #250: the issue / PR numbers a line names (#N, .../issues/N, .../pull/N).
   const refsIn = (s) => [...String(s ?? "").matchAll(/(?:#|\/(?:issues|pull)\/)(\d{1,6})(?!\d)/g)].map((m) => m[1]);
   const textOf = (e) => (e.it ? `${e.it.title ?? ""}\n${e.it.body ?? ""}\n${e.it.link ?? ""}` : String(e.text ?? ""));
@@ -5091,8 +5318,8 @@ function msgThreads(entries, chatLines = [], seen = {}) {
         else if (toHub(e)) openBy.set("po", re.key);
         continue;
       }
-      // #324: a reply typed in a 중재자 bubble's thread on the phone has no thread key, only its context line's quote (rq): it goes to the thread of the
-      // newest 중재자 line at or before it that the quote stands for (its own thread, or the message thread an answer is in), like a desk reply with `re`.
+      // #324: a reply typed in a 코디네이터 bubble's thread on the phone has no thread key, only its context line's quote (rq): it goes to the thread of the
+      // newest 코디네이터 line at or before it that the quote stands for (its own thread, or the message thread an answer is in), like a desk reply with `re`.
       let qp = null;
       if (e.rq) for (let i = poAt.length - 1; i >= 0 && !qp; i--) if ((Number(poAt[i].e.ms) || 0) <= (Number(e.ms) || 0) && poQuoteFits(e.rq, poAt[i].e.text)) qp = poAt[i];
       if (qp) {
@@ -5115,12 +5342,14 @@ function msgThreads(entries, chatLines = [], seen = {}) {
       continue;
     }
     if (who === "po") {
-      // #250: a 중재자 line about a leader whose newest report went elsewhere (reportHome) follows that report, not the leader's open thread.
+      // #250: a 코디네이터 line about a leader whose newest report went elsewhere (reportHome) follows that report, not the leader's open thread.
       // #259: the reply the hook paired with a line of the person (ans) goes to the thread that line is in, whatever line came after it (openBy "po" stays where it is).
       // #264: a reply to another agent's <hc> (hcFrom) answers no line of the person: a leader of this room -> the thread that leader answers in, an
-      // unnamed sender (hcAnon: another room's 중재자) -> a thread of its own (#322: a channel line, but the person can answer it in its thread).
-      // #322: a 중재자 line with no home starts its own thread; openBy "po" is not moved there (a later line of the 중재자 with no home starts its own too).
+      // unnamed sender (hcAnon: another room's 코디네이터) -> a thread of its own (#322: a channel line, but the person can answer it in its thread).
+      // #322: a 코디네이터 line with no home starts its own thread; openBy "po" is not moved there (a later line of the 코디네이터 with no home starts its own too).
       const own0 = (x) => { const r = make(rootKeyOf(x), "m", x, "", x.ms); r.items.push(x); homeOf.set(x.key, r.key); poAt.push({ e: x, th: r }); };
+      // The coordinator model: the coordinator answers in the channel only (each reply is a channel message); a thread is for the worker that owns it.
+      if (NAMES.preset === "coordinator") { const h = e.ans ? byKey.get(homeOf.get(String(e.ans))) : null; if (h) take(h.key, "po"); own0(e); continue; }
       if (e.hcFrom && !e.ans) { const h = !e.hcAnon && leads.has(e.hcFrom) ? byKey.get(openBy.get(e.hcFrom)) ?? byKey.get(lastRoot.get(e.hcFrom)) : null; if (h) { h.items.push(e); poAt.push({ e, th: h }); } else own0(e); continue; }
       const own = e.ans ? byKey.get(homeOf.get(String(e.ans))) : null;
       const ob = e.about ? byKey.get(openBy.get(e.about)) : null, lr = e.about ? byKey.get(lastRoot.get(e.about)) : null;
@@ -5137,13 +5366,20 @@ function msgThreads(entries, chatLines = [], seen = {}) {
     if (!lead) continue;
     let th = byKey.get(openBy.get(lead));
     const hub = byKey.get(openBy.get("po"));
-    // #226 (F): a leader's line goes to (1) the thread it answers in now (openBy: a reply there, or the 중재자 handing it on), else (2) my newest message
-    // to it (a message to a leader always points openBy there, so (1) covers it), else (3) the thread of my newest @-less message (to the 중재자) when
+    // #226 (F): a leader's line goes to (1) the thread it answers in now (openBy: a reply there, or the 코디네이터 handing it on), else (2) my newest message
+    // to it (a message to a leader always points openBy there, so (1) covers it), else (3) the thread of my newest @-less message (to the 코디네이터) when
     // this is the leader's first line since that message and it came within HUB_ROUTE_MS of it: the thread is bound to the leader so its later
     // reports follow, else (4) its own "lead:<name>" thread.
-    if (!th && hub && !e.anon && hub.ms <= (Number(e.ms) || 0) && (Number(e.ms) || 0) - hub.ms <= HUB_ROUTE_MS && !((spoke.get(lead) ?? -1) >= hub.ms)) { th = hub; openBy.set(lead, hub.key); } // routed by the 중재자
+    if (!th && /-r\d+$/.test(lead)) { const b = lead.replace(/-r\d+$/, ""), h = byKey.get(openBy.get(b)) ?? byKey.get(lastRoot.get(b)); if (h) { th = h; openBy.set(lead, h.key); } } // a replacement worker carries on in its predecessor's thread
+    if (!th && hub && !e.anon && hub.ms <= (Number(e.ms) || 0) && ((Number(e.ms) || 0) - hub.ms <= HUB_ROUTE_MS || (NAMES.preset === "coordinator" && e.it?.kind === "start")) && !((spoke.get(lead) ?? -1) >= hub.ms)) { // routed by the 코디네이터
+      // #382: the coordinator model gives each worker its own thread; the message it was routed from stays as that thread's start (origin).
+      if (NAMES.preset === "coordinator") { th = byKey.get(`lead:${lead}`) ?? make(`lead:${lead}`, "lead", null, lead, e.ms); if (hub.root?.who === "me") th.origin = hub.root; take(hub.key, lead); openBy.set(lead, th.key); }
+      else { th = hub; openBy.set(lead, hub.key); }
+    }
     if (!th) th = byKey.get(`lead:${lead}`) ?? make(`lead:${lead}`, "lead", null, lead, e.ms);
     th = reportHome(e, lead, th) ?? th;
+    // #382: a restart (a start line in a worker thread) moves its origin to the newest message only when that message was not taken by another worker or answered by the 코디네이터, and the worker had not spoken since it
+    if (NAMES.preset === "coordinator" && th.kind === "lead" && e.it?.kind === "start" && hub?.root?.who === "me" && !e.anon && hub.ms <= (Number(e.ms) || 0) && hub.ms > (th.origin?.ms ?? -1) && !((spoke.get(lead) ?? -1) >= hub.ms) && [...(hubTaken.get(hub.key) ?? [])].every((w) => w === lead)) { th.origin = hub.root; take(hub.key, lead); }
     th.items.push(e);
     if (!e.wait) spoke.set(lead, Number(e.ms) || 0);
     lastRoot.set(lead, th.key);
@@ -5172,7 +5408,7 @@ function msgThreads(entries, chatLines = [], seen = {}) {
     let last = 0;
     for (const e of th.items) if (!made(e) && !isRaw(e)) last = Math.max(last, Number(e.ms) || 0);
     return {
-      ...th, replies: th.kind === "lead" ? Math.max(0, shown.length - 1) : shown.length, agentReplies: agent.length, repliers, last, mine, answered,
+      ...th, ...(th.kind === "lead" ? { task: workerTask(th.items) } : {}), replies: th.kind === "lead" ? Math.max(0, shown.length - 1) : shown.length, agentReplies: agent.length, repliers, last, mine, answered,
       unread: agent.filter((e) => !e.hc && (Number(e.ms) || 0) > since).length, since, // #324
       open: th.items.filter((e) => e.waiting), waiting: th.items.find((e) => e.waiting)?.waiting ?? "",
       head: [...reports].reverse().find((e) => e.it && e.it.kind !== "say" && e.it.kind !== "auto") ?? null, reports: reports.length,
@@ -5196,11 +5432,14 @@ function msgStatus(th, live = {}) {
   if (th.auto) return "work";
   if (holds.some((n) => live?.working?.has?.(n))) return "work";
   const mine = th.mine === undefined ? (th.kind === "m" ? th.root : null) : th.mine;
+  // a worker's 완료 report after the person's newest message, with nobody still on it
+  if (th.head?.it?.kind === "done" && (!mine || (Number(th.head.ms) || 0) >= (Number(mine.ms) || 0))) return "done";
   if (th.answered ?? th.agentReplies > 0) return "";
   return mine?.status === "sent" ? "eyes" : "";
 }
 // The chip of a status: [emoji, label, colour key]; null for none.
-const MSG_CHIP = { err: ["⚠️", "오류", "blocked"], decision: ["❓", "결정 필요", "blocked"], verify: ["✅", "확인 필요", "blocked"], ask: ["❓", "답 기다림", "blocked"], work: ["⚙️", "작업 중", "working"], eyes: ["👀", "전달됨", "dim"] };
+// The playbook's status emoji (👀 확인 중, 🔄 진행 중, ✅ 완료, ⚠️ 문제, 🙋 사용자 확인 필요).
+const MSG_CHIP = { err: ["⚠️", "오류", "blocked"], decision: ["🙋", "결정 필요", "blocked"], verify: ["🙋", "확인 필요", "blocked"], ask: ["🙋", "답 기다림", "blocked"], work: ["🔄", "진행 중", "working"], done: ["✅", "완료", "dim"], eyes: ["👀", "전달됨", "dim"] };
 // What a thread's error line tells the person to do.
 const MSG_ERR_HINT = "다시 보내기 또는 터미널 확인";
 // The error line of a thread to show (its own, else the live one of an agent answering there), "" for none.
@@ -5226,20 +5465,54 @@ function rootRows(entries, threads) {
   });
   return out;
 }
-// #226: the agent a reply typed in a message's thread goes to: the newest replier ("" when that is the 중재자); with no reply yet, the leader the message
-// named (a "lead" thread: its leader), else "" (the 중재자).
-function msgReplyTo(th) {
-  const r = (th?.repliers ?? [])[0];
-  if (r) return r === "po" ? "" : r;
-  return th?.kind === "lead" ? th.lead : (th?.targets ?? [])[0] ?? "";
+// #226: the agent a reply typed in a message's thread goes to: the newest replier ("" when that is the 코디네이터); with no reply yet, the leader the message
+// named (a "lead" thread: its leader), else "" (the 코디네이터).
+// A worker in the thread wins over the 코디네이터: the newest worker that replied, then the thread's own worker or the one addressed; "" (the 코디네이터) when
+// none. `live` (a Set of open worker names), when given, skips a worker whose terminal is gone, so the reply then goes to the 코디네이터.
+function msgReplyTo(th, live = null) {
+  const ok = (n) => Boolean(n) && n !== "po" && (!live || live.has(n));
+  const pick = (n) => (ok(n) ? n : n && n !== "po" ? successorOf(n, live) : "");
+  for (const n of th?.repliers ?? []) { const w = pick(n); if (w) return w; }
+  return pick(th?.kind === "lead" ? th.lead : (th?.targets ?? [])[0] ?? "");
+}
+// The channel's thread list (the side panel, like Claude's 스레드 list): the threads a worker works in (a "lead" thread, or a message thread a worker
+// holds or answered), newest activity first, split into open ones and resolved ones (no status left, or ✅ 완료). `q` filters on the title, the summary and
+// the message. -> {open: [row], done: [row]}, row = {key, kind, lead, workers, status, title, summary, ms, unread}.
+function threadList(threads, live = {}, q = "") {
+  const firstLine = (s) => String(s ?? "").replace(/\r/g, "").split("\n").map((l) => l.replace(/^\s*(?:[-*•>]|#{1,6})\s*/, "").replace(/\*\*/g, "").trim()).find(Boolean) ?? "";
+  const lineOf = (e) => (e.it ? firstLine(e.it.body) || firstLine(String(e.it.title ?? "").replace(/^\s*\[[^\]]*\]\s*/, "")) : firstLine(e.text));
+  const want = String(q ?? "").trim().toLowerCase();
+  const open = [], done = [];
+  for (const th of threads ?? []) {
+    const workers = [...new Set([th.kind === "lead" ? th.lead : "", ...(th.holds ?? []), ...(th.repliers ?? []), ...th.items.map(entryLeader)].filter((n) => n && n !== "po"))];
+    if (!workers.length) continue;
+    const shown = th.items.filter((e) => !isAuto(e) && !(e.wait && String(e.key).startsWith("w|")));
+    const last = [...shown].reverse().find((e) => entryLeader(e)) ?? shown[shown.length - 1]; // the worker's newest line says what it does
+    const status = msgStatus(th, live);
+    const row = { key: th.key, kind: th.kind, lead: th.kind === "lead" ? th.lead : workers[0], workers, status, title: th.root ? firstLine(th.root.text) : th.origin ? firstLine(th.origin.text) : "", task: th.task ?? "", summary: last && last !== th.root ? lineOf(last) : "", ms: Number(th.last) || Number(th.ms) || 0, unread: Number(th.unread) || 0 };
+    if (want && ![row.title, row.task, row.summary, ...workers].some((x) => String(x).toLowerCase().includes(want))) continue;
+    (status && status !== "done" ? open : done).push(row);
+  }
+  const by = (a, b) => b.ms - a.ms;
+  return { open: open.sort(by), done: done.sort(by) };
+}
+// The resolved rows the thread list draws: the newest THREAD_DONE_MAX until "더 보기" is pressed; a search word shows every match, folded ones included.
+const THREAD_DONE_MAX = 20;
+const threadDoneShown = (done, more = false, q = "") => (more || String(q ?? "").trim() ? done : done.slice(0, THREAD_DONE_MAX));
+// A replacement worker the coordinator started for `name` ("<name>-r2", "-r3" ...: the newest live one), "" when none. `live` = a Set of open worker names.
+function successorOf(name, live) {
+  const base = String(name ?? "").replace(/-r\d+$/, "");
+  let best = "", bn = -1;
+  for (const x of live ?? []) { const m = x.startsWith(`${base}-r`) ? /^-r(\d+)$/.exec(x.slice(base.length)) : null; if (m && Number(m[1]) > bn && x !== name) { best = x; bn = Number(m[1]); } }
+  return best;
 }
 // A line that is a command, not a message to the leader: "!cmd" (#163 shell) or "/cmd" (slash command). It keeps its meaning inside a thread.
 const threadCommand = (text) => /^[!/]/.test(String(text ?? "").trim());
-// #322: what a reply typed in a thread started by a 중재자 line (th.root.who "po") delivers to the 중재자: the line it answers, cut to 160 characters, on a
+// #322: what a reply typed in a thread started by a 코디네이터 line (th.root.who "po") delivers to the 코디네이터: the line it answers, cut to 160 characters, on a
 // first line in English, then the reply; the bubble and the record keep the reply alone (only the delivered text changes). The text unchanged for any
 // other thread, a reply to a leader (to), a "!" / "/" command line, or no text.
 const PO_REPLY_CUT = 160;
-// #324: the context line poReplyLine puts first (the phone's chat.js PO_CTX_RE), and does its quote stand for a 중재자 line: the whole text, or its first
+// #324: the context line poReplyLine puts first (the phone's chat.js PO_CTX_RE), and does its quote stand for a 코디네이터 line: the whole text, or its first
 // PO_REPLY_CUT characters and "…" (whitespace folded on both sides).
 const PO_CTX_RE = /^\[Reply in the thread of your earlier message: "([^\n]*)"\]\n/;
 function poQuoteFits(quote, text) {
@@ -5408,12 +5681,12 @@ function nextUnread(rows, cur = "") {
 const threadSource = (e, lead) => (e?.who === "po" && lead && (e.to === lead || e.about === lead || String(e.text ?? "").includes(`@${lead}`)) ? "mention" : "thread");
 // The Korean source line under a row: "스레드 · #name" or "언급 · #name".
 const threadSourceLine = (source, name) => `${source === "mention" ? "언급" : "스레드"} · #${name}`;
-// The one-line preview of an item: a report's title (else its text), "나: ..." for the person's line, "중재자: ..." for the PO's. First meaningful line, markdown marks dropped.
+// The one-line preview of an item: a report's title (else its text), "나: ..." for the person's line, "코디네이터: ..." for the PO's. First meaningful line, markdown marks dropped.
 function threadPreview(e) {
   if (e?.it?.kind === "say") return cutHead(String(e.it.body ?? "").split("\n").map((x) => x.trim()).find(Boolean) ?? "", 160); // #226: a leader's own chat line
   const one = (s) => cutHead(String(s ?? "").split("\n").map((x) => x.replace(/^[#>*\-\s]+/, "").trim()).find(Boolean) ?? "", 160);
   if (e?.who === "me") return `나: ${one(e.text)}`.trim();
-  if (e?.who === "po") return `중재자: ${one(e.text)}`.trim();
+  if (e?.who === "po") return `코디네이터: ${one(e.text)}`.trim();
   return one(e?.it?.title) || one(e?.it?.head) || one(e?.it?.lead) || one(e?.it?.text) || one(e?.it?.body);
 }
 // #324 (Slack): the marks of a thread's list: a day divider ({who:"day"}: 오늘 / 어제 / "12월 9일 (화)") before each day's first timed row, and one
@@ -5705,7 +5978,7 @@ function shellBubble(r) {
   const clip = shellClip(r.out);
   const fence = (x) => String(x).replace(/```/g, "ˋˋˋ");
   const lines = [`$ ${fence(String(r.cmd ?? "").trim())}`];
-  lines.push(r.fellBack ? `폴더: ${r.dir} (중재자 터미널의 작업 폴더를 알 수 없어 홈에서 실행)` : `폴더: ${r.dir}`);
+  lines.push(r.fellBack ? `폴더: ${r.dir} (코디네이터 터미널의 작업 폴더를 알 수 없어 홈에서 실행)` : `폴더: ${r.dir}`);
   if (r.account) lines.push(r.account);
   const body = `\n\`\`\`\n${clip.text ? fence(clip.text) : "(출력 없음)"}\n\`\`\``; // no output is still boxed, so every result looks alike
   const tail = [];
@@ -5831,13 +6104,13 @@ function openPath(raw, platform = process.platform) {
   if (!ok && action === "open") return { action: "reveal", ok: run("reveal", real) };
   return { action, ok };
 }
-module.exports = { HARNESS_PROMPT, ACT_KINDS, SP_FOLDER_MAX, spFolderText, moveChannelSpace, moveChannelSpaceFile, remoteActOp, readRemoteAct, remoteActPick, REACT_SET, REACT_MAX, rxKey, reactToggle, reactMine, reactApplyPhone, reactModel, rxBase, reactWork, WORK_STEP_MAX, workStep, loneEmoji, parseReacts, parsePoReacts, PATH_CODE_LINK, pathSpans, pathUrl, pathFromUrl, linkPathsMd, openPathResolve, openPathPlan, openPathCommand, openPath, ROLES, roleOf, leaderAbove, STEP_MAX, stepLine, stepFromGet, stepTargets, subRunning, elapsedText, subBubble, subSummary, SUB_TASK_MAX, crewRows, taskId, isDoneCard, doneResult, foldRuns, foldLabel, fwdHash, fwdMarks, ROOM_W_MIN, ROOM_W_MAX, ROOM_W_KEY, roomWidth, THREAD_W_MIN, THREAD_MAIN_MIN, THREAD_W_KEY, threadWidth, soloMode, soloTerm, soloRooms, STOP_LOCK_MS, stopBlock, stopLocked, stopKey, stopWorking, hookProved, initial, cutPoint, cutHead, cutTail, wellFormed, CLIP_TEXT_MAX, clipText, bangCommand, shellIntent, SHELL_TIMEOUT_MS, SHELL_OUT_MAX, SHELL_TIMEOUT_NOTE, shellClip, shellBubble, ghAccountLabel, runShell, promptInput, promptParse, DEFAULT_NAMES, setNames, plainNames, loadNames, isAgentName, isHubTerm, isAgentTerm, labelOf, mentionRe, COST_PRICES, COST_BIG_PROMPT, COST_READ_MAX, COST_IDS, COST_CACHE, PO_SESSION_DIR, modelKey, costTokens, costUsd, costFold, costFresh, costRead, subagentFiles, poSessionFile, sessionRecord, writePoSession, readPoSession, modelName, modelBadge, modelOf, readModel, collectModels, seedSessions, SEED_MAX, MODEL_CACHE, transcriptCwd, roomFolder, roomFolders, mergeRooms, mergePoData, poCosts, costLabel, costTip, handoffFile, readHandoff, HANDOFF_MAX, RESTART_STEPS, MEDIATOR_RESTART_STEPS, RESTART_WAIT_MS, RESTART_POLL_MS, RESTART_CLEAR_MS, RESTART_MARK, restartBlock, handoffAsk, restartConfirm, restartSteps, restartNoteFresh, restartPoll, restartSendResult, restartTerm, restartSendBlock, restartClearState, restartDraft, RESTART_DRAFT_MS, restartSubmitCheck, restartClearCheck, restartClaudeTerm, restartClaudeBlock, restartClaudeConfirm, restartClaudeLine, MEDIATOR_MODEL, MEDIATOR_EFFORT, claudeAcctDir, CLAUDE_ACCT_ID, restartClaudeSteps, shellSendResult, claudeCwdOk, RESTART_REC_MS, SEND_PROOF_BACK_MS, USAGE_FILE, USAGE_REFRESH_MS, USAGE_STALE_MS, USAGE_WARN, USAGE_TRACK_W, USAGE_TRACK_H, usageFill, usageLeft, parseUsage, usageTip, usageFileName, USAGE_STORE, USAGE_LOGIN_CACHE, USAGE_ACCTS_MAX, USAGE_STATE_TEXT, usageAccounts, usageLogins, usageSegment, usageSegText, usageAccountsTip, unwrapTags, clipLong, moreLabel, LONG_LINES, LONG_CHARS, mdText, mdColdHtml, tlMemoHas, mdBlocks, MD_ITEM, IMG_TOTAL_MAX, pruneImages, diagAppend, DIAG_MAX, appRoot, imgRel, fitImg, bubbleWidth, imgSize, imageDims, imgDir, sniffExt, saveImage, importImage, clipImage, transcriptImages, pendingImagePids, MAX_IMG_BYTES, imgOk, imgLine, splitImgs, bubbleParts, MAX_IMGS, MAX_FILES, fileLine, FILE_LINE, fileOk, fileName, splitFiles, attachParts, sizeText, fileExt, sanitizeFileName, fileDir, saveFile, importFile, pruneFiles, clipFiles, parseUriList, MAX_FILE_BYTES, FILE_TOTAL_MAX, pinStep, CUT_MS, renderCut, RECOVER_MS, DRAW_BUDGET_MS, CUT_WINDOW_MS, LITE_MIN_MS, LITE_MAX_MS, BUDGET_LITE_MAX_MS, drawCut, overBudget, roomBuildOk, mdBuildOk, MD_COLD_MS, MD_WARM_MAX, MD_WARM_SLICE_MS, cutPlan, liteNow, stepText, stepSpans, PIN_SLACK, JUMP_MIN, jumpShown, INPUT_MAX_LINES, quietNow, ROW_DROP_LOG, ROW_MOVE, ROW_LOG_MS, sizeFollow, TEXT_FLOOR_MAX, textFloor, decisionFoldPlan, dropHeadLine, PO_OTHER, cleanPoId, poId, poProject, poList, poFile, leaderOwner, setChannelRooms, directChannels, directRooms, INBOX_FILTERS, inboxFilter, inboxCounts, nextUnread, choosePick, composeChat, parseMention, PILL_BOT, mentionPills, PILL_KINDS, pillRepo, pillRepos, roomLeadKey, roomRepoLeaders, chatPills, enterIntent, needsNewline, strayBreak, imeHold, holdShown, strayHeld, editCore, strayAt, withoutAt, replacedAt, enterPending, atTextEnd, HELD_BREAK_MS, TL_GAP_MS, timeline, groupTimeline, unreadCount, roomUnread, tlMemoKey, tlRetime, seenNext, CHAT_FILTERS, filterEntries, filterCounts, decisionClosed, waitAnswered, tlKey, tlFollow, atBottom, chatHtml, chatRecord, setChatStatus, mineNote, mineActs, ENTER_TTL_MS, liveStatus, badgeTurn, cleanText, promptTail, promptSame, PROMPT_TIMER, typingNow, workStates, typingLabel, LABEL_BLOCKED, LABEL_WORKING, LABEL_TEAM, LABEL_GRACE, selRangeOf, bubbleCap, chatColW, BUBBLE_SHARE, BUBBLE_SIDE, typingSync, leaderSaid, graceKey, busyAddrs, TYPING_GRACE_MS, statusSig, promptOptions, promptSig, inputHas, keepWaiting, snapBase, snapStep, SNAP_TTL_MS, tlId, CHAT_KINDS, CHAT_STATUS, dockTarget, decisionOptions, poRecommend, decisionLayout, decisionView, mdPlain, decisionHints, mentionQuery, slashQuery, slashMenu, SLASH_NATIVE, slashNative, TERM_PREVIEW_LINES, TERM_PREVIEW_MS, TERM_STUCK_HINT, termTail, termEscBlock, TERM_WIN_KEY, TERM_WIN_W, TERM_WIN_H, TERM_BAR_PX, TERM_WINDOW_HINT, termWindowSpec, termViewPlan, TERM_AREA_ID, termAreaPresent, slashFront, slashCommands, SLASH_BUILTIN, leaderMenu, chatTarget, parsePoLines, hookLine, readPo, markAnswered, waitingKind, leaderName, rememberNames, liveName, parseBody, toParts, escapeHtml, inlineSegs, linkLabel, linkRef, enrich, parseLines, openAsk, summarize, collect, LEADER_ARCHIVE_DAYS, LEADER_ARCHIVE_DIR, LEADER_ARCHIVE_MAX, newestLineMs, archiveLeaders, restoreLeader, wire, wireItem, wireLeader, WIRE_LIMIT, WIRE_IDLE_MS, WIRE_IDLE_KEEP, WIRE_OLD_MS, WIRE_OLD_KEEP, findPo, answerLine, inboxDir, KINDS, pinCall, COST_KRW_RATE, COST_KRW_NOTE, sendFollow, SEND_FOLLOW_MS, settlePick, staleDrafts, PICK_GRACE_MS, DRAFT_GRACE_MS, DRAFT_KEY_MS, draftWiped, chipErase, chipOnly, swapDraft, ROOM_DRAFTS_MAX, draftTyped, draftHeld, draftThreadId, draftThreadKey, draftKept, threadDraftKept, roomDraftKept, draftSpots, ROOM_ARCHIVE_DAYS, sessionBreaks, offRooms, claudeGone, entryLeader, roomLeaders, settleLeader, aliveLeaders, drawStart, drawEnd, leaderEntries, roomWorking, REMOTE_CMD, REMOTE_POLLS, REMOTE_POLL_MS, remoteBlock, remoteScreen, remoteNote, SOLO_DIR, soloEnabled, readSolo, setSolo, SOLO_FLAG, soloFile, decisionGroups, groupAnswer, dropChat, REMOTE_DIR, remoteRecFile, termPid, procStart, bridgeState, readRemoteRec, clearRemote, markRemote, checkRemote, remoteRooms, FONT_BASE, FONT_KEY, FONT_MIN, FONT_MAX, fontOverride, fontScale, NOTICE_KINDS, isNotice, noticeText, hcSender, HC_REPORT_MS, hcMatch, hcSame, CHAT_DRAFT_FILE, DRAFT_FOCUS_MS, DRAFT_KEEP_MS, chatDraftPath, chatDraftSnap, chatDraftWrite, chatDraftRead, chatDraftPart, DRAFT_PART_STALE_MS, shellRunningText,
+module.exports = { poAskLine, segsHtml, threadList, threadDoneShown, THREAD_DONE_MAX, successorOf, reportMd, hcExitNotice, handoffNotice, acctGroups, CHAN_ACCT_FILE, writeChanAccts, readChanAccts, poCardText, githubRepoOf, linkRefsMd, linkRefsHtml, hubRepo, HARNESS_PROMPT, ACT_KINDS, SP_FOLDER_MAX, spFolderText, moveChannelSpace, moveChannelSpaceFile, remoteActOp, readRemoteAct, remoteActPick, REACT_SET, REACT_MAX, rxKey, reactToggle, reactMine, reactApplyPhone, reactModel, rxBase, reactWork, WORK_STEP_MAX, workStep, loneEmoji, parseReacts, parsePoReacts, PATH_CODE_LINK, pathSpans, pathUrl, pathFromUrl, linkPathsMd, openPathResolve, openPathPlan, openPathCommand, openPath, ROLES, roleOf, leaderAbove, STEP_MAX, stepLine, stepFromGet, stepTargets, subRunning, elapsedText, subBubble, subSummary, SUB_TASK_MAX, crewRows, taskId, isDoneCard, doneResult, foldRuns, foldLabel, fwdHash, fwdMarks, ROOM_W_MIN, ROOM_W_MAX, ROOM_W_KEY, roomWidth, THREAD_W_MIN, THREAD_MAIN_MIN, THREAD_W_KEY, threadWidth, soloMode, soloTerm, soloRooms, STOP_LOCK_MS, stopBlock, stopLocked, stopKey, stopWorking, hookProved, initial, cutPoint, cutHead, cutTail, wellFormed, CLIP_TEXT_MAX, clipText, bangCommand, shellIntent, SHELL_TIMEOUT_MS, SHELL_OUT_MAX, SHELL_TIMEOUT_NOTE, shellClip, shellBubble, ghAccountLabel, runShell, promptInput, promptParse, DEFAULT_NAMES, setNames, plainNames, loadNames, isAgentName, isHubTerm, isAgentTerm, labelOf, mentionRe, COST_PRICES, COST_BIG_PROMPT, COST_READ_MAX, COST_IDS, COST_CACHE, PO_SESSION_DIR, modelKey, costTokens, costUsd, costFold, costFresh, costRead, subagentFiles, poSessionFile, sessionRecord, writePoSession, readPoSession, modelName, modelBadge, modelOf, readModel, collectModels, seedSessions, SEED_MAX, MODEL_CACHE, transcriptCwd, roomFolder, roomFolders, roomConfigDirs, mergeRooms, mergePoData, poCosts, costLabel, costTip, handoffFile, readHandoff, HANDOFF_MAX, RESTART_STEPS, MEDIATOR_RESTART_STEPS, RESTART_WAIT_MS, RESTART_POLL_MS, RESTART_CLEAR_MS, RESTART_MARK, restartBlock, handoffAsk, restartConfirm, restartSteps, restartNoteFresh, restartPoll, restartSendResult, restartTerm, restartSendBlock, restartClearState, restartDraft, RESTART_DRAFT_MS, restartSubmitCheck, restartClearCheck, restartClaudeTerm, restartClaudeBlock, restartClaudeConfirm, restartClaudeLine, MEDIATOR_MODEL, MEDIATOR_EFFORT, claudeAcctDir, CLAUDE_ACCT_ID, restartClaudeSteps, shellSendResult, claudeCwdOk, RESTART_REC_MS, SEND_PROOF_BACK_MS, USAGE_FILE, USAGE_REFRESH_MS, USAGE_STALE_MS, USAGE_WARN, USAGE_TRACK_W, USAGE_TRACK_H, usageFill, usageLeft, parseUsage, usageTip, usageFileName, USAGE_STORE, USAGE_LOGIN_CACHE, USAGE_ACCTS_MAX, USAGE_STATE_TEXT, usageAccounts, usageLogins, usageSegment, usageSegText, usageAccountsTip, usageDetail, usageClock, usageResetText, usageMoney, usageWith5h, USAGE_DETAIL_ERR, unwrapTags, clipLong, moreLabel, LONG_LINES, LONG_CHARS, mdText, mdColdHtml, tlMemoHas, mdBlocks, MD_ITEM, IMG_TOTAL_MAX, pruneImages, diagAppend, DIAG_MAX, appRoot, imgRel, fitImg, bubbleWidth, imgSize, imageDims, imgDir, sniffExt, saveImage, importImage, clipImage, transcriptImages, pendingImagePids, MAX_IMG_BYTES, imgOk, imgLine, splitImgs, bubbleParts, MAX_IMGS, MAX_FILES, fileLine, FILE_LINE, fileOk, fileName, splitFiles, attachParts, sizeText, fileExt, sanitizeFileName, fileDir, saveFile, importFile, pruneFiles, clipFiles, parseUriList, MAX_FILE_BYTES, FILE_TOTAL_MAX, pinStep, CUT_MS, renderCut, RECOVER_MS, DRAW_BUDGET_MS, CUT_WINDOW_MS, LITE_MIN_MS, LITE_MAX_MS, BUDGET_LITE_MAX_MS, drawCut, overBudget, roomBuildOk, mdBuildOk, MD_COLD_MS, MD_WARM_MAX, MD_WARM_SLICE_MS, cutPlan, liteNow, stepText, stepSpans, PIN_SLACK, JUMP_MIN, jumpShown, INPUT_MAX_LINES, quietNow, ROW_DROP_LOG, ROW_MOVE, ROW_LOG_MS, sizeFollow, TEXT_FLOOR_MAX, textFloor, decisionFoldPlan, dropHeadLine, PO_OTHER, cleanPoId, poId, poProject, poList, poFile, leaderOwner, setChannelRooms, directChannels, directRooms, INBOX_FILTERS, inboxFilter, inboxCounts, nextUnread, choosePick, composeChat, parseMention, PILL_BOT, mentionPills, PILL_KINDS, pillRepo, pillRepos, roomLeadKey, roomRepoLeaders, chatPills, enterIntent, needsNewline, strayBreak, imeHold, holdShown, strayHeld, editCore, strayAt, withoutAt, replacedAt, enterPending, atTextEnd, HELD_BREAK_MS, TL_GAP_MS, timeline, groupTimeline, unreadCount, roomUnread, tlMemoKey, tlRetime, seenNext, CHAT_FILTERS, filterEntries, filterCounts, decisionClosed, waitAnswered, tlKey, tlFollow, atBottom, chatHtml, chatRecord, setChatStatus, mineNote, mineActs, ENTER_TTL_MS, liveStatus, badgeTurn, cleanText, promptTail, promptSame, PROMPT_TIMER, typingNow, workStates, typingLabel, LABEL_BLOCKED, LABEL_WORKING, LABEL_TEAM, LABEL_GRACE, selRangeOf, bubbleCap, chatColW, BUBBLE_SHARE, BUBBLE_SIDE, typingSync, leaderSaid, graceKey, busyAddrs, TYPING_GRACE_MS, statusSig, promptOptions, promptSig, inputHas, keepWaiting, snapBase, snapStep, SNAP_TTL_MS, tlId, CHAT_KINDS, CHAT_STATUS, dockTarget, decisionOptions, poRecommend, decisionLayout, decisionView, mdPlain, decisionHints, mentionQuery, slashQuery, slashMenu, SLASH_NATIVE, slashNative, TERM_PREVIEW_LINES, TERM_PREVIEW_MS, TERM_STUCK_HINT, termTail, termEscBlock, TERM_WIN_KEY, TERM_WIN_W, TERM_WIN_H, TERM_BAR_PX, TERM_WINDOW_HINT, termWindowSpec, termViewPlan, TERM_AREA_ID, termAreaPresent, slashFront, slashCommands, SLASH_BUILTIN, leaderMenu, chatTarget, parsePoLines, hookLine, readPo, markAnswered, waitingKind, leaderName, rememberNames, liveName, parseBody, toParts, escapeHtml, inlineSegs, linkLabel, linkRef, enrich, parseLines, openAsk, summarize, collect, LEADER_ARCHIVE_DAYS, LEADER_ARCHIVE_DIR, LEADER_ARCHIVE_MAX, newestLineMs, archiveLeaders, restoreLeader, wire, wireItem, wireLeader, WIRE_LIMIT, WIRE_IDLE_MS, WIRE_IDLE_KEEP, WIRE_OLD_MS, WIRE_OLD_KEEP, findPo, answerLine, inboxDir, KINDS, pinCall, COST_KRW_RATE, COST_KRW_NOTE, sendFollow, SEND_FOLLOW_MS, settlePick, staleDrafts, PICK_GRACE_MS, DRAFT_GRACE_MS, DRAFT_KEY_MS, draftWiped, chipErase, chipOnly, swapDraft, ROOM_DRAFTS_MAX, draftTyped, draftHeld, draftThreadId, draftThreadKey, draftKept, threadDraftKept, roomDraftKept, draftSpots, ROOM_ARCHIVE_DAYS, sessionBreaks, offRooms, claudeGone, entryLeader, roomLeaders, settleLeader, aliveLeaders, drawStart, drawEnd, leaderEntries, roomWorking, REMOTE_CMD, rcName, remoteCmd, REMOTE_POLLS, REMOTE_POLL_MS, remoteBlock, remoteScreen, remoteNote, SOLO_DIR, soloEnabled, readSolo, setSolo, SOLO_FLAG, soloFile, decisionGroups, groupAnswer, dropChat, REMOTE_DIR, remoteRecFile, termPid, procStart, bridgeState, readRemoteRec, clearRemote, markRemote, checkRemote, remoteRooms, FONT_BASE, FONT_KEY, FONT_MIN, FONT_MAX, fontOverride, fontScale, NOTICE_KINDS, isNotice, noticeText, startCard, hcSender, HC_REPORT_MS, hcMatch, hcSame, CHAT_DRAFT_FILE, DRAFT_FOCUS_MS, DRAFT_KEEP_MS, chatDraftPath, chatDraftSnap, chatDraftWrite, chatDraftRead, chatDraftPart, DRAFT_PART_STALE_MS, shellRunningText,
   // phone sends: remote/sent.jsonl (read only) and their read-only "me" records
   REMOTE_SENT_DIR, REMOTE_SENT_FILE, REMOTE_SENT_MAX, remoteSentRecord, readRemoteSent, remoteMine, REMOTE_SEEN_FILE, readRemoteSeen, phoneSeen, seenMax, PO_CTX_RE, poQuoteFits, REMOTE_REACT_FILE, REMOTE_REACT_MAX, readRemoteReact,
   // #219 channels (the #219-nav block + channels.json)
   CHANNEL_NAME_MAX, channelName, cleanChannels, migrateChannels, createChannel, channelOfLeader, channelLeaders, inboxAll, spaceMissing, poSpaceId, channelRows, selectedChannel, channelStat, dedupeChannels, CHANNELS_FILE, channelsFile, readChannels, readChannelsState, writeChannels, withChannelsLock, migrateChannelsFile, addChannelFile,
   // #219: edit, delete and archive of a channel
-  readMute, writeMute, CHANNEL_DESC_MAX, channelDesc, liveChannels, deletedRooms, updateChannel, channelMenuItems, updateChannelFile,
+  readMute, writeMute, CHANNEL_DESC_MAX, channelDesc, liveChannels, deletedRooms, keptRooms, updateChannel, channelMenuItems, updateChannelFile,
   // #287: a mediator for a channel with none
   mediatorPlan, mediatorName, mediatorRunArgs, mediatorRunResult, mediatorBlock, MED_WATCH_MS, MED_WATCH_MIN_MS, MED_WATCH_QUIET, MED_NOTE_TRIES, mediatorLabels, mediatorLabelFix, mediatorLabelArgs, mediatorKeepLine, mediatorWatchStep, mediatorNoteAfter,
   // #219: leader threads in a channel
@@ -5864,6 +6137,7 @@ if (require.main === module) {
   if (cmd === "clipimg") process.stdout.write(JSON.stringify(shown(clipImage())));
   else if (cmd === "shell") runShell(process.argv[4] ?? "", arg).then((r) => process.stdout.write(JSON.stringify({ ...r, text: shellBubble(r) }))).catch(() => process.stdout.write(JSON.stringify({ text: "" })));
   else if (cmd === "cliptext") { const x = clipText(); process.stdout.write(JSON.stringify({ text: typeof x === "string" && x.length <= CLIP_TEXT_MAX ? x : null })); }
+  else if (cmd === "chan-accts") { let r = null; try { r = writeChanAccts(inboxDir(), JSON.parse(arg)); } catch {} process.stdout.write(JSON.stringify({ ok: Boolean(r) })); }
   else if (cmd === "diag") { try { diagAppend(JSON.parse(arg)); } catch {} process.stdout.write("{}"); }
   else if (cmd === "draft-read") { let r = null; try { r = chatDraftRead(); } catch {} process.stdout.write(JSON.stringify(r ?? { rooms: {}, focus: false })); }
   else if (cmd === "draft-write") { let r = "none"; try { const j = JSON.parse(arg); r = chatDraftWrite(chatDraftSnap(Object.entries(j?.rooms ?? {}), j?.focus === true)); } catch {} process.stdout.write(JSON.stringify({ r })); }
@@ -5882,10 +6156,11 @@ if (require.main === module) {
   else if (cmd === "seed-sessions") { let r = { seeded: 0, checked: 0 }; try { const { execFileSync } = require("child_process"); r = seedSessions(inboxDir(), (args) => { try { return { code: 0, stdout: execFileSync("hc", args, { timeout: 5000, stdio: ["ignore", "pipe", "ignore"], windowsHide: true, maxBuffer: 1 << 20 }).toString("utf8") }; } catch { return { code: 1, stdout: "" }; } }); } catch {} process.stdout.write(JSON.stringify(r)); } // #200: {seeded, checked}: session records for open sessions the hook has not seen yet
   else if (cmd === "open-path") { let r = { action: "none", ok: false }; try { r = openPath(arg); } catch {} process.stdout.write(JSON.stringify(r)); } // #202: opens the file or folder a path link names, never runs it: {action, ok}
   else if (cmd === "slashcmds") { let r = []; try { r = slashCommands(arg, process.argv[4] ?? ""); } catch {} process.stdout.write(JSON.stringify(r)); } // #212: the "/" menu list [{name, desc, src}] for the account folder (arg, "" = default) and project folder
+  else if (cmd === "room-cfg") process.stdout.write(JSON.stringify(roomConfigDirs(inboxDir())));
   else if (cmd === "room-folders") process.stdout.write(JSON.stringify(roomFolders(inboxDir()))); // #192: {po id: folder of its last session}
   else if (cmd === "subagents") { let r = {}; try { r = require("./subagents.cjs").readAll(inboxDir()); } catch {} process.stdout.write(JSON.stringify(r)); } // {<terminal id>: [{id, type, state, started, ended}]} (#160)
   else if (cmd === "channels-migrate") { let r = { channels: readChannels(), changed: false, ok: false }; try { r = migrateChannelsFile(inboxDir(), JSON.parse(arg)); } catch {} process.stdout.write(JSON.stringify(r)); } // #219: add a channel for each PO room [{id, name, space}] that has none -> {channels, changed, ok}
-  else if (cmd === "channel-add") { let r = { channels: readChannels(), error: "채널을 만들지 못했습니다." }; try { r = addChannelFile(inboxDir(), { name: arg, space: process.argv[4] ?? "" }); } catch {} process.stdout.write(JSON.stringify(r)); } // #219: `channel-add <name> [space id]` -> {channels, channel} or {channels, error}
+  else if (cmd === "channel-add") { let r = { channels: readChannels(), error: "채널을 만들지 못했습니다." }; try { r = addChannelFile(inboxDir(), { name: arg, space: process.argv[4] ?? "", account: process.argv[5] ?? "" }); } catch {} process.stdout.write(JSON.stringify(r)); } // #219: `channel-add <name> [space id] [account]` -> {channels, channel} or {channels, error}
   else if (cmd === "channel-space") { let r = { channels: readChannels(), moved: [], error: "채널을 옮기지 못했습니다." }; try { r = moveChannelSpaceFile(inboxDir(), arg, process.argv[4] ?? ""); } catch {} process.stdout.write(JSON.stringify(r)); } // #362: `channel-space <from space id> <to space id>` -> {channels, moved} or {channels, moved, error}
   else if (cmd === "channel-edit") { let r = { channels: readChannels(), error: "채널을 고치지 못했습니다." }; try { r = updateChannelFile(inboxDir(), arg, JSON.parse(process.argv[4]), process.argv[5] ? JSON.parse(process.argv[5]) : null); } catch {} process.stdout.write(JSON.stringify(r)); } // #219: `channel-edit <id> <json {name?, desc?, po? (#287: binds a started mediator)}> [json {name, po, space}]` (the last: a room's plain row not in the file yet) -> {channels, channel} or {channels, error}
   else if (cmd === "channel-del") { let r = { channels: readChannels(), error: "채널을 지우지 못했습니다." }; try { r = updateChannelFile(inboxDir(), arg, { deleted: true }, process.argv[4] ? JSON.parse(process.argv[4]) : null); } catch {} process.stdout.write(JSON.stringify(r)); } // #219: `channel-del <id> [seed json]`: no PO = removed, with a PO = a tombstone (the migration skips it)

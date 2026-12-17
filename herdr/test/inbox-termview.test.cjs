@@ -47,7 +47,7 @@ test("tpOpen: 바로 한 번 읽고 끝 줄을 보이며, 2초 뒤 다시 읽고
   w.self.tpOpen("po-a", "t1", w.cx);
   await settle();
   assert.equal(w.log.reads, 1);
-  assert.deepEqual(w.self.tp, { room: "po-a", po: "t1", where: "po-a", who: "중재자", text: "one\ntwo", failed: false }); // #233: where = the room (no thread), who = the label
+  assert.deepEqual(w.self.tp, { room: "po-a", po: "t1", where: "po-a", who: "코디네이터", text: "one\ntwo", failed: false }); // #233: where = the room (no thread), who = the label
   const next = w.log.timers.find((t) => t.ms === I.TERM_PREVIEW_MS);
   assert.ok(next, "the next read is 2 s later");
   next.fn(); await settle();
@@ -175,7 +175,7 @@ test("복구: 대화 화면 전송이 failed로 끝나면 터미널 보기를 �
   const log = await send({ screen: "● Done.\n╭──╮\n│ ❯ │\n╰──╯\n" });
   assert.deepEqual(log.marks, ["sending", "failed"]);
   assert.deepEqual(log.shown, [{ room: "po-a", po: "t1" }]);
-  assert.equal(log.say.at(-1).t, "중재자 터미널에 창이 떠 있으면 글이 들어가지 않습니다 — 터미널 보기에서 확인하고 Esc 보내기로 닫은 뒤 다시 보내세요.");
+  assert.equal(log.say.at(-1).t, "코디네이터 터미널에 창이 떠 있으면 글이 들어가지 않습니다 — 터미널 보기에서 확인하고 Esc 보내기로 닫은 뒤 다시 보내세요.");
   assert.equal(log.say.at(-1).bad, true);
 });
 
@@ -241,7 +241,7 @@ const opener = ({ terms = TERMS, tree = { id: "root", children: [{ id: "inbox-te
     run: (c, a) => { log.run.push([c, a]); if (failRun) throw new Error("no"); },
     ...(overlay ? { openOverlay: (s) => { log.overlay.push(s); if (failOverlay) throw new Error("old"); } } : {}) };
   const names = Object.keys(g);
-  const m = methodOf(MAIN, "  tpOpen(room, po, c, where = room, who = \"중재자\") {", "  tpClose(c) {").replace(/\n\s*\/\/[^\n]*(?=\n)/g, "");
+  const m = methodOf(MAIN, "  tpOpen(room, po, c, where = room, who = \"코디네이터\") {", "  tpClose(c) {").replace(/\n\s*\/\/[^\n]*(?=\n)/g, "");
   const K = new Function(...names, `return (class { ${m} });`)(...names.map((k) => g[k]));
   const self = Object.assign(Object.create(K.prototype), { tp: { room: "po-a", po: "t7", text: "x", failed: false }, tpGen: 3, liveTerms: () => terms, diag: (t) => log.diag.push(t), say: (t, bad) => log.say.push({ t, bad }),
     tpTick: () => { log.ticked = true; } });
@@ -258,7 +258,7 @@ test("tpOpen: 영역이 있으면 agent.focus 뒤 layout.show, 미리보기는 �
   assert.equal(o.log.ticked, undefined);
 });
 
-test("tpOpen: 영역이 없는 예전 -ui 레이아웃은 창, 창도 안 되면 미리보기", () => {
+test("tpOpen: 영역이 없는 예전 -ui 레이아웃은 창, 창을 못 띄우는 호스트만 미리보기(창을 띄울 수 있으면 색 없는 미리보기 대신 안내)", () => {
   const w = opener({ tree: { id: "root", children: [{ id: "main" }] } });
   assert.equal(w.self.tpOpen("po-a", "t7", w.cx), "window");
   assert.equal(w.log.overlay.length, 1);
@@ -268,15 +268,16 @@ test("tpOpen: 영역이 없는 예전 -ui 레이아웃은 창, 창도 안 되면
   assert.equal(noOverlay.self.tpOpen("po-a", "t7", noOverlay.cx), "preview");
   assert.ok(noOverlay.log.ticked && noOverlay.self.tp);
   const noTerm = opener({ terms: [] });
-  assert.equal(noTerm.self.tpOpen("po-a", "t7", noTerm.cx), "preview");
+  assert.equal(noTerm.self.tpOpen("po-a", "t7", noTerm.cx), "");
+  assert.match(noTerm.log.say.at(-1).t, /터미널을 열지 못했습니다/);
 });
 
-test("tpOpen: 영역 열기가 실패하면 창으로, 창 열기도 실패하면 미리보기로 내려간다", () => {
+test("tpOpen: 영역 열기가 실패하면 창으로, 창 열기도 실패하면 미리보기 없이 안내한다", () => {
   const a = opener({ failRun: true });
   assert.equal(a.self.tpOpen("po-a", "t7", a.cx), "window");
   assert.ok(a.log.diag.some((d) => /terminal area failed/.test(d)));
   const b = opener({ failRun: true, failOverlay: true });
-  assert.equal(b.self.tpOpen("po-a", "t7", b.cx), "preview");
+  assert.equal(b.self.tpOpen("po-a", "t7", b.cx), "");
   assert.ok(b.log.diag.some((d) => /terminal window failed/.test(d)));
 });
 

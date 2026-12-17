@@ -43,7 +43,7 @@ test("해시는 ASCII 공백(스페이스·탭·CR·LF)만 접고, NBSP·U+3000�
   assert.match(I.fwdHash("x"), /^[0-9a-f]{16}$/);
 });
 
-test("한 말을 여러 리더에게 보내면 리더마다 한 번씩, 같은 리더에게 다시 보내도 한 번만 센다", () => {
+test("한 말을 여러 워커에게 보내면 워커마다 한 번씩, 같은 워커에게 다시 보내도 한 번만 센다", () => {
   const out = parse(me("공지", "p1"), fwd("lead-a", "p1"), fwd("lead-b", "p1"), fwd("lead-a", "p1"));
   assert.deepEqual(out[0].fwd.map((f) => f.to), ["lead-a", "lead-b"]);
 });

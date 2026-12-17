@@ -46,7 +46,7 @@ test("timeline: a session break adds one thin 'sep' divider that never counts as
   const t = I.timeline("p1", [], says, []);
   const seps = t.filter((e) => e.who === "sep");
   assert.equal(seps.length, 1);
-  assert.equal(seps[0].text, "새 세션 시작");
+  assert.equal(seps[0].text, "새 세션 시작 · 중재자");
   assert.equal(seps[0].wait, true);
   assert.equal(t.length, 3);
   assert.equal(t[1].who, "sep"); // the divider sits between the two sessions
@@ -115,7 +115,7 @@ test("restartClaudeBlock / restartClaudeConfirm: a gone Claude (shell in front) 
 
 test("main.js wiring: archive key, off hints, divider row, gone detection, gone path of the Claude restart", () => {
   assert.match(MAIN, /const ARCHIVE_KEY = "inbox\.archive"/);
-  assert.match(MAIN, /ROOM_OFF_HINT = "중재자가 꺼져 있습니다\. 'Claude 새로 시작'을 누르면 이어서 대화할 수 있어요"/);
+  assert.match(MAIN, /ROOM_OFF_HINT = "코디네이터가 꺼져 있습니다\. 'Claude 새로 시작'을 누르면 이어서 대화할 수 있어요"/);
   assert.match(MAIN, /if \(e\.who === "sep"\) return this\.sepRow\(t, e\)/);
   assert.match(MAIN, /this\.loadGone\?\.\(cx, terms\)/);
   assert.match(MAIN, /this\.roomLife\(pos, leaders, reps, asks, hasOther, now, alias\)/);
@@ -171,7 +171,7 @@ test("main.js wiring: closed off room gets the 새 세션 시작 row; a gone roo
   assert.match(row, /폴더: \$\{name\}에서 새로 엽니다/);
   const reopen = MAIN.slice(MAIN.indexOf("  async reopenSpace(room) {"), MAIN.indexOf("  // The button at the top of the room list"));
   assert.match(reopen, /if \(this\.pickingSpace\) return;/);
-  assert.match(reopen, /reopenSpaceArgs\(this\.roomFolders\.get\(room\), await this\.medLine\(\)\) \?\? newSpaceArgs\(await exec\("osascript", PICK_FOLDER/);
+  assert.match(reopen, /reopenSpaceArgs\(this\.roomFolders\.get\(room\), await this\.medLine\(\), hubWord\(\)\) \?\? newSpaceArgs\(await exec\("osascript", PICK_FOLDER/);
   assert.match(reopen, /run\("space\.new", withAccount\(args, await this\.acctDirFor\(args\.folder\)\)\)/); // #206: the folder's account rule
   const fresh = MAIN.slice(MAIN.indexOf("  async newSpace() {"), MAIN.indexOf("  // #192: \"새 세션 시작\" of a closed off room"));
   assert.match(fresh, /run\("space\.new", withAccount\(args, await this\.acctDirFor\(args\.folder\)\)\)/);
@@ -180,7 +180,7 @@ test("main.js wiring: closed off room gets the 새 세션 시작 row; a gone roo
   assert.match(load, /"room-folders"\]/); // ONE helper call for every room, off the render path (polled, cached)
   assert.match(MAIN, /this\.loadRoomFolders\?\.\(cx, terms\)/);
   const restart = MAIN.slice(MAIN.indexOf("  restartIcons(t, v) {"), MAIN.indexOf("  restartRow(t, v, cx) {")); // #226: the toolbar icons
-  assert.match(restart, /if \(!k\.gone\) out\.push\(icon\("rs-open", "eraser", "중재자 새로 시작"/);
+  assert.match(restart, /if \(!k\.gone\) out\.push\(icon\("rs-open", "eraser", "코디네이터 새로 시작"/);
   assert.match(restart, /k\.cwhy, \(c\) => this\.claudeOpen\(k\.room, c\), k\.gone\)/);
 });
 
@@ -293,7 +293,7 @@ test("main.js wiring: the alias hides merged-away rooms, merges their history, r
   const life = MAIN.slice(MAIN.indexOf("  roomLife(pos, leaders"), MAIN.indexOf("  roomLife(pos, leaders") + 1800);
   assert.match(life, /note\(into\(id\)/);
   assert.match(life, /\.map\(into\)\)\]\.filter/);
-  assert.match(MAIN, /같은 폴더의 새 중재자가 이 방으로 합쳐져/);
+  assert.match(MAIN, /같은 폴더의 새 코디네이터가 이 방으로 합쳐져/);
   assert.ok(/"room-folders"\) process\.stdout\.write/.test(fs.readFileSync(path.join(__dirname, "../mods/inbox/inbox.cjs"), "utf8")));
 });
 
@@ -309,4 +309,11 @@ test("Windows paths: transcriptCwd and mergeRooms accept C:\\x, C:/x and \\\\ser
   assert.deepEqual(I.mergeRooms({ ids: ["a", "b"], folderById: { a: W, b: "D:\\Users\\me\\Proj" }, liveIds: ["a"] }), {}, "another drive");
   assert.deepEqual(I.mergeRooms({ ids: ["a", "b"], folderById: { a: "/Users/me/Proj", b: "/users/me/proj" }, liveIds: ["a"] }), {}, "POSIX paths stay case-sensitive");
   assert.match(MAIN, /folder\.split\(\/\[\\\\\/\]\/\)\.filter\(Boolean\)\.pop\(\)/); // reopenRow's folder name on any OS
+});
+
+test("timeline: the session break names the role of the hub (코디네이터 in the coordinator preset, else 중재자)", () => {
+  const says = [line(1000, "a"), line(2000, "b")];
+  I.setNames({ preset: "coordinator" });
+  try { assert.equal(I.timeline("p1", [], says, []).find((e) => e.who === "sep").text, "새 세션 시작 · 코디네이터"); } finally { I.setNames(null); }
+  assert.equal(I.timeline("p1", [], says, []).find((e) => e.who === "sep").text, "새 세션 시작 · 중재자");
 });

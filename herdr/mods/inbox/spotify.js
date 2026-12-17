@@ -36,6 +36,15 @@ export function parseNowPlaying(out) {
   return { state, name, artist, position: duration > 0 ? Math.min(position, duration) : position, duration, art };
 }
 
+// One osascript run ({code, stdout, stderr} from exec, or null when it threw or timed out) -> {info, err, denied}. `err` is a short reason
+// for the log when nothing can be shown for a failure; `denied` marks the macOS Automation refusal (-1743), which only the person can lift.
+export function readPoll(r, thrown) {
+  if (!r) return { info: null, err: `no result${thrown ? `: ${String(thrown?.message ?? thrown).slice(0, 120)}` : ""}`, denied: false };
+  if (r.code === 0) return { info: parseNowPlaying(r.stdout), err: null, denied: false };
+  const text = String(r.stderr ?? r.stdout ?? "").replace(/\s+/g, " ").trim().slice(0, 160);
+  return { info: null, err: `code ${r.code}: ${text}`, denied: /-1743|not authori[sz]ed/i.test(text) };
+}
+
 const clock = (seconds) => {
   const s = Math.max(0, Math.floor(seconds));
   return `${Math.floor(s / 60)}:${String(s % 60).padStart(2, "0")}`;

@@ -433,12 +433,19 @@ function usageOf(ctx, dir) {
   try { return parseUsage(fs.readFileSync(path.join(dir || defaultDir(ctx), "usage-limits.json"), "utf8"), ctx.now); } catch { return null; }
 }
 
+// The account's login mail, read when listing so the panel can tell accounts apart (never stored): <dir>/.claude.json, or ~/.claude.json for the default.
+function emailOf(ctx, dir) {
+  try {
+    const m = JSON.parse(fs.readFileSync(path.join(dir || homeDir(ctx), ".claude.json"), "utf8"))?.oauthAccount?.emailAddress;
+    return typeof m === "string" && /^[^\s@]{1,64}@[^\s@]{1,190}$/.test(m) ? m : null;
+  } catch { return null; }
+}
 // ---- commands ----
 function list(ctx) {
   const store = readStore(ctx);
   const row = (id, label, dir) => {
     const key = id || "default";
-    return { id, label, folder: dir ? path.basename(dir) : null, status: cachedStatus(ctx, key), usage: usageOf(ctx, dir), selected: (store.selected ?? null) === id };
+    return { id, label, folder: dir ? path.basename(dir) : null, status: cachedStatus(ctx, key), email: emailOf(ctx, dir), usage: usageOf(ctx, dir), selected: (store.selected ?? null) === id };
   };
   return { selected: store.selected, accounts: [row(null, DEFAULT_LABEL, null), ...store.accounts.map((a) => row(a.id, a.label, a.dir))], rules: store.rules };
 }
@@ -661,6 +668,6 @@ module.exports = {
   SHARED, WIN_NOTE, ID_RE, DEFAULT_LABEL, normDir, dirFor, validLabel, cleanAccounts, readStore, writeStore, selectedDir, newId,
   seed, envArgs, loginArgv, claudeEnv, envTokenDir, psConfigDir, claudeUnder, labelForDir, sessionDir, sessionAccount, sessionLabel, reduceStatus, fingerprint, sameAs,
   parseRemote, repoOf, resolve, dirForCwd, comparablePath, cleanRules, ruleAdd, ruleRemove, makeLink, sync, syncAccount,
-  parseUsage, usageOf, parseLoginUrl, list, status, add, select, remove, logout, loginStart, loginStatus, loginCancel, makeCtx, main,
+  parseUsage, usageOf, emailOf, parseLoginUrl, list, status, add, select, remove, logout, loginStart, loginStatus, loginCancel, makeCtx, main,
 };
 if (require.main === module) process.exitCode = main(process.argv.slice(2));

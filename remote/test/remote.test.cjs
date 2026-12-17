@@ -70,7 +70,7 @@ test("tail: backlog, partial lines, truncation, po say lines, unknown kinds skip
 });
 
 test("deliver: open decision with hub -> hub terminal answer line; otherwise @agent to its own terminal; validation", async () => {
-  const names = bridge.loadNames("/nonexistent");
+  const names = bridge.loadNames("/nonexistent", { HOME: "/nonexistent" });
   const st = new bridge.State();
   st.add({ agent: "lead-demo", file: "agent", rec: { kind: "decision", link: "https://x/y/pull/2", terminal: "t12", po: "main" } });
   const calls = [];
@@ -98,7 +98,7 @@ test("deliver: open decision with hub -> hub terminal answer line; otherwise @ag
 });
 
 test("deliver: a direct @leader line from a channel goes to the leader's own terminal, even with an open card, and is kept in that channel", async () => {
-  const names = bridge.loadNames("/nonexistent");
+  const names = bridge.loadNames("/nonexistent", { HOME: "/nonexistent" });
   const st = new bridge.State();
   st.add({ agent: "lead-demo", file: "agent", rec: { kind: "decision", link: "https://x/y/pull/2", terminal: "t12", po: "main" } });
   const calls = [];
@@ -210,7 +210,7 @@ test("uploads: chunks join into a saved image / file, bad chunks refused, lines(
 });
 
 test("deliver: channel message goes as typed to that channel's hub terminal, with attachment lines", async () => {
-  const names = bridge.loadNames("/nonexistent"), st = new bridge.State(), calls = [];
+  const names = bridge.loadNames("/nonexistent", { HOME: "/nonexistent" }), st = new bridge.State(), calls = [];
   const run = async (args) => {
     calls.push(args);
     if (args[0] === "ls" && args.includes("po=dev")) return { code: 0, stdout: JSON.stringify({ terminals: [{ address: "t5" }] }), stderr: "" };
@@ -225,7 +225,7 @@ test("deliver: channel message goes as typed to that channel's hub terminal, wit
   assert.deepEqual(calls.at(-1), ["send", "--json", "--", "t5", img]);
   assert.equal((await bridge.deliver({ hub: "dev", text: " " }, st, names, run)).msg, "빈 답");
   assert.equal((await bridge.deliver({ hub: "Bad Hub", text: "a" }, st, names, run)).msg, "알 수 없는 채널");
-  assert.match((await bridge.deliver({ hub: "none", text: "a" }, st, names, run)).msg, /중재자 터미널/);
+  assert.match((await bridge.deliver({ hub: "none", text: "a" }, st, names, run)).msg, /코디네이터 터미널/);
 });
 
 test("leader names: the desk's remembered session names, cut to the task; junk and a missing store give {}", () => {
@@ -507,7 +507,7 @@ test("bridge: install / status / uninstall with a fake launchctl and a temp HOME
 
 test("phone sends: deliver says what went where; appendRemoteSent writes records the desk accepts (0600, trimmed)", async () => {
   const desk = require("../../herdr/mods/inbox/inbox.cjs");
-  const names = bridge.loadNames("/nonexistent"), st = new bridge.State();
+  const names = bridge.loadNames("/nonexistent", { HOME: "/nonexistent" }), st = new bridge.State();
   st.add({ agent: "lead-demo", file: "agent", rec: { kind: "verify", link: "", terminal: "t12", po: "main", channel: "c1" } });
   assert.equal(st.last.get("lead-demo").channel, "c1");
   const run = async (args) => {
@@ -552,7 +552,7 @@ test("bridge: configMoved only on a new relay, room or key", () => {
   assert.equal(bridge.configMoved(a, { ...a, host: "h2" }), true);
 });
 
-test("pwa: a 중재자 reply pairs with the line it answers (queued lines, <hc> turns)", async () => {
+test("pwa: a 코디네이터 reply pairs with the line it answers (queued lines, <hc> turns)", async () => {
   const { pairSays } = await import(pathToFileURL(path.join(__dirname, "../pwa/chat.js")).href);
   const r = (kind, pid, at, body, hc) => ({ kind, pid, at, body, ...(hc ? { hc } : {}) });
   const a = r("me", "p1", 1, "A"), b = r("me", "p1", 2, "B queued"), sa = r("say", "p1", 3, "ansA"), sb = r("say", "p2", 4, "ansB");
@@ -757,7 +757,7 @@ test("app sync: react.jsonl ops (phone and app) laid on the desk list; sent.json
 });
 
 // #289: the desk conversation-mode helpers ported to the phone (chat.js) give the same answers as the desk's (inbox.cjs)
-test("chat: desk parity for pills, 답 buttons, 중재자 추천, notices and run folds", async () => {
+test("chat: desk parity for pills, 답 buttons, 코디네이터 추천, notices and run folds", async () => {
   const c = await import(pathToFileURL(path.join(__dirname, "../pwa/chat.js")).href);
   const d = require("../../herdr/mods/inbox/inbox.cjs");
   const label = (n) => ({ "lead-mobile": "모바일", "lead-ui": "화면" })[n] ?? n;
@@ -837,9 +837,9 @@ test("phone controls: screen reads are ANSI-free and capped; terminals only by h
   assert.deepEqual(bridge.screenLines("x\x1b[1my\n\x07z\n\n\n"), ["xy", "z"]);
   const long = bridge.screenLines(Array.from({ length: 100 }, (_, i) => `${i} ${"가".repeat(400)}`).join("\n"));
   assert.ok(long.length <= 40 && long.every((l) => l.length <= 300) && Buffer.byteLength(long.join("\n")) <= 16 * 1024);
-  const names = bridge.loadNames("/nonexistent"), st = leadState(), hc = fakeHc({ screen: "hello\x1b[0m\nworld\n" });
-  assert.deepEqual(await bridge.phoneScreen({ hub: "main" }, st, names, hc.run), { ok: true, lines: ["hello", "world"], who: "중재자", status: "idle" });
-  assert.equal((await bridge.phoneScreen({ agent: "lead-a" }, st, names, hc.run)).who, "lead-a 리더");
+  const names = bridge.loadNames("/nonexistent", { HOME: "/nonexistent" }), st = leadState(), hc = fakeHc({ screen: "hello\x1b[0m\nworld\n" });
+  assert.deepEqual(await bridge.phoneScreen({ hub: "main" }, st, names, hc.run), { ok: true, lines: ["hello", "world"], who: "코디네이터", status: "idle" });
+  assert.equal((await bridge.phoneScreen({ agent: "lead-a" }, st, names, hc.run)).who, "lead-a 워커");
   assert.deepEqual(hc.calls.filter((a) => a[0] === "read").map((a) => a[1]), ["t3", "t12"]);
   assert.equal((await bridge.phoneScreen({ hub: "other" }, st, names, hc.run)).ok, false); // no hub terminal with that label
   assert.equal((await bridge.phoneScreen({ hub: "../x" }, st, names, hc.run)).msg, "알 수 없는 채널");
@@ -848,16 +848,16 @@ test("phone controls: screen reads are ANSI-free and capped; terminals only by h
   assert.equal(hc.keys().length, 0);
 });
 
-test("phone controls: 멈추기 is one Esc to a working 중재자, locked against a double press, refused otherwise", async () => {
-  const names = bridge.loadNames("/nonexistent"), st = leadState(), locks = new Map();
+test("phone controls: 멈추기 is one Esc to a working 코디네이터, locked against a double press, refused otherwise", async () => {
+  const names = bridge.loadNames("/nonexistent", { HOME: "/nonexistent" }), st = leadState(), locks = new Map();
   let hc = fakeHc();
   // #324: a leader too (from its own conversation), on its own terminal and lock, named in the answer
   let r = await bridge.phoneStop({ agent: "lead-a" }, st, names, hc.run, 1000, locks);
-  assert.deepEqual([r.ok, r.msg], [true, "lead-a 리더에 Esc를 보냈습니다. 멈추는 데 잠시 걸릴 수 있습니다."]);
+  assert.deepEqual([r.ok, r.msg], [true, "lead-a 워커에 Esc를 보냈습니다. 멈추는 데 잠시 걸릴 수 있습니다."]);
   assert.deepEqual(hc.keys(), [["keys", "t12", "esc"]]);
   assert.equal((await bridge.phoneStop({ agent: "lead-zz" }, st, names, hc.run, 1000, locks)).ok, false); // no such leader terminal
   assert.equal((await bridge.phoneStop({ agent: "../x" }, st, names, hc.run, 1000, locks)).ok, false);
-  assert.match((await bridge.phoneStop({ agent: "lead-a" }, st, names, fakeHc({ get: { state: "live", exit_code: null, status: { state: "idle" } } }).run, 9000, new Map())).msg, /^lead-a 리더가 일하는 중이 아니라/);
+  assert.match((await bridge.phoneStop({ agent: "lead-a" }, st, names, fakeHc({ get: { state: "live", exit_code: null, status: { state: "idle" } } }).run, 9000, new Map())).msg, /^lead-a 워커가 일하는 중이 아니라/);
   hc = fakeHc();
   r = await bridge.phoneStop({ hub: "main" }, st, names, hc.run, 1000, locks);
   assert.equal(r.ok, true);
@@ -873,8 +873,8 @@ test("phone controls: 멈추기 is one Esc to a working 중재자, locked agains
   assert.equal(hc.keys().length, 0);
 });
 
-test("phone controls: question panel and its keys -- blocked 중재자 only, same question (sig) before the key", async () => {
-  const names = bridge.loadNames("/nonexistent"), st = leadState();
+test("phone controls: question panel and its keys -- blocked 코디네이터 only, same question (sig) before the key", async () => {
+  const names = bridge.loadNames("/nonexistent", { HOME: "/nonexistent" }), st = leadState();
   let hc = fakeHc({ status: { t3: "idle" }, screen: QUESTION });
   assert.equal((await bridge.phonePrompt({ hub: "main" }, st, names, hc.run)).off, true);
   hc = fakeHc({ status: { t3: "blocked" }, screen: QUESTION });
@@ -904,7 +904,7 @@ test("phone controls: question panel and its keys -- blocked 중재자 only, sam
 });
 
 test("phone controls: Enter 누르기 -- deliver flags a pasted line that did not start; Enter only while it is still in the input box", async () => {
-  const names = bridge.loadNames("/nonexistent"), st = leadState();
+  const names = bridge.loadNames("/nonexistent", { HOME: "/nonexistent" }), st = leadState();
   let hc = fakeHc({ sent: { started: false }, screen: "│ > @lead-a 다음 단계 진행해 │\n" });
   const res = await bridge.deliver({ agent: "lead-a", text: "다음 단계 진행해" }, st, names, hc.run);
   assert.equal(res.noenter, true);
@@ -1113,6 +1113,41 @@ test("#327 usageInfo: the desk's usage file as rows, stale or missing as none", 
   } finally { fs.rmSync(home, { recursive: true, force: true }); }
 });
 
+test("usage panel: usageInfo adds the detail (plan, account, models, extra) but no token, and a 7d-only file shows 5h as 0%", () => {
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), "usage-"));
+  try {
+    fs.mkdirSync(path.join(home, ".claude"));
+    const now = Date.parse("2026-12-17T03:00:00Z"), reset = "2026-12-21T13:00:00.000Z";
+    fs.writeFileSync(path.join(home, ".claude", "usage-limits.json"), JSON.stringify({ updatedAt: "2026-12-17T02:58:00Z", limits: [{ kind: "seven_day", percentUsed: 30, resetsAt: reset }],
+      detail: { plan: "Team 5x", account: "a@b.c", models: [{ name: "Fable", percentUsed: 0, resetsAt: reset }], extra: { enabled: true, usedUsd: 49.98, limitUsd: 50, percentUsed: 100 }, fetchedAt: "2026-12-17T02:59:00Z", shape: { five_hour: "window" } } }));
+    const [g] = bridge.usageInfo(home, now);
+    assert.deepEqual(g.rows.map((r) => [r.label, r.percent]), [["5h", 0], ["7d", 30]]);
+    assert.deepEqual(g.detail, { plan: "Team 5x", account: "a@b.c", models: [{ name: "Fable", percent: 0, resetsAt: Date.parse(reset) }], extra: { enabled: true, used: 49.98, limit: 50, percent: 100 }, error: "", fetchedAt: Date.parse("2026-12-17T02:59:00Z") });
+    assert.doesNotMatch(JSON.stringify(g), /shape|accessToken/);
+  } finally { fs.rmSync(home, { recursive: true, force: true }); }
+});
+
+test("usage panel: usageKick starts the detail fetch only when the detail is on, once per account", () => {
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), "usage-"));
+  try {
+    const calls = [], start = (...a) => { calls.push(a); return { unref() {} }; };
+    assert.equal(bridge.usageKick(home, start), 0);
+    fs.mkdirSync(path.join(home, ".herdr-inbox"), { recursive: true });
+    fs.mkdirSync(path.join(home, ".claude"), { recursive: true });
+    fs.writeFileSync(path.join(home, ".herdr-inbox", "usage-detail.json"), '{"enabled":true}');
+    assert.equal(bridge.usageKick(home, start), 1);
+    assert.equal(bridge.usageKick(home, start), 0, "lock held");
+    assert.equal(calls[0][2].env.CLAUDE_CONFIG_DIR, process.env.CLAUDE_CONFIG_DIR);
+  } finally { fs.rmSync(home, { recursive: true, force: true }); }
+});
+
+test("usage panel: the phone's usage box opens the detail sheet and keeps only known detail fields", () => {
+  const app = fs.readFileSync(path.join(__dirname, "..", "pwa", "app.js"), "utf8");
+  assert.match(app, /box\.onclick = \(\) => usageSheet\(list\);/);
+  assert.match(app, /detail: cleanDetail\(g\.detail\),/);
+  assert.match(app, /`Weekly · \$\{m\.name\}`/);
+});
+
 test("#329 hc runs without the starting terminal's identity", () => {
   const keep = { ...process.env };
   try {
@@ -1146,7 +1181,7 @@ test("#324 threadQuote: only a string on a channel reply; absent is no thread", 
 });
 
 test("#324 deliver: a thread reply reaches the hub with the context line; the record keeps only the reply", async () => {
-  const names = bridge.loadNames("/nonexistent"), st = new bridge.State(), calls = [];
+  const names = bridge.loadNames("/nonexistent", { HOME: "/nonexistent" }), st = new bridge.State(), calls = [];
   const run = async (args) => {
     calls.push(args);
     if (args[0] === "ls" && args.includes("po=dev")) return { code: 0, stdout: JSON.stringify({ terminals: [{ address: "t5" }] }), stderr: "" };
@@ -1165,7 +1200,7 @@ test("#324 deliver: a thread reply reaches the hub with the context line; the re
   assert.deepEqual(calls.at(-1), ["send", "--json", "--", "t5", "그냥 말"]);
 });
 
-test("#324 pwa: a 중재자 bubble no line of the person's answers is a thread; a reply joins it by its context line", async () => {
+test("#324 pwa: a 코디네이터 bubble no line of the person's answers is a thread; a reply joins it by its context line", async () => {
   const c = await import(pathToFileURL(path.join(__dirname, "../pwa/chat.js")).href);
   const ctx = (q, t) => bridge.poThreadLine(q, t);
   assert.deepEqual(c.poCtx(ctx("원문", "답")), { quote: "원문", text: "답" });
@@ -1191,7 +1226,7 @@ test("#324 pwa: a 중재자 bubble no line of the person's answers is a thread; 
   assert.equal(of.has(stray), false);
   assert.deepEqual(byRoot.get(s1), [t1]);
   assert.equal(byRoot.has(a1), false); // an answer to the person's line is no thread root
-  assert.equal(ans.get(ta), t1); // the 중재자's answer pairs with the thread reply (#259)
+  assert.equal(ans.get(ta), t1); // the 코디네이터's answer pairs with the thread reply (#259)
   assert.equal(c.poRootId(s1), "1|p0");
 });
 
@@ -1266,8 +1301,8 @@ test("appendRemoteAct writes checked ops with rising times; actDone/deskSpaces/a
 test("readTemplates gives the phone's @ menu only names and titles; appendRemoteAct passes a tpl op", () => {
   const dir = tmpInbox();
   assert.deepEqual(bridge.readTemplates(dir), []);
-  fs.writeFileSync(path.join(dir, "agents.json"), JSON.stringify({ v: 1, templates: [{ id: "t1", name: "web", title: "웹 리더", model: "opus", account: "secret" }, { name: "a b" }, { name: "qa", role: "검수" }] }));
-  assert.deepEqual(bridge.readTemplates(dir), [{ name: "web", sub: "웹 리더" }, { name: "qa", sub: "검수" }]);
+  fs.writeFileSync(path.join(dir, "agents.json"), JSON.stringify({ v: 1, templates: [{ id: "t1", name: "web", title: "웹 워커", model: "opus", account: "secret" }, { name: "a b" }, { name: "qa", role: "검수" }] }));
+  assert.deepEqual(bridge.readTemplates(dir), [{ name: "web", sub: "웹 워커" }, { name: "qa", sub: "검수" }]);
   const op = bridge.appendRemoteAct(dir, { kind: "tpl", ch: "c1", tpl: "web", task: "고치기" }, 5000);
   assert.equal(op.task, "고치기"); assert.equal(op.tpl, "web");
 });
@@ -1286,7 +1321,7 @@ test("readSlash gives the phone's / menu the desk's commands, cleaned and read a
 });
 
 test("deliver: a /command line goes to the terminal as typed (no @ head, card answer or thread context line); with files it is a normal line", async () => {
-  const names = bridge.loadNames("/nonexistent");
+  const names = bridge.loadNames("/nonexistent", { HOME: "/nonexistent" });
   const st = new bridge.State();
   st.add({ agent: "lead-demo", file: "agent", rec: { kind: "decision", link: "https://x/y/pull/2", terminal: "t12", po: "main" } });
   const calls = [];
@@ -1362,7 +1397,7 @@ test("android app (#324): relay assetlinks from ANDROID_APP, build fields, finge
   } finally { srv.close(); }
 });
 
-// ---- #368 an answer sent from the phone closes its card; the 중재자's "Panel answer" wrapper is not shown again -------------------------------
+// ---- #368 an answer sent from the phone closes its card; the 코디네이터's "Panel answer" wrapper is not shown again -------------------------------
 const hcAnswerRun = (calls) => async (args) => {
   calls.push(args);
   if (args[0] === "ls" && args.includes("--label")) return { code: 0, stdout: JSON.stringify({ terminals: [{ address: "t3" }] }), stderr: "" };
@@ -1372,7 +1407,7 @@ const hcAnswerRun = (calls) => async (args) => {
 const openCard = (st, kind, ts) => st.add({ agent: "lead-demo", file: "agent", rec: { ts, kind, link: "https://x/y/pull/2", terminal: "t12", po: "main" } });
 
 test("#368 deliver: a phone answer closes its card, so the next message is a plain line to the leader", async () => {
-  const names = bridge.loadNames("/nonexistent"), st = new bridge.State(), calls = [];
+  const names = bridge.loadNames("/nonexistent", { HOME: "/nonexistent" }), st = new bridge.State(), calls = [];
   const run = hcAnswerRun(calls);
   openCard(st, "verify", "2026-12-12T01:00:00.000Z");
   let r = await bridge.deliver({ agent: "lead-demo", text: "확인 완료" }, st, names, run);
@@ -1392,7 +1427,7 @@ test("#368 deliver: a phone answer closes its card, so the next message is a pla
 });
 
 test("#368 deliver: a failed send keeps the card open; State.close leaves a newer card alone", async () => {
-  const names = bridge.loadNames("/nonexistent"), st = new bridge.State(), calls = [];
+  const names = bridge.loadNames("/nonexistent", { HOME: "/nonexistent" }), st = new bridge.State(), calls = [];
   const run = hcAnswerRun(calls);
   openCard(st, "decision", "2026-12-12T01:00:00.000Z");
   const bad = await bridge.deliver({ agent: "lead-demo", text: "1안" }, st, names, async (a) => (a[0] === "send" ? { code: 1, stdout: "", stderr: "no" } : run(a)));
@@ -1407,7 +1442,7 @@ test("#368 deliver: a failed send keeps the card open; State.close leaves a newe
 
 test("#368 answerParse reads the answer line back with the bridge's template; anything else is not one", async () => {
   const { answerParse, ANSWER_LINE } = await import(pathToFileURL(path.join(__dirname, "../pwa/chat.js")).href);
-  const names = bridge.loadNames("/nonexistent");
+  const names = bridge.loadNames("/nonexistent", { HOME: "/nonexistent" });
   assert.equal(ANSWER_LINE, names.answerLine); // the phone's fallback is the bridge's default
   const line = bridge.answerLine(names.answerLine, "verify", "lead-demo", "확인 완료", "https://x/y/pull/2");
   assert.deepEqual(answerParse(names.answerLine, line), { kind: "verify", agent: "lead-demo", text: "확인 완료", link: "https://x/y/pull/2" });
@@ -1427,4 +1462,67 @@ test("#368 the bridge replays the phone's own answers (sent.jsonl) so a restart 
   assert.equal(st.last.get("lead-demo").open, null);
   openCard(st, "decision", "2026-12-12T02:00:00.000Z"); // a card written after the answer is open
   assert.equal(st.last.get("lead-demo").open.kind, "decision");
+});
+
+test("coordinator preset: names come from the desk profile (skill installed, no profile file), workers by role=worker, each under its coordinator", async () => {
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), "rc-home-")), dir = fs.mkdtempSync(path.join(os.tmpdir(), "rc-inbox-"));
+  fs.mkdirSync(path.join(home, ".claude/skills/coordinator"), { recursive: true });
+  fs.writeFileSync(path.join(home, ".claude/skills/coordinator/SKILL.md"), "x");
+  const names = bridge.loadNames(dir, { HOME: home });
+  assert.deepEqual([names.preset, names.hubRole, names.hubIdLabel, names.agentRole, names.strip], ["coordinator", "coordinator", "coordinator", "worker", "^dev-"]);
+  assert.equal(bridge.loadNames(dir, { HOME: dir }).preset, "po");
+  const calls = [];
+  const run = async (args) => {
+    calls.push(args.join(" "));
+    const role = args[args.indexOf("--label") + 1];
+    const terminals = role === "role=worker" ? [{ address: "t5", name: "dev-12-app", status: "working", parent: "t1" }, { address: "t6", name: "dev-13-x", status: "idle", parent: "t9" }]
+      : role === "role=coordinator" ? [{ address: "t1", name: "", labels: { role: "coordinator", coordinator: "agent-mods" } }] : [];
+    return { code: 0, stdout: JSON.stringify({ terminals }), stderr: "" };
+  };
+  assert.deepEqual(await bridge.readRoster(names, run), { "dev-12-app": "working", "dev-13-x": "idle" });
+  assert.ok(calls.includes("ls --json --label role=worker"));
+  assert.deepEqual(await bridge.readRosterHubs(names, run), { "dev-12-app": "agent-mods" });
+});
+
+test("coordinator preset (phone): a worker's hc report is one line, a single N안 group is a choice card", async () => {
+  const { workerCard, poChoices } = await import(pathToFileURL(path.join(__dirname, "../pwa/chat.js")).href);
+  assert.deepEqual(workerCard('<hc from="t5 dev-12-app">\n[dev-12-app] 완료\n브랜치: feature/a\nPR: https://github.com/o/r/pull/3\n검증: node --test 통과\n</hc>'),
+    { kind: "done", line: "node --test 통과", link: "https://github.com/o/r/pull/3" });
+  assert.equal(workerCard("<pasted_content>\n[dev-1-a] 질문\n질문: A로 갈까요?\n</pasted_content>").line, "A로 갈까요?");
+  assert.equal(workerCard("[dev-1-a] 완료된 것 같아요"), null);
+  assert.equal(workerCard("그냥 말"), null);
+  assert.deepEqual(poChoices("무엇부터 할까요?\n1안: 앱부터\n2안: 문서부터\n추천: 1안, 지금 앱을 보고 있음"),
+    { intro: "무엇부터 할까요?", opts: [{ n: 1, text: "앱부터" }, { n: 2, text: "문서부터" }], rec: 1, why: "지금 앱을 보고 있음" });
+  assert.equal(poChoices("1안: 하나뿐"), null);
+});
+
+test("deleted channels: the bridge tells the phone their rooms (gone), and leaves them out of the channel list", () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "rc-gone-"));
+  fs.writeFileSync(path.join(dir, "channels.json"), JSON.stringify({ channels: [{ id: "a", name: "a", po: "a" }, { id: "pub", name: "publisher", po: "publisher", deleted: true }, { id: "x", deleted: true }] }));
+  assert.deepEqual(bridge.readChannels(dir).map((c) => c.id), ["a"]);
+  assert.deepEqual(bridge.readGone(dir, {}), ["publisher"]);
+  // only the deleted channel's own room: another room of the same folder is not hidden (it may be running)
+  assert.deepEqual(bridge.readGone(dir, { publisher: "/p/MascozPublisher", mascozpublisher: "/p/MascozPublisher" }), ["publisher"]);
+  assert.deepEqual(bridge.readGone("/nonexistent"), []);
+});
+
+test("merged rooms: the phone gets the desk's channel list, one channel per room after the folder merge, and the alias", async () => {
+  const chs = [{ id: "herdr-mods", name: "herdr 모드 작업", po: "herdr-mods" }, { id: "ch-a", name: "데스크탑 앱", po: "ch-a" }, { id: "ch-b", name: "rust 앱", po: "ch-b" }, { id: "m", name: "Mascoz", po: "m" }];
+  const folders = { "herdr-mods": "/p/herdr-mods", "ch-a": "/p/herdr-mods", "ch-b": "/p/herdr-mods", m: "/p/Mascoz" };
+  const r = bridge.mergedChannels(chs, { folders, liveIds: ["herdr-mods"], lastMs: { "ch-a": 9, "ch-b": 5, "herdr-mods": 1 } });
+  assert.deepEqual(r.channels.map((c) => c.id), ["herdr-mods", "m"]);
+  assert.deepEqual(r.alias, { "ch-a": "herdr-mods", "ch-b": "herdr-mods" });
+  const off = bridge.mergedChannels(chs, { folders, liveIds: [], lastMs: { "ch-a": 9, "ch-b": 5, "herdr-mods": 1 } });
+  assert.deepEqual(off.channels.map((c) => [c.id, c.po]), [["ch-a", "ch-a"], ["m", "m"]], "all off: the newest room stays, under its own channel");
+  assert.deepEqual(bridge.mergedChannels(chs, { folders: { m: "/p/Mascoz" } }), { channels: chs, alias: {} });
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "rc-merge-"));
+  fs.writeFileSync(path.join(dir, "channels.json"), JSON.stringify({ channels: chs }));
+  const none = await bridge.phoneChannels(dir, { hubRole: "coordinator", labelRole: "role", hubIdLabel: "coordinator" }, async () => ({ stdout: "{}" }));
+  assert.deepEqual(none.channels.map((c) => c.id), ["herdr-mods", "ch-a", "ch-b", "m"], "no session records: nothing merges");
+});
+
+test("hub records: the typed /coordinator resume handoff is dropped, other typed commands stay (#392)", () => {
+  const f = { hub: "main" };
+  assert.equal(bridge.toRecord(f, JSON.stringify({ ts: "t", kind: "me", text: "/coordinator resume", pid: "p1" })), null);
+  assert.equal(bridge.toRecord(f, JSON.stringify({ ts: "t", kind: "me", text: "/clear", pid: "p2" })).rec.body, "/clear");
 });

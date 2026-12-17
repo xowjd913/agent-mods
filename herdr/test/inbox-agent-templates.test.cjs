@@ -23,10 +23,10 @@ test("#224 상수는 agents.cjs 와 같다", () => {
   assert.deepEqual(T.TPL_EFFORTS, A.EFFORTS);
   assert.deepEqual(T.TPL_PERMS, A.PERMS);
   assert.equal(T.TPL_NO_TASK, A.NO_TASK);
-  assert.equal(T.TPL_NO_CWD, "채널의 폴더를 알 수 없어 리더를 띄울 수 없습니다");
+  assert.equal(T.TPL_NO_CWD, "채널의 폴더를 알 수 없어 워커를 띄울 수 없습니다");
 });
 
-test("#224 tplMenu: 살아 있는 리더 뒤에 템플릿을 붙이고, 앞글자로 거르고, 이미 있는 이름은 빼고, 개수를 넘지 않는다", () => {
+test("#224 tplMenu: 살아 있는 워커 뒤에 템플릿을 붙이고, 앞글자로 거르고, 이미 있는 이름은 빼고, 개수를 넘지 않는다", () => {
   const live = [{ id: "lead-a", label: "lead-a", sub: "" }];
   const all = T.tplMenu(live, LIST, "");
   assert.deepEqual(all.map((x) => x.id), ["lead-a", "reviewer", "writer", "runner"]);
@@ -121,12 +121,12 @@ test("#224 agents.cjs 명령줄 왕복: tplPayload 로 저장하고 list·delete
 test("#224 tplFacts·tplNote: 행 둘째 줄과 띄우기 결과 안내", () => {
   assert.equal(T.tplFacts(tpl("a")), "sonnet · high · 기본 계정");
   assert.equal(T.tplFacts(tpl("a", { perm: "plan", account: "work" })), "sonnet · high · plan · work");
-  assert.deepEqual(T.tplNote({ ok: true, name: "lead-reviewer", address: "t1", firstMessageSent: true }, "reviewer"), { text: "@reviewer 리더를 띄웠습니다 (lead-reviewer)", bad: false });
-  assert.deepEqual(T.tplNote({ ok: false, error: "템플릿이 없습니다" }, "x"), { text: "@x 리더를 띄우지 못했습니다: 템플릿이 없습니다", bad: true });
+  assert.deepEqual(T.tplNote({ ok: true, name: "lead-reviewer", address: "t1", firstMessageSent: true }, "reviewer"), { text: "@reviewer 워커를 띄웠습니다 (lead-reviewer)", bad: false });
+  assert.deepEqual(T.tplNote({ ok: false, error: "템플릿이 없습니다" }, "x"), { text: "@x 워커를 띄우지 못했습니다: 템플릿이 없습니다", bad: true });
   assert.equal(T.tplNote(null, "x").bad, true);
   const late = T.tplNote({ ok: true, name: "lead-x", firstMessageSent: false, reason: "입력칸이 준비되지 않음", hint: "직접 보내 주세요" }, "x");
   assert.equal(late.bad, false);
-  assert.equal(late.text, "@x 리더를 띄웠습니다 (lead-x)\n첫 메시지는 아직 전해지지 않았습니다: 입력칸이 준비되지 않음 — 직접 보내 주세요");
+  assert.equal(late.text, "@x 워커를 띄웠습니다 (lead-x)\n첫 메시지는 아직 전해지지 않았습니다: 입력칸이 준비되지 않음 — 직접 보내 주세요");
 });
 
 test("#224 main.js 연결: 경로, 보내기의 한 갈래, @ 메뉴, Agents 패널의 템플릿 칸", () => {

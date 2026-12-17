@@ -7,7 +7,7 @@ const fs = require("fs");
 const path = require("path");
 const I = require("../mods/inbox/inbox.cjs");
 
-const FILL = new Set(["보고", "보고가", "보고를", "보고입니다", "리더", "리더가", "리더의", "왔습니다", "보냈습니다", "받았습니다", "올렸습니다", "했습니다", "입니다", "요청", "전달", "알림", "내용", "from"]);
+const FILL = new Set(["보고", "보고가", "보고를", "보고입니다", "워커", "워커가", "워커의", "왔습니다", "보냈습니다", "받았습니다", "올렸습니다", "했습니다", "입니다", "요청", "전달", "알림", "내용", "from"]);
 const sq = (v) => String(v ?? "").replace(/\s+/g, " ").trim().toLowerCase();
 function refRestates(text, r, card) {
   const words = sq(I.unwrapTags(text)).split(/[\s.,:;!?()[\]{}"'`*_~>#|/\\<=·…—]+/).filter((w) => w.length >= 2);

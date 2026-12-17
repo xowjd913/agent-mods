@@ -1,5 +1,5 @@
 "use strict";
-// #237: 메시지 아래 이모지 반응. 반응 줄 읽기, 대상 찾기(리더 ts·PO pid), clear, 자동 👀/✅, po-hook 이모지 한 개 답, 사람 반응 저장, 터미널 턴 기록.
+// #237: 메시지 아래 이모지 반응. 반응 줄 읽기, 대상 찾기(워커 ts·PO pid), clear, 자동 👀/✅, po-hook 이모지 한 개 답, 사람 반응 저장, 터미널 턴 기록.
 const test = require("node:test");
 const assert = require("node:assert/strict");
 const fs = require("node:fs");
@@ -14,7 +14,7 @@ const iso = (ms) => new Date(ms).toISOString();
 const sec = (n) => T0 + n * 1000;
 
 // ---- reading
-test("parseReacts: 리더 줄의 add·clear만 읽고, 이모지가 아니거나 알 수 없는 op는 건너뛴다", () => {
+test("parseReacts: 워커 줄의 add·clear만 읽고, 이모지가 아니거나 알 수 없는 op는 건너뛴다", () => {
   const text = [
     JSON.stringify({ v: 1, ts: iso(sec(1)), leader: "a", terminal: "t", kind: "react", emoji: "👍", op: "add" }),
     JSON.stringify({ v: 1, ts: iso(sec(2)), leader: "a", terminal: "t", kind: "react", emoji: "", op: "clear" }),
@@ -59,7 +59,7 @@ const me = (ms, over = {}) => ({ key: `me|${ms}|x`, who: "me", ms, text: "일 �
 const react = (ms, leader, emoji, op = "add") => ({ ms, leader, emoji, op });
 const chips = (m, e) => m.get(e.key) ?? [];
 
-test("reactModel: 리더 반응은 그 리더에게 보낸 가장 새 메시지 중 ts 이전(같은 초 포함)의 것에 붙는다", () => {
+test("reactModel: 워커 반응은 그 워커에게 보낸 가장 새 메시지 중 ts 이전(같은 초 포함)의 것에 붙는다", () => {
   const m1 = me(sec(0), { key: "k1" });
   const m2 = me(sec(10), { key: "k2" });
   const m3 = me(sec(30), { key: "k3" });
@@ -76,7 +76,7 @@ test("reactModel: 대상이 없으면(반응이 메시지보다 앞섬) 아무 �
   assert.equal(I.reactModel([m], { lr: [react(sec(5), "a", "👍")] }).size, 0);
 });
 
-test("reactModel: 같은 이모지는 한 칩에 개수로 합쳐진다 (두 리더, 한 메시지)", () => {
+test("reactModel: 같은 이모지는 한 칩에 개수로 합쳐진다 (두 워커, 한 메시지)", () => {
   const m = me(sec(0), { key: "k", to: "a", tos: ["a", "b"] });
   const out = I.reactModel([m], { lr: [react(sec(5), "a", "👍"), react(sec(6), "b", "👍")] });
   assert.deepEqual(chips(out, m), [{ emoji: "👍", count: 2 }]);
@@ -90,7 +90,7 @@ test("reactModel: PO 반응은 같은 pid의 사람 줄에 붙는다", () => {
   assert.deepEqual(chips(out, b), []);
 });
 
-test("reactModel: clear는 그 리더의 반응을 지우고, 뒤이은 add는 남는다", () => {
+test("reactModel: clear는 그 워커의 반응을 지우고, 뒤이은 add는 남는다", () => {
   const m = me(sec(0), { key: "k" });
   const cleared = I.reactModel([m], { lr: [react(sec(5), "a", "👍"), react(sec(6), "a", "", "clear")] });
   assert.equal(cleared.size, 0);
@@ -125,7 +125,7 @@ test("자동 반응: 메시지보다 먼저 시작한 턴이면 아직 반응 �
   assert.equal(I.reactModel([m], { turnOf: turnOf({ prompt: sec(2), stop: sec(9) }) }).size, 0);
 });
 
-test("자동 반응: 답(리더 카드)이 있으면 반응 없음, 자동 전달은 답이 아니다", () => {
+test("자동 반응: 답(워커 카드)이 있으면 반응 없음, 자동 전달은 답이 아니다", () => {
   const m = me(sec(0), { key: "k" });
   const card = { key: "c", who: "l:a", ms: sec(5), it: { kind: "report" }, leader: "a" };
   const auto = { key: "c2", who: "l:a", ms: sec(5), it: { kind: "auto" }, leader: "a" };
@@ -144,13 +144,13 @@ test("자동 반응: 그 세션에 보낸 가장 새 메시지에만 붙는다, 
   assert.deepEqual(chips(out, failed), []);
 });
 
-test("자동 반응: 리더의 clear 반응은 자동 반응도 지운다", () => {
+test("자동 반응: 워커의 clear 반응은 자동 반응도 지운다", () => {
   const m = me(sec(0), { key: "k" });
   const out = I.reactModel([m], { lr: [react(sec(8), "a", "", "clear")], turnOf: turnOf({ prompt: sec(2), stop: sec(9) }) });
   assert.equal(out.size, 0);
 });
 
-test("자동 반응: 리더가 직접 단 반응과 함께 있으면 자동 칩이 앞에 선다", () => {
+test("자동 반응: 워커가 직접 단 반응과 함께 있으면 자동 칩이 앞에 선다", () => {
   const m = me(sec(0), { key: "k" });
   const out = I.reactModel([m], { lr: [react(sec(5), "a", "🙏")], turnOf: turnOf({ prompt: sec(2), stop: sec(9) }) });
   assert.deepEqual(chips(out, m).map((x) => x.emoji), ["✅", "🙏"]);
@@ -173,14 +173,14 @@ test("reactWork: 턴이 도는 중이면 그 메시지에 그 세션, 끝났으�
   assert.equal(I.reactWork([m], {}).size, 0, "턴 기록 없음");
 });
 
-test("reactWork: 답이 있거나 clear했으면 없다, 리더가 직접 단 👀가 있어도 도는 중이면 있다", () => {
+test("reactWork: 답이 있거나 clear했으면 없다, 워커가 직접 단 👀가 있어도 도는 중이면 있다", () => {
   const m = me(sec(0), { key: "k" });
   const open = turnOf({ prompt: sec(2), stop: sec(1) });
   const card = { key: "c", who: "l:a", ms: sec(5), it: { kind: "report" }, leader: "a" };
   assert.equal(I.reactWork([m, card], { turnOf: open }).size, 0, "답한 메시지");
   assert.equal(I.reactWork([m], { lr: [react(sec(3), "a", "", "clear")], turnOf: open }).size, 0, "clear");
   const own = { lr: [react(sec(3), "a", "👀")], turnOf: open };
-  assert.deepEqual(chips(I.reactModel([m], own), m), [{ emoji: "👀", count: 1 }], "자동 👀는 리더의 👀에 합쳐진다");
+  assert.deepEqual(chips(I.reactModel([m], own), m), [{ emoji: "👀", count: 1 }], "자동 👀는 워커의 👀에 합쳐진다");
   assert.deepEqual(work(I.reactWork([m], own), m), ["l:a"]);
 });
 

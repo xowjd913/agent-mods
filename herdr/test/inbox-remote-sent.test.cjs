@@ -115,7 +115,7 @@ test("timeline: a phone send the hub hook also recorded is one bubble, the phone
   assert.equal(out[0].id, r.id);
   assert.equal(out[0].status, "sent");
   assert.equal(out[0].phone, true);
-  assert.equal(out[0].pid, "q1"); // the hook's prompt id moved onto the phone bubble (the 중재자's reply threads under it)
+  assert.equal(out[0].pid, "q1"); // the hook's prompt id moved onto the phone bubble (the 코디네이터's reply threads under it)
 });
 
 test("timeline: the hook copy matches the phone record's line (attachment lines included) even when the typed text differs", () => {

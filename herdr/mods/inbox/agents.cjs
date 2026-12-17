@@ -97,7 +97,7 @@ function ruleName(v) {
   const s = handleOf(v);
   if (!NAME_RE.test(s)) return { error: "이름(name)은 영문 소문자로 시작하는 소문자·숫자·하이픈 1~24자여야 합니다" };
   if (RESERVED.has(s)) return { error: `이름(name) '${s}'은 예약된 이름입니다` };
-  if (s.startsWith(LEADER_PREFIX)) return { error: "이름(name)은 'lead-'로 시작할 수 없습니다 (실행 중인 리더의 이름입니다)" };
+  if (s.startsWith(LEADER_PREFIX)) return { error: "이름(name)은 'lead-'로 시작할 수 없습니다 (실행 중인 워커의 이름입니다)" };
   return { value: s };
 }
 function ruleTitle(v) {
@@ -265,7 +265,7 @@ function mentionChoices(query, store, leaders) {
   const templates = storeTemplates(store);
   const seen = new Set();
   const rows = [];
-  for (const n of asList(leaders)) if (!seen.has(n.toLowerCase())) { seen.add(n.toLowerCase()); rows.push({ kind: "leader", name: n, label: "실행 중인 리더" }); }
+  for (const n of asList(leaders)) if (!seen.has(n.toLowerCase())) { seen.add(n.toLowerCase()); rows.push({ kind: "leader", name: n, label: "실행 중인 워커" }); }
   for (const t of templates) rows.push({ kind: "template", name: t.name, label: t.title ? `${t.title} · ${shortText(t.role, 30)}` : shortText(t.role, 40) });
   return rows.filter((r) => r.name.toLowerCase().startsWith(q)).slice(0, CHOICES_MAX);
 }

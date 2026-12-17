@@ -134,7 +134,7 @@ test("seed-sessions CLI: hc가 없어도 {seeded:0, checked:0} JSON을 내고 �
 
 // ---- 화면 연결(main.js는 샌드박스 ESM이라 글자로 고정한다)
 const MAIN = fs.readFileSync(path.join(__dirname, "../mods/inbox/main.js"), "utf8");
-test("main.js: 모델이 없는 리더·PO 터미널이 있을 때만 60초에 한 번 seed-sessions를 부르고, render에서는 부르지 않는다", () => {
+test("main.js: 모델이 없는 워커·PO 터미널이 있을 때만 60초에 한 번 seed-sessions를 부르고, render에서는 부르지 않는다", () => {
   assert.match(MAIN, /const SEED_EVERY_MS = 60000;/);
   assert.match(MAIN, /this\.loadRoomFolders\?\.\(cx, terms\); this\.loadSeeds\?\.\(cx, terms\);/);
   const body = MAIN.slice(MAIN.indexOf("  loadSeeds(cx, terms) {"), MAIN.indexOf("  // #192: {off id: target id}"));

@@ -1,5 +1,5 @@
 // herdr/tools/inbox-write.cjs 단위 테스트: node --test herdr/test/inbox-write.test.cjs
-// 쓰기 도구가 만든 줄을 inbox 리더(inbox.cjs)가 그대로 받아들이는지 확인한다.
+// 쓰기 도구가 만든 줄을 inbox 워커(inbox.cjs)가 그대로 받아들이는지 확인한다.
 require("./helpers/po-home.cjs"); // a PO machine: a profile without `preset` is "po" (see the helper)
 const test = require("node:test");
 const POSIX = process.platform !== "win32"; // Windows has no POSIX file modes: only the mode asserts are skipped there
@@ -19,7 +19,7 @@ const noHc = () => null;
 const P = W.loadProfile({ HERDR_INBOX_DIR: os.tmpdir() + "/inbox-write-no-profile" }); // the built-in default profile
 const read = (file) => fs.readFileSync(file, "utf8");
 
-test("report 줄은 리더 파일에 한 줄로 붙고 parseLines가 그대로 읽는다", () => {
+test("report 줄은 워커 파일에 한 줄로 붙고 parseLines가 그대로 읽는다", () => {
   const dir = tmp();
   const r = W.run(["report", "--kind", "start", "--leader", "lead-demo", "--terminal", "t9", "--title", "[lead-demo] 시작", "--body", "첫 줄\n둘째 줄", "--link", "https://example.com/issues/1", "--no-label"], envOf(dir), noHc);
   assert.equal(r.code, 0, r.err);
@@ -47,7 +47,7 @@ test("종류가 허용 목록에 없으면 아무것도 쓰지 않고 2로 끝�
   assert.equal(fs.existsSync(path.join(dir, "lead-demo.jsonl")), false);
 });
 
-test("리더 이름이 lead-로 시작하지 않으면 1로 끝나고 파일 이름으로 쓰지 않는다", () => {
+test("워커 이름이 lead-로 시작하지 않으면 1로 끝나고 파일 이름으로 쓰지 않는다", () => {
   const dir = tmp();
   for (const leader of ["demo", "lead-", "lead-A", "../lead-x", "lead-a/b"]) {
     const r = W.run(["report", "--kind", "done", "--leader", leader, "--no-label"], envOf(dir), noHc);
@@ -56,7 +56,7 @@ test("리더 이름이 lead-로 시작하지 않으면 1로 끝나고 파일 이
   assert.deepEqual(fs.readdirSync(dir), []);
 });
 
-test("리더 이름은 --leader, HERDR_INBOX_LEADER, hc get 순서로 정한다", () => {
+test("워커 이름은 --leader, HERDR_INBOX_LEADER, hc get 순서로 정한다", () => {
   const dir = tmp();
   const hc = (id) => (id === "t5" ? { name: "lead-from-hc", parent: "t1" } : id === "t1" ? { labels: { role: "po", po: "main" } } : null);
   const fromFlag = W.reportRecord(P, { kind: "done", agent: "lead-flag", terminal: "t5" }, envOf(dir, { HERDR_INBOX_LEADER: "lead-env" }), hc);
@@ -71,7 +71,7 @@ test("리더 이름은 --leader, HERDR_INBOX_LEADER, hc get 순서로 정한다"
   assert.equal(W.reportRecord(P, { kind: "done", terminal: "t5" }, envOf(dir), noRole).record.po, undefined);
 });
 
-test("HC_TERMINAL_ID를 터미널 번호로 쓰고, 제목을 안 주면 [리더] 종류로 채운다", () => {
+test("HC_TERMINAL_ID를 터미널 번호로 쓰고, 제목을 안 주면 [워커] 종류로 채운다", () => {
   const dir = tmp();
   const r = W.reportRecord(P, { kind: "done", agent: "lead-x", hub: "main" }, envOf(dir, { HC_TERMINAL_ID: "t42" }), noHc);
   assert.equal(r.record.terminal, "t42");
@@ -79,7 +79,7 @@ test("HC_TERMINAL_ID를 터미널 번호로 쓰고, 제목을 안 주면 [리더
   assert.equal(r.record.po, "main");
 });
 
-test("decision 본문의 N안·추천 줄을 리더가 그대로 선택지로 읽는다", () => {
+test("decision 본문의 N안·추천 줄을 워커가 그대로 선택지로 읽는다", () => {
   const dir = tmp();
   const body = "어느 쪽으로 갈까요?\n1안: 지금 병합\n2안: 리뷰 후 병합\n3안: 보류\n추천: 2안";
   const r = W.run(["report", "--kind", "decision", "--leader", "lead-demo", "--body", body, "--link", "https://example.com/pull/2", "--no-label"], envOf(dir), noHc);
@@ -101,7 +101,7 @@ test("decision은 answered가 오기 전까지 열려 있고, answered 뒤에 �
   assert.equal(I.summarize("lead-demo", read(file)).open, null);
 });
 
-test("--of 없는 answered는 본문이 비고, 리더는 가장 새 열린 확인을 닫는다", () => {
+test("--of 없는 answered는 본문이 비고, 워커는 가장 새 열린 확인을 닫는다", () => {
   const dir = tmp();
   const file = path.join(dir, "lead-demo.jsonl");
   W.run(["report", "--kind", "verify", "--leader", "lead-demo", "--no-label"], envOf(dir), noHc);
@@ -185,7 +185,7 @@ test("say는 잘못된 PO id·받는 사람·빈 글·너무 긴 글을 쓰지 �
   for (const [args, code] of cases) assert.equal(W.run(args, envOf(dir), noHc).code, code, args.join(" "));
   assert.equal(fs.existsSync(path.join(dir, "po")), false);
   assert.equal(W.run(["say", "--po", "main", "--text", "가".repeat(2000)], envOf(dir), noHc).code, 0); // 경계값은 통과
-  assert.equal(W.run(["say", "--po", "main", "--text", "😀".repeat(1001)], envOf(dir), noHc).code, 2); // 리더는 UTF-16 단위로 자르므로 이모지는 2로 센다
+  assert.equal(W.run(["say", "--po", "main", "--text", "😀".repeat(1001)], envOf(dir), noHc).code, 2); // 워커는 UTF-16 단위로 자르므로 이모지는 2로 센다
   assert.equal(W.run(["say", "--po", "main", "--text", "😀".repeat(1000)], envOf(dir), noHc).code, 0);
 });
 

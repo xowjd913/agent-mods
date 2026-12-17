@@ -11,7 +11,7 @@
 // Usage: node usage-writer.cjs [--chain <file>]
 //   --chain <file>: the file holds {"original": <the user's previous statusLine object>}. The same stdin is forwarded to that command and
 //   its stdout becomes the status line, so an existing status line keeps working. Without --chain a short "5h 12% · 7d 68%" is printed.
-// No dependencies, no network. It always exits 0 so a problem here never breaks the status line.
+// No dependencies, no network here (the opt-in detail fetch is usage-detail.cjs, started detached). It always exits 0 so a problem here never breaks the status line.
 "use strict";
 const fs = require("node:fs");
 const os = require("node:os");
@@ -75,6 +75,31 @@ function chainCommand(chainFile) {
   } catch { return null; }
 }
 
+// Several sessions share one file, and an idle session keeps sending the numbers of its last response. Per window: the later resetsAt wins (a newer
+// window), the same window keeps the higher percent (it never goes down inside a window), and a window the new payload lacks is kept until it resets.
+// Other top-level keys of the old file (detail from usage-detail.cjs) are kept.
+const SAME_WINDOW_MS = 60 * 1000;
+function mergeUsage(prev, next, nowMs = Date.now()) {
+  const old = prev && typeof prev === "object" ? prev : {};
+  const live = (l) => l && KINDS.includes(l.kind) && Number.isFinite(l.percentUsed) && !(Date.parse(l.resetsAt ?? "") <= nowMs);
+  const before = new Map((Array.isArray(old.limits) ? old.limits : []).filter(live).map((l) => [l.kind, l]));
+  const limits = [];
+  for (const kind of KINDS) {
+    const a = before.get(kind), b = next.limits.find((l) => l.kind === kind);
+    if (!a || !b) { if (a || b) limits.push(b ?? { kind, percentUsed: a.percentUsed, ...(a.resetsAt ? { resetsAt: a.resetsAt } : {}) }); continue; }
+    const ta = Date.parse(a.resetsAt ?? ""), tb = Date.parse(b.resetsAt ?? "");
+    if (!Number.isFinite(ta) || !Number.isFinite(tb) || tb - ta > SAME_WINDOW_MS) limits.push(b);
+    else if (ta - tb > SAME_WINDOW_MS) limits.push({ kind, percentUsed: a.percentUsed, resetsAt: a.resetsAt });
+    else limits.push({ ...b, percentUsed: Math.max(a.percentUsed, b.percentUsed) });
+  }
+  const { updatedAt: _u, limits: _l, costUsd: _c, ...rest } = old;
+  return { ...rest, ...next, limits };
+}
+
+function readJson(file) {
+  try { return JSON.parse(fs.readFileSync(file, "utf8")); } catch { return null; }
+}
+
 function main(argv, stdinText, env = {}) {
   const i = argv.indexOf("--chain");
   const chainFile = i >= 0 ? argv[i + 1] : null;
@@ -83,7 +108,13 @@ function main(argv, stdinText, env = {}) {
   let usage = null;
   try {
     usage = buildUsage(input);
-    if (usage) writeUsage(limitsFile(env.home, env), usage);
+    if (usage) {
+      const file = limitsFile(env.home, env);
+      const prev = readJson(file);
+      usage = mergeUsage(prev, usage);
+      writeUsage(file, usage);
+      if (env.detail !== false) try { require("./usage-detail.cjs").kick(prev, env); } catch {}
+    }
   } catch {}
   const cmd = chainFile ? chainCommand(chainFile) : null;
   if (cmd) {
@@ -93,7 +124,7 @@ function main(argv, stdinText, env = {}) {
   return usage ? `${summary(usage)}\n` : "";
 }
 
-module.exports = { KINDS, limitsFile, buildUsage, writeUsage, chainCommand, summary, main };
+module.exports = { KINDS, limitsFile, buildUsage, mergeUsage, writeUsage, chainCommand, summary, main };
 
 if (require.main === module) {
   let text = "";

@@ -22,7 +22,7 @@ const ACCOUNTS_FILE = "claude-accounts.json";
 // The usage-status writer, installed next to the inbox (<herdr home>/mods/usage-status/). A leader starts with the model-badge plugin off, and that plugin is what
 // keeps usage-limits.json fresh, so without the writer the inbox's usage line stops while only leaders work (#341).
 const USAGE_WRITER = path.join(__dirname, "..", "usage-status", "usage-writer.cjs");
-const FIRST_MESSAGE_HINT = "리더 화면을 확인하세요 (폴더 신뢰 확인일 수 있음)";
+const FIRST_MESSAGE_HINT = "워커 화면을 확인하세요 (폴더 신뢰 확인일 수 있음)";
 
 const isObj = (v) => v !== null && typeof v === "object" && !Array.isArray(v);
 const str = (v) => (typeof v === "string" ? v.trim() : "");
@@ -159,7 +159,7 @@ function hcJson(bin, args, env) {
 // ---- launch ----
 // opts: {dir: inbox dir, env, home}. -> {ok: true, ...} | {ok: false, error}. Never throws.
 function launch(input, opts = {}) {
-  try { return launchUnsafe(input, opts); } catch { return { ok: false, error: "리더를 시작하지 못했습니다" }; }
+  try { return launchUnsafe(input, opts); } catch { return { ok: false, error: "워커를 시작하지 못했습니다" }; }
 }
 function launchUnsafe(input, opts) {
   const env = opts.env || process.env;

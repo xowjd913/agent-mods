@@ -65,7 +65,7 @@ test("설정 창은 키 하나, 제목 줄·칸 목록·내용 블록으로 이�
   // 블록 안의 settingsWindow를 꺼내 쓴다.
   const code = block(SRC.settings).replace(/^\/\/.*$/gm, "");
   const settingsWindow = new Function(`${code}\nreturn settingsWindow;`)();
-  for (const [section, body] of [["accounts", { mod: "gh-accounts" }], ["github", { mod: "gh-accounts" }], ["mods", { mod: "settings", props: { part: "mods" } }], ["rules", { mod: "settings", props: { part: "rules" } }], ["fontsize", { mod: "settings", props: { part: "fontsize" } }], ["resources", { mod: "settings", props: { part: "resources" } }], ["nope", { mod: "gh-accounts" }], [undefined, { mod: "gh-accounts" }]]) {
+  for (const [section, body] of [["accounts", { mod: "gh-accounts" }], ["github", { mod: "gh-accounts" }], ["mods", { mod: "settings", props: { part: "mods" } }], ["rules", { mod: "settings", props: { part: "rules" } }], ["fontsize", { mod: "settings", props: { part: "fontsize" } }], ["resources", { mod: "settings", props: { part: "resources" } }], ["update", { mod: "settings", props: { part: "update" } }], ["nope", { mod: "gh-accounts" }], [undefined, { mod: "gh-accounts" }]]) {
     const w = settingsWindow(section);
     assert.equal(w.kind, "window");
     assert.equal(w.key, "settings");
@@ -89,10 +89,10 @@ test("제목 줄의 닫기는 이 창의 overlay로 closeOverlay를 부른다", 
   assert.deepEqual(h.closed, ["ov-1"]);
 });
 
-test("칸 목록: 계정·모드·규칙·대화 글자 크기·리소스 모니터가 모두 눌러지고 준비 중인 칸은 없다. Claude 계정 줄은 없다(계정 칸에 들어 있다)", () => {
+test("칸 목록: 계정·갱신·모드·규칙·대화 글자 크기·리소스 모니터가 모두 눌러지고 준비 중인 칸은 없다. Claude 계정 줄은 없다(계정 칸에 들어 있다)", () => {
   const { h } = make("nav", { section: "accounts" });
-  assert.deepEqual(Object.keys(h.clicks).sort(), ["settings-nav-accounts", "settings-nav-fontsize", "settings-nav-mods", "settings-nav-resources", "settings-nav-rules"]);
-  for (const s of ["규칙", "대화 글자 크기", "계정", "모드", "리소스 모니터"]) assert.ok(h.texts.includes(s), s);
+  assert.deepEqual(Object.keys(h.clicks).sort(), ["settings-nav-accounts", "settings-nav-fontsize", "settings-nav-mods", "settings-nav-resources", "settings-nav-rules", "settings-nav-update"]);
+  for (const s of ["규칙", "대화 글자 크기", "계정", "갱신", "모드", "리소스 모니터"]) assert.ok(h.texts.includes(s), s);
   assert.ok(!h.texts.includes("Claude 계정"));
   assert.equal(h.texts.filter((x) => x === "준비 중").length, 0);
   const sections = new Function(`${SRC.settings.match(/const SECTIONS = \[[\s\S]*?\n\];/)[0]}\nreturn SECTIONS;`)();
@@ -704,7 +704,7 @@ test("규칙 칸: node나 도우미를 못 돌리면 오류를 보이고 깨지�
 });
 
 test("규칙 칸 도우미: 이 칸이 보내는 id는 모두 도우미가 알고, busyText는 저장·되돌리기를 말한다", () => {
-  assert.match(SRC.settings, /const BUSY_VERB = \{ remove: "제거", save: "저장", reset: "되돌리기" \}/);
+  assert.match(SRC.settings, /const BUSY_VERB = \{ remove: "제거", save: "저장", reset: "되돌리기", update: "갱신" \}/);
   assert.match(SRC.settings, /name: "규칙", action: "save"/);
   assert.match(SRC.settings, /name: "규칙", action: "reset"/);
 });
@@ -728,7 +728,7 @@ test("글자 크기 칸: 기본은 Herdr 글자 크기를 따르고, 지금 Herd
   assert.ok(has(h, /^대화 글자 크기: 16px \(Herdr 글자 크기를 따르는 중\)$/), h.texts.join(" | "));
   assert.ok(h.texts.includes("지금 Herdr 글자 크기: 16px"));
   assert.ok(h.texts.includes("미리보기 (16px)"));
-  assert.ok(has(h, /미리보기|리더 보고/));
+  assert.ok(has(h, /미리보기|워커 보고/));
   assert.equal(h.clicks["font-plus"], undefined);
   assert.equal(h.clicks["font-minus"], undefined);
   assert.ok(!has(h, /준비 중/));
@@ -867,4 +867,93 @@ test("리소스 모니터 칸의 갱신 간격 규칙은 resource-monitor와 같
   assert.ok(rm.includes(`"${RKEY}"`), "같은 공유 값 이름");
   assert.match(SRC.settings, /const REFRESH_CHOICES = \[5, 10, 30, 60\];/);
   assert.match(SRC.settings, /const REFRESH_DEFAULT = 10;/);
+});
+
+// ---- 갱신 칸 ----
+const upShow = (state = {}) => ({ ok: true, files: { log: "/app/data/settings/update.log" }, saved: {}, defaults: { playbookDir: "/g/agent-playbook", modsRepo: "/g/herdr-mods", branch: "develop", worktree: "/g/herdr-mods-worktrees/install" },
+  config: { playbookDir: "/g/agent-playbook", modsRepo: "/g/herdr-mods", branch: "develop", worktree: "/g/herdr-mods-worktrees/install" },
+  state: { v: 1, last: {}, run: null, steps: [{ id: "playbook", label: "규칙·스킬·훅 (agent-playbook)", state: "todo", note: "" }, { id: "coord", label: "코디네이터 다시 시작", state: "todo", note: "" }], ...state } });
+const upExec = (show, calls = []) => (c, a) => { calls.push(a); if (a.includes("show")) return { code: 0, stdout: JSON.stringify(show) }; if (a.includes("start") || a.includes("skip")) return { code: 0, stdout: JSON.stringify({ ok: true, started: true, state: show.state }) }; return { code: 0, stdout: JSON.stringify({ ...show, saved: true }) }; };
+
+test("갱신 칸: update.cjs show를 --home과 함께 부르고, 단계·기본 폴더·버튼을 그린다. 쉬는 동안 타이머는 아무것도 읽지 않는다", async () => {
+  const calls = [];
+  const { h, v, c } = make("update", {}, { execResult: upExec(upShow(), calls), files: { "/app/data/settings/update.log": "$ git fetch\nok\n" } });
+  await tick();
+  redraw(h, v, c);
+  assert.deepEqual(calls[0], ["/app/mods/settings/update.cjs", "show", "--home", "/app"]);
+  for (const s of ["모두 갱신", "바뀐 것 없어도 모두 다시", "규칙·스킬·훅 (agent-playbook)", "코디네이터 다시 시작", "규칙 저장소 폴더", "모드 브랜치"]) assert.ok(h.texts.includes(s), s);
+  assert.ok(h.texts.some((x) => x.includes("비우면 /g/herdr-mods-worktrees/install")));
+  assert.ok(h.texts.includes("$ git fetch"), "로그 마지막 줄들");
+  assert.equal(c.timers.length, 1);
+  const n = h.execs.length;
+  c.timers[0].fn(c);
+  await tick();
+  assert.equal(h.execs.length, n, "타이머는 exec를 부르지 않는다");
+});
+
+test("갱신 칸: 모두 갱신은 start를, 다시는 --force를 넘기고 도는 동안 버튼을 잠근다", async () => {
+  const calls = [];
+  const { h, v, c } = make("update", {}, { execResult: upExec(upShow(), calls) });
+  await tick();
+  redraw(h, v, c);
+  h.clicks["update-run"]({}, c);
+  await tick();
+  assert.deepEqual(calls.at(-1), ["/app/mods/settings/update.cjs", "start", "--home", "/app"]);
+  assert.deepEqual(h.shared["settings.busy"].action, "update");
+  h.clicks = {};
+  redraw(h, v, c);
+  assert.ok(!h.clicks["update-run"] && !h.clicks["update-force"], "도는 동안 눌리지 않는다");
+  assert.ok(h.texts.includes("갱신하는 중…"));
+  const v2 = make("update", {}, { execResult: upExec(upShow(), calls) });
+  await tick();
+  redraw(v2.h, v2.v, v2.c);
+  v2.h.clicks["update-force"]({}, v2.c);
+  await tick();
+  assert.deepEqual(calls.at(-1), ["/app/mods/settings/update.cjs", "start", "--force", "--home", "/app"]);
+});
+
+test("갱신 칸: 워커가 일하는 중이라 물으면 지금 다시 시작(--only restart --confirmed)과 건너뛰기를 보여 주고, 모두 갱신은 잠근다", async () => {
+  const calls = [];
+  const show = upShow({ run: { phase: "ask", beat: Date.now() }, ask: { workers: ["dev-1-x"], coords: [], all: ["코디네이터 · herdr-mods"] } });
+  const { h, v, c } = make("update", {}, { execResult: upExec(show, calls) });
+  await tick();
+  redraw(h, v, c);
+  assert.ok(h.texts.some((x) => x.includes("dev-1-x") && x.includes("코디네이터 · herdr-mods")));
+  assert.ok(!h.clicks["update-run"], "묻는 동안 모두 갱신은 잠근다");
+  h.clicks["update-ask-yes"]({}, c);
+  await tick();
+  assert.deepEqual(calls.at(-1), ["/app/mods/settings/update.cjs", "start", "--only", "restart", "--confirmed", "--home", "/app"]);
+  const v2 = make("update", {}, { execResult: upExec(show, calls) });
+  await tick();
+  redraw(v2.h, v2.v, v2.c);
+  v2.h.clicks["update-ask-no"]({}, v2.c);
+  await tick();
+  assert.deepEqual(calls.at(-1), ["/app/mods/settings/update.cjs", "skip", "--home", "/app"]);
+});
+
+test("갱신 칸: 도는 중이면 타이머가 상태 파일을 읽어 단계를 바꾸고, 끝나면 Herdr 다시 시작을 알린다", async () => {
+  const running = upShow({ run: { phase: "running", beat: Date.now(), pid: 1 } });
+  const files = { "/app/data/settings/update.log": "" };
+  const { h, v, c } = make("update", {}, { execResult: upExec(running), files });
+  await tick();
+  files["/app/data/settings/update-state.json"] = JSON.stringify({ ...running.state, run: { phase: "done", beat: Date.now() }, steps: [{ id: "mods", label: "모드 설치 (agent-mods)", state: "done", note: "develop abc1234 설치" }, { id: "herdr", label: "Herdr 다시 시작", state: "user", note: "" }] });
+  c.timers[0].fn(c);
+  await tick();
+  redraw(h, v, c);
+  assert.ok(h.texts.includes("develop abc1234 설치"));
+  assert.ok(h.texts.some((x) => x.includes("Herdr를 다시 시작하세요")));
+});
+
+test("갱신 칸: 저장은 입력 칸 값을 config로 넘긴다", async () => {
+  const calls = [];
+  const { h, v, c } = make("update", {}, { execResult: upExec(upShow(), calls) });
+  await tick();
+  v.upInputs.branch.set_value("feature/usage-panel");
+  redraw(h, v, c);
+  h.clicks["update-save"]({}, c);
+  await tick();
+  const a = calls.at(-1);
+  assert.equal(a[1], "config");
+  assert.equal(JSON.parse(decodeURIComponent(a[2])).branch, "feature/usage-panel");
+  assert.ok(h.texts.length >= 0);
 });

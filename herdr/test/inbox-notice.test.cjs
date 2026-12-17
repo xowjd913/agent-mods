@@ -38,7 +38,7 @@ test("noticeText: 머리글이 종류 단어뿐이면 첫 본문 줄을 쓰고, 
   assert.equal(I.noticeText("x", "완료", { title: "재개", body: "첫 줄" }), "x · 완료 · 재개", "a different kind word is a real headline");
 });
 
-test("hcSender: <hc from=\"t1 lead-x\">의 마지막 낱말이 보낸 리더이고 일반 글은 빈 글이다", () => {
+test("hcSender: <hc from=\"t1 lead-x\">의 마지막 낱말이 보낸 워커이고 일반 글은 빈 글이다", () => {
   assert.equal(I.hcSender('<hc from="t137 lead-po-inbox">[x] y</hc>'), "lead-po-inbox");
   assert.equal(I.hcSender('<hc from="lead-b">z'), "lead-b");
   assert.equal(I.hcSender("그냥 글"), "");
@@ -50,16 +50,16 @@ const hook = (ms, from = "t1 lead-a", text = "[lead-a] 설치 완료: 확인해 
 // #226: an hc copy left visible is drawn as its leader's line (e.hc), never as "나"; count either
 const meCount = (tl) => tl.filter((e) => e.who === "me" || e.hc).length;
 
-test("timeline: 보고가 있으면 같은 리더의 <hc> 복사본은 내 말풍선으로 나오지 않는다", () => {
+test("timeline: 보고가 있으면 같은 워커의 <hc> 복사본은 내 말풍선으로 나오지 않는다", () => {
   const tl = I.timeline("p1", leaders(), [hook(ms0 + 2000)], [], [], ms0 + 9000);
   assert.equal(meCount(tl), 0);
   assert.equal(tl.length, 1);
 });
 
-test("timeline: 맞는 보고가 없거나 ±5분 밖이거나 다른 리더면 복사본이 그대로 남는다", () => {
+test("timeline: 맞는 보고가 없거나 ±5분 밖이거나 다른 워커면 복사본이 그대로 남는다", () => {
   assert.equal(meCount(I.timeline("p1", [], [hook(ms0)], [], [], ms0 + 9000)), 1); // 보고 없음
   assert.equal(meCount(I.timeline("p1", leaders(), [hook(ms0 + 6 * 60000)], [], [], ms0 + 9e6)), 1); // 5분 밖
-  assert.equal(meCount(I.timeline("p1", leaders(), [hook(ms0 + 1000, "t1 lead-b")], [], [], ms0 + 9000)), 1); // 다른 리더
+  assert.equal(meCount(I.timeline("p1", leaders(), [hook(ms0 + 1000, "t1 lead-b")], [], [], ms0 + 9000)), 1); // 다른 워커
 
   // #226: the copy left over is the sending leader's line, never "나"
   const left = I.timeline("p1", [], [hook(ms0)], [], [], ms0 + 9000).filter((e) => e.who !== "sep");
@@ -90,7 +90,7 @@ test("main.js: 알림 줄은 가운데 붉은 한 줄이고 눌러야 전체 보
   assert.ok(MAIN.indexOf("const a = e.waiting ?") > i); // 알림은 대기 처리보다 앞에서 갈라진다
 });
 
-test("timeline: 같은 리더가 보고 근처에 보낸 다른 내용의 <hc> 글(질문 등)은 덮이지 않고 남는다", () => {
+test("timeline: 같은 워커가 보고 근처에 보낸 다른 내용의 <hc> 글(질문 등)은 덮이지 않고 남는다", () => {
   const q = hook(ms0 + 60000, "t1 lead-a", "[lead-a] 질문: 배포 순서를 바꿔도 되나요?");
   const tl = I.timeline("p1", leaders(), [q], [], [], ms0 + 9e5);
   assert.equal(meCount(tl), 1);
@@ -139,7 +139,7 @@ test("noticeText: 머리글이 있으면 그대로 쓰고(마크다운 손대지
   assert.equal(pick("main.js"), pick("inbox.cjs"));
 });
 
-test("hcSender: 긴 보고처럼 <pasted_content>로 감싼 <hc>도 보낸 리더를 읽는다 (#174)", () => {
+test("hcSender: 긴 보고처럼 <pasted_content>로 감싼 <hc>도 보낸 워커를 읽는다 (#174)", () => {
   assert.equal(I.hcSender('<pasted_content id="59d3">\n<hc from="t1fb lead-bang-output">[lead-bang-output] 완료\n\n본문'), "lead-bang-output");
   assert.equal(I.hcSender('<pasted_content id="1"><hc from="lead-b">z'), "lead-b");
   assert.equal(I.hcSender('<pasted_content id="1">\n그냥 붙인 글'), "");
@@ -170,8 +170,8 @@ test("hcSame/timeline: 짧은 제목·긴 본문·훅이 2000자에서 자른 �
   assert.equal(I.hcSame('<hc from="t1 lead-a">[lead-a] 전혀 다른 질문입니다</hc>', it), false);
 });
 
-// 실제 화면의 자료 길: PO 훅 기록은 parsePoLines를 거치며 <hc>/<pasted_content> 껍질이 벗겨진다. 그래도 보낸 리더를 알아야 같은 보고의 복사본이 가려진다.
-test("parsePoLines → timeline: 껍질 벗겨진 실제 자료에서도 리더 보고 복사본이 한 번만 보인다", () => {
+// 실제 화면의 자료 길: PO 훅 기록은 parsePoLines를 거치며 <hc>/<pasted_content> 껍질이 벗겨진다. 그래도 보낸 워커를 알아야 같은 보고의 복사본이 가려진다.
+test("parsePoLines → timeline: 껍질 벗겨진 실제 자료에서도 워커 보고 복사본이 한 번만 보인다", () => {
   const I = require("../mods/inbox/inbox.cjs");
   const body = "# 제목 (2026-11-30)\n\n## 1. 핵심\n- 바뀐 것 `코드` 하나\n- 둘";
   const report = `[lead-x] 최종 확인 요청\n${body}`;

@@ -203,7 +203,7 @@ test("#219 main.js: the sidebar rows, the missing-space badge and the create dia
   assert.match(body("openInboxItem"), /section: "inbox", channel: r\.channel, thread: r\.lead/); // #219: the Inbox row opens that leader's thread in the Inbox section
   const dlg = body("chDialog");
   assert.match(dlg, /스페이스 없음/);
-  assert.match(dlg, /중재자나 스페이스를 새로 시작하지 않습니다/);
+  assert.match(dlg, /코디네이터는 켤 때 이 계정으로 시작합니다/);
   assert.match(body("chCreate"), /"channel-add"/);
   assert.match(body("chMigrate"), /"channels-migrate"/);
   assert.match(body("channelEmpty"), /입력칸도 없습니다/);
@@ -333,7 +333,7 @@ test("dedupeChannels: one channel per resolved po; the one whose own po is not a
   const out = I.dedupeChannels([ch("a", "old1"), ch("n", null), ch("m", null), ch("z", "other")], alias);
   assert.deepEqual(out.map((c) => [c.id, c.po]), [["a", "new"], ["n", null], ["m", null], ["z", "other"]]); // po resolved, no-po channels all kept, order kept
   assert.deepEqual(I.dedupeChannels(undefined, undefined), []);
-  assert.match(read("main.js"), /const base = dedupeChannels\(liveChannels\(cleanChannels\(this\.data\?\.channels\)\), alias\);/);
+  assert.match(read("main.js"), /const base = dedupeChannels\(liveChannels\(cleanChannels\(this\.data\?\.channels\)\), alias\)/);
 });
 
 test("channels.json lock: EPERM / EBUSY are retried like EEXIST; another open error is a distinct 'cannot write' answer", () => {
@@ -434,10 +434,29 @@ test("createChannel reuses the name of a deleted channel; channelRows hides dele
   assert.equal(I.channelRows([rec("n", "N", { po: "p1", archived: true })], []).length, 1); // the flag only counts for a channel with no PO
 });
 
-test("deletedRooms: a deleted channel's room stays hidden only while its PO is off or gone (through the alias)", () => {
+test("deletedRooms: a deleted channel hides its own PO id only (no alias target, no other room of its folder)", () => {
   const ch = [rec("a", "A", { po: "p1", deleted: true }), rec("b", "B", { po: "old", deleted: true }), rec("c", "C", { po: "p3" })];
-  assert.deepEqual(I.deletedRooms(ch, {}, []), ["p1", "old"]);
-  assert.deepEqual(I.deletedRooms(ch, { old: "p2" }, [{ id: "p1", off: true }, { id: "p2" }]), ["p1"]); // p2 runs: its channel must show again
+  assert.deepEqual(I.deletedRooms(ch), ["p1", "old"]);
+});
+
+test("#391: a running room in the folder of a deleted, off room stays visible", () => {
+  const F = "/p/Publisher";
+  const alias = I.mergeRooms({ ids: ["publisher", "fresh"], folderById: { publisher: F, fresh: F }, liveIds: ["fresh"] });
+  assert.equal(alias.publisher, "fresh");
+  const ch = [rec("publisher", "publisher", { po: "publisher", deleted: true })];
+  assert.deepEqual(I.deletedRooms(ch), ["publisher"]);
+  const tabs = [{ id: "fresh", label: "fresh", off: false }];
+  assert.deepEqual(I.channelRows([], tabs, I.deletedRooms(ch)).map((c) => c.id), ["fresh"]);
+  assert.deepEqual(I.keptRooms([{ id: "fresh", archived: true, off: false }], ch, alias).map((x) => x.id), ["fresh"]);
+});
+
+test("#391: a deleted channel gets no row and no 보관함 entry while its coordinator runs (new activity does not bring it back)", () => {
+  const ch = [rec("herdr-mods", "herdr-mods", { po: "herdr-mods", deleted: true }), rec("m", "Mascoz", { po: "m" })];
+  const tabs = [{ id: "herdr-mods", label: "herdr-mods", off: false }, { id: "m", label: "m", off: false }, { id: "new", label: "new", off: false }];
+  const gone = I.deletedRooms(ch);
+  assert.deepEqual(I.channelRows(I.liveChannels(ch), tabs, gone).map((c) => c.id), ["m", "new"]);
+  const arch = [{ id: "herdr-mods", archived: true, off: false }, { id: "k", archived: true, off: false }];
+  assert.deepEqual(I.keptRooms(arch, ch, {}).map((x) => x.id), ["k"]);
 });
 
 test("channelMenuItems: 편집, 보관 or 꺼내기, 삭제 (not while the PO runs, 보관 only when the room may go)", () => {
@@ -445,7 +464,7 @@ test("channelMenuItems: 편집, 보관 or 꺼내기, 삭제 (not while the PO ru
   assert.deepEqual(ids(rec("a", "A")), ["edit", "archive", "delete"]);
   assert.deepEqual(ids(rec("a", "A", { archived: true })), ["edit", "restore", "delete"]);
   assert.deepEqual(ids(rec("a", "A", { po: "p" }), { live: true }), ["edit", "delete"]);
-  assert.match(I.channelMenuItems(rec("a", "A", { po: "p" }), { live: true }).at(-1).disabled, /중재자/);
+  assert.match(I.channelMenuItems(rec("a", "A", { po: "p" }), { live: true }).at(-1).disabled, /코디네이터/);
   assert.deepEqual(ids(rec("a", "A", { po: "p" }), { canArchive: true }), ["edit", "archive", "delete"]);
   assert.equal(I.channelMenuItems(rec("a", "A", { po: "p" }), { canArchive: true }).at(-1).disabled, undefined);
   assert.deepEqual(I.channelMenuItems(null), []);
@@ -508,7 +527,7 @@ test("updateChannel: deleting an aliased room tombstones every record of that ro
   const r = I.updateChannel(list, "B", { deleted: true }, seed);
   assert.deepEqual(r.channels.map((c) => [c.id, Boolean(c.deleted)]), [["A", true], ["B", true]]);
   assert.deepEqual(I.dedupeChannels(I.liveChannels(r.channels), alias), []); // nothing shows
-  assert.deepEqual(I.deletedRooms(r.channels, alias, []), ["B", "B"]); // and the room stays hidden while its PO is off
+  assert.deepEqual(I.deletedRooms(r.channels), ["A", "B"]); // and each hides its own room
   const other = I.updateChannel([...list, recP("C", "c", "C")], "B", { deleted: true }, seed);
   assert.equal(other.channels.find((c) => c.id === "C").deleted, undefined); // another room is untouched
   const bare = I.updateChannel(list, "B", { deleted: true }); // no alias: only itself

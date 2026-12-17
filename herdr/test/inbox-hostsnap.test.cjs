@@ -91,17 +91,17 @@ test("hostPoll: keeps the copies, asks a redraw only when what a draw shows chan
 
 test("workChipText: names who works (two at most), plain chip when none is known", () => {
   const f = new Function(`${SRC.slice(SRC.indexOf("function workChipText("), SRC.indexOf("\n}\n", SRC.indexOf("function workChipText(")) + 2)}\nreturn workChipText;`)();
-  assert.equal(f(["채팅 사이드바"]), "⚙️ 채팅 사이드바 작업 중");
-  assert.equal(f(["가", "나", "가"]), "⚙️ 가, 나 작업 중");
-  assert.equal(f(["가", "나", "다", "라"]), "⚙️ 가, 나 외 2명 작업 중");
-  assert.equal(f(["", null]), "⚙️ 작업 중");
-  assert.equal(f(undefined), "⚙️ 작업 중");
+  assert.equal(f(["채팅 사이드바"]), "🔄 채팅 사이드바 진행 중");
+  assert.equal(f(["가", "나", "가"]), "🔄 가, 나 진행 중");
+  assert.equal(f(["가", "나", "다", "라"]), "🔄 가, 나 외 2명 진행 중");
+  assert.equal(f(["", null]), "🔄 진행 중");
+  assert.equal(f(undefined), "🔄 진행 중");
 });
 
 test("workWho: a leader by its leaderName (the @ menu name), the PO through soloWords", () => {
   const f = new Function("soloWords", "leaderName", `${line("const workWho = ")}\nreturn workWho;`)((s) => `[${s}]`, (l, term, memo) => memo[l] ?? l);
   assert.equal(f("l:lead-chat-sidebar", null, { "lead-chat-sidebar": "채팅 사이드바" }), "채팅 사이드바");
-  assert.equal(f("po", null, {}), "[중재자]");
+  assert.equal(f("po", null, {}), "[코디네이터]");
   assert.equal(f("x", null, {}), "");
   const piece = method("rxWorkPiece");
   assert.match(piece, /workChipText\(v\.rxWork\.get\(e\.key\)\.map\(\(w\) => w\.who\)\)/);

@@ -1,4 +1,4 @@
-// #226: the 중재자 (per-channel hub) model: a direct send goes to the leader, leader `say` lines, parentless direct-mode leaders and the 받은함 filter / jump.
+// #226: the 코디네이터 (per-channel hub) model: a direct send goes to the leader, leader `say` lines, parentless direct-mode leaders and the 받은함 filter / jump.
 const test = require("node:test");
 const assert = require("node:assert/strict");
 const fs = require("node:fs");
@@ -16,21 +16,21 @@ const TERMS = [
 ];
 const rep = (lead, ms, kind = "done", extra = {}) => ({ key: `l|${lead}|${ms}|${kind}`, who: `l:${lead}`, ms, ts: String(ms), leader: lead, it: { kind, ms, ts: String(ms), title: `${lead} ${kind}`, ...extra } });
 
-test("chatTarget: @리더와 스레드 답은 그 리더 터미널로 바로, PO 로 돌아가지 않는다", () => {
+test("chatTarget: @워커와 스레드 답은 그 워커 터미널로 바로, PO 로 돌아가지 않는다", () => {
   assert.deepEqual(I.chatTarget(TERMS, ["lead-a"], "devnotes"), { po: "t1", lead: "lead-a" });
   assert.deepEqual(I.chatTarget(TERMS, ["lead-direct"], "ch-solo"), { po: "d1", lead: "lead-direct" }); // a parentless leader too
   assert.deepEqual(I.chatTarget(TERMS, ["lead-a", "lead-b"], "devnotes"), { po: null, why: "many" });
   assert.deepEqual(I.chatTarget(TERMS, ["lead-gone"], "devnotes"), { po: null, why: "orphan" }); // no fall back to the PO
 });
 
-test("chatTarget: @ 없는 글은 방의 중재자에게, 중재자가 없으면 보내지 않는다", () => {
+test("chatTarget: @ 없는 글은 방의 코디네이터에게, 코디네이터가 없으면 보내지 않는다", () => {
   assert.deepEqual(I.chatTarget(TERMS, [], "devnotes"), { po: "p1" });
   assert.deepEqual(I.chatTarget(TERMS, [], "ch-solo"), { po: null, why: "none" });
   assert.deepEqual(I.chatTarget(TERMS, [], ""), { po: null, why: "none" });
-  assert.match(MAIN, /const NO_MEDIATOR = "이 채널에는 중재자가 없습니다 · @리더로 바로 보내세요"/);
+  assert.match(MAIN, /const NO_MEDIATOR = "이 채널에는 코디네이터가 없습니다 · @워커로 바로 보내세요"/);
 });
 
-test("main.js: 보내기 경로가 리더 직행 · 중재자 없음 안내를 쓴다 (PO 대체 경로 없음)", () => {
+test("main.js: 보내기 경로가 워커 직행 · 코디네이터 없음 안내를 쓴다 (PO 대체 경로 없음)", () => {
   const sc = grab("  sendChat(c) {", "  // The chat footer:");
   assert.match(sc, /NO_MEDIATOR/);
   assert.ok(sc.indexOf("to: [th, ...p.to]") < sc.indexOf("chatTarget(terms, p.to, v.pick)")); // the thread leader joins the mentions first
@@ -50,7 +50,7 @@ test("leaderOwner: channel 라벨이 부모 PO 보다 먼저, 라벨이 없으�
   } finally { I.setChannelRooms([]); }
 });
 
-test("directChannels / directRooms: PO 없는 채널에 살아 있는 리더가 있으면 그 채널이 방이 된다", () => {
+test("directChannels / directRooms: PO 없는 채널에 살아 있는 워커가 있으면 그 채널이 방이 된다", () => {
   const chans = [{ id: "ch-solo", name: "솔로" }, { id: "ch-empty", name: "빈" }, { id: "ch-po", name: "P", po: "devnotes" }];
   I.setChannelRooms(chans); // main.js's chans() fills the channel map first
   const out = I.directChannels(chans, TERMS, [], null);
@@ -76,11 +76,11 @@ test("say 줄: 읽어 들이고, 스레드에서 안 읽음으로 세며, 미리
   assert.equal(only.length, 1);
 });
 
-test("main.js: say 는 리더의 말풍선으로 그리고 보고 카드·알림줄로 그리지 않는다", () => {
+test("main.js: say 는 워커의 말풍선으로 그리고 보고 카드·알림줄로 그리지 않는다", () => {
   const er = grab("  entryRow(t, e, v, cx) {", "  // #171: the grey caret line");
   const i = er.indexOf('e.it?.kind === "say"');
   assert.ok(i > 0 && i < er.indexOf("isDoneCard(e)) return this.doneCard") && i < er.indexOf("if (isNotice(e))"));
-  assert.match(er, /리더`|리더"/); // the resend / Enter tooltips name the leader for a direct chat bubble
+  assert.match(er, /워커`|워커"/); // the resend / Enter tooltips name the leader for a direct chat bubble
 });
 
 test("받은함 필터와 다음 안 읽음", () => {
@@ -119,7 +119,7 @@ test("main.js: 필터 줄은 칸을 넘지 않는다 (칩 묶음 min_w(0)+overfl
   assert.doesNotMatch(iv, /다음 안 읽음 ›/);
 });
 
-test("직접 모드 리더는 받은함 줄이 된다 (inboxLive: PO 없는 채널도 줄을 낸다)", () => {
+test("직접 모드 워커는 받은함 줄이 된다 (inboxLive: PO 없는 채널도 줄을 낸다)", () => {
   I.setChannelRooms([{ id: "ch-solo" }]);
   try {
     const sums = [{ leader: "lead-direct", terminal: "d1", po: "", channel: "", items: [{ kind: "done", ms: 5, ts: "5", title: "t" }] }];
@@ -129,21 +129,21 @@ test("직접 모드 리더는 받은함 줄이 된다 (inboxLive: PO 없는 채�
   } finally { I.setChannelRooms([]); }
 });
 
-test("leaderMenu: 부모 PO 없이 channel 라벨만 있는 리더도 그 방의 @ 메뉴에 나온다", () => {
+test("leaderMenu: 부모 PO 없이 channel 라벨만 있는 워커도 그 방의 @ 메뉴에 나온다", () => {
   I.setChannelRooms([{ id: "ch-solo" }, { id: "ch-x", po: "devnotes" }]);
   assert.deepEqual(I.leaderMenu(TERMS, {}, "", 8, "ch-solo").map((x) => x.id).filter((x) => x !== "here"), ["lead-direct"]);
   assert.ok(I.leaderMenu(TERMS, {}, "", 8, "devnotes").some((x) => x.id === "lead-a"));
   assert.ok(!I.leaderMenu(TERMS, {}, "", 8, "devnotes").some((x) => x.id === "lead-direct"));
 });
 
-test("sendChat: 고른 방 밖의 살아 있는 리더도 @이름으로 그 터미널에 바로 간다", () => {
+test("sendChat: 고른 방 밖의 살아 있는 워커도 @이름으로 그 터미널에 바로 간다", () => {
   assert.deepEqual(I.chatTarget(TERMS, ["lead-direct"], "devnotes"), { po: "d1", lead: "lead-direct" });
   const sc = grab("  sendChat(c) {", "  // The chat footer:");
   assert.doesNotMatch(sc, /leaderOwner\(terms, t\.name, t\.address\) === v\.pick\)\.map/); // the mention list is every live leader, not only this room's
   assert.match(sc, /isAgentName\(t\?\.name\) && t\.address/);
 });
 
-test("deliverByAddress: 리더 직행은 리더 이름으로 안내하고 방 중재자의 hook 으로 성공을 가리지 않는다", () => {
+test("deliverByAddress: 워커 직행은 워커 이름으로 안내하고 방 코디네이터의 hook 으로 성공을 가리지 않는다", () => {
   const d = grab("  deliverByAddress(", "  // Gives the keyboard back");
   assert.match(d, /toLead\(rec\)/);
   assert.match(d, /에게/);

@@ -367,7 +367,7 @@ test("#212 sendChat: /cost 같은 내장 명령도 막지 않고 deliver로 가�
 });
 
 test("#212 sendChat: 내장이 아닌 글·같은 이름의 방 명령·경로는 터미널 보기를 열지 않는다", () => {
-  for (const raw of ["안녕", "/리더 시작", "/Users/me/cost", "see /cost", "/costs"]) {
+  for (const raw of ["안녕", "/워커 시작", "/Users/me/cost", "see /cost", "/costs"]) {
     const r = realSend(raw, { mained: true });
     assert.equal(r.log.deliver.length, 1, raw);
     assert.equal(r.log.tp.length, 0, raw);

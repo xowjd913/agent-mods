@@ -140,7 +140,7 @@ test("restartClaudeLine: cd + claude(새 대화), --remote-control PO는 마지�
 });
 
 test("restartClaudeSteps: 셋(원격이면 넷), 실패는 지금 단계에 표시, 원격 미확인은 원격 단계만 실패 표시", () => {
-  assert.deepEqual(I.restartClaudeSteps(0, false, false), [{ label: "Claude 종료", state: "active" }, { label: "새로 실행", state: "todo" }, { label: "중재자 시작", state: "todo" }]);
+  assert.deepEqual(I.restartClaudeSteps(0, false, false), [{ label: "Claude 종료", state: "active" }, { label: "새로 실행", state: "todo" }, { label: "코디네이터 시작", state: "todo" }]);
   assert.deepEqual(I.restartClaudeSteps(1, false, false).map((s) => s.state), ["done", "active", "todo"]);
   assert.deepEqual(I.restartClaudeSteps(2, false, false).map((s) => s.state), ["done", "done", "active"]);
   assert.deepEqual(I.restartClaudeSteps(3, false, false).map((s) => s.state), ["done", "done", "done"]);
@@ -148,7 +148,7 @@ test("restartClaudeSteps: 셋(원격이면 넷), 실패는 지금 단계에 표�
   assert.deepEqual(I.restartClaudeSteps(2, true, false).map((s) => s.state), ["done", "done", "fail"]);
   assert.deepEqual(I.restartClaudeSteps(0, true, false).map((s) => s.state), ["fail", "todo", "todo"]);
   const r = I.restartClaudeSteps(2, false, true);
-  assert.deepEqual(r.map((s) => s.label), ["Claude 종료", "새로 실행", "원격 연결 확인", "중재자 시작"]);
+  assert.deepEqual(r.map((s) => s.label), ["Claude 종료", "새로 실행", "원격 연결 확인", "코디네이터 시작"]);
   assert.deepEqual(r.map((s) => s.state), ["done", "done", "active", "todo"]);
   assert.deepEqual(I.restartClaudeSteps(3, false, true).map((s) => s.state), ["done", "done", "done", "active"]);
   assert.deepEqual(I.restartClaudeSteps(4, false, true).map((s) => s.state), ["done", "done", "done", "done"]);
@@ -173,8 +173,8 @@ test("shellSendResult: 종료 코드 0 + error 없음이면 성공(started:false
 
 test("main.js: 두 번째 버튼은 PO 새로 시작 옆(혼자 방 제외), 확인 상자·단계·결과를 그리고 cr 상태로 돈다", () => {
   const row = cut("  restartIcons(", "  // ---- #188"); // #226: the idle buttons are icons in the input's toolbar
-  assert.match(row, /"cr-open", "power", "Claude 새로 시작", "중재자 터미널의 Claude를 끄고 다시 실행한 뒤 중재자 시작 줄 보내기"/); // #226 batch 2: the tooltip names what is reset
-  assert.match(row, /"rs-open", "eraser", "중재자 새로 시작", "중재자의 대화를 지움: \/clear 뒤 시작 줄"/);
+  assert.match(row, /"cr-open", "power", "Claude 새로 시작", "코디네이터 터미널의 Claude를 끄고 다시 실행한 뒤 코디네이터 시작 줄 보내기"/); // #226 batch 2: the tooltip names what is reset
+  assert.match(row, /"rs-open", "eraser", "코디네이터 새로 시작", "코디네이터의 대화를 지움: \/clear 뒤 시작 줄"/);
   assert.match(row, /`\$\{label\} \(\$\{what\}\)/); // the tooltip opens with "(what)"
   assert.match(row, /claudeRow\(/);
   assert.match(MAIN, /this\.cr = new Map\(\)/);
@@ -213,7 +213,7 @@ test("main.js: 흐름은 cx.spawn 하나, gen 검사·sleepOn·say·diag를 쓰�
   // A question on the new claude fails with a hint and never sends /PO into it.
   assert.match(flow, /last\.status === "blocked"/);
   assert.match(flow, /터미널에서 질문을 하고 있습니다/);
-  assert.match(flow, /중재자 시작 줄을 직접 입력하세요/);
+  assert.match(flow, /코디네이터 시작 줄을 직접 입력하세요/);
   // The manual line is in the failure message; the done text names /PO.
   assert.match(flow, /터미널에서 직접 실행하세요: \$\{line\}/);
   assert.match(flow, /Claude를 새 대화로 시작했습니다\(시작 줄 전달됨/);

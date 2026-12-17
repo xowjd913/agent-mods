@@ -307,7 +307,7 @@ export default class Prs extends View {
         .child(h_flex().gap(6).items_center().text_size(11).text_color(t.dim)
           .when(Boolean(d), (el) => el.child(div().child(ago(d.at))))
           .when(!docked, (el) => el.child(div().id("prs-dock").px(6).py(2).rounded(5).text_size(11).hover((s) => s.bg(t.hover).text_color(t.foreground))
-            .on_click(() => this.dock()).tooltip("리더 옆 창으로 열기 (리더가 없으면 지금 터미널 옆)").child("옆에 열기")))))
+            .on_click(() => this.dock()).tooltip("워커 옆 창으로 열기 (워커가 없으면 지금 터미널 옆)").child("옆에 열기")))))
       .child(h_flex().px(this.compact ? 8 : 12).pb(6).gap(6).flex_none()
         .child(this.toggle(t, "tg-mine", "내 PR", this.mine, (v) => { this.mine = v; write("mine", v); }))
         .child(this.toggle(t, "tg-temp", "임시 wt", this.temp, (v) => { this.temp = v; write("temp", v); })))

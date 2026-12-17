@@ -16,7 +16,7 @@ if (!P) throw new Error("profile.cjs not found next to rules.cjs");
 const FIELDS = {
   "agent.name": ["agent", "name"], "agent.role": ["agent", "role"], "agent.titlePrefix": ["agent", "titlePrefix"], "agent.strip": ["agent", "strip"],
   "hub.role": ["hub", "role"], "hub.id": ["hub", "id"], arrangeScript: ["arrangeScript"],
-  "prompts.mediator": ["prompts", "mediator"], "prompts.leader": ["prompts", "leader"], // #297: the rules a new 중재자 / leader is told to follow (a /command or a file path; empty = auto)
+  "prompts.mediator": ["prompts", "mediator"], "prompts.leader": ["prompts", "leader"], // #297: the rules a new 코디네이터 / leader is told to follow (a /command or a file path; empty = auto)
 };
 const MAX_VALUE = 300;
 const plain = (v) => v && typeof v === "object" && !Array.isArray(v);
@@ -38,7 +38,7 @@ const expandHome = (p, env) => (/^~(?=$|[\\/])/.test(p) ? homeOf(env) + p.slice(
 function describe(env = process.env) {
   const file = P.profilePath(env);
   const out = { ok: true, file, source: env.HERDR_INBOX_PROFILE ? "env" : "default", exists: fileExists(file), backup: fileExists(`${file}.bak`), error: null, broken: false,
-    preset: null, why: null, presetInFile: null, fields: null, fileValues: {}, defaults: { po: defaultsOf("po"), none: defaultsOf("none") }, arrangeScriptExists: false, names: null };
+    preset: null, why: null, presetInFile: null, fields: null, fileValues: {}, defaults: { po: defaultsOf("po"), none: defaultsOf("none"), coordinator: defaultsOf("coordinator") }, arrangeScriptExists: false, names: null };
   let read = null;
   try { read = P.readProfileFile(env); } catch (e) {
     if (!(e instanceof P.ProfileError)) throw e;

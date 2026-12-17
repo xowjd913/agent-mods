@@ -112,7 +112,7 @@ test("namesOf: po 기본값은 데스크 사본(DEFAULT_NAMES)과 같고 none은
 // ---- none일 때 모드 도우미 ----
 
 const NONE = () => P.namesOf(load({ script: false, profile: { preset: "none" } }));
-test("inbox.cjs: none이면 리더도 허브도 알아보지 못하고, 기본값으로 되돌리면 그대로다", () => {
+test("inbox.cjs: none이면 워커도 허브도 알아보지 못하고, 기본값으로 되돌리면 그대로다", () => {
   I.setNames(NONE());
   try {
     const lead = { name: "lead-demo", labels: { role: "leader" } };
@@ -133,7 +133,7 @@ test("모든 모드 사본의 블록은 DEFAULT_NAMES에 preset·arrangeScript�
   }
 });
 
-test("leader-tabs: arrange 스크립트는 프로필 경로를 $2로 받고, 경로가 없으면 스크립트 없이 한 리더만 남긴다", () => {
+test("leader-tabs: arrange 스크립트는 프로필 경로를 $2로 받고, 경로가 없으면 스크립트 없이 한 워커만 남긴다", () => {
   const src = read("leader-tabs/main.js");
   assert.doesNotMatch(src, /herdr-team\.sh"; \[ -f/, "no hard-coded path in the shell text");
   assert.match(src, /if \(!NAMES\.arrangeScript\) \{ keep\(\); return; \}/);

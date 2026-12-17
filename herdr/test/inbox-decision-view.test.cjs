@@ -138,20 +138,20 @@ test("poRecommend: 부정·여러 안이 섞인 문장·없는 안·보고 이�
   assert.equal(I.poRecommend([{ who: "me", ms: 20, text: "2안 추천" }], L, 10, [1, 2], true), 0);
   assert.equal(I.poRecommend([], L, 10, [1, 2], true), 0);
 });
-test("poRecommend: 다른 리더에게 간 글은 제외하고, 가장 최근 글을 쓴다", () => {
+test("poRecommend: 다른 워커에게 간 글은 제외하고, 가장 최근 글을 쓴다", () => {
   assert.equal(I.poRecommend([po(20, "2안 추천", { to: "l2" })], "l1", 10, [1, 2], true), 0);
   assert.equal(I.poRecommend([po(20, "2안 추천", { about: "l1" })], "l1", 10, [1, 2], true), 2);
   assert.equal(I.poRecommend([po(20, "1안 추천"), po(30, "생각해 보니 2안을 추천합니다")], "l1", 10, [1, 2], true), 1 + 1);
 });
 test("poRecommend: main.js의 사본이 inbox.cjs와 같고, 카드가 배지를 그린다", () => {
   assert.equal(cut(MAIN, "poRecommend"), cut(CJS, "poRecommend"));
-  assert.match(MAIN, /"중재자 추천"/);
+  assert.match(MAIN, /"코디네이터 추천"/);
   assert.match(MAIN, /poRec === o\.n/);
 });
 
-test("poRecommend(R1): 리더 보고 전달·수신자 없는 글·부정/질문/철회", () => {
+test("poRecommend(R1): 워커 보고 전달·수신자 없는 글·부정/질문/철회", () => {
   const O = [1, 2];
-  for (const t of ["리더 보고:\n1안: 병합 (추천)\n2안: 대기", "리더는 1안을 추천했습니다. 선택해 주세요.", "리더 보고:\n1안: 가\n2안: 나\n추천: 1안", "1안은 추천이 아닙니다", "1안을 추천해 드릴까요?"]) assert.equal(I.poRecommend([po(20, t)], "l1", 10, O, true), 0, t);
+  for (const t of ["워커 보고:\n1안: 병합 (추천)\n2안: 대기", "워커는 1안을 추천했습니다. 선택해 주세요.", "워커 보고:\n1안: 가\n2안: 나\n추천: 1안", "1안은 추천이 아닙니다", "1안을 추천해 드릴까요?"]) assert.equal(I.poRecommend([po(20, t)], "l1", 10, O, true), 0, t);
   assert.equal(I.poRecommend([po(20, "2안 추천")], "l1", 10, O), 0); // no recipient, not the only open decision
   assert.equal(I.poRecommend([po(20, "2안 추천")], "l1", 10, O, true), 2);
   assert.equal(I.poRecommend([po(20, "1안 추천"), po(30, "추천 취소합니다, 1안은 보류")], "l1", 10, O, true), 0);

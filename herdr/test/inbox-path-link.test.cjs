@@ -42,11 +42,11 @@ test("백틱 안의 경로는 링크가 되고 공백이 든 경로는 백틱 �
   assert.equal(a.ticks, "`");
   assert.deepEqual(found("/Users/mac/My Docs/a.md"), ["/Users/mac/My"]); // bare: stops at the space
   assert.equal(I.pathSpans("`/Users/x/a.js:3`")[0].path, "/Users/x/a.js");
-  assert.deepEqual(found("`npm run build` 와 `/리더`"), []);
+  assert.deepEqual(found("`npm run build` 와 `/워커`"), []);
 });
 
 test("경로가 아닌 것: 상대 경로, 날짜, 슬래시 하나, 슬래시 명령, URL, 링크, 첨부 줄", () => {
-  for (const t of ["a/b", "src/app/main.js", "./a/b", "../a/b", "2026/12/02", "/", "/리더", "/code-review", "/리더 와 /code-review 를 써",
+  for (const t of ["a/b", "src/app/main.js", "./a/b", "../a/b", "2026/12/02", "/", "/워커", "/code-review", "/워커 와 /code-review 를 써",
     "https://example.com/a/b/c", "http://localhost:3000/a/b", "www.example.com/a/b", "[문서](/Users/x/a.md)", "[x](https://a.com/b/c)",
     "[file: /Users/x/a.md — open it with the Read tool]", "- [image: /Users/x/a.png — open it with the Read tool]", "word/word", "1/2 와 3/4", "C:", "ratio 3:4"])
     assert.deepEqual(found(t), [], t);
@@ -74,7 +74,7 @@ test("마크다운: 경로만 링크가 되고 경로 없는 글은 그대로", 
   assert.equal(I.mdText("줄 /Users/x/a.js:12."), "줄 [/Users/x/a.js:12](file:///Users/x/a.js).");
   assert.equal(I.mdText("`/Users/x/a b.md`"), "[`/Users/x/a b.md`](file:///Users/x/a%20b.md)");
   assert.equal(I.mdText("~/a/b_c.txt"), "[\\~/a/b\\_c.txt](file:///~/a/b_c.txt)"); // ~ and _ escaped in the link text, the URL untouched
-  assert.equal(I.mdText("a/b 와 2026/12/02 와 /리더"), "a/b 와 2026/12/02 와 /리더");
+  assert.equal(I.mdText("a/b 와 2026/12/02 와 /워커"), "a/b 와 2026/12/02 와 /워커");
   assert.equal(I.mdText("3~4 와 https://a.com/x/y"), "3\\~4 와 https://a.com/x/y");
 });
 
