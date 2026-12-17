@@ -1,5 +1,5 @@
 // #140: a decision answered in chat leaves the 결정 필요 chip (and its count). The rule: its own `answered` flag, or a LATER line of the person to that
-// leader (a chat line or a PO-forwarded `fwd`). A later report, a PO line without `fwd`, an earlier line, or a line to another leader do not close it.
+// leader made with a card button (answer / verify / choice); a chat line or PO-forwarded `fwd` does not (#377). A later report, a PO line without `fwd`, an earlier line, or a line to another leader do not close it.
 const test = require("node:test");
 const assert = require("node:assert/strict");
 const fs = require("node:fs");
@@ -33,18 +33,20 @@ test("answered: a later answered line of the leader closes the decision (it.answ
   assert.deepEqual(open(tl).map((e) => e.it.title), ["[lead-a] decision 1"]);
 });
 
-test("later me -> leader line closes the decision", () => {
-  const tl = tlOf({ "lead-a": [rec("lead-a", "decision", 1)] }, desk("1안으로 가", 2, { to: "lead-a" }));
+test("later button answer -> leader line closes the decision", () => {
+  const tl = tlOf({ "lead-a": [rec("lead-a", "decision", 1)] }, desk("1안으로 가", 2, { to: "lead-a", how: "answer" }));
   assert.equal(reportsOf(tl).filter((e) => e.it.kind === "decision").length, 1);
   assert.equal(open(tl).length, 0);
-  const tos = tlOf({ "lead-a": [rec("lead-a", "decision", 1)] }, desk("둘 다 1안", 2, { to: "lead-b", tos: ["lead-b", "lead-a"] }));
+  const tos = tlOf({ "lead-a": [rec("lead-a", "decision", 1)] }, desk("둘 다 1안", 2, { to: "lead-b", tos: ["lead-b", "lead-a"], how: "choice" }));
   assert.equal(open(tos).length, 0);
 });
 
-test("later fwd -> leader (PO forwarded the person's words) closes the decision", () => {
-  const tl = tlOf({ "lead-a": [rec("lead-a", "decision", 1)] }, me("1안으로 가줘", 2, { pid: "p1" }), fwd("lead-a", 3, "p1"));
+test("#377: a later chat line or PO-forwarded line to the leader does not close the decision", () => {
+  const chat = tlOf({ "lead-a": [rec("lead-a", "decision", 1)] }, desk("다른 얘기", 2, { to: "lead-a" }));
+  assert.equal(open(chat).length, 1);
+  const tl = tlOf({ "lead-a": [rec("lead-a", "decision", 1)] }, me("다른 얘기", 2, { pid: "p1" }), fwd("lead-a", 3, "p1"));
   assert.deepEqual(tl.find((e) => e.who === "me").fwd, [{ to: "lead-a", exact: false }]);
-  assert.equal(open(tl).length, 0);
+  assert.equal(open(tl).length, 1);
 });
 
 test("an earlier me / fwd line (before the decision) is ignored", () => {
@@ -78,7 +80,7 @@ test("only the decisions of the leader the line went to close; the other leader'
 
 test("count and the 결정 필요 filter share one open set; 전체 keeps the closed decision; other chips are unchanged", () => {
   const tl = tlOf({ "lead-a": [rec("lead-a", "decision", 1), rec("lead-a", "decision", 6), rec("lead-a", "verify", 2), rec("lead-a", "done", 3)] },
-    desk("1안으로 가", 4, { to: "lead-a" }));
+    desk("1안으로 가", 4, { to: "lead-a", how: "answer" }));
   const counts = I.filterCounts(tl, 0);
   assert.equal(counts.decision, open(tl).length);
   assert.equal(counts.decision, 1, "only the decision after the chat line stays open");

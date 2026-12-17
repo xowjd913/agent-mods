@@ -3267,16 +3267,18 @@ function decisionClosed(e, entries) {
   if (e.it?.answered) return true;
   const leader = entryLeader(e);
   const ms = Number(e.ms) || 0;
-  return Boolean(leader) && (entries ?? []).some((x) => x?.who === "me" && (Number(x.ms) || 0) > ms && toLeader(x, leader));
+  return Boolean(leader) && (entries ?? []).some((x) => x?.who === "me" && (Number(x.ms) || 0) > ms && buttonAnswer(x) && toLeader(x, leader));
 }
+// #377: only an answer made with a card's button (kind answer / verify / choice) answers the card; a chat line to the leader does not.
+const buttonAnswer = (x) => ["answer", "verify", "choice"].includes(x.kind);
 // #260: a line of the person is addressed to `leader` (`to` / `tos`, or forwarded by the PO: `fwd`).
 const toLeader = (x, leader) => x.to === leader || (x.tos ?? []).includes(leader) || (x.fwd ?? []).some((f) => f.to === leader);
-// #260: the person already answered the wait on a report of `leader` made at `ms`: a LATER line of theirs went to that leader (the desk's answer / choice / verify
-// or chat line, or a PO-forwarded one), judged from `lines` (the timeline's "me" entries or the desk's own records). A leader that never ran `answered` keeps its wait label,
+// #260: the person already answered the wait on a report of `leader` made at `ms`: a LATER button answer of theirs went to that leader (the desk's answer / choice / verify;
+// #377: a chat line or a PO-forwarded one is no answer), judged from `lines` (the timeline's "me" entries or the desk's own records). A leader that never ran `answered` keeps its wait label,
 // so the label alone must not keep the card open. A line that did not reach the PO (failed / nopane / gone) is no answer. A NEWER report has a newer `ms`, so it waits again.
 function waitAnswered(leader, ms, lines) {
   const at = Number(ms) || 0;
-  return Boolean(leader) && at > 0 && (lines ?? []).some((x) => x && (!x.who || x.who === "me") && (Number(x.ms) || 0) > at && !["failed", "nopane", "gone"].includes(x.status) && toLeader(x, leader));
+  return Boolean(leader) && at > 0 && (lines ?? []).some((x) => x && (!x.who || x.who === "me") && (Number(x.ms) || 0) > at && buttonAnswer(x) && !["failed", "nopane", "gone"].includes(x.status) && toLeader(x, leader));
 }
 function filterEntries(entries, filter, seen) {
   const list = entries ?? [];
