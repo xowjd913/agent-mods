@@ -4186,6 +4186,47 @@ function usageAccountsTip(segs, now) {
     return `${s.label}${s.selected ? "(새 세션에 사용)" : ""}: ${body} — ${usageFileName(s.dir)}`;
   }).join("\n");
 }
+// The usage panel (a click on the line): the file's 5h/7d rows plus the opt-in `detail` that usage-status/usage-detail.cjs merges in (plan, account,
+// per-model weekly rows, extra usage). null when the file is missing or broken; rows are [] when there is no fresh 5h/7d number.
+function usageDetail(raw, now) {
+  let data;
+  try { data = JSON.parse(String(raw ?? "")); } catch { return null; }
+  if (!data || typeof data !== "object") return null;
+  const t = (v) => Math.max(0, Date.parse(v ?? "") || 0);
+  const row = (name, l) => ({ name, percent: Math.round(l.percentUsed), resetsAt: t(l.resetsAt) });
+  const rows = (parseUsage(raw, now) ?? []).map((r) => ({ name: r.label === "5h" ? "세션" : "주간", percent: r.percent, resetsAt: r.resetsAt }));
+  const d = data.detail && typeof data.detail === "object" ? data.detail : {};
+  const models = (Array.isArray(d.models) ? d.models : []).filter((m) => typeof m?.name === "string" && Number.isFinite(m.percentUsed)).slice(0, 6).map((m) => row(`Weekly · ${m.name}`, m));
+  const e = d.extra && typeof d.extra === "object" ? d.extra : null;
+  const extra = e ? { enabled: e.enabled === true, used: Number.isFinite(e.usedUsd) ? e.usedUsd : null, limit: Number.isFinite(e.limitUsd) ? e.limitUsd : null, percent: Number.isFinite(e.percentUsed) ? e.percentUsed : null } : null;
+  const str = (v) => (typeof v === "string" && v.trim() ? v.trim().slice(0, 80) : "");
+  return { rows, models, extra, plan: str(d.plan), account: str(d.account), fetchedAt: t(d.fetchedAt), error: str(d.error), updatedAt: t(data.updatedAt) };
+}
+// The wall-clock time of a reset in local time: "오후 5:00" today, "월 오후 10:00" on another day; "" when unknown.
+function usageClock(ms, now) {
+  if (!ms) return "";
+  const d = new Date(ms), n = new Date(now);
+  const h = d.getHours(), hm = `${h < 12 ? "오전" : "오후"} ${h % 12 || 12}:${String(d.getMinutes()).padStart(2, "0")}`;
+  return d.toDateString() === n.toDateString() ? hm : `${"일월화수목금토"[d.getDay()]} ${hm}`;
+}
+// "4시간 47분 후 재설정 · 오후 5:00"; "" without a reset time.
+function usageResetText(ms, now) {
+  const left = usageLeft(ms, now);
+  return left ? `${left} 후 재설정 · ${usageClock(ms, now)}` : "";
+}
+// "US$49.98 / US$50.00" (the limit part only when known).
+function usageMoney(x) {
+  const f = (n) => `US$${n.toFixed(2)}`;
+  return x && Number.isFinite(x.used) ? (Number.isFinite(x.limit) ? `${f(x.used)} / ${f(x.limit)}` : f(x.used)) : "";
+}
+// The header rows with the 5h row always first: a file with only 7d means no request in the current 5-hour window yet (Claude Code drops a window once
+// it resets), so 5h is shown as 0% (idle: no reset time) instead of disappearing.
+function usageWith5h(rows) {
+  if (!Array.isArray(rows) || !rows.length || rows.some((r) => r.label === "5h")) return rows;
+  return [{ label: "5h", percent: 0, resetsAt: 0, idle: true }, ...rows];
+}
+// The detail fetch's error code -> what the panel says.
+const USAGE_DETAIL_ERR = { login: "이 계정의 Claude Code 로그인을 찾지 못했습니다.", token: "로그인이 만료됐습니다. Claude Code를 한 번 쓰면 다시 받아 옵니다.", network: "사용량 API에 연결하지 못했습니다." };
 // usageLine:end
 
 // costLine:begin
@@ -4638,6 +4679,7 @@ export default class Inbox extends View {
       }
     } catch (err) { this.diag(`menu keys: bind_keys failed: ${err?.message ?? err}`, cx); }
     this.usage = undefined; // the rows of the usage line: undefined before the first read, null = Unknown, else [{label, percent, resetsAt}]
+    this.usageP = null; // the usage panel (openUsagePanel): {cards, on, busy, note} while open
     this.usageSig = "";
     this.loadUsage(cx);
     cx.timer.every(USAGE_REFRESH_MS, (cx) => this.loadUsage(cx));
@@ -4729,7 +4771,7 @@ export default class Inbox extends View {
   usageLine(t, pick = "") {
     // #206: the picked PO's Claude account ("PO 계정: 개인"); a PO on an account other than the default reads that account folder's usage file.
     const acct = this.poAcct(pick);
-    const rows = acct?.dir ? this.usageBy?.get(acct.dir) : this.usage;
+    const rows = usageWith5h(acct?.dir ? this.usageBy?.get(acct.dir) : this.usage);
     const file = acct?.dir ? usageFileName(acct.dir) : undefined;
     // The picked PO's session cost ("이 세션 약 4,300원"), from the helper's data; nothing when the PO has no recorded session (or is the "코디네이터 모름" room).
     const c = pick && pick !== PO_OTHER ? this.data?.cost?.[pick] : null;
@@ -4740,7 +4782,7 @@ export default class Inbox extends View {
     if (rows === undefined) return cost || acct ? withCost(h_flex().id("inbox-usage").flex_none().h(fz(22)).px(this.compact ? 10 : 14).gap(6).items_center().overflow_hidden().text_size(fz(11)).text_color(t.dim)) : null;
     const track = this.narrow ? 28 : USAGE_TRACK_W;
     const line = h_flex().id("inbox-usage").flex_none().h(fz(22)).px(this.compact ? 10 : 14).gap(6).items_center().overflow_hidden().text_size(fz(11)).text_color(t.dim)
-      .when(!this.lite, (x) => x.tooltip(usageTip(rows, Date.now(), file))).child(div().flex_none().child("Claude")); // #280: no tooltip in a lite draw (nor the bars below: the line keeps its height)
+      .when(!this.lite, (x) => x.tooltip(usageTip(rows, Date.now(), file))).cursor_pointer().on_click((_e, c) => this.openUsagePanel(c)).child(div().flex_none().child("Claude")); // #280: no tooltip in a lite draw (nor the bars below: the line keeps its height)
     if (!rows) return withCost(line.child(div().flex_none().text_color(t.muted).child("Unknown")));
     return withCost(rows.reduce((el, u, i) => {
       const warn = u.percent >= USAGE_WARN;
@@ -4760,13 +4802,13 @@ export default class Inbox extends View {
     const hot = acct ? segs.find((s) => (acct.dir ? s.dir === acct.dir : s.id === null)) ?? null : null;
     const track = this.narrow ? 0 : 28;
     const line = h_flex().id("inbox-usage").flex_none().h(fz(22)).px(this.compact ? 10 : 14).gap(6).items_center().overflow_hidden().text_size(fz(11)).text_color(t.dim)
-      .tooltip(usageAccountsTip(segs, Date.now())).child(div().flex_none().child("Claude"));
+      .tooltip(usageAccountsTip(segs, Date.now())).cursor_pointer().on_click((_e, c) => this.openUsagePanel(c)).child(div().flex_none().child("Claude"));
     return segs.reduce((el, s, i) => {
       const on = s === hot;
       let seg = h_flex().flex_none().gap(4).items_center()
         .child(div().flex_none().max_w(90).truncate().text_color(on ? t.foreground : t.dim).when(on, (x) => x.font_semibold()).child(s.name));
       if (!s.rows) seg = seg.child(div().flex_none().text_color(s.state === "login" ? t.blocked : t.muted).child(USAGE_STATE_TEXT[s.state] ?? USAGE_STATE_TEXT.none));
-      else seg = s.rows.reduce((x, u, j) => {
+      else seg = usageWith5h(s.rows).reduce((x, u, j) => {
         const warn = u.percent >= USAGE_WARN;
         return x.when(j > 0, (y) => y.child(div().flex_none().child("·")))
           .child(div().flex_none().child(u.label))
@@ -4776,6 +4818,104 @@ export default class Inbox extends View {
       }, seg);
       return el.when(i > 0, (x) => x.child(div().flex_none().text_color(t.border).child("|"))).child(seg);
     }, line);
+  }
+
+  // The usage panel (a click on the usage line): one card per Claude account with session (5h) and weekly (7d) bars and their reset times, and with the
+  // opt-in detail (usage-status/usage-detail.cjs: plan, per-model weekly, extra usage, account) when it is on. Reads files only; the 켜기/끄기 button runs that script.
+  openUsagePanel(c) {
+    this.usageP = { cards: null, on: null, busy: false, note: "" };
+    this.loadUsagePanel(c);
+    c.notify();
+  }
+  loadUsagePanel(c) {
+    c.spawn(async (cx) => {
+      const segs = this.usageSegs?.length ? this.usageSegs : [{ id: null, label: "Claude", dir: `${home()}/.claude` }];
+      const now = Date.now(), cards = [];
+      for (const s of segs) {
+        let raw = null;
+        try { raw = await readTextFile(`${s.dir}/usage-limits.json`); } catch {}
+        cards.push({ key: s.id ?? "default", label: segs.length > 1 ? s.label : "", d: usageDetail(raw, now) });
+      }
+      let on = false;
+      try { on = JSON.parse(await readTextFile(`${home()}/.herdr-inbox/usage-detail.json`))?.enabled === true; } catch {}
+      if (!this.usageP) return;
+      this.usageP.cards = cards;
+      this.usageP.on = on;
+      try { cx.notify(); } catch {}
+    });
+  }
+  setUsageDetail(on, c) {
+    const p = this.usageP;
+    if (!p || p.busy) return;
+    p.busy = true;
+    p.note = "";
+    c.notify();
+    c.spawn(async (cx) => {
+      try {
+        const r = await exec("node", [`${appHome()}/mods/usage-status/usage-detail.cjs`, on ? "--enable" : "--disable"], { timeout: 15000 });
+        const out = JSON.parse(r.stdout || "{}");
+        p.note = out.error ? USAGE_DETAIL_ERR[out.error] ?? `상세 정보를 받지 못했습니다(${cutHead(String(out.error), 40)}).` : "";
+      } catch (e) { p.note = `상세 조회 설정을 바꾸지 못했습니다(usage-status 모드가 설치됐는지 확인하세요): ${cutHead(String(e?.message ?? e), 100)}`; }
+      p.busy = false;
+      if (this.usageP === p) { this.loadUsagePanel(cx); this.loadUsage(cx); }
+      try { cx.notify(); } catch {}
+    });
+  }
+  usageBar(t, id, name, right, percent, sub, color) {
+    const w = Math.max(0, Math.min(100, Number.isFinite(percent) ? percent : 0));
+    return v_flex().id(id).gap(4)
+      .child(h_flex().items_center().text_size(fz(12)).child(div().flex_1().min_w(0).truncate().text_color(t.foreground).child(name)).child(div().flex_none().text_color(t.muted).child(right)))
+      .child(div().h(5).w_full().rounded(3).bg(t.border).child(div().h(5).rounded(3).bg(color).w(`${w}%`)))
+      .when(Boolean(sub), (el) => el.child(div().text_size(fz(10.5)).text_color(t.dim).child(sub)));
+  }
+  usageCard(t, card, now) {
+    const d = card.d, p = this.usageP;
+    const head = h_flex().gap(8).items_center()
+      .child(div().text_size(fz(13)).font_semibold().text_color(t.foreground).child(card.label ? `Claude · ${card.label}` : "Claude"))
+      .when(Boolean(d?.plan), (el) => el.child(div().flex_none().px(7).h(fz(18)).rounded(9).flex().items_center().bg(t.raised).border(1).border_color(t.border).text_size(fz(10.5)).text_color(t.muted).child(d.plan)));
+    let body = v_flex().id(`usage-card-${card.key}`).p(14).gap(12).rounded(10).border(1).border_color(t.border).bg(t.background).child(head);
+    if (!d) return body.child(div().text_size(fz(11.5)).text_color(t.dim).child("사용률 파일이 없습니다. 상태 줄 기록기(install --statusline)를 켜고 Claude Code를 한 번 쓰면 생깁니다."));
+    const bar = (r, i, k) => {
+      const warn = r.percent >= USAGE_WARN;
+      return this.usageBar(t, `usage-${k}-${card.key}-${i}`, r.name, `${r.percent}% 사용됨`, r.percent, usageResetText(r.resetsAt, now) || (r.idle ? "이번 5시간 창은 아직 시작되지 않았습니다" : ""), warn ? t.blocked : t.working);
+    };
+    const rows = d.rows.length ? d.rows : [];
+    const has5h = rows.some((r) => r.name === "세션");
+    const all = has5h || !rows.length ? rows : [{ name: "세션", percent: 0, resetsAt: 0, idle: true }, ...rows];
+    body = all.length ? all.reduce((el, r, i) => el.child(bar(r, i, "w")), body)
+      : body.child(div().text_size(fz(11.5)).text_color(t.dim).child("5h·7d 사용률이 10분 넘게 갱신되지 않았습니다. Claude Code 세션이 응답을 받으면 다시 채워집니다."));
+    body = d.models.reduce((el, r, i) => el.child(bar(r, i, "m")), body);
+    const x = d.extra;
+    if (x && (x.enabled || Number.isFinite(x.used))) {
+      const pc = Number.isFinite(x.percent) ? x.percent : Number.isFinite(x.used) && x.limit > 0 ? (x.used / x.limit) * 100 : 0;
+      body = body.child(this.usageBar(t, `usage-x-${card.key}`, "Extra usage", usageMoney(x), pc, "", pc >= USAGE_WARN ? t.blocked : t.working));
+    }
+    const foot = (k, v) => h_flex().items_center().text_size(fz(11)).child(div().flex_1().text_color(t.dim).child(k)).child(div().flex_none().text_color(t.muted).child(v));
+    if (x) body = body.child(foot("Extra usage", x.enabled ? "Enabled" : "Disabled"));
+    if (d.account) body = body.child(div().text_size(fz(11)).text_color(t.dim).child(d.account));
+    if (p?.on && d.error) body = body.child(div().text_size(fz(10.5)).text_color(t.blocked).child(USAGE_DETAIL_ERR[d.error] ?? `상세 정보를 받지 못했습니다(${d.error}).`));
+    if (p?.on && d.fetchedAt) body = body.child(div().text_size(fz(10)).text_color(t.dim).child(`상세 정보 ${usageLeft(now, d.fetchedAt) || "1분 미만"} 전 갱신`));
+    return body;
+  }
+  usagePanel(t) {
+    const p = this.usageP, now = Date.now();
+    const close = (c) => { this.usageP = null; c.notify(); };
+    const icon = (id, name, tip, fn) => div().id(id).flex_none().w(fz(24)).h(fz(24)).rounded(5).flex().items_center().justify_center().cursor_pointer().text_color(t.dim)
+      .hover((x) => x.bg(t.hover).text_color(t.foreground)).on_mouse_down("left", stop).on_click((_e, c) => fn(c)).tooltip(tip).child(name);
+    const card = v_flex().id("usage-panel").w(460).max_w_full().max_h(fz(640)).p(18).gap(12).rounded(12).bg(t.chrome).border(1).border_color(t.border).shadow_md().on_mouse_down("left", stop)
+      .child(h_flex().items_center().gap(6).child(div().flex_1().text_size(fz(15)).font_semibold().text_color(t.foreground).child("사용량"))
+        .child(icon("usage-reload", "↻", "다시 읽기", (c) => this.loadUsagePanel(c)))
+        .child(icon("usage-close", "✕", "닫기", close)))
+      .child(p.cards === null ? div().text_size(fz(11.5)).text_color(t.dim).child("읽는 중…")
+        : v_flex().id("usage-cards").gap(10).overflow_y_scrollbar().children(p.cards.map((cd) => this.usageCard(t, cd, now))))
+      .child(h_flex().gap(8).items_center()
+        .child(div().flex_1().min_w(0).text_size(fz(10.5)).text_color(t.dim).child(p.on
+          ? "상세 조회 켜짐: 기록기가 Claude Code 로그인 토큰으로 Anthropic 사용량 API를 5분마다 읽습니다."
+          : "모델별·추가 사용량·플랜은 상세 조회를 켜면 보입니다(Claude Code 로그인 토큰으로 Anthropic 사용량 API를 5분마다 읽음)."))
+        .when(p.on !== null, (el) => el.child(this.button(t, "usage-detail-toggle", p.busy ? "바꾸는 중…" : p.on ? "끄기" : "켜기", (c) => this.setUsageDetail(!p.on, c), { primary: !p.on }))))
+      .when(Boolean(p.note), (el) => el.child(div().text_size(fz(11)).text_color(t.blocked).child(p.note)));
+    return h_flex().id("usage-panel-layer").absolute().top(0).left(0).right(0).bottom(0).items_center().justify_center().p(14).bg(t.chrome + "99")
+      .on_mouse_down("left", (_e, c) => { c.stop_propagation(); close(c); }).child(card);
   }
 
   // #280: a named checkpoint of the draw in progress (name + ms since it began), kept in this.rSteps / this.rStep. A cut draw never reaches its end, so the last one says
@@ -9563,6 +9703,7 @@ export default class Inbox extends View {
       .child(h_flex().flex_1().min_h(0).items_stretch().child(nav).child(this.narrow ? div().flex_none().w(5) : this.roomGrip(t)).child(body))
       .when(Boolean(this.qs), (el) => el.child(this.qsView(t)))
       .when(Boolean(this.chDlg), (el) => el.child(this.chDlg.mode === "edit" ? this.chEditDialog(t) : this.chDlg.mode === "del" ? this.chDelDialog(t) : this.chDialog(t)))
+      .when(Boolean(this.usageP), (el) => el.child(this.usagePanel(t)))
       .when(Boolean(this.msg), (el) => el.child(h_flex().id("inbox-msg-layer").absolute().top(NOTICE_TOP).left(0).right(0).px(14).justify_center()
         .child(div().id("inbox-msg").max_w(NOTICE_MAX_W).px(12).py(5).rounded(6).bg(t.chrome).shadow_md().text_size(fz(11.5)).cursor_pointer().text_color(this.msg.bad ? t.blocked : t.working)
           .on_mouse_down("left", stop).on_click((_e, c) => { this.msg = null; c.notify(); }).tooltip("눌러서 닫기").child(soloWords(this.msg.text)))));
@@ -9764,6 +9905,7 @@ export default class Inbox extends View {
     if (key !== "escape") return;
     if (this.escComposing()) return;
     if (this.qs) this.qs = null;
+    else if (this.usageP) this.usageP = null;
     else if (this.chDlg) { if (this.chDlg.busy) return; this.chDlg = null; }
     else if (this.chMenu) this.chMenu = null;
     else if (this.agMenu) this.agMenu = null;
@@ -11409,7 +11551,8 @@ export default class Inbox extends View {
       // The notice floats over the top of the room: absolute, so it takes no layout space and the chat never moves when it comes or goes.
       .when(Boolean(this.msg), (el) => el.child(h_flex().id("inbox-msg-layer").absolute().top(NOTICE_TOP).left(0).right(0).px(14).justify_center()
         .child(div().id("inbox-msg").max_w(NOTICE_MAX_W).px(12).py(5).rounded(6).bg(t.chrome).shadow_md().text_size(fz(11.5)).cursor_pointer().text_color(this.msg.bad ? t.blocked : t.working)
-          .on_mouse_down("left", stop).on_click((_e, c) => { this.msg = null; c.notify(); }).tooltip("눌러서 닫기").child(soloWords(this.msg.text)))));
+          .on_mouse_down("left", stop).on_click((_e, c) => { this.msg = null; c.notify(); }).tooltip("눌러서 닫기").child(soloWords(this.msg.text)))))
+      .when(Boolean(this.usageP), (el) => el.child(this.usagePanel(t)));
   }
 
   // The top line of the UI mode (and the window / pane): the title, the refresh button, the age of the data, and the mode buttons.

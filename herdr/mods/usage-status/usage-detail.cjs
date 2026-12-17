@@ -1,0 +1,145 @@
+#!/usr/bin/env node
+// Opt-in detail for the inbox usage panel: plan, per-model weekly limits, extra usage, account. The status line payload has only 5h/7d, so this reads
+// the Claude Code login of one account folder and asks the usage endpoint Claude Code's /usage uses (GET https://api.anthropic.com/api/oauth/usage).
+//   Off unless ~/.herdr-inbox/usage-detail.json is {"enabled": true} (the panel's 켜기 button runs --enable). The token is only sent to api.anthropic.com
+//   and never written anywhere. An expired token is not refreshed (that is Claude Code's job); the panel then says to use Claude Code once.
+// Output: a `detail` key merged into the same usage-limits.json the status line writer keeps, and the endpoint's 5h/7d replace the file's limits.
+// Usage: node usage-detail.cjs [--enable | --disable | --fetch]   (CLAUDE_CONFIG_DIR selects the account folder, as for Claude Code)
+"use strict";
+const fs = require("node:fs");
+const os = require("node:os");
+const path = require("node:path");
+const crypto = require("node:crypto");
+const { spawn, execFileSync } = require("node:child_process");
+
+const FLAG = ".herdr-inbox/usage-detail.json";
+const URL = "https://api.anthropic.com/api/oauth/usage";
+const EVERY_MS = 5 * 60 * 1000;
+const TIMEOUT_MS = 8000;
+const MODEL_NAME = { opus: "Opus", sonnet: "Sonnet", haiku: "Haiku", fable: "Fable", overage_included: "Fable" };
+const NOT_MODEL = new Set(["oauth_apps", "cowork"]);
+
+const flagFile = (home = os.homedir()) => path.join(home, FLAG);
+function enabled(home) {
+  try { return JSON.parse(fs.readFileSync(flagFile(home), "utf8"))?.enabled === true; } catch { return false; }
+}
+function setEnabled(on, home) {
+  const f = flagFile(home);
+  fs.mkdirSync(path.dirname(f), { recursive: true });
+  fs.writeFileSync(f, `${JSON.stringify({ enabled: Boolean(on) })}\n`);
+}
+
+const configDir = (env, home = os.homedir()) => env.CLAUDE_CONFIG_DIR || path.join(home, ".claude");
+const limitsFile = (env, home) => path.join(configDir(env, home), "usage-limits.json");
+// Claude Code keeps the default login in ~/.claude.json and a CLAUDE_CONFIG_DIR login in <dir>/.claude.json.
+const accountFile = (env, home = os.homedir()) => (env.CLAUDE_CONFIG_DIR ? path.join(env.CLAUDE_CONFIG_DIR, ".claude.json") : path.join(home, ".claude.json"));
+
+// The stored login {accessToken, subscriptionType, rateLimitTier} or null. macOS: the Keychain item Claude Code writes ("Claude Code-credentials",
+// with "-<first 8 hex of sha256(dir)>" for a CLAUDE_CONFIG_DIR folder); elsewhere <dir>/.credentials.json.
+function readLogin(env, home, run = execFileSync, platform = process.platform) {
+  let raw = null;
+  if (platform === "darwin") {
+    const suffix = env.CLAUDE_CONFIG_DIR ? `-${crypto.createHash("sha256").update(env.CLAUDE_CONFIG_DIR).digest("hex").slice(0, 8)}` : "";
+    try { raw = String(run("security", ["find-generic-password", "-s", `Claude Code-credentials${suffix}`, "-w"], { encoding: "utf8", timeout: 5000, stdio: ["ignore", "pipe", "ignore"] })); } catch {}
+  }
+  if (!raw) try { raw = fs.readFileSync(path.join(configDir(env, home), ".credentials.json"), "utf8"); } catch {}
+  let o = null;
+  try { o = JSON.parse(raw)?.claudeAiOauth; } catch {}
+  return o && typeof o.accessToken === "string" && o.accessToken ? o : null;
+}
+
+// "team" + "default_claude_max_5x" -> "Team 5x"; null when unknown.
+function planName(login) {
+  const t = String(login?.subscriptionType ?? "").trim();
+  if (!t) return null;
+  const x = /(\d+)x\b/.exec(String(login?.rateLimitTier ?? ""))?.[1];
+  return `${t[0].toUpperCase()}${t.slice(1)}${x ? ` ${x}x` : ""}`;
+}
+
+const pct = (u) => (Number.isFinite(u) ? Math.max(0, Math.round(u)) : null);
+const iso = (v) => { const t = Date.parse(v ?? ""); return Number.isFinite(t) ? new Date(t).toISOString() : undefined; };
+
+// The endpoint's answer -> { limits, detail }. utilization is 0..100; extra usage amounts are in cents (Claude Code's /usage divides them by 100).
+function parseAnswer(body, nowMs = Date.now()) {
+  const b = body && typeof body === "object" ? body : {};
+  const win = (w) => (w && typeof w === "object" && pct(w.utilization) !== null ? { percentUsed: pct(w.utilization), ...(iso(w.resets_at) ? { resetsAt: iso(w.resets_at) } : {}) } : null);
+  const limits = [];
+  for (const kind of ["five_hour", "seven_day"]) { const w = win(b[kind]); if (w && !(Date.parse(w.resetsAt ?? "") <= nowMs)) limits.push({ kind, ...w }); }
+  const models = [];
+  for (const [k, v] of Object.entries(b)) {
+    const m = /^seven_day_(.+)$/.exec(k);
+    if (!m || NOT_MODEL.has(m[1])) continue;
+    const w = win(v);
+    if (w) models.push({ name: MODEL_NAME[m[1]] ?? m[1].replace(/_/g, " ").replace(/^./, (c) => c.toUpperCase()), ...w });
+  }
+  const e = b.extra_usage && typeof b.extra_usage === "object" ? b.extra_usage : null;
+  const cents = (n) => (Number.isFinite(n) ? Math.round(n) / 100 : null);
+  const extra = e ? { enabled: e.is_enabled === true, usedUsd: cents(e.used_credits), limitUsd: cents(e.monthly_limit), percentUsed: pct(e.utilization), currency: typeof e.currency === "string" ? e.currency : "USD" } : null;
+  return { limits, detail: { models, extra } };
+}
+
+function readJson(file) {
+  try { return JSON.parse(fs.readFileSync(file, "utf8")); } catch { return null; }
+}
+function writeJson(file, obj) {
+  fs.mkdirSync(path.dirname(file), { recursive: true });
+  const tmp = `${file}.tmp-${process.pid}`;
+  const body = `${JSON.stringify(obj, null, 2)}\n`;
+  try { fs.writeFileSync(tmp, body); fs.renameSync(tmp, file); } catch { try { fs.rmSync(tmp, { force: true }); } catch {} fs.writeFileSync(file, body); }
+}
+
+// Merges one fetch result (or an error code) into the account's usage-limits.json.
+function store(env, home, result, nowMs = Date.now()) {
+  const file = limitsFile(env, home);
+  const prev = readJson(file) ?? {};
+  const out = { ...prev };
+  if (result.limits?.length) { out.limits = result.limits; out.updatedAt = new Date(nowMs).toISOString(); }
+  out.detail = { ...(result.error ? prev.detail ?? {} : {}), ...result.detail, fetchedAt: new Date(nowMs).toISOString(), error: result.error ?? undefined };
+  writeJson(file, out);
+  return out;
+}
+
+async function fetchOnce(env = process.env, home = os.homedir(), deps = {}) {
+  const login = (deps.readLogin ?? readLogin)(env, home);
+  let email = null;
+  try { email = JSON.parse(fs.readFileSync(accountFile(env, home), "utf8"))?.oauthAccount?.emailAddress ?? null; } catch {}
+  const base = { plan: planName(login), account: typeof email === "string" ? email : null };
+  if (!login) return store(env, home, { error: "login", detail: base });
+  let res;
+  try {
+    res = await (deps.fetch ?? fetch)(URL, { headers: { Authorization: `Bearer ${login.accessToken}`, "anthropic-beta": "oauth-2025-04-20", "Content-Type": "application/json", "User-Agent": "herdr-usage-status" }, signal: AbortSignal.timeout(TIMEOUT_MS) });
+  } catch { return store(env, home, { error: "network", detail: base }); }
+  if (res.status === 401 || res.status === 403) return store(env, home, { error: "token", detail: base });
+  if (!res.ok) return store(env, home, { error: `http ${res.status}`, detail: base });
+  let body = null;
+  try { body = await res.json(); } catch {}
+  const a = parseAnswer(body);
+  return store(env, home, { limits: a.limits, detail: { ...base, ...a.detail } });
+}
+
+// Called by usage-writer.cjs on each status line update: starts one detached fetch when the detail is on and the last one is older than EVERY_MS.
+// A lock file (its mtime) keeps parallel sessions from starting several fetches.
+function kick(prev, env = {}, nowMs = Date.now(), start = spawn) {
+  const home = env.home || os.homedir();
+  if (!enabled(home)) return false;
+  const last = Date.parse(prev?.detail?.fetchedAt ?? "");
+  if (Number.isFinite(last) && nowMs - last < EVERY_MS) return false;
+  const lock = `${limitsFile(env, home)}.detail-lock`;
+  try { if (nowMs - fs.statSync(lock).mtimeMs < EVERY_MS) return false; } catch {}
+  try { fs.writeFileSync(lock, ""); } catch { return false; }
+  const child = start(process.execPath, [__filename, "--fetch"], { detached: true, stdio: "ignore", windowsHide: true, env: { ...process.env, ...(env.CLAUDE_CONFIG_DIR ? { CLAUDE_CONFIG_DIR: env.CLAUDE_CONFIG_DIR } : {}) } });
+  try { child.unref(); } catch {}
+  return true;
+}
+
+module.exports = { URL, EVERY_MS, flagFile, enabled, setEnabled, readLogin, planName, parseAnswer, store, fetchOnce, kick };
+
+if (require.main === module) {
+  const a = process.argv[2];
+  (async () => {
+    if (a === "--disable") { setEnabled(false); process.stdout.write('{"enabled":false}\n'); return; }
+    if (a === "--enable") setEnabled(true);
+    const out = await fetchOnce();
+    process.stdout.write(`${JSON.stringify({ enabled: enabled(), error: out.detail?.error ?? null })}\n`);
+  })().catch(() => {});
+}
