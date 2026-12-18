@@ -135,3 +135,74 @@ test("#466 the phone home and 워커 tab draw no 지난 스레드 toggle", () =>
   assert.equal((src.match(/if \(x\.past\) r(\.node)?\.classList\.add\("past"\)/g) ?? []).length, 2); // finished rows stay dimmed (.list .past)
   assert.match(require("node:fs").readFileSync(require("node:path").join(__dirname, "../pwa/style.css"), "utf8"), /\.list \.past[^{]*\{ opacity: \.65; \}/);
 });
+
+// #475 `hc ls --json` prints no labels: the bridge's terminals carry none, so a worker that only started (no report yet) had no channel and no thread.
+const bare = ({ labels, ...t }) => t;
+const names = { labelRole: "role", hubRole: "coordinator", hubIdLabel: "coordinator" };
+test("#475 a worker that only started is 진행 중 from its start: on the desk (labeled terminals) and on the phone (hc ls terminals + the hub's address)", () => asCoordinator(() => {
+  const now = T0 + 2 * MIN;
+  const data = desk.collect(fixture({ "dev-a": rep("dev-a", T0, "start", { title: "개발 · #474 말풍선" }) }));
+  const labeled = [hub, term("dev-a", "working")], plain = labeled.map(bare);
+  const open = (r) => r.open.map((x) => [x.lead, x.status]);
+  assert.deepEqual(open(bridge.phoneThreads("main", { data, terms: labeled, channels, now })), [["dev-a", "work"]]);
+  assert.deepEqual(open(bridge.phoneThreads("main", { data, terms: plain, channels, now, hubs: { main: "t1" }, names })), [["dev-a", "work"]]);
+  assert.deepEqual(bridge.phoneThreads("main", { data, terms: plain, channels, now }).counts, { open: 0, idle: 0, done: 0 }, "without the hub's address the channel is unknown");
+}));
+
+test("#475 hubLabeled: only a hub terminal with no labels gets them; bad ids and addresses are skipped; no names → unchanged", () => {
+  const terms = [{ address: "t1" }, { address: "t2", labels: { role: "worker" } }, { address: "t3" }];
+  const out = bridge.hubLabeled(terms, { main: "t1", other: "t2", "Bad Id": "t3", x: "t 4" }, names);
+  assert.deepEqual(out.map((t) => t.labels ?? null), [{ role: "coordinator", coordinator: "main" }, { role: "worker" }, null]);
+  assert.equal(bridge.hubLabeled(terms, { main: "t1" }, null), terms);
+});
+
+test("#475 a message another channel's coordinator sent with hc send is no worker thread (desk threadList and the phone)", () => asCoordinator(() => {
+  const now = T0 + 10 * MIN;
+  const d = fixture({ "dev-a": rep("dev-a", T0, "start") });
+  const line = (ms, kind, text, pid) => JSON.stringify({ ts: iso(ms), kind, text, pid }) + "\n";
+  fs.writeFileSync(path.join(d, "po", "main.jsonl"), line(T0 + MIN, "me", '<hc from="t9 po-ch-other"># Request from another coordinator\n리뷰어 설정 칸을 추가해 주세요</hc>', "p1")
+    + line(T0 + MIN + 5000, "say", "다른 코디네이터의 요청을 이슈로 등록했습니다", "p1"));
+  const data = desk.collect(d), terms = [hub, term("dev-a", "idle"), { address: "t9", name: "po-ch-other", status: "working" }];
+  const r = bridge.phoneThreads("main", { data, terms, channels, now });
+  const all = [...r.open, ...r.idle, ...r.done];
+  assert.deepEqual(all.map((x) => x.lead), ["dev-a"]);
+  assert.ok(all.every((x) => !x.workers.includes("po-ch-other")));
+  const room = bridge.phoneRoom("main", { data, terms, channels, now });
+  assert.ok(room.raw.some((e) => e.who === "l:po-ch-other"), "the line itself stays in the channel's timeline");
+  const list = desk.threadList(room.roots, { working: new Set(["po-ch-other"]) }, "", now);
+  assert.ok([...list.open, ...list.idle, ...list.done].every((x) => x.lead !== "po-ch-other"));
+}));
+
+test("#475 the desk (main.js) keeps the same msgStatus and threadList as inbox.cjs", () => {
+  const src = (f) => fs.readFileSync(path.join(__dirname, "../../herdr/mods/inbox", f), "utf8");
+  const fn = (s, name) => { const i = s.indexOf(`function ${name}(`); return s.slice(i, s.indexOf("\n}\n", i)); };
+  for (const name of ["msgStatus", "threadList"]) assert.equal(fn(src("main.js"), name), fn(src("inbox.cjs"), name), name);
+});
+
+test("#475 review: a 완료 report wins over a working terminal; a finished worker is 해결됨; the worker's own error line does not stick to its thread", () => asCoordinator(() => {
+  const now = T0 + 5 * MIN;
+  const data = desk.collect(fixture({
+    "dev-a": rep("dev-a", T0, "start"),
+    "dev-b": rep("dev-b", T0, "start") + rep("dev-b", T0 + MIN, "done", { title: "[dev-b] 완료" }),
+    "dev-c": rep("dev-c", T0, "start") + rep("dev-c", T0 + MIN, "done", { title: "[dev-c] 완료" }),
+  }));
+  const terms = [hub, term("dev-a", "working"), term("dev-b", "working"), term("dev-c", "idle")];
+  const r = bridge.phoneThreads("main", { data, terms, channels, now });
+  assert.deepEqual(r.open.map((x) => [x.lead, x.status]), [["dev-a", "work"]]);
+  assert.deepEqual(r.done.map((x) => [x.lead, x.status]).sort(), [["dev-b", "done"], ["dev-c", "done"]]);
+  const roots = bridge.phoneRoom("main", { data, terms, channels, now }).roots;
+  const b = roots.find((t) => t.key === "lead:dev-b");
+  assert.equal(desk.msgStatus(b, { working: new Set(["dev-b"]), err: new Map([["dev-b", "API Error"]]) }), "done");
+}));
+
+test("#475 review: only a channel's coordinator is left out; a worker that reports only with hc send stays, whatever its name", () => asCoordinator(() => {
+  const now = T0 + 10 * MIN;
+  const d = fixture({});
+  const line = (ms, text, pid) => JSON.stringify({ ts: iso(ms), kind: "me", text, pid }) + "\n";
+  fs.writeFileSync(path.join(d, "po", "main.jsonl"), line(T0 + MIN, '<hc from="t9 po-ch-other">요청 하나</hc>', "p1")
+    + line(T0 + 2 * MIN, '<hc from="t8 coord-other-repo">요청 둘</hc>', "p2") + line(T0 + 3 * MIN, '<hc from="t7 helper-1">[helper-1] 완료\n브랜치: x</hc>', "p3"));
+  const chs = [...channels, { id: "ch-other", po: "ch-other", name: "Other Repo" }];
+  const r = bridge.phoneThreads("main", { data: desk.collect(d), terms: [hub], channels: chs, now });
+  assert.deepEqual([...r.open, ...r.idle, ...r.done].map((x) => x.lead), ["helper-1"]);
+  assert.deepEqual(["po-ch-other", "coord-other-repo", "coord-other-repo-2", "coord-ch-80fwk3qnf", "helper-1", "dev-1"].map(desk.isHubName), [true, true, true, true, false, false]);
+}));

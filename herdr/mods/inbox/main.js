@@ -538,7 +538,14 @@ function poListOf(terms) {
 // #226: a leader whose `channel` label (a live leader) or report line (`reportCh`, a leader that is not live) names a channel belongs to that channel's room (its PO, else the
 // channel id itself: a direct-mode room with no PO). The channels are set by the desk on every view (setChannelRooms).
 let CHANNEL_ROOMS = new Map(); // channel id -> room id
-const setChannelRooms = (channels) => { CHANNEL_ROOMS = new Map((channels ?? []).filter((c) => c?.id && !c.deleted).map((c) => [c.id, c.po || c.id])); };
+const setChannelRooms = (channels) => { CHANNEL_ROOMS = new Map((channels ?? []).filter((c) => c?.id && !c.deleted).map((c) => [c.id, c.po || c.id])); setHubNames(channels); };
+// #475 the terminal names a channel's coordinator gets: po-<id>, coord-<channel name or id> (mediatorName; "-N" when the name was taken).
+let HUB_NAMES = new Set();
+const setHubNames = (channels) => {
+  const slug = (v) => String(v ?? "").toLowerCase().replace(/[^a-z0-9_-]+/g, "-").replace(/^-+|-+$/g, "");
+  HUB_NAMES = new Set((channels ?? []).filter((c) => c?.id).flatMap((c) => [`po-${c.id}`, `po-${c.po || c.id}`, `coord-${slug(c.id)}`, `coord-${slug(c.name) || slug(c.id)}`.slice(0, 32).replace(/-+$/, "")]));
+};
+const isHubName = (n) => { const s = String(n ?? ""); return /^(?:po|coord)-ch-[a-z0-9]+(?:-\d+)?$/.test(s) || HUB_NAMES.has(s) || HUB_NAMES.has(s.replace(/-\d+$/, "")); };
 function leaderOwner(terms, leaderName, address, reportPo = "", reportCh = "") {
   const list = terms ?? [];
   const ix = DRAW.on ? termIdx(list) : null; // #255: called for every leader of every room on each draw
@@ -3865,6 +3872,7 @@ function msgStatus(th, live = {}) {
   const mine = th.mine === undefined ? (th.kind === "m" ? th.root : null) : th.mine;
   // a worker's 완료 report after the person's newest message, with nobody still on it
   if (th.head?.it?.kind === "done" && (!mine || (Number(th.head.ms) || 0) >= (Number(mine.ms) || 0))) return "done";
+  if (th.kind === "lead" && live?.working?.has?.(th.lead)) return "work"; // #475 a worker's own thread is in progress while it works, from its start
   if (th.answered ?? th.agentReplies > 0) return "";
   return mine?.status === "sent" ? "eyes" : "";
 }
@@ -3924,8 +3932,11 @@ function threadList(threads, live = {}, q = "", now = 0) {
   const lineOf = (e) => (e.it ? firstLine(e.it.body) || firstLine(String(e.it.title ?? "").replace(/^\s*\[[^\]]*\]\s*/, "")) : firstLine(e.text));
   const want = String(q ?? "").trim().toLowerCase();
   const groups = { open: [], idle: [], done: [] };
+  const own = new Set(), hcOnly = new Set();
+  for (const th of threads ?? []) for (const e of th.items) { const n = entryLeader(e); if (n) (e.hc ? hcOnly : own).add(n); }
+  const notWorker = (n) => hcOnly.has(n) && !own.has(n) && isHubName(n); // #475 another channel's coordinator (its <hc> lines)
   for (const th of threads ?? []) {
-    const workers = [...new Set([th.kind === "lead" ? th.lead : "", ...(th.holds ?? []), ...(th.repliers ?? []), ...th.items.map(entryLeader)].filter((n) => n && n !== "po"))];
+    const workers = [...new Set([th.kind === "lead" ? th.lead : "", ...(th.holds ?? []), ...(th.repliers ?? []), ...th.items.map(entryLeader)].filter((n) => n && n !== "po" && !notWorker(n)))];
     if (!workers.length) continue;
     const shown = th.items.filter((e) => !isAuto(e) && !(e.wait && String(e.key).startsWith("w|")));
     const last = [...shown].reverse().find((e) => entryLeader(e)) ?? shown[shown.length - 1]; // the worker's newest line says what it does
