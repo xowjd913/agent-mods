@@ -433,7 +433,7 @@ test("main.js: 페인 모드: 같은 메신저 화면, 자기 제목줄을 쓰�
   assert.match(src, /\.when\(this\.windowed, \(el\) => el\.child\(div\(\)\.id\("inbox-close"\)/);
   // 갱신·뱃지: 창과 페인은 5초(페인은 그려지는 동안만), Dock만 30초, 뱃지는 창만 건너뛴다
   assert.match(src, /refreshMs\(\) \{ return this\.windowed \|\| this\.paned \? WINDOW_REFRESH_MS : PANE_REFRESH_MS; \}/);
-  assert.match(src, /cx\.timer\.every\(this\.refreshMs\(\), \(cx\) => \{ if \(!this\.paned \|\| this\.drawing\(\)\) this\.load\(cx\); \}\)/);
+  assert.match(src, /cx\.timer\.every\(this\.refreshMs\(\), \(cx\) => \{ if \(!this\.paned \|\| this\.drawing\(\)\) this\.load\(cx\); this\.phoneWatchTick\(cx\); \}\)/);
   assert.match(src, /badge\(\) \{\s*if \(this\.windowed\) return;/);
   assert.match(src, /drawing\(\) \{ return !this\.drawnAt \|\| Date\.now\(\) - this\.drawnAt <= this\.refreshMs\(\) \* 2 \+ 2000; \}/);
   // 보낸 글·고른 방·안 읽은 시각은 모두 공유 상태라 Dock·페인·창이 같다
@@ -3660,4 +3660,33 @@ test("#366: <agent-message> 서브에이전트 결과 틀은 훅이 기록하지
   const out = I.parsePoLines(t);
   assert.deepEqual(out.map((x) => [x.me === true, x.text]), [[false, "reply"], [true, "hello"], [true, "hi"]]);
   assert.equal(out[2].from, "lead-a");
+});
+
+test("phoneWatchTick: 그려지지 않는 페인은 remote 폴더만 감시해 act.jsonl이 바뀌면 읽고, 다시 그려지면 감시를 놓는다", async () => {
+  const src = mainSrc();
+  const calls = { watch: [], cancel: 0 };
+  let resolve;
+  const mkWatch = (dir) => { calls.watch.push(dir); const p = new Promise((r) => { resolve = r; }); p.cancel = () => { calls.cancel++; resolve([]); }; return p; };
+  const g = mkGlobals({ watchFolder: mkWatch, phoneActTouched: I.phoneActTouched, Array });
+  const m = { ...runMethod(src, "  phoneWatchTick(cx) {", "  stopPhoneWatch() {", g), ...runMethod(src, "  stopPhoneWatch() {", "  // #171: the grey step line", g) };
+  const loads = [];
+  let drawing = false;
+  const self = { paned: true, phoneWatch: null, phoneWatchGen: 0, data: { dir: "/x/inbox/" }, drawing: () => drawing, load: () => loads.push(1) };
+  for (const k of Object.keys(m)) self[k] = m[k].bind(self);
+  const cx = { spawn: (f) => f({}) };
+  self.phoneWatchTick(cx);
+  self.phoneWatchTick(cx);
+  assert.deepEqual(calls.watch, ["/x/inbox/remote"], "한 번만 감시한다");
+  resolve(["/x/inbox/remote/seen.json"]); await tick();
+  assert.equal(loads.length, 0, "seen.json만 바뀌면 읽지 않는다");
+  resolve(["/x/inbox/remote/act.jsonl"]); await tick();
+  assert.equal(loads.length, 1);
+  drawing = true;
+  self.phoneWatchTick(cx); await tick();
+  assert.equal(calls.cancel, 1);
+  assert.equal(self.phoneWatch, null);
+  const n = calls.watch.length;
+  drawing = false; self.paned = false;
+  self.phoneWatchTick(cx);
+  assert.equal(calls.watch.length, n, "창·Dock 사본은 어차피 늘 읽으므로 감시하지 않는다");
 });
