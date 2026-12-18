@@ -2,7 +2,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import fs from "node:fs";
-import { spaceRows, spaceBadge, gitTail, parseAheadBehind, spaceColor, spaceStatus, localSpace, anySpace, spaceGroups, spaceMove, spaceDropSide, LOCAL_LABEL, SP_GIT_MS, AHEAD_BEHIND } from "../mods/inbox/spacelist.js";
+import { spaceRows, spaceBadge, gitTail, parseAheadBehind, spaceColor, spaceStatus, localSpace, anySpace, spaceGroups, spaceMove, spaceDropSide, LOCAL_LABEL, SP_GIT_MS, AHEAD_BEHIND, spaceCwd } from "../mods/inbox/spacelist.js";
 
 const S = (o) => ({ index: 1, name: "s", named: true, folder: "/r", machine: null, branch: "main", active: false, status: null, tabs: [], ...o });
 
@@ -153,4 +153,20 @@ test("#362 spaceFolder / spaceFolderPlan / spaceMade", async () => {
   const after = [...list, S({ id: "n2", folder: "/c" }), S({ id: "n1", folder: "/b" })];
   assert.equal(spaceMade(after, ["s1", "s2", "r"], "/b").id, "n1");
   assert.equal(spaceMade(list, ["s1", "s2", "r"], "/b"), null);
+});
+
+test("spaceCwd: 이름 없는 스페이스의 folder가 보이는 이름과 다르면 첫 터미널 폴더(이름이 가리키는 상위 폴더)를 쓴다", () => {
+  const G = "/Volumes/SSD/Git";
+  const sp = S({ id: "a", name: "MascozLauncher", named: false, folder: `${G}/Mascoz`, tabs: [{ id: "t2", index: 2 }, { id: "t1", index: 1 }] });
+  const panes = [{ tab: "t2", terminal: "x2", cwd: `${G}/Mascoz` }, { tab: "t1", terminal: "x1", cwd: `${G}/MascozLauncher/src` }];
+  assert.equal(spaceCwd(sp, panes), `${G}/MascozLauncher`);
+  assert.equal(spaceCwd(S({ name: "MascozPublisher", named: false, folder: "/Users/me", tabs: [{ id: "t", index: 1 }] }), [{ tab: "t", terminal: "y", cwd: `${G}/MascozPublisher` }], "/Users/me"), `${G}/MascozPublisher`);
+});
+test("spaceCwd: 이름과 folder가 맞거나, 사람이 붙인 이름이거나, 맞는 터미널이 없으면 folder 그대로", () => {
+  const panes = [{ tab: "t", terminal: "x", cwd: "/g/Other" }];
+  assert.equal(spaceCwd(S({ name: "Mascoz", named: false, folder: "/g/Mascoz/", tabs: [{ id: "t", index: 1 }] }), panes), "/g/Mascoz");
+  assert.equal(spaceCwd(S({ name: "Mascoz", named: true, folder: "/g/Launcher", tabs: [{ id: "t", index: 1 }] }), [{ tab: "t", terminal: "x", cwd: "/g/Mascoz" }]), "/g/Launcher");
+  assert.equal(spaceCwd(S({ name: "Launcher", named: false, folder: "/g/Mascoz", tabs: [{ id: "t", index: 1 }] }), panes), "/g/Mascoz");
+  assert.equal(spaceCwd(S({ name: "Launcher", named: false, folder: "/g/Mascoz", tabs: [{ id: "t", index: 1 }] }), [{ tab: "t", terminal: null, cwd: "/g/Launcher" }]), "/g/Mascoz");
+  assert.equal(spaceCwd(S({ name: "x", named: false, folder: "", tabs: [] }), null, "/Users/me"), "/Users/me");
 });

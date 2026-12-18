@@ -124,6 +124,28 @@ export function spaceFolder(folder, home = "") {
   const t = f.replace(/[\\/]+$/, "");
   return !t ? "/" : /^[A-Za-z]:$/.test(t) ? `${t}\\` : t;
 }
+// The folder a new coordinator or worker of space `sp` starts in. `folder` is only where Herdr opened the space, while an unnamed space shows
+// "where its first terminal is now": when the two disagree, the ancestor of a terminal's folder that the shown name names wins (what the person sees). Pure.
+export function spaceCwd(sp, panes, home = "") {
+  const f = spaceFolder(sp?.folder || home, home);
+  const name = String(sp?.name ?? "");
+  const base = (p) => String(p).split(/[\\/]/).filter(Boolean).pop() ?? "";
+  if (!sp || sp.named || !name || base(f) === name) return f;
+  const tabs = (Array.isArray(sp.tabs) ? sp.tabs : []).filter((t) => t && t.id != null).sort((a, b) => (Number(a.index) || 0) - (Number(b.index) || 0));
+  for (const t of tabs) {
+    for (const p of Array.isArray(panes) ? panes : []) {
+      if (!p || !p.terminal || String(p.tab) !== String(t.id)) continue;
+      let d = spaceFolder(p.cwd, home);
+      while (d && d !== "/" && !/^[A-Za-z]:\\$/.test(d)) {
+        if (base(d) === name) return d;
+        const up = d.replace(/[\\/][^\\/]*$/, "");
+        if (up === d) break;
+        d = up || "/";
+      }
+    }
+  }
+  return f;
+}
 // An agent works in the space (working, or waiting on the person mid-task): closing it would end that work.
 export const spaceBusy = (s) => s?.status === "working" || s?.status === "blocked";
 // What "폴더 바꾸기" of space `id` to `folder` does: {from (the space), folder, args (space.new's), busy} or {error} (a Korean reason). Pure.
