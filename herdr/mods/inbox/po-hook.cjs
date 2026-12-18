@@ -163,14 +163,31 @@ function workerStarted(t, id, line, I, get, now) {
   } catch { return null; }
 }
 
-// A worker's subagent start / stop becomes the ask / answer bubbles of the worker's thread (subchat.cjs). Only a worker under a hub: other terminals keep their subagent rows only.
-function subChat(env, id, payload, rec, I, get, now, S = require("./subchat.cjs")) {
+// A worker's subagent start / stop becomes the ask / answer bubbles of the worker's thread (subchat.cjs). A hub's (coordinator's) subagent named after a
+// worker's issue ("리뷰: #<issue> …", #474) goes to that worker's thread. Other terminals keep their subagent rows only.
+function subChat(env, id, payload, rec, I, get, now, S = require("./subchat.cjs"), live = liveNames) {
   try {
     I ??= require("./inbox.cjs");
     if (I.loadNames(env)) { I.setNames(null); return null; }
     const t = get(id);
-    if (!t || !I.isAgentName(t.name) || !t.parent) return null;
-    return S.record(I.inboxDir(), payload, { name: t.name, terminal: t.address || id }, rec, { now });
+    if (!t) return null;
+    if (I.isAgentName(t.name) && t.parent) return S.record(I.inboxDir(), payload, { name: t.name, terminal: t.address || id }, rec, { now });
+    const hub = I.isAgentName(t.name) || t.parent ? "" : I.poId(t);
+    if (!hub) return null;
+    const stop = payload?.hook_event_name === "SubagentStop";
+    const w = stop && rec.worker ? rec.worker : S.findWorker(I.inboxDir(), hub, rec.desc, { ref: stop ? String(payload.agent_id ?? "") : "", isAgent: I.isAgentName, live });
+    if (!w) return null;
+    if (!stop) require("./subagents.cjs").remember(env, payload.agent_id, w); // the stop goes to the thread the start went to
+    return S.record(I.inboxDir(), payload, w, rec, { now });
+  } catch { return null; }
+}
+
+// The names of the live terminals (`hc ls --json`), or null.
+function liveNames() {
+  try {
+    const o = JSON.parse(execFileSync("hc", ["ls", "--json"], { encoding: "utf8", timeout: WAIT_MS, stdio: ["ignore", "pipe", "ignore"], windowsHide: true, maxBuffer: 4 << 20 }));
+    const list = Array.isArray(o?.terminals) ? o.terminals : Array.isArray(o) ? o : [];
+    return new Set(list.filter((t) => t?.name && (t.state ?? "live") === "live").map((t) => t.name));
   } catch { return null; }
 }
 

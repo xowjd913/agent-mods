@@ -60,7 +60,8 @@ function parseRecord(text) {
     if (!o || typeof o !== "object") return null;
     const num = (n) => (Number.isFinite(n) && n >= 0 ? Math.floor(n) : 0);
     const meta = typeof o.meta === "string" && o.meta.endsWith(".meta.json") && o.meta.length <= 600 ? o.meta : "";
-    return { type: cleanType(o.type), desc: cleanDesc(o.desc), ...(meta ? { meta } : {}), state: o.state === "done" ? "done" : "running", started: num(o.started), ended: num(o.ended) };
+    const w = o.worker && SAFE.test(String(o.worker.name ?? "")) ? { worker: { name: o.worker.name, terminal: cleanType(o.worker.terminal) } } : {};
+    return { type: cleanType(o.type), desc: cleanDesc(o.desc), ...(meta ? { meta } : {}), ...w, state: o.state === "done" ? "done" : "running", started: num(o.started), ended: num(o.ended) };
   } catch { return null; }
 }
 // Is the record still worth showing at `now`?
@@ -125,12 +126,24 @@ function record(env, payload, now = Date.now()) {
       let old = null;
       try { old = parseRecord(fs.readFileSync(file, "utf8")); } catch {}
       if (!old) return null;
-      rec = { type: old.type || cleanType(payload.agent_type), desc: old.desc || readDesc(payload), ...(old.meta ? { meta: old.meta } : {}), state: "done", started: old.started, ended: now };
+      rec = { type: old.type || cleanType(payload.agent_type), desc: old.desc || readDesc(payload), ...(old.meta ? { meta: old.meta } : {}), ...(old.worker ? { worker: old.worker } : {}), state: "done", started: old.started, ended: now };
     }
     writeAtomic(file, rec);
     prune(termDir(dir, id), now);
     return rec;
   } catch { return null; }
+}
+
+// #474: the worker thread a hub's subagent was written to at its start, kept in its row so its stop goes to the same thread. -> true when written.
+function remember(env, agentId, worker) {
+  try {
+    const file = agentFile(inboxDir(env), String(env?.HC_TERMINAL_ID ?? "").trim(), agentId);
+    if (!file || !SAFE.test(String(worker?.name ?? ""))) return false;
+    const old = parseRecord(fs.readFileSync(file, "utf8"));
+    if (!old) return false;
+    writeAtomic(file, { ...old, worker: { name: worker.name, terminal: cleanType(worker.terminal) } });
+    return true;
+  } catch { return false; }
 }
 
 // The reader side: {<terminal id>: [{id, type, state, started, ended}]} of every record still fresh at `now`, newest start first.
@@ -141,11 +154,11 @@ function readAll(dir = inboxDir(), now = Date.now()) {
   try { ids = fs.readdirSync(path.join(dir, DIR)); } catch { return out; }
   for (const tid of ids) {
     if (!SAFE.test(tid)) continue;
-    const list = readTerminal(path.join(dir, DIR, tid)).filter((it) => fresh(it.rec, now)).map((it) => { const { meta, ...r } = it.rec; return { id: it.id, ...r, desc: r.desc || (r.state === "running" ? descAt(meta) : "") }; }); // #171: a running one whose description came late
+    const list = readTerminal(path.join(dir, DIR, tid)).filter((it) => fresh(it.rec, now)).map((it) => { const { meta, worker, ...r } = it.rec; return { id: it.id, ...r, desc: r.desc || (r.state === "running" ? descAt(meta) : "") }; }); // #171: a running one whose description came late
     list.sort((a, b) => b.started - a.started || (a.id < b.id ? -1 : 1));
     if (list.length) out[tid] = list.slice(0, MAX_PER_TERMINAL);
   }
   return out;
 }
 
-module.exports = { DIR, EVENTS, MAX_PER_TERMINAL, DONE_KEEP_MS, RUNNING_TTL_MS, inboxDir, termDir, agentFile, parseRecord, fresh, prune, record, readAll };
+module.exports = { DIR, EVENTS, MAX_PER_TERMINAL, DONE_KEEP_MS, RUNNING_TTL_MS, inboxDir, termDir, agentFile, parseRecord, fresh, prune, record, remember, readAll };
