@@ -87,3 +87,16 @@ test("#427 remoteActOp ch-stop needs a channel id and carries nothing else; a de
   fs.writeFileSync(path.join(dir, "remote", "act.jsonl"), JSON.stringify(op({ id: "s", kind: "ch-stop" })) + "\n");
   assert.deepEqual(I.readRemoteAct(dir).map((x) => x.kind), ["ch-stop"]);
 });
+
+test("phoneActTouched: a pane nobody draws loads only when act.jsonl (or the whole folder) moved", () => {
+  const r = "/u/.herdr-inbox/remote";
+  assert.equal(I.phoneActTouched([`${r}/act.jsonl`], r), true);
+  assert.equal(I.phoneActTouched([`${r}/seen.json`, `${r}/sent.jsonl`], r), false);
+  assert.equal(I.phoneActTouched([`${r}/`], r), true, "a batch holding the root means anything moved");
+  assert.equal(I.phoneActTouched([`${r}/react.jsonl`], `${r}/`), false);
+  assert.equal(I.phoneActTouched([], r), false);
+  assert.equal(I.phoneActTouched(null, r), false);
+  assert.match(MAIN, /function phoneActTouched\(/);
+  assert.match(MAIN, /this\.phoneWatchTick\(cx\)/);
+  assert.match(MAIN, /if \(phoneActTouched\(paths, remote\)\) this\.load\(cx\)/);
+});

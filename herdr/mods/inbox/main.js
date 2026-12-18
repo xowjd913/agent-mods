@@ -3075,6 +3075,11 @@ function remoteActPick(ops, mark, now, staleMs = 5 * 60 * 1000) {
   const fresh = list.filter((o) => o.ms > Number(mark));
   return { mark: fresh.length ? fresh[fresh.length - 1].ms : Number(mark), run: fresh.filter((o) => now - o.ms <= staleMs), stale: fresh.filter((o) => now - o.ms > staleMs) };
 }
+// (copy of inbox.cjs phoneActTouched) whether a watch batch on the remote folder touched act.jsonl. Pure.
+function phoneActTouched(paths, dir) {
+  const root = String(dir ?? "").replace(/[\\/]+$/, "");
+  return Array.isArray(paths) && paths.some((p) => { const s = String(p ?? "").replace(/[\\/]+$/, ""); return (root && s === root) || /(^|[\\/])act\.jsonl$/.test(s); });
+}
 // #251: who works on a message, by the name the "@" menu shows: the leader's Korean name (leaderName), soloWords("코디네이터") for the PO.
 const workWho = (actor, term, memo) => (actor === "po" ? soloWords("코디네이터") : String(actor ?? "").startsWith("l:") ? leaderName(String(actor).slice(2), term, memo) : "");
 // #251: the chip: "⚙️ <name> 작업 중", two names at most ("외 n명" for the rest), plain "⚙️ 작업 중" when no name is known. Pure.
@@ -4951,6 +4956,8 @@ export default class Inbox extends View {
     this.watch = null; // the pending watchFolder call on the inbox folder (null: not watching)
     this.watchGen = 0;
     this.debounced = false;
+    this.phoneWatch = null; // the watch on remote/ while this pane is not drawn (see phoneWatchTick)
+    this.phoneWatchGen = 0;
     this.again = false; // a load was asked for while one ran: run it again when that one ends
     this.sig = null; // statusSig of the terminals at the last status poll
     this.steps = new Map(); // #171: terminal address -> {msg, at, busy}: the current step (hc get status.msg) of the busy terminals
@@ -4962,7 +4969,7 @@ export default class Inbox extends View {
     cx.timer.every(DRAFT_TICK_MS, () => this.draftTick());
     // The Dock owns the slow refresh and (with any pane) the badge; the window and a pane are read on screen, so they refresh faster,
     // a pane only while it is being drawn (a pane in a tab nobody looks at does not poll).
-    cx.timer.every(this.refreshMs(), (cx) => { if (!this.paned || this.drawing()) this.load(cx); });
+    cx.timer.every(this.refreshMs(), (cx) => { if (!this.paned || this.drawing()) this.load(cx); this.phoneWatchTick(cx); });
     // The folder watch makes a new report or PO line appear at once; the timer above stays as the fallback (a watch that cannot start or
     // dies). The status poll makes the "···" bubbles, the blocked dots and the names follow the terminals within seconds.
     cx.timer.every(STATUS_POLL_MS, (cx) => this.pollStatus(cx));
@@ -6061,6 +6068,35 @@ export default class Inbox extends View {
   }
 
   refreshMs() { return this.windowed || this.paned ? WINDOW_REFRESH_MS : PANE_REFRESH_MS; }
+
+  // A pane is not drawn while the display is off, so it neither polls nor watches; a phone desk action (remote/act.jsonl) would then never run.
+  // Such a pane watches only the remote folder and loads when act.jsonl moves; once drawn again the inbox watch covers it.
+  phoneWatchTick(cx) {
+    if (!this.paned || this.drawing()) { this.stopPhoneWatch(); return; }
+    const dir = this.data?.dir;
+    if (this.phoneWatch || !dir || typeof dir !== "string") return;
+    const remote = `${dir.replace(/\/+$/, "")}/remote`;
+    const mine = ++this.phoneWatchGen;
+    cx.spawn(async (cx) => {
+      while (mine === this.phoneWatchGen) {
+        let w;
+        try { w = watchFolder(remote); } catch { break; }
+        this.phoneWatch = w;
+        let paths = [];
+        try { paths = await w; } catch { paths = []; }
+        if (mine !== this.phoneWatchGen) return;
+        if (!Array.isArray(paths) || !paths.length) break;
+        if (phoneActTouched(paths, remote)) this.load(cx);
+      }
+      if (mine === this.phoneWatchGen) this.phoneWatch = null;
+    });
+  }
+  stopPhoneWatch() {
+    this.phoneWatchGen++;
+    const w = this.phoneWatch;
+    this.phoneWatch = null;
+    try { w?.cancel(); } catch {}
+  }
 
   // #171: the grey step line under a working bubble: `hc get <address> --json` status.msg of the busy terminals only, cached per address (STEP_TTL_MS), a short
   // timeout, a failure leaves no line. An address that stops being busy is dropped at once, so an old step never stays under a finished row.

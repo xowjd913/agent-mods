@@ -10,7 +10,7 @@ import { pairSays, choicePressed, reactModel, workLabel, stepLine, subLine, unta
 import { initSched } from "./sched.js";
 
 // The build the phone runs: the same name as sw.js CACHE (a test keeps them equal), shown in the desktop sheet.
-const APP_VERSION = "herdr-remote-v77";
+const APP_VERSION = "herdr-remote-v78";
 
 // ---- small helpers ----------------------------------------------------------------------------------------------------------
 const $ = (id) => document.getElementById(id);
@@ -395,6 +395,7 @@ function markAllRead(D) {
 // ---- #324 desk actions from the phone: 채널 추가 / 편집 / 보관 / 삭제, 코디네이터 켜기 / 새로 시작, Claude 새로 시작, 원격 연결 켜기 ----------------------
 // Only the desk can run them: the bridge writes the request for the desk ({t:"act"}, answered {t:"actack"} with its id) and the desk's answer comes back
 // in {t:"deskact"}; this phone shows the answers to its own requests as a toast.
+const ACT_SLOW_MS = 30000;
 function deskAct(kind, fields, what) {
   if (!A.linked || !A.desk) { alert("데스크톱이 연결되어 있을 때 할 수 있습니다"); return; }
   const rid = `q${Date.now().toString(36)}${Math.random().toString(36).slice(2, 6)}`;
@@ -2734,7 +2735,10 @@ function onDesk(d, m) {
   }
   else if (m?.t === "actack") { // #324
     const what = d.actReq.get(m.rid); d.actReq.delete(m.rid);
-    if (m.ok && typeof m.id === "string") d.actWait.add(m.id); else if (d === A) toast(`⚠️ ${what ?? "요청"}: ${typeof m.msg === "string" ? m.msg.slice(0, 80) : "거부됨"}`);
+    if (m.ok && typeof m.id === "string") {
+      d.actWait.add(m.id);
+      if (d === A) setTimeout(() => { if (d.actWait.has(m.id)) toast(`⚠️ ${what ?? "요청"}: 데스크톱이 아직 실행하지 않았습니다. 데스크톱의 Herdr 앱을 확인하세요`); }, ACT_SLOW_MS);
+    } else if (d === A) toast(`⚠️ ${what ?? "요청"}: ${typeof m.msg === "string" ? m.msg.slice(0, 80) : "거부됨"}`);
   } else if (m?.t === "deskact") {
     const list = (Array.isArray(m.list) ? m.list : []).filter((x) => x && typeof x.id === "string" && typeof x.text === "string").map((x) => ({ id: x.id, text: x.text.slice(0, 200), bad: x.bad === true }));
     d.spaces = (Array.isArray(m.spaces) ? m.spaces : []).filter((x) => x && typeof x.id === "string").slice(0, 100).map((x) => ({ id: x.id, name: String(x.name ?? x.id).slice(0, 60), folder: typeof x.folder === "string" ? x.folder.slice(0, 1024) : "", busy: x.busy === true }));
