@@ -5106,7 +5106,7 @@ export default class Inbox extends View {
   // The usage panel (a click on the usage line): one card per Claude account with session (5h) and weekly (7d) bars and their reset times, and with the
   // opt-in detail (usage-status/usage-detail.cjs: plan, per-model weekly, extra usage, account) when it is on. Reads files only; the 켜기/끄기 button runs that script.
   openUsagePanel(c) {
-    this.usageP = { cards: null, on: null, busy: false, note: "" };
+    this.usageP = { cards: null, agents: [], on: null, busy: false, note: "" };
     this.loadUsagePanel(c);
     c.notify();
   }
@@ -5131,6 +5131,12 @@ export default class Inbox extends View {
       this.usageP.cards = cards;
       this.usageP.on = on;
       try { cx.notify(); } catch {}
+      // Codex accounts (their session files) and Antigravity (`agy usage --json`, only with the detail on): usage-status/agent-usage.cjs, one JSON line.
+      try {
+        const r = await exec("node", [`${appHome()}/mods/usage-status/agent-usage.cjs`, ...(on ? ["--agy"] : []), ...(force ? ["--force"] : [])], { timeout: 30000 });
+        const a = JSON.parse(r.stdout || "{}");
+        if (this.usageP && Array.isArray(a.cards)) { this.usageP.agents = a.cards; try { cx.notify(); } catch {} }
+      } catch {}
       const due = on ? cards.filter((cd) => force || !(Date.now() - (cd.d?.fetchedAt || 0) < USAGE_PANEL_FETCH_MS)) : [];
       if (!due.length) return;
       for (const cd of due) { try { await exec("node", [`${appHome()}/mods/usage-status/usage-detail.cjs`, "--fetch", "--dir", cd.dir], { timeout: 15000 }); } catch {} }
@@ -5194,6 +5200,23 @@ export default class Inbox extends View {
     if (p?.on && d.fetchedAt) body = body.child(div().text_size(fz(10)).text_color(t.dim).child(`상세 정보 ${usageLeft(now, d.fetchedAt) || "1분 미만"} 전 갱신`));
     return body;
   }
+  // A Codex or Antigravity card (agent-usage.cjs): its rows as bars, or the note when it has none; the age of the numbers (Codex: its last reply).
+  agentUsageCard(t, cd, now) {
+    const head = h_flex().gap(8).items_center()
+      .child(div().text_size(fz(13)).font_semibold().text_color(t.foreground).child(cd.label ? `${cd.title} · ${cd.label}` : cd.title))
+      .when(Boolean(cd.plan), (el) => el.child(div().flex_none().px(7).h(fz(18)).rounded(9).flex().items_center().bg(t.raised).border(1).border_color(t.border).text_size(fz(10.5)).text_color(t.muted).child(cd.plan)))
+      .when(cd.loggedIn === true && !cd.rows?.length, (el) => el.child(div().flex_none().text_size(fz(10.5)).text_color(t.dim).child("로그인됨")))
+      .when(Boolean(cd.selected), (el) => el.child(div().flex_none().text_size(fz(10.5)).text_color(t.dim).child("새 세션에 사용")));
+    let body = v_flex().id(`usage-card-${cd.key}`).flex_none().p(14).gap(12).rounded(10).border(1).border_color(t.border).bg(t.background).child(head);
+    body = (Array.isArray(cd.rows) ? cd.rows : []).reduce((el, r, i) => {
+      const warn = r.percent >= USAGE_WARN;
+      return el.child(this.usageBar(t, `usage-a-${cd.key}-${i}`, r.name, `${r.percent}% 사용됨`, r.percent, r.reset ? "그 뒤로 창이 재설정됐습니다" : usageResetText(r.resetsAt, now), warn ? t.blocked : t.working));
+    }, body);
+    if (cd.credits) body = body.child(h_flex().items_center().text_size(fz(11)).child(div().flex_1().text_color(t.dim).child("크레딧")).child(div().flex_none().text_color(t.muted).child(cd.credits)));
+    if (cd.note) body = body.child(div().text_size(fz(11.5)).text_color(cd.loggedIn === false ? t.blocked : t.dim).child(cd.note));
+    if (cd.at && cd.rows?.length) body = body.child(div().text_size(fz(10)).text_color(t.dim).child(`${cd.kind === "codex" ? "마지막 Codex 응답 기준" : "agy usage"} · ${usageLeft(now, cd.at) || "1분 미만"} 전`));
+    return body;
+  }
   usagePanel(t) {
     const p = this.usageP, now = Date.now();
     const close = (c) => { this.usageP = null; c.notify(); };
@@ -5204,11 +5227,11 @@ export default class Inbox extends View {
         .child(icon("usage-reload", "↻", "다시 읽기", (c) => this.loadUsagePanel(c, true)))
         .child(icon("usage-close", "✕", "닫기", close)))
       .child(p.cards === null ? div().text_size(fz(11.5)).text_color(t.dim).child("읽는 중…")
-        : v_flex().id("usage-cards").flex_1().min_h(0).gap(10).overflow_y_scrollbar().children(p.cards.map((cd) => this.usageCard(t, cd, now))))
+        : v_flex().id("usage-cards").flex_1().min_h(0).gap(10).overflow_y_scrollbar().children([...p.cards.map((cd) => this.usageCard(t, cd, now)), ...(p.agents ?? []).map((cd) => this.agentUsageCard(t, cd, now))]))
       .child(h_flex().flex_none().gap(8).items_center()
         .child(div().flex_1().min_w(0).text_size(fz(10.5)).text_color(t.dim).child(p.on
-          ? "상세 조회 켜짐: 기록기가 Claude Code 로그인 토큰으로 Anthropic 사용량 API를 5분마다 읽습니다."
-          : "모델별·추가 사용량·플랜은 상세 조회를 켜면 보입니다(Claude Code 로그인 토큰으로 Anthropic 사용량 API를 5분마다 읽음)."))
+          ? "상세 조회 켜짐: 기록기가 Claude Code 로그인 토큰으로 Anthropic 사용량 API를, 패널이 agy usage를 5분마다 읽습니다. Codex는 세션 기록만 읽습니다."
+          : "Claude 모델별·추가 사용량·플랜과 Antigravity 한도는 상세 조회를 켜면 보입니다(Claude Code 로그인 토큰으로 Anthropic 사용량 API, agy usage를 5분마다 읽음)."))
         .when(p.on !== null, (el) => el.child(this.button(t, "usage-detail-toggle", p.busy ? "바꾸는 중…" : p.on ? "끄기" : "켜기", (c) => this.setUsageDetail(!p.on, c), { primary: !p.on }))))
       .when(Boolean(p.note), (el) => el.child(div().flex_none().text_size(fz(11)).text_color(t.blocked).child(p.note)));
     return h_flex().id("usage-panel-layer").absolute().top(0).left(0).right(0).bottom(0).items_center().justify_center().p(14).bg(t.chrome + "99")
