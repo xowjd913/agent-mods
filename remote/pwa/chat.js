@@ -68,6 +68,20 @@ export function answerParse(tpl, body) {
   if (!v.text || !v.agent || !v.kind) return null;
   return { kind: v.kind, agent: v.agent, text: rest ? `${v.text}\n${rest}` : v.text, link: v.link ?? "" };
 }
+// #483 a hub `me` line that is the desk's answer line (also inside a <pasted_content> wrapper, and behind a thread context line): the person's words only.
+// -> { agent, kind, body } with the wrapper gone and any context line kept (thread placing reads it), or null (an ordinary line)
+export function relayLine(tpl, body) {
+  const s = unwrapTags(body), c = poCtx(s), a = answerParse(tpl, c ? c.text : s);
+  return a ? { agent: a.agent, kind: a.kind, body: c ? s.slice(0, s.length - c.text.length) + a.text : a.text } : null;
+}
+// #368 #483 does the person's own bubble for `name` (a phone send in `mine` {key:"ag:<name>", at, text}, a desk send in `deskmine` {to, ms, text}) already carry this
+// answer text (an attachment line aside)? `at`: when the hub wrote it; the bubble may be up to 60 s after it or 11 min before it.
+export function ownAnswerIn(mine, deskmine, name, text, at) {
+  const t = foldWs(stripAttach(text)), near = (ms) => at >= ms - 60e3 && at - ms <= 11 * 60e3, same = (x) => foldWs(stripAttach(x ?? "")) === t;
+  return (mine ?? []).some((m) => m.key === `ag:${name}` && near(m.at) && same(m.text)) || (deskmine ?? []).some((x) => x.to === name && near(x.ms) && same(x.text));
+}
+// the hub's copy of an answer's relay line (r.relay, set by the phone) when that answer already shows as the person's own bubble
+export const relayDupIn = (r, mine, deskmine) => r.kind === "me" && !r.hc && Boolean(r.relay) && ownAnswerIn(mine, deskmine, r.relay, r.body, r.at);
 // Does a context line's quote stand for this bubble? The whole text, or its first 160 characters and "…".
 export function quoteFits(quote, body) {
   const q = foldWs(quote), k = foldWs(body);
@@ -826,6 +840,17 @@ export const threadDoneShown = (done, more = false, q = "") => (more || String(q
 // #471 the 유휴 and 해결됨 folds: what the person chose (true/false), else open when no thread is in progress, so the list does not look empty.
 export const threadFolds = (openN, idle = null, done = null) => ({ idle: idle ?? openN === 0, done: done ?? openN === 0 });
 // The thread button's text, like the desk's channel header: the open count after it when there is one.
+// #485 what the channel's 스레드 button tells at a glance (replaces the leader chip strip): how many threads are in progress, who works now (at most `max`
+// distinct workers, `more` = the rest) and the unread total of all the channel's threads. `data` = {open, idle, done} rows; `working(name)` tells who works now
+// (a thread in progress shows all its working workers; with none of them working it shows its lead).
+export const threadsSummary = (data, max = 3, working = null) => {
+  const open = data?.open ?? [], workers = [...new Set(open.filter((r) => r.status === "work").flatMap((r) => {
+    const now = typeof working === "function" ? (r.workers ?? []).filter(working) : r.workers ?? [];
+    return now.length ? now : [r.lead];
+  }))];
+  const unread = [...open, ...(data?.idle ?? []), ...(data?.done ?? [])].reduce((n, r) => n + (Number(r.unread) || 0), 0);
+  return { open: open.length, working: workers.slice(0, max), more: Math.max(0, workers.length - max), unread };
+};
 export const threadsBtnText = (open) => `🧵 스레드${open > 0 ? ` ${open}` : ""}`;
 // The desk's split (#219): leaders that wait on the person or are live (`live(L)`) stay first; the others with a last line are finished, newest
 // first, at most PAST_MAX. #466: no fold for them any more: flatLeaders lists the finished ones (past: true) right after the live ones.
