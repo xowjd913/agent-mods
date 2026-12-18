@@ -101,6 +101,7 @@ const C = require("./coordinator.cjs");
 function run(env = process.env, payload = readPayload(), I = null, get = terminalLabels, now = Date.now(), spawnWorker = startWorker, claim = C.claimCoordinator) {
   const id = String(env.HC_TERMINAL_ID ?? "").trim();
   if (!id) return null;
+  try { if (require("./headless.cjs").isHeadless(env, payload)) return null; } catch {}
   // Subagent events (#160): before anything heavy (inbox.cjs is not even loaded), and outside the PO gate: a leader or a worker runs subagents too.
   if (payload?.hook_event_name === "SubagentStart" || payload?.hook_event_name === "SubagentStop") {
     const rec = require("./subagents.cjs").record(env, payload, now);
