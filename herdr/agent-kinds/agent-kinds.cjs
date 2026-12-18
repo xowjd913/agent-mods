@@ -11,13 +11,7 @@ const str = (v) => (typeof v === "string" ? v : "");
 
 // Things to check on the user's Mac (hc 0.1.x, codex, agy). Keep docs/multi-agent.md in step.
 const ASSUMED = Object.freeze([
-  { key: "hcAgent.codex", what: "hc ls의 agent 값이 Codex 터미널에서 \"codex\"", where: "agent-kinds.cjs KINDS.codex.hcAgents" },
-  { key: "subTurn.codex", what: "Codex 서브에이전트 스레드의 UserPromptSubmit·Stop은 agent_id를 실어 오므로, 그런 것은 버려도 부모 세션의 턴은 빠지지 않음", where: "inbox/agent-hook.cjs toPayload" },
   { key: "hcSend.codex", what: "hc send 글이 Codex 입력칸에도 <hc from=...> 껍질로 들어감", where: "inbox/coordinator.cjs hcFrom" },
-  { key: "slash.codex", what: "Codex에서 hc keys로 친 `$coordinator resume`이 스킬을 부름", where: "agent-kinds.cjs KINDS.codex.coordinatorLine" },
-  { key: "exit.codex", what: "Codex는 /quit으로 끝남", where: "agent-kinds.cjs KINDS.codex.exitLine" },
-  { key: "perm.codex", what: "Codex 자동 승인 플래그 --approve-for-me (예약 모드가 쓰던 값)", where: "agent-kinds.cjs KINDS.codex.permArgs" },
-  { key: "hookOn.codex", what: "Codex가 hooks.json 훅을 다른 설정 없이 돌림(/hooks 신뢰 한 번이면 됨)", where: "install.cjs hookSettings(--agent codex)" },
   { key: "stop.antigravity", what: "Stop은 턴마다 fullyIdle true로 한 번 오고, 배경 작업이 남으면 fullyIdle false로 먼저 온 뒤 다시 옴", where: "agent-kinds.cjs normalizeAntigravity" },
   { key: "login.antigravityUrl", what: "agy login --no-browser가 로그인 주소(https://...)를 터미널에 찍고, 코드를 붙여 넣은 뒤 종료 코드 0으로 끝남", where: "agent-account.cjs loginStatus" },
   { key: "login.codexKeyring", what: "키링(keyring·auto) 저장은 CODEX_HOME마다 따로가 아닐 수 있어, 계정 폴더 config.toml에 cli_auth_credentials_store = \"file\"을 넣으면 계정마다 auth.json으로 나뉨", where: "agent-account.cjs withFileStore" },
@@ -47,7 +41,7 @@ const KINDS = {
   },
   codex: {
     id: "codex", label: "Codex", bin: "codex", binRe: /(^|[\\/])codex(\.exe|\.js)?$/i,
-    hcAgents: ["codex"], assumed: ["hcAgent.codex"],
+    hcAgents: ["codex"],
     models: [], efforts: ["low", "medium", "high", "xhigh"], // models come from ~/.codex/models_cache.json (codexModels)
     defaultModel: "", defaultEffort: "medium",
     permModes: ["default", "auto"], autoPerm: "auto",

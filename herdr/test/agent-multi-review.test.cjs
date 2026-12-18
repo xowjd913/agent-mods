@@ -131,7 +131,6 @@ test("agent-hook: a Codex Stop / UserPromptSubmit carrying agent_id (a subagent 
   assert.equal(AH.toPayload("codex", { hook_event_name: "Stop", last_assistant_message: "x" }).hook_event_name, "Stop");
   assert.equal(AH.toPayload("codex", { hook_event_name: "SubagentStart", agent_id: "a1" }).hook_event_name, "SubagentStart");
   assert.equal(AH.toPayload("claude", { hook_event_name: "Stop", agent_id: "a1" }).agent_id, "a1", "Claude payloads go through as they are");
-  assert.ok(K.ASSUMED.some((a) => a.key === "subTurn.codex"));
 });
 
 // ---- 7, 8) Codex account config.toml

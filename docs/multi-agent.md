@@ -62,7 +62,7 @@ Codex는 직접 넣은 훅을 사람이 한 번 신뢰해야 돌립니다. 훅�
 - 도구는 `auth.json`을 읽지 않고(있는지만 봅니다) 키체인도 건드리지 않습니다. Codex는 그래서 같은 계정 중복 검사를 하지 않습니다.
 - Antigravity는 설정 폴더를 바꾸는 변수가 없어 세션마다 다른 계정을 줄 수 없습니다. 계정을 바꾸면 이미 열린 Antigravity 세션도 새 계정을 씁니다. API 키(`GEMINI_API_KEY`, 설정의 `modelProvider: gemini`)나 ADC(`AGY_ADC_AUTH=true`)를 쓰면 상태 줄에 그 방법이 나옵니다.
 
-## 실측 결과(2026-12-18, hc 0.1.x·agy 1.6.0·codex-cli 0.166.0)
+## 실측 결과(hc 0.1.x·agy 1.6.0·codex-cli 0.166.0, 2026-12-18)
 
 - 훅 프로세스는 `HC_TERMINAL_ID`를 그대로 받습니다(Codex·Antigravity 둘 다).
 - Antigravity: hc ls의 agent 값은 `antigravity`, hooks.json 훅은 신뢰 확인 없이 돕니다. 다른 hc 터미널(에이전트)이 보낸 글은 `<hc from="t…">…</hc>` 한 줄로 들어옵니다. `/coordinator`는 `~/.agents/skills/coordinator`를 부릅니다.
@@ -70,19 +70,16 @@ Codex는 직접 넣은 훅을 사람이 한 번 신뢰해야 돌립니다. 훅�
 - `agy models`는 머리줄 `Fetching available models...` 뒤에 `<id>\t<표시 이름>`을 찍습니다. `--model`은 둘 다 받고, 훅의 `modelName`은 id입니다. `--effort`는 low·medium·high·xhigh·max입니다.
 - `--mode auto`(이제 agy 기본값)도 다른 터미널을 건드리는 명령(`hc send` 등)은 사람에게 묻습니다. 예약 실행이 그런 명령에서 멈출 수 있습니다.
 - `codex login status`: 로그인돼 있으면 종료 코드 0(`Logged in using ChatGPT`), 아니면 1(`Not logged in`). 토큰이 만료돼 실제 실행이 실패해도 0입니다.
+- Codex: hc ls의 agent 값은 `codex`. 서브에이전트는 SubagentStart·SubagentStop만 부르고(자기 UserPromptSubmit·Stop은 없음) SubagentStop에 `last_assistant_message`(서브에이전트 답)와 `agent_transcript_path`가 옵니다. SubagentStart에는 기록 경로가 없습니다.
+- Codex: hooks.json 훅은 처음 켤 때 "Hooks need review" 화면에서 신뢰해야 돕니다(바뀔 때마다 다시). `$coordinator resume`처럼 뒤에 글이 있으면 한 번에 스킬이 돌고, `$coordinator`만 보내면 자동완성이 엔터를 먹어 엔터가 한 번 더 필요합니다. `/quit`으로 끝납니다.
+- Codex `--approve-for-me`는 workspace-write 샌드박스라 `hc send`(core start lock)와 gh 키체인 읽기가 막힙니다. Codex 워커의 hc 보고·gh 작업이 이 때문에 실패할 수 있습니다.
 - Claude 서브에이전트 기록(`<세션 기록>/subagents/agent-<id>.jsonl`)은 SubagentStart 뒤 0.25초 안에 생겼습니다. 말풍선 채우기 대기 10초는 넉넉합니다.
 
 ## 실측 필요(추정값)
 
 아직 실제 맥에서 재 보지 않은 값입니다. `agent-kinds.cjs`의 `ASSUMED`와 같은 목록입니다. 확인하면 값을 고치고 이 줄을 지웁니다.
 
-- `hcAgent.codex`: hc ls의 agent 값이 Codex 터미널에서 "codex" (agent-kinds.cjs KINDS.codex.hcAgents)
-- `subTurn.codex`: Codex 서브에이전트 스레드의 UserPromptSubmit·Stop은 agent_id를 실어 오므로, 그런 것은 버려도 부모 세션의 턴은 빠지지 않음 (inbox/agent-hook.cjs toPayload)
 - `hcSend.codex`: hc send 글이 Codex 입력칸에도 `<hc from=...>` 껍질로 들어감 (inbox/coordinator.cjs hcFrom)
-- `slash.codex`: Codex에서 hc keys로 친 `$coordinator resume`이 스킬을 부름 (agent-kinds.cjs KINDS.codex.coordinatorLine)
-- `exit.codex`: Codex는 /quit으로 끝남 (agent-kinds.cjs KINDS.codex.exitLine)
-- `perm.codex`: Codex 자동 승인 플래그 --approve-for-me (예약 모드가 쓰던 값) (agent-kinds.cjs KINDS.codex.permArgs)
-- `hookOn.codex`: Codex가 hooks.json 훅을 다른 설정 없이 돌림(/hooks 신뢰 한 번이면 됨) (install.cjs hookSettings, --agent codex)
 - `stop.antigravity`: Stop은 턴마다 fullyIdle true로 한 번 오고, 배경 작업이 남으면 fullyIdle false로 먼저 온 뒤 다시 옴 (agent-kinds.cjs normalizeAntigravity)
 - `login.antigravityUrl`: agy login --no-browser가 로그인 주소(https://...)를 터미널에 찍고, 코드를 붙여 넣은 뒤 종료 코드 0으로 끝남 (agent-account.cjs loginStatus)
 - `login.codexKeyring`: 키링(keyring·auto) 저장은 CODEX_HOME마다 따로가 아닐 수 있어, 계정 폴더 config.toml에 `cli_auth_credentials_store = "file"`을 넣으면 계정마다 auth.json으로 나뉨 (agent-account.cjs withFileStore)
