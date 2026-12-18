@@ -78,4 +78,6 @@ test("인박스 패널 배선: 패널이 agent-usage.cjs를 읽고 Codex·Antigr
   assert.match(MAIN, /p\.cards\.map\(\(cd\) => this\.usageCard\(t, cd, now\)\), \.\.\.\(p\.agents \?\? \[\]\)\.map\(\(cd\) => this\.agentUsageCard\(t, cd, now\)\)/);
   assert.match(MAIN, /id\("usage-cards"\)[^\n]*overflow_y_scrollbar\(\)\.when\(Boolean\(this\.usageScroll\), \(el\) => el\.track_scroll\(this\.usageScroll\)\)/, "the card list keeps its scroll across redraws");
   assert.match(MAIN, /this\.usageScroll = ScrollHandle\.new\(\)/);
+  assert.match(MAIN, /id\("usage-cards"\)\.flex_1\(\)\.min_h\(0\)\.max_h\(fz\(USAGE_CARDS_MAX_H\)\)/, "the list has a height of its own, so its content can be taller than it");
+  assert.match(MAIN, /id\("usage-panel-layer"\)\.on_scroll_wheel\(\(_e, c\) => \{ try \{ c\.stop_propagation\(\); \} catch \{\} \}\)/, "the chat list behind does not scroll");
 });
