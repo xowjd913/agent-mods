@@ -3,6 +3,10 @@
 "use strict";
 const test = require("node:test");
 const assert = require("node:assert/strict");
+const AK = require("../agent-kinds/agent-kinds.cjs");
+const CODEX_AUTO = () => process.platform === "win32" ? [] : ["--add-dir", AK.hcStateDir(), "-c", "sandbox_workspace_write.network_access=true"];
+const AGY_SET = () => ["--settings", AK.agySessionSettings()];
+const sh = (a) => `'${String(a).replace(/'/g, `'\\''`)}'`;
 const fs = require("fs");
 const os = require("os");
 const path = require("path");
@@ -78,9 +82,9 @@ test("launch: 역할의 argv·종료 줄·시작 줄, Remote Control 플래그�
   assert.match(l.line, /^env 'CLAUDE_CONFIG_DIR=\/h\/\.claude-accounts\/w' claude .* '--remote-control' '코디네이터 · a'$/);
   C.write(dir, { coordinator: { program: "codex", model: "gpt-5", effort: "high", perm: "auto" } });
   l = C.launch("coordinator", { accountDir: "/h/.claude-accounts/w", remote: "x" }, dir);
-  assert.deepEqual(l.argv, ["codex", "-m", "gpt-5", "-c", "model_reasoning_effort=high", "--approve-for-me"]);
+  assert.deepEqual(l.argv, ["codex", "-m", "gpt-5", "-c", "model_reasoning_effort=high", "--approve-for-me", ...CODEX_AUTO()]);
   assert.equal(l.remoteFlag, null);
-  assert.equal(l.line, "codex '-m' 'gpt-5' '-c' 'model_reasoning_effort=high' '--approve-for-me'");
+  assert.equal(l.line, `codex '-m' 'gpt-5' '-c' 'model_reasoning_effort=high' '--approve-for-me'${CODEX_AUTO().map((a) => ` ${sh(a)}`).join("")}`);
   assert.equal(l.coordinatorLine, "$coordinator");
   assert.equal(l.exitLine, "/quit");
   assert.equal(l.caps.usage, false);

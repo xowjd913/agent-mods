@@ -3,6 +3,10 @@
 "use strict";
 const test = require("node:test");
 const assert = require("node:assert/strict");
+const AK = require("../agent-kinds/agent-kinds.cjs");
+const CODEX_AUTO = () => process.platform === "win32" ? [] : ["--add-dir", AK.hcStateDir(), "-c", "sandbox_workspace_write.network_access=true"];
+const AGY_SET = () => ["--settings", AK.agySessionSettings()];
+const sh = (a) => `'${String(a).replace(/'/g, `'\\''`)}'`;
 const fs = require("node:fs");
 const os = require("node:os");
 const path = require("node:path");
@@ -25,8 +29,8 @@ test("relaunchLine: CLI마다 그 바이너리로, 원격 이름은 Claude만, �
   assert.equal(U.relaunchLine({ cwd: "/w/a", argv: ["node", "/x/agy", "--mode", "plan"] }), "cd '/w/a' && agy '--mode' 'plan'");
   assert.equal(U.relaunchLine({ cwd: "/w/a", argv: ["codex"] }), "cd '/w/a' && codex");
   // 플래그를 못 읽으면 agent-cli.json의 코디네이터 값, 그것도 없으면 Claude 기본
-  assert.equal(U.relaunchLine({ cwd: "/w/a", argv: null, choice: { program: "codex", model: "", effort: "high", perm: "auto" } }), "cd '/w/a' && codex '-c' 'model_reasoning_effort=high' '--approve-for-me'");
-  assert.equal(U.relaunchLine({ cwd: "/w/a", argv: null, choice: { program: "antigravity", model: "Gemini 3.7 Flash (Low)", effort: "low", perm: "" } }), "cd '/w/a' && agy '--model' 'Gemini 3.7 Flash (Low)' '--effort' 'low'");
+  assert.equal(U.relaunchLine({ cwd: "/w/a", argv: null, choice: { program: "codex", model: "", effort: "high", perm: "auto" } }), `cd '/w/a' && codex '-c' 'model_reasoning_effort=high' '--approve-for-me'${CODEX_AUTO().map((a) => ` ${sh(a)}`).join("")}`);
+  assert.equal(U.relaunchLine({ cwd: "/w/a", argv: null, choice: { program: "antigravity", model: "Gemini 3.7 Flash (Low)", effort: "low", perm: "" } }), `cd '/w/a' && agy '--model' 'Gemini 3.7 Flash (Low)' '--effort' 'low' ${AGY_SET().map(sh).join(" ")}`);
   assert.equal(U.relaunchLine({ cwd: "/w/a", argv: null, choice: { program: "claude", model: "opus", effort: "high", perm: "" }, acctDir: "/h/.claude-accounts/w" }), "cd '/w/a' && CLAUDE_CONFIG_DIR='/h/.claude-accounts/w' claude '--model' 'opus' '--effort' 'high' '--remote-control' '코디네이터 · a'");
   assert.equal(U.relaunchLine({ cwd: "/w/a", argv: null }), "cd '/w/a' && claude '--model' 'claude-sonnet-5-5' '--effort' 'medium' '--remote-control' '코디네이터 · a'");
   assert.equal(U.resumeLine("codex"), "$coordinator resume");

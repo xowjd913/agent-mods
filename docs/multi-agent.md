@@ -68,11 +68,11 @@ Codex는 직접 넣은 훅을 사람이 한 번 신뢰해야 돌립니다. 훅�
 - Antigravity: hc ls의 agent 값은 `antigravity`, hooks.json 훅은 신뢰 확인 없이 돕니다. 다른 hc 터미널(에이전트)이 보낸 글은 `<hc from="t…">…</hc>` 한 줄로 들어옵니다. `/coordinator`는 `~/.agents/skills/coordinator`를 부릅니다.
 - Antigravity 훅: `invocationNum`은 턴마다 0부터 다시 셉니다. 서브에이전트는 `conversationId`가 다르고 `rootConversationId`가 부모입니다. Stop은 턴마다 한 번, `fullyIdle: true`로 왔습니다(배경 작업이 남은 경우는 아직 못 봄). 기록은 `brain/<id>/.system_generated/logs/transcript_full.jsonl`이고 답 줄은 `{"type":"PLANNER_RESPONSE","source":"MODEL","content":"…"}`입니다.
 - `agy models`는 머리줄 `Fetching available models...` 뒤에 `<id>\t<표시 이름>`을 찍습니다. `--model`은 둘 다 받고, 훅의 `modelName`은 id입니다. `--effort`는 low·medium·high·xhigh·max입니다.
-- `--mode auto`(이제 agy 기본값)도 다른 터미널을 건드리는 명령(`hc send` 등)은 사람에게 묻습니다. 예약 실행이 그런 명령에서 멈출 수 있습니다.
+- `--mode auto`(이제 agy 기본값)도 다른 터미널을 건드리는 명령(`hc send` 등)은 사람에게 묻습니다. 그래서 도구가 Antigravity를 띄울 때(`plan` 모드 말고) `--settings`로 보고 줄 `hc send -- <주소> "$(cat <파일>)"` 하나만 묻지 않게 하는 규칙(`AGY_REPORT_RULE`)을 그 세션에만 넣습니다. `--settings`는 settings.json 키를 바꾸므로 사람의 `permissions`(allow·deny·ask)를 읽어 그대로 싣고 규칙만 더합니다. 2026-12-18 실측: 규칙이 있으면 묻지 않고 보고가 갔습니다(샌드박스 안 첫 시도는 실패하고 샌드박스 밖에서 다시 돌림).
 - `codex login status`: 로그인돼 있으면 종료 코드 0(`Logged in using ChatGPT`), 아니면 1(`Not logged in`). 토큰이 만료돼 실제 실행이 실패해도 0입니다.
 - Codex: hc ls의 agent 값은 `codex`. 서브에이전트는 SubagentStart·SubagentStop만 부르고(자기 UserPromptSubmit·Stop은 없음) SubagentStop에 `last_assistant_message`(서브에이전트 답)와 `agent_transcript_path`가 옵니다. SubagentStart에는 기록 경로가 없습니다.
 - Codex: hooks.json 훅은 처음 켤 때 "Hooks need review" 화면에서 신뢰해야 돕니다(바뀔 때마다 다시). `$coordinator resume`처럼 뒤에 글이 있으면 한 번에 스킬이 돌고, `$coordinator`만 보내면 자동완성이 엔터를 먹어 엔터가 한 번 더 필요합니다. `/quit`으로 끝납니다.
-- Codex `--approve-for-me`는 workspace-write 샌드박스라 `hc send`(core start lock)와 gh 키체인 읽기가 막힙니다. Codex 워커의 hc 보고·gh 작업이 이 때문에 실패할 수 있습니다.
+- Codex `--approve-for-me`는 workspace-write 샌드박스라 `hc send`(core start lock, 소켓)와 gh(네트워크)가 막힙니다. 그래서 도구가 Codex를 `auto`로 띄울 때 `--add-dir <hc 상태 폴더>`(`$XDG_STATE_HOME` 또는 `~/.local/state`의 `herdr-core`)와 `-c sandbox_workspace_write.network_access=true`를 함께 넣습니다(Windows 제외). 2026-12-18 실측: 둘을 넣으면 `hc send`와 `gh api`가 됐고, 하나만 넣으면 안 됐습니다. `-c`가 있으면 Codex가 "shared background server 없이 돈다"는 경고를 한 번 보여 주지만 훅과 서브에이전트는 그대로 돕니다.
 - Claude 서브에이전트 기록(`<세션 기록>/subagents/agent-<id>.jsonl`)은 SubagentStart 뒤 0.25초 안에 생겼습니다. 말풍선 채우기 대기 10초는 넉넉합니다.
 
 ## 실측 필요(추정값)

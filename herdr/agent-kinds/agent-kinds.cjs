@@ -4,10 +4,28 @@
 // Values that were not measured on a real machine yet are marked `assumed: true` and listed in ASSUMED (docs/multi-agent.md shows the same list).
 "use strict";
 const os = require("os");
+const fs = require("fs");
 const path = require("path");
 
 const shq = (s) => `'${String(s).replace(/'/g, `'\\''`)}'`;
 const str = (v) => (typeof v === "string" ? v : "");
+
+// Workers report with `hc send -- <coordinator> "$(cat <file>)"`: Codex workspace-write cannot reach hc's state dir or the network (gh), agy auto asks first.
+const hcStateDir = (env = process.env) => path.join(env.XDG_STATE_HOME || path.join(env.HOME || os.homedir(), ".local", "state"), "herdr-core");
+const codexAutoArgs = (env = process.env) =>
+  process.platform === "win32" ? [] : ["--add-dir", hcStateDir(env), "-c", "sandbox_workspace_write.network_access=true"];
+// agy matches a line with $(...) only against a regex rule over the whole line.
+const AGY_REPORT_RULE = 'command(regex:(?:(?:F|R|FILE|REPORT|REPORT_FILE)="?[A-Za-z0-9_./-]+"?(?:;\\s*|\\s*\\n\\s*|\\s+&&\\s+))?hc send -- [A-Za-z0-9_/-]+ "\\$\\(cat ("\\$[A-Za-z_][A-Za-z0-9_]*"|\\$[A-Za-z_][A-Za-z0-9_]*|[A-Za-z0-9_./-]+)\\)")';
+// --settings replaces settings.json keys for the session, so the person's own permissions are carried over with the report rule added.
+function agySessionSettings(env = process.env) {
+  let perms = {};
+  try {
+    const j = JSON.parse(fs.readFileSync(path.join(env.HOME || os.homedir(), ".gemini", "antigravity-cli", "settings.json"), "utf8"));
+    if (j && typeof j.permissions === "object" && !Array.isArray(j.permissions)) perms = j.permissions;
+  } catch {}
+  const allow = Array.isArray(perms.allow) ? perms.allow.filter((r) => typeof r === "string") : [];
+  return JSON.stringify({ permissions: { ...perms, allow: allow.includes(AGY_REPORT_RULE) ? allow : [...allow, AGY_REPORT_RULE] } });
+}
 
 // Things to check on the user's Mac (hc 0.1.x, codex, agy). Keep docs/multi-agent.md in step.
 const ASSUMED = Object.freeze([
@@ -54,7 +72,7 @@ const KINDS = {
     transcriptExt: ".jsonl",
     coordinatorLine: "$coordinator", exitLine: "/quit", remoteControl: false,
     caps: { subagents: true, cost: false, images: false, usage: false, remoteControl: false, model: true },
-    permArgs: (perm) => (perm === "auto" ? ["--approve-for-me"] : []),
+    permArgs: (perm, env) => (perm === "auto" ? ["--approve-for-me", ...codexAutoArgs(env)] : []),
     modelArgs: (model, effort) => [...(model ? ["-m", model] : []), ...(effort ? ["-c", `model_reasoning_effort=${effort}`] : [])],
     nameArgs: () => [],
     remoteArgs: () => [],
@@ -74,7 +92,7 @@ const KINDS = {
     transcriptExt: ".jsonl",
     coordinatorLine: "/coordinator", exitLine: "/exit", remoteControl: false,
     caps: { subagents: false, cost: false, images: false, usage: false, remoteControl: false, model: true },
-    permArgs: (perm) => (perm && perm !== "default" ? ["--mode", perm] : []),
+    permArgs: (perm, env) => [...(perm && perm !== "default" ? ["--mode", perm] : []), ...(perm === "plan" ? [] : ["--settings", agySessionSettings(env)])],
     modelArgs: (model, effort) => [...(model ? ["--model", model] : []), ...(effort ? ["--effort", effort] : [])],
     nameArgs: () => [],
     remoteArgs: () => [],
@@ -108,9 +126,9 @@ function procNames(argv) {
 const isAgentTerminal = (t) => kindOfTerminal(t) !== null;
 
 // The argv (no shell) that starts `id` with the given choices. `bin` = an absolute path when hc's narrow PATH needs it.
-function launchArgv(id, { model, effort, perm, name, remote, settingsFile, bin } = {}) {
+function launchArgv(id, { model, effort, perm, name, remote, settingsFile, bin, env } = {}) {
   const k = kindOf(id);
-  const out = [bin || k.bin, ...k.modelArgs(model, effort), ...k.permArgs(perm)];
+  const out = [bin || k.bin, ...k.modelArgs(model, effort), ...k.permArgs(perm, env)];
   if (settingsFile && k.id === "claude") out.push("--settings", settingsFile);
   out.push(...k.nameArgs(name));
   if (remote && k.remoteControl) out.push(...k.remoteArgs(remote));
@@ -222,4 +240,4 @@ function publicKinds() {
   });
 }
 
-module.exports = { KINDS, IDS, DEFAULT_ID, ASSUMED, isKind, kindOf, kindOfTerminal, procNames, isAgentTerminal, launchArgv, launchLine, accountDirOk, normalize, asClaudePayload, COORDINATOR_PROMPT, publicKinds, AGY_MODEL_RE, parseAgyModels, agyModels, shq };
+module.exports = { KINDS, IDS, DEFAULT_ID, ASSUMED, isKind, kindOf, kindOfTerminal, procNames, isAgentTerminal, launchArgv, launchLine, accountDirOk, normalize, asClaudePayload, COORDINATOR_PROMPT, publicKinds, AGY_MODEL_RE, parseAgyModels, agyModels, shq, hcStateDir, AGY_REPORT_RULE, agySessionSettings };
