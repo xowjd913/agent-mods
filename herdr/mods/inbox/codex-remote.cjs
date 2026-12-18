@@ -28,8 +28,47 @@ const runCodex = (args, env) => {
 const codexEnv = (home, env = process.env) => (homeOk(home) ? { ...env, CODEX_HOME: home } : env);
 const cut = (s, n = 160) => String(s ?? "").replace(/\s+/g, " ").trim().slice(0, n);
 
-function on({ home = "", env = process.env, run = runCodex } = {}) {
+// The daemon refuses --add-dir from a client, so hc's state dir (workers' reports, hc send) is made writable in the daemon's config.toml.
+const hcStateDir = (env = process.env) => path.join(env.XDG_STATE_HOME || path.join(env.HOME || os.homedir(), ".local", "state"), "herdr-core");
+const tomlStr = (s) => JSON.stringify(String(s));
+// config.toml text with `dir` in [sandbox_workspace_write].writable_roots; the same text when it is there; null when the key is written in a shape this does not edit.
+function withWritableRoot(text, dir) {
+  const src = String(text ?? "");
+  const lines = src.split("\n");
+  if (lines.some((l) => /^\s*sandbox_workspace_write\s*[.=]/.test(l))) return null;
+  const head = lines.findIndex((l) => /^\s*\[sandbox_workspace_write\]\s*(#.*)?$/.test(l));
+  if (head < 0) return `${src}${src && !src.endsWith("\n") ? "\n" : ""}\n[sandbox_workspace_write]\nwritable_roots = [${tomlStr(dir)}]\n`;
+  let end = lines.findIndex((l, i) => i > head && /^\s*\[/.test(l));
+  if (end < 0) end = lines.length;
+  const k = lines.findIndex((l, i) => i > head && i < end && /^\s*writable_roots\s*=/.test(l));
+  if (k < 0) { lines.splice(head + 1, 0, `writable_roots = [${tomlStr(dir)}]`); return lines.join("\n"); }
+  const m = /^(\s*writable_roots\s*=\s*\[)(.*)\]\s*(#.*)?$/.exec(lines[k]);
+  if (!m) return null;
+  let items = null;
+  try { items = JSON.parse(`[${m[2]}]`); } catch { return null; }
+  if (!Array.isArray(items) || !items.every((x) => typeof x === "string")) return null;
+  if (items.includes(dir)) return src;
+  lines[k] = `writable_roots = ${JSON.stringify([...items, dir]).replace(/","/g, '", "')}`;
+  return lines.join("\n");
+}
+function ensureRoot({ home = "", env = process.env, fsm = fs } = {}) {
+  const dir = hcStateDir(env);
+  const file = path.join(homeOk(home) ? home : env.CODEX_HOME || path.join(env.HOME || os.homedir(), ".codex"), "config.toml");
+  let text = "";
+  try { text = fsm.readFileSync(file, "utf8"); } catch (e) { if (e?.code !== "ENOENT") return { ok: false, changed: false }; }
+  const next = withWritableRoot(text, dir);
+  if (next === null) return { ok: false, changed: false };
+  if (next === text) return { ok: true, changed: false };
+  const tmp = `${file}.${process.pid}.tmp`;
+  fsm.writeFileSync(tmp, next, { mode: 0o600 });
+  fsm.renameSync(tmp, file);
+  return { ok: true, changed: true };
+}
+
+function on({ home = "", env = process.env, run = runCodex, root = ensureRoot } = {}) {
   const e = codexEnv(home, env);
+  let rr = { ok: false, changed: false };
+  try { rr = root({ home, env }); } catch {}
   const s = run(["remote-control", "start", "--json"], e);
   const st = lastJson(s.stdout);
   if (!st || st.mode !== "daemon") return { ok: false, error: `원격 연결 서버를 켜지 못했습니다(${cut(s.stderr || s.stdout) || `종료 코드 ${s.code}`})` };
@@ -40,6 +79,7 @@ function on({ home = "", env = process.env, run = runCodex } = {}) {
     ok: true, server: cut(st.serverName, 80), status: cut(st.status, 20), code,
     expiresAt: code && Number.isFinite(Number(pr.expiresAt)) ? Number(pr.expiresAt) * 1000 : 0,
     pairError: code ? "" : cut(p.stderr || p.stdout),
+    hcWritable: rr.ok,
   };
 }
 
@@ -136,7 +176,7 @@ function runCommand(argv, env = process.env) {
   return null;
 }
 
-module.exports = { on, resumeArgv, shellLine, isRemote, sessionId, bind, bindings, terminalFor, prep, runCommand, lastJson, REMOTE_ADDR };
+module.exports = { on, withWritableRoot, ensureRoot, resumeArgv, shellLine, isRemote, sessionId, bind, bindings, terminalFor, prep, runCommand, lastJson, REMOTE_ADDR };
 
 if (require.main === module) {
   let out = null;

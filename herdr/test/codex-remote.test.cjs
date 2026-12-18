@@ -31,14 +31,15 @@ test("on: 데몬을 켜고 페어링 코드를 돌려준다, 실패는 이유와
     if (args[1] === "start") return { code: 0, stdout: `{"event":"x"}\n{"mode":"daemon","status":"connected","serverName":"Mac.local"}\n`, stderr: "" };
     return { code: 0, stdout: `{"pairingCode":"1","manualPairingCode":"FKUE-CH76","expiresAt":1797579664}\n`, stderr: "" };
   };
-  const r = R.on({ home: "/Users/u/.codex-accounts/a1", env: {}, run });
-  assert.deepEqual(r, { ok: true, server: "Mac.local", status: "connected", code: "FKUE-CH76", expiresAt: 1797579664000, pairError: "" });
+  const root = () => ({ ok: true, changed: false });
+  const r = R.on({ home: "/Users/u/.codex-accounts/a1", env: {}, run, root });
+  assert.deepEqual(r, { ok: true, server: "Mac.local", status: "connected", code: "FKUE-CH76", expiresAt: 1797579664000, pairError: "", hcWritable: true });
   assert.deepEqual(calls, [["remote-control start --json", "/Users/u/.codex-accounts/a1"], ["remote-control pair --json", "/Users/u/.codex-accounts/a1"]]);
-  const noPair = R.on({ env: {}, run: (a) => (a[1] === "start" ? run(a, {}) : { code: 1, stdout: "", stderr: "Error: pairing requires remote control" }) });
+  const noPair = R.on({ env: {}, root, run: (a) => (a[1] === "start" ? run(a, {}) : { code: 1, stdout: "", stderr: "Error: pairing requires remote control" }) });
   assert.equal(noPair.ok, true);
   assert.equal(noPair.code, "");
   assert.match(noPair.pairError, /pairing requires/);
-  assert.equal(R.on({ env: {}, run: () => ({ code: 1, stdout: "", stderr: "boom" }) }).ok, false);
+  assert.equal(R.on({ env: {}, root, run: () => ({ code: 1, stdout: "", stderr: "boom" }) }).ok, false);
 });
 
 test("prep → terminalFor: 세션 id로 데몬이 돌린 훅을 원래 터미널로 돌려보낸다", () => {
@@ -84,4 +85,25 @@ test("main.js와 inbox.cjs의 remoteNote·codexRemoteNote가 같다", () => {
   const cjs = fs.readFileSync(path.join(__dirname, "../mods/inbox/inbox.cjs"), "utf8");
   const a = "function remoteNote(kind", b = "// The line pasted into the PO";
   assert.equal(cut(main, a, b), cut(cjs, a, b));
+});
+
+test("withWritableRoot: 데몬 설정에 hc 상태 폴더를 한 번만 넣고, 고칠 수 없는 모양은 건드리지 않는다", () => {
+  const d = "/U/.local/state/herdr-core";
+  assert.equal(R.withWritableRoot('model = "x"\n', d), `model = "x"\n\n[sandbox_workspace_write]\nwritable_roots = ["${d}"]\n`);
+  assert.equal(R.withWritableRoot("[sandbox_workspace_write]\nnetwork_access = true\n[b]\n", d), `[sandbox_workspace_write]\nwritable_roots = ["${d}"]\nnetwork_access = true\n[b]\n`);
+  assert.equal(R.withWritableRoot('[sandbox_workspace_write]\nwritable_roots = ["/a"]\n', d), `[sandbox_workspace_write]\nwritable_roots = ["/a", "${d}"]\n`);
+  const has = `[sandbox_workspace_write]\nwritable_roots = ["${d}"]\n`;
+  assert.equal(R.withWritableRoot(has, d), has);
+  assert.equal(R.withWritableRoot('[sandbox_workspace_write]\nwritable_roots = [\n"/a"]\n', d), null);
+  assert.equal(R.withWritableRoot('sandbox_workspace_write.writable_roots = ["/a"]\n', d), null);
+});
+
+test("ensureRoot: 계정 폴더의 config.toml에 쓰고, 이미 있으면 그대로 둔다", () => {
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), "h-"));
+  const acct = path.join(home, ".codex-accounts", "a1");
+  fs.mkdirSync(acct, { recursive: true });
+  const env = { HOME: home };
+  assert.deepEqual(R.ensureRoot({ home: acct, env }), { ok: true, changed: true });
+  assert.match(fs.readFileSync(path.join(acct, "config.toml"), "utf8"), /writable_roots = \[".*herdr-core"\]/);
+  assert.deepEqual(R.ensureRoot({ home: acct, env }), { ok: true, changed: false });
 });
