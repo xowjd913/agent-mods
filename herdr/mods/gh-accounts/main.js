@@ -15,6 +15,8 @@ const APP = () => `${appHome()}/mods/gh-accounts/gh-account.cjs`;
 const CAPP = () => `${appHome()}/mods/gh-accounts/claude-account.cjs`;
 const AAPP = () => `${appHome()}/mods/gh-accounts/agent-account.cjs`;
 const ICON = (name) => `mods/workspace-chrome/${name}.svg`;
+const inputIds = new WeakMap();
+let inputSeq = 0;
 const TIMEOUT = 30000, TEST_TIMEOUT = 60000, REFRESH_MS = 60000, LOGIN_POLL_MS = 2000;
 const NONE = "-none-";
 const INSET_R = 24; // 내용의 오른쪽 여백(px). settings/main.js 의 INSET_R 과 같은 값(스크롤바에 컨트롤이 붙지 않게)
@@ -112,8 +114,17 @@ export default class Accounts extends View {
     cx.timer.every(LOGIN_POLL_MS, (cx) => { this.poll(cx); this.pollClaude(cx); this.pollAgent(cx, "codex"); this.pollAgent(cx, "antigravity"); });
   }
 
+  // 주기 갱신·로그인 폴링이 끝나 다시 그릴 때, 입력 중이던 칸의 포커스가 풀리면 되돌린다.
+  soft(cx) {
+    const f = this.focusKey;
+    cx.notify();
+    if (!f) return;
+    try { cx.timer.after(30, () => { if (this.focusKey !== f) { try { f.focus(); } catch {} } }); } catch {}
+  }
+
   input(placeholder) {
     const s = InputState.new({ value: "", placeholder });
+    inputIds.set(s, ++inputSeq);
     s.on("focus", (_e, cx) => { this.focusKey = s; cx.notify(); });
     s.on("blur", (_e, cx) => { if (this.focusKey === s) this.focusKey = null; cx.notify(); });
     return s;
@@ -122,7 +133,7 @@ export default class Accounts extends View {
   load(cx) {
     if (this.busy) { this.queued = true; return; }
     this.busy = true;
-    cx.notify();
+    this.soft(cx);
     const scan = scanDirs();
     cx.spawn(async (cx) => {
       try {
@@ -154,7 +165,7 @@ export default class Accounts extends View {
       } catch (e) { this.error = `불러오기 실패: ${String(e?.message ?? e).slice(0, 180)}`; }
       finally {
         this.busy = false;
-        cx.notify();
+        this.soft(cx);
         this.loadClaude(cx);
         this.loadAgent(cx, "codex");
         this.loadAgent(cx, "antigravity");
@@ -370,7 +381,7 @@ export default class Accounts extends View {
         } else this.note = { text: j.message ?? "계정 추가가 끝나지 않았습니다.", bad: j.state !== "cancelled" };
         this.load(cx);
       } catch { /* 다음에 다시 읽는다 */ }
-      finally { this.polling = false; cx.notify(); }
+      finally { this.polling = false; this.soft(cx); }
     });
   }
 
@@ -423,7 +434,7 @@ export default class Accounts extends View {
         let d = parse(r.stdout);
         if (!d) return;
         this.cl = d;
-        cx.notify();
+        this.soft(cx);
         const stale = d.accounts.filter((a) => !a.status || !a.status.fresh);
         for (const a of stale) await ccli(["status", ...(a.id ? ["--id", a.id] : [])], 60000);
         if (stale.length) {
@@ -435,7 +446,7 @@ export default class Accounts extends View {
         this.clLogin = lg && RUNNING.has(lg.state) ? lg : null;
         if (this.clLogin) this.clAsk = false;
       } catch { /* 다음 새로고침에 다시 읽는다 */ }
-      finally { this.clBusy = false; cx.notify(); }
+      finally { this.clBusy = false; this.soft(cx); }
     });
   }
 
@@ -554,7 +565,7 @@ export default class Accounts extends View {
         else this.note = { text: `${who}로그인에 실패했습니다. ${j.message ?? ""}`.trim(), bad: true };
         this.loadClaude(cx);
       } catch { /* 다음에 다시 읽는다 */ }
-      finally { this.clPolling = false; cx.notify(); }
+      finally { this.clPolling = false; this.soft(cx); }
     });
   }
 
@@ -673,7 +684,7 @@ export default class Accounts extends View {
         let d = parse(r.stdout);
         if (!d) return;
         s.list = d;
-        cx.notify();
+        this.soft(cx);
         const stale = d.accounts.filter((a) => !a.status || !a.status.fresh);
         for (const a of stale) await acli(kind, ["status", ...(a.id ? ["--id", a.id] : [])], 60000);
         if (stale.length) {
@@ -685,7 +696,7 @@ export default class Accounts extends View {
         s.login = lg && RUNNING.has(lg.state) ? lg : null;
         if (s.login) s.ask = false;
       } catch { /* 다음 새로고침에 다시 읽는다 */ }
-      finally { s.busy = false; cx.notify(); }
+      finally { s.busy = false; this.soft(cx); }
     });
   }
 
@@ -721,7 +732,7 @@ export default class Accounts extends View {
         const browser = kind === "antigravity" && !extra.includes("--device");
         this.note = { text: `${prefix} ${browser ? "열린 브라우저에서 Google 로그인을 끝내세요." : "로그인 주소를 기다리는 중입니다."}`.trim(), bad: false };
       } else this.note = { text: `${prefix} ${j?.message ?? "로그인을 시작하지 못했습니다."} 로그인 단추로 다시 시도하세요.`.trim(), bad: true };
-      cx.notify();
+      this.soft(cx);
     })();
   }
 
@@ -741,7 +752,7 @@ export default class Accounts extends View {
         else this.note = { text: `${who}로그인에 실패했습니다. ${j.message ?? ""}`.trim(), bad: true };
         this.loadAgent(cx, kind);
       } catch { /* 다음에 다시 읽는다 */ }
-      finally { s.polling = false; cx.notify(); }
+      finally { s.polling = false; this.soft(cx); }
     });
   }
 
@@ -1020,6 +1031,10 @@ export default class Accounts extends View {
   }
 
   textInput(t, state) {
+    return div().id(`in-${inputIds.get(state)}`).w_full().child(this.textInputBox(t, state));
+  }
+
+  textInputBox(t, state) {
     return Input.new(state).h(26).px(8).items_center().rounded(6).border(1)
       .border_color(this.focusKey === state ? t.accent : t.input).bg(t.background).text_size(12).text_color(t.foreground);
   }
