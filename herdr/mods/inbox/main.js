@@ -5607,7 +5607,7 @@ export default class Inbox extends View {
     this.diag(`release (window mouse up)${e?.click_count ? `, click ${e.click_count}` : ""}${m && ago >= 0 ? `, ${ago}ms after the last settle` : ""}`, cx);
     this.ui.press = false;
     if (this.dirty && !this.ui.sel) this.softNotify(cx, "held");
-    if (this.shellOn && !out) this.navFocusSoon(cx); // #233: a press inside the shell that left no text box with the keyboard gives the shell the keyboard (Esc then reaches navKey)
+    if (this.shellOn && !out && this.shellHover !== false) this.navFocusSoon(cx); // #233: a press inside the shell that left no text box with the keyboard gives the shell the keyboard (Esc then reaches navKey)
   }
   // #233: after NAV_FOCUS_MS (the text boxes report their focus by then), the shell takes the keyboard unless a drawn text box has it, a selection
   // is held (the TextView that holds it has the keyboard for Cmd+C, and inside the shell an Esc still reaches navKey), a new press is going on, or
@@ -10201,6 +10201,7 @@ export default class Inbox extends View {
       .on_key_down((e, c) => this.navKey(e, c))
       .when(Boolean(this.navH), (el) => el.track_focus(this.navH)) // #233: the shell itself can hold the keyboard, so Esc reaches navKey after any press inside it
       .on_mouse_down_out(() => { this.pressOut = true; }) // #233: a press outside the mod (a terminal, the tabs): its release must not take the keyboard
+      .on_hover((h) => { this.shellHover = h; }) // on_mouse_down_out goes by bounds, so a press on a window drawn over the shell (설정 창) counts as inside it
       .when(Boolean(this.error), (el) => el.child(div().px(14).pb(6).text_size(fz(11)).text_color(t.blocked).max_h(48).overflow_hidden().child(this.error)))
       .child(h_flex().flex_1().min_h(0).items_stretch().child(nav).child(this.narrow ? div().flex_none().w(5) : this.roomGrip(t)).child(body))
       .when(Boolean(this.qs), (el) => el.child(this.qsView(t)))
