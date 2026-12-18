@@ -855,6 +855,7 @@ export default class Accounts extends View {
         .child(div().flex_1().min_w(0).truncate().text_size(12.5).text_color(t.foreground).child(a.label))
         .when(on, (e) => e.child(div().flex_none().text_size(11).text_color(t.accent).child("새 세션에 사용")))
         .child(div().flex_none().text_size(11).text_color(st.color(t)).child(st.text)))
+      .when(Boolean(a.sameAs), (el) => el.child(div().pl(22).text_size(11).text_color(t.blocked).child(`'${a.sameAs}'과 같은 계정에 로그인돼 있습니다. 다른 계정으로 로그인하거나 목록에서 빼세요.`)))
       .when(Boolean(a.id), (el) => el.child(h_flex().pl(22).gap(6).items_center()
         .child(div().flex_1().min_w(0).truncate().text_size(11).text_color(t.dim).child(`폴더 ${a.folder}`))
         .when(a.status?.loggedIn !== true, (x) => x.child(this.button(t, `cx-login-${key}`, "로그인", (cx) => this.agentRun(cx, "codex", ["login", "start", "--id", a.id], {

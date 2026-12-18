@@ -7,6 +7,7 @@ const fs = require("node:fs");
 const os = require("node:os");
 const path = require("node:path");
 const A = require("../mods/usage-status/agent-usage.cjs");
+const AA = require("../agent-account/agent-account.cjs");
 
 const NOW = Date.parse("2026-12-18T03:00:00Z");
 const sec = (iso) => Date.parse(iso) / 1000;
@@ -76,11 +77,14 @@ test("인박스 패널 배선: 패널이 agent-usage.cjs를 읽고 Codex·Antigr
   const MAIN = fs.readFileSync(path.join(__dirname, "../mods/inbox/main.js"), "utf8");
   assert.match(MAIN, /mods\/usage-status\/agent-usage\.cjs`, \.\.\.\(on \? \["--agy"\] : \[\]\)/);
   assert.match(MAIN, /p\.cards\.map\(\(cd\) => this\.usageCard\(t, cd, now\)\), \.\.\.\(p\.agents \?\? \[\]\)\.map\(\(cd\) => this\.agentUsageCard\(t, cd, now\)\)/);
-  assert.match(MAIN, /id\("usage-cards"\)[^\n]*overflow_y_scrollbar\(\)\.when\(Boolean\(this\.usageScroll\), \(el\) => el\.track_scroll\(this\.usageScroll\)\)/, "the card list keeps its scroll across redraws");
+  assert.match(MAIN, /id\("usage-cards"\)\.absolute\(\)\.inset_0\(\)\.overflow_y_scroll\(\)\.gap\(10\)\.when\(Boolean\(this\.usageScroll\), \(el\) => el\.track_scroll\(this\.usageScroll\)\)/, "a plain scroll area filling its holder, its scroll kept across redraws");
+  assert.match(MAIN, /div\(\)\.flex_1\(\)\.min_h\(0\)\.relative\(\)\n\s*\.child\(v_flex\(\)\.id\("usage-cards"\)/, "the holder takes the panel's height left over");
+  assert.match(MAIN, /Scrollbar\.vertical\("usage-cards"\)\.absolute\(\)\.inset_0\(\)/);
+  assert.match(MAIN, /id\("usage-panel"\)[^\n]*\.h\(fz\(USAGE_PANEL_H\)\)\.max_h_full\(\)/, "the panel has a definite height, so the holder has one");
+  assert.doesNotMatch(MAIN, /id\("usage-cards"\)[^\n]*overflow_y_scrollbar/, "overflow_y_scrollbar wraps the element and its sizing never reaches the layout");
   assert.match(MAIN, /this\.usageScroll = ScrollHandle\.new\(\)/);
-  assert.match(MAIN, /id\("usage-cards"\)\.flex_1\(\)\.min_h\(0\)\.max_h\(fz\(USAGE_CARDS_MAX_H\)\)/, "the list has a height of its own, so its content can be taller than it");
   assert.doesNotMatch(MAIN, /id\("usage-panel-layer"\)\.on_scroll_wheel/, "the panel does not swallow the wheel (it stopped the chat behind from scrolling too)");
-  assert.match(MAIN, /if \(this\.usageP\.open === undefined\) this\.usageP\.open = cards\[0\]\?\.key \?\? null;/, "the first Claude card opens, the others fold");
+  assert.match(MAIN, /const p = this\.usageP, open = !p\?\.folded\?\.\[key\];/, "every card starts open");
   assert.match(MAIN, /const h = this\.usageHead\(t, card\.key, head, /);
   assert.match(MAIN, /const h = this\.usageHead\(t, cd\.key, head, /);
 });
@@ -90,4 +94,40 @@ test("인박스 패널: 접힌 카드 한 줄 요약", () => {
   assert.equal(I.usageFoldText([{ name: "세션", percent: 3 }, { name: "주간", percent: 54 }]), "세션 3% · 주간 54%");
   assert.equal(I.usageFoldText([], "로그인됨"), "로그인됨");
   assert.equal(I.usageFoldText(undefined), "");
+});
+
+const jwt = (claims) => `h.${Buffer.from(JSON.stringify(claims)).toString("base64url")}.s`;
+function codexAuth(dir, acct, user) {
+  fs.mkdirSync(dir, { recursive: true });
+  fs.writeFileSync(path.join(dir, "auth.json"), JSON.stringify({ auth_mode: "chatgpt", tokens: { account_id: acct, id_token: jwt({ sub: "s", "https://api.openai.com/auth": { chatgpt_user_id: user } }), access_token: "secret-a" } }));
+}
+
+test("codex: 같은 ChatGPT 계정에 로그인된 폴더들은 카드 하나로 합치고 이름을 함께 보인다", () => {
+  const home = tmp(), inbox = path.join(home, ".herdr-inbox");
+  fs.mkdirSync(inbox, { recursive: true });
+  const dirs = ["a1", "a2"].map((id) => path.join(home, ".codex-accounts", id));
+  fs.writeFileSync(path.join(inbox, "codex-accounts.json"), JSON.stringify({ accounts: [{ id: "a1", label: "개인", dir: dirs[0] }, { id: "a2", label: "회사", dir: dirs[1] }], selected: "a1" }));
+  codexAuth(path.join(home, ".codex"), "acct-1", "user-1");
+  codexAuth(dirs[0], "acct-1", "user-1");
+  codexAuth(dirs[1], "acct-2", "user-2");
+  session(dirs[0], "2026-12-18", "x", [tc("2026-12-18T02:00:00Z", { primary: { used_percent: 10, window_minutes: 300 } })]);
+  session(path.join(home, ".codex"), "2026-12-18", "y", [tc("2026-12-18T01:00:00Z", { primary: { used_percent: 3, window_minutes: 300 } })]);
+  assert.equal(A.codexIdentity(dirs[0]), A.codexIdentity(path.join(home, ".codex")));
+  assert.equal(A.codexIdentity(dirs[0]).includes("secret"), false, "no token in the identity");
+  assert.equal(A.codexIdentity(path.join(home, "none")), "");
+  const cards = A.codexCards({ HERDR_INBOX_DIR: inbox }, home, NOW);
+  assert.deepEqual(cards.map((c) => c.label), ["기본 계정 · 개인", "회사"]);
+  assert.equal(cards[0].selected, true);
+  assert.equal(cards[0].rows[0].percent, 10, "the newest numbers of the merged folders");
+  assert.equal(cards[1].selected, false);
+  const l = AA.list(AA.makeCtx({ home, env: { HERDR_INBOX_DIR: inbox } }), AA.SPECS.codex);
+  assert.deepEqual(l.accounts.map((a) => a.sameAs ?? null), [null, "기본 계정", null], "the settings warn about the same login twice");
+  assert.equal(AA.codexIdentity(dirs[1]), A.codexIdentity(dirs[1]));
+});
+
+test("antigravity: agy 1.6 usage --json의 groups·buckets를 그룹 · 기간 행으로 읽는다", () => {
+  const body = { status: "SUCCESS", usage: { input_tokens: 0 }, command: { name: "usage", data: { description: "d", groups: [{ name: "Gemini Models", description: "x", buckets: [{ id: "gemini-weekly", name: "Weekly Limit Remaining", window: "weekly", remaining_fraction: 0.7745, reset_time: "2026-12-25T00:17:21Z" }] }] } } };
+  assert.deepEqual(A.agyGroupRows(body), [{ name: "Gemini Models · 주간", percent: 23, resetsAt: Date.parse("2026-12-25T00:17:21Z") }]);
+  assert.deepEqual(A.agyFetch({}, () => ({ status: 0, stdout: JSON.stringify(body), stderr: "" })).rows, A.agyGroupRows(body));
+  assert.equal(A.agyRows(body).length, 1, "the generic walk reaches the bucket depth too");
 });
