@@ -3,7 +3,7 @@
 require("./helpers/po-home.cjs"); // a PO machine: a profile without `preset` is "po" (see the helper)
 const test = require("node:test");
 const assert = require("node:assert/strict");
-const CODEX_AUTO = () => ["--add-dir", K.hcStateDir(), "-c", "sandbox_workspace_write.network_access=true"];
+const CODEX_AUTO = () => process.platform === "win32" ? [] : ["--add-dir", K.hcStateDir(), "-c", "sandbox_workspace_write.network_access=true"];
 const AGY_SET = () => ["--settings", K.agySessionSettings()];
 const sh = (a) => `'${String(a).replace(/'/g, `'\\''`)}'`;
 const fs = require("node:fs");

@@ -4,7 +4,8 @@ require("./helpers/po-home.cjs");
 const test = require("node:test");
 const assert = require("node:assert/strict");
 const AK = require("../agent-kinds/agent-kinds.cjs");
-const CODEX_AUTO = () => ["--add-dir", AK.hcStateDir(), "-c", "sandbox_workspace_write.network_access=true"];
+const CODEX_AUTO = () => process.platform === "win32" ? [] : ["--add-dir", AK.hcStateDir(), "-c", "sandbox_workspace_write.network_access=true"];
+const CODEX_CMD = () => CODEX_AUTO().map((a) => (/^--?[A-Za-z][A-Za-z0-9-]*$/.test(a) ? ` ${a}` : ` ${sh(a)}`)).join("");
 const AGY_SET = () => ["--settings", AK.agySessionSettings()];
 const sh = (a) => `'${String(a).replace(/'/g, `'\\''`)}'`;
 const fs = require("fs");
@@ -379,7 +380,7 @@ test("CLI: one JSON line, exit 0; usage error exit 2", opt, () => {
 const CLI = require("../mods/inbox/agent-cli.cjs");
 test("buildCommand: Codex·Antigravity는 자기 바이너리와 플래그, 계정·--settings·--name은 Claude만", () => {
   const base = { model: "gpt-5", effort: "high", perm: "auto", accountDir: "/h/.claude-a", settingsFile: "/i/s.json", session: "리더 · dev" };
-  assert.equal(L.buildCommand({ ...base, program: "codex" }), `codex -m 'gpt-5' -c 'model_reasoning_effort=high' --approve-for-me --add-dir ${sh(AK.hcStateDir())} -c 'sandbox_workspace_write.network_access=true'`);
+  assert.equal(L.buildCommand({ ...base, program: "codex" }), `codex -m 'gpt-5' -c 'model_reasoning_effort=high' --approve-for-me${CODEX_CMD()}`);
   assert.equal(L.buildCommand({ ...base, program: "antigravity", model: "Gemini 3.7 Flash (Low)", effort: "low", perm: "plan" }), "agy --model 'Gemini 3.7 Flash (Low)' --effort 'low' --mode 'plan'");
   assert.equal(L.buildCommand({ ...base, program: "antigravity", model: "", effort: "", perm: "default" }), `agy --settings ${sh(AK.agySessionSettings())}`);
   assert.equal(L.buildCommand({ ...base, program: "claude", model: "opus", perm: "plan" }), "env 'CLAUDE_CONFIG_DIR=/h/.claude-a' claude --model 'opus' --effort 'high' --permission-mode 'plan' --settings '/i/s.json' --name '리더 · dev'");
@@ -401,7 +402,7 @@ test("launch: agent-cli.json worker가 Codex면 Codex 명령, 계정·플러그�
   const r = L.launch(input(), { ...w.opts, usageWriter: "/x/usage-writer.cjs" });
   assert.equal(r.ok, true, r.error);
   const text = fs.readFileSync(path.join(w.tdir, "agent-dev.md"), "utf8");
-  assert.match(text, /^command: codex -c 'model_reasoning_effort=high' --approve-for-me --add-dir '[^']+' -c 'sandbox_workspace_write.network_access=true'$/m);
+  assert.match(text, /^command: codex -c 'model_reasoning_effort=high' --approve-for-me(?: --add-dir '[^']+' -c 'sandbox_workspace_write.network_access=true')?$/m);
   assert.ok(!fs.existsSync(path.join(w.dir, "agent-launch")), "no Claude session settings for Codex");
 });
 
