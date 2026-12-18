@@ -106,6 +106,13 @@ function windowName(mins, fallback) {
   if (mins % 60 === 0) return `${mins / 60}시간`;
   return `${mins}분`;
 }
+// The same window as the status bars write it: "5h", "7d", "" when unknown.
+function windowShort(mins) {
+  if (!Number.isFinite(mins) || mins <= 0) return "";
+  if (mins % 1440 === 0) return `${mins / 1440}d`;
+  if (mins % 60 === 0) return `${mins / 60}h`;
+  return `${mins}m`;
+}
 // One window -> a row {name, percent, resetsAt (ms, 0 unknown), reset (the window has rolled over since)}. resets_at is unix seconds; older Codex wrote
 // resets_in_seconds (from the event's time).
 function codexRow(w, fallback, at, now) {
@@ -115,11 +122,11 @@ function codexRow(w, fallback, at, now) {
   const sec = num(w.resets_at), rel = num(w.resets_in_seconds);
   const resetsAt = sec !== undefined ? sec * 1000 : rel !== undefined && at ? at + rel * 1000 : 0;
   const reset = Boolean(resetsAt && resetsAt <= now);
-  return { name: windowName(num(w.window_minutes), fallback), percent: reset ? 0 : Math.max(0, Math.round(p)), resetsAt: reset ? 0 : resetsAt, ...(reset ? { reset: true } : {}) };
+  return { name: windowName(num(w.window_minutes), fallback), short: windowShort(num(w.window_minutes)), percent: reset ? 0 : Math.max(0, Math.round(p)), resetsAt: reset ? 0 : resetsAt, ...(reset ? { reset: true } : {}) };
 }
 const planText = (t) => { const s = str(t); return s ? s[0].toUpperCase() + s.slice(1) : ""; };
 function codexCard(a, loggedIn, found, now) {
-  const card = { kind: "codex", key: `codex-${a.id ?? "default"}`, title: "Codex", label: a.label, selected: a.selected, loggedIn: loggedIn ?? null, plan: "", rows: [], at: 0, note: "" };
+  const card = { kind: "codex", key: `codex-${a.id ?? "default"}`, title: "Codex", label: a.label, selected: a.selected, dirs: a.dirs ?? [a.dir], loggedIn: loggedIn ?? null, plan: "", rows: [], at: 0, note: "" };
   if (!found) { card.note = loggedIn === false ? "로그인되지 않은 계정입니다." : "이 계정의 Codex 세션 기록에 사용률이 아직 없습니다. Codex가 한 번 응답하면 생깁니다."; return card; }
   const rl = found.rl;
   card.at = found.at;
@@ -150,7 +157,7 @@ function codexCards(env, home, now, ident = codexIdentity) {
     }
     const ls = g.map((a) => lg[a.id ?? "default"]);
     const loggedIn = ls.includes(true) ? true : ls.includes(false) ? false : undefined;
-    const one = { ...g[0], label: g.map((a) => a.label).join(" · "), selected: g.some((a) => a.selected) };
+    const one = { ...g[0], label: g.map((a) => a.label).join(" · "), selected: g.some((a) => a.selected), dirs: g.map((a) => a.dir) };
     return codexCard(one, loggedIn, found, now);
   });
 }
@@ -169,7 +176,7 @@ function agyGroupRows(body) {
     const left = typeof b.remaining_fraction === "number" && Number.isFinite(b.remaining_fraction) ? b.remaining_fraction * 100 : undefined;
     if (left === undefined) continue;
     const win = str(b.window);
-    out.push({ name: [str(g.name), AGY_WINDOW[win] ?? (win || str(b.name))].filter(Boolean).join(" · "), percent: Math.max(0, Math.min(100, Math.round(100 - left))), resetsAt: Date.parse(String(b.reset_time ?? "")) || 0 });
+    out.push({ name: [str(g.name), AGY_WINDOW[win] ?? (win || str(b.name))].filter(Boolean).join(" · "), short: AGY_WINDOW[win] ?? win, percent: Math.max(0, Math.min(100, Math.round(100 - left))), resetsAt: Date.parse(String(b.reset_time ?? "")) || 0 });
   }
   return out;
 }
@@ -239,7 +246,7 @@ function collect(env = process.env, home = os.homedir(), o = {}, now = Date.now(
   return { cards: [...codexCards(env, home, now), agyCard(env, home, o, now)].filter(Boolean) };
 }
 
-module.exports = { codexIdentity, agyGroupRows, codexAccounts, sessionFiles, lastRateLimits, windowName, codexRow, codexCard, codexCards, agyRows, agyFetch, agyCard, collect, AGY_EVERY_MS };
+module.exports = { codexIdentity, agyGroupRows, codexAccounts, sessionFiles, lastRateLimits, windowName, windowShort, codexRow, codexCard, codexCards, agyRows, agyFetch, agyCard, collect, AGY_EVERY_MS };
 
 if (require.main === module) {
   const a = process.argv.slice(2);

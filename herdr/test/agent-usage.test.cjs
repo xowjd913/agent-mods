@@ -26,10 +26,11 @@ test("codex: 세션 기록의 마지막 rate_limits를 5시간·주간 행으로
   assert.equal(f.at, Date.parse("2026-12-18T02:50:00Z"));
   const c = A.codexCard({ id: null, label: "기본 계정", selected: false }, true, f, NOW);
   assert.equal(c.plan, "Plus");
-  assert.deepEqual(c.rows, [{ name: "세션 (5시간)", percent: 42, resetsAt: Date.parse("2026-12-18T05:00:00Z") }, { name: "주간", percent: 12, resetsAt: Date.parse("2026-12-20T00:00:00Z") }]);
-  assert.deepEqual(A.codexRow({ used_percent: 90, window_minutes: 300, resets_at: sec("2026-12-18T01:00:00Z") }, "x", 0, NOW), { name: "세션 (5시간)", percent: 0, resetsAt: 0, reset: true });
+  assert.deepEqual(c.rows, [{ name: "세션 (5시간)", short: "5h", percent: 42, resetsAt: Date.parse("2026-12-18T05:00:00Z") }, { name: "주간", short: "7d", percent: 12, resetsAt: Date.parse("2026-12-20T00:00:00Z") }]);
+  assert.deepEqual(A.codexRow({ used_percent: 90, window_minutes: 300, resets_at: sec("2026-12-18T01:00:00Z") }, "x", 0, NOW), { name: "세션 (5시간)", short: "5h", percent: 0, resetsAt: 0, reset: true });
   assert.equal(A.codexRow({ used_percent: 5, window_minutes: 300, resets_in_seconds: 600 }, "x", NOW, NOW).resetsAt, NOW + 600000, "older Codex: seconds from the event");
   assert.equal(A.lastRateLimits('{"x":1}\nnot json "rate_limits"'), null);
+  assert.deepEqual([300, 10080, 1440, 120, 45, 0, NaN].map(A.windowShort), ["5h", "7d", "1d", "2h", "45m", "", ""]);
 });
 
 test("codex: 기본 계정과 저장소의 계정마다 카드를 만들고, 기록이 없거나 로그아웃이면 안내만 둔다", () => {
@@ -46,6 +47,7 @@ test("codex: 기본 계정과 저장소의 계정마다 카드를 만들고, 기
   assert.deepEqual(cards[0].rows.map((r) => r.percent), [70], "an older file is read when the newest has no rate_limits");
   assert.deepEqual(cards[1].rows.map((r) => r.name), ["세션 (5시간)", "주간"]);
   assert.match(cards[2].note, /로그인되지 않은/);
+  assert.deepEqual(cards.map((c) => c.dirs), [[path.join(home, ".codex")], [work], [path.join(home, ".codex-accounts", "nolog-1")]], "each card names its account folders (the channel line picks its coordinator's)");
   assert.deepEqual(A.codexCards({}, tmp(), NOW), [], "no ~/.codex and no store: no Codex card");
 });
 
@@ -127,7 +129,7 @@ test("codex: 같은 ChatGPT 계정에 로그인된 폴더들은 카드 하나로
 
 test("antigravity: agy 1.6 usage --json의 groups·buckets를 그룹 · 기간 행으로 읽는다", () => {
   const body = { status: "SUCCESS", usage: { input_tokens: 0 }, command: { name: "usage", data: { description: "d", groups: [{ name: "Gemini Models", description: "x", buckets: [{ id: "gemini-weekly", name: "Weekly Limit Remaining", window: "weekly", remaining_fraction: 0.7745, reset_time: "2026-12-25T00:17:21Z" }] }] } } };
-  assert.deepEqual(A.agyGroupRows(body), [{ name: "Gemini Models · 주간", percent: 23, resetsAt: Date.parse("2026-12-25T00:17:21Z") }]);
+  assert.deepEqual(A.agyGroupRows(body), [{ name: "Gemini Models · 주간", short: "주간", percent: 23, resetsAt: Date.parse("2026-12-25T00:17:21Z") }]);
   assert.deepEqual(A.agyFetch({}, () => ({ status: 0, stdout: JSON.stringify(body), stderr: "" })).rows, A.agyGroupRows(body));
   assert.equal(A.agyRows(body).length, 1, "the generic walk reaches the bucket depth too");
 });

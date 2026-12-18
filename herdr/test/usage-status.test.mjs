@@ -7,13 +7,13 @@ import { createRequire } from "node:module";
 
 const stub = "export const View = class {}; export const div = () => ({}); export const svg = div; export const h_flex = div;" +
   "export const spaces = () => []; export const agents = () => []; export const theme = () => ({}); export const run = () => {};" +
-  "export const window = () => ({}); export const keys = () => []; export const home = () => ''; export const readTextFile = async () => '';";
+  "export const window = () => ({}); export const keys = () => []; export const home = () => ''; export const readTextFile = async () => ''; export const exec = async () => ({ code: 0, stdout: '' }); export const appHome = () => '';";
 const hooks = `data:text/javascript,${encodeURIComponent(`
 export async function resolve(s, c, n) { return ["gpui-kit","gpui-base","herdr"].includes(s) ? { url: "stub:" + s, shortCircuit: true } : n(s, c); }
 export async function load(u, c, n) { return u.startsWith("stub:") ? { format: "module", source: ${JSON.stringify(stub)}, shortCircuit: true } : n(u, c); }
 `)}`;
 register(hooks);
-const { parseUsage, usageState, unknownHint, fillWidth } = await import("../mods/usage-status/main.js");
+const { parseUsage, usageState, unknownHint, fillWidth, codexSegments, codexTip } = await import("../mods/usage-status/main.js");
 
 const NOW = Date.parse("2026-11-17T05:10:00Z");
 const file = (limits, updatedAt = "2026-11-17T05:05:00Z") => JSON.stringify({ updatedAt, limits });
@@ -113,4 +113,19 @@ test("#206 usageView: 계정이 없으면 예전 그리기 그대로, 있으면 
   assert.match(src, /usageView\(t\) \{\n\s*if \(this\.segs\?\.length\) return this\.accountsView\(t\);\n\s*const row = h_flex\(\)\.gap\(8\)/);
   assert.match(src, /this\.segs = \[\];/);
   assert.doesNotMatch(src.slice(src.indexOf("accountsView(t) {"), src.indexOf("usageView(t) {")), /fillWidth|bar\(/);
+});
+
+test("codexSegments: agent-usage.cjs 답에서 숫자가 있는 Codex 카드만 5h·7d 짧은 이름으로 고른다", () => {
+  const out = JSON.stringify({ cards: [
+    { kind: "codex", label: "기본 계정", selected: true, plan: "Plus", rows: [{ name: "세션 (5시간)", short: "5h", percent: 5, resetsAt: NOW + 3600000 }, { name: "주간", short: "7d", percent: 3, resetsAt: 0 }] },
+    { kind: "codex", label: "회사", selected: false, rows: [], note: "로그인되지 않은 계정입니다." },
+    { kind: "antigravity", label: "", rows: [{ name: "Gemini Models · 주간", short: "주간", percent: 23 }] },
+  ] });
+  const segs = codexSegments(out);
+  assert.equal(segs.length, 1);
+  assert.deepEqual(segs[0].rows, [{ label: "5h", percent: 5 }, { label: "7d", percent: 3 }]);
+  assert.equal(segs[0].selected, true);
+  assert.match(codexTip(segs, NOW), /^Codex 기본 계정 \(Plus\): 5h 5% · 7d 3% · 5h 초기화까지 1시간 — Codex 마지막 응답 기준$/);
+  assert.deepEqual(codexSegments("not json"), []);
+  assert.deepEqual(codexSegments(JSON.stringify({ cards: [] })), []);
 });
