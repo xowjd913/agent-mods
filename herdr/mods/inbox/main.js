@@ -21,7 +21,7 @@ import { View, div, svg, image } from "gpui-kit";
 import { v_flex, h_flex, InputState, Input, TextareaState, Textarea, TextView, ScrollHandle } from "gpui-base";
 import { newSpaceArgs, reopenSpaceArgs, withAccount, PICK_FOLDER } from "./newspace.js";
 import { spaceRows, spaceGroups, spaceMove, spaceDropSide, anySpace, spaceBadge, gitTail, parseAheadBehind, spaceColor, spaceStatus, SP_GIT_MS, AHEAD_BEHIND, spaceFolder, spaceBusy, spaceFolderPlan, spaceMade } from "./spacelist.js";
-import { agentRows, hubChannelName, agentGroups, agentSplit, agStamps, agAge, AG_STATUS_LABEL } from "./agenttree.js";
+import { agentRows, hubChannelName, agentGroups, agentSplit, agStamps, agAge, AG_STATUS_LABEL, AG_KIND_FULL, agKind, agBadge } from "./agenttree.js";
 import { SpotifyCard, spotifyStyle } from "./spotifycard.js";
 import { settings, theme, exec, appHome, checking, window, run, hc, layout, terminals, panes, focused, setBadge, shared, layouts, setShared, props, openOverlay, closeOverlay, watchFolder, pickFiles, home, readTextFile, spaces, agents, machines } from "herdr";
 
@@ -9620,7 +9620,7 @@ export default class Inbox extends View {
     if (cx && !first) this.softNotify(cx, `host:${hostWhat(prev, terms ?? prev)}`); // #255: the reason names what changed (diag "redraws 10s")
   }
   // The rows as drawn (the age as its label): a redraw is asked only when this changes.
-  agSigOf(rows) { return rows.map((r) => [r.address, r.label, r.depth, r.lead, r.hub, r.status, r.acct, agAge(r.age), r.space, r.spaceName, r.paneless].join("\u0001")).join("\n"); }
+  agSigOf(rows) { return rows.map((r) => [r.address, r.label, r.depth, r.lead, r.hub, r.status, r.kind, r.model, r.acct, agAge(r.age), r.space, r.spaceName, r.paneless].join("\u0001")).join("\n"); }
   agPoll(cx) {
     if (this.narrow || window()?.visible === false) return; // the narrow sidebar draws no agent rows; a hidden window needs none
     let rows = [];
@@ -9646,6 +9646,8 @@ export default class Inbox extends View {
       isHub: (t) => isHubTerm(t),
       hubName: (t) => hubChannelName(channels, poId(t), t?.labels?.channel),
       label: (t) => (isHubTerm(t) ? hubWord() : isAgentName(t?.name) || isAgentTerm(t) ? leaderName(t?.name, t, memo) : liveName(t) || String(t?.name ?? "") || String(t?.program?.name ?? "")),
+      kind: (t) => agKind(t),
+      model: (t) => String(this.data?.models?.[t?.address] ?? ""),
       acct: (t) => this.accts?.get(isAgentName(t?.name) ? t.name : isHubTerm(t) ? acctHubKey(t.address) : "")?.label ?? "",
       subs: (addr) => { const raw = this.subs?.[addr] ?? []; return subRunning(this.subs, addr, now).map((x) => { const ty = stepLine(raw.find((r) => r?.id === x.id)?.type, 24); return { id: x.id, label: ty && ty !== x.name ? `${ty} · ${x.name}` : x.name, started: x.started }; }); },
     });
@@ -9716,10 +9718,11 @@ export default class Inbox extends View {
     return h_flex().id(`ag-${r.address}`).flex_none().h(fz(22)).pl(16).pr(8).gap(6).items_center().rounded(6).cursor_pointer().on_mouse_down("left", stop)
       .bg(this.agMenu?.address === r.address ? t.hover : t.chrome).hover((s) => s.bg(t.hover))
       .on_click((_e, c) => this.agOpen(r.sub ? { ...r, address: r.parent } : r, c)).on_mouse_down("right", (_e, c) => { c.stop_propagation(); if (!r.sub) this.openAgMenu(r, c); })
-      .tooltip(r.sub ? `서브에이전트 · ${r.label}\n눌러서 그 워커 터미널 보기` : `${r.label} · ${st.label}${r.acct ? ` · ${r.acct}` : ""}\n눌러서 터미널 보기 · 우클릭: 메뉴`)
+      .tooltip(r.sub ? `서브에이전트 · ${r.label}${r.kind ? ` · ${AG_KIND_FULL[r.kind] ?? r.kind}` : ""}\n눌러서 그 워커 터미널 보기` : `${r.label} · ${st.label}${r.kind ? ` · ${AG_KIND_FULL[r.kind] ?? r.kind}${r.model ? ` ${r.model}` : ""}` : ""}${r.acct ? ` · ${r.acct}` : ""}\n눌러서 터미널 보기 · 우클릭: 메뉴`)
       .when(Boolean(r.lead), (el) => el.child(div().flex_none().text_size(fz(11)).text_color(t.dim).child(r.lead)))
       .child(div().flex_none().size(6).rounded(3).bg(t[st.key] ?? t.dim))
       .child(div().flex_1().min_w(0).truncate().text_size(fz(11.5)).text_color(r.depth === 0 ? t.foreground : t.muted).child(r.label))
+      .when(Boolean(agBadge(r.kind, r.model)), (el) => el.child(div().flex_none().max_w(96).truncate().px(4).rounded(4).bg(t.hover).text_size(fz(9.5)).text_color(t.muted).child(agBadge(r.kind, r.model))))
       .when(Boolean(r.acct), (el) => el.child(div().flex_none().max_w(72).truncate().text_size(fz(10)).text_color(t.dim).child(r.acct)))
       .when(Boolean(age), (el) => el.child(div().flex_none().text_size(fz(10)).text_color(t.dim).child(age)));
   }
@@ -11216,6 +11219,15 @@ export default class Inbox extends View {
     return out;
   }
 
+  // The AI of the room's coordinator (terminal `rpo`) and the count per AI of its workers, "Claude 2 · Codex 1" (a worker whose AI is unknown is left out).
+  roomKinds(v, rpo) {
+    const terms = this.liveTerms();
+    const po = agKind(terms.find((x) => x.address === rpo));
+    const n = new Map();
+    for (const c of v.choices ?? []) { const k = agKind(terms.find((x) => x.name === c.id)); if (k) n.set(k, (n.get(k) ?? 0) + 1); }
+    return { po, workers: [...n].map(([k, c]) => `${AG_KIND_FULL[k]} ${c}`).join(" · ") };
+  }
+
   // #194: the model badge ("Opus 5.5 · medium") of a leader's session, or "" (no record = no badge, never a guess). The data strings come from inbox.cjs collect()
   // (models: by terminal address); the leader's LIVE terminal is found by name, else by the recorded address, like the PO of a leader. The terminal list is read at most every 2 s.
   leaderModel(s) {
@@ -12181,6 +12193,7 @@ export default class Inbox extends View {
     const rpo = v.pick && v.pick !== PO_OTHER ? chatTarget(v.terms, [], v.pick).po ?? "" : ""; // (a solo room's terminal too)
     const rcb = rpo && !curRoom?.off ? this.remoteButton(t, v.pick, rpo, String(v.terms.find((x) => x.address === rpo)?.status ?? "")) : null; // "원격 연결 켜기" (#79): in the room header
     const poModel = curRoom?.off || !v.pick || v.pick === PO_OTHER ? "" : String(this.data?.poModels?.[v.pick] || (rpo && this.data?.models?.[rpo]) || ""); // #194: the PO's model badge (none in an off room); #200: a PO opened before the hook ran has only its terminal's session record
+    const kinds = curRoom?.off || !v.pick || v.pick === PO_OTHER ? { po: "", workers: "" } : this.roomKinds(v, rpo); // the coordinator's AI and the workers' AIs, for the room header
     this.step("restart");
     const chSel = this.mained ? this.chCur(v).sel : null; // #219: the channel on screen (its 편집 button and description in the header)
     const thOpen = chSel && v.msgModel ? threadList(v.roots ?? [], this.liveOf(v), "", Date.now()).open.length : 0;
@@ -12193,11 +12206,12 @@ export default class Inbox extends View {
       .when(!strip, (el) => el.h_full()) // beside the rooms the column must fill the row (h_flex centers children)
       .when(!strip && Boolean(head), (el) => el.child(h_flex().flex_none().h(fz(44)).px(16).gap(8).items_center().border_b(1).border_color(t.border)
         .child(div().min_w(0).truncate().text_size(fz(13)).font_semibold().text_color(t.foreground).child(head))
-        .when(Boolean(poModel), (el) => el.child(div().flex_none().max_w(130).truncate().text_size(fz(10)).text_color(t.dim).when(!this.lite, (d) => d.tooltip("실행 중인 모델(세션 기록의 마지막 응답 기준)")).child(poModel)))
+        .when(Boolean(poModel), (el) => el.child(div().flex_none().max_w(130).truncate().text_size(fz(10)).text_color(t.dim).when(!this.lite, (d) => d.tooltip(`${kinds.po ? `코디네이터 AI: ${AG_KIND_FULL[kinds.po]}\n` : ""}실행 중인 모델(세션 기록의 마지막 응답 기준)`)).child(kinds.po ? agBadge(kinds.po, poModel) : poModel)))
+        .when(Boolean(kinds.po) && !poModel, (el) => el.child(div().flex_none().text_size(fz(10)).text_color(t.dim).child(agBadge(kinds.po, ""))))
         .when(Boolean(chSel) && !curRoom?.off && v.pick !== PO_OTHER && !v.solo && (v.choices?.length ?? 0) > 0 && !this.lite, (el) => el.child(h_flex().flex_none().items_center() // #225: up to 3 overlapping leader avatars before the count
           .children((v.choices ?? []).slice(0, 3).map((x) => div().flex_none().size(fz(16)).rounded(4).mx(-2).border(1).border_color(t.chrome).bg(tint(t, x.id) + "33").flex().items_center().justify_center()
             .text_size(fz(9)).font_semibold().text_color(tint(t, x.id)).child(initial(x.label))))))
-        .child(div().flex_none().text_size(fz(10.5)).text_color(t.dim).child(curRoom?.off ? "코디네이터 꺼짐" : v.pick === PO_OTHER ? "채팅 없음" : v.solo ? "터미널" : `워커 ${v.choices?.length ?? 0}명`))
+        .child(div().flex_none().text_size(fz(10.5)).text_color(t.dim).when(Boolean(kinds.workers) && !this.lite, (d) => d.tooltip("워커가 쓰는 AI")).child(curRoom?.off ? "코디네이터 꺼짐" : v.pick === PO_OTHER ? "채팅 없음" : v.solo ? "터미널" : `워커 ${v.choices?.length ?? 0}명${kinds.workers ? ` (${kinds.workers})` : ""}`))
         .when(Boolean(rcb), (el) => el.child(rcb))
         .when(Boolean(chSel) && this.inboxWide(), (el) => el.child(this.button(t, "ch-threads", `스레드${thOpen ? ` ${thOpen}` : ""}`, (c) => { this.thList = !this.thList; c.notify(); }, { primary: this.thList, tip: "이 채널의 스레드 목록을 오른쪽에 열거나 닫습니다" })))
         .when(Boolean(chSel), (el) => el.child(this.button(t, "ch-edit", "편집", (c) => this.openChEdit(chSel, c), { tip: "채널 이름과 설명을 고칩니다" })))))
