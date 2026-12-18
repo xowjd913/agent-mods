@@ -679,7 +679,7 @@ export default class Settings extends View {
     const open = this.dd === id && !busy;
     const cur = items.find((i) => i.value === value);
     const trigger = h_flex().id(`${id}-btn`).w(w).flex_none().h(26).px(8).gap(6).items_center().rounded(6).border(1)
-      .border_color(open ? t.accent : t.input).bg(t.background).text_size(12).cursor_pointer().on_mouse_down("left", stop)
+      .border_color(open ? t.accent : t.input).bg(t.background).text_size(12).cursor_pointer()
       .when(busy, (e) => e.opacity(0.5))
       .child(div().flex_1().min_w(0).truncate().text_color(cur ? t.foreground : t.dim).child(cur ? cur.label : String(value || "")))
       .child(svg(ICON("chevron-down")).size(11).flex_none().text_color(t.dim));
@@ -687,16 +687,17 @@ export default class Settings extends View {
       const on = it.value === value;
       return h_flex().id(`${id}-i${i}`).flex_none().min_h(28).px(8).gap(8).items_center().rounded(5).cursor_pointer()
         .text_size(12.5).text_color(t.foreground).hover((s) => s.bg(t.hover)).when(on, (e) => e.bg(t.selected)).on_mouse_down("left", stop)
-        .on_click((_e, cx) => { this.dd = null; if (it.value !== value) onPick(it.value, cx); else cx.notify(); })
+        .on_click((_e, cx) => { this.dd = null; kbHold(Boolean(this.focusKey)); if (it.value !== value) onPick(it.value, cx); else cx.notify(); })
         .child(div().w(14).flex_none().flex().items_center().when(on, (e) => e.child(svg(ICON("check")).size(12))))
         .child(div().flex_1().min_w(0).truncate().child(it.label))
         .when(Boolean(it.hint), (e) => e.child(div().flex_none().text_size(11).text_color(t.dim).child(it.hint)));
     });
     const content = v_flex().id(`${id}-menu`).w(menuW).max_h(320).overflow_y_scrollbar().p(4).gap(1).rounded(8).border(1).border_color(t.border)
       .bg(t.popover ?? t.raised).shadow_lg().children(rows);
-    return Popover.new(`${id}-pop`).anchor("top_right").open(open)
-      .on_open_change((o, cx) => { if (busy) return; this.dd = o ? id : this.dd === id ? null : this.dd; cx.notify(); })
-      .trigger(trigger).content(content);
+    // 창 끌기를 막는 stop 은 트리거가 아니라 바깥에 둔다: 트리거에서 멈추면 Popover 가 누름을 못 받아 열리지 않는다.
+    return div().flex_none().on_mouse_down("left", stop).child(Popover.new(`${id}-pop`).anchor("top_right").open(open)
+      .on_open_change((o, cx) => { if (busy) return; this.dd = o ? id : this.dd === id ? null : this.dd; kbHold(Boolean(this.dd || this.focusKey)); cx.notify(); })
+      .trigger(trigger).content(content));
   }
 
   // 한 역할의 줄: 프로그램·모델·노력(그 CLI에 없으면 숨김)·권한 드롭다운과, 고른 CLI에 없는 기능 한 줄.

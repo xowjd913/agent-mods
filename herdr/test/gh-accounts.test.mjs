@@ -11,6 +11,7 @@ const stub = "const h = () => globalThis.__herdr;" +
   "  if (k === 'id') id = a[0];" +
   "  if (k === 'on_click' && id) h().clicks[id] = a[0];" +
   "  if (k === 'pr' && id) h().pr[id] = a[0];" +
+  "  if (k === 'on_open_change') h().openChange = a[0];" +
   "  if (k === 'child' || k === 'children') h().texts.push(...[].concat(a[0]).filter((x) => typeof x === 'string'));" +
   "  return p; } }); return p; };" +
   "export const View = class {}; export const div = el; export const svg = el; export const v_flex = el; export const h_flex = el;" +
@@ -835,4 +836,14 @@ test("계정 이름 칸이 키보드를 가진 동안 받은함이 가져가지 
   h.store["kb.overlay"] = { who: "settings", at: 1 };
   await v.close();
   assert.equal(h.store["kb.overlay"]?.who, "settings", "다른 창의 표시는 건드리지 않는다");
+});
+
+test("드롭다운이 열린 동안에도 kb.overlay 로 알려 받은함이 키보드를 가져가 목록을 닫지 않게 한다", async () => {
+  const { h, cx, v } = await open({});
+  v.render(cx);
+  v.dropdown({}, "dd-x", { items: [{ value: "a", label: "A" }], value: "a" });
+  h.openChange(true, cx);
+  assert.equal(h.store?.["kb.overlay"]?.who, "gh-accounts");
+  h.openChange(false, cx);
+  assert.equal(h.store["kb.overlay"], null);
 });

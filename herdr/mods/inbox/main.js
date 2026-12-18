@@ -5634,7 +5634,7 @@ export default class Inbox extends View {
     if (k && this.kbDrawn?.has(k.st)) return false;
     if (this.chatFocus && this.kbDrawn?.has(this.chat)) return false;
     try { if (h.is_focused()) return false; } catch {}
-    try { h.focus(); return true; } catch { return false; }
+    try { h.focus(); this.diag("nav focus: the shell took the keyboard"); return true; } catch { return false; }
   }
   // #233: follows which text box has the keyboard (its focus / blur events) and when it was last edited (for escIme). Once per state.
   kbWatch(st, kind, key = "") {

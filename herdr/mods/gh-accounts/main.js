@@ -1008,7 +1008,7 @@ export default class Accounts extends View {
       const on = it.value === value;
       return h_flex().id(`${id}-i${i}`).flex_none().min_h(28).px(8).gap(8).items_center().rounded(5).cursor_pointer()
         .text_size(12.5).text_color(t.foreground).hover((s) => s.bg(t.hover)).when(on, (e) => e.bg(t.selected))
-        .on_click((_e, cx) => { this.dd = null; if (it.value !== value) onPick(it.value, cx); else cx.notify(); })
+        .on_click((_e, cx) => { this.dd = null; kbHold(Boolean(this.focusKey)); if (it.value !== value) onPick(it.value, cx); else cx.notify(); })
         .child(div().w(14).flex_none().flex().items_center().when(on, (e) => e.child(svg(ICON("check")).size(12))))
         .child(div().flex_1().min_w(0).truncate().child(it.label))
         .when(Boolean(it.hint), (e) => e.child(div().flex_none().text_size(11).text_color(t.dim).child(it.hint)));
@@ -1016,7 +1016,7 @@ export default class Accounts extends View {
     const content = v_flex().id(`${id}-menu`).w(menuW).max_h(320).overflow_y_scrollbar().p(4).gap(1).rounded(8).border(1).border_color(t.border)
       .bg(t.popover ?? t.raised).shadow_lg().children(rows);
     return Popover.new(`${id}-pop`).anchor("top_right").open(open)
-      .on_open_change((o, cx) => { if (this.saving) return; this.dd = o ? id : this.dd === id ? null : this.dd; cx.notify(); })
+      .on_open_change((o, cx) => { if (this.saving) return; this.dd = o ? id : this.dd === id ? null : this.dd; kbHold(Boolean(this.dd || this.focusKey)); cx.notify(); })
       .trigger(trigger).content(content);
   }
 
