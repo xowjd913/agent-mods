@@ -1,6 +1,7 @@
-// Which agent CLI (Claude Code, Codex CLI, Antigravity CLI) the coordinator and the workers start with: <inbox dir>/agent-cli.json (docs/inbox-contract.md §16).
-//   {v: 1, coordinator: {program, model, effort, perm}, worker: {...}, channels?: {<channel id>: {coordinator?: {...}, worker?: {...}}}}   (0600, tmp + rename)
-// coordinator / worker are the defaults; a channel's role, when present, replaces the default role whole for that channel (absent = the default).
+// Which agent CLI (Claude Code, Codex CLI, Antigravity CLI) the coordinator, the workers and the reviewers use: <inbox dir>/agent-cli.json (docs/inbox-contract.md §16).
+//   {v: 1, coordinator: {program, model, effort, perm}, worker: {...}, reviewer: {...}, channels?: {<channel id>: {coordinator?, worker?, reviewer?}}}   (0600, tmp + rename)
+// coordinator / worker / reviewer are the defaults; a channel's role, when present, replaces the default role whole for that channel (absent = the default).
+// The reviewer is only read (by the coordinator's rules); its empty program means "기본": the rules pick a tool other than the implementer's.
 // A missing file or key is today's behaviour: Claude, the coordinator on MEDIATOR_MODEL / MEDIATOR_EFFORT. The settings window and the desk cannot require a .cjs:
 //   node agent-cli.cjs get [--channel <id>] | set '<json patch>' | kinds | launch <coordinator|worker> ['<json opts>']   -> one JSON line, exit 0 (exit 2 for a wrong command line)
 "use strict";
@@ -17,7 +18,10 @@ const K = (() => {
 
 const FILE = "agent-cli.json";
 const VERSION = 1;
-const ROLES = ["coordinator", "worker"];
+const ROLES = ["coordinator", "worker", "reviewer"];
+const LAUNCH_ROLES = ["coordinator", "worker"];
+const ROLE_NAME = { coordinator: "코디네이터", worker: "스레드(워커)", reviewer: "리뷰어" };
+const BLANK = Object.freeze({ program: "", model: "", effort: "", perm: "" });
 const FIELDS = ["program", "model", "effort", "perm"];
 const MEDIATOR_MODEL = "claude-sonnet-5-5", MEDIATOR_EFFORT = "medium"; // inbox.cjs MEDIATOR_MODEL / MEDIATOR_EFFORT (a test keeps them equal)
 const CHANNEL_RE = /^[A-Za-z0-9][A-Za-z0-9._:-]{0,80}$/; // a channel id (ch-xxxx) or a room's id (po-..., a room channel's id)
@@ -41,6 +45,8 @@ function cleanRole(raw) {
   const perm = k.permModes.includes(str(r.perm)) ? str(r.perm) : "";
   return { program, model, effort, perm };
 }
+// A role as saved; a reviewer without a program keeps no model / effort / perm (they belong to no tool).
+const cleanFor = (role, raw) => { const r = cleanRole(raw); return role === "reviewer" && !r.program ? { ...BLANK } : r; };
 // {error} for the first bad field of a role patch merged over `base`, else {value}. Fields left out keep their value; a program change drops effort / perm the new kind lacks.
 function validateRole(patch, base = {}) {
   if (!isObj(patch)) return { error: "설정 값이 올바르지 않습니다" };
@@ -72,7 +78,8 @@ function validateRole(patch, base = {}) {
 
 // What a role really starts with: {program, model, effort, perm}, the defaults filled in (an empty model / effort / perm = no flag).
 function effectiveRole(role, saved) {
-  const s = cleanRole(saved);
+  const s = cleanFor(role, saved);
+  if (role === "reviewer") return s;
   const program = s.program || K.DEFAULT_ID;
   const k = K.kindOf(program);
   const claudeCoord = role === "coordinator" && program === "claude";
@@ -111,10 +118,10 @@ function channelKey(store, id, dir = inboxDir()) {
 }
 // The saved role a channel starts `role` with: its own when set, else the default.
 const roleFor = (store, role, key) => store.channels?.[key]?.[role] ?? store[role];
-const effectiveOf = (store, key = "") => ({ coordinator: effectiveRole("coordinator", roleFor(store, "coordinator", key)), worker: effectiveRole("worker", roleFor(store, "worker", key)) });
+const effectiveOf = (store, key = "") => Object.fromEntries(ROLES.map((role) => [role, effectiveRole(role, roleFor(store, role, key))]));
 
-// -> {ok: true, file, exists, store: {v, coordinator, worker, channels}, effective, channels: {<id>: effective}} | {ok: false, error, file}. Never throws, never writes.
-// `channel` (optional) adds {channel: {id, key, own: {coordinator, worker} (null = the default), effective}}.
+// -> {ok: true, file, exists, store: {v, coordinator, worker, reviewer, channels}, effective, channels: {<id>: effective}} | {ok: false, error, file}. Never throws, never writes.
+// `channel` (optional) adds {channel: {id, key, own: {coordinator, worker, reviewer} (null = the default), effective}}.
 function read(dir = inboxDir(), channel = "") {
   const file = fileOf(dir);
   let raw = {}, exists = false;
@@ -122,12 +129,12 @@ function read(dir = inboxDir(), channel = "") {
     if (e?.code !== "ENOENT") return { ok: false, file, error: "에이전트 CLI 설정 파일(agent-cli.json)을 읽지 못했습니다. 파일을 확인하세요." };
   }
   if (!isObj(raw) || (raw.v !== undefined && raw.v !== VERSION)) return { ok: false, file, error: "에이전트 CLI 설정 파일(agent-cli.json)의 모양이 맞지 않습니다." };
-  const store = { v: VERSION, coordinator: cleanRole(raw.coordinator), worker: cleanRole(raw.worker), channels: cleanChannels(raw.channels) };
+  const store = { v: VERSION, ...Object.fromEntries(ROLES.map((role) => [role, cleanFor(role, raw[role])])), channels: cleanChannels(raw.channels) };
   const out = { ok: true, file, exists, store, effective: effectiveOf(store), channels: Object.fromEntries(Object.keys(store.channels).map((id) => [id, effectiveOf(store, id)])) };
   if (str(channel)) {
     const key = channelKey(store, channel, dir);
     const own = store.channels[key] ?? {};
-    out.channel = { id: str(channel), key, own: { coordinator: own.coordinator ?? null, worker: own.worker ?? null }, effective: effectiveOf(store, key) };
+    out.channel = { id: str(channel), key, own: Object.fromEntries(ROLES.map((role) => [role, own[role] ?? null])), effective: effectiveOf(store, key) };
   }
   return out;
 }
@@ -150,8 +157,9 @@ function writeAtomic(file, data) {
     return false;
   }
 }
-// patch = {channel?: id, coordinator?: {...} | null, worker?: {...} | null}. Without channel the defaults change (null is refused); with it that channel's roles:
+// patch = {channel?: id, coordinator?: {...} | null, worker?: {...} | null, reviewer?: {...} | null}. Without channel the defaults change (null is refused); with it that channel's roles:
 // null = back to the default, a patch over a channel with no role of its own starts from the default's values (so the saved role always names a program).
+// A reviewer left with an empty program is "기본": the default drops its other values, a channel's goes back to the default.
 // -> read()'s answer (with the channel) plus saved: true | {ok: false, error}. A broken file is never overwritten.
 function write(dir, patch) {
   if (!isObj(patch)) return { ok: false, error: "설정 값이 올바르지 않습니다" };
@@ -163,7 +171,7 @@ function write(dir, patch) {
   const own = ch ? { ...(next.channels[ch] ?? {}) } : null;
   for (const role of ROLES) {
     if (!(role in patch)) continue;
-    const name = role === "coordinator" ? "코디네이터" : "스레드(워커)";
+    const name = ROLE_NAME[role];
     if (patch[role] === null) {
       if (!own) return { ok: false, error: `${name}: 기본값은 지울 수 없습니다` };
       delete own[role];
@@ -172,6 +180,11 @@ function write(dir, patch) {
     const base = own ? own[role] ?? { ...cur.store[role], program: cur.effective[role].program } : cur.store[role];
     const v = validateRole(patch[role], base);
     if (v.error) return { ok: false, error: `${name}: ${v.error}` };
+    if (role === "reviewer" && !v.value.program) {
+      if (v.value.model || v.value.effort || v.value.perm) return { ok: false, error: `${name}: 모델·노력·권한은 프로그램을 고른 뒤에 정합니다` };
+      if (own) delete own[role]; else next[role] = { ...BLANK };
+      continue;
+    }
     if (own) own[role] = { ...v.value, program: v.value.program || K.DEFAULT_ID };
     else next[role] = v.value;
   }
@@ -206,7 +219,7 @@ function kinds(agy = K.agyModels) {
 // What a desk needs to start `role`: the argv without the Remote Control flag (the desk adds it with the room's name), and the kind's lines.
 // opts = {remote?: name, accountDir?, channel?: id} -> {ok, role, kind, label, argv, line, remoteFlag, coordinatorLine, resumeLine, exitLine, caps}
 function launch(role, opts = {}, dir = inboxDir()) {
-  if (!ROLES.includes(role)) return { ok: false, error: "역할은 coordinator 또는 worker입니다" };
+  if (!LAUNCH_ROLES.includes(role)) return { ok: false, error: "역할은 coordinator 또는 worker입니다" };
   const o = isObj(opts) ? opts : {};
   const c = choice(role, dir, str(o.channel));
   const k = K.kindOf(c.program);

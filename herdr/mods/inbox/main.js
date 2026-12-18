@@ -10916,15 +10916,15 @@ export default class Inbox extends View {
     c.notify();
   }
   // The channel's own agent CLI choice (agent-cli.json channels.<id>) and the CLI list, read off the UI thread when the edit dialog opens.
-  // d.cli = {coordinator, worker}: a role object, or null = the default; d.cli0 = what was read (저장 writes only when it changed).
+  // d.cli = {coordinator, worker, reviewer}: a role object, or null = the default; d.cli0 = what was read (저장 writes only when it changed).
   chCliLoad(d, c) {
     c.spawn(async (cx) => {
       const run = async (args, ms) => { try { const r = await exec("node", [AGENT_CLI(), ...args], { timeout: ms }); return JSON.parse(String(r?.stdout ?? "").trim().split("\n").pop()); } catch { return null; } };
       const [g, k] = await Promise.all([run(["get", "--channel", d.ch.id], 8000), this.cliKinds ? Promise.resolve(this.cliKinds) : run(["kinds"], 20000)]);
       if (Array.isArray(k?.kinds)) this.cliKinds = k;
       if (g?.ok === true && g.channel) {
-        const own = g.channel.key === d.ch.id ? g.channel.own : { coordinator: null, worker: null };
-        d.cli = { coordinator: own.coordinator, worker: own.worker };
+        const own = g.channel.key === d.ch.id ? g.channel.own : {};
+        d.cli = { coordinator: own.coordinator ?? null, worker: own.worker ?? null, reviewer: own.reviewer ?? null };
         d.cli0 = JSON.stringify(d.cli);
         d.cliEff = g.effective;
       } else d.cliErr = String(g?.error || "에이전트 CLI 설정을 읽지 못했습니다");
@@ -10935,7 +10935,7 @@ export default class Inbox extends View {
   chCliRole(t, d, role, label) {
     const kinds = this.cliKinds?.kinds ?? [];
     const own = d.cli?.[role] ?? null;
-    const def = d.cliEff?.[role] ?? { program: "claude" };
+    const def = d.cliEff?.[role] ?? { program: role === "reviewer" ? "" : "claude" };
     const kind = own ? kinds.find((k) => k.id === own.program) : null;
     const chip = (id, text, on, fn, tip = "") => div().id(`ch-cli-${role}-${id}`).flex_none().max_w(200).truncate().h(fz(22)).px(8).rounded(6).flex().items_center().text_size(fz(11))
       .border(1).border_color(on ? t.accent : t.border).bg(on ? t.selected : t.raised).text_color(on ? t.foreground : t.muted).cursor_pointer().on_mouse_down("left", stop)
@@ -10945,7 +10945,7 @@ export default class Inbox extends View {
       .child(div().flex_none().w(fz(34)).text_size(fz(10.5)).text_color(t.dim).child(name))
       .child(chip(`${field}-def`, "기본", !cur, () => set({ [field]: "" })))
       .children(list.slice(0, 8).map((v) => chip(`${field}-${v}`, field === "model" ? kind?.modelNames?.[v] ?? v : v, cur === v, () => set({ [field]: v }))));
-    const defName = AG_KIND_FULL[def.program] ?? def.program;
+    const defName = role === "reviewer" && !def.program ? "구현자와 다른 도구" : AG_KIND_FULL[def.program] ?? def.program;
     return v_flex().gap(4)
       .child(h_flex().gap(4).flex_wrap().items_center()
         .child(div().flex_none().w(fz(78)).text_size(fz(11)).text_color(t.foreground).child(label))
@@ -10961,7 +10961,7 @@ export default class Inbox extends View {
     if (d.ch.virtual) return null;
     const body = d.cliErr ? div().text_size(fz(10.5)).text_color(t.blocked).child(d.cliErr)
       : !d.cli || !this.cliKinds ? div().text_size(fz(10.5)).text_color(t.dim).child("에이전트 CLI 설정을 읽는 중…")
-      : v_flex().gap(8).child(this.chCliRole(t, d, "coordinator", "코디네이터")).child(this.chCliRole(t, d, "worker", "스레드(워커)"));
+      : v_flex().gap(8).child(this.chCliRole(t, d, "coordinator", "코디네이터")).child(this.chCliRole(t, d, "worker", "스레드(워커)")).child(this.chCliRole(t, d, "reviewer", "리뷰어"));
     return v_flex().gap(6)
       .child(div().text_size(fz(11)).text_color(t.dim).child("에이전트 CLI (이 채널만, 다음에 켜거나 띄울 때부터)"))
       .child(body);
@@ -10982,7 +10982,7 @@ export default class Inbox extends View {
       cx.spawn(async (c2) => { // the channel's agent CLI (agent-cli.json) after the channel itself: a refused value keeps the dialog open with the reason
         let r = null;
         try { const x = await exec("node", [AGENT_CLI(), "set", JSON.stringify({ channel: d.ch.id, ...d.cli })], { timeout: 8000 }); r = JSON.parse(String(x?.stdout ?? "").trim().split("\n").pop()); } catch {}
-        if (r?.saved) { this.chDlg = null; this.say("채널을 고쳤습니다. 에이전트 CLI는 다음에 켜거나 띄우는 코디네이터·워커부터 씁니다."); this.load(c2); }
+        if (r?.saved) { this.chDlg = null; this.say("채널을 고쳤습니다. 에이전트 CLI는 다음에 켜거나 띄우는 코디네이터·워커, 다음에 맡기는 리뷰부터 씁니다."); this.load(c2); }
         else { d.error = `에이전트 CLI를 저장하지 못했습니다: ${String(r?.error || "도우미가 답하지 않았습니다").slice(0, 160)}`; d.busy = false; }
         try { c2.notify(); } catch {}
       });
