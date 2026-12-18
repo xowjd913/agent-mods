@@ -333,11 +333,11 @@ test("install hook: which CLIs one run touches (--agent, --settings, --remove, e
   assert.deepEqual(inst.hookAgents({ agent: "antigravity" }, env, () => false), ["antigravity"]);
   assert.deepEqual(inst.hookAgents({ settings: "/f" }, env, () => true), ["claude"]);
   assert.deepEqual(inst.hookAgents({ remove: true }, env, () => false), ["claude", "codex", "antigravity"]);
-  assert.deepEqual(inst.hookAgents({}, env, (p) => p === "/x"), ["claude", "codex"]);
+  assert.deepEqual(inst.hookAgents({}, env, (p) => p === path.join("/x")), ["claude", "codex"]);
   assert.deepEqual(inst.hookAgents({}, env, (p) => p === path.join("/h", ".gemini", "antigravity-cli")), ["claude", "antigravity"], "detected by ~/.gemini/antigravity-cli, not the hooks folder");
   assert.deepEqual(inst.hookAgents({}, env, (p) => p === path.join("/h", ".gemini", "config")), ["claude"]);
   assert.equal(inst.agentDirOf("antigravity", env), path.join("/h", ".gemini", "antigravity-cli"));
-  assert.equal(inst.agentDirOf("codex", env), "/x");
+  assert.equal(inst.agentDirOf("codex", env), path.join("/x"));
   assert.equal(inst.hookFileOf("codex", env), path.join("/x", "hooks.json"));
   assert.equal(inst.hookFileOf("antigravity", env), path.join("/h", ".gemini", "config", "hooks.json"));
   assert.throws(() => inst.parseArgs(["hook", "--home", "/h", "--agent", "nope"]), /--agent/);
