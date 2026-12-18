@@ -34,6 +34,9 @@ const settingsWindow = (section) => {
   ] } };
 };
 // settings-window:end
+// gh-accounts 와 같은 알림: 이 창의 입력칸이 키보드를 가진 동안 받은함이 키보드를 가져가지 않게 한다(inbox navFocus).
+const KB_KEY = "kb.overlay", KB_WHO = "settings";
+const kbHold = (on) => { try { if (on) setShared(KB_KEY, { who: KB_WHO, at: Date.now() }); else if (shared(KB_KEY)?.who === KB_WHO) setShared(KB_KEY, null); } catch {} };
 
 // 내용의 오른쪽 여백(px). 스크롤바(맨 오른쪽에 겹쳐 그려진다)에 드롭다운·× 버튼·추가 버튼이 붙지 않게 모든 칸이 같은 값을 쓴다. gh-accounts 는 같은 값을 따로 갖는다(테스트가 같은지 본다).
 const INSET_R = 24;
@@ -327,10 +330,12 @@ export default class Settings extends View {
 
   input(placeholder) {
     const s = InputState.new({ value: "", placeholder });
-    s.on("focus", (_e, cx) => { this.focusKey = s; cx.notify(); });
-    s.on("blur", (_e, cx) => { if (this.focusKey === s) this.focusKey = null; cx.notify(); });
+    s.on("focus", (_e, cx) => { this.focusKey = s; kbHold(true); cx.notify(); });
+    s.on("blur", (_e, cx) => { if (this.focusKey === s) { this.focusKey = null; kbHold(false); } cx.notify(); });
     return s;
   }
+
+  async close() { if (this.focusKey) kbHold(false); }
 
   // 설치 여부: 모드 폴더의 mod.json이 있으면 설치된 것이다(표시 파일은 빈 파일이라 읽기 결과로 구분하기 어렵다).
   load(cx) {
