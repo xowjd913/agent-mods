@@ -10,7 +10,7 @@ import { pairSays, choicePressed, reactModel, workLabel, stepLine, subLine, unta
 import { initSched } from "./sched.js";
 
 // The build the phone runs: the same name as sw.js CACHE (a test keeps them equal), shown in the desktop sheet.
-const APP_VERSION = "herdr-remote-v76";
+const APP_VERSION = "herdr-remote-v77";
 
 // ---- small helpers ----------------------------------------------------------------------------------------------------------
 const $ = (id) => document.getElementById(id);
@@ -2162,7 +2162,7 @@ function agentSheet() {
       ...(data.ok ? [...scopeBox(), ...roleBox("coordinator"), ...roleBox("worker")] : [h("p", "fnote bad", data.msg || "설정을 읽지 못했습니다")]),
       h("p", "fnote", "지금 도는 코디네이터·워커는 그대로이고, 새로 띄울 때부터 바뀐 CLI를 씁니다. 원격 연결(Remote Control)은 Claude만 됩니다."),
       ...acctBox("codex"), ...acctBox("antigravity"),
-      note ? h("p", `fnote${note.bad ? " bad" : ""}`, note.text) : null);
+      ...(note ? [h("p", `fnote${note.bad ? " bad" : ""}`, note.text)] : []));
   }
   function watch() { // a login in progress: its address and code come in through the status, every 3 s while this sheet is open
     clearTimeout(poll);
