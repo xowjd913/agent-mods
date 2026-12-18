@@ -30,6 +30,7 @@ const cut = (s, n = 160) => String(s ?? "").replace(/\s+/g, " ").trim().slice(0,
 
 // The daemon refuses --add-dir from a client, so hc's state dir (workers' reports, hc send) is made writable in the daemon's config.toml.
 const hcStateDir = (env = process.env) => path.join(env.XDG_STATE_HOME || path.join(env.HOME || os.homedir(), ".local", "state"), "herdr-core");
+const inboxDirOf = (env = process.env) => env.HERDR_INBOX_DIR || path.join(env.HOME || os.homedir(), ".herdr-inbox");
 const tomlStr = (s) => JSON.stringify(String(s));
 // config.toml text with `dir` in [sandbox_workspace_write].writable_roots; the same text when it is there; null when the key is written in a shape this does not edit.
 function withWritableRoot(text, dir) {
@@ -52,12 +53,11 @@ function withWritableRoot(text, dir) {
   return lines.join("\n");
 }
 function ensureRoot({ home = "", env = process.env, fsm = fs } = {}) {
-  const dir = hcStateDir(env);
   const file = path.join(homeOk(home) ? home : env.CODEX_HOME || path.join(env.HOME || os.homedir(), ".codex"), "config.toml");
   let text = "";
   try { text = fsm.readFileSync(file, "utf8"); } catch (e) { if (e?.code !== "ENOENT") return { ok: false, changed: false }; }
-  const next = withWritableRoot(text, dir);
-  if (next === null) return { ok: false, changed: false };
+  let next = text;
+  for (const dir of [hcStateDir(env), inboxDirOf(env)]) { next = withWritableRoot(next, dir); if (next === null) return { ok: false, changed: false }; } // #482: progress notes go to the inbox dir
   if (next === text) return { ok: true, changed: false };
   const tmp = `${file}.${process.pid}.tmp`;
   fsm.writeFileSync(tmp, next, { mode: 0o600 });

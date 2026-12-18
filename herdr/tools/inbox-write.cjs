@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-// Writer for the desk inbox (contract v1, docs/inbox-contract.md): `report`, `answered` and `say` append one JSON line to
+// Writer for the desk inbox (contract v1, docs/inbox-contract.md): `report`, `answered`, `say`, `note` and `react` append one JSON line to
 // <inbox dir>/<agent>.jsonl or <inbox dir>/<hub dir>/<hub id>.jsonl, the files the `inbox` mod reads. No dependencies.
 // Every name this tool uses (agent name pattern, role/wait labels, hub folder, kind aliases) comes from a profile: the built-in default
 // profile is today's behavior (lead-* agents, role=po hubs); a profile.json in the inbox dir (or $HERDR_INBOX_PROFILE) changes it.
@@ -15,12 +15,15 @@ const { execFileSync } = require("child_process");
 let P = null;
 for (const p of ["../mods/inbox/profile.cjs", "./profile.cjs"]) { try { P = require(p); break; } catch (e) { if (e.code !== "MODULE_NOT_FOUND") throw e; } }
 if (!P) throw new Error("profile.cjs not found next to inbox-write.cjs");
+// #482: the thread conversation lines (note, react) are subchat.cjs's, found the same way.
+let S = null;
+for (const p of ["../mods/inbox/subchat.cjs", "./subchat.cjs"]) { try { S = require(p); break; } catch (e) { if (e.code !== "MODULE_NOT_FOUND") throw e; } }
 const { KINDS, REPORT_KINDS, SAFE_NAME, DEFAULT_PROFILE, inboxDir } = P;
 const ASK_KINDS = ["decision", "verify"];
 const SAY_MAX = 2000;
 const HC_WAIT_MS = 3000;
 
-const VALUE_FLAGS = new Set(["agent", "leader", "terminal", "hub", "po", "kind", "title", "body", "file", "link", "to", "text", "of"]);
+const VALUE_FLAGS = new Set(["agent", "leader", "terminal", "hub", "po", "kind", "title", "body", "file", "link", "to", "text", "of", "emoji", "on", "ref", "by", "op"]);
 const BOOL_FLAGS = new Set(["no-label", "help"]);
 const FLAG_ALIAS = { leader: "agent", po: "hub" }; // the default profile's words for the same flags
 
@@ -29,6 +32,9 @@ const usage = `usage:
   inbox-write.cjs answered [--agent NAME] [--of decision|verify] [--link URL] [--terminal ID] [--hub ID] [--no-label]
   inbox-write.cjs say --hub <id> (--text T | --file F|-) [--to AGENT]
   inbox-write.cjs say (--text T | --file F|-)   (a leader without a hub: the reply lands in its own inbox thread)
+  inbox-write.cjs note (--text T | --file F|-) [--agent NAME]   (a worker's progress line in its own thread; wakes nobody)
+  inbox-write.cjs react --to AGENT --emoji E [--on report|ask|reply] [--ref REF] [--by NAME] [--op add|clear]
+    (a reaction in AGENT's thread; --on report without --ref = its newest report; --by defaults to 코디네이터)
 --leader and --po are the same as --agent and --hub. Inbox dir: $HERDR_INBOX_DIR, else ~/.herdr-inbox.
 Names: --agent, else $HERDR_INBOX_AGENT (or $HERDR_INBOX_LEADER), else this terminal's name from \`hc get $HC_TERMINAL_ID\`.
 Profile (names and labels): $HERDR_INBOX_PROFILE, else <inbox dir>/profile.json, else the built-in default (docs/inbox-contract.md).`;
@@ -149,6 +155,40 @@ function leaderSayRecord(profile, flags, env, hcLookup) {
   return { record, id };
 }
 
+// #482: a worker's progress note -> a "sub" line of type "note" in its own file (subchat.cjs noteLine). Nothing else: no label, no hc call beyond the name.
+function noteRecord(profile, flags, env, hcLookup) {
+  if (!S) throw new Fail(1, "subchat.cjs not found next to inbox-write.cjs");
+  const id = identity(profile, flags, env, hcLookup);
+  const text = trimBlankLines(readContent(flags));
+  if (!text.trim()) throw new Fail(2, "text is empty");
+  if ([...text].length > S.NOTE_MAX) throw new Fail(2, `text is over ${S.NOTE_MAX} characters`);
+  const record = S.noteLine({ name: id.agent, terminal: id.terminal, po: id.hub }, text);
+  if (!record) throw new Fail(2, "text is empty");
+  return { record, id };
+}
+
+// #482: a reaction of `by` on a bubble (--on ask|reply with its --ref) or a report (--on report; no --ref = the newest report) of agent --to.
+function reactRecord(profile, flags, dir) {
+  if (!S) throw new Fail(1, "subchat.cjs not found next to inbox-write.cjs");
+  const to = String(flags.to ?? "").trim();
+  if (!agentOk(profile, to)) throw new Fail(1, `--to must match ${profile.agentName} (profile agent.name)`);
+  if (!S.EMOJIS.includes(flags.emoji)) throw new Fail(2, `--emoji must be one of ${S.EMOJIS.join(" ")}`);
+  const on = flags.on ?? "report", op = flags.op ?? "add";
+  if (!["report", "ask", "reply"].includes(on)) throw new Fail(2, "--on must be report, ask or reply");
+  if (!["add", "clear"].includes(op)) throw new Fail(2, "--op must be add or clear");
+  const file = path.join(dir, `${to}.jsonl`);
+  let ref = String(flags.ref ?? "").trim();
+  if (!ref && on === "report") {
+    let text = "";
+    try { text = fs.readFileSync(file, "utf8"); } catch {}
+    ref = String(S.latestReport(text)?.ms ?? "");
+    if (!ref) throw new Fail(2, `${to} has no report to react to`);
+  }
+  if (!/^[A-Za-z0-9][A-Za-z0-9._-]{0,79}$/.test(ref)) throw new Fail(2, "--ref is missing or not a bubble id");
+  const by = String(flags.by ?? S.COORD).replace(/\s+/g, " ").trim().slice(0, 80) || S.COORD;
+  return { record: { v: 1, ts: new Date().toISOString(), leader: to, terminal: "", ref, kind: "subrx", on, by, emoji: flags.emoji, op }, file };
+}
+
 // Appends one line; a half-written last line (no newline) is closed first so the new line stays whole. Files 0600, folders 0700.
 function appendRecord(file, record) {
   fs.mkdirSync(path.dirname(file), { recursive: true, mode: 0o700 });
@@ -186,9 +226,20 @@ function run(argv, env = process.env, hcLookup = hcGet) {
   try {
     const { command, flags } = parseArgs(argv);
     if (!command || command === "--help" || command === "help" || flags.help) return { code: command ? 0 : 1, out: command ? usage + "\n" : "", err: command ? "" : usage + "\n" };
-    if (!["report", "answered", "say"].includes(command)) throw new Fail(1, `unknown command: ${command}`);
+    if (!["report", "answered", "say", "note", "react"].includes(command)) throw new Fail(1, `unknown command: ${command}`);
     const dir = inboxDir(env);
     const profile = loadProfile(env);
+    if (command === "note") {
+      const { record, id } = noteRecord(profile, flags, env, hcLookup);
+      const file = path.join(dir, `${id.agent}.jsonl`);
+      appendRecord(file, record);
+      return { code: 0, out: `written ${file}\n`, err };
+    }
+    if (command === "react") {
+      const { record, file } = reactRecord(profile, flags, dir);
+      appendRecord(file, record);
+      return { code: 0, out: `written ${file}\n`, err };
+    }
     if (command === "say" && flags.hub === undefined) {
       const { record, id } = leaderSayRecord(profile, flags, env, hcLookup);
       const file = path.join(dir, `${id.agent}.jsonl`);
@@ -220,4 +271,4 @@ if (require.main === module) {
   process.exitCode = r.code;
 }
 
-module.exports = { run, parseArgs, loadProfile, identity, reportRecord, answeredRecord, sayRecord, leaderSayRecord, appendRecord, labelArgs, inboxDir, DEFAULT_PROFILE, KINDS, REPORT_KINDS };
+module.exports = { run, parseArgs, loadProfile, identity, reportRecord, answeredRecord, sayRecord, leaderSayRecord, noteRecord, reactRecord, appendRecord, labelArgs, inboxDir, DEFAULT_PROFILE, KINDS, REPORT_KINDS };

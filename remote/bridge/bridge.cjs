@@ -77,19 +77,21 @@ function toRecord(file, line) {
 
 // A worker's subagent conversation (contract §4, subchat.cjs): bubbles and their reactions in the worker's thread only, never reports, unread or pushes.
 const SUB_KINDS = new Set(["sub", "subfill", "subrx"]);
-const SUB_REF = /^[A-Za-z0-9][A-Za-z0-9._-]{0,79}$/, SUB_EMOJI = new Set(["👀", "✅", "👍", "⚠️"]);
+const SUB_REF = /^[A-Za-z0-9][A-Za-z0-9._-]{0,79}$/, SUB_EMOJI = new Set(["👀", "✅", "👍", "⚠️", "🔧", "🎉"]), SUB_ON = new Set(["ask", "reply", "report"]);
 function subRecord(agent, o, s) {
   if (!SUB_REF.test(String(o.ref ?? "")) || !(tsMs(o.ts) > 0)) return null;
   const rec = { ts: s(o.ts, 40), kind: o.kind, ref: o.ref };
   if (o.kind === "sub") {
     if (typeof o.text !== "string" || !s(o.from, 40).trim()) return null;
-    Object.assign(rec, { from: s(o.from, 40), to: s(o.to, 40), type: s(o.type, 60), body: o.text.slice(0, BODY_MAX), ...(o.from === (o.leader || agent) ? { ask: true } : {}) });
+    Object.assign(rec, { from: s(o.from, 40), to: s(o.to, 40), type: s(o.type, 60), body: o.text.slice(0, BODY_MAX), ...(typeof o.desc === "string" && o.desc ? { desc: s(o.desc, 120) } : {}), ...(o.from === (o.leader || agent) ? { ask: true } : {}) });
   } else if (o.kind === "subfill") {
-    if (typeof o.text !== "string") return null;
-    rec.body = o.text.slice(0, BODY_MAX);
+    const desc = typeof o.desc === "string" ? s(o.desc, 120) : ""; // #482: the task name (and its role) Claude wrote after the start
+    if (typeof o.text !== "string" && !desc) return null;
+    if (typeof o.text === "string") rec.body = o.text.slice(0, BODY_MAX);
+    if (desc) Object.assign(rec, { desc, to: s(o.to, 40) });
   } else {
     if (!SUB_EMOJI.has(o.emoji) || !REACT_OPS.has(o.op)) return null;
-    Object.assign(rec, { by: s(o.by, 40), emoji: o.emoji, op: o.op });
+    Object.assign(rec, { by: s(o.by, 80), emoji: o.emoji, op: o.op, on: SUB_ON.has(o.on) ? o.on : "ask" }); // #482 on: the ask, the reply or a report (ref = its ts ms)
   }
   return { agent, file: "agent", rec };
 }
@@ -128,8 +130,9 @@ class Tail {
       const recs = lines.map((l) => toRecord(meta, l)).filter(Boolean);
       this.files.set(p, { off: size - Buffer.byteLength(rest), meta }); // a partial last line is re-read by poll() once it is finished
       if (meta.hub) { all.push(...recs.slice(-BACKLOG_FILE * 4)); continue; } // a channel's own conversation is denser
-      const subs = recs.filter((r) => SUB_KINDS.has(r.rec.kind)); // a worker's subagent lines never push its reports out of the backlog
-      all.push(...recs.filter((r) => !SUB_KINDS.has(r.rec.kind)).slice(-BACKLOG_FILE), ...subs.slice(-BACKLOG_FILE * 2));
+      const subs = recs.filter((r) => SUB_KINDS.has(r.rec.kind) && r.rec.on !== "report"); // a worker's subagent lines never push its reports out of the backlog
+      const rrx = recs.filter((r) => r.rec.kind === "subrx" && r.rec.on === "report"); // #482: the agents' reactions on reports, kept with the reports
+      all.push(...recs.filter((r) => !SUB_KINDS.has(r.rec.kind)).slice(-BACKLOG_FILE), ...rrx.slice(-BACKLOG_FILE), ...subs.slice(-BACKLOG_FILE * 4));
     }
     return all.sort((a, b) => tsMs(a.rec.ts) - tsMs(b.rec.ts)).slice(-BACKLOG_TOTAL);
   }
@@ -985,7 +988,9 @@ function mergeFail(err, stderr) {
   return g === "PR을 읽지 못했습니다" ? "머지하지 못했습니다" : g;
 }
 const mergeLocks = new Set();
-async function phonePrMerge(m, { gh = ghRun, locks = mergeLocks } = {}) {
+// #482: a PR merged from the phone gets 🎉 by the person on the report of the worker that linked it (subchat.cjs celebrate).
+const cheerMerge = (repo, n) => { try { require(path.join(__dirname, "..", "..", "herdr", "mods", "inbox", "subchat.cjs")).celebrate(desk().inboxDir(), { pr: n, repo, by: "나" }); } catch {} };
+async function phonePrMerge(m, { gh = ghRun, locks = mergeLocks, cheer = cheerMerge } = {}) {
   const n = Number(m?.n), repo = String(m?.repo ?? ""), sha = String(m?.sha ?? "");
   if (!Number.isInteger(n) || n < 1 || n > 1e7) return { ok: false, msg: "PR 번호가 올바르지 않습니다" };
   if (!okRepo(repo)) return { ok: false, msg: "저장소 이름이 올바르지 않습니다" };
@@ -1003,6 +1008,7 @@ async function phonePrMerge(m, { gh = ghRun, locks = mergeLocks } = {}) {
     const r = await gh(["pr", "merge", String(n), "-R", repo, "--merge", "--match-head-commit", sha], { cwd: os.tmpdir() });
     if (r.err) return { ok: false, msg: mergeFail(r.err, r.stderr) };
     const base = cleanText(j.baseRefName).slice(0, 120);
+    cheer(repo, n);
     return { ok: true, merged: true, msg: `PR #${n}을 ${base || "기본 브랜치"}에 머지했습니다` };
   } finally { locks.delete(key); }
 }

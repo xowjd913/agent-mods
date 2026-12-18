@@ -257,8 +257,10 @@ const mergeFakes = (o = {}) => {
 
 test("phonePrMerge: re-reads the PR, merges with --merge on the shown head commit, outside any checkout", async () => {
   const f = mergeFakes();
-  const r = await bridge.phonePrMerge({ n: 12, repo: "o/r", sha: SHA }, { gh: f.gh, locks: new Set() });
+  const cheers = [];
+  const r = await bridge.phonePrMerge({ n: 12, repo: "o/r", sha: SHA }, { gh: f.gh, locks: new Set(), cheer: (...a) => cheers.push(a) });
   assert.deepEqual(r, { ok: true, merged: true, msg: "PR #12을 main에 머지했습니다" });
+  assert.deepEqual(cheers, [["o/r", 12]], "#482: a merge from the phone puts 🎉 on the worker's report");
   assert.deepEqual(f.calls[1].args, ["pr", "merge", "12", "-R", "o/r", "--merge", "--match-head-commit", SHA]);
   assert.ok(f.calls.every((c) => c.cwd && !c.cwd.includes("herdr-mods")));
   assert.ok(!f.calls[1].args.includes("--delete-branch") && !f.calls[1].args.includes("--admin"));
@@ -276,22 +278,22 @@ test("phonePrMerge: refusals never reach gh pr merge", async () => {
   ];
   for (const [o, msg] of cases) {
     const f = mergeFakes(o);
-    const r = await bridge.phonePrMerge({ n: 12, repo: "o/r", sha: SHA }, { gh: f.gh, locks: new Set() });
+    const r = await bridge.phonePrMerge({ n: 12, repo: "o/r", sha: SHA }, { gh: f.gh, locks: new Set(), cheer: () => {} });
     assert.equal(r.msg, msg); assert.equal(r.ok, false);
     assert.ok(!f.calls.some((c) => c.args[1] === "merge"), msg);
   }
   for (const m of [{ n: 0, repo: "o/r", sha: SHA }, { n: 1, repo: "o/..", sha: SHA }, { n: 1, repo: "o/r;x", sha: SHA }, { n: 1, repo: "o/r", sha: "abc" }, { n: 1, repo: "o/r" }]) {
     const f = mergeFakes();
-    assert.equal((await bridge.phonePrMerge(m, { gh: f.gh, locks: new Set() })).ok, false, JSON.stringify(m));
+    assert.equal((await bridge.phonePrMerge(m, { gh: f.gh, locks: new Set(), cheer: () => {} })).ok, false, JSON.stringify(m));
     assert.equal(f.calls.length, 0);
   }
   // one merge per PR at a time
   const locks = new Set(["o/r#12"]), f = mergeFakes();
-  assert.equal((await bridge.phonePrMerge({ n: 12, repo: "o/r", sha: SHA }, { gh: f.gh, locks })).msg, "이 PR을 머지하는 중입니다");
+  assert.equal((await bridge.phonePrMerge({ n: 12, repo: "o/r", sha: SHA }, { gh: f.gh, locks, cheer: () => {} })).msg, "이 PR을 머지하는 중입니다");
   // gh merge failures -> Korean, and the lock is given back
   const fl = new Set();
   const g = mergeFakes({ merge: { err: { code: 1 }, stdout: "", stderr: "GraphQL: Required status check \"ci\" is expected. (mergePullRequest)" } });
-  assert.equal((await bridge.phonePrMerge({ n: 12, repo: "o/r", sha: SHA }, { gh: g.gh, locks: fl })).msg, "브랜치 보호 규칙(필수 CI나 리뷰) 때문에 머지되지 않았습니다");
+  assert.equal((await bridge.phonePrMerge({ n: 12, repo: "o/r", sha: SHA }, { gh: g.gh, locks: fl, cheer: () => {} })).msg, "브랜치 보호 규칙(필수 CI나 리뷰) 때문에 머지되지 않았습니다");
   assert.equal(fl.size, 0);
   assert.equal(bridge.mergeFail({ code: 1 }, "Head branch was modified. Review and try the merge again."), "PR에 새 커밋이 올라왔습니다. 다시 읽고 확인해 주세요");
   assert.equal(bridge.mergeFail({ code: 1 }, "something else"), "머지하지 못했습니다");

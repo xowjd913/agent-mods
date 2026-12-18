@@ -3,7 +3,7 @@
 require("./helpers/po-home.cjs"); // a PO machine: a profile without `preset` is "po" (see the helper)
 const test = require("node:test");
 const assert = require("node:assert/strict");
-const CODEX_AUTO = () => process.platform === "win32" ? [] : ["--add-dir", K.hcStateDir(), "-c", "sandbox_workspace_write.network_access=true"];
+const CODEX_AUTO = () => process.platform === "win32" ? [] : ["--add-dir", K.hcStateDir(), "--add-dir", K.inboxDirOf(), "-c", "sandbox_workspace_write.network_access=true"];
 const AGY_SET = () => ["--settings", K.agySessionSettings()];
 const sh = (a) => `'${String(a).replace(/'/g, `'\\''`)}'`;
 const fs = require("node:fs");
@@ -471,11 +471,15 @@ test("review fixes: --remove also takes the old Gemini hook out of ~/.gemini/set
 test("agySessionSettings: keeps the person's permissions and adds the report rule once; the rule takes only the report line", () => {
   const home = fs.mkdtempSync(path.join(os.tmpdir(), "agy-set-"));
   const env = { HOME: home };
-  assert.deepEqual(JSON.parse(K.agySessionSettings(env)), { permissions: { allow: [K.AGY_REPORT_RULE] } });
+  assert.deepEqual(JSON.parse(K.agySessionSettings(env)), { permissions: { allow: [K.AGY_REPORT_RULE, K.agyNoteRule(env)] } });
   fs.mkdirSync(path.join(home, ".gemini", "antigravity-cli"), { recursive: true });
   const file = path.join(home, ".gemini", "antigravity-cli", "settings.json");
   fs.writeFileSync(file, JSON.stringify({ model: "x", permissions: { allow: ["command(git)", K.AGY_REPORT_RULE], deny: ["command(sudo)"] } }));
-  assert.deepEqual(JSON.parse(K.agySessionSettings(env)), { permissions: { allow: ["command(git)", K.AGY_REPORT_RULE], deny: ["command(sudo)"] } });
+  assert.deepEqual(JSON.parse(K.agySessionSettings(env)), { permissions: { allow: ["command(git)", K.AGY_REPORT_RULE, K.agyNoteRule(env)], deny: ["command(sudo)"] } });
+  const note = new RegExp(`^(?:${K.agyNoteRule(env).slice("command(regex:".length, -1)})$`);
+  for (const ok of [`node ${home}/.config/herdr-app/mods/inbox/inbox-write.cjs note --text "원인 확인: a.cjs:3"`, 'node ~/.config/herdr-app/mods/inbox/inbox-write.cjs note --text "테스트 41 통과"']) assert.ok(note.test(ok), ok);
+  for (const bad of ['node x/inbox-write.cjs note --text "a"', `node ${home}/x/../.config/herdr-app/mods/inbox/inbox-write.cjs note --text "a"`, 'node ~/.config/herdr-app/mods/inbox/inbox-write.cjs note --text "a" ; rm -rf /',
+    'node ~/.config/herdr-app/mods/inbox/inbox-write.cjs note --text "$(id)"', 'node ~/.config/herdr-app/mods/inbox/inbox-write.cjs note --text "a`id`"', 'node ~/.config/herdr-app/mods/inbox/inbox-write.cjs note --text "a\nb"']) assert.ok(!note.test(bad), bad);
   const re = new RegExp(`^(?:${K.AGY_REPORT_RULE.slice("command(regex:".length, -1)})$`);
   for (const ok of ['hc send -- t1sr "$(cat report.txt)"', 'hc send -- t1sr "$(cat "$F")"', 'hc send -- t1 "$(cat /tmp/r.md)"', 'F=report3.txt\nhc send -- t1sr "$(cat "$F")"', 'F="/tmp/r.md"; hc send -- t1 "$(cat "$F")"']) assert.ok(re.test(ok), ok);
   for (const bad of ['hc send -- t1 "$(rm -rf x)"', 'hc send -- t1 "$(cat a; rm b)"', 'hc send -- t1 "$(cat a)" && rm b', 'rm -rf x; hc send -- t1 "$(cat a)"', 'F=$(rm x); hc send -- t1 "$(cat "$F")"', 'PATH=/tmp; hc send -- t1 "$(cat a)"']) assert.ok(!re.test(bad), bad);

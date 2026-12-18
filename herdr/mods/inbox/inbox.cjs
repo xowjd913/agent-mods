@@ -1505,7 +1505,7 @@ function collect(dir = inboxDir()) {
       const text = kept.has(n) ? joinText(readTail(path.join(dir, LEADER_ARCHIVE_DIR, n)), live) : live; // #421 a session left (or archived) that reported again: its earlier lines too
       const name = n.replace(/\.jsonl$/, "");
       const s = summarize(name, text);
-      if (s.items.length) { const subs = subchat().parseSubs(text, s.leader || name); if (subs.length) s.subs = subs; leaders.push(s); }
+      if (s.items.length) { const subs = subchat().parseSubs(text, s.leader || name); if (subs.length) s.subs = subs; const rrx = subchat().reportRx(text); if (Object.keys(rrx).length) s.rrx = rrx; leaders.push(s); } // #482 rrx: the agents' reactions on reports
       for (const r of parseReacts(text)) reacts.push({ ...r, leader: r.leader || s.leader || name }); // #237: a leader's reactions (never items)
     } catch {}
   }
@@ -2899,7 +2899,7 @@ function timeline(room, leaders, says, mine, waits = [], now = 0) {
     for (const x of s?.subs ?? []) { // a worker's subagent ask / answer (subchat.cjs): a bubble in its thread only, never unread, never a report
       if (!x?.key || seen.has(x.key)) continue;
       seen.add(x.key);
-      out.push({ key: x.key, who: `l:${s.leader}`, ms: Number(x.ms) || 0, ts: x.ts, s, leader: s.leader, sub: true, it: { kind: "sub", ts: x.ts, ms: Number(x.ms) || 0, title: "", body: x.text, from: x.from, to: x.to, type: x.type, ask: Boolean(x.ask), rx: x.rx ?? [] } });
+      out.push({ key: x.key, who: `l:${s.leader}`, ms: Number(x.ms) || 0, ts: x.ts, s, leader: s.leader, sub: true, it: { kind: "sub", ts: x.ts, ms: Number(x.ms) || 0, title: "", body: x.text, task: x.title ?? "", from: x.from, to: x.to, type: x.type, ask: Boolean(x.ask), rx: x.rx ?? [] } });
     }
   }
   for (const w of waits ?? []) {

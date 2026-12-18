@@ -4,7 +4,7 @@
 const test = require("node:test");
 const assert = require("node:assert/strict");
 const AK = require("../agent-kinds/agent-kinds.cjs");
-const CODEX_AUTO = () => process.platform === "win32" ? [] : ["--add-dir", AK.hcStateDir(), "-c", "sandbox_workspace_write.network_access=true"];
+const CODEX_AUTO = () => process.platform === "win32" ? [] : ["--add-dir", AK.hcStateDir(), "--add-dir", AK.inboxDirOf(), "-c", "sandbox_workspace_write.network_access=true"];
 const AGY_SET = () => ["--settings", AK.agySessionSettings()];
 const sh = (a) => `'${String(a).replace(/'/g, `'\\''`)}'`;
 const fs = require("fs");

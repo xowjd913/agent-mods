@@ -12,10 +12,19 @@ const str = (v) => (typeof v === "string" ? v : "");
 
 // Workers report with `hc send -- <coordinator> "$(cat <file>)"`: Codex workspace-write cannot reach hc's state dir or the network (gh), agy auto asks first.
 const hcStateDir = (env = process.env) => path.join(env.XDG_STATE_HOME || path.join(env.HOME || os.homedir(), ".local", "state"), "herdr-core");
+// #482: workers also write progress notes into the inbox dir (inbox-write.cjs note).
+const inboxDirOf = (env = process.env) => env.HERDR_INBOX_DIR || path.join(env.HOME || os.homedir(), ".herdr-inbox");
 const codexAutoArgs = (env = process.env) =>
-  process.platform === "win32" ? [] : ["--add-dir", hcStateDir(env), "-c", "sandbox_workspace_write.network_access=true"];
+  process.platform === "win32" ? [] : ["--add-dir", hcStateDir(env), "--add-dir", inboxDirOf(env), "-c", "sandbox_workspace_write.network_access=true"];
 // agy matches a line with $(...) only against a regex rule over the whole line.
 const AGY_REPORT_RULE = 'command(regex:(?:(?:F|R|FILE|REPORT|REPORT_FILE)="?[A-Za-z0-9_./-]+"?(?:;\\s*|\\s*\\n\\s*|\\s+&&\\s+))?hc send -- [A-Za-z0-9_/-]+ "\\$\\(cat ("\\$[A-Za-z_][A-Za-z0-9_]*"|\\$[A-Za-z_][A-Za-z0-9_]*|[A-Za-z0-9_./-]+)\\)")';
+// The note line only through the installed writer (<app root>/mods/inbox/inbox-write.cjs, written out or with ~/): no other file of that name runs unasked.
+const reEsc = (v) => String(v).replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+function agyNoteRule(env = process.env) {
+  const home = env.HOME || os.homedir(), file = path.join(env.HERDR_APP_HOME || path.join(home, ".config", "herdr-app"), "mods", "inbox", "inbox-write.cjs");
+  const paths = [reEsc(file), ...(file.startsWith(`${home}/`) ? [`~/${reEsc(file.slice(home.length + 1))}`] : [])];
+  return `command(regex:node (?:${paths.join("|")}) note --text "[^"$\`\\\\\\n]*")`;
+}
 // --settings replaces settings.json keys for the session, so the person's own permissions are carried over with the report rule added.
 function agySessionSettings(env = process.env) {
   let perms = {};
@@ -24,7 +33,7 @@ function agySessionSettings(env = process.env) {
     if (j && typeof j.permissions === "object" && !Array.isArray(j.permissions)) perms = j.permissions;
   } catch {}
   const allow = Array.isArray(perms.allow) ? perms.allow.filter((r) => typeof r === "string") : [];
-  return JSON.stringify({ permissions: { ...perms, allow: allow.includes(AGY_REPORT_RULE) ? allow : [...allow, AGY_REPORT_RULE] } });
+  return JSON.stringify({ permissions: { ...perms, allow: [...allow, ...[AGY_REPORT_RULE, agyNoteRule(env)].filter((r) => !allow.includes(r))] } });
 }
 
 // Things to check on the user's Mac (hc 0.1.x, codex, agy). Keep docs/multi-agent.md in step.
@@ -240,4 +249,4 @@ function publicKinds() {
   });
 }
 
-module.exports = { KINDS, IDS, DEFAULT_ID, ASSUMED, isKind, kindOf, kindOfTerminal, procNames, isAgentTerminal, launchArgv, launchLine, accountDirOk, normalize, asClaudePayload, COORDINATOR_PROMPT, publicKinds, AGY_MODEL_RE, parseAgyModels, agyModels, shq, hcStateDir, AGY_REPORT_RULE, agySessionSettings };
+module.exports = { KINDS, IDS, DEFAULT_ID, ASSUMED, isKind, kindOf, kindOfTerminal, procNames, isAgentTerminal, launchArgv, launchLine, accountDirOk, normalize, asClaudePayload, COORDINATOR_PROMPT, publicKinds, AGY_MODEL_RE, parseAgyModels, agyModels, shq, hcStateDir, inboxDirOf, AGY_REPORT_RULE, agyNoteRule, agySessionSettings };

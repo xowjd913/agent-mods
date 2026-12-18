@@ -3,7 +3,7 @@
 // 임시 HOME 과 가짜 run/hc 만 쓴다. 진짜 codex·agy·hc·키체인은 건드리지 않는다.
 const test = require("node:test");
 const assert = require("node:assert/strict");
-const CODEX_AUTO = () => process.platform === "win32" ? [] : ["--add-dir", K.hcStateDir(), "-c", "sandbox_workspace_write.network_access=true"];
+const CODEX_AUTO = () => process.platform === "win32" ? [] : ["--add-dir", K.hcStateDir(), "--add-dir", K.inboxDirOf(), "-c", "sandbox_workspace_write.network_access=true"];
 const CODEX_CMD = () => CODEX_AUTO().map((a) => (/^--?[A-Za-z][A-Za-z0-9-]*$/.test(a) ? ` ${a}` : ` ${sh(a)}`)).join("");
 const AGY_SET = () => ["--settings", K.agySessionSettings()];
 const sh = (a) => `'${String(a).replace(/'/g, `'\\''`)}'`;

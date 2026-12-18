@@ -150,6 +150,7 @@ function answerLine(kind, leader, text, link) {
   return NAMES.answerLine.replace(/\{([^{}]*)\{link\}([^{}]*)\}/g, (_, a, b) => (vals.link ? `${a}{link}${b}` : "")).replace(/\{(kind|agent|text|link)\}/g, (_, k) => vals[k]);
 }
 // names:end
+const AGENT_RX_TIP = { "👀": "확인 중", "⚠️": "답 없이 끝남", "✅": "확인·반영함", "👍": "지적 없음", "🔧": "고칠 점 있음", "🎉": "병합됨" }; // #482
 
 // Which terminal is a waiting leader. Copied verbatim from inbox.cjs (a test keeps them identical); tabs-mine uses the same line.
 const waitingKind = (t) => (isAgentName(t?.name) ? (["decision", "verify"].find((k) => k === labelOf(t, "labelWait").toLowerCase()) ?? "") : "");
@@ -1109,7 +1110,7 @@ function timeline(room, leaders, says, mine, waits = [], now = 0) {
     for (const x of s?.subs ?? []) { // a worker's subagent ask / answer (subchat.cjs): a bubble in its thread only, never unread, never a report
       if (!x?.key || seen.has(x.key)) continue;
       seen.add(x.key);
-      out.push({ key: x.key, who: `l:${s.leader}`, ms: Number(x.ms) || 0, ts: x.ts, s, leader: s.leader, sub: true, it: { kind: "sub", ts: x.ts, ms: Number(x.ms) || 0, title: "", body: x.text, from: x.from, to: x.to, type: x.type, ask: Boolean(x.ask), rx: x.rx ?? [] } });
+      out.push({ key: x.key, who: `l:${s.leader}`, ms: Number(x.ms) || 0, ts: x.ts, s, leader: s.leader, sub: true, it: { kind: "sub", ts: x.ts, ms: Number(x.ms) || 0, title: "", body: x.text, task: x.title ?? "", from: x.from, to: x.to, type: x.type, ask: Boolean(x.ask), rx: x.rx ?? [] } });
     }
   }
   for (const w of waits ?? []) {
@@ -5002,6 +5003,7 @@ export default class Inbox extends View {
     this.steps = new Map(); // #171: terminal address -> {msg, at, busy}: the current step (hc get status.msg) of the busy terminals
     this.subs = {}; this.subSig = "{}"; this.subTick = 0; // #171: `inbox.cjs subagents` ({address: [...]}), read every few polls
     this.foldOpen = new Set(); // #171: the fold lines the person opened (not saved)
+    this.subOpen = new Set(); // #482: the subagent asks whose whole prompt is open (not saved)
     this.typingAt = new Map(); // leader hc name -> {at, rep, stop, on}: who worked lately (the grace of the "···" bubble), see typingSync
     this.load(cx);
     this.loadDraft();
@@ -11571,9 +11573,22 @@ export default class Inbox extends View {
   }
   // The row's part for reactions: the chips and, when this message's menu is open, the picker. Appended to the column of a message.
   rxBlock(t, e, v) {
-    const chips = this.rxChips(t, e, v), wf = chips ? this.rxWorkFull(t, e, v) : null, pick = this.rxMenu === e.key ? this.rxPicker(t, e) : null;
-    if (!chips && !pick) return null;
-    return v_flex().min_w(0).gap(4).when(Boolean(chips), (el) => el.child(chips)).when(Boolean(wf), (el) => el.child(wf)).when(Boolean(pick), (el) => el.child(pick));
+    const ag = this.agentRx(t, e), chips = this.rxChips(t, e, v), wf = chips ? this.rxWorkFull(t, e, v) : null, pick = this.rxMenu === e.key ? this.rxPicker(t, e) : null;
+    if (!ag && !chips && !pick) return null;
+    return v_flex().min_w(0).gap(4).when(Boolean(ag), (el) => el.child(ag)).when(Boolean(chips), (el) => el.child(chips)).when(Boolean(wf), (el) => el.child(wf)).when(Boolean(pick), (el) => el.child(pick));
+  }
+  // #482: the agents' reactions on a worker's report (subchat.cjs reportRx: the reviewer's 👍 / 🔧, the coordinator's 🎉), "<emoji> <who>" chips like a subagent bubble's.
+  agentRx(t, e) {
+    if (!e?.leader || e.sub || !e.it?.ms) return null;
+    const list = e.s?.rrx?.[String(e.it.ms)] ?? [];
+    return list.length ? this.agentChips(t, list, `rr-${tlId(e.key)}`, e.leader) : null;
+  }
+  agentChips(t, list, id, leader) {
+    return h_flex().min_w(0).gap(4).flex_wrap().children(list.map((r, i) => {
+      const who = r.by === leader || isAgentName(r.by) ? shortName(r.by) : r.by;
+      return div().id(`${id}-${i}`).flex_none().px(6).h(fz(18)).rounded(9).flex().items_center().gap(3).bg(t.raised).border(1).border_color(t.border)
+        .text_size(fz(11)).text_color(t.muted).tooltip(`${who}${AGENT_RX_TIP[r.emoji] ? ` · ${AGENT_RX_TIP[r.emoji]}` : ""}`).child(`${r.emoji} ${who}`);
+    }));
   }
   // The ☺ hover tool and the right-click of a message open / close its picker.
   rxOpen(e, c) { this.rxMenu = this.rxMenu === e.key ? null : e.key; c.notify(); }
@@ -12425,26 +12440,37 @@ export default class Inbox extends View {
   }
 
   // A worker's subagent conversation (subchat.cjs): the worker's ask and the subagent's answer as named bubbles; the ask carries the subagent's reactions.
+  // #482: also the worker's progress notes (type "note": no addressee) and the coordinator's messages to the worker (type "hc": the coordinator's avatar and colour).
   subRow(t, e, top, id) {
     const it = e.it;
+    const coord = it.type === "hc" || it.from === "코디네이터";
     const who = it.ask ? shortName(e.leader) : it.from;
-    const color = it.ask ? tint(t, e.leader) : tint(t, `${e.leader}/${it.from}`);
-    const to = it.ask ? it.to : shortName(it.to || e.leader);
-    const chips = (it.rx ?? []).map((r, i) => div().id(`subrx-${id}-${i}`).flex_none().px(6).h(fz(18)).rounded(9).flex().items_center().gap(3).bg(t.raised).border(1).border_color(t.border)
-      .text_size(fz(11)).text_color(t.muted).tooltip(`${r.by}${r.emoji === "👀" ? " · 확인 중" : r.emoji === "⚠️" ? " · 답 없이 끝남" : ""}`).child(`${r.emoji} ${r.by}`));
+    const color = it.ask ? tint(t, e.leader) : coord ? t.working : tint(t, `${e.leader}/${it.from}`);
+    const to = it.type === "note" ? "" : it.ask ? it.to : it.to === "코디네이터" ? it.to : shortName(it.to || e.leader);
+    const chips = (it.rx ?? []).length ? this.agentChips(t, it.rx, `subrx-${id}`, e.leader) : null;
     return h_flex().id(`sub-${id}`).flex_none().px(10).pt(top).gap(8).items_start()
-      .child(this.msgAvatar(t, color, initial(who)))
+      .child(this.msgAvatar(t, color, coord ? "코" : initial(who)))
       .child(v_flex().flex_1().min_w(0).gap(3)
         .child(h_flex().min_w(0).gap(6).items_center()
           .child(div().flex_none().text_size(fz(12)).font_semibold().text_color(color).child(who))
           .when(Boolean(to), (x) => x.child(div().min_w(0).truncate().text_size(fz(10.5)).text_color(t.dim).child(`→ ${to}`)))
-          .when(Boolean(it.type) && !it.ask, (x) => x.child(div().flex_none().text_size(fz(10)).text_color(t.dim).child(it.type)))
           .when(Boolean(it.ms), (x) => x.child(this.headTime(t, it.ms))))
         .child(h_flex().min_w(0).gap(6).items_end()
           .child(div().flex_1().min_w(0).max_w(this.capOf() ?? "75%").px(12).py(9).rounded(12).bg(t.raised).border(1).border_color(t.border).text_size(fz(12.5)).text_color(t.foreground)
-            .child(this.mdFolded(id, it.body || "(내용 없음)", t)))
+            .child(it.task ? this.subAsk(t, e, id) : this.mdFolded(id, it.body || "(내용 없음)", t)))
           .child(this.sideTools(t, id, it.body, 0, "", null)))
-        .when(chips.length > 0, (el) => el.child(h_flex().gap(4).flex_wrap().children(chips))));
+        .when(Boolean(chips), (el) => el.child(chips)));
+  }
+
+  // #482: a subagent ask shows its Korean task name; the whole prompt (often English) opens under "지시문 보기".
+  subAsk(t, e, id) {
+    const open = this.subOpen.has(e.key), body = String(e.it.body ?? "").trim();
+    const flip = (_e, c) => { this.holdPlace(); if (open) this.subOpen.delete(e.key); else this.subOpen.add(e.key); c.notify(); };
+    const box = v_flex().min_w(0).gap(4).child(div().min_w(0).child(e.it.task));
+    if (body) box.child(h_flex().child(div().id(`sa-${id}`).flex_none().px(8).h(fz(20)).rounded(10).flex().items_center().text_size(fz(10.5)).cursor_pointer().bg(t.background)
+      .border(1).border_color(t.border).text_color(t.muted).hover((x) => x.bg(t.hover).text_color(t.foreground)).on_mouse_down("left", stop).on_click(flip).child(open ? "지시문 접기" : "지시문 보기")));
+    if (body && open) box.child(div().min_w(0).pt(2).text_color(t.muted).child(this.mdFolded(`${id}-p`, body, t)));
+    return box;
   }
 
   // #226 (F): a leader's report drawn in a thread as the leader's plain reply: avatar, name, time, a small kind tag, then the report's words (its body,
@@ -12501,6 +12527,7 @@ export default class Inbox extends View {
     const open = this.isOpen(e.s, e.it);
     const flip = (_e, c) => { this.holdPlace(); this.toggleOpen(e.s, e.it); c.notify(); }; // #219: opens / closes in place (no reveal)
     const result = doneResult(e.it);
+    const ag = this.agentRx(t, e); // #482
     const col = v_flex().flex_1().min_w(0).gap(3)
       .when(e.head, (el) => el.child(h_flex().min_w(0).gap(6).items_center().child(div().min_w(0).truncate().text_size(fz(12)).font_semibold().text_color(tint(t, e.leader)).child(shortName(e.leader))).when(Boolean(e.it.ms), (x) => x.child(this.headTime(t, e.it.ms)))))
       .child(h_flex().id(`nt-${id}`).min_w(0).rounded(8).bg(t.raised).border(1).border_color(t.border).overflow_hidden().cursor_pointer() // #225: a flat card with a working-colour bar
@@ -12512,7 +12539,8 @@ export default class Inbox extends View {
             .child(div().min_w(0).truncate().text_size(fz(10.5)).text_color(t.dim).child(taskId(e))))
           .child(div().min_w(0).text_size(fz(12.5)).text_color(t.foreground).child(result || "작업을 마쳤습니다"))))
       .when(open, (el) => el.child(v_flex().w_full().min_w(0).px(12).py(8).rounded(8).bg(t.raised).border(1).border_color(t.border).text_size(fz(12.5)).text_color(t.foreground)
-        .child(this.body(t, { ...e.it, parts: doneParts(e.it.parts, result) }, id))));
+        .child(this.body(t, { ...e.it, parts: doneParts(e.it.parts, result) }, id))))
+      .when(Boolean(ag), (el) => el.child(ag));
     return this.flatRow(t, this.spot(e.s, e.it), top, e.head, this.msgAvatar(t, tint(t, e.leader), initial(shortName(e.leader))), col, this.sideTools(t, id, "", e.head ? 0 : e.it.ms, this.threadLead(e.leader)));
   }
 

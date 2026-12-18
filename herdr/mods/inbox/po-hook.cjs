@@ -123,7 +123,7 @@ function run(env = process.env, payload = readPayload(), I = null, get = termina
   }
   if (I.loadNames(env)) { I.setNames(null); return null; } // the profile (docs/inbox-contract.md §9) names the agent, the hub role and its folder; a broken one writes nothing
   let t = get(id);
-  if (t && I.isAgentName(t.name) && t.parent) { workerStarted(t, id, line, I, get, now); return null; }
+  if (t && I.isAgentName(t.name) && t.parent) { if (!workerStarted(t, id, line, I, get, now)) workerHeard(t, id, line, I, get, now); return null; }
   if (!t || I.isAgentName(t.name) || t.parent) return null; // a hub terminal has no name of an agent and no parent terminal
   // The coordinator model: a terminal that starts `/coordinator` without a role label becomes its repository's hub (coordinator.cjs).
   if (line.kind === "me" && C.isCoordinatorPrompt(line.text) && claim({ me: id, terminal: t, cwd: typeof payload?.cwd === "string" ? payload.cwd : "", I, names: I.plainNames() })) t = get(id) ?? t;
@@ -141,6 +141,10 @@ function run(env = process.env, payload = readPayload(), I = null, get = termina
   fs.mkdirSync(path.dirname(file), { recursive: true, mode: 0o700 });
   appendLine(file, JSON.stringify(line) + "\n");
   if (rep) { try { C.recordReport(I.inboxDir(), rep, po, I, appendLine, now); } catch {} }
+  // #482: a 완료 / 리뷰 반영 report answers what the worker was reading (its 👀 become ✅); a turn that merged a PR gets 🎉 on that worker's report.
+  if (rep && (rep.kind === "done" || rep.kind === "other")) { try { require("./subchat.cjs").ackLines(I.inboxDir(), rep.name, { now, terminal: rep.terminal }); } catch {} }
+  const tpc = typeof payload?.transcript_path === "string" && (!payload.agent_kind || payload.agent_kind === "claude") ? payload.transcript_path : "";
+  if (po && payload?.hook_event_name === "Stop" && tpc) celebrateMerges(I, po, tpc, now); // also a turn that ended with a lone emoji (a react line)
   // Which transcript this PO's session writes, so the desk can sum its cost (after a /clear the next prompt records the new session).
   // #90: a solo room records it too, under its terminal id (the usage line of the room reads it back).
   if (po || solo) { try { I.writePoSession(I.inboxDir(), po || id, payload, now); } catch {} }
@@ -163,6 +167,32 @@ function workerStarted(t, id, line, I, get, now) {
   } catch { return null; }
 }
 
+// #482: a later prompt of a worker that its coordinator sent (`<hc from="<address> <name>">`) is the coordinator's bubble in the worker's thread. The sender is the
+// worker's parent terminal, or (after a /coordinator resume) a terminal that is the hub of the same id; a parent that is gone is known by the hub id its record started under.
+function workerHeard(t, id, line, I, get, now) {
+  try {
+    if (line.kind !== "me") return null;
+    const from = C.hcFrom(line.text);
+    if (!from || !from.terminal || from.terminal === (t.address || id)) return null;
+    const S = require("./subchat.cjs");
+    // A parent left behind by a /coordinator resume is still live but lost its hub labels: the record's hub is used then too.
+    const parent = get(t.parent), parentHub = parent ? I.poId(parent) : "", hub = parentHub || S.recordHub(I.inboxDir(), t.name);
+    if (!hub) return null;
+    if (from.terminal !== t.parent || !parentHub) {
+      const s = get(from.terminal);
+      if (!s || I.isAgentName(s.name) || s.parent || I.poId(s) !== hub) return null;
+    }
+    return S.heard(I.inboxDir(), { name: t.name, terminal: t.address || id }, I.unwrapTags(line.text), { now });
+  } catch { return null; }
+}
+
+function celebrateMerges(I, po, transcript, now) {
+  try {
+    const S = require("./subchat.cjs");
+    for (const m of S.mergedIn(transcript)) S.celebrate(I.inboxDir(), { pr: m.pr, repo: m.repo, hub: po, now, isAgent: I.isAgentName });
+  } catch {}
+}
+
 // A worker's subagent start / stop becomes the ask / answer bubbles of the worker's thread (subchat.cjs). A hub's (coordinator's) subagent named after a
 // worker's issue ("리뷰: #<issue> …", #474) goes to that worker's thread. Other terminals keep their subagent rows only.
 function subChat(env, id, payload, rec, I, get, now, S = require("./subchat.cjs"), live = liveNames) {
@@ -178,7 +208,7 @@ function subChat(env, id, payload, rec, I, get, now, S = require("./subchat.cjs"
     const w = stop && rec.worker ? rec.worker : S.findWorker(I.inboxDir(), hub, rec.desc, { ref: stop ? String(payload.agent_id ?? "") : "", isAgent: I.isAgentName, live });
     if (!w) return null;
     if (!stop) require("./subagents.cjs").remember(env, payload.agent_id, w); // the stop goes to the thread the start went to
-    return S.record(I.inboxDir(), payload, w, rec, { now });
+    return S.record(I.inboxDir(), payload, w, rec, { now, hub: true });
   } catch { return null; }
 }
 
