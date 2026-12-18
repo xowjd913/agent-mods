@@ -20,23 +20,32 @@ const fakePs = (table) => (pid) => { if (!(pid in table)) throw new Error("no su
 test("claude: -p and the SDKs (CLAUDE_CODE_ENTRYPOINT sdk-*) are headless, the interactive CLI and an unknown entry point are not", () => {
   assert.equal(H.isHeadless({ CLAUDE_CODE_ENTRYPOINT: "sdk-cli" }, { hook_event_name: "UserPromptSubmit" }), true);
   assert.equal(H.isHeadless({ CLAUDE_CODE_ENTRYPOINT: "sdk-ts" }, {}), true);
+  assert.equal(H.isHeadless({ CLAUDE_CODE_ENTRYPOINT: "sdk-cli" }, { hook_event_name: "Stop" }), true, "claude --print sets the same sdk-cli (checked on the Mac)");
   assert.equal(H.isHeadless({ CLAUDE_CODE_ENTRYPOINT: "cli" }, {}), false);
   assert.equal(H.isHeadless({}, {}), false);
   assert.equal(H.isHeadless({ CLAUDE_CODE_ENTRYPOINT: "sdk-cli" }, { agent_kind: "codex" }), false, "a Codex hook inherits the coordinator Claude's entry point: not its own");
 });
 
-test("codex: an exec rollout (session_meta source exec / originator codex_exec) is headless; the TUI, a missing or relative transcript are not", () => {
+test("codex: an exec rollout (session_meta source exec / originator codex_exec) is headless, the TUI is not; no session_meta line to read is unknown (null)", () => {
   const d = tmp();
   assert.equal(H.codexExec(rollout(d, { source: "exec", originator: "codex_exec" })), true);
   assert.equal(H.codexExec(rollout(d, { originator: "codex_exec" })), true);
   assert.equal(H.codexExec(rollout(d, { source: "exec" })), true);
   assert.equal(H.codexExec(rollout(d, {})), false);
   assert.equal(H.codexExec(rollout(d, { source: { subagent: "review" } })), false);
-  assert.equal(H.codexExec(path.join(d, "missing.jsonl")), false);
-  assert.equal(H.codexExec("rollout.jsonl"), false);
-  assert.equal(H.codexExec(""), false);
+  assert.equal(H.codexExec(path.join(d, "missing.jsonl")), null);
+  assert.equal(H.codexExec("rollout.jsonl"), null);
+  assert.equal(H.codexExec(""), null);
+  assert.equal(H.codexExec(undefined), null);
+  fs.writeFileSync(path.join(d, "empty.jsonl"), "");
+  assert.equal(H.codexExec(path.join(d, "empty.jsonl")), null);
   fs.writeFileSync(path.join(d, "other.jsonl"), JSON.stringify({ type: "event_msg", payload: { source: "exec" } }) + "\n");
-  assert.equal(H.codexExec(path.join(d, "other.jsonl")), false, "only the session_meta line counts");
+  assert.equal(H.codexExec(path.join(d, "other.jsonl")), null, "only the session_meta line counts");
+});
+
+test("codex: a subagent of an exec run (its own rollout: source {subagent}, originator codex_exec, as seen on codex 0.179) is headless too", () => {
+  const d = tmp();
+  assert.equal(H.codexExec(rollout(d, { source: { subagent: { thread_spawn: { parent_thread_id: "p", depth: 1 } } }, originator: "codex_exec" })), true);
 });
 
 test("codex: a session_meta line longer than the head read still tells exec apart by its early fields", () => {
@@ -45,7 +54,30 @@ test("codex: a session_meta line longer than the head read still tells exec apar
   assert.equal(H.codexExec(rollout(d, {}, big)), false);
 });
 
-test("antigravity: the nearest agy above the hook decides (-p / --print / --prompt), not -i or --prompt-interactive", () => {
+test("codex without a rollout to read: the nearest codex process above the hook decides by its subcommand (exec, exec resume, e)", () => {
+  const ps = fakePs({
+    10: { ppid: 11, args: ["/bin/sh", "-c", "node", "hook"] }, 11: { ppid: 12, args: ["/opt/homebrew/lib/node_modules/@openai/codex/vendor/bin/codex", "exec", "--sandbox", "read-only", "-"] },
+    20: { ppid: 1, args: ["codex", "exec", "resume", "--last"] },
+    30: { ppid: 1, args: ["codex", "e", "hi"] },
+    40: { ppid: 1, args: ["codex", "-m", "gpt-6", "-c", "model_reasoning_effort=high", "exec", "x"] },
+    50: { ppid: 1, args: ["node", "/opt/homebrew/bin/codex", "exec", "-"] },
+    60: { ppid: 1, args: ["codex", "--model=gpt", "exec"] },
+    70: { ppid: 1, args: ["codex", "-m", "gpt-6", "fix", "exec", "please"] },
+    71: { ppid: 1, args: ["codex", "resume"] },
+    72: { ppid: 1, args: ["codex", "app-server", "--remote-control", "--listen", "unix://"] },
+    73: { ppid: 74, args: ["codex", "--yolo"] }, 74: { ppid: 1, args: ["codex", "exec", "outer"] },
+    75: { ppid: 1, args: ["zsh"] },
+  });
+  for (const pid of [10, 20, 30, 40, 50, 60]) assert.equal(H.codexExecProcess(pid, ps), true, `pid ${pid}`);
+  for (const pid of [70, 71, 72, 73, 75, 99]) assert.equal(H.codexExecProcess(pid, ps), false, `pid ${pid}`);
+  const d = tmp();
+  assert.equal(H.isHeadless({}, { agent_kind: "codex", transcript_path: path.join(d, "not-yet.jsonl") }, { ps, pid: 20 }), true);
+  assert.equal(H.isHeadless({}, { agent_kind: "codex" }, { ps, pid: 30 }), true);
+  assert.equal(H.isHeadless({}, { agent_kind: "codex" }, { ps, pid: 71 }), false);
+  assert.equal(H.isHeadless({}, { agent_kind: "codex", transcript_path: rollout(d, {}) }, { ps, pid: 20 }), false, "a readable rollout wins over the process");
+});
+
+test("antigravity: the nearest agy above the hook decides by a print flag before its first plain argument; a -p inside the prompt does not count", () => {
   const ps = fakePs({
     10: { ppid: 9, args: ["agy", "-p", "Reply", "ok"] },
     20: { ppid: 21, args: ["/bin/sh", "-c", "node", "hook"] }, 21: { ppid: 22, args: ["/Users/u/.local/bin/agy", "--print=hi"] },
@@ -53,17 +85,15 @@ test("antigravity: the nearest agy above the hook decides (-p / --print / --prom
     40: { ppid: 41, args: ["agy", "-i", "start"] }, 50: { ppid: 51, args: ["agy", "--prompt-interactive", "go"] },
     60: { ppid: 61, args: ["zsh"] }, 61: { ppid: 1, args: ["claude", "-p", "x"] },
     70: { ppid: 71, args: ["agy", "--prompt", "x"] },
+    80: { ppid: 1, args: ["agy", "fix", "-p", "flag"] },
+    81: { ppid: 1, args: ["agy", "--mode", "auto", "fix", "the", "--print", "option"] },
+    82: { ppid: 1, args: ["agy", "--mode", "auto", "--settings", "/x.json", "-p", "go"] },
+    83: { ppid: 1, args: ["agy", "--dangerously-skip-permissions", "--print", "go"] },
   });
-  assert.equal(H.agyPrint(10, ps), true);
-  assert.equal(H.agyPrint(20, ps), true);
-  assert.equal(H.agyPrint(30, ps), false, "an interactive agy stops the walk even when another agy above it runs -p");
-  assert.equal(H.agyPrint(40, ps), false);
-  assert.equal(H.agyPrint(50, ps), false);
-  assert.equal(H.agyPrint(60, ps), false, "no agy above: not headless");
-  assert.equal(H.agyPrint(70, ps), true);
-  assert.equal(H.agyPrint(99, ps), false, "ps failing keeps the record");
+  for (const pid of [10, 20, 70, 82, 83]) assert.equal(H.agyPrint(pid, ps), true, `pid ${pid}`);
+  for (const pid of [30, 40, 50, 60, 80, 81, 99]) assert.equal(H.agyPrint(pid, ps), false, `pid ${pid}`);
   assert.equal(H.isHeadless({}, { agent_kind: "antigravity" }, { ps, pid: 10 }), true);
-  assert.equal(H.isHeadless({}, { agent_kind: "antigravity" }, { ps, pid: 30 }), false);
+  assert.equal(H.isHeadless({}, { agent_kind: "antigravity" }, { ps, pid: 80 }), false);
 });
 
 // The whole hook: nothing at all is written for a headless run (no session / turn record either), the interactive run keeps its records.
