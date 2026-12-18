@@ -79,6 +79,7 @@ Codex는 직접 넣은 훅을 사람이 한 번 신뢰해야 돌립니다. 훅�
 - `slash.antigravity`: Antigravity에서 /coordinator가 ~/.gemini/antigravity-cli/skills/coordinator(또는 ~/.gemini/config/skills·~/.agents/skills) 스킬을 부름 (agent-kinds.cjs KINDS.antigravity.coordinatorLine, inbox/prompts.cjs)
 - `prompt.antigravity`: PreInvocation의 invocationNum은 사람이 보낸 줄마다 0부터 다시 세므로, invocationNum 0의 lastUserInput이 그 턴의 프롬프트 (agent-kinds.cjs normalizeAntigravity)
 - `subTurn.antigravity`: 서브에이전트 대화는 conversationId가 rootConversationId와 달라서, 그런 턴을 버려도 부모 대화는 빠지지 않음 (agent-kinds.cjs normalizeAntigravity)
+- `stop.antigravity`: Stop은 턴마다 fullyIdle true로 한 번 오고, 배경 작업이 남으면 fullyIdle false로 먼저 온 뒤 다시 옴 (agent-kinds.cjs normalizeAntigravity)
 - `transcript.antigravity`: Stop에 답 글이 없어 transcript.jsonl 끝에서 마지막 모델 답(PLANNER_RESPONSE 등)을 찾아 읽음. 줄 모양은 문서에 없음 (inbox/agent-hook.cjs lastReply)
 - `models.antigravity`: agy models가 모델 표시 이름을 한 줄에 하나씩 찍음(머리줄·글머리표는 버림) (agent-kinds.cjs parseAgyModels)
 - `effort.antigravity`: --effort 값이 low·medium·high (agent-kinds.cjs KINDS.antigravity.efforts)

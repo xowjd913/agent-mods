@@ -872,7 +872,7 @@ export default class Accounts extends View {
     const card = v_flex().mx(8).my(4).p(8).gap(6).rounded(8).border(1).border_color(t.accent).bg(t.background)
       .child(div().text_size(12.5).font_semibold().text_color(t.foreground).child(kind === "antigravity" ? "Antigravity 로그인 중" : `${l.label ?? "Codex"} 계정 로그인 중`));
     const ag = kind === "antigravity";
-    if (ag && !l.device) card.child(div().text_size(11.5).text_color(t.muted).child("열린 브라우저에서 쓸 Google 계정으로 로그인하세요. 끝나면 여기가 저절로 닫힙니다. 브라우저가 안 열렸으면 그만두고 '코드로 로그인'을 쓰세요."));
+    if (ag && !l.device && !l.url) card.child(div().text_size(11.5).text_color(t.muted).child("열린 브라우저에서 쓸 Google 계정으로 로그인하세요. 끝나면 여기가 저절로 닫힙니다. 브라우저가 안 열렸으면 그만두고 '코드로 로그인'을 쓰세요."));
     else if (!l.url) card.child(div().text_size(11.5).text_color(t.dim).child("로그인 주소를 기다리는 중입니다…"));
     else {
       card.child(div().text_size(11.5).text_color(t.muted).child(ag
@@ -926,7 +926,7 @@ export default class Accounts extends View {
       .child(h_flex().pt(4).gap(6)
         .child(this.button(t, "ag-confirm-go", sw ? "바꾸기" : "로그아웃", (cx) => {
           s.confirm = null;
-          if (sw) this.startAgentLogin(cx, "antigravity", null, "로그아웃했습니다.", ["--switch"]);
+          if (sw) this.startAgentLogin(cx, "antigravity", null, "", ["--switch"]);
           else this.agentRun(cx, "antigravity", ["logout"], { ok: "Antigravity에서 로그아웃했습니다." });
         }, { primary: true }))
         .child(this.button(t, "ag-confirm-no", "취소", (cx) => { s.confirm = null; cx.notify(); })));

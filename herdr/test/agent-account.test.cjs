@@ -371,23 +371,27 @@ test("login(Antigravity): 홈에서 agy login 을 띄우고 starting, 종료 코
   assert.equal(AA.loginStatus(n.ctx, GM).state, "failed");
 });
 
-test("login start --switch(Antigravity): 먼저 agy logout 을 돌리고 나서 터미널을 열며, 로그아웃이 실패하면 터미널 없이 거절한다", () => {
+test("login start --switch(Antigravity): 로그인 터미널 안에서 agy logout 뒤 agy login 을 돌리고, 바깥에서는 로그아웃하지 않는다", () => {
   const { ctx } = mk();
-  const order = [];
-  ctx.run = (cmd, args) => { order.push(["run", cmd, ...args].join(" ")); return { status: 0, stdout: "", stderr: "" }; };
+  const ran = [];
+  ctx.run = (cmd, args) => { ran.push([cmd, ...args].join(" ")); return { status: 0, stdout: "", stderr: "" }; };
+  const seen = [];
   const hc = hcStub({ state: "live" });
-  ctx.hc = (a) => { order.push(["hc", a[0]].join(" ")); return hc(a); };
+  ctx.hc = (a) => { seen.push(a); return hc(a); };
   const r = AA.loginStart(ctx, GM, null, { switch: true });
   assert.equal(r.ok, true);
-  assert.deepEqual(order, ["run agy logout", "hc run"]);
-  const m = mk();
-  m.ctx.run = () => ({ status: 1, stdout: "", stderr: "" });
-  m.ctx.hc = hcStub({ state: "live" });
-  const f = AA.loginStart(m.ctx, GM, null, { switch: true });
-  assert.equal(f.ok, false);
-  assert.match(f.message, /로그아웃하지 못해/);
-  assert.equal(m.ctx.hc.calls.length, 0, "터미널을 열지 않는다");
-  assert.equal(AA.loginStatus(m.ctx, GM).state, "none");
+  assert.deepEqual(ran, [], "터미널이 열리기 전에는 로그아웃하지 않는다");
+  const argv = seen.find((a) => a[0] === "run");
+  const cmd = argv.slice(argv.indexOf("--") + 1);
+  assert.deepEqual(cmd.slice(-3), ["sh", "-c", "'agy' 'logout' && exec 'agy' 'login'"]);
+  assert.deepEqual(AA.loginArgv(ctx, GM, null, { switch: true, device: true }).slice(-1), ["'agy' 'logout' && exec 'agy' 'login' '--no-browser'"]);
+  assert.deepEqual(AA.loginArgv(ctx, GM, null, {}).slice(-2), ["agy", "login"]);
+  const f = mk();
+  f.ctx.hc = () => ({ status: 1, stdout: "", stderr: "" });
+  const ran2 = [];
+  f.ctx.run = (cmd, args) => { ran2.push(cmd); return { status: 0 }; };
+  assert.equal(AA.loginStart(f.ctx, GM, null, { switch: true }).ok, false);
+  assert.deepEqual(ran2, [], "터미널을 못 열면 로그인은 그대로");
   const c = mk();
   c.ctx.hc = hcStub({ state: "live" });
   assert.equal(AA.loginStart(c.ctx, CX, null, { switch: true }).ok, false, "Codex 는 이 방법으로 계정을 바꾸지 않는다");

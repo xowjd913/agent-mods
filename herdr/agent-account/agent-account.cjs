@@ -177,7 +177,13 @@ function cliEnv(ctx, s, dir) {
 }
 function envArgs(s, dir) { return dir && s.env ? [`${s.env}=${normDir(dir)}`] : []; }
 // The login command the background terminal runs (hc run has no --env, so `env` carries PATH and the account folder).
-function loginArgv(ctx, s, dir, o = {}) { return ["env", `PATH=${ctx.env.PATH || ""}`, ...envArgs(s, dir), s.bin, ...s.loginArgs(o)]; }
+// --switch signs the current account out in the same terminal, so a terminal that never opens leaves the sign-in as it was.
+function loginArgv(ctx, s, dir, o = {}) {
+  const head = ["env", `PATH=${ctx.env.PATH || ""}`, ...envArgs(s, dir)];
+  if (o.switch) return [...head, "sh", "-c", `${[s.bin, ...s.logoutArgs].map(shq).join(" ")} && exec ${[s.bin, ...s.loginArgs(o)].map(shq).join(" ")}`];
+  return [...head, s.bin, ...s.loginArgs(o)];
+}
+const shq = (a) => `'${String(a).replace(/'/g, `'\\''`)}'`;
 
 // ---- login status ----
 // `codex login status`: exit 0 = logged in (the output format is not documented); the text only picks the method name, the rest (a masked key) is dropped.
@@ -331,11 +337,9 @@ function loginStart(ctx, s, id, o = {}) {
   const cur = loginStatus(ctx, s);
   if (RUNNING.has(cur.state)) return { ok: false, message: "이미 로그인이 진행 중입니다.", login: cur };
   if (o.switch) {
-    // Another account on a one-sign-in CLI: sign the current one out first, or `agy login` may keep it.
+    // Another account on a one-sign-in CLI: the login terminal signs the current one out first (loginArgv), or `agy login` may keep it.
     if (s.multi || !s.switchable) return { ok: false, message: `${s.label}는 이 방법으로 계정을 바꾸지 않습니다.` };
-    const out = ctx.run(s.bin, s.logoutArgs, { env: cliEnv(ctx, s, null), timeout: 30000 });
     dropCache(ctx, s, "default");
-    if (!out || out.status !== 0) return { ok: false, message: "지금 계정에서 로그아웃하지 못해 계정을 바꾸지 않았습니다." };
   }
   const cwd = a ? a.dir : homeDir(ctx);
   if (a) seed(ctx, s, a.dir);

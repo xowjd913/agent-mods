@@ -31,7 +31,8 @@ test("normalize: Codex Stop / UserPromptSubmit / SubagentStart and Antigravity P
   assert.equal(K.normalize("codex", { hook_event_name: "SubagentStart", agent_id: "a1", agent_type: "explorer" }).agentType, "explorer");
   const ag = { conversationId: "c1", rootConversationId: "c1", transcriptPath: abs("a", "transcript.jsonl"), cwd: "/w", modelName: "Gemini 3.7 Flash (Low)" };
   const g = K.normalize("antigravity", { ...ag, hookEventName: "Stop", continuationActive: true });
-  assert.deepEqual(g, { kind: "antigravity", event: "turnEnd", text: "", pid: "", sessionId: "c1", transcript: abs("a", "transcript.jsonl"), cwd: "/w", model: "Gemini 3.7 Flash (Low)", agentId: "", agentType: "", again: true });
+  assert.deepEqual(g, { kind: "antigravity", event: "turnEnd", text: "", pid: "", sessionId: "c1", transcript: abs("a", "transcript.jsonl"), cwd: "/w", model: "Gemini 3.7 Flash (Low)", agentId: "", agentType: "", again: true, steps: null });
+  assert.equal(K.normalize("antigravity", { ...ag, hookEventName: "Stop", fullyIdle: false }).again, true, "background work left: not the turn's last Stop");
   assert.equal(K.normalize("antigravity", { ...ag, hookEventName: "Stop" }).again, false);
   assert.equal(K.normalize("antigravity", { hook_event_name: "Stop" }), null, "snake_case payloads are not Antigravity's");
   assert.equal(K.normalize("antigravity", { ...ag, hookEventName: "PostToolUse" }), null);
@@ -44,7 +45,9 @@ test("normalizeAntigravity: PreInvocation is a prompt only for invocationNum 0 (
   const ag = { hookEventName: "PreInvocation", conversationId: "c1", rootConversationId: "c1", lastUserInput: "고쳐 줘", cwd: "/w" };
   const p = K.normalize("antigravity", { ...ag, invocationNum: 0 });
   assert.deepEqual([p.event, p.text, p.sessionId, p.agentId], ["prompt", "고쳐 줘", "c1", ""]);
-  for (const n of [1, 2, undefined, "0", null]) assert.equal(K.normalize("antigravity", { ...ag, invocationNum: n }), null, `invocationNum ${n}`);
+  for (const n of [1, 2, "0"]) assert.equal(K.normalize("antigravity", { ...ag, invocationNum: n }), null, `invocationNum ${n}`);
+  for (const n of [undefined, null]) assert.equal(K.normalize("antigravity", { ...ag, invocationNum: n }).event, "prompt", "a zero field may be left out of the JSON");
+  assert.equal(K.normalize("antigravity", { ...ag, invocationNum: 0, initialNumSteps: 7 }).steps, 7);
   assert.equal(K.normalizeAntigravity, undefined, "internal: reached through normalize()");
 });
 
@@ -65,10 +68,16 @@ test("parseAgyModels: one display name per line of `agy models`, bullets, colors
   assert.deepEqual(K.parseAgyModels(null), []);
   assert.equal(K.parseAgyModels(Array.from({ length: 60 }, (_, i) => `Name ${i}`).join("\n")).length, 40);
   const calls = [];
-  assert.deepEqual(K.agyModels((cmd, args) => { calls.push([cmd, ...args]); return { status: 0, stdout: "A One\nB Two\n" }; }), ["A One", "B Two"]);
+  const env = { HERDR_INBOX_DIR: tmp() };
+  const ok = (cmd, args) => { calls.push([cmd, ...args]); return { status: 0, stdout: "A One\nB Two\n" }; };
+  assert.deepEqual(K.agyModels(ok, env, 1000), ["A One", "B Two"]);
   assert.deepEqual(calls, [["agy", "models"]]);
-  assert.deepEqual(K.agyModels(() => ({ status: 1, stdout: "A One" })), []);
-  assert.deepEqual(K.agyModels(() => { throw new Error("ENOENT"); }), []);
+  assert.deepEqual(K.agyModels(ok, env, 1000 + 60000), ["A One", "B Two"], "cached");
+  assert.equal(calls.length, 1, "the cache answers within 10 minutes");
+  K.agyModels(ok, env, 1000 + 11 * 60000);
+  assert.equal(calls.length, 2, "an old cache runs agy again");
+  assert.deepEqual(K.agyModels(() => ({ status: 1, stdout: "A One" }), { HERDR_INBOX_DIR: tmp() }), []);
+  assert.deepEqual(K.agyModels(() => { throw new Error("ENOENT"); }, { HERDR_INBOX_DIR: tmp() }), []);
   assert.ok(K.AGY_MODEL_RE.test("Gemini 3.7 Flash (Low)"));
   assert.ok(!K.AGY_MODEL_RE.test("a;b") && !K.AGY_MODEL_RE.test(" lead") && !K.AGY_MODEL_RE.test(""));
 });
@@ -120,12 +129,14 @@ test("agent-hook: Codex UserPromptSubmit and Stop write the same desk lines and 
 test("agent-hook: Antigravity PreInvocation (invocationNum 0) / Stop write the same lines, the reply read from the transcript; later invocations and a continuation write nothing more", () => {
   const dc = fresh(), dg = fresh();
   const tdir = tmp(), tp = path.join(tdir, "transcript.jsonl");
-  fs.writeFileSync(tp, [{ role: "user", content: "질문" }, { role: "model", content: "답" }].map((o) => JSON.stringify(o)).join("\n") + "\n");
+  fs.writeFileSync(tp, [{ role: "model", content: "지난 답" }, { role: "user", content: "질문" }].map((o) => JSON.stringify(o)).join("\n") + "\n");
   runHook(dc, "claude", { hook_event_name: "UserPromptSubmit", prompt: "질문", session_id: "c1", transcript_path: tp });
   runHook(dc, "claude", { hook_event_name: "Stop", last_assistant_message: "답", session_id: "c1", transcript_path: tp });
   const ag = { conversationId: "c1", rootConversationId: "c1", transcriptPath: tp };
   runHook(dg, "antigravity", { ...ag, hookEventName: "PreInvocation", invocationNum: 0, lastUserInput: "질문" });
+  runHook(dg, "antigravity", { ...ag, hookEventName: "PreInvocation", invocationNum: 0, lastUserInput: "질문" }); // the same event again
   runHook(dg, "antigravity", { ...ag, hookEventName: "PreInvocation", invocationNum: 1, lastUserInput: "질문" });
+  fs.appendFileSync(tp, JSON.stringify({ type: "step", source: "MODEL", content: "답" }) + "\n");
   runHook(dg, "antigravity", { ...ag, hookEventName: "Stop", continuationActive: false });
   assert.deepEqual(soloLines(dg), soloLines(dc));
   assert.deepEqual(soloLines(dg).map((l) => l.kind), ["me", "say"]);
@@ -365,4 +376,30 @@ test("docs/multi-agent.md lists every ASSUMED value of agent-kinds.cjs", () => {
   const doc = fs.readFileSync(path.join(__dirname, "..", "..", "docs", "multi-agent.md"), "utf8");
   const part = doc.slice(doc.indexOf("## 실측 필요(추정값)"));
   for (const a of K.ASSUMED) assert.ok(part.includes(`\`${a.key}\``), a.key);
+});
+
+test("review fixes: an old program \"gemini\" in agent-cli.json drops its values, spaces in a model are Antigravity's only, a relaunch drops agy's prompt flags", () => {
+  const CLI = require("../mods/inbox/agent-cli.cjs");
+  assert.deepEqual(CLI.cleanRole({ program: "gemini", model: "flash", effort: "low", perm: "yolo" }), { program: "", model: "", effort: "", perm: "" });
+  assert.equal(CLI.cleanRole({ program: "antigravity", model: "Gemini 3.7 Flash (Low)" }).model, "Gemini 3.7 Flash (Low)");
+  assert.equal(CLI.cleanRole({ program: "codex", model: "Gemini 3.7 Flash (Low)" }).model, "");
+  assert.ok(CLI.validateRole({ model: "A B" }, { program: "claude" }).error);
+  assert.equal(CLI.validateRole({ model: "A B" }, { program: "antigravity" }).value.model, "A B");
+  const U = require("../mods/settings/update.cjs");
+  assert.deepEqual(U.agentFlags(["agy", "--model", "X Y", "-p", "do it", "--mode", "auto"]).flags, ["--model", "X Y", "--mode", "auto"]);
+});
+
+test("review fixes: --remove also takes the old Gemini hook out of ~/.gemini/settings.json, leaving the rest", () => {
+  const home = tmp();
+  const dir = path.join(home, ".gemini");
+  fs.mkdirSync(dir);
+  const file = path.join(dir, "settings.json");
+  const ours = { type: "command", command: 'node "/m/mods/inbox/agent-hook.cjs" --agent gemini', timeout: 5000 };
+  fs.writeFileSync(file, JSON.stringify({ theme: "x", hooks: { BeforeAgent: [{ hooks: [ours] }], AfterAgent: [{ hooks: [ours, { type: "command", command: "mine" }] }] } }, null, 2) + "\n");
+  const r = inst.removeLegacyGeminiHook({ HOME: home }, NOW);
+  assert.equal(r.status, "removed");
+  assert.ok(fs.existsSync(r.backup));
+  assert.deepEqual(JSON.parse(fs.readFileSync(file, "utf8")), { theme: "x", hooks: { AfterAgent: [{ hooks: [{ type: "command", command: "mine" }] }] } });
+  assert.equal(inst.removeLegacyGeminiHook({ HOME: home }, NOW).status, "absent");
+  assert.equal(inst.removeLegacyGeminiHook({ HOME: tmp() }, NOW).status, "absent");
 });

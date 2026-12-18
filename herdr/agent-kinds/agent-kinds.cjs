@@ -24,6 +24,7 @@ const ASSUMED = Object.freeze([
   { key: "slash.antigravity", what: "Antigravity에서 /coordinator가 ~/.gemini/antigravity-cli/skills/coordinator(또는 ~/.gemini/config/skills·~/.agents/skills) 스킬을 부름", where: "agent-kinds.cjs KINDS.antigravity.coordinatorLine, inbox/prompts.cjs" },
   { key: "prompt.antigravity", what: "PreInvocation의 invocationNum은 사람이 보낸 줄마다 0부터 다시 세므로, invocationNum 0의 lastUserInput이 그 턴의 프롬프트", where: "agent-kinds.cjs normalizeAntigravity" },
   { key: "subTurn.antigravity", what: "서브에이전트 대화는 conversationId가 rootConversationId와 달라서, 그런 턴을 버려도 부모 대화는 빠지지 않음", where: "agent-kinds.cjs normalizeAntigravity" },
+  { key: "stop.antigravity", what: "Stop은 턴마다 fullyIdle true로 한 번 오고, 배경 작업이 남으면 fullyIdle false로 먼저 온 뒤 다시 옴", where: "agent-kinds.cjs normalizeAntigravity" },
   { key: "transcript.antigravity", what: "Stop에 답 글이 없어 transcript.jsonl 끝에서 마지막 모델 답(PLANNER_RESPONSE 등)을 찾아 읽음. 줄 모양은 문서에 없음", where: "inbox/agent-hook.cjs lastReply" },
   { key: "models.antigravity", what: "agy models가 모델 표시 이름을 한 줄에 하나씩 찍음(머리줄·글머리표는 버림)", where: "agent-kinds.cjs parseAgyModels" },
   { key: "effort.antigravity", what: "--effort 값이 low·medium·high", where: "agent-kinds.cjs KINDS.antigravity.efforts" },
@@ -173,16 +174,16 @@ function normalizeAntigravity(k, p) {
   const name = str(p.hookEventName);
   const event = k.hookEvents[name];
   if (!event) return null;
-  if (event === "prompt" && p.invocationNum !== 0) return null;
+  if (event === "prompt" && (p.invocationNum ?? 0) !== 0) return null; // a zero field may be left out of the JSON; agent-hook.cjs drops repeats
   const conv = str(p.conversationId), root = str(p.rootConversationId);
   const tp = str(p.transcriptPath);
   return {
     kind: k.id, event, text: event === "prompt" ? str(p.lastUserInput) : "",
-    pid: "",
+    pid: "", steps: Number.isInteger(p.initialNumSteps) ? p.initialNumSteps : null,
     sessionId: (root || conv).slice(0, 80),
     transcript: tp && path.isAbsolute(tp) && tp.endsWith(k.transcriptExt) ? tp : "",
     cwd: str(p.cwd), model: str(p.modelName), agentId: root && conv && root !== conv ? conv.slice(0, 80) : "", agentType: "",
-    again: p.continuationActive === true,
+    again: p.continuationActive === true || p.fullyIdle === false, // not the turn's last Stop (ASSUMED stop.antigravity)
   };
 }
 
@@ -213,11 +214,19 @@ function parseAgyModels(text) {
   }
   return out.slice(0, 40);
 }
-function agyModels(run = require("child_process").spawnSync) {
+// Kept 10 minutes in <inbox dir>/agy-models.json, so opening the settings or schedules window does not wait on agy every time.
+const AGY_MODELS_TTL = 10 * 60000;
+function agyModels(run = require("child_process").spawnSync, env = process.env, now = Date.now()) {
+  const fs = require("fs");
+  const file = path.join(env.HERDR_INBOX_DIR || path.join(os.homedir(), ".herdr-inbox"), "agy-models.json");
+  try { const c = JSON.parse(fs.readFileSync(file, "utf8")); if (now - c.at < AGY_MODELS_TTL && Array.isArray(c.models)) return c.models.filter((m) => typeof m === "string" && AGY_MODEL_RE.test(m)); } catch { /* none yet */ }
+  let models = [];
   try {
     const r = run("agy", ["models"], { encoding: "utf8", timeout: 6000 });
-    return r && r.status === 0 ? parseAgyModels(r.stdout) : [];
+    models = r && r.status === 0 ? parseAgyModels(r.stdout) : [];
   } catch { return []; }
+  if (models.length) { try { fs.mkdirSync(path.dirname(file), { recursive: true, mode: 0o700 }); fs.writeFileSync(file, JSON.stringify({ at: now, models })); } catch { /* a cache */ } }
+  return models;
 }
 // What main.js files may know: plain data only.
 function publicKinds() {

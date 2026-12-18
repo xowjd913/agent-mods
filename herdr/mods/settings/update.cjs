@@ -131,7 +131,7 @@ function termOf(stdout) {
 const DROP_FLAGS = {
   claude: { value: new Set(["--resume", "-r", "--remote-control", "--session-id"]), bare: new Set(["--continue", "-c"]) },
   codex: { value: new Set(), bare: new Set(["--last"]) },
-  antigravity: { value: new Set(["--conversation"]), bare: new Set(["--continue", "-c", "--remote-control"]) },
+  antigravity: { value: new Set(["--conversation", "-p", "--print", "--prompt", "-i", "--prompt-interactive"]), bare: new Set(["--continue", "-c", "--remote-control"]) },
 };
 // {kind, flags} of a running agent's argv, or null (no agent binary, or started with a prompt). Codex's `resume [id]` subcommand is dropped too.
 function agentFlags(argv) {

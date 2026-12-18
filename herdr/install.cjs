@@ -786,7 +786,7 @@ function hookSettings(home, file, remove = false, now = Date.now(), agent = "cla
   if (text !== null) {
     try { cur = JSON.parse(text.replace(/^\uFEFF/, "")); } catch (e) { return { status: "invalid", file, error: `설정 파일이 올바른 JSON이 아니라 건드리지 않았습니다: ${e.message}` }; }
   } else if (remove) return { status: "absent", file };
-  else if (agent !== "claude" && !fs.existsSync(AK.kindOf(agent).detectDir ? agentDirOf(agent) : path.dirname(real))) return { status: "skipped", file, error: `${path.dirname(real)} 폴더가 없습니다(${AK.kindOf(agent).label} CLI가 설치되지 않은 것 같습니다).` };
+  else if (agent !== "claude" && !fs.existsSync(AK.kindOf(agent).detectDir ? agentDirOf(agent) : path.dirname(real))) return { status: "skipped", file, error: `${AK.kindOf(agent).detectDir ? agentDirOf(agent) : path.dirname(real)} 폴더가 없습니다(${AK.kindOf(agent).label} CLI가 설치되지 않은 것 같습니다).` };
   let merged;
   try { merged = mergeHook(cur, hookCommand(script, agent), remove, hookSpec(agent)); } catch (e) { return { status: "invalid", file, error: `${e.message} 건드리지 않았습니다.` }; }
   if (!merged.changed) return { status: remove ? "absent" : "present", file };
@@ -803,6 +803,24 @@ function hookSettings(home, file, remove = false, now = Date.now(), agent = "cla
   fs.writeFileSync(tmp, body, { mode });
   fs.renameSync(tmp, real);
   return { status: remove ? "removed" : "installed", file, ...(backup ? { backup } : {}) };
+}
+
+// The Gemini CLI hook an earlier build of this branch could have put in ~/.gemini/settings.json (GEMINI_CLI_HOME): `--remove` takes it out too,
+// so Gemini never calls a script that is gone. Only our exact command shape is removed (mergeHook); nothing else in the file changes.
+const LEGACY_GEMINI = { events: ["BeforeAgent", "AfterAgent"], timeout: HOOK_TIMEOUT_S * 1000 };
+function removeLegacyGeminiHook(env = process.env, now = Date.now()) {
+  const file = path.join(env.GEMINI_CLI_HOME || path.join(env.HOME || require("node:os").homedir(), ".gemini"), "settings.json");
+  let text;
+  try { text = fs.readFileSync(file, "utf8"); } catch { return { status: "absent", file }; }
+  let merged;
+  try { merged = mergeHook(JSON.parse(text.replace(/^\uFEFF/, "")), "", true, LEGACY_GEMINI); } catch { return { status: "invalid", file }; }
+  if (!merged.changed) return { status: "absent", file };
+  const backup = `${file}.bak-herdr-${new Date(now).toISOString().replace(/[-:.TZ]/g, "").slice(0, 14)}`;
+  fs.copyFileSync(file, backup);
+  const tmp = `${file}.tmp-herdr-${process.pid}`;
+  fs.writeFileSync(tmp, JSON.stringify(merged.settings, null, indentOf(text)) + (text.endsWith("\n") ? "\n" : ""), { mode: fs.statSync(file).mode & 0o777 });
+  fs.renameSync(tmp, file);
+  return { status: "removed", file, backup };
 }
 
 // ---- statusLine: one `statusLine` entry in Claude Code's settings.json that runs usage-status/usage-writer.cjs (writes $CLAUDE_CONFIG_DIR/usage-limits.json, ~/.claude/usage-limits.json when unset).
@@ -911,7 +929,7 @@ function soloSetting(on, dir) {
 module.exports = {
   CORE, EXTRAS, ALL, MODS, MARK, LEGACY_MARK, LAYOUT_NAME, SOURCE_FILE,
   parseArgs, installMods, syncClaudeAccounts, syncAgentAccounts, applyLayout, addStatusSide, dropStatusSide, deriveUiLayout, pendingLayout, removeMods, listMods,
-  HOOK_EVENTS, HOOK_SCRIPT, AGENT_HOOK_SCRIPT, isOurHook, settingsPath, hookScript, hookCommand, hookSpec, hookFileOf, agentDirOf, hookAgents, mergeHook, mergeHookAntigravity, AG_HOOK_NAME, hookSettings, soloSetting,
+  HOOK_EVENTS, HOOK_SCRIPT, AGENT_HOOK_SCRIPT, isOurHook, settingsPath, hookScript, hookCommand, hookSpec, hookFileOf, agentDirOf, hookAgents, mergeHook, mergeHookAntigravity, AG_HOOK_NAME, hookSettings, removeLegacyGeminiHook, soloSetting,
   isOurStatusLine, writerScript, writerCommand, statusLineSettings, CHAIN_FILE,
 };
 
@@ -965,6 +983,9 @@ if (require.main === module) {
       if (agent === "codex" && (r.status === "installed" || r.status === "present")) { codexHook = true; log("Codex는 새 훅을 한 번 믿어 줘야 돌립니다: Codex에서 /hooks를 열고 이 훅을 신뢰로 표시하세요."); }
       // Without --agent a broken Codex/Antigravity file is only a warning: install.sh reads exit 1 as "the Claude hook failed".
       if (r.status === "invalid" && (agent === "claude" || args.agent)) bad = true;
+    }
+    if (args.remove && !args.agent && !args.settings) {
+      try { const g = removeLegacyGeminiHook(); if (g.status === "removed") log(`예전 Gemini 워커 보고 훅을 뺐습니다: ${g.file} (백업: ${g.backup})`); } catch (e) { log(`예전 Gemini 훅을 빼지 못했습니다: ${e.message}`); }
     }
     // On a first install `mods` ran before hooks.json existed, so the Codex account folders get their hooks.json link only now.
     if (codexHook && !args.settings) syncAgentAccounts(["inbox"]);

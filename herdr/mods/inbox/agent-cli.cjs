@@ -19,7 +19,9 @@ const VERSION = 1;
 const ROLES = ["coordinator", "worker"];
 const FIELDS = ["program", "model", "effort", "perm"];
 const MEDIATOR_MODEL = "claude-sonnet-5-5", MEDIATOR_EFFORT = "medium"; // inbox.cjs MEDIATOR_MODEL / MEDIATOR_EFFORT (a test keeps them equal)
-const MODEL_RE = K.AGY_MODEL_RE; // the widest model rule: Antigravity names are display names ("Gemini 3.7 Flash (Low)")
+const MODEL_RE = /^[A-Za-z0-9][A-Za-z0-9._:/\-[\]]{0,80}$/;
+// Antigravity takes display names with spaces and brackets ("Gemini 3.7 Flash (Low)"); the other CLIs keep the narrow rule.
+const modelOk = (k, m) => (k.id === "antigravity" ? K.AGY_MODEL_RE : MODEL_RE).test(m);
 
 const isObj = (v) => v !== null && typeof v === "object" && !Array.isArray(v);
 const str = (v) => (typeof v === "string" ? v.trim() : "");
@@ -30,8 +32,9 @@ const fileOf = (dir) => path.join(dir, FILE);
 function cleanRole(raw) {
   const r = isObj(raw) ? raw : {};
   const program = K.isKind(str(r.program)) ? str(r.program) : "";
+  if (str(r.program) && !program) return { program: "", model: "", effort: "", perm: "" }; // a CLI no longer supported (gemini): its values mean nothing to Claude
   const k = K.kindOf(program || K.DEFAULT_ID);
-  const model = MODEL_RE.test(str(r.model)) ? str(r.model) : "";
+  const model = modelOk(k, str(r.model)) ? str(r.model) : "";
   const effort = k.efforts.includes(str(r.effort)) ? str(r.effort) : "";
   const perm = k.permModes.includes(str(r.perm)) ? str(r.perm) : "";
   return { program, model, effort, perm };
@@ -49,7 +52,7 @@ function validateRole(patch, base = {}) {
   const k = K.kindOf(next.program || K.DEFAULT_ID);
   if ("model" in patch) {
     const m = str(patch.model);
-    if (m && !MODEL_RE.test(m)) return { error: "모델(model) 형식이 맞지 않습니다" };
+    if (m && !modelOk(k, m)) return { error: "모델(model) 형식이 맞지 않습니다" };
     next.model = m;
   }
   if ("effort" in patch) {
