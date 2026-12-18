@@ -113,17 +113,17 @@ function record(dir, payload, w, rec, { now = Date.now(), spawnFill = startFill 
   } catch { return []; }
 }
 
-// #474: a subagent the coordinator starts for a worker's issue ("리뷰: #<issue> PR #<n> …"). The issue is the first "#<digits>" that is not a "PR #<n>";
-// with no issue, the PR number is matched against the links of the hub's worker records (offline: no gh call).
+// #474: a subagent the coordinator starts for a worker's issue ("리뷰: #<issue> PR #<n> …"). The issue is the first "#<digits>" outside a PR number list
+// ("PR #480, #481"); with no issue, the first PR number is matched against the links of the hub's worker records (offline: no gh call).
+const PR_LIST = /\bPRs?\s*#(\d{1,7})(?!\d)(?:\s*(?:,|\/|&|and|및|\s)\s*#\d{1,7}(?!\d))*/gi;
 function issueRef(desc) {
   const s = String(desc ?? "");
-  const pr = /\bPR\s*#(\d{1,7})(?!\d)/i.exec(s)?.[1] ?? "";
-  const re = /#(\d{1,7})(?!\d)/g;
-  for (let m; (m = re.exec(s));) if (!/\bPR\s*$/i.test(s.slice(0, m.index))) return { issue: m[1], pr };
-  return { issue: "", pr };
+  let pr = "";
+  const rest = s.replace(PR_LIST, (all, first) => { pr ||= first; return " ".repeat(all.length); });
+  return { issue: /#(\d{1,7})(?!\d)/.exec(rest)?.[1] ?? "", pr };
 }
 
-const HEAD_BYTES = 4096, TAIL_BYTES = 64 << 10;
+const HEAD_CHUNK = 4096, HEAD_MAX = 256 << 10, TAIL_BYTES = 64 << 10;
 function readPart(file, fromEnd, max) {
   let fd;
   try { fd = fs.openSync(file, "r"); } catch { return ""; }
@@ -131,6 +131,23 @@ function readPart(file, fromEnd, max) {
     const size = fs.fstatSync(fd).size, len = Math.min(size, max), buf = Buffer.alloc(len);
     fs.readSync(fd, buf, 0, len, fromEnd ? size - len : 0);
     return buf.toString("utf8");
+  } catch { return ""; } finally { fs.closeSync(fd); }
+}
+// The start of a file up to at least the end of its first line (a long start line is read whole, up to HEAD_MAX).
+function readHead(file) {
+  let fd;
+  try { fd = fs.openSync(file, "r"); } catch { return ""; }
+  try {
+    const bufs = [];
+    let got = 0;
+    for (;;) {
+      const b = Buffer.alloc(HEAD_CHUNK), n = fs.readSync(fd, b, 0, HEAD_CHUNK, got);
+      if (n <= 0) break;
+      bufs.push(b.subarray(0, n));
+      got += n;
+      if (b.subarray(0, n).includes(10) || got >= HEAD_MAX) break;
+    }
+    return Buffer.concat(bufs).toString("utf8");
   } catch { return ""; } finally { fs.closeSync(fd); }
 }
 
@@ -145,7 +162,7 @@ function hubWorkers(dir, hub, isAgent) {
     if (!name || !SAFE.test(name) || !isAgent(name)) continue;
     const file = path.join(dir, n);
     let po = "", terminal = "", title = "";
-    for (const raw of readPart(file, false, HEAD_BYTES).split("\n")) {
+    for (const raw of readHead(file).split("\n")) {
       let o;
       try { o = JSON.parse(raw); } catch { continue; }
       if (!po && typeof o?.po === "string") { po = o.po; terminal = String(o.terminal ?? ""); }
@@ -160,15 +177,15 @@ function hubWorkers(dir, hub, isAgent) {
   return out;
 }
 
-// The worker whose thread gets a hub subagent's bubbles -> {name, terminal} or null. A worker matches by name (dev-<issue>-…, a -r<N> replacement too) or
-// by session label ("#<issue>"). At SubagentStop (`ref` = the agent id) the record that already holds the start wins; else a live one (`live()` -> Set of
+// The worker whose thread gets a hub subagent's bubbles -> {name, terminal} or null. A worker matches by name (<prefix>-<issue>-…, a -r<N> replacement too)
+// or by session label ("#<issue>"); an issue number wins over a PR number. At SubagentStop (`ref` = the agent id) the record that already holds the start wins; else a live one (`live()` -> Set of
 // live terminal names, asked only when several match), else the most recently written.
 function findWorker(dir, hub, desc, { ref = "", isAgent = () => true, live = () => null } = {}) {
   try {
     if (!hub) return null;
     const { issue, pr } = issueRef(desc);
     if (!issue && !pr) return null;
-    const named = issue ? new RegExp(`(?:^|-)${issue}(?:-|$)`) : null, tagged = issue ? new RegExp(`#${issue}(?!\\d)`) : null;
+    const named = issue ? new RegExp(`^[A-Za-z0-9_]+-${issue}(?:-|$)`) : null, tagged = issue ? new RegExp(`#${issue}(?!\\d)`) : null;
     const linked = new RegExp(`/pull/${pr}(?!\\d)`);
     let found = hubWorkers(dir, hub, isAgent).filter((w) => (issue ? named.test(w.name) || tagged.test(w.title) : linked.test(readPart(w.file, true, TAIL_BYTES))));
     if (!found.length) return null;

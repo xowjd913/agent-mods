@@ -217,3 +217,44 @@ test("po-hook: a coordinator's '리뷰: #<issue>' subagent writes its ask, answe
     assert.deepEqual(fs.readdirSync(d).filter((n) => n.endsWith(".jsonl")), [`${L}.jsonl`], "no worker for the issue: nothing written");
   } finally { if (prev === undefined) delete process.env.HERDR_INBOX_DIR; else process.env.HERDR_INBOX_DIR = prev; I.setNames(null); }
 });
+
+test("review #476: name match only right after the prefix; a PR number list is not an issue; a long start line still matches", () => {
+  const d = tmp();
+  writeRec(d, "dev-12-fix-474", {}, T0 + 9000);
+  writeRec(d, "dev-474-real", { terminal: "t4" }, T0);
+  const o = { isAgent: isDev, live: () => null };
+  assert.equal(S.findWorker(d, "app", "리뷰: #474", o).name, "dev-474-real", "a number inside the name is not the issue");
+  assert.deepEqual(S.issueRef("리뷰: PR #480, #481"), { issue: "", pr: "480" });
+  assert.deepEqual(S.issueRef("리뷰: PR #480/#481 및 #482"), { issue: "", pr: "480" });
+  assert.deepEqual(S.issueRef("리뷰: PR #480, #481 for #474"), { issue: "474", pr: "480" });
+  assert.deepEqual(S.issueRef("리뷰 PRs #5 #6 · #7"), { issue: "7", pr: "5" });
+  writeRec(d, "dev-31-long", { title: `#475 ${"가".repeat(3000)}` }, T0);
+  assert.ok(fs.statSync(path.join(d, "dev-31-long.jsonl")).size > 8192);
+  assert.equal(S.findWorker(d, "app", "리뷰: #475", o).name, "dev-31-long", "a start line past 4 KB is read whole");
+  writeRec(d, "dev-474-real-r2", { terminal: "t8" }, T0 + 1000);
+  assert.equal(S.findWorker(d, "app", "리뷰: #474", { isAgent: isDev, live: () => { throw new Error("hc"); } }).name, "dev-474-real-r2", "hc ls failing: the newest");
+  assert.equal(S.findWorker(d, "app", "리뷰: #474", { isAgent: isDev, live: () => null }).name, "dev-474-real-r2");
+});
+
+test("review #476: the stop goes to the worker the start went to (kept in the subagent row), even when another record is newer", () => {
+  const d = tmp();
+  const prof = path.join(tmp(), "profile.json");
+  fs.writeFileSync(prof, JSON.stringify({ preset: "coordinator" }));
+  const env = { HC_TERMINAL_ID: "t9", HERDR_INBOX_DIR: d, HERDR_INBOX_PROFILE: prof };
+  const prev = process.env.HERDR_INBOX_DIR;
+  process.env.HERDR_INBOX_DIR = d;
+  try {
+    writeRec(d, "dev-474-a", { terminal: "t3" }, T0);
+    const hub = () => ({ address: "t9", name: "coord-app", labels: { role: "coordinator", coordinator: "app" } });
+    fs.mkdirSync(path.join(d, "sess", "subagents"), { recursive: true });
+    fs.writeFileSync(path.join(d, "sess", "subagents", "agent-a1.meta.json"), JSON.stringify({ description: "리뷰: #474" }));
+    const tr = path.join(d, "sess.jsonl");
+    HOOK.run(env, { hook_event_name: "SubagentStart", agent_id: "a1", agent_type: "general-purpose", transcript_path: tr }, I, hub, T0);
+    assert.deepEqual(JSON.parse(fs.readFileSync(path.join(d, "subagents", "t9", "a1.json"), "utf8")).worker, { name: "dev-474-a", terminal: "t3" });
+    writeRec(d, "dev-474-a-r2", { terminal: "t5" }, Date.now() + 60000);
+    HOOK.run(env, { hook_event_name: "SubagentStop", agent_id: "a1", agent_type: "general-purpose", transcript_path: tr, last_assistant_message: "지적 1건" }, I, hub, T0 + 1000);
+    assert.equal(S.parseSubs(fs.readFileSync(path.join(d, "dev-474-a.jsonl"), "utf8"), "dev-474-a").length, 2, "ask and answer in the same thread");
+    assert.equal(fs.readFileSync(path.join(d, "dev-474-a-r2.jsonl"), "utf8").split("\n").filter(Boolean).length, 1, "nothing in the newer record");
+    assert.ok(!("worker" in require("../mods/inbox/subagents.cjs").readAll(d, T0 + 2000).t9[0]), "the row reader keeps its shape");
+  } finally { if (prev === undefined) delete process.env.HERDR_INBOX_DIR; else process.env.HERDR_INBOX_DIR = prev; I.setNames(null); }
+});

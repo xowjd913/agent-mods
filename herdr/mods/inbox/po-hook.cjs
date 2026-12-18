@@ -174,9 +174,11 @@ function subChat(env, id, payload, rec, I, get, now, S = require("./subchat.cjs"
     if (I.isAgentName(t.name) && t.parent) return S.record(I.inboxDir(), payload, { name: t.name, terminal: t.address || id }, rec, { now });
     const hub = I.isAgentName(t.name) || t.parent ? "" : I.poId(t);
     if (!hub) return null;
-    const ref = payload?.hook_event_name === "SubagentStop" ? String(payload.agent_id ?? "") : "";
-    const w = S.findWorker(I.inboxDir(), hub, rec.desc, { ref, isAgent: I.isAgentName, live });
-    return w ? S.record(I.inboxDir(), payload, w, rec, { now }) : null;
+    const stop = payload?.hook_event_name === "SubagentStop";
+    const w = stop && rec.worker ? rec.worker : S.findWorker(I.inboxDir(), hub, rec.desc, { ref: stop ? String(payload.agent_id ?? "") : "", isAgent: I.isAgentName, live });
+    if (!w) return null;
+    if (!stop) require("./subagents.cjs").remember(env, payload.agent_id, w); // the stop goes to the thread the start went to
+    return S.record(I.inboxDir(), payload, w, rec, { now });
   } catch { return null; }
 }
 
