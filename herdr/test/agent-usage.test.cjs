@@ -76,4 +76,6 @@ test("인박스 패널 배선: 패널이 agent-usage.cjs를 읽고 Codex·Antigr
   const MAIN = fs.readFileSync(path.join(__dirname, "../mods/inbox/main.js"), "utf8");
   assert.match(MAIN, /mods\/usage-status\/agent-usage\.cjs`, \.\.\.\(on \? \["--agy"\] : \[\]\)/);
   assert.match(MAIN, /p\.cards\.map\(\(cd\) => this\.usageCard\(t, cd, now\)\), \.\.\.\(p\.agents \?\? \[\]\)\.map\(\(cd\) => this\.agentUsageCard\(t, cd, now\)\)/);
+  assert.match(MAIN, /id\("usage-cards"\)[^\n]*overflow_y_scrollbar\(\)\.when\(Boolean\(this\.usageScroll\), \(el\) => el\.track_scroll\(this\.usageScroll\)\)/, "the card list keeps its scroll across redraws");
+  assert.match(MAIN, /this\.usageScroll = ScrollHandle\.new\(\)/);
 });
