@@ -20,7 +20,7 @@
 import { View, div, svg, image } from "gpui-kit";
 import { v_flex, h_flex, InputState, Input, TextareaState, Textarea, TextView, ScrollHandle, Scrollbar } from "gpui-base";
 import { newSpaceArgs, reopenSpaceArgs, withAccount, PICK_FOLDER } from "./newspace.js";
-import { spaceRows, spaceGroups, spaceMove, spaceDropSide, anySpace, spaceBadge, gitTail, parseAheadBehind, spaceColor, spaceStatus, SP_GIT_MS, AHEAD_BEHIND, spaceFolder, spaceBusy, spaceFolderPlan, spaceMade } from "./spacelist.js";
+import { spaceRows, spaceGroups, spaceMove, spaceDropSide, anySpace, spaceBadge, gitTail, parseAheadBehind, spaceColor, spaceStatus, SP_GIT_MS, AHEAD_BEHIND, spaceFolder, spaceBusy, spaceFolderPlan, spaceMade, spaceCwd } from "./spacelist.js";
 import { agentRows, hubChannelName, agentGroups, agentSplit, agStamps, agAge, AG_STATUS_LABEL, AG_KIND_FULL, agKind, agBadge, agRunning } from "./agenttree.js";
 import { SpotifyCard, spotifyStyle } from "./spotifycard.js";
 import { settings, theme, exec, appHome, checking, window, run, hc, layout, terminals, panes, focused, setBadge, shared, layouts, setShared, props, openOverlay, closeOverlay, watchFolder, pickFiles, home, readTextFile, spaces, agents, machines } from "herdr";
@@ -9980,7 +9980,7 @@ export default class Inbox extends View {
     let cwd = "";
     try {
       const sp = ch?.space ? (spacesNow() ?? []).find((s) => !s.machine && String(s.id) === String(ch.space)) : null; // #226: the channel's space folder first
-      cwd = tplCwd({ spaceFolder: sp?.folder, poCwd: po ? (terms ?? []).find((t) => t.address === po)?.cwd : "", paneCwd: po ? (panes() ?? []).find((p) => p.terminal === po)?.cwd : "", roomFolder: room ? this.roomFolders.get(room) : "" });
+      cwd = tplCwd({ spaceFolder: sp?.folder ? spaceCwd(sp, panes(), home()) : "", poCwd: po ? (terms ?? []).find((t) => t.address === po)?.cwd : "", paneCwd: po ? (panes() ?? []).find((p) => p.terminal === po)?.cwd : "", roomFolder: room ? this.roomFolders.get(room) : "" });
     } catch {}
     const p = tplLaunchInput({ template: x, task, channel: ch, cwd, space: ch?.space || (room ? poSpaceId(terms, room) : "") });
     if (p.error) { this.say(p.error, true); done?.({ text: p.error, bad: true }); try { c.notify(); } catch {} return false; }
@@ -10700,7 +10700,7 @@ export default class Inbox extends View {
   // ---- #287: 코디네이터 켜기 (a channel with no PO)
   // The folder a new mediator starts in: the channel's space folder ("" = unknown; the button then says why it cannot start).
   medCwd(ch) {
-    try { const sp = ch?.space ? (spacesNow() ?? []).find((s) => !s.machine && String(s.id) === String(ch.space)) : null; return typeof sp?.folder === "string" ? sp.folder : ""; } catch { return ""; }
+    try { const sp = ch?.space ? (spacesNow() ?? []).find((s) => !s.machine && String(s.id) === String(ch.space)) : null; return typeof sp?.folder === "string" && sp.folder ? spaceCwd(sp, panes(), home()) : ""; } catch { return ""; }
   }
   // The click only checks and records the run; the terminal, claude, /PO and the binding all run in cx.spawn. A failure is a toast with its reason.
   medRun(ch, c) {
@@ -10796,6 +10796,7 @@ export default class Inbox extends View {
       return last?.status === "blocked" ? `${label}의 질문에 답이 없어 멈췄습니다. 채널의 선택지나 터미널에서 답한 뒤 다시 누르세요` : `${label}가 준비되지 않았습니다. 터미널을 확인한 뒤 다시 누르세요`;
     }
     await this.sleepOn(cx, 800); // the new claude draws its input box
+    await this.medTabName(po, cwd);
     const mline = await this.medLine(kind);
     const fin = await this.sendLine(po, mline, () => true, "");
     if (!fin.ok) return `시작 줄을 보내지 못했습니다(${fin.why}). 터미널에서 시작 줄을 입력한 뒤 다시 누르세요`;
@@ -10811,6 +10812,16 @@ export default class Inbox extends View {
     // 5. The label watch (the run, and so this.med, lasts until it ends). A closed window ends it quietly: the mediator is bound already.
     try { await this.medWatch(ch, id, po, cx); } catch (e) { this.diag(`mediator watch: stopped (${cutHead(String(e?.message ?? e), 80)})`); }
     return "";
+  }
+  // The new coordinator's tab gets the same name as a new space's ("코디네이터 · <folder>"): Codex and Antigravity take no session name, so their own title would show.
+  // A tab someone named keeps its name.
+  async medTabName(po, cwd) {
+    try {
+      const id = String((panes() ?? []).find((p) => p?.terminal === po)?.tab ?? "");
+      if (!id) return;
+      const tab = (spacesNow() ?? []).flatMap((s) => (Array.isArray(s?.tabs) ? s.tabs : [])).find((t) => String(t?.id) === id);
+      if (tab && !tab.named) run("tab.rename", { id, name: rcName(cwd) });
+    } catch {}
   }
   // #287: for up to MED_WATCH_MS after /PO, each read puts the terminal's role / po / channel labels back when they changed (the /PO skill may rename po), then one plain
   // line (sendLine, when Claude is idle) tells the mediator its id. Ends early once the labels stayed right and Claude was idle for a few reads (mediatorWatchStep).
