@@ -68,6 +68,20 @@ export function answerParse(tpl, body) {
   if (!v.text || !v.agent || !v.kind) return null;
   return { kind: v.kind, agent: v.agent, text: rest ? `${v.text}\n${rest}` : v.text, link: v.link ?? "" };
 }
+// #483 a hub `me` line that is the desk's answer line (also inside a <pasted_content> wrapper, and behind a thread context line): the person's words only.
+// -> { agent, kind, body } with the wrapper gone and any context line kept (thread placing reads it), or null (an ordinary line)
+export function relayLine(tpl, body) {
+  const s = unwrapTags(body), c = poCtx(s), a = answerParse(tpl, c ? c.text : s);
+  return a ? { agent: a.agent, kind: a.kind, body: c ? s.slice(0, s.length - c.text.length) + a.text : a.text } : null;
+}
+// #368 #483 does the person's own bubble for `name` (a phone send in `mine` {key:"ag:<name>", at, text}, a desk send in `deskmine` {to, ms, text}) already carry this
+// answer text (an attachment line aside)? `at`: when the hub wrote it; the bubble may be up to 60 s after it or 11 min before it.
+export function ownAnswerIn(mine, deskmine, name, text, at) {
+  const t = foldWs(stripAttach(text)), near = (ms) => at >= ms - 60e3 && at - ms <= 11 * 60e3, same = (x) => foldWs(stripAttach(x ?? "")) === t;
+  return (mine ?? []).some((m) => m.key === `ag:${name}` && near(m.at) && same(m.text)) || (deskmine ?? []).some((x) => x.to === name && near(x.ms) && same(x.text));
+}
+// the hub's copy of an answer's relay line (r.relay, set by the phone) when that answer already shows as the person's own bubble
+export const relayDupIn = (r, mine, deskmine) => r.kind === "me" && !r.hc && Boolean(r.relay) && ownAnswerIn(mine, deskmine, r.relay, r.body, r.at);
 // Does a context line's quote stand for this bubble? The whole text, or its first 160 characters and "…".
 export function quoteFits(quote, body) {
   const q = foldWs(quote), k = foldWs(body);

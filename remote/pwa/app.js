@@ -4,13 +4,13 @@ import { Channel, importKey, randomId, ROOM_RE, KEY_RE } from "./crypto.js";
 import { pairSays, choicePressed, reactModel, workLabel, stepLine, subLine, untag, mentionOf, mentionAt, decisionHints, poRecommend, noticeText, foldRuns, foldLabel,
   hiddenLeads, mentionPills, chatPills, pillRepo, pillRepos, PILL_BOT, cleanScreen, tidyScreen, screenKinds, cleanPrompt, optionText, imgNameOf, imgPart, enterable, ENTER_TTL_MS,
   leaderAlert, TWRITE_MAX, TWRITE_KEYBAR, twriteLen, twriteMsg, cleanTwriteAck,
-  isTab, shortcuts, firstUnread, ACT_FILTERS, activityRows, mentionRows, searchHits, hitParts, cleanSearch, mergeHits, stripPoCtx, unwrapTags, ATTACH_RE, stripAttach, mineSame, answerParse, foldWs, poRootId, poThreads, workerCard, poChoices, poCardText, reportCardText, linkRefsMd,
+  isTab, shortcuts, firstUnread, ACT_FILTERS, activityRows, mentionRows, searchHits, hitParts, cleanSearch, mergeHits, stripPoCtx, unwrapTags, ATTACH_RE, stripAttach, mineSame, answerParse, relayLine, ownAnswerIn, relayDupIn, foldWs, poRootId, poThreads, workerCard, poChoices, poCardText, reportCardText, linkRefsMd,
   threadDoneShown, threadFolds, threadsBtnText, pastChannels, leaderSplit, flatLeaders, THREAD_DONE_MAX, prChipRefs, prChipLabel, prPart, prStateLabel, mergeLabel, prChecksText, diffRows, canMerge, mergeAsk, cleanThreads, cleanHide, lineHome, threadSearch,
   SUB_REC_KINDS, subBubbles, SUB_RX_TIP, KIND_FULL, kindBadge, kindCounts, ROLE_LABEL, REVIEWER_AUTO, PERM_LABEL, roleSummary, LOGIN_RUNNING, acctState, cleanAgentUsage } from "./chat.js";
 import { initSched } from "./sched.js";
 
 // The build the phone runs: the same name as sw.js CACHE (a test keeps them equal), shown in the desktop sheet.
-const APP_VERSION = "herdr-remote-v81";
+const APP_VERSION = "herdr-remote-v82";
 
 // ---- small helpers ----------------------------------------------------------------------------------------------------------
 const $ = (id) => document.getElementById(id);
@@ -166,7 +166,11 @@ function addRecs(d, list, older = false) {
   for (const m of list) {
     if (!m || typeof m.agent !== "string" || !m.rec || typeof m.rec !== "object" || (m.file !== "po" && m.file !== "agent")) continue;
     const r = { ...m.rec, agent: m.agent, file: m.file, at: ms(m.rec.ts) };
-    if (r.file === "po" && r.kind === "me" && typeof r.body === "string") r.body = unwrapTags(r.body); // #471 a bridge from before the fix sends the wrapper
+    if (r.file === "po" && r.kind === "me" && typeof r.body === "string") {
+      r.body = unwrapTags(r.body); // #471 a bridge from before the fix sends the wrapper
+      const v = relayLine(d.meta?.answerLine, r.body); // #483 the desk's "Panel answer (…) for …" line is how an answer reaches the 코디네이터: the person's words only
+      if (v) { r.body = v.body; r.relay = v.agent; }
+    }
     const k = recKey(r), had = d.keys.get(k);
     if (had && older && had.out) { had.out = false; d.recs.push(had); added++; continue; }
     // a record seen before: a newer bridge may now say which key the desk keeps its emoji under
@@ -218,7 +222,7 @@ function derive(d = A) {
       const po = r.agent.slice(3), c = hubChan(po);
       (hubs.get(po) ?? hubs.set(po, []).get(po)).push(r);
       if (r.kind === "fwd" && !hide.has(r.to)) { const L = leader(r.to); L.chan ??= c.id; c.leaders.add(r.to); }
-      if ((r.kind === "me" && !r.hc) || r.kind === "say") c.last = r;
+      if (((r.kind === "me" && !r.hc) || r.kind === "say") && !relayDup(r, d)) c.last = r;
       continue;
     }
     if (hide.has(r.agent)) continue;
@@ -273,7 +277,7 @@ function reactions(d, D, reacts) {
       if (r.kind === "fwd" && r.pid) (fw.get(r.pid) ?? fw.set(r.pid, new Set()).get(r.pid)).add(r.to);
       if (r.kind === "say") lastReply[actor] = r.at;
     }
-    for (const r of hub) if (r.kind === "me" && !r.hc) {
+    for (const r of hub) if (r.kind === "me" && !r.hc && !relayDup(r, d)) {
       msgs.push({ id: r, at: r.at, actor, pid: r.pid });
       for (const to of fw.get(r.pid) ?? []) msgs.push({ id: r, at: r.at, actor: to });
     }
@@ -301,10 +305,9 @@ function mineMatched(D, m) {
   return (D.hubs.get(c?.hub) ?? []).some((r) => r.kind === "me" && !r.hc && r.at >= m.at - 60e3 && mineSame(r.body, m.text));
 }
 // #368 does the person's own bubble for `name` (sent from this phone, or from the desk) already carry this answer text (an attachment line aside)? `at`: when the hub wrote it.
-function ownAnswer(name, text, at) {
-  const t = foldWs(stripAttach(text)), near = (ms) => at >= ms - 60e3 && at - ms <= 11 * 60e3, same = (x) => foldWs(stripAttach(x ?? "")) === t;
-  return A.mine.some((m) => m.key === `ag:${name}` && near(m.at) && same(m.text)) || A.deskmine.some((x) => x.to === name && near(x.ms) && same(x.text));
-}
+const ownAnswer = (name, text, at, d = A) => ownAnswerIn(d.mine, d.deskmine, name, text, at);
+// #483 the hub's copy of an answer's relay line (r.relay = the agent it was for) when this phone or the desk already shows that answer as the person's own bubble
+const relayDup = (r, d = A) => relayDupIn(r, d.mine, d.deskmine);
 // Leaders with an open decision or verify from the last 7 days: the home "답 기다림" list and the app badge.
 const waitingOf = (D) => [...D.leaders.values()].filter((L) => L.open && Date.now() - L.open.at < 7 * 86400e3).sort((a, b) => b.open.at - a.open.at);
 const waitN = (d) => waitingOf(derive(d)).length;
@@ -1492,7 +1495,7 @@ function searchItems(D) {
   for (const L of D.leaders.values()) for (const r of L.recs) if (!isNote(r)) {
     out.push({ at: r.at, text: `${r.title ?? ""}\n${stripAttach(r.body)}`, who: short(L.name), av: L.name, kind: r.kind, v: { type: "lead", name: L.name } });
   }
-  for (const c of D.channels.values()) for (const r of D.hubs.get(c.hub) ?? []) if ((r.kind === "me" && !r.hc) || r.kind === "say") {
+  for (const c of D.channels.values()) for (const r of D.hubs.get(c.hub) ?? []) if (((r.kind === "me" && !r.hc) || r.kind === "say") && !relayDup(r)) {
     out.push({ at: r.at, text: stripAttach(r.body), who: r.kind === "me" ? "나" : "코디네이터", av: r.kind === "me" ? "" : "코디네이터", where: c.name, v: { type: "chan", id: c.id } });
   }
   for (const m of A.mine) {
@@ -1689,6 +1692,7 @@ function chanView(D, id) {
   for (const r of hub) if (r.pid && (r.kind === "fwd" || r.kind === "img")) (byPid.get(r.pid) ?? byPid.set(r.pid, []).get(r.pid)).push(r);
   const items = [], usedPid = new Set(), hide = c ? deskThreads(id, hub.length).hide : null; // #404 the desk's channel body leaves a thread's replies out
   for (const r of hub) {
+    if (relayDup(r)) { usedPid.add(r.pid); continue; }
     if (lineHome(hide, r)) { if (r.kind === "me" && !r.hc) usedPid.add(r.pid); continue; }
     if (r.kind === "me" && !r.hc && D.pthOf.has(r)) { usedPid.add(r.pid); continue; } // #324 a reply in a 코디네이터 bubble's thread shows in that thread
     if (r.kind === "me" && !r.hc) {
@@ -1944,14 +1948,11 @@ function leadView(D, name) {
   for (const [hk, hub] of D.hubs) {
     const fw = new Set(hub.filter((r) => r.kind === "fwd" && r.to === name).map((r) => r.pid));
     if (fw.size) for (const r of hub) if (r.kind === "me" && !r.hc && fw.has(r.pid)) {
-      // #368 the desk's "Panel answer (…) for …" wrapper is how an answer reaches the 코디네이터, not what the person wrote: shown as their words only, and not at
-      // all when this phone (or the desk) already shows the same answer as its own bubble
-      const a = answerParse(A.meta?.answerLine, stripPoCtx(r.body));
-      if (a?.agent === name && ownAnswer(name, a.text, r.at)) continue;
-      items.push({ at: r.at, by: "me", node: (hd) => mineRow({ text: a?.agent === name ? a.text : stripPoCtx(r.body), at: r.at, rx: r.rx, from: "채널에서" }, hd, rxRow(D, r)) });
+      if (r.relay === name && relayDup(r)) continue; // #368 #483 the answer line is not what the person wrote: their words only, and not at all when the same answer is already their own bubble
+      items.push({ at: r.at, by: "me", node: (hd) => mineRow({ text: stripPoCtx(r.body), at: r.at, rx: r.rx, from: "채널에서" }, hd, rxRow(D, r)) });
     }
     for (const r of hub) {
-      if (lineHome(hide, r) !== name || (r.kind === "me" && fw.has(r.pid))) continue;
+      if (lineHome(hide, r) !== name || (r.kind === "me" && fw.has(r.pid)) || relayDup(r)) continue;
       if (r.kind === "me") items.push({ at: r.at, by: "me", node: (hd) => mineRow({ text: stripPoCtx(r.body), at: r.at, rx: r.rx }, hd, rxRow(D, r)) });
       else items.push({ at: r.at, by: "po", node: (hd) => poReplyRow(D, r, hd, A.meta?.repos?.[hk] ?? repo) });
     }
