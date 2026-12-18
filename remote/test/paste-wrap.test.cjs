@@ -66,6 +66,7 @@ test("#488 phone channel: 스레드 and 터미널 are header icons, no rows of t
   assert.match(APP, /if \(v\.type === "lead"\) return \[termBtn\(\{ agent: v\.name \}/);
   assert.match(APP, /\$\("acts"\)\.replaceChildren\(\.\.\.headActs\(D, v\)\)/);
   assert.doesNotMatch(APP, /h\("div", "stick"|ctlBar\(|🖥 터미널 보기/);
+  assert.match(APP, /header\(derive\(\), false\); \}, 30000\)/, "the 30 s 꺼짐 refresh does not ask the desk for threads");
   const html = fs.readFileSync(path.join(__dirname, "../pwa/index.html"), "utf8");
   assert.match(html, /<div id="acts" class="acts"><\/div>\s*<button id="conn"/);
   const css = fs.readFileSync(path.join(__dirname, "../pwa/style.css"), "utf8");

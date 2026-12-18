@@ -1139,7 +1139,7 @@ async function stopTerm(to) {
 // #324 desk schedules (예약): the list and pages live in sched.js
 const sched = initSched({ h, sheet, toast, request, randomId, md, copy: copyText, getA: () => A, go, render, back: () => $("back").onclick() });
 const connCls = (d) => (!d.linked ? "wait" : d.desk ? "on" : "off");
-function header(D) {
+function header(D, acts = true) {
   const v = S.view, tab = isTab(v.type);
   $("back").hidden = tab;
   $("menu").hidden = !tab;
@@ -1188,7 +1188,7 @@ function header(D) {
   }
   sub.hidden = tab;
   $("conn").setAttribute("aria-label", `연결 상태 보기 · ${$("connText").textContent}`);
-  $("acts").replaceChildren(...headActs(D, v)); // #488 스레드 and 터미널 are header icons, not rows of their own
+  if (acts) $("acts").replaceChildren(...headActs(D, v)); // #488 스레드 and 터미널 are header icons, not rows of their own
   if (!tab && v.type !== "sched") { t.setAttribute("role", "button"); t.tabIndex = 0; t.setAttribute("aria-label", "자세히 · 알림 설정"); }
 }
 
@@ -2881,7 +2881,7 @@ document.addEventListener("visibilitychange", () => {
   render();
 });
 // keep "데스크톱 꺼짐 · 3분 전" current without rebuilding the page
-setInterval(() => { if (A?.linked && !A.desk && typeof A.seenDesk === "number") header(derive()); }, 30000);
+setInterval(() => { if (A?.linked && !A.desk && typeof A.seenDesk === "number") header(derive(), false); }, 30000); // only "꺼짐 · N분 전": the header icons would ask the desk for threads
 
 // ---- switching desktops -----------------------------------------------------------------------------------------------------
 // Shows another desktop: home, from the top. Unsent text stays with the desktop and its conversation.
