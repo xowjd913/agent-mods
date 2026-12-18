@@ -20,7 +20,7 @@ test("bridge: a worker's sub / subfill / subrx lines become records of that work
   const ans = bridge.toRecord(f, line({ ts: "2026-01-01T09:08:00Z", kind: "sub", ref: "a1", from: "리뷰어", to: "dev-7", type: "general-purpose", text: "지적 2건" }));
   assert.equal(ans.rec.ask, undefined);
   assert.equal(bridge.toRecord(f, line({ ts: "2026-01-01T09:07:00.4Z", kind: "subfill", ref: "a1", text: "긴 지시" })).rec.body, "긴 지시");
-  assert.deepEqual(bridge.toRecord(f, line({ ts: "2026-01-01T09:07:00Z", kind: "subrx", ref: "a1", on: "ask", by: "리뷰어", emoji: "👀", op: "add" })).rec, { ts: "2026-01-01T09:07:00Z", kind: "subrx", ref: "a1", by: "리뷰어", emoji: "👀", op: "add" });
+  assert.deepEqual(bridge.toRecord(f, line({ ts: "2026-01-01T09:07:00Z", kind: "subrx", ref: "a1", on: "ask", by: "리뷰어", emoji: "👀", op: "add" })).rec, { ts: "2026-01-01T09:07:00Z", kind: "subrx", ref: "a1", by: "리뷰어", emoji: "👀", op: "add", on: "ask" });
   for (const bad of [{ kind: "sub", ref: "../x", from: "a", text: "t" }, { kind: "sub", ref: "a1", from: "", text: "t" }, { kind: "subrx", ref: "a1", emoji: "🔥", op: "add" }, { kind: "subrx", ref: "a1", emoji: "👀", op: "toggle" }, { kind: "sub", ref: "a1", from: "a", text: "t", ts: "nope" }])
     assert.equal(bridge.toRecord(f, line({ ts: "2026-01-01T09:07:00Z", ...bad })), null, JSON.stringify(bad));
   const fresh = { ...ask, rec: { ...ask.rec, ts: new Date().toISOString() } };
@@ -131,6 +131,29 @@ test("phone: subagent bubbles take the longer subfill and the reactions left on,
   assert.ok(["sub", "subfill", "subrx"].every((k) => SUB_REC_KINDS.has(k)));
   assert.match(APP, /if \(SUB_REC_KINDS\.has\(r\.kind\)\) \{[^\n]*continue; \}/); // derive keeps them out of L.recs (reports, unread, last line)
   assert.match(APP, /subBubbles\(L\.subs, name\)/);
+});
+
+test("phone #482: notes and coordinator bubbles, reactions on the reply, the agents' report reactions", async () => {
+  const { subBubbles, reportRx, SUB_RX_TIP } = await chat();
+  const recs = [
+    { kind: "sub", ref: "a1", at: 1, from: "dev-7", to: "리뷰어", body: "PR 리뷰", ask: true },
+    { kind: "subrx", ref: "a1", on: "ask", at: 2, by: "리뷰어", emoji: "🔧", op: "add" },
+    { kind: "sub", ref: "a1", at: 2, from: "리뷰어", to: "dev-7", body: "지적 1건" },
+    { kind: "subrx", ref: "a1", on: "reply", at: 2, by: "dev-7", emoji: "👀", op: "add" },
+    { kind: "sub", ref: "n3", at: 3, from: "dev-7", to: "", type: "note", body: "지적 1 반영", ask: true },
+    { kind: "sub", ref: "c4", at: 4, from: "코디네이터", to: "dev-7", type: "hc", body: "리뷰 결과" },
+    { kind: "subrx", ref: "c4", on: "ask", at: 4, by: "dev-7", emoji: "👀", op: "add" },
+    { kind: "subrx", ref: "a1", on: "reply", at: 5, by: "dev-7", emoji: "👀", op: "clear" },
+    { kind: "subrx", ref: "a1", on: "reply", at: 5, by: "dev-7", emoji: "✅", op: "add" },
+    { kind: "subrx", ref: "1000", on: "report", at: 6, by: "리뷰어", emoji: "👍", op: "add" },
+    { kind: "subrx", ref: "1000", on: "report", at: 7, by: "코디네이터", emoji: "🎉", op: "add" },
+  ];
+  const b = subBubbles(recs, "dev-7");
+  assert.deepEqual(b.map((x) => [x.from, x.type, x.rx.map((r) => r.emoji).join("")]), [["dev-7", "", "🔧"], ["리뷰어", "", "✅"], ["dev-7", "note", ""], ["코디네이터", "hc", "👀"]]);
+  assert.deepEqual([...reportRx(recs)], [["1000", [{ emoji: "👍", by: "리뷰어" }, { emoji: "🎉", by: "코디네이터" }]]]);
+  assert.equal(SUB_RX_TIP["🔧"], "고칠 점 있음");
+  assert.match(APP, /agRx = \(r\) => agentChips\(rrx\.get\(String\(r\.at\)\), name\)/);
+  assert.match(APP, /to = b\.type === "note" \? "" :/);
 });
 
 test("phone: kind badge, worker counts, usage cards and the agent CLI requests", async () => {

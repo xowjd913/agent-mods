@@ -6,7 +6,7 @@ import { pairSays, choicePressed, reactModel, workLabel, stepLine, subLine, unta
   leaderAlert, TWRITE_MAX, TWRITE_KEYBAR, twriteLen, twriteMsg, cleanTwriteAck,
   isTab, shortcuts, firstUnread, ACT_FILTERS, activityRows, mentionRows, searchHits, hitParts, cleanSearch, mergeHits, stripPoCtx, unwrapTags, ATTACH_RE, stripAttach, mineSame, answerParse, foldWs, poRootId, poThreads, workerCard, poChoices, poCardText, reportCardText, linkRefsMd,
   threadDoneShown, threadFolds, threadsBtnText, pastChannels, leaderSplit, flatLeaders, THREAD_DONE_MAX, prChipRefs, prChipLabel, prPart, prStateLabel, mergeLabel, prChecksText, diffRows, canMerge, mergeAsk, cleanThreads, cleanHide, lineHome, threadSearch,
-  SUB_REC_KINDS, subBubbles, SUB_RX_TIP, KIND_FULL, kindBadge, kindCounts, ROLE_LABEL, REVIEWER_AUTO, PERM_LABEL, roleSummary, LOGIN_RUNNING, acctState, cleanAgentUsage } from "./chat.js";
+  SUB_REC_KINDS, subBubbles, reportRx, SUB_RX_TIP, KIND_FULL, kindBadge, kindCounts, ROLE_LABEL, REVIEWER_AUTO, PERM_LABEL, roleSummary, LOGIN_RUNNING, acctState, cleanAgentUsage } from "./chat.js";
 import { initSched } from "./sched.js";
 
 // The build the phone runs: the same name as sw.js CACHE (a test keeps them equal), shown in the desktop sheet.
@@ -1906,6 +1906,7 @@ function threadChips(att, D) {
 function leadView(D, name) {
   const L = D.leaders.get(name) ?? { name, recs: [], open: null };
   const items = [], repo = pillRepo(L.recs.map((x) => x.link)); // #324 a bare "PR #N" belongs to the repo this leader's links name
+  const rrx = reportRx(L.subs), agRx = (r) => agentChips(rrx.get(String(r.at)), name); // #482 the reviewer's 👍 / 🔧, the 🎉 of a merge
   for (const r of L.recs) {
     if (r.kind === "answered") { items.push({ at: r.at, note: true, node: () => h("div", "sys", "✓ 답을 받았습니다") }); continue; }
     // a hook's raw 자동 전달: a quiet status line, never a card (the desk's autoRow); its words open in the reader
@@ -1930,13 +1931,13 @@ function leadView(D, name) {
     if (pc) {
       const raw = `${r.link ?? ""}\n${r.title ?? ""}\n${r.body ?? ""}`, rr = pillRepo([r.link]) || repo;
       items.push({ at: r.at, by: name, fe, node: (hd) => msgRow({ who: name, label: short(name), at: r.at, body: "",
-        extra: h("div", "", cardBox(pc, raw, rr, short(name), r.at, KIND[r.kind] ? h("div", "ch", pill(r.kind)) : null, name), r.link && !String(r.body ?? "").includes(r.link) ? inline(h("div", "link"), r.link) : null),
+        extra: h("div", "", cardBox(pc, raw, rr, short(name), r.at, KIND[r.kind] ? h("div", "ch", pill(r.kind)) : null, name), r.link && !String(r.body ?? "").includes(r.link) ? inline(h("div", "link"), r.link) : null, agRx(r)),
         rk: rxKeyOf(r), rxEl: rxRow(D, r, rxKeyOf(r), true) }, hd) });
       continue;
     }
     items.push({ at: r.at, by: name, fe, node: (hd) => msgRow({ who: name, label: short(name), at: r.at, kind: r.kind, title: r.title, body: r.body,
       extra: h("div", "", r.link && !String(r.body ?? "").includes(r.link) ? inline(h("div", "link"), r.link) : null,
-        prChips(name, `${r.link ?? ""}\n${r.title ?? ""}\n${r.body ?? ""}`, pillRepo([r.link]) || repo, isOpen && r.kind === "verify"), isOpen ? decisionBox(L, r, false, D) : null),
+        prChips(name, `${r.link ?? ""}\n${r.title ?? ""}\n${r.body ?? ""}`, pillRepo([r.link]) || repo, isOpen && r.kind === "verify"), isOpen ? decisionBox(L, r, false, D) : null, agRx(r)),
       rk: rxKeyOf(r), rxEl: rxRow(D, r, rxKeyOf(r), true) }, hd) });
   }
   // the person's channel messages that were handed to this leader, and (#404) the lines typed in this thread and answered there, which the channel body leaves out
@@ -1965,16 +1966,23 @@ function leadView(D, name) {
   if (!items.length) tl.append(h("div", "empty", "아직 보고가 없습니다"));
   return h("div", "conv", ctlBar({ agent: name }, `${short(name)} 터미널`), olderRow(`ag:${name}`, { agent: name }, L.recs[0]?.at), tl, workRows(D, [name], { lead: name }));
 }
+// "<emoji> <who>" chips of the agents' reactions (a worker's own name shortened), or null.
+function agentChips(list, worker) {
+  if (!list?.length) return null;
+  return h("div", "rx left", ...list.map((r) => { const who = r.by === worker || /^[a-z]+-\d+-/.test(r.by) ? short(r.by) : r.by; const c = h("span", "chip subrx", `${r.emoji} ${who}`); c.title = `${who}${SUB_RX_TIP[r.emoji] ? ` · ${SUB_RX_TIP[r.emoji]}` : ""}`; return c; }));
+}
 // A worker's subagent conversation (the desk's subRow, #442): the worker's ask and the subagent's answer as named bubbles, the subagent's reactions under the ask.
+// #482: a progress note (type "note") has no addressee; the coordinator's message (type "hc") has the 코디네이터's name.
 function subRow(worker, b, head) {
-  const who = b.ask ? short(worker) : b.from, to = b.ask ? b.to : short(b.to || worker);
+  const who = b.ask ? short(worker) : b.from, to = b.type === "note" ? "" : b.ask ? b.to : b.to === "코디네이터" ? b.to : short(b.to || worker);
   const av = avatar(b.ask ? worker : `${worker}/${b.from}`);
   if (!b.ask) av.textContent = (b.from.match(/[A-Za-z0-9가-힣]/)?.[0] ?? "?").toUpperCase();
-  const content = h("div", "mc", head ? h("div", "mh", h("b", "", who), to ? h("span", "subto", `→ ${to}`) : null, !b.ask && b.type ? h("span", "subto", b.type) : null, h("time", "", hm(b.at))) : null);
+  const content = h("div", "mc", head ? h("div", "mh", h("b", "", who), to ? h("span", "subto", `→ ${to}`) : null, !b.ask && b.type && b.type !== "hc" ? h("span", "subto", b.type) : null, h("time", "", hm(b.at))) : null);
   const body = b.body || "(내용 없음)", node = md(body);
   node.classList.add("subbub");
   content.append(foldable(node, body, () => openReader({ label: `${who}${to ? ` → ${to}` : ""}`, at: b.at, title: "", body })));
-  if (b.rx.length) content.append(h("div", "rx", ...b.rx.map((r) => { const c = h("span", "chip subrx", `${r.emoji} ${r.by}`); c.title = `${r.by}${SUB_RX_TIP[r.emoji] ? ` · ${SUB_RX_TIP[r.emoji]}` : ""}`; return c; })));
+  const chips = agentChips(b.rx, worker);
+  if (chips) content.append(chips);
   return h("div", `msg sub${head ? "" : " cont"}`, head ? av : h("span", "gut"), content);
 }
 // Run folds (the desk's #171): 2+ older notices of a leader in a row become one "▸ 작업 N개 · 중간 메시지 M개" line; a tap opens them in place.

@@ -4,7 +4,7 @@ require("./helpers/po-home.cjs");
 const test = require("node:test");
 const assert = require("node:assert/strict");
 const AK = require("../agent-kinds/agent-kinds.cjs");
-const CODEX_AUTO = () => process.platform === "win32" ? [] : ["--add-dir", AK.hcStateDir(), "-c", "sandbox_workspace_write.network_access=true"];
+const CODEX_AUTO = () => process.platform === "win32" ? [] : ["--add-dir", AK.hcStateDir(), "--add-dir", AK.inboxDirOf(), "-c", "sandbox_workspace_write.network_access=true"];
 const CODEX_CMD = () => CODEX_AUTO().map((a) => (/^--?[A-Za-z][A-Za-z0-9-]*$/.test(a) ? ` ${a}` : ` ${sh(a)}`)).join("");
 const AGY_SET = () => ["--settings", AK.agySessionSettings()];
 const sh = (a) => `'${String(a).replace(/'/g, `'\\''`)}'`;
@@ -402,7 +402,7 @@ test("launch: agent-cli.json worker가 Codex면 Codex 명령, 계정·플러그�
   const r = L.launch(input(), { ...w.opts, usageWriter: "/x/usage-writer.cjs" });
   assert.equal(r.ok, true, r.error);
   const text = fs.readFileSync(path.join(w.tdir, "agent-dev.md"), "utf8");
-  assert.match(text, /^command: codex -c 'model_reasoning_effort=high' --approve-for-me(?: --add-dir '[^']+' -c 'sandbox_workspace_write.network_access=true')?$/m);
+  assert.match(text, /^command: codex -c 'model_reasoning_effort=high' --approve-for-me(?: --add-dir '[^']+' --add-dir '[^']+' -c 'sandbox_workspace_write.network_access=true')?$/m);
   assert.ok(!fs.existsSync(path.join(w.dir, "agent-launch")), "no Claude session settings for Codex");
 });
 

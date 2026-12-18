@@ -104,6 +104,6 @@ test("ensureRoot: 계정 폴더의 config.toml에 쓰고, 이미 있으면 그�
   fs.mkdirSync(acct, { recursive: true });
   const env = { HOME: home };
   assert.deepEqual(R.ensureRoot({ home: acct, env }), { ok: true, changed: true });
-  assert.match(fs.readFileSync(path.join(acct, "config.toml"), "utf8"), /writable_roots = \[".*herdr-core"\]/);
+  assert.match(fs.readFileSync(path.join(acct, "config.toml"), "utf8"), /writable_roots = \[".*herdr-core", ".*\.herdr-inbox"\]/, "#482: the inbox dir too (progress notes)");
   assert.deepEqual(R.ensureRoot({ home: acct, env }), { ok: true, changed: false });
 });

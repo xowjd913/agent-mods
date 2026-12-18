@@ -2,7 +2,11 @@
 // for a subagent named after the worker's issue: findWorker) appends to the worker's record <inbox dir>/<worker>.jsonl:
 //   {kind:"sub", ref, from, to, type, text}       a bubble: the worker's ask to a subagent (start), the subagent's answer (stop)
 //   {kind:"subfill", ref, text}                   the ask's text, read later from the subagent transcript (it is not there yet at SubagentStart)
-//   {kind:"subrx", ref, on:"ask", by, emoji, op}  a reaction on the ask: 👀 while the subagent works, then ✅ / 👍 (a bare "done" answer) / ⚠️ (no answer)
+//   {kind:"subrx", ref, on, by, emoji, op}        a reaction: on "ask" = the first bubble of `ref`, "reply" = its second, "report" = the report line whose
+//                                                 ts is `ref` ms. A subagent's ask: 👀 while it works, then ✅ / 👍 (a bare "done" answer) / ⚠️ (no answer);
+//                                                 a reviewer's: 👍 (no finding) / 🔧 (findings) (#482)
+// #482 the thread as a team conversation: the same `sub` lane also holds the worker's progress notes (type "note", inbox-write.cjs note) and the coordinator's
+// messages to the worker (type "hc", written when the worker receives them), with the agents' reactions (heard, ackLines, celebrate).
 // parseLines (inbox.cjs) knows none of these kinds: they never become reports, cards, waits or unread lines. parseSubs reads them back for the thread.
 "use strict";
 const fs = require("fs");
@@ -10,11 +14,14 @@ const path = require("path");
 
 const TEXT_MAX = 1500;
 const ASK_HEAD_MAX = 80;
-const SUB_KEEP = 60;
+const SUB_KEEP = 120;
 const FILL_WAIT_MS = 10000, FILL_POLL_MS = 250;
 const SAFE = /^[A-Za-z0-9][A-Za-z0-9._-]{0,79}$/;
 const CTRL = /[\u0000-\u0008\u000b-\u001f\u007f-\u009f\u202a-\u202e\u2066-\u2069]/g;
-const EMOJIS = ["👀", "✅", "👍", "⚠️"];
+const EMOJIS = ["👀", "✅", "👍", "⚠️", "🔧", "🎉"];
+const COORD = "코디네이터", REVIEWER = "리뷰어";
+const ONS = ["ask", "reply", "report"];
+const REPORTS = new Set(["done", "other", "decision", "verify", "stop"]);
 
 const clean = (v, max = TEXT_MAX) => {
   const s = String(v ?? "").replace(/\r\n?/g, "\n").replace(CTRL, "").trim();
@@ -40,6 +47,18 @@ function roleName(type, desc) {
 // A finished subagent's answer that says no more than "done" / "no problem": a person would react 👍 instead of writing it.
 const ACK = /^(?:완료(?:했습니다|됨|입니다)?|확인(?:했습니다|함)?|문제\s*없(?:음|습니다)|이상\s*없(?:음|습니다)|지적\s*없(?:음|습니다)|ok|okay|lgtm|done|no issues?(?: found)?|looks good(?: to me)?)[.!。\s]*$/i;
 const isAck = (text) => ACK.test(clean(text, 60));
+
+// #482 a reviewer's answer: its first line "지적 없음" / "지적 <N>건" (the rule the prompts ask for), else a bare ack or a no-finding phrase near the start.
+const NO_FINDING = /(?:지적|문제|이슈)\s*(?:사항\s*)?(?:없음|없습니다|없어요|0\s*건)|\bno\s+(?:blocking\s+)?(?:findings?|issues?)\b|\blgtm\b/i;
+function hasFindings(text) {
+  const s = clean(text, 300);
+  if (!s) return false;
+  const first = s.split("\n")[0].replace(/[*_`#>\s]+/g, " ").trim();
+  const n = /^지적\s*(\d+)\s*건/.exec(first);
+  if (n) return Number(n[1]) > 0;
+  if (/^지적\s*(?:사항\s*)?없/.test(first)) return false;
+  return !(isAck(s) || NO_FINDING.test(s));
+}
 
 const tsOf = (now) => new Date(Number(now) || Date.now()).toISOString();
 
@@ -72,14 +91,15 @@ const askText = (desc, prompt) => clean([desc ? `**${clean(desc, ASK_HEAD_MAX)}*
 
 // The lines one hook event adds for worker `w` ({name, terminal}). Pure. -> [line objects] (empty when there is nothing to add).
 // `rec` is subagents.cjs's record of this subagent (its type and task name); `prompt` is the ask's text when already known.
-function linesFor(payload, w, rec, { now = Date.now(), prompt = "" } = {}) {
+// `asker` = who started the subagent: the worker itself, or the coordinator for a hub subagent (#474).
+function linesFor(payload, w, rec, { now = Date.now(), prompt = "", asker = "" } = {}) {
   const ev = payload?.hook_event_name, ref = String(payload?.agent_id ?? "");
   if (!w?.name || !SAFE.test(ref) || !rec) return [];
   const base = { v: 1, ts: tsOf(now), leader: w.name, terminal: w.terminal ?? "", ref };
-  const role = roleName(rec.type, rec.desc);
+  const role = roleName(rec.type, rec.desc), from = asker || w.name;
   if (ev === "SubagentStart") {
     return [
-      { ...base, kind: "sub", from: w.name, to: role, type: rec.type ?? "", text: askText(rec.desc, prompt) },
+      { ...base, kind: "sub", from, to: role, type: rec.type ?? "", text: askText(rec.desc, prompt) },
       { ...base, kind: "subrx", on: "ask", by: role, emoji: "👀", op: "add" },
     ];
   }
@@ -88,7 +108,11 @@ function linesFor(payload, w, rec, { now = Date.now(), prompt = "" } = {}) {
   const clear = { ...base, kind: "subrx", on: "ask", by: role, emoji: "👀", op: "clear" };
   if (!answer) return [clear, { ...base, kind: "subrx", on: "ask", by: role, emoji: "⚠️", op: "add" }];
   if (isAck(answer)) return [clear, { ...base, kind: "subrx", on: "ask", by: role, emoji: "👍", op: "add" }];
-  return [clear, { ...base, kind: "subrx", on: "ask", by: role, emoji: "✅", op: "add" }, { ...base, kind: "sub", from: role, to: w.name, type: rec.type ?? "", text: answer }];
+  const fix = role === REVIEWER && hasFindings(answer);
+  const done = role === REVIEWER ? (fix ? "🔧" : "👍") : "✅";
+  const out = [clear, { ...base, kind: "subrx", on: "ask", by: role, emoji: done, op: "add" }, { ...base, kind: "sub", from: role, to: from, type: rec.type ?? "", text: answer }];
+  if (fix && from === w.name) out.push({ ...base, kind: "subrx", on: "reply", by: w.name, emoji: "👀", op: "add" }); // the worker reads its own reviewer's findings now
+  return out;
 }
 
 function append(file, lines) {
@@ -100,13 +124,17 @@ function append(file, lines) {
 
 // The hook side. `w` = the worker this terminal is ({name, terminal}); `rec` = the subagent record subagents.cjs just wrote. Never throws.
 // At SubagentStart the ask's prompt is usually not in the subagent transcript yet: a detached filler (`spawnFill`) appends it as a subfill line.
-function record(dir, payload, w, rec, { now = Date.now(), spawnFill = startFill } = {}) {
+// `hub` = a coordinator's subagent (#474): its ask is the coordinator's, and a reviewer's verdict also goes on the worker's latest report (#482).
+function record(dir, payload, w, rec, { now = Date.now(), spawnFill = startFill, hub = false } = {}) {
   try {
     if (!w?.name || !SAFE.test(w.name)) return [];
     const file = path.join(dir, `${w.name}.jsonl`);
     const tr = payload?.hook_event_name === "SubagentStart" ? subTranscript(payload) : "";
     const prompt = tr ? promptIn(tr) : "";
-    const lines = linesFor(payload, w, rec, { now, prompt });
+    const lines = linesFor(payload, w, rec, { now, prompt, asker: hub ? COORD : "" });
+    const verdict = hub ? lines.find((l) => l.kind === "subrx" && l.op === "add" && l.by === REVIEWER && (l.emoji === "👍" || l.emoji === "🔧")) : null;
+    const rep = verdict && payload?.hook_event_name === "SubagentStop" ? latestReport(readPart(file, true, TAIL_BYTES)) : null;
+    if (rep) lines.push(rxLine(w, String(rep.ms), "report", REVIEWER, verdict.emoji, now));
     append(file, lines);
     if (tr && !prompt && lines.length && spawnFill) spawnFill(file, tr, { leader: w.name, ref: String(payload.agent_id), desc: rec.desc ?? "" });
     return lines;
@@ -230,7 +258,7 @@ function startFill(file, tr, o) {
 // The reader side: the conversation lines of one worker file, oldest first, the newest SUB_KEEP:
 // [{key, ts, ms, ref, from, to, type, text, rx: [{emoji, by}]}]. Each ask carries its reactions (add / clear applied in order) and its late text.
 function parseSubs(text, leader = "") {
-  const subs = [], fills = new Map(), rxs = [];
+  const subs = [], fills = new Map(), rxs = [], opened = new Set();
   for (const raw of String(text ?? "").split("\n")) {
     if (!raw.includes('"sub')) continue;
     let o;
@@ -241,26 +269,196 @@ function parseSubs(text, leader = "") {
     if (o.kind === "sub" && typeof o.text === "string") {
       const from = clean(o.from, 40), to = clean(o.to, 40);
       if (!from) continue;
-      subs.push({ key: `sub|${o.leader || leader}|${o.ref}|${from}`, ts: o.ts, ms, ref: o.ref, from, to, type: clean(o.type, 60), text: clean(o.text), ask: from === (o.leader || leader), rx: [] });
+      const first = !opened.has(o.ref);
+      opened.add(o.ref);
+      subs.push({ key: `sub|${o.leader || leader}|${o.ref}|${from}`, ts: o.ts, ms, ref: o.ref, from, to, type: clean(o.type, 60), text: clean(o.text), ask: from === (o.leader || leader), first, rx: [] });
     } else if (o.kind === "subfill" && typeof o.text === "string") fills.set(o.ref, clean(o.text));
-    else if (o.kind === "subrx" && EMOJIS.includes(o.emoji) && (o.op === "add" || o.op === "clear")) rxs.push({ ref: o.ref, by: clean(o.by, 40), emoji: o.emoji, op: o.op });
+    else if (o.kind === "subrx") { const r = rxOf(o); if (r) rxs.push(r); }
   }
   for (const s of subs) {
-    if (!s.ask) continue;
-    if (fills.has(s.ref) && [...fills.get(s.ref)].length > [...s.text].length) s.text = fills.get(s.ref);
-    const on = [];
-    for (const r of rxs) {
-      if (r.ref !== s.ref) continue;
-      const at = on.findIndex((x) => x.emoji === r.emoji && x.by === r.by);
-      if (r.op === "add" && at < 0) on.push({ emoji: r.emoji, by: r.by });
-      if (r.op === "clear" && at >= 0) on.splice(at, 1);
-    }
-    s.rx = on;
+    if (s.first && fills.has(s.ref) && [...fills.get(s.ref)].length > [...s.text].length) s.text = fills.get(s.ref);
+    s.rx = applyRx(rxs.filter((r) => r.ref === s.ref && r.on === (s.first ? "ask" : "reply")));
+    delete s.first;
   }
   return subs.slice(-SUB_KEEP);
 }
 
-module.exports = { TEXT_MAX, SUB_KEEP, EMOJIS, roleName, isAck, subTranscript, promptIn, linesFor, record, fillOnce, parseSubs, issueRef, findWorker };
+const rxOf = (o) => (EMOJIS.includes(o?.emoji) && (o.op === "add" || o.op === "clear") && SAFE.test(String(o.ref ?? ""))
+  ? { ref: o.ref, on: ONS.includes(o.on) ? o.on : "ask", by: clean(o.by, 80), emoji: o.emoji, op: o.op } : null);
+// add / clear applied in order -> [{emoji, by}]
+function applyRx(list) {
+  const on = [];
+  for (const r of list) {
+    const at = on.findIndex((x) => x.emoji === r.emoji && x.by === r.by);
+    if (r.op === "add" && at < 0) on.push({ emoji: r.emoji, by: r.by });
+    if (r.op === "clear" && at >= 0) on.splice(at, 1);
+  }
+  return on;
+}
+const rxEvents = (text) => {
+  const out = [];
+  for (const raw of String(text ?? "").split("\n")) {
+    if (!raw.includes('"subrx"')) continue;
+    let o;
+    try { o = JSON.parse(raw); } catch { continue; }
+    if (o?.kind === "subrx") { const r = rxOf(o); if (r) out.push(r); }
+  }
+  return out;
+};
+
+// #482 the agents' reactions on report lines: {<report ms>: [{emoji, by}]} (a report with none is absent).
+function reportRx(text) {
+  const by = new Map();
+  for (const r of rxEvents(text)) if (r.on === "report") { if (!by.has(r.ref)) by.set(r.ref, []); by.get(r.ref).push(r); }
+  const out = {};
+  for (const [ref, list] of by) { const on = applyRx(list); if (on.length) out[ref] = on; }
+  return out;
+}
+
+// The newest report line of a worker file -> {ms, link, kind} or null.
+function latestReport(text) {
+  let found = null;
+  for (const raw of String(text ?? "").split("\n")) {
+    if (!raw.includes('"kind"')) continue;
+    let o;
+    try { o = JSON.parse(raw); } catch { continue; }
+    const ms = Date.parse(o?.ts);
+    if (o && REPORTS.has(o.kind) && Number.isFinite(ms)) found = { ms, link: String(o.link ?? ""), kind: o.kind };
+  }
+  return found;
+}
+
+const rxLine = (w, ref, on, by, emoji, now, op = "add") => ({ v: 1, ts: tsOf(now), leader: w.name, terminal: w.terminal ?? "", ref, kind: "subrx", on, by, emoji, op });
+
+// The bubbles `who` has an open 👀 on -> [{ref, on}].
+function openEyes(text, who) {
+  const cells = new Map();
+  for (const r of rxEvents(text)) {
+    if (r.by !== who || r.emoji !== "👀") continue;
+    cells.set(`${r.on}|${r.ref}`, r.op === "add");
+  }
+  return [...cells].filter(([, open]) => open).map(([k]) => { const [on, ref] = k.split("|"); return { ref, on }; });
+}
+
+const NOTE_MAX = 500;
+// A worker's progress note (inbox-write.cjs note) -> its line, or null when the text is empty.
+function noteLine(w, text, now = Date.now()) {
+  const t = clean(text, NOTE_MAX);
+  if (!t || !w?.name || !SAFE.test(w.name)) return null;
+  return { v: 1, ts: tsOf(now), leader: w.name, terminal: w.terminal ?? "", ...(w.po ? { po: w.po } : {}), ref: `n${Number(now) || Date.now()}${Math.random().toString(36).slice(2, 6)}`, kind: "sub", from: w.name, to: "", type: "note", text: t };
+}
+
+// The worker `w` received the coordinator's message `text` (its UserPromptSubmit): a coordinator bubble with the worker's 👀 on it, and 👀 on the reviewer
+// answers with findings the worker has not reacted to yet (a hub reviewer's findings reach the worker through this message). -> the lines appended.
+function heard(dir, w, text, { now = Date.now() } = {}) {
+  try {
+    if (!w?.name || !SAFE.test(w.name)) return [];
+    const body = clean(text);
+    if (!body) return [];
+    const file = path.join(dir, `${w.name}.jsonl`);
+    const ref = `c${Number(now) || Date.now()}`;
+    const lines = [{ v: 1, ts: tsOf(now), leader: w.name, terminal: w.terminal ?? "", ref, kind: "sub", from: COORD, to: w.name, type: "hc", text: body }, rxLine(w, ref, "ask", w.name, "👀", now)];
+    const tail = readPart(file, true, TAIL_BYTES), rxs = rxEvents(tail);
+    const seen = new Set(rxs.filter((r) => r.by === w.name && r.on === "reply").map((r) => r.ref));
+    const fixes = new Set(applyRxByRef(rxs.filter((r) => r.on === "ask" && r.by === REVIEWER)).filter(([, on]) => on.some((x) => x.emoji === "🔧")).map(([ref]) => ref));
+    for (const s of parseSubs(tail, w.name)) if (!s.ask && s.from === REVIEWER && fixes.has(s.ref) && !seen.has(s.ref)) lines.push(rxLine(w, s.ref, "reply", w.name, "👀", now));
+    append(file, lines);
+    return lines;
+  } catch { return []; }
+}
+const applyRxByRef = (list) => { const m = new Map(); for (const r of list) { if (!m.has(r.ref)) m.set(r.ref, []); m.get(r.ref).push(r); } return [...m].map(([ref, l]) => [ref, applyRx(l)]); };
+
+// A worker's 완료 / 리뷰 반영 report was recorded: every bubble it has an open 👀 on turns ✅ (it read and answered them). -> the lines appended.
+function ackLines(dir, name, { now = Date.now(), terminal = "" } = {}) {
+  try {
+    if (!SAFE.test(String(name ?? ""))) return [];
+    const file = path.join(dir, `${name}.jsonl`);
+    const w = { name, terminal };
+    const lines = openEyes(readPart(file, true, TAIL_BYTES), name).flatMap(({ ref, on }) => [rxLine(w, ref, on, name, "👀", now, "clear"), rxLine(w, ref, on, name, "✅", now)]);
+    append(file, lines);
+    return lines;
+  } catch { return []; }
+}
+
+// #482 a merged PR: 🎉 by the coordinator on the newest report of each worker whose report links that PR (`repo` "owner/name" narrows it, `hub` limits the
+// workers to one coordinator's). Once per report. -> [{name, ms}] the reports that got it.
+function celebrate(dir, { pr, repo = "", hub = "", by = COORD, now = Date.now(), isAgent = () => true } = {}) {
+  const n = String(pr ?? "").replace(/^#/, "");
+  if (!/^\d{1,7}$/.test(n)) return [];
+  const link = new RegExp(`${repo ? `github\\.com/${repo.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}` : ""}/pull/${n}(?!\\d)`, "i");
+  let names = [];
+  try { names = fs.readdirSync(dir).filter((x) => x.endsWith(".jsonl")); } catch { return []; }
+  const out = [], mine = hub ? new Set(hubWorkers(dir, hub, () => true).map((w) => w.name)) : null;
+  for (const x of names) {
+    const name = x.slice(0, -6);
+    if (!SAFE.test(name) || !isAgent(name) || (mine && !mine.has(name))) continue;
+    const file = path.join(dir, x);
+    const tail = readPart(file, true, TAIL_BYTES);
+    if (!tail.includes(`/pull/${n}`)) continue;
+    let rep = null;
+    for (const raw of tail.split("\n")) {
+      let o;
+      try { o = JSON.parse(raw); } catch { continue; }
+      const ms = Date.parse(o?.ts);
+      if (o && REPORTS.has(o.kind) && Number.isFinite(ms) && link.test(String(o.link ?? ""))) rep = { ms, terminal: String(o.terminal ?? "") };
+    }
+    if (!rep) continue;
+    if ((reportRx(tail)[String(rep.ms)] ?? []).some((r) => r.emoji === "🎉")) continue;
+    try { append(file, [rxLine({ name, terminal: rep.terminal }, String(rep.ms), "report", by, "🎉", now)]); out.push({ name, ms: rep.ms }); } catch {}
+  }
+  return out;
+}
+
+// #482 the PRs this turn of a Claude transcript merged: `gh pr merge <n|url>` Bash calls after the turn's prompt whose result is not an error.
+// -> [{pr, repo}] (repo "" when the command names none).
+const MERGE_VALUE_FLAGS = new Set(["-R", "--repo", "-t", "--subject", "-b", "--body", "-F", "--body-file", "-A", "--author-email", "--match-head-commit"]);
+function mergeTargets(cmd) {
+  const out = [];
+  for (const m of String(cmd ?? "").matchAll(/\bgh\s+pr\s+merge\b([^;&|\n]*)/g)) {
+    const words = m[1].trim().split(/\s+/).filter(Boolean).map((x) => x.replace(/^["']|["']$/g, ""));
+    let repo = "", target = "";
+    for (let i = 0; i < words.length; i++) {
+      const wd = words[i];
+      if (wd.startsWith("-")) {
+        const [flag, val] = wd.split("=");
+        if (MERGE_VALUE_FLAGS.has(flag)) { const v = val ?? words[++i] ?? ""; if (flag === "-R" || flag === "--repo") repo = v; }
+        continue;
+      }
+      if (!target) target = wd;
+    }
+    const url = /github\.com\/([\w.-]+\/[\w.-]+)\/pull\/(\d{1,7})(?!\d)/.exec(target);
+    if (url) out.push({ pr: url[2], repo: url[1] });
+    else if (/^#?\d{1,7}$/.test(target)) out.push({ pr: target.replace(/^#/, ""), repo: repo.replace(/^(?:https?:\/\/)?github\.com\//, "") });
+  }
+  return out;
+}
+function mergedPrs(text) {
+  const lines = String(text ?? "").split("\n");
+  let start = 0;
+  const objs = lines.map((raw) => { try { return JSON.parse(raw); } catch { return null; } });
+  objs.forEach((o, i) => {
+    if (o?.type !== "user" || o.isMeta) return;
+    const c = o.message?.content;
+    if (typeof c === "string" ? c.trim() : Array.isArray(c) && c.some((x) => x?.type === "text") && !c.some((x) => x?.type === "tool_result")) start = i;
+  });
+  const calls = new Map(), ok = new Set();
+  for (const o of objs.slice(start)) {
+    const c = o?.message?.content;
+    if (!Array.isArray(c)) continue;
+    for (const b of c) {
+      if (o.type === "assistant" && b?.type === "tool_use" && b.name === "Bash" && typeof b.input?.command === "string" && /\bgh\s+pr\s+merge\b/.test(b.input.command)) calls.set(b.id, b.input.command);
+      if (o.type === "user" && b?.type === "tool_result" && b.is_error !== true && calls.has(b.tool_use_id)) ok.add(b.tool_use_id);
+    }
+  }
+  const out = [];
+  for (const id of ok) for (const t of mergeTargets(calls.get(id))) if (!out.some((x) => x.pr === t.pr && x.repo === t.repo)) out.push(t);
+  return out;
+}
+const TRANSCRIPT_TAIL = 2 << 20;
+const mergedIn = (file) => { const t = readPart(file, true, TRANSCRIPT_TAIL); return /\bpr\s+merge\b/.test(t) ? mergedPrs(t.slice(t.indexOf("\n") + 1)) : []; };
+
+module.exports = { TEXT_MAX, SUB_KEEP, EMOJIS, COORD, REVIEWER, NOTE_MAX, roleName, isAck, hasFindings, subTranscript, promptIn, linesFor, record, fillOnce, parseSubs, reportRx, latestReport,
+  openEyes, noteLine, heard, ackLines, celebrate, mergeTargets, mergedPrs, mergedIn, issueRef, findWorker, append };
 
 if (require.main === module && process.argv[2] === "--fill") {
   try { fillWorker(process.argv[3], process.argv[4], JSON.parse(process.argv[5])); } catch { process.exit(0); }

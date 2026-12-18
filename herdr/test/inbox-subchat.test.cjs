@@ -30,14 +30,18 @@ test("isAck: a bare done / no-problem answer is a reaction, anything longer is a
   for (const s of ["완료. 2건 고쳤습니다", "문제 2건: a, b", ""]) assert.ok(!S.isAck(s), s);
 });
 
-test("linesFor: start = the worker's ask + 👀 by the subagent; stop = 👀 cleared, ✅ and the answer bubble", () => {
+test("linesFor: start = the worker's ask + 👀 by the subagent; stop = 👀 cleared, ✅ (a reviewer: 🔧 / 👍) and the answer bubble", () => {
   const rec = { type: "general-purpose", desc: "PR 리뷰" };
   const start = S.linesFor({ hook_event_name: "SubagentStart", agent_id: "a1" }, W, rec, { now: T0, prompt: "변경을 리뷰해 줘" });
   assert.deepEqual(start.map((l) => [l.kind, l.from ?? l.by, l.to ?? l.emoji, l.op ?? ""]), [["sub", "dev-7-login", "리뷰어", ""], ["subrx", "리뷰어", "👀", "add"]]);
   assert.equal(start[0].text, "**PR 리뷰**\n변경을 리뷰해 줘");
   assert.equal(start[0].ts, new Date(T0).toISOString(), "millisecond time: two subagents of one second stay two bubbles");
   const stop = S.linesFor({ hook_event_name: "SubagentStop", agent_id: "a1", last_assistant_message: "지적 1건: null 검사 빠짐" }, W, rec, { now: T0 + 5000 });
-  assert.deepEqual(stop.map((l) => [l.kind, l.emoji ?? l.from, l.op ?? l.to]), [["subrx", "👀", "clear"], ["subrx", "✅", "add"], ["sub", "리뷰어", "dev-7-login"]]);
+  assert.deepEqual(stop.map((l) => [l.kind, l.emoji ?? l.from, l.op ?? l.to, l.on ?? ""]), [["subrx", "👀", "clear", "ask"], ["subrx", "🔧", "add", "ask"], ["sub", "리뷰어", "dev-7-login", ""], ["subrx", "👀", "add", "reply"]],
+    "#482: a reviewer with findings reacts 🔧 and the worker starts reading the answer (👀 by the worker)");
+  assert.equal(stop[3].by, "dev-7-login");
+  const other = S.linesFor({ hook_event_name: "SubagentStop", agent_id: "a1", last_assistant_message: "파일 3개" }, W, { type: "Explore", desc: "" }, { now: T0 });
+  assert.deepEqual(other.map((l) => l.emoji ?? l.from), ["👀", "✅", "조사"], "other roles keep ✅ and no worker reaction");
   const ack = S.linesFor({ hook_event_name: "SubagentStop", agent_id: "a1", last_assistant_message: "문제 없음" }, W, rec, { now: T0 + 5000 });
   assert.deepEqual(ack.map((l) => l.emoji), ["👀", "👍"], "a 'no problem' answer is a 👍 on the ask, no bubble");
   const none = S.linesFor({ hook_event_name: "SubagentStop", agent_id: "a1", last_assistant_message: "" }, W, rec, { now: T0 + 5000 });
@@ -63,8 +67,9 @@ test("record + parseSubs: the ask gets its late prompt (subfill) and its reactio
   assert.equal(subs.length, 2);
   assert.equal(subs[0].ask, true);
   assert.equal(subs[0].text, "**PR 리뷰**\nfeature/7 브랜치 diff를 리뷰");
-  assert.deepEqual(subs[0].rx, [{ emoji: "✅", by: "리뷰어" }], "👀 was cleared when it finished");
+  assert.deepEqual(subs[0].rx, [{ emoji: "🔧", by: "리뷰어" }], "👀 was cleared when it finished");
   assert.deepEqual([subs[1].from, subs[1].to, subs[1].ask, subs[1].text], ["리뷰어", "dev-7-login", false, "지적 1건: null 검사"]);
+  assert.deepEqual(subs[1].rx, [{ emoji: "👀", by: "dev-7-login" }], "#482: the reply carries the worker's own reaction");
   assert.equal((fs.statSync(file).mode & 0o777).toString(8), "600");
   assert.deepEqual(I.parseLines(fs.readFileSync(file, "utf8")), [], "no report, card or wait comes from these lines");
 });
@@ -201,7 +206,7 @@ test("po-hook: a coordinator's '리뷰: #<issue>' subagent writes its ask, answe
     const text = fs.readFileSync(path.join(d, `${L}.jsonl`), "utf8");
     const subs = S.parseSubs(text, L);
     assert.equal(subs.length, 1, "a 'no problem' answer is a reaction, not a bubble");
-    assert.equal(subs[0].from, L);
+    assert.equal(subs[0].from, "코디네이터", "#482: the coordinator's subagent is asked by the coordinator");
     assert.equal(subs[0].to, "리뷰어");
     assert.equal(subs[0].text, "**리뷰: #474 PR #480 말풍선**\nPR #480 diff를 리뷰");
     assert.deepEqual(subs[0].rx, [{ emoji: "👍", by: "리뷰어" }]);
@@ -209,8 +214,9 @@ test("po-hook: a coordinator's '리뷰: #<issue>' subagent writes its ask, answe
     HOOK.run(env, { hook_event_name: "SubagentStart", agent_id: "a2", agent_type: "general-purpose", transcript_path: tr2 }, I, hub, T0 + 2000);
     HOOK.run(env, { hook_event_name: "SubagentStop", agent_id: "a2", agent_type: "general-purpose", transcript_path: tr2, last_assistant_message: "지적 1건: 테스트 누락" }, I, hub, T0 + 3000);
     const all = S.parseSubs(fs.readFileSync(path.join(d, `${L}.jsonl`), "utf8"), L);
-    assert.deepEqual(all.map((s) => [s.from, s.to]), [[L, "리뷰어"], [L, "리뷰어"], ["리뷰어", L]]);
-    assert.deepEqual(all[1].rx, [{ emoji: "✅", by: "리뷰어" }]);
+    assert.deepEqual(all.map((s) => [s.from, s.to]), [["코디네이터", "리뷰어"], ["코디네이터", "리뷰어"], ["리뷰어", "코디네이터"]]);
+    assert.deepEqual(all[1].rx, [{ emoji: "🔧", by: "리뷰어" }]);
+    assert.deepEqual(all[2].rx, [], "the worker reacts once the coordinator passes the findings on, not now");
     assert.ok(fs.existsSync(path.join(d, "subagents", "t9", "a1.json")), "the coordinator's subagent row is still recorded");
     const tr3 = meta("a3", "리뷰: #999");
     HOOK.run(env, { hook_event_name: "SubagentStart", agent_id: "a3", agent_type: "general-purpose", transcript_path: tr3 }, I, hub, T0 + 4000);

@@ -1505,7 +1505,7 @@ function collect(dir = inboxDir()) {
       const text = kept.has(n) ? joinText(readTail(path.join(dir, LEADER_ARCHIVE_DIR, n)), live) : live; // #421 a session left (or archived) that reported again: its earlier lines too
       const name = n.replace(/\.jsonl$/, "");
       const s = summarize(name, text);
-      if (s.items.length) { const subs = subchat().parseSubs(text, s.leader || name); if (subs.length) s.subs = subs; leaders.push(s); }
+      if (s.items.length) { const subs = subchat().parseSubs(text, s.leader || name); if (subs.length) s.subs = subs; const rrx = subchat().reportRx(text); if (Object.keys(rrx).length) s.rrx = rrx; leaders.push(s); } // #482 rrx: the agents' reactions on reports
       for (const r of parseReacts(text)) reacts.push({ ...r, leader: r.leader || s.leader || name }); // #237: a leader's reactions (never items)
     } catch {}
   }

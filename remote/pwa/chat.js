@@ -847,33 +847,50 @@ export function pastChannels(past, channels) {
 // A worker's subagent lines (sub / subfill / subrx records, the desk's subchat.cjs parseSubs) -> its bubbles, oldest first: the worker's ask (its text
 // replaced by a longer subfill of the same ref) with the subagent's reactions on it, and the subagent's answer. Never reports, unread or waits.
 export const SUB_REC_KINDS = new Set(["sub", "subfill", "subrx"]);
+// #482: also the worker's progress notes (type "note") and the coordinator's messages (type "hc"); a reaction's `on` picks the ref's first bubble ("ask")
+// or its second ("reply"); "report" reactions are reportRx's.
 export function subBubbles(recs, worker = "") {
-  const subs = [], fills = new Map(), rxs = [];
+  const subs = [], fills = new Map(), rxs = [], opened = new Set();
   for (const r of recs ?? []) {
     if (!r || typeof r.ref !== "string" || !r.ref) continue;
-    if (r.kind === "sub" && typeof r.from === "string" && r.from) subs.push({ key: `sub|${worker}|${r.ref}|${r.from}`, ref: r.ref, at: Number(r.at) || 0, from: r.from, to: String(r.to ?? ""), type: String(r.type ?? ""), body: String(r.body ?? ""), ask: r.ask === true || r.from === worker, rx: [] });
-    else if (r.kind === "subfill" && typeof r.body === "string") fills.set(r.ref, r.body);
+    if (r.kind === "sub" && typeof r.from === "string" && r.from) {
+      const first = !opened.has(r.ref);
+      opened.add(r.ref);
+      subs.push({ key: `sub|${worker}|${r.ref}|${r.from}`, ref: r.ref, at: Number(r.at) || 0, from: r.from, to: String(r.to ?? ""), type: String(r.type ?? ""), body: String(r.body ?? ""), ask: r.ask === true || r.from === worker, first, rx: [] });
+    } else if (r.kind === "subfill" && typeof r.body === "string") fills.set(r.ref, r.body);
     else if (r.kind === "subrx" && (r.op === "add" || r.op === "clear") && r.emoji) rxs.push(r);
   }
   const seen = new Set(), out = [];
   for (const s of subs) {
     if (seen.has(s.key)) continue;
     seen.add(s.key);
-    if (s.ask) {
+    if (s.first) {
       const f = fills.get(s.ref);
       if (f && [...f].length > [...s.body].length) s.body = f;
-      for (const r of rxs) {
-        if (r.ref !== s.ref) continue;
-        const by = String(r.by ?? ""), at = s.rx.findIndex((x) => x.emoji === r.emoji && x.by === by);
-        if (r.op === "add" && at < 0) s.rx.push({ emoji: r.emoji, by });
-        if (r.op === "clear" && at >= 0) s.rx.splice(at, 1);
-      }
     }
+    s.rx = rxApply(rxs.filter((r) => r.ref === s.ref && (r.on ?? "ask") === (s.first ? "ask" : "reply")));
+    delete s.first;
     out.push(s);
   }
   return out.sort((a, b) => a.at - b.at);
 }
-export const SUB_RX_TIP = { "👀": "확인 중", "⚠️": "답 없이 끝남" };
+function rxApply(list) {
+  const on = [];
+  for (const r of list) {
+    const by = String(r.by ?? ""), at = on.findIndex((x) => x.emoji === r.emoji && x.by === by);
+    if (r.op === "add" && at < 0) on.push({ emoji: r.emoji, by });
+    if (r.op === "clear" && at >= 0) on.splice(at, 1);
+  }
+  return on;
+}
+// #482 the agents' reactions on a worker's reports: Map(<report ms as text> -> [{emoji, by}]).
+export function reportRx(recs) {
+  const by = new Map(), out = new Map();
+  for (const r of recs ?? []) if (r?.kind === "subrx" && r.on === "report" && typeof r.ref === "string" && (r.op === "add" || r.op === "clear") && r.emoji) (by.get(r.ref) ?? by.set(r.ref, []).get(r.ref)).push(r);
+  for (const [ref, list] of by) { const on = rxApply(list); if (on.length) out.set(ref, on); }
+  return out;
+}
+export const SUB_RX_TIP = { "👀": "확인 중", "⚠️": "답 없이 끝남", "✅": "확인·반영함", "👍": "지적 없음", "🔧": "고칠 점 있음", "🎉": "병합됨" };
 
 // The AI behind a terminal (the bridge's live k: agent-kinds.cjs ids) and the desk's badge text ("Claude Opus 5.5", "Codex gpt-5.5", "Agy"; agenttree.js agBadge).
 export const KIND_FULL = { claude: "Claude", codex: "Codex", antigravity: "Antigravity" };
