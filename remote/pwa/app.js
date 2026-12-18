@@ -10,7 +10,7 @@ import { pairSays, choicePressed, reactModel, workLabel, stepLine, subLine, unta
 import { initSched } from "./sched.js";
 
 // The build the phone runs: the same name as sw.js CACHE (a test keeps them equal), shown in the desktop sheet.
-const APP_VERSION = "herdr-remote-v80";
+const APP_VERSION = "herdr-remote-v81";
 
 // ---- small helpers ----------------------------------------------------------------------------------------------------------
 const $ = (id) => document.getElementById(id);
@@ -1635,7 +1635,7 @@ function threadsBtn(id, text) {
 function threadRow(r, resting = false) {
   const row = h("button", "crow th" + (r.unread ? " unread" : ""), h("span", "avw", avatar(r.lead, "xs"), ldot(r.lead)),
     h("span", "col", h("span", "nm", r.task || r.workers.map(short).join(", ")), h("span", "sum", oneLine((r.task ? `${r.workers.map(short).join(", ")} · ` : "") + (r.summary || r.title || "(내용 없음)"), 90))),
-    h("span", "ti", resting ? "💤" : TH_ICON[r.status] ?? "·"), h("time", "", ago(r.ms)), r.unread ? h("span", "udot") : null);
+    h("span", "ti", resting && r.status !== "done" ? "💤" : TH_ICON[r.status] ?? "·"), h("time", "", ago(r.ms)), r.unread ? h("span", "udot") : null);
   row.onclick = () => go({ type: "lead", name: r.kind === "lead" ? r.lead : r.workers[0] ?? r.lead });
   return row;
 }

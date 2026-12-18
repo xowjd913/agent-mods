@@ -2009,6 +2009,8 @@ function decisionHintsRaw(body) {
 // TYPING_GRACE_MS after the last such moment (`track`, kept by typingSync) so a short gap does not make the dots flicker. The grace ends
 // earlier when the leader posts a report (the report bubble replaces the dots) or its terminal is gone. Status only, never screen text.
 const isWorking = (t) => String(t?.status ?? "").trim().toLowerCase() === "working";
+// #478: a terminal whose agent still runs (hc ls drops a closed one and gives a shell whose agent exited no status), so its worker can take more work.
+const termAlive = (t) => Boolean(String(t?.status ?? "").trim()) && (t?.state === undefined || t.state === "live");
 const isBusy = (t) => { const s = String(t?.status ?? "").trim().toLowerCase(); return s === "working" || s === "blocked"; };
 const TYPING_GRACE_MS = 30000;
 const TYPING_HOPS = 8; // how far up the parent chain a busy terminal marks its owners (and a loop guard)
@@ -3916,12 +3918,14 @@ function msgReplyTo(th, live = null) {
 }
 // The channel's thread list (the side panel, like Claude's 스레드 list): the threads a worker works in (a "lead" thread, or a message thread a worker
 // holds or answered), newest activity first, split into open ones and resolved ones (no status left, or ✅ 완료). `q` filters on the title, the summary and
-// the message. -> {open: [row], idle: [row], done: [row]}, row = {key, kind, lead, workers, status, title, summary, ms, unread}.
+// the message. -> {open: [row], idle: [row], done: [row]}, row = {key, kind, lead, workers, status, title, summary, ms, unread, by (the worker whose ✅ 완료 it is, else "")}.
 // #401: a thread no worker works on (all rest) for THREAD_REST_GRACE_MS, or quiet for THREAD_IDLE_MS (when `now` is given), is idle, unless it waits on the person or hit an error.
+// #478: a ✅ 완료 thread whose reporting worker (`by`, else its lead) is still alive (`live.alive`) is idle too: a finished worker kept for more work; done once it is gone.
 const THREAD_IDLE_MS = 30 * 60 * 1000;
 const THREAD_REST_GRACE_MS = 2 * 60 * 1000;
 const threadGroup = (row, live = {}, now = 0, idleMs = THREAD_IDLE_MS) => {
-  if (!row.status || row.status === "done") return "done";
+  if (row.status === "done") return live?.alive?.has?.(row.by || row.lead) ? "idle" : "done";
+  if (!row.status) return "done";
   if (row.status === "err" || row.status === "decision" || row.status === "verify" || row.status === "ask") return "open";
   if (row.workers.some((n) => live?.working?.has?.(n))) return "open";
   const quiet = now > 0 ? now - row.ms : 0;
@@ -3940,8 +3944,10 @@ function threadList(threads, live = {}, q = "", now = 0) {
     if (!workers.length) continue;
     const shown = th.items.filter((e) => !isAuto(e) && !(e.wait && String(e.key).startsWith("w|")));
     const last = [...shown].reverse().find((e) => entryLeader(e)) ?? shown[shown.length - 1]; // the worker's newest line says what it does
-    const status = msgStatus(th, live);
-    const row = { key: th.key, kind: th.kind, lead: th.kind === "lead" ? th.lead : workers[0], workers, status, title: th.root ? firstLine(th.root.text) : th.origin ? firstLine(th.origin.text) : "", task: th.task ?? "", summary: last && last !== th.root ? lineOf(last) : "", ms: Number(th.last) || Number(th.ms) || 0, unread: Number(th.unread) || 0 };
+    const by = th.head?.it?.kind === "done" ? entryLeader(th.head) : "";
+    // #478: a reused worker sends no new start report, so working past the grace after its 완료 is new work
+    const st = msgStatus(th, live), status = st === "done" && now > 0 && live?.working?.has?.(by) && now - (Number(th.head.ms) || 0) >= THREAD_REST_GRACE_MS ? "work" : st;
+    const row = { key: th.key, kind: th.kind, lead: th.kind === "lead" ? th.lead : workers[0], workers, status, title: th.root ? firstLine(th.root.text) : th.origin ? firstLine(th.origin.text) : "", task: th.task ?? "", summary: last && last !== th.root ? lineOf(last) : "", ms: Number(th.last) || Number(th.ms) || 0, unread: Number(th.unread) || 0, by: status === "done" ? by : "" };
     if (want && ![row.title, row.task, row.summary, ...workers].some((x) => String(x).toLowerCase().includes(want))) continue;
     groups[threadGroup(row, live, now)].push(row);
   }
@@ -6547,12 +6553,13 @@ export default class Inbox extends View {
   // 코디네이터), err = name -> an error line: a busy terminal's current step (hc get status.msg) that is a Claude Code error, or the 코디네이터's Claude gone.
   liveOf(v) {
     if (v && this.liveMemo?.v === v) return this.liveMemo.out; // one frame draws many rows from the same view
-    const working = new Set(), err = new Map();
+    const working = new Set(), err = new Map(), alive = new Set();
     const po = v?.pick && v.pick !== PO_OTHER ? chatTarget(v.terms ?? [], [], v.pick).po : "";
     for (const t of v?.terms ?? []) {
       const name = t?.address && t.address === po ? "po" : t?.name;
       if (!name) continue;
       if (isWorking(t)) working.add(name);
+      if (termAlive(t)) alive.add(name);
       const line = agentError(this.steps?.get?.(t.address)?.msg ?? "");
       if (line) err.set(name, line);
     }
@@ -6562,8 +6569,8 @@ export default class Inbox extends View {
       try { rows = this.typing(v); } catch {}
       for (const x of rows) { const n = this.typerOf(v, x); if (n) working.add(n); }
     }
-    this.liveMemo = { v, out: { working, err }, rows };
-    return { working, err };
+    this.liveMemo = { v, out: { working, err, alive }, rows };
+    return { working, err, alive };
   }
   // #226: the "···" rows of the agents working on this message now (its holds: their open message is this one), for its thread's end and its meta row
   holdTypers(v, th) {
@@ -10067,7 +10074,7 @@ export default class Inbox extends View {
     const row = (r, resting = false) => h_flex().id(`thl-${tlId(r.key)}`).flex_none().min_w(0).px(10).py(8).gap(8).items_start().rounded(8).cursor_pointer().on_mouse_down("left", stop)
       .hover((x) => x.bg(t.hover)).tooltip(r.title ? `${r.title}\n눌러서 스레드 열기` : "눌러서 스레드 열기")
       .on_click((_e, c) => (r.kind === "m" ? this.openThread(r.key, c, "m") : this.openThread(r.lead, c)))
-      .child(div().flex_none().w(fz(18)).text_size(fz(12)).text_color(t.dim).child(resting ? "💤" : icon(r.status)))
+      .child(div().flex_none().w(fz(18)).text_size(fz(12)).text_color(t.dim).child(resting && r.status !== "done" ? "💤" : icon(r.status)))
       .child(v_flex().flex_1().min_w(0).gap(2)
         .child(div().min_w(0).truncate().text_size(fz(12.5)).font_semibold().text_color(r.status ? t.foreground : t.muted).child(r.task || r.workers.map(shortName).join(", ")))
         .child(div().min_w(0).text_size(fz(11)).text_color(t.dim).truncate().child((r.task ? `${r.workers.map(shortName).join(", ")} · ` : "") + (r.summary || r.title || "(내용 없음)"))))
