@@ -1110,7 +1110,7 @@ function timeline(room, leaders, says, mine, waits = [], now = 0) {
     for (const x of s?.subs ?? []) { // a worker's subagent ask / answer (subchat.cjs): a bubble in its thread only, never unread, never a report
       if (!x?.key || seen.has(x.key)) continue;
       seen.add(x.key);
-      out.push({ key: x.key, who: `l:${s.leader}`, ms: Number(x.ms) || 0, ts: x.ts, s, leader: s.leader, sub: true, it: { kind: "sub", ts: x.ts, ms: Number(x.ms) || 0, title: "", body: x.text, from: x.from, to: x.to, type: x.type, ask: Boolean(x.ask), rx: x.rx ?? [] } });
+      out.push({ key: x.key, who: `l:${s.leader}`, ms: Number(x.ms) || 0, ts: x.ts, s, leader: s.leader, sub: true, it: { kind: "sub", ts: x.ts, ms: Number(x.ms) || 0, title: "", body: x.text, task: x.title ?? "", from: x.from, to: x.to, type: x.type, ask: Boolean(x.ask), rx: x.rx ?? [] } });
     }
   }
   for (const w of waits ?? []) {
@@ -4992,6 +4992,7 @@ export default class Inbox extends View {
     this.steps = new Map(); // #171: terminal address -> {msg, at, busy}: the current step (hc get status.msg) of the busy terminals
     this.subs = {}; this.subSig = "{}"; this.subTick = 0; // #171: `inbox.cjs subagents` ({address: [...]}), read every few polls
     this.foldOpen = new Set(); // #171: the fold lines the person opened (not saved)
+    this.subOpen = new Set(); // #482: the subagent asks whose whole prompt is open (not saved)
     this.typingAt = new Map(); // leader hc name -> {at, rep, stop, on}: who worked lately (the grace of the "···" bubble), see typingSync
     this.load(cx);
     this.loadDraft();
@@ -12432,13 +12433,23 @@ export default class Inbox extends View {
         .child(h_flex().min_w(0).gap(6).items_center()
           .child(div().flex_none().text_size(fz(12)).font_semibold().text_color(color).child(who))
           .when(Boolean(to), (x) => x.child(div().min_w(0).truncate().text_size(fz(10.5)).text_color(t.dim).child(`→ ${to}`)))
-          .when(Boolean(it.type) && !it.ask && it.type !== "hc", (x) => x.child(div().flex_none().text_size(fz(10)).text_color(t.dim).child(it.type)))
           .when(Boolean(it.ms), (x) => x.child(this.headTime(t, it.ms))))
         .child(h_flex().min_w(0).gap(6).items_end()
           .child(div().flex_1().min_w(0).max_w(this.capOf() ?? "75%").px(12).py(9).rounded(12).bg(t.raised).border(1).border_color(t.border).text_size(fz(12.5)).text_color(t.foreground)
-            .child(this.mdFolded(id, it.body || "(내용 없음)", t)))
+            .child(it.task ? this.subAsk(t, e, id) : this.mdFolded(id, it.body || "(내용 없음)", t)))
           .child(this.sideTools(t, id, it.body, 0, "", null)))
         .when(Boolean(chips), (el) => el.child(chips)));
+  }
+
+  // #482: a subagent ask shows its Korean task name; the whole prompt (often English) opens under "지시문 보기".
+  subAsk(t, e, id) {
+    const open = this.subOpen.has(e.key), body = String(e.it.body ?? "").trim();
+    const flip = (_e, c) => { this.holdPlace(); if (open) this.subOpen.delete(e.key); else this.subOpen.add(e.key); c.notify(); };
+    const box = v_flex().min_w(0).gap(4).child(div().min_w(0).child(e.it.task));
+    if (body) box.child(h_flex().child(div().id(`sa-${id}`).flex_none().px(8).h(fz(20)).rounded(10).flex().items_center().text_size(fz(10.5)).cursor_pointer().bg(t.background)
+      .border(1).border_color(t.border).text_color(t.muted).hover((x) => x.bg(t.hover).text_color(t.foreground)).on_mouse_down("left", stop).on_click(flip).child(open ? "지시문 접기" : "지시문 보기")));
+    if (body && open) box.child(div().min_w(0).pt(2).text_color(t.muted).child(this.mdFolded(`${id}-p`, body, t)));
+    return box;
   }
 
   // #226 (F): a leader's report drawn in a thread as the leader's plain reply: avatar, name, time, a small kind tag, then the report's words (its body,

@@ -2899,7 +2899,7 @@ function timeline(room, leaders, says, mine, waits = [], now = 0) {
     for (const x of s?.subs ?? []) { // a worker's subagent ask / answer (subchat.cjs): a bubble in its thread only, never unread, never a report
       if (!x?.key || seen.has(x.key)) continue;
       seen.add(x.key);
-      out.push({ key: x.key, who: `l:${s.leader}`, ms: Number(x.ms) || 0, ts: x.ts, s, leader: s.leader, sub: true, it: { kind: "sub", ts: x.ts, ms: Number(x.ms) || 0, title: "", body: x.text, from: x.from, to: x.to, type: x.type, ask: Boolean(x.ask), rx: x.rx ?? [] } });
+      out.push({ key: x.key, who: `l:${s.leader}`, ms: Number(x.ms) || 0, ts: x.ts, s, leader: s.leader, sub: true, it: { kind: "sub", ts: x.ts, ms: Number(x.ms) || 0, title: "", body: x.text, task: x.title ?? "", from: x.from, to: x.to, type: x.type, ask: Boolean(x.ask), rx: x.rx ?? [] } });
     }
   }
   for (const w of waits ?? []) {

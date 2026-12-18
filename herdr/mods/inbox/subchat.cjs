@@ -1,7 +1,8 @@
 // A worker's subagents as a conversation in the worker's thread: the hook (po-hook.cjs, SubagentStart / SubagentStop of a worker terminal, or of its hub
 // for a subagent named after the worker's issue: findWorker) appends to the worker's record <inbox dir>/<worker>.jsonl:
 //   {kind:"sub", ref, from, to, type, text}       a bubble: the worker's ask to a subagent (start), the subagent's answer (stop)
-//   {kind:"subfill", ref, text}                   the ask's text, read later from the subagent transcript (it is not there yet at SubagentStart)
+//   {kind:"subfill", ref, text?, desc?, to?}      what the ask lacked at SubagentStart, read later: its prompt (the subagent transcript), its task name and
+//                                                 the role it gives (the meta file Claude writes a moment later)
 //   {kind:"subrx", ref, on, by, emoji, op}        a reaction: on "ask" = the first bubble of `ref`, "reply" = its second, "report" = the report line whose
 //                                                 ts is `ref` ms. A subagent's ask: 👀 while it works, then ✅ / 👍 (a bare "done" answer) / ⚠️ (no answer);
 //                                                 a reviewer's: 👍 (no finding) / 🔧 (findings) (#482)
@@ -31,14 +32,21 @@ const clean = (v, max = TEXT_MAX) => {
 // The subagent's name in the conversation: its role guessed from the task name or the agent type, else the agent type itself.
 const ROLE_WORDS = [
   [/리뷰|검토|review/i, "리뷰어"],
-  [/테스트|시험|검증|test|verify/i, "테스터"],
+  [/테스트|시험|검증|test|verify/i, "테스트"],
   [/조사|탐색|찾|explore|search|research|investigat/i, "조사"],
   [/설계|계획|plan|design/i, "설계"],
   [/문서|doc/i, "문서"],
   [/구현|수정|고치|추가|작성|implement|fix|build|write|add/i, "구현"],
 ];
 const TYPE_ROLE = { explore: "조사", plan: "설계" };
+// #482 a task name "<역할>: <일>" names its role outright ("리뷰: #482 PR #483" -> 리뷰어 / "#482 PR #483").
+const PREFIX = /^\s*(리뷰|검토|조사|테스트|구현|설계|문서)\s*[:：]\s*/;
+const PREFIX_ROLE = { 리뷰: "리뷰어", 검토: "리뷰어", 조사: "조사", 테스트: "테스트", 구현: "구현", 설계: "설계", 문서: "문서" };
+const prefixRole = (desc) => PREFIX_ROLE[PREFIX.exec(String(desc ?? ""))?.[1]] ?? "";
+const taskLabel = (desc) => { const d = String(desc ?? "").trim(); return d.replace(PREFIX, "").trim() || d; };
 function roleName(type, desc) {
+  const pre = prefixRole(desc);
+  if (pre) return pre;
   const t = String(type ?? "").trim();
   for (const [re, name] of ROLE_WORDS) if (re.test(String(desc ?? "")) || re.test(t)) return name;
   return TYPE_ROLE[t.toLowerCase()] ?? (t || "서브에이전트");
@@ -57,7 +65,8 @@ function hasFindings(text) {
   const n = /^지적\s*(\d+)\s*건/.exec(first);
   if (n) return Number(n[1]) > 0;
   if (/^지적\s*(?:사항\s*)?없/.test(first)) return false;
-  return !(isAck(s) || NO_FINDING.test(s));
+  if (/^\s*(?:\d+[.)]|[-*])\s+\S/m.test(s.split("\n").slice(1).join("\n")) || /^\s*\d+[.)]\s/.test(first)) return true; // a list of points is findings
+  return !(isAck(s) || NO_FINDING.test(first));
 }
 
 const tsOf = (now) => new Date(Number(now) || Date.now()).toISOString();
@@ -88,6 +97,9 @@ function promptIn(file) {
 }
 
 const askText = (desc, prompt) => clean([desc ? `**${clean(desc, ASK_HEAD_MAX)}**` : "", clean(prompt)].filter(Boolean).join("\n"));
+// The meta file next to a subagent transcript (<...>/subagents/agent-<id>.jsonl -> agent-<id>.meta.json) holds the Agent tool's description.
+const metaOf = (tr) => (String(tr ?? "").endsWith(".jsonl") ? `${String(tr).slice(0, -6)}.meta.json` : "");
+const descIn = (tr) => { try { const m = metaOf(tr); return m ? clean(JSON.parse(fs.readFileSync(m, "utf8")).description, ASK_HEAD_MAX).replace(/\s+/g, " ") : ""; } catch { return ""; } };
 
 // The lines one hook event adds for worker `w` ({name, terminal}). Pure. -> [line objects] (empty when there is nothing to add).
 // `rec` is subagents.cjs's record of this subagent (its type and task name); `prompt` is the ask's text when already known.
@@ -99,18 +111,21 @@ function linesFor(payload, w, rec, { now = Date.now(), prompt = "", asker = "" }
   const role = roleName(rec.type, rec.desc), from = asker || w.name;
   if (ev === "SubagentStart") {
     return [
-      { ...base, kind: "sub", from, to: role, type: rec.type ?? "", text: askText(rec.desc, prompt) },
+      { ...base, kind: "sub", from, to: role, type: rec.type ?? "", ...(rec.desc ? { desc: clean(rec.desc, ASK_HEAD_MAX) } : {}), text: clean(prompt) },
       { ...base, kind: "subrx", on: "ask", by: role, emoji: "👀", op: "add" },
     ];
   }
   if (ev !== "SubagentStop") return [];
   const answer = clean(payload.last_assistant_message);
+  // The start may have named the subagent by its type only (its task name came later): that 👀 is cleared too, and the ask gets the name and role now.
+  const early = roleName(rec.type, ""), late = rec.desc && early !== role ? [{ ...base, kind: "subrx", on: "ask", by: early, emoji: "👀", op: "clear" }] : [];
+  const named = rec.desc ? [{ ...base, kind: "subfill", desc: clean(rec.desc, ASK_HEAD_MAX), to: role }] : [];
   const clear = { ...base, kind: "subrx", on: "ask", by: role, emoji: "👀", op: "clear" };
-  if (!answer) return [clear, { ...base, kind: "subrx", on: "ask", by: role, emoji: "⚠️", op: "add" }];
-  if (isAck(answer)) return [clear, { ...base, kind: "subrx", on: "ask", by: role, emoji: "👍", op: "add" }];
+  if (!answer) return [...named, ...late, clear, { ...base, kind: "subrx", on: "ask", by: role, emoji: "⚠️", op: "add" }];
+  if (isAck(answer)) return [...named, ...late, clear, { ...base, kind: "subrx", on: "ask", by: role, emoji: "👍", op: "add" }];
   const fix = role === REVIEWER && hasFindings(answer);
   const done = role === REVIEWER ? (fix ? "🔧" : "👍") : "✅";
-  const out = [clear, { ...base, kind: "subrx", on: "ask", by: role, emoji: done, op: "add" }, { ...base, kind: "sub", from: role, to: from, type: rec.type ?? "", text: answer }];
+  const out = [...named, ...late, clear, { ...base, kind: "subrx", on: "ask", by: role, emoji: done, op: "add" }, { ...base, kind: "sub", from: role, to: from, type: rec.type ?? "", text: answer }];
   if (fix && from === w.name) out.push({ ...base, kind: "subrx", on: "reply", by: w.name, emoji: "👀", op: "add" }); // the worker reads its own reviewer's findings now
   return out;
 }
@@ -133,10 +148,10 @@ function record(dir, payload, w, rec, { now = Date.now(), spawnFill = startFill,
     const prompt = tr ? promptIn(tr) : "";
     const lines = linesFor(payload, w, rec, { now, prompt, asker: hub ? COORD : "" });
     const verdict = hub ? lines.find((l) => l.kind === "subrx" && l.op === "add" && l.by === REVIEWER && (l.emoji === "👍" || l.emoji === "🔧")) : null;
-    const rep = verdict && payload?.hook_event_name === "SubagentStop" ? latestReport(readPart(file, true, TAIL_BYTES)) : null;
+    const rep = verdict && payload?.hook_event_name === "SubagentStop" ? latestReport(readPart(file, true, WIDE_TAIL)) : null;
     if (rep) lines.push(rxLine(w, String(rep.ms), "report", REVIEWER, verdict.emoji, now));
     append(file, lines);
-    if (tr && !prompt && lines.length && spawnFill) spawnFill(file, tr, { leader: w.name, ref: String(payload.agent_id), desc: rec.desc ?? "" });
+    if (tr && (!prompt || !rec.desc) && lines.length && spawnFill) spawnFill(file, tr, { leader: w.name, ref: String(payload.agent_id), desc: rec.desc ?? "", type: rec.type ?? "", prompt: Boolean(prompt) });
     return lines;
   } catch { return []; }
 }
@@ -152,6 +167,7 @@ function issueRef(desc) {
 }
 
 const HEAD_CHUNK = 4096, HEAD_MAX = 256 << 10, TAIL_BYTES = 64 << 10;
+const WIDE_TAIL = 1 << 20; // #482: the reaction rules look this far back (a long review round is well past 64 KiB); they run on reports, merges and the worker's prompts only
 function readPart(file, fromEnd, max) {
   let fd;
   try { fd = fs.openSync(file, "r"); } catch { return ""; }
@@ -177,6 +193,15 @@ function readHead(file) {
     }
     return Buffer.concat(bufs).toString("utf8");
   } catch { return ""; } finally { fs.closeSync(fd); }
+}
+
+// The hub (`po`) a worker's record was started under, from its first lines, or "".
+function recordHub(dir, name) {
+  if (!SAFE.test(String(name ?? ""))) return "";
+  for (const raw of readHead(path.join(dir, `${name}.jsonl`)).split("\n")) {
+    try { const o = JSON.parse(raw); if (typeof o?.po === "string" && o.po) return o.po; } catch {}
+  }
+  return "";
 }
 
 // The worker records of hub `hub` in `dir`: [{name, terminal, title, file, ms}] (a record's hub is the `po` of its first lines; its title is its start line's
@@ -232,17 +257,20 @@ function findWorker(dir, hub, desc, { ref = "", isAgent = () => true, live = () 
   } catch { return null; }
 }
 
-function fillOnce(file, tr, o, now = Date.now()) {
-  const p = promptIn(tr);
-  if (!p) return false;
-  append(file, [{ v: 1, ts: tsOf(now), kind: "subfill", leader: o.leader, ref: o.ref, text: askText(o.desc, p) }]);
+// Writes what the ask still lacks (its prompt unless `o.prompt`, its task name and role unless `o.desc`) once both are found, or what was found when `last`.
+// -> true when it is done (written, or nothing is left to wait for).
+function fillOnce(file, tr, o, now = Date.now(), last = false) {
+  const p = o.prompt ? "" : promptIn(tr), d = o.desc ? "" : descIn(tr);
+  if (!last && ((!o.prompt && !p) || (!o.desc && !d))) return false;
+  if (!p && !d) return true;
+  append(file, [{ v: 1, ts: tsOf(now), kind: "subfill", leader: o.leader, ref: o.ref, ...(p ? { text: clean(p) } : {}), ...(d ? { desc: d, to: roleName(o.type, d) } : {}) }]);
   return true;
 }
 function fillWorker(file, tr, o) {
   const t0 = Date.now();
   const tick = () => {
     let done = false;
-    try { done = fillOnce(file, tr, o); } catch { done = true; }
+    try { done = fillOnce(file, tr, o, Date.now(), Date.now() - t0 >= FILL_WAIT_MS); } catch { done = true; }
     if (!done && Date.now() - t0 < FILL_WAIT_MS) setTimeout(tick, FILL_POLL_MS); else process.exit(0);
   };
   tick();
@@ -257,8 +285,16 @@ function startFill(file, tr, o) {
 
 // The reader side: the conversation lines of one worker file, oldest first, the newest SUB_KEEP:
 // [{key, ts, ms, ref, from, to, type, text, rx: [{emoji, by}]}]. Each ask carries its reactions (add / clear applied in order) and its late text.
+// #482 a subagent ask shows its task name (`title`, the role prefix left out; else the prompt's first line) and keeps the whole prompt in `text`.
+// An older ask line carries the name as a "**name**" first line of its text.
+function askView(text, desc) {
+  let d = String(desc ?? "").trim(), prompt = String(text ?? "");
+  if (!d) { const m = /^\*\*([^*\n]+)\*\*(?:\n|$)/.exec(prompt); if (m) { d = m[1].trim(); prompt = prompt.slice(m[0].length); } }
+  const first = prompt.split("\n").map((l) => l.trim()).find(Boolean) ?? "";
+  return { title: d ? taskLabel(d) : clean(first, ASK_HEAD_MAX), text: prompt.trim(), role: prefixRole(d) };
+}
 function parseSubs(text, leader = "") {
-  const subs = [], fills = new Map(), rxs = [], opened = new Set();
+  const subs = [], fills = new Map(), rxs = [];
   for (const raw of String(text ?? "").split("\n")) {
     if (!raw.includes('"sub')) continue;
     let o;
@@ -269,14 +305,25 @@ function parseSubs(text, leader = "") {
     if (o.kind === "sub" && typeof o.text === "string") {
       const from = clean(o.from, 40), to = clean(o.to, 40);
       if (!from) continue;
-      const first = !opened.has(o.ref);
-      opened.add(o.ref);
-      subs.push({ key: `sub|${o.leader || leader}|${o.ref}|${from}`, ts: o.ts, ms, ref: o.ref, from, to, type: clean(o.type, 60), text: clean(o.text), ask: from === (o.leader || leader), first, rx: [] });
-    } else if (o.kind === "subfill" && typeof o.text === "string") fills.set(o.ref, clean(o.text));
+      const first = from === (o.leader || leader) || from === COORD; // the opener is the worker's or the coordinator's line, the reply the subagent's
+      subs.push({ key: `sub|${o.leader || leader}|${o.ref}|${from}`, ts: o.ts, ms, ref: o.ref, from, to, type: clean(o.type, 60), text: clean(o.text), desc: clean(o.desc, ASK_HEAD_MAX), ask: from === (o.leader || leader), first, rx: [] });
+    } else if (o.kind === "subfill") {
+      const f = fills.get(o.ref) ?? {};
+      if (typeof o.text === "string" && o.text) f.text = clean(o.text);
+      if (typeof o.desc === "string" && o.desc) { f.desc = clean(o.desc, ASK_HEAD_MAX); f.to = clean(o.to, 40); }
+      fills.set(o.ref, f);
+    }
     else if (o.kind === "subrx") { const r = rxOf(o); if (r) rxs.push(r); }
   }
   for (const s of subs) {
-    if (s.first && fills.has(s.ref) && [...fills.get(s.ref)].length > [...s.text].length) s.text = fills.get(s.ref);
+    const f = s.first ? fills.get(s.ref) ?? {} : {};
+    if (f.text && [...f.text].length > [...s.text].length) s.text = f.text;
+    if (s.first && s.type !== "note" && s.type !== "hc") {
+      const v = askView(s.text, f.desc || s.desc);
+      s.title = v.title; s.text = v.text;
+      s.to = f.to || v.role || s.to;
+    }
+    delete s.desc;
     s.rx = applyRx(rxs.filter((r) => r.ref === s.ref && r.on === (s.first ? "ask" : "reply")));
     delete s.first;
   }
@@ -358,7 +405,7 @@ function heard(dir, w, text, { now = Date.now() } = {}) {
     const file = path.join(dir, `${w.name}.jsonl`);
     const ref = `c${Number(now) || Date.now()}`;
     const lines = [{ v: 1, ts: tsOf(now), leader: w.name, terminal: w.terminal ?? "", ref, kind: "sub", from: COORD, to: w.name, type: "hc", text: body }, rxLine(w, ref, "ask", w.name, "👀", now)];
-    const tail = readPart(file, true, TAIL_BYTES), rxs = rxEvents(tail);
+    const tail = readPart(file, true, WIDE_TAIL), rxs = rxEvents(tail);
     const seen = new Set(rxs.filter((r) => r.by === w.name && r.on === "reply").map((r) => r.ref));
     const fixes = new Set(applyRxByRef(rxs.filter((r) => r.on === "ask" && r.by === REVIEWER)).filter(([, on]) => on.some((x) => x.emoji === "🔧")).map(([ref]) => ref));
     for (const s of parseSubs(tail, w.name)) if (!s.ask && s.from === REVIEWER && fixes.has(s.ref) && !seen.has(s.ref)) lines.push(rxLine(w, s.ref, "reply", w.name, "👀", now));
@@ -374,7 +421,7 @@ function ackLines(dir, name, { now = Date.now(), terminal = "" } = {}) {
     if (!SAFE.test(String(name ?? ""))) return [];
     const file = path.join(dir, `${name}.jsonl`);
     const w = { name, terminal };
-    const lines = openEyes(readPart(file, true, TAIL_BYTES), name).flatMap(({ ref, on }) => [rxLine(w, ref, on, name, "👀", now, "clear"), rxLine(w, ref, on, name, "✅", now)]);
+    const lines = openEyes(readPart(file, true, WIDE_TAIL), name).flatMap(({ ref, on }) => [rxLine(w, ref, on, name, "👀", now, "clear"), rxLine(w, ref, on, name, "✅", now)]);
     append(file, lines);
     return lines;
   } catch { return []; }
@@ -393,7 +440,7 @@ function celebrate(dir, { pr, repo = "", hub = "", by = COORD, now = Date.now(),
     const name = x.slice(0, -6);
     if (!SAFE.test(name) || !isAgent(name) || (mine && !mine.has(name))) continue;
     const file = path.join(dir, x);
-    const tail = readPart(file, true, TAIL_BYTES);
+    const tail = readPart(file, true, WIDE_TAIL);
     if (!tail.includes(`/pull/${n}`)) continue;
     let rep = null;
     for (const raw of tail.split("\n")) {
@@ -417,6 +464,7 @@ function mergeTargets(cmd) {
   for (const m of String(cmd ?? "").matchAll(/\bgh\s+pr\s+merge\b([^;&|\n]*)/g)) {
     const words = m[1].trim().split(/\s+/).filter(Boolean).map((x) => x.replace(/^["']|["']$/g, ""));
     let repo = "", target = "";
+    if (words.includes("--auto")) continue; // only queued: GitHub merges it later
     for (let i = 0; i < words.length; i++) {
       const wd = words[i];
       if (wd.startsWith("-")) {
@@ -457,8 +505,8 @@ function mergedPrs(text) {
 const TRANSCRIPT_TAIL = 2 << 20;
 const mergedIn = (file) => { const t = readPart(file, true, TRANSCRIPT_TAIL); return /\bpr\s+merge\b/.test(t) ? mergedPrs(t.slice(t.indexOf("\n") + 1)) : []; };
 
-module.exports = { TEXT_MAX, SUB_KEEP, EMOJIS, COORD, REVIEWER, NOTE_MAX, roleName, isAck, hasFindings, subTranscript, promptIn, linesFor, record, fillOnce, parseSubs, reportRx, latestReport,
-  openEyes, noteLine, heard, ackLines, celebrate, mergeTargets, mergedPrs, mergedIn, issueRef, findWorker, append };
+module.exports = { TEXT_MAX, SUB_KEEP, EMOJIS, COORD, REVIEWER, NOTE_MAX, roleName, prefixRole, taskLabel, askView, isAck, hasFindings, subTranscript, promptIn, linesFor, record, fillOnce, parseSubs, reportRx, latestReport,
+  openEyes, noteLine, heard, recordHub, ackLines, celebrate, mergeTargets, mergedPrs, mergedIn, issueRef, findWorker, append };
 
 if (require.main === module && process.argv[2] === "--fill") {
   try { fillWorker(process.argv[3], process.argv[4], JSON.parse(process.argv[5])); } catch { process.exit(0); }

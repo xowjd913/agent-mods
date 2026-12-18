@@ -177,3 +177,58 @@ test("main.js draws coordinator / note bubbles and the agents' report chips", ()
   assert.match(src, /e\.s\?\.rrx\?\.\[String\(e\.it\.ms\)\]/);
   assert.match(src, /const ag = this\.agentRx\(t, e\); \/\/ #482/);
 });
+
+// #482 scope addition: the ask shows its Korean task name; the English prompt folds behind 지시문 보기; the addressee is the prefix's role.
+test("roleName / askView: the task-name prefix names the role; the label leaves it out; no name = the prompt's first line", () => {
+  assert.deepEqual(["리뷰: #482 PR #483", "조사: 로그 찾기", "테스트: 전체", "구현: 버튼"].map((d) => S.roleName("general-purpose", d)), ["리뷰어", "조사", "테스트", "구현"]);
+  assert.equal(S.roleName("general-purpose", ""), "general-purpose", "no name: the agent type");
+  assert.deepEqual(S.askView("You are a read-only code reviewer.\nRead the diff.", "리뷰: #482 PR #483"), { title: "#482 PR #483", text: "You are a read-only code reviewer.\nRead the diff.", role: "리뷰어" });
+  assert.deepEqual(S.askView("You are a read-only code reviewer.\nRead the diff.", ""), { title: "You are a read-only code reviewer.", text: "You are a read-only code reviewer.\nRead the diff.", role: "" });
+  assert.deepEqual(S.askView("**리뷰: #7**\nYou review.", ""), { title: "#7", text: "You review.", role: "리뷰어" }, "an older line carries the name in bold");
+});
+
+test("a task name Claude writes after SubagentStart: the filler and the stop add it, the ask gets its name and role, no 👀 is left", () => withInbox((d, env) => {
+  fs.writeFileSync(path.join(d, `${NAME}.jsonl`), JSON.stringify({ v: 1, ts: new Date(T0).toISOString(), leader: NAME, po: "app", kind: "start", title: "", body: "", link: "" }) + "\n");
+  const tr = path.join(d, "sess.jsonl"), sub = path.join(d, "sess", "subagents");
+  fs.mkdirSync(sub, { recursive: true });
+  fs.writeFileSync(path.join(sub, "agent-a9.jsonl"), JSON.stringify({ type: "user", message: { content: "You are a read-only code reviewer. Do not edit files." } }) + "\n");
+  let fill = null;
+  const spawnFill = (...a) => { fill = a; };
+  S.record(d, { hook_event_name: "SubagentStart", agent_id: "a9", transcript_path: tr }, { name: NAME, terminal: "t3" }, { type: "general-purpose", desc: "" }, { now: T0, spawnFill });
+  assert.ok(fill, "the name is missing: the filler waits for it");
+  assert.equal(S.fillOnce(fill[0], fill[1], fill[2], T0 + 100), false, "no meta file yet");
+  fs.writeFileSync(path.join(sub, "agent-a9.meta.json"), JSON.stringify({ description: "리뷰: #482 PR #483" }));
+  assert.equal(S.fillOnce(fill[0], fill[1], fill[2], T0 + 200), true);
+  S.record(d, { hook_event_name: "SubagentStop", agent_id: "a9", last_assistant_message: "지적 없음" }, { name: NAME, terminal: "t3" }, { type: "general-purpose", desc: "리뷰: #482 PR #483" }, { now: T0 + 900 });
+  const [ask] = S.parseSubs(fs.readFileSync(path.join(d, `${NAME}.jsonl`), "utf8"), NAME);
+  assert.deepEqual([ask.title, ask.to, ask.text], ["#482 PR #483", "리뷰어", "You are a read-only code reviewer. Do not edit files."]);
+  assert.deepEqual(ask.rx, [{ emoji: "👍", by: "리뷰어" }], "the 👀 under the bare type was cleared");
+  const old = S.fillOnce(fill[0], path.join(sub, "agent-none.jsonl"), { ...fill[2], ref: "a8" }, T0, true);
+  assert.equal(old, true, "at the deadline nothing found = nothing written");
+}));
+
+test("review fixes: a gone parent is known by the record's hub; 🎉 after an emoji-only turn; --auto is no merge; a findings list is 🔧", () => withInbox((d, env) => {
+  HOOK.run(env("t3"), prompt(fromHub("# Worker task")), I, get, T0);
+  const gone = (id) => (id === "t9" ? null : id === "t8" ? { ...HUB, address: "t8" } : get(id));
+  HOOK.run(env("t3"), prompt('<hc from="t8 coord-app">\n새 코디네이터입니다\n</hc>'), I, gone, T0 + 1000);
+  assert.deepEqual(S.parseSubs(fs.readFileSync(path.join(d, `${NAME}.jsonl`), "utf8"), NAME).map((s) => s.from), ["코디네이터"]);
+  HOOK.run(env("t3"), prompt('<hc from="t7 coord-other">\n남의 말\n</hc>'), I, (id) => (id === "t7" ? { ...HUB, address: "t7", labels: { role: "coordinator", coordinator: "other" } } : gone(id)), T0 + 1500);
+  assert.equal(S.parseSubs(fs.readFileSync(path.join(d, `${NAME}.jsonl`), "utf8"), NAME).length, 1, "another hub's coordinator is not this worker's");
+  HOOK.run(env("t9"), prompt(fromWorker("[dev-7-login] 완료\nPR: https://github.com/o/app/pull/12")), I, get, T0 + 2000);
+  const tr = path.join(d, "c.jsonl");
+  fs.writeFileSync(tr, [{ type: "user", message: { content: "머지" } }, { type: "assistant", message: { content: [{ type: "tool_use", id: "m", name: "Bash", input: { command: "gh pr merge 12" } }] } },
+    { type: "user", message: { content: [{ type: "tool_result", tool_use_id: "m", content: "ok" }] } }].map((o) => JSON.stringify(o)).join("\n") + "\n");
+  HOOK.run(env("t9"), { hook_event_name: "Stop", last_assistant_message: "🎉", transcript_path: tr, prompt_id: "p1", session_id: "c1" }, I, get, T0 + 3000);
+  assert.ok(Object.values(S.reportRx(fs.readFileSync(path.join(d, `${NAME}.jsonl`), "utf8"))).flat().some((r) => r.emoji === "🎉"));
+  assert.deepEqual(S.mergeTargets("gh pr merge 12 --auto --squash"), []);
+  assert.equal(S.hasFindings("1. a.cjs:3 null 검사 빠짐\n나머지는 문제 없음"), true);
+  assert.equal(S.hasFindings("No blocking issues. 2 non-blocking findings:\n- a\n- b"), true);
+}));
+
+test("main.js: the ask bubble shows its task name with a 지시문 보기 toggle, and no English agent type next to the name", () => {
+  const src = fs.readFileSync(path.join(__dirname, "../mods/inbox/main.js"), "utf8");
+  assert.match(src, /\.child\(it\.task \? this\.subAsk\(t, e, id\) : this\.mdFolded/);
+  assert.match(src, /open \? "지시문 접기" : "지시문 보기"/);
+  assert.doesNotMatch(src, /child\(it\.type\)\)\)/);
+  for (const f of ["main.js", "inbox.cjs"]) assert.match(fs.readFileSync(path.join(__dirname, `../mods/inbox/${f}`), "utf8"), /body: x\.text, task: x\.title \?\? "", from: x\.from/);
+});

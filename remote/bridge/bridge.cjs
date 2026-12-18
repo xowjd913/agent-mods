@@ -83,10 +83,12 @@ function subRecord(agent, o, s) {
   const rec = { ts: s(o.ts, 40), kind: o.kind, ref: o.ref };
   if (o.kind === "sub") {
     if (typeof o.text !== "string" || !s(o.from, 40).trim()) return null;
-    Object.assign(rec, { from: s(o.from, 40), to: s(o.to, 40), type: s(o.type, 60), body: o.text.slice(0, BODY_MAX), ...(o.from === (o.leader || agent) ? { ask: true } : {}) });
+    Object.assign(rec, { from: s(o.from, 40), to: s(o.to, 40), type: s(o.type, 60), body: o.text.slice(0, BODY_MAX), ...(typeof o.desc === "string" && o.desc ? { desc: s(o.desc, 120) } : {}), ...(o.from === (o.leader || agent) ? { ask: true } : {}) });
   } else if (o.kind === "subfill") {
-    if (typeof o.text !== "string") return null;
-    rec.body = o.text.slice(0, BODY_MAX);
+    const desc = typeof o.desc === "string" ? s(o.desc, 120) : ""; // #482: the task name (and its role) Claude wrote after the start
+    if (typeof o.text !== "string" && !desc) return null;
+    if (typeof o.text === "string") rec.body = o.text.slice(0, BODY_MAX);
+    if (desc) Object.assign(rec, { desc, to: s(o.to, 40) });
   } else {
     if (!SUB_EMOJI.has(o.emoji) || !REACT_OPS.has(o.op)) return null;
     Object.assign(rec, { by: s(o.by, 80), emoji: o.emoji, op: o.op, on: SUB_ON.has(o.on) ? o.on : "ask" }); // #482 on: the ask, the reply or a report (ref = its ts ms)
@@ -128,8 +130,9 @@ class Tail {
       const recs = lines.map((l) => toRecord(meta, l)).filter(Boolean);
       this.files.set(p, { off: size - Buffer.byteLength(rest), meta }); // a partial last line is re-read by poll() once it is finished
       if (meta.hub) { all.push(...recs.slice(-BACKLOG_FILE * 4)); continue; } // a channel's own conversation is denser
-      const subs = recs.filter((r) => SUB_KINDS.has(r.rec.kind)); // a worker's subagent lines never push its reports out of the backlog
-      all.push(...recs.filter((r) => !SUB_KINDS.has(r.rec.kind)).slice(-BACKLOG_FILE), ...subs.slice(-BACKLOG_FILE * 2));
+      const subs = recs.filter((r) => SUB_KINDS.has(r.rec.kind) && r.rec.on !== "report"); // a worker's subagent lines never push its reports out of the backlog
+      const rrx = recs.filter((r) => r.rec.kind === "subrx" && r.rec.on === "report"); // #482: the agents' reactions on reports, kept with the reports
+      all.push(...recs.filter((r) => !SUB_KINDS.has(r.rec.kind)).slice(-BACKLOG_FILE), ...rrx.slice(-BACKLOG_FILE), ...subs.slice(-BACKLOG_FILE * 4));
     }
     return all.sort((a, b) => tsMs(a.rec.ts) - tsMs(b.rec.ts)).slice(-BACKLOG_TOTAL);
   }

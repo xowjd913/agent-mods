@@ -10,7 +10,7 @@ import { pairSays, choicePressed, reactModel, workLabel, stepLine, subLine, unta
 import { initSched } from "./sched.js";
 
 // The build the phone runs: the same name as sw.js CACHE (a test keeps them equal), shown in the desktop sheet.
-const APP_VERSION = "herdr-remote-v81";
+const APP_VERSION = "herdr-remote-v82";
 
 // ---- small helpers ----------------------------------------------------------------------------------------------------------
 const $ = (id) => document.getElementById(id);
@@ -1977,13 +1977,31 @@ function subRow(worker, b, head) {
   const who = b.ask ? short(worker) : b.from, to = b.type === "note" ? "" : b.ask ? b.to : b.to === "코디네이터" ? b.to : short(b.to || worker);
   const av = avatar(b.ask ? worker : `${worker}/${b.from}`);
   if (!b.ask) av.textContent = (b.from.match(/[A-Za-z0-9가-힣]/)?.[0] ?? "?").toUpperCase();
-  const content = h("div", "mc", head ? h("div", "mh", h("b", "", who), to ? h("span", "subto", `→ ${to}`) : null, !b.ask && b.type && b.type !== "hc" ? h("span", "subto", b.type) : null, h("time", "", hm(b.at))) : null);
-  const body = b.body || "(내용 없음)", node = md(body);
-  node.classList.add("subbub");
-  content.append(foldable(node, body, () => openReader({ label: `${who}${to ? ` → ${to}` : ""}`, at: b.at, title: "", body })));
+  const content = h("div", "mc", head ? h("div", "mh", h("b", "", who), to ? h("span", "subto", `→ ${to}`) : null, h("time", "", hm(b.at))) : null);
+  if (b.title) content.append(subAsk(b, `${who}${to ? ` → ${to}` : ""}`)); // #482: the Korean task name, the whole (often English) prompt under 지시문 보기
+  else {
+    const body = b.body || "(내용 없음)", node = md(body);
+    node.classList.add("subbub");
+    content.append(foldable(node, body, () => openReader({ label: `${who}${to ? ` → ${to}` : ""}`, at: b.at, title: "", body })));
+  }
   const chips = agentChips(b.rx, worker);
   if (chips) content.append(chips);
   return h("div", `msg sub${head ? "" : " cont"}`, head ? av : h("span", "gut"), content);
+}
+function subAsk(b, label) {
+  const box = h("div", "subbub subask", h("div", "", b.title));
+  if (!b.body) return box;
+  const btn = h("button", "subtoggle", "지시문 보기");
+  let shown = null;
+  btn.onclick = () => {
+    if (shown) { shown.remove(); shown = null; btn.textContent = "지시문 보기"; return; }
+    shown = foldable(md(b.body), b.body, () => openReader({ label, at: b.at, title: b.title, body: b.body }));
+    shown.classList.add("subprompt");
+    box.append(shown);
+    btn.textContent = "지시문 접기";
+  };
+  box.append(btn);
+  return box;
 }
 // Run folds (the desk's #171): 2+ older notices of a leader in a row become one "▸ 작업 N개 · 중간 메시지 M개" line; a tap opens them in place.
 const FOLDS = new Set();

@@ -144,7 +144,7 @@ function run(env = process.env, payload = readPayload(), I = null, get = termina
   // #482: a 완료 / 리뷰 반영 report answers what the worker was reading (its 👀 become ✅); a turn that merged a PR gets 🎉 on that worker's report.
   if (rep && (rep.kind === "done" || rep.kind === "other")) { try { require("./subchat.cjs").ackLines(I.inboxDir(), rep.name, { now, terminal: rep.terminal }); } catch {} }
   const tpc = typeof payload?.transcript_path === "string" && (!payload.agent_kind || payload.agent_kind === "claude") ? payload.transcript_path : "";
-  if (po && line.kind === "say" && tpc) celebrateMerges(I, po, tpc, now);
+  if (po && payload?.hook_event_name === "Stop" && tpc) celebrateMerges(I, po, tpc, now); // also a turn that ended with a lone emoji (a react line)
   // Which transcript this PO's session writes, so the desk can sum its cost (after a /clear the next prompt records the new session).
   // #90: a solo room records it too, under its terminal id (the usage line of the room reads it back).
   if (po || solo) { try { I.writePoSession(I.inboxDir(), po || id, payload, now); } catch {} }
@@ -168,19 +168,20 @@ function workerStarted(t, id, line, I, get, now) {
 }
 
 // #482: a later prompt of a worker that its coordinator sent (`<hc from="<address> <name>">`) is the coordinator's bubble in the worker's thread. The sender is the
-// worker's parent terminal, or (after a /coordinator resume) a terminal that is the hub of the same id.
+// worker's parent terminal, or (after a /coordinator resume) a terminal that is the hub of the same id; a parent that is gone is known by the hub id its record started under.
 function workerHeard(t, id, line, I, get, now) {
   try {
     if (line.kind !== "me") return null;
     const from = C.hcFrom(line.text);
     if (!from || !from.terminal || from.terminal === (t.address || id)) return null;
-    const hub = I.poId(get(t.parent));
+    const S = require("./subchat.cjs");
+    const parent = get(t.parent), hub = parent ? I.poId(parent) : S.recordHub(I.inboxDir(), t.name);
     if (!hub) return null;
-    if (from.terminal !== t.parent) {
+    if (from.terminal !== t.parent || !parent) {
       const s = get(from.terminal);
       if (!s || I.isAgentName(s.name) || s.parent || I.poId(s) !== hub) return null;
     }
-    return require("./subchat.cjs").heard(I.inboxDir(), { name: t.name, terminal: t.address || id }, I.unwrapTags(line.text), { now });
+    return S.heard(I.inboxDir(), { name: t.name, terminal: t.address || id }, I.unwrapTags(line.text), { now });
   } catch { return null; }
 }
 

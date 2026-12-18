@@ -849,27 +849,42 @@ export function pastChannels(past, channels) {
 export const SUB_REC_KINDS = new Set(["sub", "subfill", "subrx"]);
 // #482: also the worker's progress notes (type "note") and the coordinator's messages (type "hc"); a reaction's `on` picks the ref's first bubble ("ask")
 // or its second ("reply"); "report" reactions are reportRx's.
+// The opener of a ref is the worker's or the 코디네이터's line, the reply is the subagent's (decided by the sender, so a backlog cut cannot swap them).
+// The desk's subchat.cjs askView / parseSubs: keep them in step.
+const ASK_PREFIX = /^\s*(리뷰|검토|조사|테스트|구현|설계|문서)\s*[:：]\s*/;
+const PREFIX_ROLE = { 리뷰: "리뷰어", 검토: "리뷰어", 조사: "조사", 테스트: "테스트", 구현: "구현", 설계: "설계", 문서: "문서" };
+export function askView(text, desc) {
+  let d = String(desc ?? "").trim(), prompt = String(text ?? "");
+  if (!d) { const m = /^\*\*([^*\n]+)\*\*(?:\n|$)/.exec(prompt); if (m) { d = m[1].trim(); prompt = prompt.slice(m[0].length); } }
+  const first = prompt.split("\n").map((l) => l.trim()).find(Boolean) ?? "";
+  const title = d ? d.replace(ASK_PREFIX, "").trim() || d : [...first].length > 80 ? `${[...first].slice(0, 79).join("")}…` : first;
+  return { title, text: prompt.trim(), role: PREFIX_ROLE[ASK_PREFIX.exec(d)?.[1]] ?? "" };
+}
 export function subBubbles(recs, worker = "") {
-  const subs = [], fills = new Map(), rxs = [], opened = new Set();
+  const subs = [], fills = new Map(), rxs = [];
   for (const r of recs ?? []) {
     if (!r || typeof r.ref !== "string" || !r.ref) continue;
     if (r.kind === "sub" && typeof r.from === "string" && r.from) {
-      const first = !opened.has(r.ref);
-      opened.add(r.ref);
-      subs.push({ key: `sub|${worker}|${r.ref}|${r.from}`, ref: r.ref, at: Number(r.at) || 0, from: r.from, to: String(r.to ?? ""), type: String(r.type ?? ""), body: String(r.body ?? ""), ask: r.ask === true || r.from === worker, first, rx: [] });
-    } else if (r.kind === "subfill" && typeof r.body === "string") fills.set(r.ref, r.body);
-    else if (r.kind === "subrx" && (r.op === "add" || r.op === "clear") && r.emoji) rxs.push(r);
+      const ask = r.ask === true || r.from === worker;
+      subs.push({ key: `sub|${worker}|${r.ref}|${r.from}`, ref: r.ref, at: Number(r.at) || 0, from: r.from, to: String(r.to ?? ""), type: String(r.type ?? ""), body: String(r.body ?? ""), desc: String(r.desc ?? ""), ask, first: ask || r.from === "코디네이터", rx: [] });
+    } else if (r.kind === "subfill") {
+      const f = fills.get(r.ref) ?? {};
+      if (typeof r.body === "string" && r.body) f.body = r.body;
+      if (typeof r.desc === "string" && r.desc) { f.desc = r.desc; f.to = String(r.to ?? ""); }
+      fills.set(r.ref, f);
+    } else if (r.kind === "subrx" && (r.op === "add" || r.op === "clear") && r.emoji) rxs.push(r);
   }
   const seen = new Set(), out = [];
   for (const s of subs) {
     if (seen.has(s.key)) continue;
     seen.add(s.key);
     if (s.first) {
-      const f = fills.get(s.ref);
-      if (f && [...f].length > [...s.body].length) s.body = f;
+      const f = fills.get(s.ref) ?? {};
+      if (f.body && [...f.body].length > [...s.body].length) s.body = f.body;
+      if (s.type !== "note" && s.type !== "hc") { const v = askView(s.body, f.desc || s.desc); s.title = v.title; s.body = v.text; s.to = f.to || v.role || s.to; }
     }
     s.rx = rxApply(rxs.filter((r) => r.ref === s.ref && (r.on ?? "ask") === (s.first ? "ask" : "reply")));
-    delete s.first;
+    delete s.first; delete s.desc;
     out.push(s);
   }
   return out.sort((a, b) => a.at - b.at);

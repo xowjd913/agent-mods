@@ -156,6 +156,27 @@ test("phone #482: notes and coordinator bubbles, reactions on the reply, the age
   assert.match(APP, /to = b\.type === "note" \? "" :/);
 });
 
+test("phone #482: an ask shows its Korean task name (late subfill too) and folds the English prompt; the bridge keeps desc", async () => {
+  const { subBubbles, askView } = await chat();
+  const recs = [
+    { kind: "sub", ref: "a1", at: 1, from: "dev-7", to: "general-purpose", type: "general-purpose", body: "You are a read-only code reviewer.\nRead the diff.", ask: true },
+    { kind: "subfill", ref: "a1", at: 2, desc: "리뷰: #482 PR #483", to: "리뷰어" },
+    { kind: "sub", ref: "a1", at: 3, from: "리뷰어", to: "dev-7", body: "지적 없음" },
+    { kind: "sub", ref: "a2", at: 4, from: "dev-7", to: "Explore", body: "Find the log files.", ask: true },
+  ];
+  const b = subBubbles(recs.slice(1), "dev-7");
+  assert.equal(b[0].from, "리뷰어", "a cut backlog (no ask line) keeps the answer an answer");
+  const all = subBubbles(recs, "dev-7");
+  assert.deepEqual(all.map((x) => [x.title ?? "", x.to]), [["#482 PR #483", "리뷰어"], ["", "dev-7"], ["Find the log files.", "Explore"]]);
+  assert.equal(all[0].body, "You are a read-only code reviewer.\nRead the diff.");
+  assert.deepEqual(askView("**조사: 로그**\nFind.", ""), { title: "로그", text: "Find.", role: "조사" });
+  const f = { agent: "dev-7", file: "agent" };
+  const line = (o) => JSON.stringify({ v: 1, leader: "dev-7", ...o });
+  assert.deepEqual(bridge.toRecord(f, line({ ts: "2026-01-01T09:07:00Z", kind: "subfill", ref: "a1", desc: "리뷰: #482", to: "리뷰어" })).rec, { ts: "2026-01-01T09:07:00Z", kind: "subfill", ref: "a1", desc: "리뷰: #482", to: "리뷰어" });
+  assert.match(APP, /if \(b\.title\) content\.append\(subAsk\(b,/);
+  assert.match(APP, /"지시문 보기"/);
+});
+
 test("phone: kind badge, worker counts, usage cards and the agent CLI requests", async () => {
   const { kindBadge, kindCounts, cleanAgentUsage, roleSummary, acctState } = await chat();
   assert.equal(kindBadge("claude", "Opus 5.5 · medium"), "Claude Opus 5.5");

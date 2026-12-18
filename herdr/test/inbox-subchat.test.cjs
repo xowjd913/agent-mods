@@ -34,18 +34,18 @@ test("linesFor: start = the worker's ask + 👀 by the subagent; stop = 👀 cle
   const rec = { type: "general-purpose", desc: "PR 리뷰" };
   const start = S.linesFor({ hook_event_name: "SubagentStart", agent_id: "a1" }, W, rec, { now: T0, prompt: "변경을 리뷰해 줘" });
   assert.deepEqual(start.map((l) => [l.kind, l.from ?? l.by, l.to ?? l.emoji, l.op ?? ""]), [["sub", "dev-7-login", "리뷰어", ""], ["subrx", "리뷰어", "👀", "add"]]);
-  assert.equal(start[0].text, "**PR 리뷰**\n변경을 리뷰해 줘");
+  assert.deepEqual([start[0].desc, start[0].text], ["PR 리뷰", "변경을 리뷰해 줘"], "#482: the task name apart from the prompt");
   assert.equal(start[0].ts, new Date(T0).toISOString(), "millisecond time: two subagents of one second stay two bubbles");
   const stop = S.linesFor({ hook_event_name: "SubagentStop", agent_id: "a1", last_assistant_message: "지적 1건: null 검사 빠짐" }, W, rec, { now: T0 + 5000 });
-  assert.deepEqual(stop.map((l) => [l.kind, l.emoji ?? l.from, l.op ?? l.to, l.on ?? ""]), [["subrx", "👀", "clear", "ask"], ["subrx", "🔧", "add", "ask"], ["sub", "리뷰어", "dev-7-login", ""], ["subrx", "👀", "add", "reply"]],
+  assert.deepEqual(stop.map((l) => [l.kind, l.emoji ?? l.from ?? l.desc, l.op ?? l.to, l.on ?? l.by ?? ""]), [["subfill", "PR 리뷰", "리뷰어", ""], ["subrx", "👀", "clear", "ask"], ["subrx", "👀", "clear", "ask"], ["subrx", "🔧", "add", "ask"], ["sub", "리뷰어", "dev-7-login", ""], ["subrx", "👀", "add", "reply"]],
     "#482: a reviewer with findings reacts 🔧 and the worker starts reading the answer (👀 by the worker)");
-  assert.equal(stop[3].by, "dev-7-login");
+  assert.deepEqual([stop[1].by, stop[2].by, stop[5].by], ["general-purpose", "리뷰어", "dev-7-login"], "#482: a 👀 the start left under the bare type is cleared too");
   const other = S.linesFor({ hook_event_name: "SubagentStop", agent_id: "a1", last_assistant_message: "파일 3개" }, W, { type: "Explore", desc: "" }, { now: T0 });
   assert.deepEqual(other.map((l) => l.emoji ?? l.from), ["👀", "✅", "조사"], "other roles keep ✅ and no worker reaction");
   const ack = S.linesFor({ hook_event_name: "SubagentStop", agent_id: "a1", last_assistant_message: "문제 없음" }, W, rec, { now: T0 + 5000 });
-  assert.deepEqual(ack.map((l) => l.emoji), ["👀", "👍"], "a 'no problem' answer is a 👍 on the ask, no bubble");
+  assert.deepEqual(ack.filter((l) => l.kind === "subrx").map((l) => l.emoji), ["👀", "👀", "👍"], "a 'no problem' answer is a 👍 on the ask, no bubble");
   const none = S.linesFor({ hook_event_name: "SubagentStop", agent_id: "a1", last_assistant_message: "" }, W, rec, { now: T0 + 5000 });
-  assert.deepEqual(none.map((l) => l.emoji), ["👀", "⚠️"]);
+  assert.deepEqual(none.filter((l) => l.kind === "subrx").map((l) => l.emoji), ["👀", "👀", "⚠️"]);
   assert.deepEqual(S.linesFor({ hook_event_name: "SubagentStart", agent_id: "../x" }, W, rec), []);
   assert.deepEqual(S.linesFor({ hook_event_name: "Stop", agent_id: "a1" }, W, rec), []);
 });
@@ -66,7 +66,7 @@ test("record + parseSubs: the ask gets its late prompt (subfill) and its reactio
   const subs = S.parseSubs(fs.readFileSync(file, "utf8"), "dev-7-login");
   assert.equal(subs.length, 2);
   assert.equal(subs[0].ask, true);
-  assert.equal(subs[0].text, "**PR 리뷰**\nfeature/7 브랜치 diff를 리뷰");
+  assert.deepEqual([subs[0].title, subs[0].text], ["PR 리뷰", "feature/7 브랜치 diff를 리뷰"]);
   assert.deepEqual(subs[0].rx, [{ emoji: "🔧", by: "리뷰어" }], "👀 was cleared when it finished");
   assert.deepEqual([subs[1].from, subs[1].to, subs[1].ask, subs[1].text], ["리뷰어", "dev-7-login", false, "지적 1건: null 검사"]);
   assert.deepEqual(subs[1].rx, [{ emoji: "👀", by: "dev-7-login" }], "#482: the reply carries the worker's own reaction");
@@ -208,7 +208,7 @@ test("po-hook: a coordinator's '리뷰: #<issue>' subagent writes its ask, answe
     assert.equal(subs.length, 1, "a 'no problem' answer is a reaction, not a bubble");
     assert.equal(subs[0].from, "코디네이터", "#482: the coordinator's subagent is asked by the coordinator");
     assert.equal(subs[0].to, "리뷰어");
-    assert.equal(subs[0].text, "**리뷰: #474 PR #480 말풍선**\nPR #480 diff를 리뷰");
+    assert.deepEqual([subs[0].title, subs[0].text], ["#474 PR #480 말풍선", "PR #480 diff를 리뷰"], "#482: the role prefix goes to the addressee");
     assert.deepEqual(subs[0].rx, [{ emoji: "👍", by: "리뷰어" }]);
     const tr2 = meta("a2", "리뷰: #474 2라운드");
     HOOK.run(env, { hook_event_name: "SubagentStart", agent_id: "a2", agent_type: "general-purpose", transcript_path: tr2 }, I, hub, T0 + 2000);
