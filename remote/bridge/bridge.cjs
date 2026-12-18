@@ -1662,15 +1662,16 @@ function phoneThreads(chId, args) {
   const m = phoneRoom(chId, args);
   if (!m.ok) return m;
   const { live = {}, steps = new Map(), now = Date.now() } = args, { room, raw, roots } = m, D = desk(), terms = hubLabeled(args.terms ?? [], args.hubs, args.names);
-  const working = new Set(), err = new Map(); // like the desk's liveOf: a working terminal or team, and an agent's error line
+  const working = new Set(), err = new Map(), alive = new Set(); // like the desk's liveOf: a working terminal or team, an agent's error line, an open worker
   for (const t of terms) {
     const name = D.poId(t) === room ? "po" : t.name;
     if (!name) continue;
     if (String(t?.status ?? "").toLowerCase() === "working" || live[name === "po" ? `po:${room}` : name]?.crew === "working") working.add(name);
+    if (D.termAlive(t)) alive.add(name);
     const line = D.agentError(steps.get(t.address)?.m ?? "");
     if (line) err.set(name, line);
   }
-  const list = D.threadList(roots, { working, err }, "", now);
+  const list = D.threadList(roots, { working, err, alive }, "", now);
   const row = (r) => ({ key: r.key, kind: r.kind, lead: r.lead, workers: r.workers.slice(0, 8), status: r.status, title: String(r.title ?? "").slice(0, 200), task: String(r.task ?? "").slice(0, 120),
     summary: String(r.summary ?? "").slice(0, 200), ms: r.ms, unread: r.unread });
   const out = { ok: true, open: list.open.slice(0, THREAD_ROWS).map(row), idle: list.idle.slice(0, THREAD_ROWS).map(row), done: list.done.slice(0, THREAD_ROWS).map(row),

@@ -25,14 +25,14 @@ const asCoordinator = (fn) => {
 };
 const channels = [{ id: "main", po: "main", name: "main" }];
 
-test("phone thread list: working → 진행 중, 쉰 지 오래 → 유휴, 완료 → 해결됨, with the desk's counts and the lines of each thread", () => asCoordinator(() => {
+test("phone thread list: working → 진행 중, 쉰 지 오래 → 유휴, 완료(터미널 닫힘) → 해결됨, with the desk's counts and the lines of each thread", () => asCoordinator(() => {
   const now = T0 + 60 * MIN;
   const d = fixture({
     "dev-a": rep("dev-a", T0, "start", { title: "[dev-a] 시작", body: "- 작업: 로그인" }) + rep("dev-a", T0 + MIN, "auto"),
     "dev-b": rep("dev-b", T0, "start") + rep("dev-b", T0 + MIN, "auto"),
-    "dev-c": rep("dev-c", T0, "start") + rep("dev-c", T0 + 2 * MIN, "done", { title: "[dev-c] 완료" }),
+    "dev-c": rep("dev-c", T0, "start", { po: "main" }) + rep("dev-c", T0 + 2 * MIN, "done", { title: "[dev-c] 완료", po: "main" }),
   });
-  const terms = [hub, term("dev-a", "working"), term("dev-b", "idle"), term("dev-c", "idle")];
+  const terms = [hub, term("dev-a", "working"), term("dev-b", "idle")];
   const r = bridge.phoneThreads("main", { data: desk.collect(d), terms, channels, now });
   assert.equal(r.ok, true);
   assert.deepEqual(r.open.map((x) => x.lead), ["dev-a"]);
@@ -179,7 +179,7 @@ test("#475 the desk (main.js) keeps the same msgStatus and threadList as inbox.c
   for (const name of ["msgStatus", "threadList"]) assert.equal(fn(src("main.js"), name), fn(src("inbox.cjs"), name), name);
 });
 
-test("#475 review: a 완료 report wins over a working terminal; a finished worker is 해결됨; the worker's own error line does not stick to its thread", () => asCoordinator(() => {
+test("#475 review: a 완료 report wins over a working terminal; a finished worker is not 진행 중 (#478: 유휴 while its terminal is open); the worker's own error line does not stick to its thread", () => asCoordinator(() => {
   const now = T0 + 5 * MIN;
   const data = desk.collect(fixture({
     "dev-a": rep("dev-a", T0, "start"),
@@ -189,7 +189,8 @@ test("#475 review: a 완료 report wins over a working terminal; a finished work
   const terms = [hub, term("dev-a", "working"), term("dev-b", "working"), term("dev-c", "idle")];
   const r = bridge.phoneThreads("main", { data, terms, channels, now });
   assert.deepEqual(r.open.map((x) => [x.lead, x.status]), [["dev-a", "work"]]);
-  assert.deepEqual(r.done.map((x) => [x.lead, x.status]).sort(), [["dev-b", "done"], ["dev-c", "done"]]);
+  assert.deepEqual(r.idle.map((x) => [x.lead, x.status]).sort(), [["dev-b", "done"], ["dev-c", "done"]]);
+  assert.deepEqual(r.done, []);
   const roots = bridge.phoneRoom("main", { data, terms, channels, now }).roots;
   const b = roots.find((t) => t.key === "lead:dev-b");
   assert.equal(desk.msgStatus(b, { working: new Set(["dev-b"]), err: new Map([["dev-b", "API Error"]]) }), "done");
@@ -206,3 +207,30 @@ test("#475 review: only a channel's coordinator is left out; a worker that repor
   assert.deepEqual([...r.open, ...r.idle, ...r.done].map((x) => x.lead), ["helper-1"]);
   assert.deepEqual(["po-ch-other", "coord-other-repo", "coord-other-repo-2", "coord-ch-80fwk3qnf", "helper-1", "dev-1"].map(desk.isHubName), [true, true, true, true, false, false]);
 }));
+
+test("#478 a finished worker whose terminal is open is 유휴 with its ✅ 완료 status; closed or its agent gone, 해결됨; the desk's threadList gives the same groups", () => asCoordinator(() => {
+  const now = T0 + 5 * MIN;
+  const done = (n) => rep(n, T0, "start", { po: "main" }) + rep(n, T0 + MIN, "done", { title: `[${n}] 완료`, po: "main" }); // a closed worker keeps its channel by its reports' po
+  const data = desk.collect(fixture({ "dev-a": done("dev-a"), "dev-b": done("dev-b"), "dev-c": done("dev-c"), "dev-d": done("dev-d"), "dev-e": rep("dev-e", T0, "start") }));
+  const terms = [hub, { ...term("dev-a", "done"), state: "live" }, term("dev-b", "idle"), { ...term("dev-d", ""), state: "live" }, term("dev-e", "working")];
+  const r = bridge.phoneThreads("main", { data, terms, channels, now });
+  assert.deepEqual(r.open.map((x) => [x.lead, x.status]), [["dev-e", "work"]]);
+  assert.deepEqual(r.idle.map((x) => [x.lead, x.status]).sort(), [["dev-a", "done"], ["dev-b", "done"]]);
+  assert.deepEqual(r.done.map((x) => [x.lead, x.status]).sort(), [["dev-c", "done"], ["dev-d", "done"]], "no terminal, or a shell with no agent left");
+  assert.deepEqual(r.counts, { open: 1, idle: 2, done: 2 });
+  const roots = bridge.phoneRoom("main", { data, terms, channels, now }).roots;
+  const alive = new Set(terms.filter(desk.termAlive).map((t) => t.name)), working = new Set(["dev-e"]);
+  const list = desk.threadList(roots, { working, err: new Map(), alive }, "", now);
+  const leads = (k) => list[k].map((x) => x.lead).sort();
+  assert.deepEqual([leads("open"), leads("idle"), leads("done")], [r.open.map((x) => x.lead), r.idle.map((x) => x.lead).sort(), r.done.map((x) => x.lead).sort()]);
+  const after = bridge.phoneThreads("main", { data, terms: terms.filter((t) => t.name !== "dev-a"), channels, now });
+  assert.deepEqual(after.done.map((x) => x.lead).sort(), ["dev-a", "dev-c", "dev-d"], "once its terminal closes, the thread goes to 해결됨");
+}));
+
+test("#478 the desk (main.js) keeps the same termAlive and threadGroup as inbox.cjs, and its liveOf passes alive", () => {
+  const src = (f) => fs.readFileSync(path.join(__dirname, "../../herdr/mods/inbox", f), "utf8");
+  const arrow = (s, name) => { const i = s.indexOf(`const ${name} = `); return i < 0 ? "" : s.slice(i, s.indexOf(name === "termAlive" ? "\n" : "\n};\n", i)); };
+  for (const name of ["termAlive", "threadGroup"]) { const a = arrow(src("main.js"), name); assert.ok(a.length > 20, name); assert.equal(a, arrow(src("inbox.cjs"), name), name); }
+  assert.match(src("main.js"), /if \(termAlive\(t\)\) alive\.add\(name\);/);
+  assert.match(src("main.js"), /return \{ working, err, alive \};/);
+});

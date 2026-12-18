@@ -53,3 +53,29 @@ test("결정·확인 대기와 오류 스레드는 유휴로 보내지 않는다
   assert.equal(I.threadGroup(row("done"), live, 99 * 60 * MIN), "done");
   assert.equal(I.threadGroup(row(""), live, 99 * 60 * MIN), "done");
 });
+
+test("#478 완료한 워커의 터미널이 살아 있으면 유휴(완료 표시 유지), 닫히면 해결됨", () => asCoordinator(() => {
+  const list = [me(10, "시작"), rep("dev-a", 20, "start"), rep("dev-a", 30, "done"), rep("dev-b", 22, "start"), rep("dev-b", 31, "done")];
+  assert.deepEqual(split(list, { working: new Set(), alive: new Set(["dev-a"]) }, 40), { open: [], idle: ["dev-a"], done: ["dev-b"] });
+  assert.deepEqual(split(list, { working: new Set() }, 40), { open: [], idle: [], done: ["dev-a", "dev-b"] }, "alive unknown: as before");
+  const rows = I.threadList(I.msgThreads(list), { alive: new Set(["dev-a"]) }, "", 40);
+  assert.deepEqual(rows.idle.map((r) => [r.lead, r.status, r.by]), [["dev-a", "done", "dev-a"]]);
+}));
+
+test("#478 threadGroup: 완료는 보고한 워커(by, 없으면 lead)가 살아 있을 때만 유휴; 다른 워커가 살아 있는 것은 상관없음", () => {
+  const row = { status: "done", lead: "dev-a", workers: ["dev-a", "dev-b"], ms: 1 };
+  assert.equal(I.threadGroup(row, { alive: new Set(["dev-a"]) }, 99 * 60 * MIN), "idle");
+  assert.equal(I.threadGroup(row, { alive: new Set(["dev-b"]) }, 99 * 60 * MIN), "done");
+  assert.equal(I.threadGroup({ ...row, by: "dev-b" }, { alive: new Set(["dev-b"]) }, 99 * 60 * MIN), "idle");
+  assert.equal(I.threadGroup(row, { alive: new Set() }, 99 * 60 * MIN), "done");
+  assert.equal(I.threadGroup({ ...row, status: "" }, { alive: new Set(["dev-a"]) }, 99 * 60 * MIN), "done");
+});
+
+test("#478 termAlive: 에이전트 상태가 있는 열린 터미널만 산 것으로 본다", () => {
+  for (const status of ["idle", "done", "working", "blocked"]) assert.equal(I.termAlive({ name: "dev-a", status }), true, status);
+  assert.equal(I.termAlive({ name: "dev-a", status: "done", state: "live" }), true);
+  assert.equal(I.termAlive({ name: "dev-a", status: "" }), false);
+  assert.equal(I.termAlive({ name: "dev-a" }), false);
+  assert.equal(I.termAlive({ name: "dev-a", status: "done", state: "exited" }), false);
+  assert.equal(I.termAlive(null), false);
+});
