@@ -32,6 +32,11 @@ export function agKind(t) {
   }
   return "";
 }
+// Whether a terminal belongs in the running list: a program the table marks as an agent, a reporting program, or a seat (coordinator / leader)
+// with an AI in the foreground. A seat left at a bare shell (the AI quit, or the server reopened a kept terminal as a shell) is not running.
+export function agRunning(t, seat = false) {
+  return t?.program?.agent === true || Boolean(t?.report) || (Boolean(seat) && agKind(t) !== "");
+}
 // The badge text of a row: "Claude Opus 5.5" / "Codex gpt-5.5" / "Agy"; the model badge's effort ("Opus 5.5 · medium") is dropped. "" without a kind.
 export function agBadge(kind, model) {
   const label = AG_KIND_LABEL[kind];

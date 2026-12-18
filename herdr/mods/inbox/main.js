@@ -21,7 +21,7 @@ import { View, div, svg, image } from "gpui-kit";
 import { v_flex, h_flex, InputState, Input, TextareaState, Textarea, TextView, ScrollHandle, Scrollbar } from "gpui-base";
 import { newSpaceArgs, reopenSpaceArgs, withAccount, PICK_FOLDER } from "./newspace.js";
 import { spaceRows, spaceGroups, spaceMove, spaceDropSide, anySpace, spaceBadge, gitTail, parseAheadBehind, spaceColor, spaceStatus, SP_GIT_MS, AHEAD_BEHIND, spaceFolder, spaceBusy, spaceFolderPlan, spaceMade } from "./spacelist.js";
-import { agentRows, hubChannelName, agentGroups, agentSplit, agStamps, agAge, AG_STATUS_LABEL, AG_KIND_FULL, agKind, agBadge } from "./agenttree.js";
+import { agentRows, hubChannelName, agentGroups, agentSplit, agStamps, agAge, AG_STATUS_LABEL, AG_KIND_FULL, agKind, agBadge, agRunning } from "./agenttree.js";
 import { SpotifyCard, spotifyStyle } from "./spotifycard.js";
 import { settings, theme, exec, appHome, checking, window, run, hc, layout, terminals, panes, focused, setBadge, shared, layouts, setShared, props, openOverlay, closeOverlay, watchFolder, pickFiles, home, readTextFile, spaces, agents, machines } from "herdr";
 
@@ -9668,7 +9668,7 @@ export default class Inbox extends View {
     const memo = namesMemo(), channels = cleanChannels(this.data?.channels);
     return agentRows(terms, sp, {
       agents: ag, panes: pn, stamps: this.agStampM, now,
-      isAgent: (t) => t?.program?.agent === true || Boolean(t?.report) || isHubTerm(t) || isAgentTerm(t) || isAgentName(t?.name),
+      isAgent: (t) => agRunning(t, isHubTerm(t) || isAgentTerm(t) || isAgentName(t?.name)),
       isHub: (t) => isHubTerm(t),
       hubName: (t) => hubChannelName(channels, poId(t), t?.labels?.channel),
       label: (t) => (isHubTerm(t) ? hubWord() : isAgentName(t?.name) || isAgentTerm(t) ? leaderName(t?.name, t, memo) : liveName(t) || String(t?.name ?? "") || String(t?.program?.name ?? "")),
