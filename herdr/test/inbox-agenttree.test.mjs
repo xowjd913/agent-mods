@@ -2,7 +2,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import fs from "node:fs";
-import { agentRows, hubChannelName, agentGroups, agentSplit, agStatus, agAge, agStamps, AG_STATUS_LABEL, agKind, agBadge } from "../mods/inbox/agenttree.js";
+import { agentRows, hubChannelName, agentGroups, agentSplit, agStatus, agAge, agStamps, AG_STATUS_LABEL, agKind, agBadge, agRunning } from "../mods/inbox/agenttree.js";
 
 const SP = [
   { id: "s2", index: 2, name: "beta", machine: null, tabs: [{ id: "tb2" }] },
@@ -184,4 +184,20 @@ test("AI kind badge: agKind reads hc's agent value, the program name and the for
   const terms = [{ address: "t1", name: "w-a", status: "working", state: "live", labels: { "herdr.space": "s1" }, agent: "codex", program: { agent: true } }];
   const rows = agentRows(terms, [{ id: "s1", name: "S", index: 0 }], { kind: agKind, model: () => "gpt-5.5", subs: () => [{ id: "a", label: "sub", started: 1 }] });
   assert.deepEqual(rows.map((r) => [r.kind, r.model]), [["codex", "gpt-5.5"], ["codex", ""]]);
+});
+
+test("agRunning: a coordinator or leader seat counts only while an AI is in the foreground; a bare shell is not running", () => {
+  const shell = { agent: "zsh", foreground: { name: "zsh", argv: ["/bin/zsh", "-l"] }, labels: { role: "coordinator" } };
+  const claude = { agent: "claude-code", foreground: { name: "claude.exe", argv: ["claude", "--model", "x"] }, labels: { role: "coordinator" } };
+  assert.equal(agRunning(shell, true), false);
+  assert.equal(agRunning(claude, true), true);
+  assert.equal(agRunning({ ...shell, foreground: { name: "node", argv: ["node", "codex"] } }, true), true);
+  assert.equal(agRunning(claude, false), false);
+  assert.equal(agRunning({ program: { agent: true } }, false), true);
+  assert.equal(agRunning({ report: { kind: "done" } }, false), true);
+  const rows = agentRows([
+    { address: "h1", state: "live", name: "po-ch-1", ...shell, labels: { role: "coordinator", "herdr.space": "s1" } },
+    { address: "h2", state: "live", ...claude, labels: { role: "coordinator", "herdr.space": "s1" } },
+  ], SP, { now: NOW, isAgent: (t) => agRunning(t, t.labels.role === "coordinator") });
+  assert.deepEqual(rows.map((r) => r.address), ["h2"]);
 });

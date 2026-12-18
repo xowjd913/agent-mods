@@ -1614,9 +1614,10 @@ test("#242 실행 중인 에이전트 section: grouped rows draw on the single-u
     { id: SP, index: 1, name: "herdr-mods", folder: "/repo/herdr-mods", machine: null, branch: "main", active: true, status: null, tabs: [{ id: "tab-h" }] },
   ];
   const terms = [
-    ...WAITING,
+    ...WAITING.map((t) => ({ ...t, agent: "claude-code" })),
     { name: "dev", address: "t9", parent: "t1kn", title: "개발", labels: {}, status: "working", program: { agent: true } }, // a paneless child of the leader
-    { name: "lead-solo", address: "t5", title: "lead-solo", labels: { role: "leader", "herdr.space": "sp-other" }, status: "done" },
+    { name: "lead-solo", address: "t5", title: "lead-solo", agent: "codex", labels: { role: "leader", "herdr.space": "sp-other" }, status: "done" },
+    { name: "lead-quit", address: "t7", agent: "zsh", foreground: { name: "zsh", argv: ["/bin/zsh", "-l"] }, labels: { role: "leader", "herdr.space": "sp-other" }, status: "done" }, // its AI quit: a bare shell
     { name: "zsh", address: "t6", labels: {}, status: "idle", program: { agent: false, shell: true }, where: "other / shell" }, // not an agent
   ];
   host.panes = [{ pane: "p1", terminal: "1:po", tab: "tab-h" }, { pane: "p2", terminal: "t1kn", tab: "tab-h" }, { pane: "p3", terminal: "t5", tab: "tab-o" }];
