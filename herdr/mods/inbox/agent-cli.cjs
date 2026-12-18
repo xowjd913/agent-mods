@@ -1,7 +1,8 @@
 // Which agent CLI (Claude Code, Codex CLI, Antigravity CLI) the coordinator and the workers start with: <inbox dir>/agent-cli.json (docs/inbox-contract.md §16).
-//   {v: 1, coordinator: {program, model, effort, perm}, worker: {program, model, effort, perm}}   (0600, tmp + rename)
+//   {v: 1, coordinator: {program, model, effort, perm}, worker: {...}, channels?: {<channel id>: {coordinator?: {...}, worker?: {...}}}}   (0600, tmp + rename)
+// coordinator / worker are the defaults; a channel's role, when present, replaces the default role whole for that channel (absent = the default).
 // A missing file or key is today's behaviour: Claude, the coordinator on MEDIATOR_MODEL / MEDIATOR_EFFORT. The settings window and the desk cannot require a .cjs:
-//   node agent-cli.cjs get | set '<json patch>' | kinds | launch <coordinator|worker> ['<json opts>']   -> one JSON line, exit 0 (exit 2 for a wrong command line)
+//   node agent-cli.cjs get [--channel <id>] | set '<json patch>' | kinds | launch <coordinator|worker> ['<json opts>']   -> one JSON line, exit 0 (exit 2 for a wrong command line)
 "use strict";
 const fs = require("fs");
 const os = require("os");
@@ -19,6 +20,7 @@ const VERSION = 1;
 const ROLES = ["coordinator", "worker"];
 const FIELDS = ["program", "model", "effort", "perm"];
 const MEDIATOR_MODEL = "claude-sonnet-5-5", MEDIATOR_EFFORT = "medium"; // inbox.cjs MEDIATOR_MODEL / MEDIATOR_EFFORT (a test keeps them equal)
+const CHANNEL_RE = /^[A-Za-z0-9][A-Za-z0-9._:-]{0,80}$/; // a channel id (ch-xxxx) or a room's id (po-..., a room channel's id)
 const MODEL_RE = /^[A-Za-z0-9][A-Za-z0-9._:/\-[\]]{0,80}$/;
 // Antigravity takes display names with spaces and brackets ("Gemini 3.7 Flash (Low)"); the other CLIs keep the narrow rule.
 const modelOk = (k, m) => (k.id === "antigravity" ? K.AGY_MODEL_RE : MODEL_RE).test(m);
@@ -82,21 +84,58 @@ function effectiveRole(role, saved) {
   };
 }
 
-// -> {ok: true, file, exists, store: {v, coordinator, worker}, effective} | {ok: false, error, file}. Never throws, never writes.
-function read(dir = inboxDir()) {
+// The channels' own roles as saved: only valid ids, only roles that name a program; a channel left with none is dropped.
+function cleanChannels(raw) {
+  const out = {};
+  if (!isObj(raw)) return out;
+  for (const [id, v] of Object.entries(raw)) {
+    if (!CHANNEL_RE.test(id) || !isObj(v)) continue;
+    const c = {};
+    for (const role of ROLES) { const r = isObj(v[role]) ? cleanRole(v[role]) : null; if (r?.program) c[role] = r; }
+    if (Object.keys(c).length) out[id] = c;
+  }
+  return out;
+}
+// The channel id the store knows `id` by: the id itself, else the channel of channels.json whose room (po) is `id` (a coordinator knows its room id). "" = none.
+function channelKey(store, id, dir = inboxDir()) {
+  const want = str(id);
+  if (!want || !CHANNEL_RE.test(want)) return "";
+  if (store.channels?.[want]) return want;
+  try {
+    const j = JSON.parse(fs.readFileSync(path.join(dir, "channels.json"), "utf8"));
+    const list = Array.isArray(j) ? j : Array.isArray(j?.channels) ? j.channels : [];
+    const c = list.find((x) => isObj(x) && x.po === want && !x.deleted && typeof x.id === "string" && store.channels?.[x.id]);
+    if (c) return c.id;
+  } catch {}
+  return "";
+}
+// The saved role a channel starts `role` with: its own when set, else the default.
+const roleFor = (store, role, key) => store.channels?.[key]?.[role] ?? store[role];
+const effectiveOf = (store, key = "") => ({ coordinator: effectiveRole("coordinator", roleFor(store, "coordinator", key)), worker: effectiveRole("worker", roleFor(store, "worker", key)) });
+
+// -> {ok: true, file, exists, store: {v, coordinator, worker, channels}, effective, channels: {<id>: effective}} | {ok: false, error, file}. Never throws, never writes.
+// `channel` (optional) adds {channel: {id, key, own: {coordinator, worker} (null = the default), effective}}.
+function read(dir = inboxDir(), channel = "") {
   const file = fileOf(dir);
   let raw = {}, exists = false;
   try { raw = JSON.parse(fs.readFileSync(file, "utf8")); exists = true; } catch (e) {
     if (e?.code !== "ENOENT") return { ok: false, file, error: "에이전트 CLI 설정 파일(agent-cli.json)을 읽지 못했습니다. 파일을 확인하세요." };
   }
   if (!isObj(raw) || (raw.v !== undefined && raw.v !== VERSION)) return { ok: false, file, error: "에이전트 CLI 설정 파일(agent-cli.json)의 모양이 맞지 않습니다." };
-  const store = { v: VERSION, coordinator: cleanRole(raw.coordinator), worker: cleanRole(raw.worker) };
-  return { ok: true, file, exists, store, effective: { coordinator: effectiveRole("coordinator", store.coordinator), worker: effectiveRole("worker", store.worker) } };
+  const store = { v: VERSION, coordinator: cleanRole(raw.coordinator), worker: cleanRole(raw.worker), channels: cleanChannels(raw.channels) };
+  const out = { ok: true, file, exists, store, effective: effectiveOf(store), channels: Object.fromEntries(Object.keys(store.channels).map((id) => [id, effectiveOf(store, id)])) };
+  if (str(channel)) {
+    const key = channelKey(store, channel, dir);
+    const own = store.channels[key] ?? {};
+    out.channel = { id: str(channel), key, own: { coordinator: own.coordinator ?? null, worker: own.worker ?? null }, effective: effectiveOf(store, key) };
+  }
+  return out;
 }
-// The effective choice of one role; a broken file gives the defaults.
-function choice(role, dir = inboxDir()) {
-  const r = read(dir);
-  return r.ok ? r.effective[role] : effectiveRole(role, {});
+// The effective choice of one role, for `channel` when given (its own role, else the default); a broken file gives the defaults.
+function choice(role, dir = inboxDir(), channel = "") {
+  const r = read(dir, channel);
+  if (!r.ok) return effectiveRole(role, {});
+  return (r.channel?.effective ?? r.effective)[role];
 }
 
 function writeAtomic(file, data) {
@@ -111,20 +150,35 @@ function writeAtomic(file, data) {
     return false;
   }
 }
-// patch = {coordinator?: {...}, worker?: {...}}. -> read()'s answer plus saved: true | {ok: false, error}. A broken file is never overwritten.
+// patch = {channel?: id, coordinator?: {...} | null, worker?: {...} | null}. Without channel the defaults change (null is refused); with it that channel's roles:
+// null = back to the default, a patch over a channel with no role of its own starts from the default's values (so the saved role always names a program).
+// -> read()'s answer (with the channel) plus saved: true | {ok: false, error}. A broken file is never overwritten.
 function write(dir, patch) {
   if (!isObj(patch)) return { ok: false, error: "설정 값이 올바르지 않습니다" };
+  const ch = "channel" in patch ? str(patch.channel) : null;
+  if (ch !== null && !CHANNEL_RE.test(ch)) return { ok: false, error: "채널 id가 올바르지 않습니다" };
   const cur = read(dir);
   if (!cur.ok) return cur;
-  const next = { ...cur.store };
+  const next = { ...cur.store, channels: { ...cur.store.channels } };
+  const own = ch ? { ...(next.channels[ch] ?? {}) } : null;
   for (const role of ROLES) {
     if (!(role in patch)) continue;
-    const v = validateRole(patch[role], cur.store[role]);
-    if (v.error) return { ok: false, error: `${role === "coordinator" ? "코디네이터" : "스레드(워커)"}: ${v.error}` };
-    next[role] = v.value;
+    const name = role === "coordinator" ? "코디네이터" : "스레드(워커)";
+    if (patch[role] === null) {
+      if (!own) return { ok: false, error: `${name}: 기본값은 지울 수 없습니다` };
+      delete own[role];
+      continue;
+    }
+    const base = own ? own[role] ?? { ...cur.store[role], program: cur.effective[role].program } : cur.store[role];
+    const v = validateRole(patch[role], base);
+    if (v.error) return { ok: false, error: `${name}: ${v.error}` };
+    if (own) own[role] = { ...v.value, program: v.value.program || K.DEFAULT_ID };
+    else next[role] = v.value;
   }
+  if (own) { if (Object.keys(own).length) next.channels[ch] = own; else delete next.channels[ch]; }
+  if (!Object.keys(next.channels).length) delete next.channels;
   if (!writeAtomic(fileOf(dir), next)) return { ok: false, error: "에이전트 CLI 설정 파일을 쓰지 못했습니다. 폴더 권한을 확인하세요." };
-  return { ...read(dir), saved: true };
+  return { ...read(dir, ch ?? ""), saved: true };
 }
 
 // Codex models from ~/.codex/models_cache.json through the schedules mod's reader (the one parser), or [] when that mod is not installed.
@@ -150,12 +204,12 @@ function kinds(agy = K.agyModels) {
 }
 
 // What a desk needs to start `role`: the argv without the Remote Control flag (the desk adds it with the room's name), and the kind's lines.
-// opts = {remote?: name, accountDir?} -> {ok, role, kind, label, argv, line, remoteFlag, coordinatorLine, resumeLine, exitLine, caps}
+// opts = {remote?: name, accountDir?, channel?: id} -> {ok, role, kind, label, argv, line, remoteFlag, coordinatorLine, resumeLine, exitLine, caps}
 function launch(role, opts = {}, dir = inboxDir()) {
   if (!ROLES.includes(role)) return { ok: false, error: "역할은 coordinator 또는 worker입니다" };
-  const c = choice(role, dir);
-  const k = K.kindOf(c.program);
   const o = isObj(opts) ? opts : {};
+  const c = choice(role, dir, str(o.channel));
+  const k = K.kindOf(c.program);
   const accountDir = k.id === "claude" && str(o.accountDir) ? str(o.accountDir) : null;
   const remote = str(o.remote);
   const argv = K.launchArgv(k.id, { model: c.model, effort: c.effort, perm: c.perm });
@@ -167,11 +221,12 @@ function launch(role, opts = {}, dir = inboxDir()) {
   };
 }
 
-const USAGE = "usage: agent-cli.cjs get | set <json> | kinds | launch <coordinator|worker> [json]";
+const USAGE = "usage: agent-cli.cjs get [--channel <id>] | set <json> | kinds | launch <coordinator|worker> [json]";
 function runCommand(argv, dir = inboxDir()) {
   const [cmd, a, b] = argv;
   const parse = (t) => { try { return { value: JSON.parse(t) }; } catch { return { error: "입력 JSON을 읽지 못했습니다" }; } };
-  if (cmd === "get") return read(dir);
+  if (cmd === "get" && a === undefined) return read(dir);
+  if (cmd === "get" && a === "--channel" && typeof b === "string") return read(dir, b);
   if (cmd === "kinds") return kinds();
   if (cmd === "set" && typeof a === "string") { const p = parse(a); return p.error ? { ok: false, error: p.error } : write(dir, p.value); }
   if (cmd === "launch" && typeof a === "string") {
@@ -187,4 +242,4 @@ if (require.main === module) {
   process.stdout.write(`${JSON.stringify(out)}\n`);
 }
 
-module.exports = { FILE, ROLES, FIELDS, MEDIATOR_MODEL, MEDIATOR_EFFORT, inboxDir, cleanRole, validateRole, effectiveRole, read, choice, write, codexModels, kinds, launch, runCommand };
+module.exports = { FILE, ROLES, FIELDS, CHANNEL_RE, cleanChannels, MEDIATOR_MODEL, MEDIATOR_EFFORT, inboxDir, cleanRole, validateRole, effectiveRole, read, choice, write, codexModels, kinds, launch, runCommand };

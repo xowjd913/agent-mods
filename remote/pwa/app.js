@@ -10,7 +10,7 @@ import { pairSays, choicePressed, reactModel, workLabel, stepLine, subLine, unta
 import { initSched } from "./sched.js";
 
 // The build the phone runs: the same name as sw.js CACHE (a test keeps them equal), shown in the desktop sheet.
-const APP_VERSION = "herdr-remote-v75";
+const APP_VERSION = "herdr-remote-v76";
 
 // ---- small helpers ----------------------------------------------------------------------------------------------------------
 const $ = (id) => document.getElementById(id);
@@ -2063,7 +2063,8 @@ async function copyLink(btn) {
 
 // ---- 에이전트 CLI (#441): the settings window's agent CLI section and the Codex / Antigravity accounts, through the bridge ({t:"agents"}) ----------------
 // Which CLI, model, effort and permission the coordinator and the workers start with (agent-cli.json), the accounts and their login. The phone logs in with
-// the code (device) login only; a coordinator already running keeps its CLI until it is started again.
+// the code (device) login only; a coordinator already running keeps its CLI until it is started again. 적용 범위 picks the defaults or one channel's own choice
+// (agent-cli.json channels.<id>: a role there replaces the default for that channel; 기본값 따름 removes it).
 async function agentAsk(m, ms_ = 45000) {
   const id = randomId(6);
   try { return await request(A, { t: "agents", id, ...m }, "agents", id, ms_); } catch (e) { return { ok: false, msg: e.message }; }
@@ -2071,7 +2072,7 @@ async function agentAsk(m, ms_ = 45000) {
 function agentSheet() {
   const { sh } = sheet(), box = h("div", "agsheet");
   sh.append(h("div", "shead", h("b", "", "에이전트 CLI·계정")), box);
-  let data = null, note = null, poll = null;
+  let data = null, note = null, poll = null, scope = ""; // scope: "" = the defaults, else a channel id
   const bg = sh.parentElement, alive = () => bg.isConnected;
   const say = (text, bad = false) => { note = text ? { text, bad } : null; draw(); };
   const opt = (v, label, cur) => { const o = h("option", "", label); o.value = v; o.selected = v === cur; return o; };
@@ -2082,15 +2083,25 @@ function agentSheet() {
   };
   const save = async (role, patch) => {
     say("저장하는 중…");
-    const r = await agentAsk({ op: "set", patch: { [role]: patch } });
-    if (r.ok) { data.store = r.store; data.effective = r.effective; say(`${ROLE_LABEL[role]} 설정을 저장했습니다. 다음에 띄우는 ${role === "coordinator" ? "코디네이터" : "워커"}부터 씁니다.`); }
+    const r = await agentAsk({ op: "set", patch: { ...(scope ? { channel: scope } : {}), [role]: patch } });
+    if (r.ok) { data.store = r.store; data.effective = r.effective; data.chans = r.chans ?? {}; say(`${ROLE_LABEL[role]} 설정을 저장했습니다. 다음에 띄우는 ${role === "coordinator" ? "코디네이터" : "워커"}부터 씁니다.`); }
     else say(r.msg || "저장하지 못했습니다", true);
   };
+  const chans = () => (A.meta.channels ?? []).filter((c) => c && typeof c.id === "string" && !c.deleted);
+  const ownOf = (id) => data.store?.channels?.[id] ?? null;
+  const scopeBox = () => {
+    const opts = [["", "기본값 (모든 채널)"], ...chans().map((c) => [c.id, `# ${c.name ?? c.id}${ownOf(c.id) ? " · 따로 정함" : ""}`])];
+    if (scope && !opts.some(([v]) => v === scope)) scope = "";
+    return sel("적용 범위", scope, opts, (v) => { scope = v; note = null; draw(); });
+  };
   const roleBox = (role) => {
-    const st = data.store?.[role] ?? {}, eff = data.effective?.[role] ?? {}, kind = data.kinds.find((k) => k.id === (st.program || "claude")) ?? data.kinds[0];
+    const own = scope ? ownOf(scope)?.[role] ?? null : null, def = data.effective?.[role] ?? {};
+    const st = scope ? own ?? {} : data.store?.[role] ?? {}, eff = scope ? data.chans?.[scope]?.[role] ?? def : def;
+    const kind = data.kinds.find((k) => k.id === (st.program || "claude")) ?? data.kinds[0];
     const out = [h("div", "agrole", h("b", "", ROLE_LABEL[role]), h("span", "umut", roleSummary(eff)))];
-    out.push(...sel("프로그램", st.program || "", [["", "기본 (Claude)"], ...data.kinds.map((k) => [k.id, k.label])], (v) => save(role, { program: v })));
-    if (kind) {
+    if (scope) out.push(...sel("프로그램", own ? own.program : "~", [["~", `기본값 따름 (${KIND_FULL[def.program] ?? def.program ?? "Claude"})`], ...data.kinds.map((k) => [k.id, k.label])], (v) => save(role, v === "~" ? null : { program: v })));
+    else out.push(...sel("프로그램", st.program || "", [["", "기본 (Claude)"], ...data.kinds.map((k) => [k.id, k.label])], (v) => save(role, { program: v })));
+    if (kind && (!scope || own)) {
       const models = [...new Set([...(kind.models ?? []), ...(st.model ? [st.model] : [])])];
       const dflt = role === "coordinator" ? (eff.program === "claude" && !st.model ? eff.model : kind.defaultModel) : "";
       out.push(...sel("모델", st.model || "", [["", `기본${dflt ? ` (${dflt})` : ""}`], ...models.map((m) => [m, kind.modelNames?.[m] ? `${kind.modelNames[m]} (${m})` : m])], (v) => save(role, { model: v })));
@@ -2148,7 +2159,7 @@ function agentSheet() {
     if (!alive()) return;
     if (!data) { box.replaceChildren(h("p", "fnote", note?.text ?? "읽는 중…")); return; }
     box.replaceChildren(
-      ...(data.ok ? [...roleBox("coordinator"), ...roleBox("worker")] : [h("p", "fnote bad", data.msg || "설정을 읽지 못했습니다")]),
+      ...(data.ok ? [...scopeBox(), ...roleBox("coordinator"), ...roleBox("worker")] : [h("p", "fnote bad", data.msg || "설정을 읽지 못했습니다")]),
       h("p", "fnote", "지금 도는 코디네이터·워커는 그대로이고, 새로 띄울 때부터 바뀐 CLI를 씁니다. 원격 연결(Remote Control)은 Claude만 됩니다."),
       ...acctBox("codex"), ...acctBox("antigravity"),
       note ? h("p", `fnote${note.bad ? " bad" : ""}`, note.text) : null);

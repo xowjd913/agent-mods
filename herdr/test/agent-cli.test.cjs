@@ -120,3 +120,62 @@ test("명령줄: get | set | kinds | launch 는 JSON 한 줄, 잘못된 명령�
   assert.ok(Array.isArray(JSON.parse(run("kinds").stdout).kinds));
   assert.equal(run("nope").status, 2);
 });
+
+test("채널별: 채널의 역할이 있으면 그 채널만 그 값을 쓰고, 없으면 기본값을 따른다", () => {
+  const dir = tmp();
+  C.write(dir, { coordinator: { program: "claude", model: "opus" }, worker: { program: "claude" } });
+  let r = C.write(dir, { channel: "ch-a1", worker: { program: "codex", effort: "high" } });
+  assert.equal(r.saved, true, r.error);
+  assert.deepEqual(r.store.channels, { "ch-a1": { worker: { program: "codex", model: "", effort: "high", perm: "" } } });
+  assert.deepEqual(r.channel.own, { coordinator: null, worker: { program: "codex", model: "", effort: "high", perm: "" } });
+  assert.equal(r.channel.effective.worker.program, "codex");
+  assert.equal(r.channel.effective.coordinator.model, "opus", "a role the channel did not set is the default's");
+  assert.equal(r.effective.worker.program, "claude", "the default is untouched");
+  assert.equal(C.choice("worker", dir, "ch-a1").program, "codex");
+  assert.equal(C.choice("worker", dir, "ch-zz").program, "claude");
+  assert.equal(C.choice("worker", dir).program, "claude");
+  assert.equal(r.channels["ch-a1"].worker.effort, "high");
+  // a patch without program over a channel with no role of its own starts from the default
+  r = C.write(dir, { channel: "ch-a1", coordinator: { effort: "low" } });
+  assert.deepEqual(r.store.channels["ch-a1"].coordinator, { program: "claude", model: "opus", effort: "low", perm: "" });
+  // null = back to the default; a channel left with nothing is dropped, and so is the channels key
+  r = C.write(dir, { channel: "ch-a1", coordinator: null, worker: null });
+  assert.equal(r.store.channels["ch-a1"], undefined);
+  assert.equal("channels" in JSON.parse(fs.readFileSync(path.join(dir, C.FILE), "utf8")), false);
+});
+
+test("채널별: 잘못된 채널 id·기본값 지우기·그 CLI에 없는 값은 거절하고, 깨진 channels 값은 읽을 때 버린다", () => {
+  const dir = tmp();
+  C.write(dir, { channel: "ch-b", worker: { program: "antigravity" } });
+  const before = fs.readFileSync(path.join(dir, C.FILE), "utf8");
+  assert.match(C.write(dir, { channel: "../x", worker: { program: "codex" } }).error, /채널 id/);
+  assert.match(C.write(dir, { coordinator: null }).error, /기본값은 지울 수 없습니다/);
+  assert.match(C.write(dir, { channel: "ch-b", worker: { effort: "ultra" } }).error, /스레드\(워커\): 노력/);
+  assert.equal(fs.readFileSync(path.join(dir, C.FILE), "utf8"), before);
+  fs.writeFileSync(path.join(dir, C.FILE), JSON.stringify({ v: 1, channels: { "bad id": { worker: { program: "codex" } }, "ch-c": { worker: { program: "gemini" }, coordinator: "x" }, "ch-d": { coordinator: { program: "codex", effort: "xhigh" } } } }));
+  assert.deepEqual(C.read(dir).store.channels, { "ch-d": { coordinator: { program: "codex", model: "", effort: "xhigh", perm: "" } } });
+});
+
+test("채널별: 방(po) id로 물어도 channels.json에서 그 방의 채널을 찾아 쓴다, launch도 channel을 받는다", () => {
+  const dir = tmp();
+  fs.writeFileSync(path.join(dir, "channels.json"), JSON.stringify({ v: 1, channels: [{ id: "ch-e", name: "e", po: "po-room1" }] }));
+  C.write(dir, { channel: "ch-e", coordinator: { program: "codex" } });
+  assert.equal(C.choice("coordinator", dir, "po-room1").program, "codex");
+  assert.equal(C.read(dir, "po-room1").channel.key, "ch-e");
+  assert.equal(C.launch("coordinator", { channel: "ch-e" }, dir).kind, "codex");
+  assert.equal(C.launch("coordinator", {}, dir).kind, "claude");
+  const run = (...a) => spawnSync(process.execPath, [path.join(__dirname, "../mods/inbox/agent-cli.cjs"), ...a], { encoding: "utf8", env: { ...process.env, HERDR_INBOX_DIR: dir } });
+  const g = JSON.parse(run("get", "--channel", "ch-e").stdout);
+  assert.equal(g.channel.effective.coordinator.program, "codex");
+  assert.equal(JSON.parse(run("launch", "coordinator", JSON.stringify({ channel: "ch-e" })).stdout).kind, "codex");
+  assert.equal(run("get", "--chan").status, 2);
+});
+
+test("채널별: 데스크는 채널(방)의 코디네이터를 그 채널 값으로 띄우고, 채널 편집이 그 채널 값을 읽고 쓴다", () => {
+  const src = fs.readFileSync(path.join(__dirname, "../mods/inbox/main.js"), "utf8");
+  assert.match(src, /\[AGENT_CLI\(\), "launch", "coordinator", \.\.\.\(chId \? \[JSON\.stringify\(\{ channel: chId \}\)\] : \[\]\)\]/);
+  assert.match(src, /const launch = await this\.coordLaunch\(ch\.id\);/, "코디네이터 켜기");
+  assert.equal((src.match(/this\.coordLaunch\(this\.roomCh\(room\)\)/g) ?? []).length, 3, "Claude 새로 시작(확인 줄·실행), 새 세션 시작");
+  assert.match(src, /run\(\["get", "--channel", d\.ch\.id\], 8000\)/);
+  assert.match(src, /\[AGENT_CLI\(\), "set", JSON\.stringify\(\{ channel: d\.ch\.id, \.\.\.d\.cli \}\)\]/);
+});

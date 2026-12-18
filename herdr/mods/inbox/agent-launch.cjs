@@ -1,7 +1,7 @@
 // Starts a leader from an agent template (#224): `node agent-launch.cjs launch '<json>'` prints one JSON line, the desk reads it. The format is in docs/agent-templates.md (chapter 6).
 //   input  = {template: "<id or @name>", task, channel: {id, name?, space?}, cwd, space?, taken?: [live leader names]}
 //   output = {ok: true, address, name, firstMessageSent, reason?, hint?} | {ok: false, error}      (error text is Korean; exit code 0, or 2 for a wrong command line)
-// What it does, in order: reads agents.json, picks the agent CLI (the template's program, else agent-cli.json worker), resolves the account folder (Claude: the template's account; Codex: agent-account.cjs folder/repo rules), for Claude only turns off the plugins a leader does not
+// What it does, in order: reads agents.json, picks the agent CLI (the template's program, else agent-cli.json worker of the channel, else the default worker), resolves the account folder (Claude: the template's account; Codex: agent-account.cjs folder/repo rules), for Claude only turns off the plugins a leader does not
 // need and adds the usage writer as its status line (a session-only --settings file, the user's settings are only read), writes the hc template file agent-<name>.md (and sweeps our own stale ones), then runs
 // `hc run --bg --json --no-parent ...`: direct mode, the leader has no parent and nobody is notified by hc.
 // Pure helpers are exported for the tests; every file and process access takes its place (folders, env) from `opts`, so tests never touch the real home.
@@ -225,7 +225,7 @@ function launchUnsafe(input, opts) {
       .map((t) => t.name);
   }
 
-  const worker = template.program ? null : (opts.worker || CLI.choice("worker", dir));
+  const worker = template.program ? null : (opts.worker || CLI.choice("worker", dir, str(channel.id))); // the channel's own worker CLI, else the default
   const claude = (template.program || worker.program) === "claude";
   // The account (Claude only).
   let accountDir = null;

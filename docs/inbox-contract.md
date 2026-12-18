@@ -489,7 +489,10 @@ agent-playbook의 `/coordinator` 스킬을 쓰는 방식입니다. 저장소마�
   {
     "v": 1,
     "coordinator": { "program": "codex", "model": "", "effort": "high", "perm": "auto" },
-    "worker": { "program": "claude", "model": "", "effort": "", "perm": "" }
+    "worker": { "program": "claude", "model": "", "effort": "", "perm": "" },
+    "channels": {
+      "ch-abc12": { "worker": { "program": "antigravity", "model": "", "effort": "high", "perm": "" } }
+    }
   }
   ```
 
@@ -500,7 +503,8 @@ agent-playbook의 `/coordinator` 스킬을 쓰는 방식입니다. 저장소마�
 | `effort` | 그 CLI의 노력 단계(Claude `low`~`max`, Codex `low`~`xhigh`, Antigravity `low`~`high`). 빈 값 = 코디네이터는 `medium`, 워커는 플래그 없음. |
 | `perm` | 그 CLI의 권한 모드(Claude `--permission-mode` 값, Codex `default`·`auto`(`--approve-for-me`와 hc 보고용 `--add-dir`·네트워크 허용), Antigravity `--mode` 값 `accept-edits`·`auto`·`plan`, `plan`이 아니면 보고 줄 허용 `--settings`도 붙음, [multi-agent.md](multi-agent.md)). 빈 값 = 플래그 없음. |
 
+- **채널별**(`channels`): 채널 id(`channels.json`의 `id`, 방 채널은 방 id)마다 `coordinator`·`worker`를 따로 둘 수 있습니다. 있는 역할은 그 채널에서 기본값(`coordinator`·`worker`)을 통째로 대신하고, 없는 역할은 기본값을 따릅니다. 채널 역할은 늘 `program`이 있고, 비운 값의 뜻은 기본값과 같습니다. 데스크의 채널 `편집` 대화상자와 폰 앱 `에이전트 CLI·계정`(적용 범위)에서 고르고, `기본값 따름`은 그 역할을 지웁니다. 역할이 하나도 남지 않은 채널과 빈 `channels`는 파일에서 뺍니다. 지운 채널의 값은 남아도 쓰이지 않습니다.
 - **없을 때**: 파일이나 키가 없으면 지금과 같습니다(모두 Claude, 코디네이터는 `claude --model claude-sonnet-5-5 --effort medium`). 그 CLI에 맞지 않는 값은 읽을 때 빈 값으로 봅니다. 읽을 수 없거나 `v`가 다른 파일은 덮어쓰지 않고, 읽는 쪽은 기본값을 씁니다.
-- **코디네이터**(`coordinator`): 데스크의 `코디네이터 켜기`·`새 스페이스`·`새 세션 시작`·`Claude 새로 시작`이 이 값으로 띄웁니다. 시작 줄은 그 CLI의 `coordinatorLine`(`/coordinator`, Codex `$coordinator`)이고, 규칙 파일 줄(스킬이 없는 PC)은 CLI와 상관없이 같습니다. `--remote-control <이름>`과 원격 연결 확인은 Claude만 합니다. 설정 창 `갱신`의 코디네이터 다시 시작은 도는 코디네이터의 CLI와 플래그를 그대로 쓰고, 읽지 못할 때만 이 값을 씁니다.
-- **워커**(`worker`): 템플릿에 `program`이 없는 리더가 씁니다([agent-templates.md §6](agent-templates.md#6-리더-실행-도구-agent-launchcjs)). 코디네이터 스킬은 `worker.program`의 CLI로 워커를 띄우고, 빈 `model`·`effort`·`perm`은 그 CLI의 기본값으로 둡니다(Claude 워커의 모델은 스킬의 자기 규칙).
-- **명령줄**: `node agent-cli.cjs get`(저장값과 `effective`), `set '<{coordinator?, worker?} 일부>'`, `kinds`(CLI 목록과 Codex 모델, 추정 값 목록), `launch <coordinator|worker>`(그 역할의 argv·종료 줄·시작 줄·caps). 한 줄 JSON을 찍습니다. 구현: [`herdr/mods/inbox/agent-cli.cjs`](../herdr/mods/inbox/agent-cli.cjs).
+- **코디네이터**(`coordinator`): 데스크의 `코디네이터 켜기`·`새 세션 시작`·`Claude 새로 시작`은 그 채널(방의 채널)의 값, 없으면 기본값으로 띄웁니다. `새 스페이스`는 채널이 아직 없어 기본값입니다. 시작 줄은 그 CLI의 `coordinatorLine`(`/coordinator`, Codex `$coordinator`)이고, 규칙 파일 줄(스킬이 없는 PC)은 CLI와 상관없이 같습니다. `--remote-control <이름>`과 원격 연결 확인은 Claude만 합니다. 설정 창 `갱신`의 코디네이터 다시 시작은 도는 코디네이터의 CLI와 플래그를 그대로 쓰고, 읽지 못할 때만 이 값을 씁니다.
+- **워커**(`worker`): 템플릿에 `program`이 없는 리더가 그 채널의 값, 없으면 기본값으로 씁니다([agent-templates.md §6](agent-templates.md#6-리더-실행-도구-agent-launchcjs)). 코디네이터 스킬은 지금 기본 `worker`만 읽습니다(채널별 값을 따르려면 `node agent-cli.cjs get --channel <자기 터미널의 channel 라벨 또는 po id>`의 `channel.effective.worker`를 읽어야 함). 스킬은 그 CLI로 워커를 띄우고, 빈 `model`·`effort`·`perm`은 그 CLI의 기본값으로 둡니다(Claude 워커의 모델은 스킬의 자기 규칙).
+- **명령줄**: `node agent-cli.cjs get [--channel <id>]`(저장값, 기본 `effective`, 채널별 `channels`, `--channel`이면 `channel: {id, key, own, effective}`. id가 방(po) id면 `channels.json`에서 그 방의 채널을 찾음), `set '<{channel?, coordinator?, worker?} 일부>'`(`channel`이 있으면 그 채널의 역할, `null`은 기본값 따름, 따로 정한 적 없는 채널은 기본값에서 시작), `kinds`(CLI 목록과 Codex 모델, 추정 값 목록), `launch <coordinator|worker> ['{"channel": id}']`(그 역할의 argv·종료 줄·시작 줄·caps). 한 줄 JSON을 찍습니다. 구현: [`herdr/mods/inbox/agent-cli.cjs`](../herdr/mods/inbox/agent-cli.cjs).

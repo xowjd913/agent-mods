@@ -6999,13 +6999,19 @@ export default class Inbox extends View {
     return "/PO";
   }
   // How a new coordinator starts (agent-cli.cjs launch coordinator): {kind, label, argv, remoteFlag, exitLine, caps, ...}, or null = Claude as before (restartClaudeLine's own line).
-  async coordLaunch() {
+  // `chId` = the channel it starts for: that channel's own CLI choice, else the default ("" = the default, a new space has no channel yet).
+  async coordLaunch(chId = "") {
     try {
-      const r = await exec("node", [AGENT_CLI(), "launch", "coordinator"], { timeout: 8000 });
+      const r = await exec("node", [AGENT_CLI(), "launch", "coordinator", ...(chId ? [JSON.stringify({ channel: chId })] : [])], { timeout: 8000 });
       const j = JSON.parse(String(r?.stdout ?? "").trim().split("\n").pop());
       if (j?.ok === true && typeof j.kind === "string" && Array.isArray(j.argv)) { this.coordCli = j; return j; }
     } catch {}
     return null;
+  }
+  // The channel id of a room (the channel whose id or po is the room), else the room id itself (agent-cli.cjs maps a room id to its channel too).
+  roomCh(room) {
+    const c = cleanChannels(this.data?.channels).find((x) => !x.deleted && (x.id === room || x.po === room));
+    return c?.id ?? (typeof room === "string" ? room : "");
   }
 
   // ---- "코디네이터 새로 시작" (per room): /clear, then /PO (#226: a channel's 코디네이터). A legacy /PO hub (`hand`) first gets a handoff note request and the run
@@ -7301,7 +7307,7 @@ export default class Inbox extends View {
   claudeOpen(room, c) {
     if (!this.cr.get(room)) this.cr.set(room, { phase: "confirm", n: 0, gen: ++this.rgen, remote: false, why: "" });
     try { c.notify(); } catch {}
-    try { c.spawn(async (cx) => { if (await this.coordLaunch()) { try { cx.notify(); } catch {} } }); } catch {} // the confirm line names the chosen CLI
+    try { c.spawn(async (cx) => { if (await this.coordLaunch(this.roomCh(room))) { try { cx.notify(); } catch {} } }); } catch {} // the confirm line names the chosen CLI
   }
   claudeClose(room, c) { this.cr.delete(room); this.rgen++; try { c.notify(); } catch {} }
   // #206: the Claude account folder a new PO session in `cwd` starts on: `claude-account.cjs resolve --cwd` (folder/repo rules, else the account
@@ -7367,7 +7373,7 @@ export default class Inbox extends View {
     const no = restartClaudeBlock({ po, term, gone });
     if (no) { fail(no); return; }
     const oldPid = term.pid;
-    const launch = await this.coordLaunch(); // the coordinator's chosen agent CLI (agent-cli.json); null = Claude as before
+    const launch = await this.coordLaunch(this.roomCh(room)); // the coordinator's chosen agent CLI (agent-cli.json, the room's channel first); null = Claude as before
     const kind = launch?.kind ?? "claude", label = launch?.label ?? "Claude";
     const oldLabel = { claude: "Claude", codex: "Codex", antigravity: "Antigravity" }[term.kind] ?? label;
     const exitLine = term.kind === "codex" ? "/quit" : "/exit"; // agent-kinds.cjs exitLine of the running CLI
@@ -8909,7 +8915,7 @@ export default class Inbox extends View {
     if (this.pickingSpace) return;
     this.pickingSpace = true;
     try {
-      const launch = await this.coordLaunch();
+      const launch = await this.coordLaunch(this.roomCh(room));
       const args = reopenSpaceArgs(this.roomFolders.get(room), await this.medLine(launch?.kind), hubWord(), launch) ?? newSpaceArgs(await exec("osascript", PICK_FOLDER, { timeout: 600000 }), await this.medLine(launch?.kind), hubWord(), launch);
       if (args) run("space.new", launch && launch.kind !== "claude" ? withAccount(args, await this.kindDirFor(launch.kind, args.folder), ACCOUNT_ENV[launch.kind]) : withAccount(args, await this.acctDirFor(args.folder)));
     } catch (e) { this.diag(`reopen space failed: ${cutHead(String(e?.message ?? e), 160)}`); }
@@ -9074,7 +9080,7 @@ export default class Inbox extends View {
     const medWhy = ch ? mediatorBlock({ ch, running, cwd: this.medCwd(ch), live: !off }) : "";
     const medBtn = ch && (!ch.po || off) && !ch.virtual && !ch.archived && !ch.deleted
       ? (running ? this.button(t, "ch-med-on", "코디네이터를 켜는 중…", () => {}, { disabled: medWhy })
-        : this.button(t, "ch-med-on", "코디네이터 켜기", (c) => this.medRun(ch, c), { primary: !medWhy, disabled: medWhy || "", tip: off ? `이 채널의 스페이스 폴더에서 코디네이터(Claude)를 같은 이름(${ch.po})으로 다시 켜고 이 채널에 연결합니다` : "이 채널의 스페이스 폴더에서 새 코디네이터(Claude)를 켜고 이 채널에 연결합니다" }))
+        : this.button(t, "ch-med-on", "코디네이터 켜기", (c) => this.medRun(ch, c), { primary: !medWhy, disabled: medWhy || "", tip: off ? `이 채널의 스페이스 폴더에서 코디네이터를 같은 이름(${ch.po})으로 다시 켜고 이 채널에 연결합니다` : "이 채널의 스페이스 폴더에서 새 코디네이터를 켜고 이 채널에 연결합니다(CLI는 채널 편집의 에이전트 CLI, 없으면 기본값)" }))
       : null;
     return v_flex().id("nav-body").flex_1().min_w(0).min_h(0).h_full()
       .child(h_flex().flex_none().h(fz(44)).px(16).gap(8).items_center().border_b(1).border_color(t.border)
@@ -9082,7 +9088,7 @@ export default class Inbox extends View {
         .child(div().flex_none().text_size(fz(10.5)).text_color(t.dim).child(space ? `스페이스 ${space.name}` : ch?.space ? "" : "스페이스 없음"))
         .when(gone || (Boolean(ch) && !ch.space && !ch.virtual), (el) => el.child(div().id("ch-space-fix").cursor_pointer().tooltip("눌러서 이 채널에 스페이스를 연결합니다").on_click((_e, c) => this.openChEdit(ch, c)).child(this.tag(t, gone ? "스페이스 연결 안 됨 · 연결하기" : "스페이스 연결하기", "dim"))))
         .when(Boolean(ch?.archived), (el) => el.child(this.tag(t, "보관함", "dim")))
-        .when(Boolean(ch), (el) => el.child(div().flex_1().min_w(0)).child(this.button(t, "ch-edit", "편집", (c) => this.openChEdit(ch, c), { tip: "채널 이름과 설명을 고칩니다" })))
+        .when(Boolean(ch), (el) => el.child(div().flex_1().min_w(0)).child(this.button(t, "ch-edit", "편집", (c) => this.openChEdit(ch, c), { tip: "채널 이름·설명·스페이스와 이 채널의 에이전트 CLI를 고칩니다" })))
         .when(Boolean(ch?.archived), (el) => el.child(this.button(t, "ch-restore", "꺼내기", (c) => this.chArchive(ch, false, c), { tip: "보관함에서 꺼내 채널 목록으로 되돌립니다" }))))
       .when(Boolean(ch?.desc), (el) => el.child(div().flex_none().px(14).py(6).text_size(fz(11.5)).text_color(t.muted).border_b(1).border_color(t.border).child(ch.desc)))
       .child(v_flex().flex_1().min_h(0).p(14).gap(6).items_start()
@@ -10541,9 +10547,61 @@ export default class Inbox extends View {
     const desc = InputState.new({ value: ch.desc ?? "", placeholder: "무엇을 하는 채널인지 한 줄로 (선택)" });
     name.on("submit", (_e, cx) => this.chSave(cx));
     desc.on("submit", (_e, cx) => this.chSave(cx));
-    this.chDlg = { mode: "edit", ch, name, desc, space: String(ch.space ?? ""), error: "", busy: false };
+    this.chDlg = { mode: "edit", ch, name, desc, space: String(ch.space ?? ""), error: "", busy: false, cli: null, cli0: "", cliEff: null, cliErr: "" };
     try { c.timer.after(50, () => { try { this.chDlg?.name.focus(); } catch {} }); } catch {}
+    if (!ch.virtual) this.chCliLoad(this.chDlg, c);
     c.notify();
+  }
+  // The channel's own agent CLI choice (agent-cli.json channels.<id>) and the CLI list, read off the UI thread when the edit dialog opens.
+  // d.cli = {coordinator, worker}: a role object, or null = the default; d.cli0 = what was read (저장 writes only when it changed).
+  chCliLoad(d, c) {
+    c.spawn(async (cx) => {
+      const run = async (args, ms) => { try { const r = await exec("node", [AGENT_CLI(), ...args], { timeout: ms }); return JSON.parse(String(r?.stdout ?? "").trim().split("\n").pop()); } catch { return null; } };
+      const [g, k] = await Promise.all([run(["get", "--channel", d.ch.id], 8000), this.cliKinds ? Promise.resolve(this.cliKinds) : run(["kinds"], 20000)]);
+      if (Array.isArray(k?.kinds)) this.cliKinds = k;
+      if (g?.ok === true && g.channel) {
+        const own = g.channel.key === d.ch.id ? g.channel.own : { coordinator: null, worker: null };
+        d.cli = { coordinator: own.coordinator, worker: own.worker };
+        d.cli0 = JSON.stringify(d.cli);
+        d.cliEff = g.effective;
+      } else d.cliErr = String(g?.error || "에이전트 CLI 설정을 읽지 못했습니다");
+      try { cx.notify(); } catch {}
+    });
+  }
+  // One role of the channel's agent CLI: program chips (기본값 = the settings window's default), then model / effort / permission chips of that CLI.
+  chCliRole(t, d, role, label) {
+    const kinds = this.cliKinds?.kinds ?? [];
+    const own = d.cli?.[role] ?? null;
+    const def = d.cliEff?.[role] ?? { program: "claude" };
+    const kind = own ? kinds.find((k) => k.id === own.program) : null;
+    const chip = (id, text, on, fn, tip = "") => div().id(`ch-cli-${role}-${id}`).flex_none().max_w(200).truncate().h(fz(22)).px(8).rounded(6).flex().items_center().text_size(fz(11))
+      .border(1).border_color(on ? t.accent : t.border).bg(on ? t.selected : t.raised).text_color(on ? t.foreground : t.muted).cursor_pointer().on_mouse_down("left", stop)
+      .when(Boolean(tip), (el) => el.tooltip(tip)).on_click((_e, c) => { if (!d.busy) { fn(); c.notify(); } }).child(text);
+    const set = (patch) => { d.cli = { ...d.cli, [role]: { ...own, ...patch } }; };
+    const pick = (field, list, cur, name) => h_flex().gap(4).flex_wrap().items_center()
+      .child(div().flex_none().w(fz(34)).text_size(fz(10.5)).text_color(t.dim).child(name))
+      .child(chip(`${field}-def`, "기본", !cur, () => set({ [field]: "" })))
+      .children(list.slice(0, 8).map((v) => chip(`${field}-${v}`, field === "model" ? kind?.modelNames?.[v] ?? v : v, cur === v, () => set({ [field]: v }))));
+    const defName = AG_KIND_FULL[def.program] ?? def.program;
+    return v_flex().gap(4)
+      .child(h_flex().gap(4).flex_wrap().items_center()
+        .child(div().flex_none().w(fz(78)).text_size(fz(11)).text_color(t.foreground).child(label))
+        .child(chip("def", `기본값 (${defName})`, !own, () => { d.cli = { ...d.cli, [role]: null }; }, "설정 창 에이전트 CLI 칸의 기본값을 따릅니다"))
+        .children(kinds.map((k) => chip(k.id, k.label, own?.program === k.id, () => { if (own?.program !== k.id) d.cli = { ...d.cli, [role]: { program: k.id, model: "", effort: "", perm: "" } }; }))))
+      .when(Boolean(kind), (el) => el.child(v_flex().pl(fz(82)).gap(3)
+        .when(!(role === "worker" && kind.id === "claude"), (e) => e.child(pick("model", kind.models ?? [], own.model, "모델")))
+        .when(!(role === "worker" && kind.id === "claude") && (kind.efforts?.length ?? 0) > 0, (e) => e.child(pick("effort", kind.efforts, own.effort, "노력")))
+        .when(!(role === "worker" && kind.id === "claude"), (e) => e.child(pick("perm", kind.permModes ?? [], own.perm, "권한")))
+        .when(role === "worker" && kind.id === "claude", (e) => e.child(div().text_size(fz(10.5)).text_color(t.dim).child("Claude 워커는 에이전트 템플릿의 모델·노력·권한을 씁니다")))));
+  }
+  chCliBox(t, d) {
+    if (d.ch.virtual) return null;
+    const body = d.cliErr ? div().text_size(fz(10.5)).text_color(t.blocked).child(d.cliErr)
+      : !d.cli || !this.cliKinds ? div().text_size(fz(10.5)).text_color(t.dim).child("에이전트 CLI 설정을 읽는 중…")
+      : v_flex().gap(8).child(this.chCliRole(t, d, "coordinator", "코디네이터")).child(this.chCliRole(t, d, "worker", "스레드(워커)"));
+    return v_flex().gap(6)
+      .child(div().text_size(fz(11)).text_color(t.dim).child("에이전트 CLI (이 채널만, 다음에 켜거나 띄울 때부터)"))
+      .child(body);
   }
   chSave(c) {
     const d = this.chDlg;
@@ -10556,13 +10614,21 @@ export default class Inbox extends View {
     d.error = "";
     c.notify();
     this.chRun(["channel-edit", d.ch.id, JSON.stringify(patch), ...(seed ? [JSON.stringify(seed)] : [])], c, (out, cx) => {
-      if (out.channel) { this.chDlg = null; this.load(cx); } else { d.error = String(out.error || "채널을 고치지 못했습니다."); d.busy = false; }
+      if (!out.channel) { d.error = String(out.error || "채널을 고치지 못했습니다."); d.busy = false; return; }
+      if (!d.cli || JSON.stringify(d.cli) === d.cli0) { this.chDlg = null; this.load(cx); return; }
+      cx.spawn(async (c2) => { // the channel's agent CLI (agent-cli.json) after the channel itself: a refused value keeps the dialog open with the reason
+        let r = null;
+        try { const x = await exec("node", [AGENT_CLI(), "set", JSON.stringify({ channel: d.ch.id, ...d.cli })], { timeout: 8000 }); r = JSON.parse(String(x?.stdout ?? "").trim().split("\n").pop()); } catch {}
+        if (r?.saved) { this.chDlg = null; this.say("채널을 고쳤습니다. 에이전트 CLI는 다음에 켜거나 띄우는 코디네이터·워커부터 씁니다."); this.load(c2); }
+        else { d.error = `에이전트 CLI를 저장하지 못했습니다: ${String(r?.error || "도우미가 답하지 않았습니다").slice(0, 160)}`; d.busy = false; }
+        try { c2.notify(); } catch {}
+      });
     });
   }
   chEditDialog(t) {
     const d = this.chDlg;
     const field = (state) => Input.new(state).h(fz(30)).px(8).items_center().rounded(6).border(1).border_color(t.input).bg(t.background).text_size(fz(12)).text_color(t.foreground);
-    const card = v_flex().id("ch-dlg").w(420).max_w_full().p(20).gap(12).rounded(12).bg(t.chrome).border(1).border_color(t.border).shadow_md().on_mouse_down("left", stop)
+    const card = v_flex().id("ch-dlg").w(480).max_w_full().p(20).gap(12).rounded(12).bg(t.chrome).border(1).border_color(t.border).shadow_md().on_mouse_down("left", stop)
       .child(div().text_size(fz(14)).font_semibold().text_color(t.foreground).child("채널 편집"))
       .child(div().text_size(fz(11)).text_color(t.dim).child("이름"))
       .child(field(d.name))
@@ -10574,6 +10640,7 @@ export default class Inbox extends View {
         return div().id(`ch-dlg-sp-${sp.id || "none"}`).h(fz(24)).px(8).rounded(6).flex().items_center().text_size(fz(11.5)).border(1).border_color(on ? t.accent : t.border).bg(on ? t.selected : t.raised).text_color(on ? t.foreground : t.muted)
           .cursor_pointer().tooltip(sp.folder || sp.name).on_click((_e, c) => { d.space = sp.id; c.notify(); }).child(sp.name);
       })))
+      .children([this.chCliBox(t, d)].filter(Boolean))
       .when(Boolean(d.error), (el) => el.child(div().text_size(fz(11)).text_color(t.blocked).child(d.error)))
       .child(h_flex().gap(8).items_center()
         .child(this.button(t, "ch-dlg-del", "삭제", (c) => { if (!d.busy) { this.chDlg = null; this.openChDel(d.ch, c); } }, { tip: "이 채널을 지웁니다(확인을 한 번 더 묻습니다)" }))
@@ -10693,7 +10760,7 @@ export default class Inbox extends View {
     const shell = await wait(MED_SHELL_MS, (x) => x.live && x.shell && x.keep);
     if (!shell) return "새 터미널이 준비되지 않았습니다. 터미널을 확인한 뒤 다시 누르세요";
     // 2. The agent in the shell: the same line as the Claude 새로 시작 (the chosen CLI; for Claude the account rule of the folder, Remote Control on under the coordinator name).
-    const launch = await this.coordLaunch();
+    const launch = await this.coordLaunch(ch.id);
     const label = launch?.label ?? "Claude";
     let kind = shell.kind ?? launch?.kind ?? "claude";
     if (!shell.pid) {
@@ -12240,7 +12307,7 @@ export default class Inbox extends View {
         .child(div().flex_none().text_size(fz(10.5)).text_color(t.dim).when(Boolean(kinds.workers) && !this.lite, (d) => d.tooltip("워커가 쓰는 AI")).child(curRoom?.off ? "코디네이터 꺼짐" : v.pick === PO_OTHER ? "채팅 없음" : v.solo ? "터미널" : `워커 ${v.choices?.length ?? 0}명${kinds.workers ? ` (${kinds.workers})` : ""}`))
         .when(Boolean(rcb), (el) => el.child(rcb))
         .when(Boolean(chSel) && this.inboxWide(), (el) => el.child(this.button(t, "ch-threads", `스레드${thOpen ? ` ${thOpen}` : ""}`, (c) => { this.thList = !this.thList; c.notify(); }, { primary: this.thList, tip: "이 채널의 스레드 목록을 오른쪽에 열거나 닫습니다" })))
-        .when(Boolean(chSel), (el) => el.child(this.button(t, "ch-edit", "편집", (c) => this.openChEdit(chSel, c), { tip: "채널 이름과 설명을 고칩니다" })))))
+        .when(Boolean(chSel), (el) => el.child(this.button(t, "ch-edit", "편집", (c) => this.openChEdit(chSel, c), { tip: "채널 이름·설명·스페이스와 이 채널의 에이전트 CLI를 고칩니다" })))))
       .when(!strip && Boolean(head) && Boolean(chSel?.desc), (el) => el.child(div().flex_none().px(14).py(4).text_size(fz(11.5)).text_color(t.muted).border_b(1).border_color(t.border).child(chSel.desc)))
       .when(strip && Boolean(rcb), (el) => el.child(h_flex().flex_none().min_w(0).px(14).pb(4).justify_end().child(rcb))) // the picker layout has no room header
       .when(Boolean(usage), (el) => el.child(usage))
