@@ -5,11 +5,12 @@ import { pairSays, choicePressed, reactModel, workLabel, stepLine, subLine, unta
   hiddenLeads, mentionPills, chatPills, pillRepo, pillRepos, PILL_BOT, cleanScreen, tidyScreen, screenKinds, cleanPrompt, optionText, imgNameOf, imgPart, enterable, ENTER_TTL_MS,
   leaderAlert, TWRITE_MAX, TWRITE_KEYBAR, twriteLen, twriteMsg, cleanTwriteAck,
   isTab, shortcuts, firstUnread, ACT_FILTERS, activityRows, mentionRows, searchHits, hitParts, cleanSearch, mergeHits, stripPoCtx, answerParse, foldWs, poRootId, poThreads, workerCard, poChoices, poCardText, reportCardText, linkRefsMd,
-  threadDoneShown, threadsBtnText, pastChannels, THREAD_DONE_MAX, prChipRefs, prChipLabel, prPart, prStateLabel, mergeLabel, prChecksText, diffRows, canMerge, mergeAsk, cleanThreads, cleanHide, lineHome, threadSearch } from "./chat.js";
+  threadDoneShown, threadsBtnText, pastChannels, THREAD_DONE_MAX, prChipRefs, prChipLabel, prPart, prStateLabel, mergeLabel, prChecksText, diffRows, canMerge, mergeAsk, cleanThreads, cleanHide, lineHome, threadSearch,
+  SUB_REC_KINDS, subBubbles, SUB_RX_TIP, KIND_FULL, kindBadge, kindCounts, ROLE_LABEL, PERM_LABEL, roleSummary, LOGIN_RUNNING, acctState, cleanAgentUsage } from "./chat.js";
 import { initSched } from "./sched.js";
 
 // The build the phone runs: the same name as sw.js CACHE (a test keeps them equal), shown in the desktop sheet.
-const APP_VERSION = "herdr-remote-v74";
+const APP_VERSION = "herdr-remote-v75";
 
 // ---- small helpers ----------------------------------------------------------------------------------------------------------
 const $ = (id) => document.getElementById(id);
@@ -157,7 +158,7 @@ function cleanDeskMine(list) {
 // A desk record as a mineRow message: sid gives its emoji key m:<id> (the desk's own key for the record).
 const deskMsg = (x) => ({ text: x.text, at: x.ms, status: DESK_STATUS[x.status], failed: ["gone", "nopane", "failed"].includes(x.status), from: "데스크톱에서", sid: x.id, key: `ag:${x.to}`, desk: true });
 // the body length is capped at what persistSoon keeps, so a long record read back from storage matches the same record sent again
-const recKey = (r) => `${r.agent}|${r.ts}|${r.kind}|${r.pid ?? ""}|${r.to ?? ""}|${(r.title ?? "").length}|${Math.min((r.body ?? "").length, 4000)}|${r.op ?? ""}${r.emoji ?? ""}`;
+const recKey = (r) => `${r.agent}|${r.ts}|${r.kind}|${r.pid ?? ""}|${r.to ?? ""}|${(r.title ?? "").length}|${Math.min((r.body ?? "").length, 4000)}|${r.op ?? ""}${r.emoji ?? ""}${r.ref ? `|${r.ref}|${r.by ?? ""}` : ""}`;
 // older: records the person asked for with 이전 기록 더 보기 (#289): the cap grows for them (at most REC_CAP_MAX) and a record trimmed before comes back.
 const REC_CAP_MAX = 4000;
 function addRecs(d, list, older = false) {
@@ -208,7 +209,7 @@ function derive(d = A) {
   // a channel deleted at the desk: its room's records stay hidden, even when its coordinator runs again (the desk's deletedRooms)
   const gone = new Set((d.meta.gone ?? []).filter((po) => !byPo.has(po)));
   const leader = (name) => { let L = leaders.get(name); if (!L) leaders.set(name, (L = { name, recs: [], chan: null, open: null, last: null })); return L; };
-  const reacts = [];
+  const reacts = [], subRecs = new Map();
   const hide = hiddenLeads(d.recs, { left: d.meta.left, gone, live: new Set(channels.keys()), hubOf: d.meta.hubOf, roster: d.meta.roster }); // #420/#421
   for (const r of d.recs) {
     if (r.kind === "react") { if (r.emoji || r.op === "clear") reacts.push({ actor: r.agent, at: r.at, emoji: r.emoji, op: r.op, pid: r.file === "po" ? r.pid : undefined }); continue; }
@@ -221,6 +222,7 @@ function derive(d = A) {
       continue;
     }
     if (hide.has(r.agent)) continue;
+    if (SUB_REC_KINDS.has(r.kind)) { (subRecs.get(r.agent) ?? subRecs.set(r.agent, []).get(r.agent)).push(r); continue; } // a worker's subagent talk: bubbles in its thread only
     const L = leader(r.agent);
     L.recs.push(r);
     if (ALERT_KINDS.has(r.kind)) L.rep = r; // #324 the newest report, for leaderAlert
@@ -234,6 +236,7 @@ function derive(d = A) {
     const L = leader(name), po = gone.has(d.meta.hubOf?.[name]) ? "" : d.meta.hubOf?.[name];
     if (po && !L.chan) { const c = hubChan(po); L.chan = c.id; c.leaders.add(name); }
   }
+  for (const [name, list] of subRecs) { const L = leaders.get(name); if (L) L.subs = list; }
   // #329/#377 like the desk (waitAnswered): a later button answer from this phone (확인 완료, a choice) closes the leader's wait; a chat line does not.
   // A failed send is no answer. A newer report waits again.
   const toAt = new Map(), mark = (n, at) => { if (n && at > (toAt.get(n) ?? 0)) toAt.set(n, at); };
@@ -530,6 +533,15 @@ function alertOf(name) {
   const r = lastD?.leaders.get(name)?.rep;
   if (!A?.meta?.roster) return null; // no roster yet: nothing is known about terminals
   return leaderAlert({ status: statusOf(name), prompt: A.live?.[name]?.p, last: r?.kind ?? "", lastAt: r?.at ?? 0 });
+}
+// #448 the AI behind a live terminal (the bridge's live k / md) as the desk's small badge ("Codex gpt-5.5"); none while the desk does not know it.
+const kindOfLive = (key) => (A.live?.[key]?.k ? key : "");
+function kindTag(key, tip = "") {
+  const t = key ? A.live?.[key] : null, text = t ? kindBadge(t.k, t.md) : "";
+  if (!text) return null;
+  const b = h("span", `kbadge k-${t.k}`, text);
+  b.title = `${tip ? `${tip}: ` : ""}${KIND_FULL[t.k]}${t.md ? ` · ${t.md}` : ""}`;
+  return b;
 }
 const ldot = (name) => { const a = alertOf(name); return a?.key === "gone" ? h("span", "dot gone") : dot(statusOf(name)); };
 const pill = (kind) => (KIND[kind] ? h("span", `pill ${KIND_CLS[kind] ?? "gray"}`, KIND[kind]) : null);
@@ -1104,7 +1116,7 @@ function workRows(D, actors, { lead = "" } = {}) {
       stop.onclick = () => stopTerm(a.startsWith("po:") ? { hub: a.slice(3) } : { agent: a });
     }
     rows.push(h("div", `working${what === "승인 대기" ? " ask" : ""}`, avatar(who, "sm"), h("div", "col",
-      h("div", "wl", h("b", "", who === "코디네이터" ? who : short(who)), h("span", "", what), h("span", "dots", h("i"), h("i"), h("i"))),
+      h("div", "wl", h("b", "", who === "코디네이터" ? who : short(who)), kindTag(kindOfLive(a)), h("span", "", what), h("span", "dots", h("i"), h("i"), h("i"))),
       step ? h("div", "step", step) : null), stop));
   }
   return rows.length ? h("div", "workbox", ...rows) : null;
@@ -1153,7 +1165,9 @@ function header(D) {
     t.textContent = `# ${c?.name ?? v.id}`;
     if (mutedChan(v.id)) t.append(" ", muteMark());
     const n = [...(c?.leaders ?? [])].filter((x) => statusOf(x) === "working").length, hubW = c ? workLabel(A.live?.[`po:${c.hub}`]) : "";
-    sub.append(`워커 ${c?.leaders.size ?? 0}명${n ? ` · ${n}명 작업 중` : ""}${hubW ? ` · 코디네이터 ${hubW}` : ""}`);
+    const hk = c ? kindOfLive(`po:${c.hub}`) : "", wk = kindCounts([...(c?.leaders ?? [])].map((x) => A.live?.[x]?.k)); // #448 the coordinator's AI and the workers' AIs, like the desk's room header
+    sub.append(`워커 ${c?.leaders.size ?? 0}명${wk ? ` (${wk})` : ""}${n ? ` · ${n}명 작업 중` : ""}${hubW ? ` · 코디네이터 ${hubW}` : ""}`);
+    if (hk) sub.append(" ", kindTag(hk, "코디네이터 AI"));
   } else if (v.type === "threads") { // #400
     t.textContent = "스레드";
     sub.append(`# ${D.channels.get(v.id)?.name ?? v.id}`);
@@ -1168,6 +1182,7 @@ function header(D) {
     if (mutedLead(v.name)) t.append(" ", muteMark());
     const st = statusOf(v.name), al = alertOf(v.name);
     sub.append(ldot(v.name), " ", al ? h("span", `alert ${al.key}`, al.text) : STATUS[st] ?? (st || "터미널 없음"));
+    const kt = kindTag(kindOfLive(v.name)); if (kt) sub.append(" ", kt);
   }
   sub.hidden = tab;
   if (!tab && v.type !== "sched") { t.setAttribute("role", "button"); t.tabIndex = 0; t.setAttribute("aria-label", "자세히 · 알림 설정"); }
@@ -1208,8 +1223,8 @@ function usageLeft(ms, now = Date.now()) {
   return [[Math.floor(mins / 1440), "일"], [Math.floor(mins / 60) % 24, "시간"], [mins % 60, "분"]].filter(([n]) => n > 0).map(([n, u]) => n + u).join(" ");
 }
 function usageBox() {
-  const list = A.usage;
-  if (!list?.length) return null;
+  const list = A.usage ?? [], ag = (A.agentUsage ?? []).filter((c) => c.rows.length);
+  if (!list.length && !ag.length) return null;
   const old = !A.desk;
   const bar = (r) => h("span", "ubar" + (r.percent >= 80 ? " warn" : ""), h("i", "", ""));
   const box = h("button", "usage" + (old ? " old" : ""));
@@ -1219,6 +1234,11 @@ function usageBox() {
     if (g.rows.length) for (const r of g.rows) { const b = bar(r); b.firstChild.style.width = `${Math.min(100, r.percent)}%`; line.append(h("span", "urow", r.label, b, `${r.percent}%`)); }
     else line.append(h("span", "ust", USE_STATE[g.state] ?? USE_STATE.none));
     box.append(line);
+  }
+  for (const c of ag) { // #446 the Codex / Antigravity numbers too: the fullest window of each
+    const r = c.rows.reduce((a, b) => (b.percent > a.percent ? b : a)), b = bar(r);
+    b.firstChild.style.width = `${Math.min(100, r.percent)}%`;
+    box.append(h("div", "uline", h("b", "", c.label && c.label !== "기본 계정" ? `${c.title} · ${c.label}` : c.title), h("span", "urow", r.name, b, `${r.percent}%`)));
   }
   if (old) box.append(h("div", "uold", `데스크톱 꺼짐 · ${ago(A.usageAt)} 값`));
   box.onclick = () => usageSheet(list);
@@ -1260,7 +1280,18 @@ function usageSheet(list) {
     if (x?.error) card.append(h("div", "usub uerr", USE_ERR[x.error] ?? `상세 정보를 받지 못했습니다(${x.error}).`));
     sh.append(card);
   }
-  if (!list.some((g) => g.detail)) sh.append(h("p", "usub upad", "모델별·추가 사용량·플랜은 데스크톱 사용량 패널에서 상세 조회를 켜면 보입니다."));
+  for (const c of A.agentUsage ?? []) sh.append(agentUsageCard(c, bar));
+  if (!list.some((g) => g.detail)) sh.append(h("p", "usub upad", "Claude 모델별·추가 사용량·플랜과 Antigravity 한도는 데스크톱 사용량 패널에서 상세 조회를 켜면 보입니다. Codex는 세션 기록만 읽습니다."));
+}
+// #446 a Codex or Antigravity card, like the desk's agentUsageCard: its rows as bars, or the note when it has none, and the age of the numbers.
+function agentUsageCard(c, bar) {
+  const card = h("div", "ucard", h("div", "uhead", h("b", "", c.label ? `${c.title} · ${c.label}` : c.title), c.plan ? h("span", "uplan", c.plan) : null,
+    c.loggedIn === true && !c.rows.length ? h("span", "umut", "로그인됨") : null, c.selected ? h("span", "umut", "새 세션에 사용") : null));
+  for (const r of c.rows) card.append(bar(r.name, `${r.percent}% 사용됨`, r.percent, r.reset ? "그 뒤로 창이 재설정됐습니다" : usageReset(r.resetsAt)));
+  if (c.credits) card.append(h("div", "uhead usub", h("span", "", "크레딧"), h("span", "", c.credits)));
+  if (c.note) card.append(h("div", `usub${c.loggedIn === false ? " uerr" : ""}`, c.note));
+  if (c.at && c.rows.length) { const a = ago(c.at); card.append(h("div", "usub", `${c.kind === "codex" ? "마지막 Codex 응답 기준" : "agy usage"} · ${a}${/분$/.test(a) ? " 전" : ""}`)); }
+  return card;
 }
 // With two or more Claude accounts the desk groups channels by the account their coordinator uses (meta.acct); the phone draws the same headers.
 function acctRows(chans, D) {
@@ -1589,7 +1620,7 @@ function draftSheet(D) {
 function leaderRow(L) {
   const n = unreadLeader(L);
   const row = h("button", "row" + (n ? " unread" : ""), h("span", "avw", avatar(L.name), ldot(L.name)), h("div", "col",
-    h("div", "top", h("b", "", short(L.name)), hasDraft(`ag:${L.name}`) ? draftTag() : null, L.open ? pill(L.open.kind) : null, h("time", "", ago(L.last?.at))),
+    h("div", "top", h("b", "", short(L.name)), kindTag(kindOfLive(L.name)), hasDraft(`ag:${L.name}`) ? draftTag() : null, L.open ? pill(L.open.kind) : null, h("time", "", ago(L.last?.at))),
     h("div", "pre", L.last ? oneLine(stripAttach(L.last.body) || L.last.title) : STATUS[statusOf(L.name)] ?? "")),
     n ? h("span", "badge", n > 99 ? "99+" : String(n)) : null);
   row.onclick = () => go({ type: "lead", name: L.name });
@@ -1947,6 +1978,7 @@ function leadView(D, name) {
       else items.push({ at: r.at, by: "po", node: (hd) => poReplyRow(D, r, hd, A.meta?.repos?.[hk] ?? repo) });
     }
   }
+  for (const b of subBubbles(L.subs, name)) items.push({ at: b.at, by: `sub:${b.from}`, note: true, node: (hd) => subRow(name, b, hd) });
   for (const m of A.mine.filter((x) => x.key === `ag:${name}`)) items.push({ at: m.at, by: "me", node: (hd) => mineRow(m, hd, rxRow(D, m)) });
   for (const x of A.deskmine.filter((y) => y.to === name)) { const m = deskMsgOf(A, x); items.push({ at: m.at, by: "me", node: (hd) => mineRow(m, hd, rxRow(D, m)) }); }
   // what the 코디네이터 answered to this leader's messages (kept out of the channel, like the desk)
@@ -1954,6 +1986,18 @@ function leadView(D, name) {
   const tl = h("div", "tl", ...timeline(foldItems(items)));
   if (!items.length) tl.append(h("div", "empty", "아직 보고가 없습니다"));
   return h("div", "conv", ctlBar({ agent: name }, `${short(name)} 터미널`), olderRow(`ag:${name}`, { agent: name }, L.recs[0]?.at), tl, workRows(D, [name], { lead: name }));
+}
+// A worker's subagent conversation (the desk's subRow, #442): the worker's ask and the subagent's answer as named bubbles, the subagent's reactions under the ask.
+function subRow(worker, b, head) {
+  const who = b.ask ? short(worker) : b.from, to = b.ask ? b.to : short(b.to || worker);
+  const av = avatar(b.ask ? worker : `${worker}/${b.from}`);
+  if (!b.ask) av.textContent = (b.from.match(/[A-Za-z0-9가-힣]/)?.[0] ?? "?").toUpperCase();
+  const content = h("div", "mc", head ? h("div", "mh", h("b", "", who), to ? h("span", "subto", `→ ${to}`) : null, !b.ask && b.type ? h("span", "subto", b.type) : null, h("time", "", hm(b.at))) : null);
+  const body = b.body || "(내용 없음)", node = md(body);
+  node.classList.add("subbub");
+  content.append(foldable(node, body, () => openReader({ label: `${who}${to ? ` → ${to}` : ""}`, at: b.at, title: "", body })));
+  if (b.rx.length) content.append(h("div", "rx", ...b.rx.map((r) => { const c = h("span", "chip subrx", `${r.emoji} ${r.by}`); c.title = `${r.by}${SUB_RX_TIP[r.emoji] ? ` · ${SUB_RX_TIP[r.emoji]}` : ""}`; return c; })));
+  return h("div", `msg sub${head ? "" : " cont"}`, head ? av : h("span", "gut"), content);
 }
 // Run folds (the desk's #171): 2+ older notices of a leader in a row become one "▸ 작업 N개 · 중간 메시지 M개" line; a tap opens them in place.
 const FOLDS = new Set();
@@ -2017,6 +2061,115 @@ async function copyLink(btn) {
   catch { prompt("이 링크를 복사하세요 (다른 사람에게 보내지 마세요)", link); }
 }
 
+// ---- 에이전트 CLI (#441): the settings window's agent CLI section and the Codex / Antigravity accounts, through the bridge ({t:"agents"}) ----------------
+// Which CLI, model, effort and permission the coordinator and the workers start with (agent-cli.json), the accounts and their login. The phone logs in with
+// the code (device) login only; a coordinator already running keeps its CLI until it is started again.
+async function agentAsk(m, ms_ = 45000) {
+  const id = randomId(6);
+  try { return await request(A, { t: "agents", id, ...m }, "agents", id, ms_); } catch (e) { return { ok: false, msg: e.message }; }
+}
+function agentSheet() {
+  const { sh } = sheet(), box = h("div", "agsheet");
+  sh.append(h("div", "shead", h("b", "", "에이전트 CLI·계정")), box);
+  let data = null, note = null, poll = null;
+  const bg = sh.parentElement, alive = () => bg.isConnected;
+  const say = (text, bad = false) => { note = text ? { text, bad } : null; draw(); };
+  const opt = (v, label, cur) => { const o = h("option", "", label); o.value = v; o.selected = v === cur; return o; };
+  const sel = (label, cur, opts, onPick) => {
+    const x = h("select", "fin"); x.append(...opts.map(([v, l]) => opt(v, l, cur)));
+    x.onchange = () => onPick(x.value);
+    return [h("label", "flab", label), x];
+  };
+  const save = async (role, patch) => {
+    say("저장하는 중…");
+    const r = await agentAsk({ op: "set", patch: { [role]: patch } });
+    if (r.ok) { data.store = r.store; data.effective = r.effective; say(`${ROLE_LABEL[role]} 설정을 저장했습니다. 다음에 띄우는 ${role === "coordinator" ? "코디네이터" : "워커"}부터 씁니다.`); }
+    else say(r.msg || "저장하지 못했습니다", true);
+  };
+  const roleBox = (role) => {
+    const st = data.store?.[role] ?? {}, eff = data.effective?.[role] ?? {}, kind = data.kinds.find((k) => k.id === (st.program || "claude")) ?? data.kinds[0];
+    const out = [h("div", "agrole", h("b", "", ROLE_LABEL[role]), h("span", "umut", roleSummary(eff)))];
+    out.push(...sel("프로그램", st.program || "", [["", "기본 (Claude)"], ...data.kinds.map((k) => [k.id, k.label])], (v) => save(role, { program: v })));
+    if (kind) {
+      const models = [...new Set([...(kind.models ?? []), ...(st.model ? [st.model] : [])])];
+      const dflt = role === "coordinator" ? (eff.program === "claude" && !st.model ? eff.model : kind.defaultModel) : "";
+      out.push(...sel("모델", st.model || "", [["", `기본${dflt ? ` (${dflt})` : ""}`], ...models.map((m) => [m, kind.modelNames?.[m] ? `${kind.modelNames[m]} (${m})` : m])], (v) => save(role, { model: v })));
+      if (kind.efforts?.length) out.push(...sel("노력", st.effort || "", [["", `기본${role === "coordinator" && eff.effort && !st.effort ? ` (${eff.effort})` : ""}`], ...kind.efforts.map((e) => [e, e])], (v) => save(role, { effort: v })));
+      if (kind.permModes?.length) out.push(...sel("권한", st.perm || "", [["", PERM_LABEL[""]], ...kind.permModes.map((p) => [p, PERM_LABEL[p] ?? p])], (v) => save(role, { perm: v })));
+    }
+    return out;
+  };
+  const acctAct = async (kind, m, busyText) => {
+    say(busyText);
+    const r = await agentAsk({ op: "acct", kind, ...m }, m.cmd === "check" ? 120000 : 45000);
+    if (r.accts) data.accts[kind] = r.accts;
+    if (r.login) data.login[kind] = r.login;
+    say(r.msg || (r.ok ? "" : "처리하지 못했습니다"), !r.ok);
+    watch();
+  };
+  const loginBox = (kind) => {
+    const l = data.login?.[kind] ?? {};
+    if (!LOGIN_RUNNING.has(l.state)) return l.state === "failed" || l.state === "cancelled" ? [h("p", "fnote bad", l.message || "로그인이 끝나지 않았습니다")] : [];
+    const out = [h("p", "fnote", `${l.label || KIND_FULL[kind]} 로그인 진행 중${l.state === "starting" ? " (주소를 기다리는 중)" : ""}`)];
+    if (l.url) { const a = h("a", "linkish", "로그인 주소 열기"); a.href = l.url; a.target = "_blank"; a.rel = "noopener"; out.push(h("div", "agline", a, h("button", "linkish", "주소 복사"))); out.at(-1).lastChild.onclick = () => copyText(l.url); }
+    if (l.screen) out.push(h("pre", "agscreen", l.screen));
+    out.push(h("p", "fnote", kind === "antigravity" ? "주소에서 Google 계정으로 로그인한 뒤 브라우저가 보여 주는 코드를 아래에 넣으세요." : "주소를 열고 위 화면의 코드를 넣어 승인하면 저절로 끝납니다."));
+    if (kind === "antigravity") {
+      const code = h("input", "fin"); code.placeholder = "브라우저가 보여 준 코드"; code.autocomplete = "off";
+      const go = h("button", "item prim", "코드 넣기");
+      go.onclick = () => { if (code.value.trim()) acctAct(kind, { cmd: "code", code: code.value.trim() }, "코드를 넣는 중…"); };
+      out.push(code, go);
+    }
+    const stop = h("button", "linkish bad", "로그인 그만두기"); stop.onclick = () => acctAct(kind, { cmd: "cancel" }, "그만두는 중…");
+    out.push(h("div", "agline", stop));
+    return out;
+  };
+  const acctBox = (kind) => {
+    const a = data.accts?.[kind], out = [h("div", "agrole", h("b", "", `${KIND_FULL[kind]} 계정`))];
+    if (!a?.ok) { out.push(h("p", "fnote bad", a?.msg || "계정을 읽지 못했습니다")); return out; }
+    const running = LOGIN_RUNNING.has(data.login?.[kind]?.state);
+    for (const x of a.accounts) {
+      const row = h("div", "agacct", h("span", "nm", x.label), h("span", "umut", acctState(x.status)), x.selected && a.multi ? h("span", "usel", "새 세션에 사용") : null);
+      const acts = h("span", "agacts");
+      if (a.multi && !x.selected) { const b = h("button", "linkish", "사용"); b.onclick = () => acctAct(kind, { cmd: "select", id: x.id }, "바꾸는 중…"); acts.append(b); }
+      if (!running && x.status?.loggedIn !== true) { const b = h("button", "linkish", "로그인"); b.onclick = () => acctAct(kind, { cmd: "login", id: x.id }, "로그인 터미널을 여는 중…"); acts.append(b); }
+      row.append(acts);
+      out.push(row);
+    }
+    out.push(...loginBox(kind));
+    const line = h("div", "agline");
+    if (a.multi) { const b = h("button", "linkish", "+ 계정 추가"); b.onclick = () => { const l = prompt("새 Codex 계정 이름 (예: 회사)"); if (l?.trim()) acctAct(kind, { cmd: "add", label: l.trim() }, "계정을 만드는 중…"); }; line.append(b); }
+    if (!a.multi && !running && a.accounts[0]?.status?.loggedIn === true) { const b = h("button", "linkish", "다른 계정으로 로그인"); b.onclick = () => alert("Antigravity는 컴퓨터마다 로그인이 하나입니다. 데스크톱 설정 창의 에이전트 CLI 칸에서 로그아웃한 뒤 여기서 다시 로그인하세요."); line.append(b); }
+    const chk = h("button", "linkish", "로그인 상태 다시 확인"); chk.onclick = () => acctAct(kind, { cmd: "check" }, "확인하는 중…"); line.append(chk);
+    out.push(line);
+    return out;
+  };
+  function draw() {
+    if (!alive()) return;
+    if (!data) { box.replaceChildren(h("p", "fnote", note?.text ?? "읽는 중…")); return; }
+    box.replaceChildren(
+      ...(data.ok ? [...roleBox("coordinator"), ...roleBox("worker")] : [h("p", "fnote bad", data.msg || "설정을 읽지 못했습니다")]),
+      h("p", "fnote", "지금 도는 코디네이터·워커는 그대로이고, 새로 띄울 때부터 바뀐 CLI를 씁니다. 원격 연결(Remote Control)은 Claude만 됩니다."),
+      ...acctBox("codex"), ...acctBox("antigravity"),
+      note ? h("p", `fnote${note.bad ? " bad" : ""}`, note.text) : null);
+  }
+  function watch() { // a login in progress: its address and code come in through the status, every 3 s while this sheet is open
+    clearTimeout(poll);
+    const k = ["codex", "antigravity"].find((x) => LOGIN_RUNNING.has(data?.login?.[x]?.state));
+    if (!k || !alive()) return;
+    poll = setTimeout(async () => {
+      if (!alive()) return;
+      const r = await agentAsk({ op: "acct", kind: k, cmd: "status" });
+      if (r.login) data.login[k] = r.login;
+      if (r.accts) data.accts[k] = r.accts;
+      if (r.login?.state === "done") note = { text: `${KIND_FULL[k]} 로그인이 끝났습니다.`, bad: false };
+      draw(); watch();
+    }, 3000);
+  }
+  draw();
+  agentAsk({ op: "get" }).then((r) => { data = { ...r, kinds: r.kinds ?? [], accts: r.accts ?? {}, login: r.login ?? {} }; draw(); watch(); });
+}
+
 // ---- menu sheet -------------------------------------------------------------------------------------------------------------
 function sheet() {
   const sh = h("div", "sheet", h("div", "grab")), bg = h("div", "sheet-bg", sh);
@@ -2037,6 +2190,7 @@ $("menu").onclick = () => {
     A.desk ? item("🗂 스페이스 추가", spaceAdd) : null,
     A.desk ? item("📁 스페이스 폴더 바꾸기", spaceFolderForm) : null,
     item("⏰ 예약", () => sched.open()),
+    A.desk ? item("🤖 에이전트 CLI·계정", agentSheet) : null,
     item("🔄 대화 다시 받기", () => { A.recs = []; A.keys.clear(); save(dk(A, "recs"), []); requestSync(A, 0); render(); }),
     pushable() || (isIOS && !standalone()) ? (S.pushOn ? item("🔕 알림 끄기", pushOff) : blocked() ? item("🚫 알림 차단됨 — 푸는 법 보기", () => alert(SAMSUNG ? SAMSUNG_HELP : BLOCKED_HELP)) : item("🔔 알림 켜기", pushOn)) : null,
     item(multi ? "🔗 이 데스크톱 연결 링크 복사" : "🔗 연결 링크 복사 (다른 기기·홈 화면 앱용)", () => copyLink(h("button"))),
@@ -2562,7 +2716,7 @@ function onDesk(d, m) {
       if (v > (d.seen[k] ?? 0)) { d.seen[k] = v; moved = true; }
     }
     if (moved) { save(dk(d, "seen"), d.seen); touch(d); swRead(d); }
-  } else if (m?.t === "usage") { d.usage = cleanUsage(m.list); d.usageAt = Date.now(); touch(d); }
+  } else if (m?.t === "usage") { d.usage = cleanUsage(m.list); d.agentUsage = cleanAgentUsage(m.agents); d.usageAt = Date.now(); touch(d); }
   else if (m?.t === "deskmine") {
     const list = cleanDeskMine(m.list);
     if (JSON.stringify(list) !== JSON.stringify(d.deskmine)) { d.deskmine = list; save(dk(d, "deskmine"), list); touch(d); }
@@ -2582,7 +2736,7 @@ function onDesk(d, m) {
   else if (m?.t === "reactack") { if (m.ok) d.rxPend.delete(m.id); else rxFail(d, m.id, typeof m.msg === "string" ? m.msg.slice(0, 80) : "거부됨"); }
   else if (m?.t === "ack" || m?.t === "fileack") d.waiters.get(`${m.t}:${m.t === "ack" ? m.id : m.fid}`)?.(m);
   // #289: the answers to the conversation-mode controls, matched by the request id this phone gave
-  else if (["stopack", "screen", "twriteack", "prompt", "pkeyack", "enterack", "older", "search", "sched", "prmergeack", "threads"].includes(m?.t) && typeof m.id === "string") d.waiters.get(`${m.t}:${m.id}`)?.(m);
+  else if (["stopack", "screen", "twriteack", "prompt", "pkeyack", "enterack", "older", "search", "sched", "prmergeack", "threads", "agents"].includes(m?.t) && typeof m.id === "string") d.waiters.get(`${m.t}:${m.id}`)?.(m);
   else if (m?.t === "oldrecs") {
     // older records above what is on screen: keep the person's place (its distance from the bottom) in the next render
     const mn = $("main"), from = mn.scrollHeight - mn.scrollTop;
@@ -2603,6 +2757,8 @@ function cleanLive(o) {
     if (typeof v.m === "string") e.m = v.m.slice(0, 200);
     if (Array.isArray(v.u)) { const u = v.u.filter((x) => typeof x === "string" && x).slice(0, 5).map((x) => x.slice(0, 40)); if (u.length) e.u = u; }
     if (Number.isFinite(v.uc) && v.uc > 0) e.uc = Math.min(999, Math.floor(v.uc));
+    if (KIND_FULL[v.k]) e.k = v.k;
+    if (typeof v.md === "string" && v.md) e.md = v.md.slice(0, 60);
     out[k] = e;
   }
   return out;

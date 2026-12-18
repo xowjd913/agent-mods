@@ -70,7 +70,7 @@ test("phone: the bridge's rows pass cleanThreads unchanged in count, odd fields 
 test("phone: the bridge answers {t:\"threads\"} and the app waits for it, lists it and opens a worker's thread from a row", () => {
   const BR = fs.readFileSync(path.join(__dirname, "../bridge/bridge.cjs"), "utf8");
   assert.match(BR, /m\?\.t === "threads"/);
-  assert.match(APP, /"prmergeack", "threads"\]/);
+  assert.match(APP, /"prmergeack", "threads"[,\]]/);
   assert.match(APP, /go\(\{ type: "threads", id \}\)/);
   assert.match(APP, /go\(\{ type: "lead", name: r\.kind === "lead"/);
 });
