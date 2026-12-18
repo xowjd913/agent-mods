@@ -797,3 +797,23 @@ test("Codex 계정: Windows 에서는 추가·고르기·로그인을 막고 안
   assert.deepEqual(agentChanges(h, "codex"), []);
   assert.ok(h.texts.filter((s) => s === "Windows에서는 아직 지원하지 않습니다(이슈 #121 후속)").length >= 2);
 });
+
+test("입력 중 주기 갱신: 계정 이름 칸에 포커스가 있을 때 갱신이 끝나 다시 그려도 포커스를 되돌린다(Codex·Claude 공통)", async () => {
+  const { h, cx, v } = await open({});
+  v.render(cx);
+  h.clicks["cx-add"]({}, cx);
+  cx.fireAfter();
+  v.focusKey = v.ag.codex.input;
+  h.focused.length = 0;
+  cx.tick(60000);
+  await cx.settle();
+  v.focusKey = null; // 다시 그리며 칸이 새로 만들어져 blur 가 온 상황
+  cx.fireAfter();
+  assert.ok(h.focused.length > 0, "갱신 뒤 이름 칸 포커스를 다시 요청한다");
+  v.focusKey = null;
+  h.focused.length = 0;
+  cx.tick(60000);
+  await cx.settle();
+  cx.fireAfter();
+  assert.equal(h.focused.length, 0, "입력 중이 아니면 포커스를 건드리지 않는다");
+});
