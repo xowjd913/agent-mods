@@ -4848,6 +4848,8 @@ export default class Inbox extends View {
     this.spSig = ""; // the inline Spotify card's sig at the last redraw asked for it
     this.navScroll = null; // the sidebar list keeps its place across redraws
     try { this.navScroll = ScrollHandle.new(); } catch {}
+    this.usageScroll = null; // the usage panel's cards: without a handle every redraw put the list back at its top, so it never scrolled
+    try { this.usageScroll = ScrollHandle.new(); } catch {}
     this.spMake(cx);
     this.watch = null; // the pending watchFolder call on the inbox folder (null: not watching)
     this.watchGen = 0;
@@ -5227,7 +5229,7 @@ export default class Inbox extends View {
         .child(icon("usage-reload", "↻", "다시 읽기", (c) => this.loadUsagePanel(c, true)))
         .child(icon("usage-close", "✕", "닫기", close)))
       .child(p.cards === null ? div().text_size(fz(11.5)).text_color(t.dim).child("읽는 중…")
-        : v_flex().id("usage-cards").flex_1().min_h(0).gap(10).overflow_y_scrollbar().children([...p.cards.map((cd) => this.usageCard(t, cd, now)), ...(p.agents ?? []).map((cd) => this.agentUsageCard(t, cd, now))]))
+        : v_flex().id("usage-cards").flex_1().min_h(0).gap(10).overflow_y_scrollbar().when(Boolean(this.usageScroll), (el) => el.track_scroll(this.usageScroll)).children([...p.cards.map((cd) => this.usageCard(t, cd, now)), ...(p.agents ?? []).map((cd) => this.agentUsageCard(t, cd, now))]))
       .child(h_flex().flex_none().gap(8).items_center()
         .child(div().flex_1().min_w(0).text_size(fz(10.5)).text_color(t.dim).child(p.on
           ? "상세 조회 켜짐: 기록기가 Claude Code 로그인 토큰으로 Anthropic 사용량 API를, 패널이 agy usage를 5분마다 읽습니다. Codex는 세션 기록만 읽습니다."
