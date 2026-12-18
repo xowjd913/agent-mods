@@ -7,6 +7,8 @@ const fs = require("fs");
 const os = require("os");
 const path = require("path");
 let kindsMod = null; // agent-kinds.cjs is bundled next to this file when installed; the repo copy serves runs from the repository (the bridge)
+let subchatMod = null;
+const subchat = () => (subchatMod ??= require("./subchat.cjs"));
 const K = () => (kindsMod ??= (() => { try { return require("./agent-kinds.cjs"); } catch { return require("../../agent-kinds/agent-kinds.cjs"); } })());
 
 const KINDS = new Set(["start", "done", "decision", "verify", "stop", "resume", "answered", "other", "say", "auto"]); // #226: "say" = a leader's own chat line (herdr-team.sh say), a chat bubble in its thread, never an ask
@@ -1488,7 +1490,7 @@ function collect(dir = inboxDir()) {
       const text = kept.has(n) ? joinText(readTail(path.join(dir, LEADER_ARCHIVE_DIR, n)), live) : live; // #421 a session left (or archived) that reported again: its earlier lines too
       const name = n.replace(/\.jsonl$/, "");
       const s = summarize(name, text);
-      if (s.items.length) leaders.push(s);
+      if (s.items.length) { const subs = subchat().parseSubs(text, s.leader || name); if (subs.length) s.subs = subs; leaders.push(s); }
       for (const r of parseReacts(text)) reacts.push({ ...r, leader: r.leader || s.leader || name }); // #237: a leader's reactions (never items)
     } catch {}
   }
@@ -1642,6 +1644,7 @@ function wireItem(it) {
 function wireLeader(s, keep) {
   const items = s.items.slice(0, keep);
   const out = { ...s, items: items.map(wireItem) };
+  if (s.subs) out.subs = keep > 0 ? s.subs.slice(-keep) : [];
   delete out.last;
   for (const k of ["open", "ask"]) {
     const at = s[k] ? items.indexOf(s[k]) : -1;
@@ -2837,6 +2840,11 @@ function timeline(room, leaders, says, mine, waits = [], now = 0) {
       const w = (waits ?? []).find((x) => x.leader === s.leader && x.ts === it.ts);
       out.push({ key, who: `l:${s.leader}`, ms: Number(it.ms) || 0, ts: it.ts, s, leader: s.leader, it, ...(w ? { waiting: w.kind } : {}) });
     }
+    for (const x of s?.subs ?? []) { // a worker's subagent ask / answer (subchat.cjs): a bubble in its thread only, never unread, never a report
+      if (!x?.key || seen.has(x.key)) continue;
+      seen.add(x.key);
+      out.push({ key: x.key, who: `l:${s.leader}`, ms: Number(x.ms) || 0, ts: x.ts, s, leader: s.leader, sub: true, it: { kind: "sub", ts: x.ts, ms: Number(x.ms) || 0, title: "", body: x.text, from: x.from, to: x.to, type: x.type, ask: Boolean(x.ask), rx: x.rx ?? [] } });
+    }
   }
   for (const w of waits ?? []) {
     if (out.some((e) => e.leader === w.leader && e.it?.ts === w.ts)) continue;
@@ -2993,7 +3001,7 @@ function rxBase(entries, ctx = {}) {
     if (e.who === "me") { msgs.push(e); continue; }
     const who = e.who === "po" || (typeof e.who === "string" && e.who.startsWith("l:")) ? e.who : "";
     const ms = Number(e.ms) || 0;
-    if (who && e.it?.kind !== "auto" && ms > (lastReply.get(who) ?? 0)) lastReply.set(who, ms);
+    if (who && e.it?.kind !== "auto" && !e.sub && ms > (lastReply.get(who) ?? 0)) lastReply.set(who, ms);
   }
   const cells = new Map(); // entry key -> {by: Map(actor -> Map(emoji -> auto)), off: Set(actor)}
   const cell = (e) => { let c = cells.get(e.key); if (!c) cells.set(e.key, (c = { by: new Map(), off: new Set() })); return c; };
@@ -3256,7 +3264,7 @@ function promptInput(screen) {
 const groupTimeline = (entries, gap = TL_GAP_MS) => (entries ?? []).map((e, i, a) => ({ ...e, head: i === 0 || a[i - 1].who !== e.who || e.ms - a[i - 1].ms > gap }));
 // Messages of a room that came after the person last opened it (`seen`, ms; 0/missing = never opened). The person's own lines and
 // the made-up "waiting" entry do not count (a waiting leader has its own count).
-const unreadCount = (entries, seen) => (entries ?? []).filter((e) => e.who !== "me" && !e.wait && !e.hc && e.it?.kind !== "auto" && e.ms > (Number(seen) || 0)).length; // #226: a leader's <hc> copy (e.hc) is a hub "me" line: roomUnread never counts it either
+const unreadCount = (entries, seen) => (entries ?? []).filter((e) => e.who !== "me" && !e.wait && !e.hc && !e.sub && e.it?.kind !== "auto" && e.ms > (Number(seen) || 0)).length; // #226: a leader's <hc> copy (e.hc) is a hub "me" line: roomUnread never counts it either
 // #195: unreadCount(timeline(room, leaders, says, mine, waits, now), seen) without building the entries (the tabs of the other rooms are drawn on every
 // view()). Only the room's leader reports and the PO's own lines (not the person's: `me`) can be unread: the person's lines, the made-up "waiting" entry and
 // the session divider never count, so `mine`, `waits` and `now` do not matter. Same owner match, same de-duplication key as timeline().
@@ -5357,7 +5365,7 @@ function msgThreads(entries, chatLines = [], seen = {}) {
   // person asked about the next task in a new message, and the report on the previous one is no answer to it). Only the link counts: a body often names
   // the previous number too ("#250과 따로 #251"). `th` keeps answering the new message (openBy is not moved).
   const reportHome = (e, lead, th) => {
-    if (!th || !e.it || e.hc || isAuto(e) || e.it.kind === "say") return null;
+    if (!th || !e.it || e.hc || isAuto(e) || e.sub || e.it.kind === "say") return null;
     const want = refsIn(e.it.link);
     if (!want.length) return null;
     const here = threadRefs(th);
@@ -5430,6 +5438,7 @@ function msgThreads(entries, chatLines = [], seen = {}) {
     }
     const lead = entryLeader(e);
     if (!lead) continue;
+    if (e.sub) { const h = byKey.get(openBy.get(lead)) ?? byKey.get(lastRoot.get(lead)) ?? byKey.get(`lead:${lead}`) ?? make(`lead:${lead}`, "lead", null, lead, e.ms); h.items.push(e); continue; } // a subagent bubble follows the worker's thread and moves nothing
     let th = byKey.get(openBy.get(lead));
     const hub = byKey.get(openBy.get("po"));
     // #226 (F): a leader's line goes to (1) the thread it answers in now (openBy: a reply there, or the 코디네이터 handing it on), else (2) my newest message
@@ -5456,7 +5465,7 @@ function msgThreads(entries, chatLines = [], seen = {}) {
   return order.map((th) => {
     const since = Number(seen?.[th.key] ?? seen?.["*"]) || 0;
     const rest = th.items.filter((e) => e !== th.root);
-    const real = rest.filter((e) => !made(e) && !isAuto(e));
+    const real = rest.filter((e) => !made(e) && !isAuto(e) && !e.sub); // a subagent bubble is the worker's own work, not an answer to the person
     const shown = real.filter((e) => !isRaw(e)); // #226 (F): what the thread shows ("답 N개"); a raw AI-to-AI line still answers (status), see rawFold
     const agent = real.filter((e) => e.who !== "me");
     const lastReply = agent.length ? Math.max(...agent.map((e) => Number(e.ms) || 0)) : -1;
@@ -5464,13 +5473,13 @@ function msgThreads(entries, chatLines = [], seen = {}) {
     let mi = -1;
     th.items.forEach((e, i) => { if (e.who === "me") mi = i; });
     const mine = mi >= 0 ? th.items[mi] : null;
-    const answered = !mine || th.items.slice(mi + 1).some((e) => e.who !== "me" && !made(e) && !isAuto(e));
+    const answered = !mine || th.items.slice(mi + 1).some((e) => e.who !== "me" && !made(e) && !isAuto(e) && !e.sub);
     const autos = rest.filter((e) => isAuto(e) && (Number(e.ms) || 0) >= lastReply && th.items.indexOf(e) > mi);
     const au = autos[autos.length - 1];
     const err = autos.map((e) => agentError(`${e.it.title}\n${e.it.body}`)).filter(Boolean).pop() ?? "";
     const repliers = [];
     for (const e of [...agent].reverse()) { const w = e.who === "po" ? "po" : entryLeader(e); if (w && !repliers.includes(w)) repliers.push(w); }
-    const reports = th.items.filter((e) => entryLeader(e));
+    const reports = th.items.filter((e) => entryLeader(e) && !e.sub);
     let last = 0;
     for (const e of th.items) if (!made(e) && !isRaw(e)) last = Math.max(last, Number(e.ms) || 0);
     return {

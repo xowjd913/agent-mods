@@ -102,7 +102,11 @@ function run(env = process.env, payload = readPayload(), I = null, get = termina
   const id = String(env.HC_TERMINAL_ID ?? "").trim();
   if (!id) return null;
   // Subagent events (#160): before anything heavy (inbox.cjs is not even loaded), and outside the PO gate: a leader or a worker runs subagents too.
-  if (payload?.hook_event_name === "SubagentStart" || payload?.hook_event_name === "SubagentStop") { require("./subagents.cjs").record(env, payload, now); return null; }
+  if (payload?.hook_event_name === "SubagentStart" || payload?.hook_event_name === "SubagentStop") {
+    const rec = require("./subagents.cjs").record(env, payload, now);
+    if (rec) subChat(env, id, payload, rec, I, get, now);
+    return null;
+  }
   // #194: which transcript this terminal's session writes (Stop / UserPromptSubmit of ANY terminal), so the desk can show the model a leader runs on. Same place as above: before the PO gate.
   try { require("./session.cjs").record(env, payload, now); } catch {}
   // #237: when this terminal's turn began / ended (the desk's automatic 👀 and ✅ under a message), also for ANY terminal. Same file family, no `hc` call.
@@ -158,7 +162,18 @@ function workerStarted(t, id, line, I, get, now) {
   } catch { return null; }
 }
 
-module.exports = { run, workerStarted, fillImages, terminalLabels, appendLine, FILE_MAX, KEEP };
+// A worker's subagent start / stop becomes the ask / answer bubbles of the worker's thread (subchat.cjs). Only a worker under a hub: other terminals keep their subagent rows only.
+function subChat(env, id, payload, rec, I, get, now, S = require("./subchat.cjs")) {
+  try {
+    I ??= require("./inbox.cjs");
+    if (I.loadNames(env)) { I.setNames(null); return null; }
+    const t = get(id);
+    if (!t || !I.isAgentName(t.name) || !t.parent) return null;
+    return S.record(I.inboxDir(), payload, { name: t.name, terminal: t.address || id }, rec, { now });
+  } catch { return null; }
+}
+
+module.exports = { run, workerStarted, subChat, fillImages, terminalLabels, appendLine, FILE_MAX, KEEP };
 
 if (require.main === module) {
   if (process.argv[2] === "--images") {
