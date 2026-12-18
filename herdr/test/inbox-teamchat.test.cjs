@@ -94,9 +94,24 @@ test("mergeTargets / mergedPrs: only this turn's gh pr merge calls that did not 
     { type: "user", message: { content: [{ type: "tool_result", tool_use_id: "u0", content: "ok" }] } },
     { type: "user", message: { content: "병합해 줘" } },
     { type: "assistant", message: { content: [{ type: "tool_use", id: "u1", name: "Bash", input: { command: "gh pr merge 12 --merge" } }, { type: "tool_use", id: "u2", name: "Bash", input: { command: "gh pr merge 13" } }] } },
-    { type: "user", message: { content: [{ type: "tool_result", tool_use_id: "u1", content: "merged" }, { type: "tool_result", tool_use_id: "u2", content: "not mergeable", is_error: true }] } },
+    { type: "user", message: { content: [{ type: "tool_result", tool_use_id: "u1", content: "✓ Merged pull request #12 (로그인)" }, { type: "tool_result", tool_use_id: "u2", content: "not mergeable", is_error: true }] } },
   ].map((o) => JSON.stringify(o)).join("\n");
   assert.deepEqual(S.mergedPrs(tr), [{ pr: "12", repo: "" }]);
+});
+
+// Review on PR #487: the exit status of `a | b; c` is c's, so a failed merge followed by a gh pr view still exits 0.
+test("mergedPrs: a piped / chained merge counts only when its output says merged", () => {
+  const turn = (cmd, out) => [
+    { type: "user", message: { content: "병합해 줘" } },
+    { type: "assistant", message: { content: [{ type: "tool_use", id: "m", name: "Bash", input: { command: cmd } }] } },
+    { type: "user", message: { content: [{ type: "tool_result", tool_use_id: "m", content: [{ type: "text", text: out }] }] } },
+  ].map((o) => JSON.stringify(o)).join("\n");
+  const cmd = "gh pr merge 12 --merge 2>&1 | tail -3; gh pr view 12 --json state,mergedAt";
+  assert.deepEqual(S.mergedPrs(turn(cmd, "✓ Merged pull request #12 (로그인)\n{\"mergedAt\":\"2026-01-01T09:00:00Z\",\"state\":\"MERGED\"}")), [{ pr: "12", repo: "" }]);
+  assert.deepEqual(S.mergedPrs(turn(cmd, "X Pull request #12 is not mergeable: the base branch policy prohibits the merge.\n{\"mergedAt\":null,\"state\":\"OPEN\"}")), [], "the merge failed, the view exited 0");
+  assert.deepEqual(S.mergedPrs(turn("gh pr merge 12 --merge; echo done", "GraphQL: Pull Request is not mergeable\ndone")), [], "no success said");
+  assert.deepEqual(S.mergedPrs(turn("gh pr merge 12 --merge && gh pr view 12 --json state -q .state", "MERGED")), [{ pr: "12", repo: "" }]);
+  assert.deepEqual(S.mergedPrs(turn("gh pr merge 12", "! Pull request #12 was already merged")), [{ pr: "12", repo: "" }]);
 });
 
 test("celebrate: 🎉 once on the newest report that links the PR, only the hub's workers", () => withInbox((d) => {
@@ -137,7 +152,7 @@ test("one issue end to end: progress, review, 👀 → ✅, 👍 / 🔧 on repor
   fs.writeFileSync(coordTr, [
     { type: "user", message: { content: "병합해 줘" } },
     { type: "assistant", message: { content: [{ type: "tool_use", id: "m1", name: "Bash", input: { command: "gh pr merge 12 --merge" } }] } },
-    { type: "user", message: { content: [{ type: "tool_result", tool_use_id: "m1", content: "Merged" }] } },
+    { type: "user", message: { content: [{ type: "tool_result", tool_use_id: "m1", content: "✓ Merged pull request #12 (로그인)" }] } },
   ].map((o) => JSON.stringify(o)).join("\n") + "\n");
   HOOK.run(env("t9"), { hook_event_name: "Stop", last_assistant_message: "PR #12 병합했습니다", transcript_path: coordTr, session_id: "c1" }, I, get, T0 + 14000);
 
@@ -215,10 +230,15 @@ test("review fixes: a gone parent is known by the record's hub; 🎉 after an em
   assert.deepEqual(S.parseSubs(fs.readFileSync(path.join(d, `${NAME}.jsonl`), "utf8"), NAME).map((s) => s.from), ["코디네이터"]);
   HOOK.run(env("t3"), prompt('<hc from="t7 coord-other">\n남의 말\n</hc>'), I, (id) => (id === "t7" ? { ...HUB, address: "t7", labels: { role: "coordinator", coordinator: "other" } } : gone(id)), T0 + 1500);
   assert.equal(S.parseSubs(fs.readFileSync(path.join(d, `${NAME}.jsonl`), "utf8"), NAME).length, 1, "another hub's coordinator is not this worker's");
+  // Review on PR #487: after /coordinator resume the old coordinator stays live with its hub labels cleared; the new one's words still count, the old one's not.
+  const left = (id) => (id === "t9" ? { ...HUB, labels: {} } : id === "t8" ? { ...HUB, address: "t8" } : get(id));
+  HOOK.run(env("t3"), prompt('<hc from="t8 coord-app">\n다음 단계로 가세요\n</hc>'), I, left, T0 + 1600);
+  HOOK.run(env("t3"), prompt('<hc from="t9 coord-app">\n옛 코디네이터의 말\n</hc>'), I, left, T0 + 1700);
+  assert.deepEqual(S.parseSubs(fs.readFileSync(path.join(d, `${NAME}.jsonl`), "utf8"), NAME).map((s) => s.text), ["새 코디네이터입니다", "다음 단계로 가세요"]);
   HOOK.run(env("t9"), prompt(fromWorker("[dev-7-login] 완료\nPR: https://github.com/o/app/pull/12")), I, get, T0 + 2000);
   const tr = path.join(d, "c.jsonl");
   fs.writeFileSync(tr, [{ type: "user", message: { content: "머지" } }, { type: "assistant", message: { content: [{ type: "tool_use", id: "m", name: "Bash", input: { command: "gh pr merge 12" } }] } },
-    { type: "user", message: { content: [{ type: "tool_result", tool_use_id: "m", content: "ok" }] } }].map((o) => JSON.stringify(o)).join("\n") + "\n");
+    { type: "user", message: { content: [{ type: "tool_result", tool_use_id: "m", content: "✓ Merged pull request #12" }] } }].map((o) => JSON.stringify(o)).join("\n") + "\n");
   HOOK.run(env("t9"), { hook_event_name: "Stop", last_assistant_message: "🎉", transcript_path: tr, prompt_id: "p1", session_id: "c1" }, I, get, T0 + 3000);
   assert.ok(Object.values(S.reportRx(fs.readFileSync(path.join(d, `${NAME}.jsonl`), "utf8"))).flat().some((r) => r.emoji === "🎉"));
   assert.deepEqual(S.mergeTargets("gh pr merge 12 --auto --squash"), []);

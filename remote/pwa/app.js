@@ -1971,8 +1971,9 @@ function agentChips(list, worker) {
 // #482: a progress note (type "note") has no addressee; the coordinator's message (type "hc") has the 코디네이터's name.
 function subRow(worker, b, head) {
   const who = b.ask ? short(worker) : b.from, to = b.type === "note" ? "" : b.ask ? b.to : b.to === "코디네이터" ? b.to : short(b.to || worker);
-  const av = avatar(b.ask ? worker : `${worker}/${b.from}`);
-  if (!b.ask) av.textContent = (b.from.match(/[A-Za-z0-9가-힣]/)?.[0] ?? "?").toUpperCase();
+  const coord = b.type === "hc" || b.from === "코디네이터"; // the 코디네이터's own avatar and colour, like the desk
+  const av = avatar(b.ask ? worker : coord ? "코디네이터" : `${worker}/${b.from}`);
+  if (!b.ask && !coord) av.textContent = (b.from.match(/[A-Za-z0-9가-힣]/)?.[0] ?? "?").toUpperCase();
   const content = h("div", "mc", head ? h("div", "mh", h("b", "", who), to ? h("span", "subto", `→ ${to}`) : null, h("time", "", hm(b.at))) : null);
   if (b.title) content.append(subAsk(b, `${who}${to ? ` → ${to}` : ""}`)); // #482: the Korean task name, the whole (often English) prompt under 지시문 보기
   else {

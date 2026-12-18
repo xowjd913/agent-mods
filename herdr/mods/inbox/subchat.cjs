@@ -489,6 +489,12 @@ function mergeTargets(cmd) {
   }
   return out;
 }
+// A command's exit status is its last part's (`gh pr merge 12 2>&1 | tail; gh pr view 12 ...`), so the output must say the PR is merged: gh's
+// "Merged pull request" / "was already merged", or a `gh pr view` state MERGED, and no state that says it is still open or closed.
+const MERGE_SAID = /\bmerged pull request\b|\bwas already merged\b|"state"\s*:\s*"MERGED"|^\s*(?:state:\s*)?MERGED\s*$/im;
+const MERGE_NOT = /"state"\s*:\s*"(?:OPEN|CLOSED)"|^\s*(?:state:\s*)?(?:OPEN|CLOSED)\s*$/im;
+const mergeSaid = (out) => MERGE_SAID.test(out) && !MERGE_NOT.test(out);
+const resultText = (c) => (typeof c === "string" ? c : Array.isArray(c) ? c.map((x) => (typeof x?.text === "string" ? x.text : "")).join("\n") : "");
 function mergedPrs(text) {
   const lines = String(text ?? "").split("\n");
   let start = 0;
@@ -504,7 +510,7 @@ function mergedPrs(text) {
     if (!Array.isArray(c)) continue;
     for (const b of c) {
       if (o.type === "assistant" && b?.type === "tool_use" && b.name === "Bash" && typeof b.input?.command === "string" && /\bgh\s+pr\s+merge\b/.test(b.input.command)) calls.set(b.id, b.input.command);
-      if (o.type === "user" && b?.type === "tool_result" && b.is_error !== true && calls.has(b.tool_use_id)) ok.add(b.tool_use_id);
+      if (o.type === "user" && b?.type === "tool_result" && b.is_error !== true && calls.has(b.tool_use_id) && mergeSaid(resultText(b.content))) ok.add(b.tool_use_id);
     }
   }
   const out = [];
@@ -515,7 +521,7 @@ const TRANSCRIPT_TAIL = 2 << 20;
 const mergedIn = (file) => { const t = readPart(file, true, TRANSCRIPT_TAIL); return /\bpr\s+merge\b/.test(t) ? mergedPrs(t.slice(t.indexOf("\n") + 1)) : []; };
 
 module.exports = { TEXT_MAX, SUB_KEEP, EMOJIS, COORD, REVIEWER, NOTE_MAX, roleName, prefixRole, taskLabel, askView, isAck, hasFindings, subTranscript, promptIn, linesFor, record, fillOnce, parseSubs, reportRx, latestReport,
-  openEyes, noteLine, heard, recordHub, ackLines, celebrate, mergeTargets, mergedPrs, mergedIn, issueRef, findWorker, append };
+  openEyes, noteLine, heard, recordHub, ackLines, celebrate, mergeTargets, mergeSaid, mergedPrs, mergedIn, issueRef, findWorker, append };
 
 if (require.main === module && process.argv[2] === "--fill") {
   try { fillWorker(process.argv[3], process.argv[4], JSON.parse(process.argv[5])); } catch { process.exit(0); }

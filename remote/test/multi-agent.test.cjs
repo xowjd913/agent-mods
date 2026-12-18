@@ -175,6 +175,7 @@ test("phone #482: an ask shows its Korean task name (late subfill too) and folds
   assert.deepEqual(bridge.toRecord(f, line({ ts: "2026-01-01T09:07:00Z", kind: "subfill", ref: "a1", desc: "리뷰: #482", to: "리뷰어" })).rec, { ts: "2026-01-01T09:07:00Z", kind: "subfill", ref: "a1", desc: "리뷰: #482", to: "리뷰어" });
   assert.match(APP, /if \(b\.title\) content\.append\(subAsk\(b,/);
   assert.match(APP, /"지시문 보기"/);
+  assert.match(APP, /const av = avatar\(b\.ask \? worker : coord \? "코디네이터" :/, "review #487: the coordinator bubble has the coordinator's avatar and colour");
 });
 
 test("phone: kind badge, worker counts, usage cards and the agent CLI requests", async () => {

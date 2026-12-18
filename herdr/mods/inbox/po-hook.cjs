@@ -175,9 +175,10 @@ function workerHeard(t, id, line, I, get, now) {
     const from = C.hcFrom(line.text);
     if (!from || !from.terminal || from.terminal === (t.address || id)) return null;
     const S = require("./subchat.cjs");
-    const parent = get(t.parent), hub = parent ? I.poId(parent) : S.recordHub(I.inboxDir(), t.name);
+    // A parent left behind by a /coordinator resume is still live but lost its hub labels: the record's hub is used then too.
+    const parent = get(t.parent), parentHub = parent ? I.poId(parent) : "", hub = parentHub || S.recordHub(I.inboxDir(), t.name);
     if (!hub) return null;
-    if (from.terminal !== t.parent || !parent) {
+    if (from.terminal !== t.parent || !parentHub) {
       const s = get(from.terminal);
       if (!s || I.isAgentName(s.name) || s.parent || I.poId(s) !== hub) return null;
     }
