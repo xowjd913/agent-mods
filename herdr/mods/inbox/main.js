@@ -3955,6 +3955,17 @@ function threadList(threads, live = {}, q = "", now = 0) {
   return { open: groups.open.sort(by), idle: groups.idle.sort(by), done: groups.done.sort(by) };
 }
 // The resolved rows the thread list draws: the newest THREAD_DONE_MAX until "더 보기" is pressed; a search word shows every match, folded ones included.
+// #485 what the channel's 스레드 button tells at a glance (replaces the leader chip strip): how many threads are in progress, who works now (at most `max`
+// distinct workers, `more` = the rest) and the unread total of all the channel's threads. `data` = {open, idle, done} rows; `working(name)` tells who works now
+// (a thread in progress shows all its working workers; with none of them working it shows its lead).
+const threadsSummary = (data, max = 3, working = null) => {
+  const open = data?.open ?? [], workers = [...new Set(open.filter((r) => r.status === "work").flatMap((r) => {
+    const now = typeof working === "function" ? (r.workers ?? []).filter(working) : r.workers ?? [];
+    return now.length ? now : [r.lead];
+  }))];
+  const unread = [...open, ...(data?.idle ?? []), ...(data?.done ?? [])].reduce((n, r) => n + (Number(r.unread) || 0), 0);
+  return { open: open.length, working: workers.slice(0, max), more: Math.max(0, workers.length - max), unread };
+};
 const THREAD_DONE_MAX = 20;
 const threadDoneShown = (done, more = false, q = "") => (more || String(q ?? "").trim() ? done : done.slice(0, THREAD_DONE_MAX));
 // A replacement worker the coordinator started for `name` ("<name>-r2", "-r3" ...: the newest live one), "" when none. `live` = a Set of open worker names.
@@ -11262,6 +11273,16 @@ export default class Inbox extends View {
   // ---- parts
   // The one button of the mod. Three looks: ghost (o.ghost: text only, a hover fill), secondary (the default: raised with a border) and primary (o.primary: the accent
   // fill; with o.danger the blocked color). o.tip is a tooltip, o.disabled (a reason) draws it dimmed and dead.
+  // #485 the 스레드 button's label: the in-progress count, up to 3 overlapping avatars of the workers working now (+ the rest) and the red unread total.
+  threadsLabel(t, sum) {
+    return h_flex().items_center().gap(6)
+      .child(div().child(`스레드${sum.open ? ` ${sum.open}` : ""}`))
+      .when(sum.working.length > 0, (el) => el.child(h_flex().items_center()
+        .children(sum.working.map((n) => div().flex_none().size(fz(16)).rounded(4).mx(-2).border(1).border_color(t.chrome).bg(tint(t, n) + "33").flex().items_center().justify_center()
+          .text_size(fz(9)).font_semibold().text_color(tint(t, n)).child(initial(shortName(n)))))
+        .when(sum.more > 0, (r) => r.child(div().mx(4).text_size(fz(10)).child(`+${sum.more}`)))))
+      .when(sum.unread > 0, (el) => el.child(div().flex_none().min_w(fz(16)).h(fz(16)).px(4).rounded(99).bg(t.blocked).flex().items_center().justify_center().text_size(fz(10)).font_semibold().text_color(t.chrome).child(String(sum.unread))));
+  }
   button(t, id, label, onClick, o = {}) {
     const base = () => div().id(id).flex_none().h(fz(28)).px(12).rounded(6).flex().items_center().justify_center().text_size(fz(12)).on_mouse_down("left", stop);
     if (o.disabled) {
@@ -12681,7 +12702,7 @@ export default class Inbox extends View {
     const kinds = curRoom?.off || !v.pick || v.pick === PO_OTHER ? { po: "", workers: "" } : this.roomKinds(v, rpo); // the coordinator's AI and the workers' AIs, for the room header
     this.step("restart");
     const chSel = this.mained ? this.chCur(v).sel : null; // #219: the channel on screen (its 편집 button and description in the header)
-    const thOpen = chSel && v.msgModel ? threadList(v.roots ?? [], this.liveOf(v), "", Date.now()).open.length : 0;
+    const thSum = chSel && v.msgModel ? threadsSummary(threadList(v.roots ?? [], this.liveOf(v), "", Date.now()), 3, (n) => Boolean(this.liveOf(v).working?.has?.(n))) : { open: 0, working: [], more: 0, unread: 0 };
     const usage = this.usageLine(t, v.pick); // null before the first read (and when there is no cost to show either)
     this.step("usage");
     const panel = this.promptPanel(t, v, cx) ?? this.codexAskPanel(t, v, cx); // a blocked PO's screen + its keys (null while the room's PO is not waiting on a prompt)
@@ -12698,7 +12719,7 @@ export default class Inbox extends View {
             .text_size(fz(9)).font_semibold().text_color(tint(t, x.id)).child(initial(x.label))))))
         .child(div().flex_none().text_size(fz(10.5)).text_color(t.dim).when(Boolean(kinds.workers) && !this.lite, (d) => d.tooltip("워커가 쓰는 AI")).child(curRoom?.off ? "코디네이터 꺼짐" : v.pick === PO_OTHER ? "채팅 없음" : v.solo ? "터미널" : `워커 ${v.choices?.length ?? 0}명${kinds.workers ? ` (${kinds.workers})` : ""}`))
         .when(Boolean(rcb), (el) => el.child(rcb))
-        .when(Boolean(chSel) && this.inboxWide(), (el) => el.child(this.button(t, "ch-threads", `스레드${thOpen ? ` ${thOpen}` : ""}`, (c) => { this.thList = !this.thList; c.notify(); }, { primary: this.thList, tip: "이 채널의 스레드 목록을 오른쪽에 열거나 닫습니다" })))
+        .when(Boolean(chSel) && this.inboxWide(), (el) => el.child(this.button(t, "ch-threads", this.threadsLabel(t, thSum), (c) => { this.thList = !this.thList; c.notify(); }, { primary: this.thList, tip: "이 채널의 스레드 목록을 오른쪽에 열거나 닫습니다" })))
         .when(Boolean(chSel), (el) => el.child(this.button(t, "ch-edit", "편집", (c) => this.openChEdit(chSel, c), { tip: "채널 이름·설명·스페이스와 이 채널의 에이전트 CLI를 고칩니다" })))))
       .when(!strip && Boolean(head) && Boolean(chSel?.desc), (el) => el.child(div().flex_none().px(14).py(4).text_size(fz(11.5)).text_color(t.muted).border_b(1).border_color(t.border).child(chSel.desc)))
       .when(strip && Boolean(rcb), (el) => el.child(h_flex().flex_none().min_w(0).px(14).pb(4).justify_end().child(rcb))) // the picker layout has no room header

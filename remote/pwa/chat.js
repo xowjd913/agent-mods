@@ -840,6 +840,17 @@ export const threadDoneShown = (done, more = false, q = "") => (more || String(q
 // #471 the 유휴 and 해결됨 folds: what the person chose (true/false), else open when no thread is in progress, so the list does not look empty.
 export const threadFolds = (openN, idle = null, done = null) => ({ idle: idle ?? openN === 0, done: done ?? openN === 0 });
 // The thread button's text, like the desk's channel header: the open count after it when there is one.
+// #485 what the channel's 스레드 button tells at a glance (replaces the leader chip strip): how many threads are in progress, who works now (at most `max`
+// distinct workers, `more` = the rest) and the unread total of all the channel's threads. `data` = {open, idle, done} rows; `working(name)` tells who works now
+// (a thread in progress shows all its working workers; with none of them working it shows its lead).
+export const threadsSummary = (data, max = 3, working = null) => {
+  const open = data?.open ?? [], workers = [...new Set(open.filter((r) => r.status === "work").flatMap((r) => {
+    const now = typeof working === "function" ? (r.workers ?? []).filter(working) : r.workers ?? [];
+    return now.length ? now : [r.lead];
+  }))];
+  const unread = [...open, ...(data?.idle ?? []), ...(data?.done ?? [])].reduce((n, r) => n + (Number(r.unread) || 0), 0);
+  return { open: open.length, working: workers.slice(0, max), more: Math.max(0, workers.length - max), unread };
+};
 export const threadsBtnText = (open) => `🧵 스레드${open > 0 ? ` ${open}` : ""}`;
 // The desk's split (#219): leaders that wait on the person or are live (`live(L)`) stay first; the others with a last line are finished, newest
 // first, at most PAST_MAX. #466: no fold for them any more: flatLeaders lists the finished ones (past: true) right after the live ones.
