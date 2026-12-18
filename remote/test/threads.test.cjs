@@ -119,7 +119,7 @@ test("#466 workers without a channel: no 지난 스레드 fold, the finished one
   const { leaderSplit, flatLeaders, PAST_MAX } = await chat_();
   const L = (name, at, live = false) => ({ name, last: at ? { at } : null, live });
   const s = leaderSplit([L("done-old", 10), L("live-old", 20, true), L("done-new", 30), L("live-new", 40, true), L("empty", 0)], (x) => x.live);
-  assert.deepEqual(flatLeaders(s).map((x) => x.name), ["live-new", "live-old", "done-new", "done-old"]);
+  assert.deepEqual(flatLeaders(s).map((x) => [x.L.name, x.past]), [["live-new", false], ["live-old", false], ["done-new", true], ["done-old", true]]);
   const many = Array.from({ length: 25 }, (_, i) => L(`d${i}`, i + 1));
   const m = leaderSplit(many, () => false);
   assert.equal(PAST_MAX, 20);
@@ -132,4 +132,6 @@ test("#466 the phone home and 워커 tab draw no 지난 스레드 toggle", () =>
   const src = require("node:fs").readFileSync(require("node:path").join(__dirname, "../pwa/app.js"), "utf8");
   assert.doesNotMatch(src, /지난 스레드/);
   assert.doesNotMatch(src, /pastToggle/);
+  assert.equal((src.match(/if \(x\.past\) r(\.node)?\.classList\.add\("past"\)/g) ?? []).length, 2); // finished rows stay dimmed (.list .past)
+  assert.match(require("node:fs").readFileSync(require("node:path").join(__dirname, "../pwa/style.css"), "utf8"), /\.list \.past[^{]*\{ opacity: \.65; \}/);
 });

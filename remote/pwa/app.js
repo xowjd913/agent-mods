@@ -1349,7 +1349,7 @@ function homeView(D) {
     return { node: row, hot: false }; // #329 folding 답기다림 hides it (the 답 기다림 card above still counts it)
   }), waiting.length, "warn"));
   const loose = flatLeaders(pastSplit([...D.leaders.values()].filter((L) => !L.chan)));
-  if (loose.length) box.append(...section("lead", "개별 워커", loose.map(miniLeader)));
+  if (loose.length) box.append(...section("lead", "개별 워커", loose.map((x) => { const r = miniLeader(x.L); if (x.past) r.node.classList.add("past"); return r; })));
   return box;
 }
 // A section header that folds its rows (kept per desktop); a folded section still shows its rows marked hot (unread).
@@ -1405,7 +1405,7 @@ function leadersView(D) {
   if (!now.length && !past.length) { box.append(h("div", "empty", h("div", "big", "🧑‍💻"), "아직 워커가 없습니다")); return box; }
   const { chans, loose } = pastChannels(past, D.channels);
   const ls = flatLeaders({ now, past: loose });
-  box.append(h("div", "sec", `워커 ${ls.length}명`), h("div", "list", ...ls.map(leaderRow)));
+  box.append(h("div", "sec", `워커 ${ls.length}명`), h("div", "list", ...ls.map((x) => { const r = leaderRow(x.L); if (x.past) r.classList.add("past"); return r; })));
   if (chans.length) box.append(h("div", "sec", "스레드 목록"), h("div", "list", ...chans.map((c) => threadsBtn(c.id, `# ${c.name}`))));
   return box;
 }

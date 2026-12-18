@@ -314,7 +314,7 @@ svg { fill: none; stroke: currentColor; stroke-width: 2; stroke-linecap: round; 
 .notice:active span { color: var(--fg); }
 .foldrow { align-self: flex-start; margin: 4px 16px; padding: 3px 8px; border-radius: 6px; background: none; border: 0; font: inherit; font-size: 12px; color: var(--mut); }
 .foldrow:active { background: var(--hover); }
-.lchip.past { opacity: .65; }
+.list .past, .lchip.past { opacity: .65; }
 .lchip.pastchip { padding: 4px 12px; color: var(--mut); font-weight: 500; }
 .codebox { position: relative; }
 .codebox .copy { position: absolute; top: 6px; right: 6px; padding: 2px 8px; border-radius: 6px; border: 1px solid var(--line); background: var(--bg); color: var(--mut); font-size: 11px; opacity: .9; }
