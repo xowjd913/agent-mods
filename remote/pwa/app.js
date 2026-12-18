@@ -5,7 +5,7 @@ import { pairSays, choicePressed, reactModel, workLabel, stepLine, subLine, unta
   hiddenLeads, mentionPills, chatPills, pillRepo, pillRepos, PILL_BOT, cleanScreen, tidyScreen, screenKinds, cleanPrompt, optionText, imgNameOf, imgPart, enterable, ENTER_TTL_MS,
   leaderAlert, TWRITE_MAX, TWRITE_KEYBAR, twriteLen, twriteMsg, cleanTwriteAck,
   isTab, shortcuts, firstUnread, ACT_FILTERS, activityRows, mentionRows, searchHits, hitParts, cleanSearch, mergeHits, stripPoCtx, answerParse, foldWs, poRootId, poThreads, workerCard, poChoices, poCardText, reportCardText, linkRefsMd,
-  threadDoneShown, threadsBtnText, pastChannels, THREAD_DONE_MAX, prChipRefs, prChipLabel, prPart, prStateLabel, mergeLabel, prChecksText, diffRows, canMerge, mergeAsk, cleanThreads, cleanHide, lineHome, threadSearch,
+  threadDoneShown, threadsBtnText, pastChannels, leaderSplit, flatLeaders, THREAD_DONE_MAX, prChipRefs, prChipLabel, prPart, prStateLabel, mergeLabel, prChecksText, diffRows, canMerge, mergeAsk, cleanThreads, cleanHide, lineHome, threadSearch,
   SUB_REC_KINDS, subBubbles, SUB_RX_TIP, KIND_FULL, kindBadge, kindCounts, ROLE_LABEL, PERM_LABEL, roleSummary, LOGIN_RUNNING, acctState, cleanAgentUsage } from "./chat.js";
 import { initSched } from "./sched.js";
 
@@ -1348,15 +1348,8 @@ function homeView(D) {
     row.onclick = () => go({ type: "lead", name: L.name });
     return { node: row, hot: false }; // #329 folding 답기다림 hides it (the 답 기다림 card above still counts it)
   }), waiting.length, "warn"));
-  const { now: loose, past } = pastSplit([...D.leaders.values()].filter((L) => !L.chan));
-  if (loose.length || past.length) {
-    const [hd, list] = section("lead", "개별 워커", loose.map(miniLeader));
-    box.append(hd, list);
-    if (past.length && !A.fold.lead) {
-      box.append(pastToggle("home", past.length));
-      if (PAST.has("home")) box.append(h("div", "list past", ...past.map((L) => miniLeader(L).node)));
-    }
-  }
+  const loose = flatLeaders(pastSplit([...D.leaders.values()].filter((L) => !L.chan)));
+  if (loose.length) box.append(...section("lead", "개별 워커", loose.map((x) => { const r = miniLeader(x.L); if (x.past) r.node.classList.add("past"); return r; })));
   return box;
 }
 // A section header that folds its rows (kept per desktop); a folded section still shows its rows marked hot (unread).
@@ -1385,20 +1378,8 @@ function miniLeader(L) {
   row.onclick = () => go({ type: "lead", name: L.name });
   return { node: row, hot: n > 0 || Boolean(L.open) || dr };
 }
-// The desk's "지난 스레드" (#219): leaders that wait on the person or have a live terminal stay in sight, the others (closed after their
-// report) fold under one toggle, newest first, at most PAST_MAX.
-const PAST_MAX = 20, PAST = new Set(), LEFT_SHOWN = 20;
-function pastSplit(ls) {
-  const now = [], past = [];
-  for (const L of ls) (L.open || statusOf(L.name) ? now : L.last ? past : null)?.push(L);
-  const by = (a, b) => (b.last?.at ?? 0) - (a.last?.at ?? 0);
-  return { now: now.sort(by), past: past.sort(by).slice(0, PAST_MAX) };
-}
-function pastToggle(key, n, cls = "pastbtn") {
-  const b = h("button", cls, `${PAST.has(key) ? "▾" : "▸"} 지난 스레드 ${n}개`);
-  b.onclick = () => { if (PAST.has(key)) PAST.delete(key); else PAST.add(key); render(); };
-  return b;
-}
+const LEFT_SHOWN = 20;
+const pastSplit = (ls) => leaderSplit(ls, (L) => Boolean(L.open || statusOf(L.name)));
 // #289 the desktop sheet (from the title): every paired desktop with its state, the one on screen checked, then 데스크톱 추가.
 function deskSheet() {
   const { sh, item } = sheet();
@@ -1416,18 +1397,16 @@ function deskSheet() {
   sh.append(item(h("span", "drow add", h("span", "plus", "＋"), h("span", "nm", "데스크톱 추가")), addSheet));
   sh.append(h("div", "hint", `앱 버전 ${APP_VERSION.replace(/^herdr-remote-/, "")}`));
 }
-// 워커 tab: every leader of this desktop, newest first; the closed ones under 지난 스레드.
+// 워커 tab: every leader of this desktop, the live ones then the closed ones without a channel (#466), newest first; a channel's closed ones
+// are reached from its thread list.
 function leadersView(D) {
   const box = h("div", "home");
   const { now, past } = pastSplit([...D.leaders.values()]);
   if (!now.length && !past.length) { box.append(h("div", "empty", h("div", "big", "🧑‍💻"), "아직 워커가 없습니다")); return box; }
-  box.append(h("div", "sec", `워커 ${now.length}명`), h("div", "list", ...now.map(leaderRow)));
   const { chans, loose } = pastChannels(past, D.channels);
+  const ls = flatLeaders({ now, past: loose });
+  box.append(h("div", "sec", `워커 ${ls.length}명`), h("div", "list", ...ls.map((x) => { const r = leaderRow(x.L); if (x.past) r.classList.add("past"); return r; })));
   if (chans.length) box.append(h("div", "sec", "스레드 목록"), h("div", "list", ...chans.map((c) => threadsBtn(c.id, `# ${c.name}`))));
-  if (loose.length) {
-    box.append(pastToggle("leaders", loose.length));
-    if (PAST.has("leaders")) box.append(h("div", "list past", ...loose.map(leaderRow)));
-  }
   return box;
 }
 // 활동 tab: the leaders' reports and the 코디네이터's lines, newest first, under filter chips.
