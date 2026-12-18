@@ -199,6 +199,7 @@ test("a task name Claude writes after SubagentStart: the filler and the stop add
   assert.equal(S.fillOnce(fill[0], fill[1], fill[2], T0 + 100), false, "no meta file yet");
   fs.writeFileSync(path.join(sub, "agent-a9.meta.json"), JSON.stringify({ description: "리뷰: #482 PR #483" }));
   assert.equal(S.fillOnce(fill[0], fill[1], fill[2], T0 + 200), true);
+  assert.deepEqual(S.parseSubs(fs.readFileSync(path.join(d, `${NAME}.jsonl`), "utf8"), NAME)[0].rx, [{ emoji: "👀", by: "리뷰어" }], "while it runs, the 👀 is the named role's");
   S.record(d, { hook_event_name: "SubagentStop", agent_id: "a9", last_assistant_message: "지적 없음" }, { name: NAME, terminal: "t3" }, { type: "general-purpose", desc: "리뷰: #482 PR #483" }, { now: T0 + 900 });
   const [ask] = S.parseSubs(fs.readFileSync(path.join(d, `${NAME}.jsonl`), "utf8"), NAME);
   assert.deepEqual([ask.title, ask.to, ask.text], ["#482 PR #483", "리뷰어", "You are a read-only code reviewer. Do not edit files."]);
@@ -223,6 +224,7 @@ test("review fixes: a gone parent is known by the record's hub; 🎉 after an em
   assert.deepEqual(S.mergeTargets("gh pr merge 12 --auto --squash"), []);
   assert.equal(S.hasFindings("1. a.cjs:3 null 검사 빠짐\n나머지는 문제 없음"), true);
   assert.equal(S.hasFindings("No blocking issues. 2 non-blocking findings:\n- a\n- b"), true);
+  for (const t of ["LGTM\n- tests pass", "문제 없습니다. 확인한 것:\n- 테스트 통과\n- 문서 일치"]) assert.equal(S.hasFindings(t), false, t);
 }));
 
 test("main.js: the ask bubble shows its task name with a 지시문 보기 toggle, and no English agent type next to the name", () => {

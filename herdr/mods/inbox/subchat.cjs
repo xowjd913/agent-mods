@@ -65,8 +65,10 @@ function hasFindings(text) {
   const n = /^지적\s*(\d+)\s*건/.exec(first);
   if (n) return Number(n[1]) > 0;
   if (/^지적\s*(?:사항\s*)?없/.test(first)) return false;
-  if (/^\s*(?:\d+[.)]|[-*])\s+\S/m.test(s.split("\n").slice(1).join("\n")) || /^\s*\d+[.)]\s/.test(first)) return true; // a list of points is findings
-  return !(isAck(s) || NO_FINDING.test(first));
+  if (/^\s*\d+[.)]\s/.test(first) || /\b[1-9]\d*\s+(?:non-blocking\s+|blocking\s+)?(?:findings?|issues?)\b/i.test(first)) return true;
+  if (isAck(first) || NO_FINDING.test(first)) return false; // "LGTM" with a list of what was checked is still no finding
+  if (/^\s*(?:\d+[.)]|[-*])\s+\S/m.test(s.split("\n").slice(1).join("\n"))) return true; // a list of points is findings
+  return !isAck(s);
 }
 
 const tsOf = (now) => new Date(Number(now) || Date.now()).toISOString();
@@ -263,7 +265,14 @@ function fillOnce(file, tr, o, now = Date.now(), last = false) {
   const p = o.prompt ? "" : promptIn(tr), d = o.desc ? "" : descIn(tr);
   if (!last && ((!o.prompt && !p) || (!o.desc && !d))) return false;
   if (!p && !d) return true;
-  append(file, [{ v: 1, ts: tsOf(now), kind: "subfill", leader: o.leader, ref: o.ref, ...(p ? { text: clean(p) } : {}), ...(d ? { desc: d, to: roleName(o.type, d) } : {}) }]);
+  const lines = [{ v: 1, ts: tsOf(now), kind: "subfill", leader: o.leader, ref: o.ref, ...(p ? { text: clean(p) } : {}), ...(d ? { desc: d, to: roleName(o.type, d) } : {}) }];
+  // The 👀 the start put under the bare type moves to the named role, unless the subagent already finished (its stop cleared it).
+  const early = roleName(o.type, ""), role = d ? roleName(o.type, d) : early;
+  if (role !== early && !rxEvents(readPart(file, true, TAIL_BYTES)).some((r) => r.ref === o.ref && r.on === "ask" && r.emoji !== "👀")) {
+    const rx = (by, op) => ({ v: 1, ts: tsOf(now), leader: o.leader, ref: o.ref, kind: "subrx", on: "ask", by, emoji: "👀", op });
+    lines.push(rx(early, "clear"), rx(role, "add"));
+  }
+  append(file, lines);
   return true;
 }
 function fillWorker(file, tr, o) {
