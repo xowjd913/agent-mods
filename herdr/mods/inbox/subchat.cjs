@@ -1,5 +1,5 @@
-// A worker's subagents as a conversation in the worker's thread: the hook (po-hook.cjs, SubagentStart / SubagentStop of a worker terminal) appends to the
-// worker's record <inbox dir>/<worker>.jsonl:
+// A worker's subagents as a conversation in the worker's thread: the hook (po-hook.cjs, SubagentStart / SubagentStop of a worker terminal, or of its hub
+// for a subagent named after the worker's issue: findWorker) appends to the worker's record <inbox dir>/<worker>.jsonl:
 //   {kind:"sub", ref, from, to, type, text}       a bubble: the worker's ask to a subagent (start), the subagent's answer (stop)
 //   {kind:"subfill", ref, text}                   the ask's text, read later from the subagent transcript (it is not there yet at SubagentStart)
 //   {kind:"subrx", ref, on:"ask", by, emoji, op}  a reaction on the ask: 👀 while the subagent works, then ✅ / 👍 (a bare "done" answer) / ⚠️ (no answer)
@@ -113,6 +113,80 @@ function record(dir, payload, w, rec, { now = Date.now(), spawnFill = startFill 
   } catch { return []; }
 }
 
+// #474: a subagent the coordinator starts for a worker's issue ("리뷰: #<issue> PR #<n> …"). The issue is the first "#<digits>" that is not a "PR #<n>";
+// with no issue, the PR number is matched against the links of the hub's worker records (offline: no gh call).
+function issueRef(desc) {
+  const s = String(desc ?? "");
+  const pr = /\bPR\s*#(\d{1,7})(?!\d)/i.exec(s)?.[1] ?? "";
+  const re = /#(\d{1,7})(?!\d)/g;
+  for (let m; (m = re.exec(s));) if (!/\bPR\s*$/i.test(s.slice(0, m.index))) return { issue: m[1], pr };
+  return { issue: "", pr };
+}
+
+const HEAD_BYTES = 4096, TAIL_BYTES = 64 << 10;
+function readPart(file, fromEnd, max) {
+  let fd;
+  try { fd = fs.openSync(file, "r"); } catch { return ""; }
+  try {
+    const size = fs.fstatSync(fd).size, len = Math.min(size, max), buf = Buffer.alloc(len);
+    fs.readSync(fd, buf, 0, len, fromEnd ? size - len : 0);
+    return buf.toString("utf8");
+  } catch { return ""; } finally { fs.closeSync(fd); }
+}
+
+// The worker records of hub `hub` in `dir`: [{name, terminal, title, file, ms}] (a record's hub is the `po` of its first lines; its title is its start line's
+// session label).
+function hubWorkers(dir, hub, isAgent) {
+  let names = [];
+  try { names = fs.readdirSync(dir); } catch { return []; }
+  const out = [];
+  for (const n of names) {
+    const name = n.endsWith(".jsonl") ? n.slice(0, -6) : "";
+    if (!name || !SAFE.test(name) || !isAgent(name)) continue;
+    const file = path.join(dir, n);
+    let po = "", terminal = "", title = "";
+    for (const raw of readPart(file, false, HEAD_BYTES).split("\n")) {
+      let o;
+      try { o = JSON.parse(raw); } catch { continue; }
+      if (!po && typeof o?.po === "string") { po = o.po; terminal = String(o.terminal ?? ""); }
+      if (!title && o?.kind === "start" && typeof o.title === "string") title = o.title;
+      if (po && title) break;
+    }
+    if (po !== hub) continue;
+    let ms = 0;
+    try { ms = fs.statSync(file).mtimeMs; } catch {}
+    out.push({ name, terminal, title, file, ms });
+  }
+  return out;
+}
+
+// The worker whose thread gets a hub subagent's bubbles -> {name, terminal} or null. A worker matches by name (dev-<issue>-…, a -r<N> replacement too) or
+// by session label ("#<issue>"). At SubagentStop (`ref` = the agent id) the record that already holds the start wins; else a live one (`live()` -> Set of
+// live terminal names, asked only when several match), else the most recently written.
+function findWorker(dir, hub, desc, { ref = "", isAgent = () => true, live = () => null } = {}) {
+  try {
+    if (!hub) return null;
+    const { issue, pr } = issueRef(desc);
+    if (!issue && !pr) return null;
+    const named = issue ? new RegExp(`(?:^|-)${issue}(?:-|$)`) : null, tagged = issue ? new RegExp(`#${issue}(?!\\d)`) : null;
+    const linked = new RegExp(`/pull/${pr}(?!\\d)`);
+    let found = hubWorkers(dir, hub, isAgent).filter((w) => (issue ? named.test(w.name) || tagged.test(w.title) : linked.test(readPart(w.file, true, TAIL_BYTES))));
+    if (!found.length) return null;
+    found.sort((a, b) => b.ms - a.ms);
+    if (ref && SAFE.test(ref)) {
+      const has = found.filter((w) => readPart(w.file, true, TAIL_BYTES).includes(`"ref":"${ref}"`));
+      if (has.length) found = has;
+    }
+    if (found.length > 1) {
+      let on = null;
+      try { on = live(); } catch {}
+      const alive = on instanceof Set ? found.filter((w) => on.has(w.name)) : [];
+      if (alive.length) found = alive;
+    }
+    return { name: found[0].name, terminal: found[0].terminal };
+  } catch { return null; }
+}
+
 function fillOnce(file, tr, o, now = Date.now()) {
   const p = promptIn(tr);
   if (!p) return false;
@@ -169,7 +243,7 @@ function parseSubs(text, leader = "") {
   return subs.slice(-SUB_KEEP);
 }
 
-module.exports = { TEXT_MAX, SUB_KEEP, EMOJIS, roleName, isAck, subTranscript, promptIn, linesFor, record, fillOnce, parseSubs };
+module.exports = { TEXT_MAX, SUB_KEEP, EMOJIS, roleName, isAck, subTranscript, promptIn, linesFor, record, fillOnce, parseSubs, issueRef, findWorker };
 
 if (require.main === module && process.argv[2] === "--fill") {
   try { fillWorker(process.argv[3], process.argv[4], JSON.parse(process.argv[5])); } catch { process.exit(0); }

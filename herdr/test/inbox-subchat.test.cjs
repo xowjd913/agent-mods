@@ -130,3 +130,90 @@ test("main.js draws a sub entry with its own row (named bubble + reaction chips)
   assert.match(src, /subRow\(t, e, top, id\) \{/);
   assert.match(src, /!e\.hc && !e\.sub && e\.it\?\.kind !== "auto"/);
 });
+
+// #474: the coordinator's (hub's) subagents named after a worker's issue go to that worker's thread.
+const startLine = (name, { po = "app", terminal = "t3", title = `[${name}] 시작`, link = "" } = {}) =>
+  JSON.stringify({ v: 1, ts: new Date(T0).toISOString(), leader: name, terminal, po, kind: "start", title, body: "", link }) + "\n";
+const writeRec = (d, name, o = {}, mtime = T0) => {
+  const f = path.join(d, `${name}.jsonl`);
+  fs.writeFileSync(f, startLine(name, o) + (o.more ?? ""));
+  fs.utimesSync(f, mtime / 1000, mtime / 1000);
+  return f;
+};
+const isDev = (n) => /^dev-[a-z0-9_-]+$/.test(n);
+
+test("issueRef: the first #<digits> that is not a PR number is the issue; PR #<n> is kept apart", () => {
+  assert.deepEqual(S.issueRef("리뷰: #466 PR #467 플랫 스레드"), { issue: "466", pr: "467" });
+  assert.deepEqual(S.issueRef("리뷰: PR #467 for #466"), { issue: "466", pr: "467" });
+  assert.deepEqual(S.issueRef("리뷰: PR #467"), { issue: "", pr: "467" });
+  assert.deepEqual(S.issueRef("PR 리뷰"), { issue: "", pr: "" });
+  assert.deepEqual(S.issueRef(""), { issue: "", pr: "" });
+});
+
+test("findWorker: by name (with -rN), by session label, live first, else newest; other hubs and no match give null", () => {
+  const d = tmp();
+  writeRec(d, "dev-474-coord-sub", { terminal: "t5" }, T0);
+  writeRec(d, "dev-474-coord-sub-r2", { terminal: "t6" }, T0 + 1000);
+  writeRec(d, "dev-4740-other", {}, T0 + 5000);
+  writeRec(d, "dev-474-elsewhere", { po: "other-hub" }, T0 + 9000);
+  writeRec(d, "dev-12-labelled", { terminal: "t7", title: "개발 · #475 라벨로만" }, T0);
+  writeRec(d, "dev-13-pr", { more: JSON.stringify({ v: 1, ts: new Date(T0).toISOString(), leader: "dev-13-pr", kind: "done", title: "[dev-13-pr] 완료", body: "", link: "https://github.com/o/r/pull/88" }) + "\n" }, T0);
+  fs.writeFileSync(path.join(d, "notes.jsonl"), startLine("notes"));
+  const o = (live = () => null) => ({ isAgent: isDev, live });
+  assert.deepEqual(S.findWorker(d, "app", "리뷰: #474 PR #480", o()), { name: "dev-474-coord-sub-r2", terminal: "t6" }, "none live: the newest record");
+  assert.deepEqual(S.findWorker(d, "app", "리뷰: #474 PR #480", o(() => new Set(["dev-474-coord-sub"]))), { name: "dev-474-coord-sub", terminal: "t5" }, "a live one first");
+  assert.deepEqual(S.findWorker(d, "app", "리뷰: #475", o()), { name: "dev-12-labelled", terminal: "t7" }, "the session label names the issue");
+  assert.deepEqual(S.findWorker(d, "app", "리뷰: PR #88", o()), { name: "dev-13-pr", terminal: "t3" }, "no issue: the PR link of a record");
+  assert.equal(S.findWorker(d, "app", "리뷰: #999", o()), null);
+  assert.equal(S.findWorker(d, "app", "PR 리뷰", o()), null);
+  assert.equal(S.findWorker(d, "", "리뷰: #474", o()), null);
+  assert.deepEqual(S.findWorker(d, "other-hub", "리뷰: #474", o()), { name: "dev-474-elsewhere", terminal: "t3" }, "only the hub's own workers");
+  let asked = 0;
+  S.findWorker(d, "app", "리뷰: #475", o(() => { asked++; return null; }));
+  assert.equal(asked, 0, "one match: no hc call");
+  fs.appendFileSync(path.join(d, "dev-474-coord-sub.jsonl"), JSON.stringify({ v: 1, ts: new Date(T0).toISOString(), kind: "sub", leader: "dev-474-coord-sub", ref: "r1", from: "dev-474-coord-sub", to: "리뷰어", text: "x" }) + "\n");
+  fs.utimesSync(path.join(d, "dev-474-coord-sub.jsonl"), T0 / 1000, T0 / 1000);
+  assert.equal(S.findWorker(d, "app", "리뷰: #474", { ...o(), ref: "r1" }).name, "dev-474-coord-sub", "at stop the record holding the start wins");
+  assert.equal(S.findWorker(path.join(d, "missing"), "app", "리뷰: #474", o()), null);
+});
+
+test("po-hook: a coordinator's '리뷰: #<issue>' subagent writes its ask, answer and reactions to that worker's thread", () => {
+  const d = tmp();
+  const prof = path.join(tmp(), "profile.json");
+  fs.writeFileSync(prof, JSON.stringify({ preset: "coordinator" }));
+  const env = { HC_TERMINAL_ID: "t9", HERDR_INBOX_DIR: d, HERDR_INBOX_PROFILE: prof };
+  const prev = process.env.HERDR_INBOX_DIR;
+  process.env.HERDR_INBOX_DIR = d;
+  try {
+    const L = "dev-474-coord-sub";
+    writeRec(d, L, { terminal: "t3" });
+    const hub = () => ({ address: "t9", name: "coord-app", labels: { role: "coordinator", coordinator: "app" } });
+    const meta = (id, desc) => {
+      const tr = path.join(d, "sess.jsonl");
+      fs.mkdirSync(path.join(d, "sess", "subagents"), { recursive: true });
+      fs.writeFileSync(path.join(d, "sess", "subagents", `agent-${id}.meta.json`), JSON.stringify({ description: desc }));
+      fs.writeFileSync(path.join(d, "sess", "subagents", `agent-${id}.jsonl`), JSON.stringify({ type: "user", message: { role: "user", content: "PR #480 diff를 리뷰" } }) + "\n");
+      return tr;
+    };
+    const tr = meta("a1", "리뷰: #474 PR #480 말풍선");
+    HOOK.run(env, { hook_event_name: "SubagentStart", agent_id: "a1", agent_type: "general-purpose", transcript_path: tr }, I, hub, T0);
+    HOOK.run(env, { hook_event_name: "SubagentStop", agent_id: "a1", agent_type: "general-purpose", transcript_path: tr, last_assistant_message: "문제 없음" }, I, hub, T0 + 1000);
+    const text = fs.readFileSync(path.join(d, `${L}.jsonl`), "utf8");
+    const subs = S.parseSubs(text, L);
+    assert.equal(subs.length, 1, "a 'no problem' answer is a reaction, not a bubble");
+    assert.equal(subs[0].from, L);
+    assert.equal(subs[0].to, "리뷰어");
+    assert.equal(subs[0].text, "**리뷰: #474 PR #480 말풍선**\nPR #480 diff를 리뷰");
+    assert.deepEqual(subs[0].rx, [{ emoji: "👍", by: "리뷰어" }]);
+    const tr2 = meta("a2", "리뷰: #474 2라운드");
+    HOOK.run(env, { hook_event_name: "SubagentStart", agent_id: "a2", agent_type: "general-purpose", transcript_path: tr2 }, I, hub, T0 + 2000);
+    HOOK.run(env, { hook_event_name: "SubagentStop", agent_id: "a2", agent_type: "general-purpose", transcript_path: tr2, last_assistant_message: "지적 1건: 테스트 누락" }, I, hub, T0 + 3000);
+    const all = S.parseSubs(fs.readFileSync(path.join(d, `${L}.jsonl`), "utf8"), L);
+    assert.deepEqual(all.map((s) => [s.from, s.to]), [[L, "리뷰어"], [L, "리뷰어"], ["리뷰어", L]]);
+    assert.deepEqual(all[1].rx, [{ emoji: "✅", by: "리뷰어" }]);
+    assert.ok(fs.existsSync(path.join(d, "subagents", "t9", "a1.json")), "the coordinator's subagent row is still recorded");
+    const tr3 = meta("a3", "리뷰: #999");
+    HOOK.run(env, { hook_event_name: "SubagentStart", agent_id: "a3", agent_type: "general-purpose", transcript_path: tr3 }, I, hub, T0 + 4000);
+    assert.deepEqual(fs.readdirSync(d).filter((n) => n.endsWith(".jsonl")), [`${L}.jsonl`], "no worker for the issue: nothing written");
+  } finally { if (prev === undefined) delete process.env.HERDR_INBOX_DIR; else process.env.HERDR_INBOX_DIR = prev; I.setNames(null); }
+});
