@@ -61,8 +61,8 @@ test("phone thread list: 유휴 and 해결됨 open by default when nothing is in
   assert.match(APP, /const fold = threadFolds\(open\.length, thIdle, thDone\);/);
 });
 
-test("phone channel: the 스레드 button sits in the sticky block with 터미널 보기 and the leader chips", () => {
-  assert.match(APP, /box\.append\(h\("div", "stick", tb, ctl, ls\.length \? h\("div", "strip"/);
+test("phone channel: the 스레드 button sits in the sticky block with 터미널 보기 (the leader chip strip is gone, #485)", () => {
+  assert.match(APP, /box\.append\(h\("div", "stick", tb, ctl\)\)/);
   assert.doesNotMatch(APP, /if \(c\) box\.append\(threadsBtn\(/);
 });
 

@@ -5,12 +5,12 @@ import { pairSays, choicePressed, reactModel, workLabel, stepLine, subLine, unta
   hiddenLeads, mentionPills, chatPills, pillRepo, pillRepos, PILL_BOT, cleanScreen, tidyScreen, screenKinds, cleanPrompt, optionText, imgNameOf, imgPart, enterable, ENTER_TTL_MS,
   leaderAlert, TWRITE_MAX, TWRITE_KEYBAR, twriteLen, twriteMsg, cleanTwriteAck,
   isTab, shortcuts, firstUnread, ACT_FILTERS, activityRows, mentionRows, searchHits, hitParts, cleanSearch, mergeHits, stripPoCtx, unwrapTags, ATTACH_RE, stripAttach, mineSame, answerParse, relayLine, ownAnswerIn, relayDupIn, foldWs, poRootId, poThreads, workerCard, poChoices, poCardText, reportCardText, linkRefsMd,
-  threadDoneShown, threadFolds, threadsBtnText, pastChannels, leaderSplit, flatLeaders, THREAD_DONE_MAX, prChipRefs, prChipLabel, prPart, prStateLabel, mergeLabel, prChecksText, diffRows, canMerge, mergeAsk, cleanThreads, cleanHide, lineHome, threadSearch,
+  threadDoneShown, threadFolds, threadsBtnText, threadsSummary, pastChannels, leaderSplit, flatLeaders, THREAD_DONE_MAX, prChipRefs, prChipLabel, prPart, prStateLabel, mergeLabel, prChecksText, diffRows, canMerge, mergeAsk, cleanThreads, cleanHide, lineHome, threadSearch,
   SUB_REC_KINDS, subBubbles, SUB_RX_TIP, KIND_FULL, kindBadge, kindCounts, ROLE_LABEL, REVIEWER_AUTO, PERM_LABEL, roleSummary, LOGIN_RUNNING, acctState, cleanAgentUsage } from "./chat.js";
 import { initSched } from "./sched.js";
 
 // The build the phone runs: the same name as sw.js CACHE (a test keeps them equal), shown in the desktop sheet.
-const APP_VERSION = "herdr-remote-v82";
+const APP_VERSION = "herdr-remote-v83";
 
 // ---- small helpers ----------------------------------------------------------------------------------------------------------
 const $ = (id) => document.getElementById(id);
@@ -1630,8 +1630,8 @@ function deskThreads(id, lines) { // lines: how many hub lines the channel view 
   }
   return cur;
 }
-function threadsBtn(id, text) {
-  const b = h("button", "thbtn", h("span", "", text), h("span", "go", "›"));
+function threadsBtn(id, text, sum) {
+  const b = h("button", "thbtn", h("span", "tl", text, sum?.working.length ? h("span", "thav", ...sum.working.map((n) => avatar(n, "xs")), sum.more ? h("span", "more", `+${sum.more}`) : null, h("span", "dot working")) : null), sum?.unread ? h("span", "badge", String(sum.unread)) : null, h("span", "go", "›"));
   b.onclick = () => go({ type: "threads", id });
   return b;
 }
@@ -1678,16 +1678,9 @@ function chanView(D, id) {
   const c = D.channels.get(id);
   const hub = c ? D.hubs.get(c.hub) ?? [] : [];
   const ctl = c ? ctlBar({ hub: c.hub }, "코디네이터 터미널") : null, box = h("div", "conv");
-  const tb = c ? threadsBtn(id, threadsBtnText(deskThreads(id, hub.length).data?.open.length ?? 0)) : null; // #400 the desk's 스레드 button of the channel header
-  // this channel's leaders, like the desk's member strip
-  const { now: ls } = pastSplit([...(c?.leaders ?? [])].map((n) => D.leaders.get(n)).filter(Boolean));
-  const chip = (L) => {
-    const n = unreadLeader(L);
-    const b = h("button", "lchip" + (L.open ? " ask" : ""), h("span", "avw", avatar(L.name, "sm"), ldot(L.name)), h("span", "nm", short(L.name)), hasDraft(`ag:${L.name}`) ? draftTag(true) : null, n ? h("span", "badge sm", String(n)) : null);
-    b.onclick = () => go({ type: "lead", name: L.name });
-    return b;
-  };
-  if (c) box.append(h("div", "stick", tb, ctl, ls.length ? h("div", "strip", ...ls.map((L) => chip(L))) : null)); // #329 #471 one sticky block: 스레드, 터미널 보기, the leader chips
+  const tsum = c ? threadsSummary(deskThreads(id, hub.length).data) : null;
+  const tb = c ? threadsBtn(id, threadsBtnText(tsum.open), tsum) : null; // #400 the desk's 스레드 button of the channel header
+  if (c) box.append(h("div", "stick", tb, ctl)); // #329 #471 #485 one sticky block: 스레드 (count, who works, unread), 터미널 보기
   const byPid = new Map();
   for (const r of hub) if (r.pid && (r.kind === "fwd" || r.kind === "img")) (byPid.get(r.pid) ?? byPid.set(r.pid, []).get(r.pid)).push(r);
   const items = [], usedPid = new Set(), hide = c ? deskThreads(id, hub.length).hide : null; // #404 the desk's channel body leaves a thread's replies out
