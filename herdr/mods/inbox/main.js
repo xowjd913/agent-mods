@@ -3006,6 +3006,13 @@ function shellSendResult(r) {
   return { ok: false, why, detail };
 }
 // chat:end
+// Codex opens its skill list on a "$name" line and the Enter of `hc send` only picks the skill: the line stays in the box (exit 0, started not true, no error).
+function skillLineHeld(text, r) {
+  if (!/^\$[A-Za-z][\w:-]*/.test(String(text ?? "")) || Number(r?.code) !== 0) return false;
+  let j = null;
+  try { j = JSON.parse(String(r?.stdout ?? "").trim()); } catch { return false; }
+  return Boolean(j && typeof j === "object" && j.started !== true && !j.error);
+}
 const TERM_FULL_W = 0.98, TERM_FULL_H = 0.96; // 터미널 모드: the window covers the chat screen
 // #324 (copy of inbox.cjs remoteActPick): which phone ops the desk runs now: those newer than its mark (an op older than staleMs is answered as too old instead). mark null = the desk never took any:
 // it starts at the newest op and runs none (an op sent while no desk of this version ran is not run hours later). Pure.
@@ -7078,8 +7085,14 @@ export default class Inbox extends View {
     const at = Date.now();
     // hc() has no timeout option and exec() has no kill/abort (herdr.d.ts): a started send cannot be recalled or cut short from here; `hc send` itself waits at most
     // 60 s for a person's unfinished draft (draft_wait), then sends. Closing the restart strip only stops the steps after it (gen check).
-    try { r = await hc(["send", "--json", "--", po, text]); } catch (e) { r = { code: -1, stdout: "", stderr: String(e?.message ?? e) }; }
-    const res = restartSendResult(r);
+    const sendText = async (text) => { try { return await hc(["send", "--json", "--", po, text]); } catch (e) { return { code: -1, stdout: "", stderr: String(e?.message ?? e) }; } };
+    r = await sendText(text);
+    let res = restartSendResult(r);
+    if (!res.ok && text.startsWith("$") && skillLineHeld(text, r)) { // an empty send is one more Enter
+      const again = restartSendResult(await sendText(""));
+      this.diag(`restart send: skill line held in the input, Enter again ${again.ok ? "started it" : `failed: ${again.detail}`} (po ${po})`);
+      if (again.ok) res = again;
+    }
     if (!res.ok) { this.diag(`restart send failed: ${res.detail} (po ${po})`); return no(res.why); }
     return { ok: true, why: "", turn: res.turn ?? term.turn, at };
   }
