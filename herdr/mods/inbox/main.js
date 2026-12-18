@@ -27,7 +27,7 @@ import { settings, theme, exec, appHome, checking, window, run, hc, layout, term
 
 const HELPER = () => `${appHome()}/mods/inbox/inbox.cjs`;
 const PROMPTS = () => `${appHome()}/mods/inbox/prompts.cjs`; // #297: the line a new 코디네이터 gets ("/PO" when the private skill exists, else the bundled rules file)
-const AGENT_CLI = () => `${appHome()}/mods/inbox/agent-cli.cjs`; // which agent CLI (Claude, Codex, Gemini) a new coordinator starts with (agent-cli.json)
+const AGENT_CLI = () => `${appHome()}/mods/inbox/agent-cli.cjs`; // which agent CLI (Claude, Codex, Antigravity) a new coordinator starts with (agent-cli.json)
 const ACCT = () => `${appHome()}/mods/inbox/claude-account.cjs`; // which Claude account a session runs on (#121); bundled by the installer
 const AACCT = () => `${appHome()}/mods/inbox/agent-account.cjs`; // the Codex account a new Codex session starts on; bundled by the installer
 // #434: reportCard / sayCard kept by their words (a thread redraws every bubble on each draw)
@@ -164,7 +164,7 @@ const leaderWait = (t) => (AUTO_WAITS.has(t?.name) ? "" : waitingKind(t));
 // (`memo`, {<hc name>: name}) -> the hc name ("lead-po-inbox" -> "po inbox"). The "리더 · " prefix is dropped: the place already says
 // it is a leader, and the name then reads as its task.
 const sessionName = (s) => String(s ?? "").replace(/^[^\p{L}\p{N}\p{Ps}\p{Pi}#]+/u, "").replace(NAMES.prefixRe ?? /$^/, "").trim();
-const liveName = (term) => [labelOf(term, "labelSession"), term?.title].map(sessionName).find((n) => n && n !== term?.name && n !== term?.address && !["claude", "codex", "gemini"].includes(n.toLowerCase())) ?? "";
+const liveName = (term) => [labelOf(term, "labelSession"), term?.title].map(sessionName).find((n) => n && n !== term?.name && n !== term?.address && !["claude", "codex", "agy", "antigravity"].includes(n.toLowerCase())) ?? "";
 const leaderName = (leader, term, memo) => liveName(term) || sessionName(memo?.[leader]) || String(leader ?? "").replace(NAMES.stripRe ?? /$^/, "").replace(/-/g, " ").trim() || String(term?.address ?? "");
 // The memo with the live names of `terms` merged in; null when nothing changed. At most `max` leaders are kept (oldest dropped).
 function rememberNames(memo, terms, max = 60) {
@@ -2814,13 +2814,13 @@ function restartTerm(r) {
   const turn = Number(j.turn);
   return { live: String(j.state ?? "") === "live" && (j.exit_code === null || j.exit_code === undefined), status: String(j?.status?.state ?? "").trim().toLowerCase(), turn: Number.isFinite(turn) ? turn : null };
 }
-// The agent CLI (claude, codex, gemini) a foreground process runs: its name or argv[0], or the script a node runtime runs (node <path>/gemini). null = none.
-const AGENT_BIN = /(^|[\\/])(claude|codex|gemini)(\.exe|\.js)?$/i;
+// The agent CLI (claude, codex, agy) a foreground process runs: its name or argv[0], or the script a node runtime runs (node <path>/agy). null = none.
+const AGENT_BIN = /(^|[\\/])(claude|codex|agy|antigravity)(\.exe|\.js)?$/i;
 const JS_RUNTIME = /(^|[\\/])(node|bun|deno)(\.exe)?$/i;
 function procKind(f) {
   const argv = Array.isArray(f?.argv) ? f.argv.map(String) : [];
   const names = [String(f?.name ?? ""), ...argv.slice(0, 1), ...(JS_RUNTIME.test(argv[0] ?? "") || JS_RUNTIME.test(String(f?.name ?? "")) ? argv.slice(1).filter((a) => !a.startsWith("-")).slice(0, 1) : [])];
-  for (const n of names) { const m = n.match(AGENT_BIN); if (m) return m[2].toLowerCase(); }
+  for (const n of names) { const m = n.match(AGENT_BIN); if (m) { const b = m[2].toLowerCase(); return b === "agy" ? "antigravity" : b; } } // the kind id, not the binary name
   return null;
 }
 // The agent process of a terminal from `hc get <t> --json` ({code, stdout}): its foreground process when that is an agent CLI, else null (a shell prompt, a child in front).
@@ -4159,9 +4159,9 @@ function hostWhat(prev, next) {
   const gone = [...a.keys()].find((x) => !seen.has(x));
   return gone ? `${gone}-` : "spaces";
 }
-// A room whose coordinator runs Codex or Gemini shows no Claude usage line and no session cost (agent-kinds.cjs caps.usage / caps.cost are false there).
+// A room whose coordinator runs Codex or Antigravity shows no Claude usage line and no session cost (agent-kinds.cjs caps.usage / caps.cost are false there).
 // The CLI comes from hc's agent value, else the host terminal's program name (a shell name there must not hide the agent); anything unknown counts as Claude.
-const roomShowsUsage = (term) => !/(^|[\\/])(codex|gemini)(-cli)?(\.exe|\.js)?$/i.test(String(term?.agent || term?.program?.name || ""));
+const roomShowsUsage = (term) => !/(^|[\\/])(codex|agy|antigravity)(-cli)?(\.exe|\.js)?$/i.test(String(term?.agent || term?.program?.name || ""));
 const NEW_SPACE_OK = () => window()?.platform === "macos"; // the folder picker is osascript, so the "새 스페이스" button exists only on macOS
 // A notice says "터미널(<address>)" for a solo room (there is no PO there); every other notice keeps "PO(<address>)". The same for the few fixed phrases
 // the shared blocks use ("PO 터미널", "이 PO를", "PO가").
@@ -4179,7 +4179,7 @@ function acctInfo(r) {
   const argv = [];
   for (const t of Array.isArray(j.argv) ? j.argv : []) {
     if (typeof t !== "string") continue;
-    if (/(^|[\\/])(claude|codex|gemini)(\.exe|\.js)?$/i.test(t) || t.startsWith("-")) break; // the env part ends at the program (any agent CLI)
+    if (/(^|[\\/])(claude|codex|agy|antigravity)(\.exe|\.js)?$/i.test(t) || t.startsWith("-")) break; // the env part ends at the program (any agent CLI)
     if (t.startsWith("CLAUDE_CONFIG_DIR=")) { argv.push(t.slice(0, 600)); break; }
   }
   const f = j.foreground, pid = Number(f?.pid);
@@ -7308,8 +7308,8 @@ export default class Inbox extends View {
     const oldPid = term.pid;
     const launch = await this.coordLaunch(); // the coordinator's chosen agent CLI (agent-cli.json); null = Claude as before
     const kind = launch?.kind ?? "claude", label = launch?.label ?? "Claude";
-    const oldLabel = { claude: "Claude", codex: "Codex", gemini: "Gemini" }[term.kind] ?? label;
-    const exitLine = term.kind === "codex" || term.kind === "gemini" ? "/quit" : "/exit"; // agent-kinds.cjs exitLine of the running CLI
+    const oldLabel = { claude: "Claude", codex: "Codex", antigravity: "Antigravity" }[term.kind] ?? label;
+    const exitLine = term.kind === "codex" ? "/quit" : "/exit"; // agent-kinds.cjs exitLine of the running CLI
     const dir = kind === "claude" ? await this.acctDirFor(term.cwd) : await this.kindDirFor(kind, term.cwd); // #206: the folder/repo account rule (else the selected account) for the folder the new claude starts in
     if (!alive()) return;
     const useRemote = remote && (!launch || Boolean(launch.remoteFlag)); // a CLI without Remote Control skips the remote step

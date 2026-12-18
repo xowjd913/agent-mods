@@ -1,4 +1,4 @@
-// Codex CLI and Gemini CLI next to Claude Code: the adapter (agent-kinds.cjs), the shared hook entry (inbox/agent-hook.cjs) writing the same desk lines
+// Codex CLI and Antigravity CLI (agy) next to Claude Code: the adapter (agent-kinds.cjs), the shared hook entry (inbox/agent-hook.cjs) writing the same desk lines
 // a Claude payload writes, the session record of a non-Claude session, the hook install per CLI, and the schedules launch argv.
 require("./helpers/po-home.cjs"); // a PO machine: a profile without `preset` is "po" (see the helper)
 const test = require("node:test");
@@ -23,28 +23,66 @@ const abs = (...p) => path.resolve(os.tmpdir(), ...p);
 const quiet = (fn) => { const w = process.stdout.write; process.stdout.write = () => true; try { return fn(); } finally { process.stdout.write = w; } };
 
 // ---- adapter
-test("normalize: Codex Stop / UserPromptSubmit / SubagentStart and Gemini AfterAgent / BeforeAgent become the common event", () => {
+test("normalize: Codex Stop / UserPromptSubmit / SubagentStart and Antigravity PreInvocation / Stop become the common event", () => {
   const tp = abs("r", "rollout.jsonl");
   assert.deepEqual(K.normalize("codex", { hook_event_name: "Stop", turn_id: "t1", session_id: "s1", transcript_path: tp, cwd: "/w", model: "gpt-5.2-codex", last_assistant_message: "끝", stop_hook_active: false }),
     { kind: "codex", event: "turnEnd", text: "끝", pid: "t1", sessionId: "s1", transcript: tp, cwd: "/w", model: "gpt-5.2-codex", agentId: "", agentType: "", again: false });
   assert.equal(K.normalize("codex", { hook_event_name: "UserPromptSubmit", prompt: "해줘", turn_id: "t2" }).text, "해줘");
   assert.equal(K.normalize("codex", { hook_event_name: "SubagentStart", agent_id: "a1", agent_type: "explorer" }).agentType, "explorer");
-  const g = K.normalize("gemini", { hook_event_name: "AfterAgent", prompt: "질문", prompt_response: "답", stop_hook_active: true, transcript_path: abs("g", "s.json") });
-  assert.equal(g.event, "turnEnd"); assert.equal(g.text, "답"); assert.equal(g.again, true); assert.equal(g.transcript, abs("g", "s.json"));
-  assert.equal(K.normalize("gemini", { hook_event_name: "BeforeAgent", prompt: "질문" }).event, "prompt");
-  assert.equal(K.normalize("gemini", { hook_event_name: "BeforeTool" }), null);
-  assert.equal(K.normalize("gemini", { hook_event_name: "AfterAgent", transcript_path: abs("g", "s.jsonl") }).transcript, ""); // wrong format for this CLI
+  const ag = { conversationId: "c1", rootConversationId: "c1", transcriptPath: abs("a", "transcript.jsonl"), cwd: "/w", modelName: "Gemini 3.7 Flash (Low)" };
+  const g = K.normalize("antigravity", { ...ag, hookEventName: "Stop", continuationActive: true });
+  assert.deepEqual(g, { kind: "antigravity", event: "turnEnd", text: "", pid: "", sessionId: "c1", transcript: abs("a", "transcript.jsonl"), cwd: "/w", model: "Gemini 3.7 Flash (Low)", agentId: "", agentType: "", again: true });
+  assert.equal(K.normalize("antigravity", { ...ag, hookEventName: "Stop" }).again, false);
+  assert.equal(K.normalize("antigravity", { hook_event_name: "Stop" }), null, "snake_case payloads are not Antigravity's");
+  assert.equal(K.normalize("antigravity", { ...ag, hookEventName: "PostToolUse" }), null);
+  assert.equal(K.normalize("antigravity", { ...ag, hookEventName: "Stop", transcriptPath: abs("a", "t.json") }).transcript, ""); // wrong format for this CLI
+  assert.equal(K.normalize("antigravity", { ...ag, hookEventName: "Stop", transcriptPath: "rel/transcript.jsonl" }).transcript, "");
   assert.equal(K.normalize("codex", null), null);
+});
+
+test("normalizeAntigravity: PreInvocation is a prompt only for invocationNum 0 (lastUserInput); later model calls of the turn are dropped", () => {
+  const ag = { hookEventName: "PreInvocation", conversationId: "c1", rootConversationId: "c1", lastUserInput: "고쳐 줘", cwd: "/w" };
+  const p = K.normalize("antigravity", { ...ag, invocationNum: 0 });
+  assert.deepEqual([p.event, p.text, p.sessionId, p.agentId], ["prompt", "고쳐 줘", "c1", ""]);
+  for (const n of [1, 2, undefined, "0", null]) assert.equal(K.normalize("antigravity", { ...ag, invocationNum: n }), null, `invocationNum ${n}`);
+  assert.equal(K.normalizeAntigravity, undefined, "internal: reached through normalize()");
+});
+
+test("normalizeAntigravity: a subagent conversation (rootConversationId differs) carries agentId, the session id is the root conversation", () => {
+  const sub = K.normalize("antigravity", { hookEventName: "Stop", conversationId: "child-1", rootConversationId: "root-1" });
+  assert.deepEqual([sub.sessionId, sub.agentId], ["root-1", "child-1"]);
+  const top = K.normalize("antigravity", { hookEventName: "Stop", conversationId: "root-1", rootConversationId: "root-1" });
+  assert.equal(top.agentId, "");
+  assert.equal(K.normalize("antigravity", { hookEventName: "Stop", conversationId: "c" }).sessionId, "c", "no root: the conversation itself");
+  assert.equal(K.normalize("antigravity", { hookEventName: "Stop", conversationId: "c" }).agentId, "");
+  assert.equal(K.kindOf("antigravity").caps.subagents, false);
+});
+
+test("parseAgyModels: one display name per line of `agy models`, bullets, colors, headings and duplicates dropped; agyModels runs agy once and returns [] on failure", () => {
+  const out = "\x1b[1mAvailable models\x1b[0m\n  * Gemini 3.7 Flash (Low)\n- Claude Sonnet 4.6 (default)\n• Gemini 3.7 Flash (Low)\n\n  GPT-OSS 120B (Medium) ✓\n$$ bad ;\n";
+  assert.deepEqual(K.parseAgyModels(out), ["Gemini 3.7 Flash (Low)", "Claude Sonnet 4.6", "GPT-OSS 120B (Medium)"]);
+  assert.deepEqual(K.parseAgyModels(""), []);
+  assert.deepEqual(K.parseAgyModels(null), []);
+  assert.equal(K.parseAgyModels(Array.from({ length: 60 }, (_, i) => `Name ${i}`).join("\n")).length, 40);
+  const calls = [];
+  assert.deepEqual(K.agyModels((cmd, args) => { calls.push([cmd, ...args]); return { status: 0, stdout: "A One\nB Two\n" }; }), ["A One", "B Two"]);
+  assert.deepEqual(calls, [["agy", "models"]]);
+  assert.deepEqual(K.agyModels(() => ({ status: 1, stdout: "A One" })), []);
+  assert.deepEqual(K.agyModels(() => { throw new Error("ENOENT"); }), []);
+  assert.ok(K.AGY_MODEL_RE.test("Gemini 3.7 Flash (Low)"));
+  assert.ok(!K.AGY_MODEL_RE.test("a;b") && !K.AGY_MODEL_RE.test(" lead") && !K.AGY_MODEL_RE.test(""));
 });
 
 test("launchArgv: each CLI's model, effort and auto-approval flags; launchLine quotes and prefixes the account folder", () => {
   assert.deepEqual(K.launchArgv("claude", { model: "opus", effort: "high", perm: "auto", name: "n" }), ["claude", "--model", "opus", "--effort", "high", "--permission-mode", "auto", "--name", "n"]);
   assert.deepEqual(K.launchArgv("codex", { model: "gpt-5", effort: "low", perm: "auto", name: "n", remote: "x" }), ["codex", "-m", "gpt-5", "-c", "model_reasoning_effort=low", "--approve-for-me"]);
-  assert.deepEqual(K.launchArgv("gemini", { model: "flash", effort: "high", perm: "auto_edit" }), ["gemini", "-m", "flash", "--approval-mode", "auto_edit"]);
-  assert.deepEqual(K.launchArgv("gemini", { perm: "default" }), ["gemini"]);
+  assert.deepEqual(K.launchArgv("antigravity", { model: "Gemini 3.7 Flash (Low)", effort: "high", perm: "accept-edits" }), ["agy", "--model", "Gemini 3.7 Flash (Low)", "--effort", "high", "--mode", "accept-edits"]);
+  assert.deepEqual(K.launchArgv("antigravity", { effort: "low", perm: "default" }), ["agy", "--effort", "low"]);
+  assert.deepEqual(K.launchArgv("antigravity", { perm: "default" }), ["agy"]);
   assert.equal(K.launchLine("codex", { model: "m", accountDir: "/a b" }), "env 'CODEX_HOME=/a b' codex '-m' 'm'");
   assert.equal(K.kindOfTerminal({ agent: "codex" }), "codex");
-  assert.equal(K.kindOfTerminal({ agent: "", foreground: { argv: ["/usr/local/bin/gemini"] } }), "gemini");
+  assert.equal(K.kindOfTerminal({ agent: "", foreground: { argv: ["/usr/local/bin/agy"] } }), "antigravity");
+  assert.equal(K.kindOfTerminal({ agent: "antigravity" }), "antigravity");
   assert.equal(K.kindOfTerminal({ agent: "claude-code" }), "claude");
   assert.equal(K.isAgentTerminal({ agent: "shell", foreground: { name: "zsh" } }), false);
 });
@@ -79,18 +117,53 @@ test("agent-hook: Codex UserPromptSubmit and Stop write the same desk lines and 
   assert.deepEqual(S.readTurns(dx), S.readTurns(dc));
 });
 
-test("agent-hook: Gemini BeforeAgent / AfterAgent write the same lines; a retried AfterAgent (stop_hook_active) writes nothing more", () => {
+test("agent-hook: Antigravity PreInvocation (invocationNum 0) / Stop write the same lines, the reply read from the transcript; later invocations and a continuation write nothing more", () => {
   const dc = fresh(), dg = fresh();
-  runHook(dc, "claude", { hook_event_name: "UserPromptSubmit", prompt: "질문", session_id: "g1", transcript_path: abs("c", "g1.jsonl") });
-  runHook(dc, "claude", { hook_event_name: "Stop", last_assistant_message: "답", session_id: "g1", transcript_path: abs("c", "g1.jsonl") });
-  runHook(dg, "gemini", { hook_event_name: "BeforeAgent", prompt: "질문", session_id: "g1", transcript_path: abs("g", "g1.json"), timestamp: "x" });
-  runHook(dg, "gemini", { hook_event_name: "AfterAgent", prompt: "질문", prompt_response: "답", stop_hook_active: false, session_id: "g1", transcript_path: abs("g", "g1.json") });
-  runHook(dg, "gemini", { hook_event_name: "AfterAgent", prompt: "질문", prompt_response: "답 다시", stop_hook_active: true, session_id: "g1", transcript_path: abs("g", "g1.json") });
+  const tdir = tmp(), tp = path.join(tdir, "transcript.jsonl");
+  fs.writeFileSync(tp, [{ role: "user", content: "질문" }, { role: "model", content: "답" }].map((o) => JSON.stringify(o)).join("\n") + "\n");
+  runHook(dc, "claude", { hook_event_name: "UserPromptSubmit", prompt: "질문", session_id: "c1", transcript_path: tp });
+  runHook(dc, "claude", { hook_event_name: "Stop", last_assistant_message: "답", session_id: "c1", transcript_path: tp });
+  const ag = { conversationId: "c1", rootConversationId: "c1", transcriptPath: tp };
+  runHook(dg, "antigravity", { ...ag, hookEventName: "PreInvocation", invocationNum: 0, lastUserInput: "질문" });
+  runHook(dg, "antigravity", { ...ag, hookEventName: "PreInvocation", invocationNum: 1, lastUserInput: "질문" });
+  runHook(dg, "antigravity", { ...ag, hookEventName: "Stop", continuationActive: false });
   assert.deepEqual(soloLines(dg), soloLines(dc));
   assert.deepEqual(soloLines(dg).map((l) => l.kind), ["me", "say"]);
-  assert.equal(sessionOf(dg).path, abs("g", "g1.json"));
-  assert.equal(sessionOf(dg).kind, "gemini");
-  assert.equal(runHook(dg, "gemini", { hook_event_name: "BeforeTool", tool_name: "x" }), null);
+  assert.equal(sessionOf(dg).path, tp);
+  assert.equal(sessionOf(dg).kind, "antigravity");
+  assert.equal(runHook(dg, "antigravity", { ...ag, hookEventName: "PostToolUse" }), null);
+  const n = soloLines(dg).length;
+  runHook(dg, "antigravity", { ...ag, hookEventName: "Stop", continuationActive: true });
+  assert.equal(soloLines(dg).length, n, "a retried Stop writes nothing more");
+  runHook(dg, "antigravity", { hookEventName: "Stop", conversationId: "child", rootConversationId: "c1", transcriptPath: tp });
+  assert.equal(soloLines(dg).length, n, "a subagent's Stop is dropped");
+});
+
+test("agent-hook lastReply: the newest model line of transcript.jsonl is the reply; a newer user line means none yet; a broken or missing file is empty", () => {
+  const d = tmp();
+  const put = (name, lines) => { const f = path.join(d, name); fs.writeFileSync(f, lines.map((l) => (typeof l === "string" ? l : JSON.stringify(l))).join("\n") + "\n"); return f; };
+  assert.equal(AH.lastReply(put("a.jsonl", [{ role: "user", content: "q" }, { role: "model", content: "첫 답" }, { role: "model", content: "마지막 답" }])), "마지막 답");
+  assert.equal(AH.lastReply(put("b.jsonl", [{ type: "PLANNER_RESPONSE", response: "플래너 답" }, { type: "TOOL_CALL", text: "x" }])), "플래너 답");
+  assert.equal(AH.lastReply(put("c.jsonl", [{ role: "assistant", content: [{ text: "한" }, { text: "둘" }] }])), "한\n둘");
+  assert.equal(AH.lastReply(put("d.jsonl", [{ role: "model", content: "예전 답" }, { role: "user", content: "새 질문" }])), "");
+  assert.equal(AH.lastReply(put("e.jsonl", [{ role: "model", content: "답" }, "{ not json", ""])), "답");
+  assert.equal(AH.lastReply(put("f.jsonl", [{ role: "model", content: "  " }])), "");
+  assert.equal(AH.lastReply(path.join(d, "missing.jsonl")), "");
+  const big = path.join(d, "big.jsonl");
+  fs.writeFileSync(big, `${JSON.stringify({ role: "model", content: "x".repeat(600 * 1024) })}\n${JSON.stringify({ role: "model", content: "끝" })}\n`);
+  assert.equal(AH.lastReply(big), "끝", "only the tail is read");
+  // toPayload fills Stop text from readReply for Antigravity only, and never when the payload has no transcript or is a subagent's.
+  const seen = [];
+  const rr = (f) => { seen.push(f); return "읽은 답"; };
+  const tp = path.join(d, "transcript.jsonl");
+  const stop = { hookEventName: "Stop", conversationId: "c", rootConversationId: "c", transcriptPath: tp };
+  assert.equal(AH.toPayload("antigravity", stop, K, rr).last_assistant_message, "읽은 답");
+  assert.deepEqual(seen, [tp]);
+  assert.equal(AH.toPayload("antigravity", { ...stop, rootConversationId: "r" }, K, rr), null);
+  AH.toPayload("antigravity", { hookEventName: "Stop", conversationId: "c" }, K, rr);
+  assert.equal(seen.length, 1, "no transcript path: nothing to read");
+  AH.toPayload("codex", { hook_event_name: "Stop", last_assistant_message: "x" }, K, rr);
+  assert.equal(seen.length, 1);
 });
 
 test("agent-hook: Codex subagents are recorded like Claude's, type only (no Claude meta file is looked for)", () => {
@@ -111,7 +184,7 @@ test("agent-hook: the process prints nothing and exits 0 on any input, also with
   const script = path.join(__dirname, "..", "mods", "inbox", "agent-hook.cjs");
   const env = { ...process.env, HERDR_INBOX_DIR: tmp() };
   delete env.HC_TERMINAL_ID;
-  for (const [args, input] of [[["--agent", "codex"], JSON.stringify({ hook_event_name: "Stop", last_assistant_message: "x" })], [["--agent", "gemini"], "not json"], [["--agent", "nope"], "{}"], [[], ""]]) {
+  for (const [args, input] of [[["--agent", "codex"], JSON.stringify({ hook_event_name: "Stop", last_assistant_message: "x" })], [["--agent", "antigravity"], "not json"], [["--agent", "nope"], "{}"], [[], ""]]) {
     const r = spawnSync(process.execPath, [script, ...args], { input, env, encoding: "utf8" });
     assert.equal(r.status, 0, args.join(" "));
     assert.equal(r.stdout, "");
@@ -128,8 +201,8 @@ test("coordinator: `$coordinator` (Codex skill line) starts the hub like `/coord
 });
 
 // ---- session record and desk readers
-test("session.recordOf: a Gemini .json transcript is accepted; kind and model are kept only for a non-Claude session", () => {
-  assert.deepEqual(S.recordOf({ transcript_path: abs("g", "s.json"), session_id: "s", agent_kind: "gemini", model: "gemini-2.5-pro" }), { path: abs("g", "s.json"), sid: "s", kind: "gemini", model: "gemini-2.5-pro" });
+test("session.recordOf: an Antigravity .jsonl transcript is accepted; kind and model are kept only for a non-Claude session", () => {
+  assert.deepEqual(S.recordOf({ transcript_path: abs("g", "s.jsonl"), session_id: "s", agent_kind: "antigravity", model: "Gemini 3.7 Flash (Low)" }), { path: abs("g", "s.jsonl"), sid: "s", kind: "antigravity", model: "Gemini 3.7 Flash (Low)" }, "a model name keeps its spaces and brackets");
   assert.deepEqual(S.recordOf({ transcript_path: abs("c", "s.jsonl"), session_id: "s", agent_kind: "claude", model: "x" }), { path: abs("c", "s.jsonl"), sid: "s" });
   assert.equal(S.recordOf({ transcript_path: abs("c", "s.txt") }), null);
   const d = tmp();
@@ -143,24 +216,24 @@ test("collectModels / poCosts: a non-Claude session shows the model its hook nam
   const tp = path.join(d, "rollout.jsonl");
   fs.writeFileSync(tp, JSON.stringify({ type: "response_item", payload: { type: "message" } }) + "\n");
   S.record({ HERDR_INBOX_DIR: d, HC_TERMINAL_ID: "t1" }, { hook_event_name: "Stop", transcript_path: tp, session_id: "s", agent_kind: "codex", model: "gpt-5.2-codex" }, Date.now(), d);
-  S.record({ HERDR_INBOX_DIR: d, HC_TERMINAL_ID: "t2" }, { hook_event_name: "Stop", transcript_path: path.join(d, "g.json"), session_id: "s", agent_kind: "gemini" }, Date.now(), d);
-  I.writePoSession(d, "room", { transcript_path: path.join(d, "g.json"), session_id: "s", agent_kind: "gemini", model: "gemini-2.5-flash" });
+  S.record({ HERDR_INBOX_DIR: d, HC_TERMINAL_ID: "t2" }, { hook_event_name: "Stop", transcript_path: path.join(d, "g.jsonl"), session_id: "s", agent_kind: "antigravity" }, Date.now(), d);
+  I.writePoSession(d, "room", { transcript_path: path.join(d, "g.jsonl"), session_id: "s", agent_kind: "antigravity", model: "Gemini 3.7 Flash (Low)" });
   const m = I.collectModels(d);
-  assert.deepEqual(m, { models: { t1: "gpt-5.2-codex" }, poModels: { room: "gemini-2.5-flash" } });
+  assert.deepEqual(m, { models: { t1: "gpt-5.2-codex" }, poModels: { room: "gemini 3.7 flash (low)" } });
   assert.deepEqual(I.poCosts(d), {});
-  assert.equal(I.readPoSession(d, "room").kind, "gemini");
+  assert.equal(I.readPoSession(d, "room").kind, "antigravity");
 });
 
-test("seedSessions: only a Claude terminal is seeded from Claude's session files; Codex and Gemini terminals are skipped", () => {
+test("seedSessions: only a Claude terminal is seeded from Claude's session files; Codex and Antigravity terminals are skipped", () => {
   const calls = [];
-  const hc = (args) => { calls.push(args.join(" ")); return args[0] === "ls" ? { code: 0, stdout: JSON.stringify({ terminals: [{ address: "t1", agent: "codex" }, { address: "t2", agent: "gemini" }, { address: "t3", agent: "claude-code" }] }) } : { code: 1, stdout: "" }; };
+  const hc = (args) => { calls.push(args.join(" ")); return args[0] === "ls" ? { code: 0, stdout: JSON.stringify({ terminals: [{ address: "t1", agent: "codex" }, { address: "t2", agent: "antigravity" }, { address: "t3", agent: "claude-code" }] }) } : { code: 1, stdout: "" }; };
   const r = I.seedSessions(tmp(), hc, { home: tmp(), now: NOW });
   assert.deepEqual(r, { seeded: 0, checked: 1 });
   assert.deepEqual(calls, ["ls --json", "get t3 --json"]);
 });
 
-test("liveName: a terminal titled after its CLI (codex, gemini) has no live name, like claude", () => {
-  for (const title of ["claude", "Codex", "gemini"]) assert.equal(I.liveName({ name: "dev-1-x", title }), "", title);
+test("liveName: a terminal titled after its CLI (codex, antigravity) has no live name, like claude", () => {
+  for (const title of ["claude", "Codex", "antigravity", "agy"]) assert.equal(I.liveName({ name: "dev-1-x", title }), "", title);
   assert.equal(I.liveName({ name: "dev-1-x", title: "로그인 고치기" }), "로그인 고치기");
 });
 
@@ -190,30 +263,74 @@ test("install hook --agent codex: hooks.json gets the four events with agent-hoo
   assert.deepEqual(JSON.parse(fs.readFileSync(file, "utf8")), { hooks: { Stop: [{ hooks: [{ type: "command", command: "other" }] }] } });
 });
 
-test("install hook --agent gemini: BeforeAgent / AfterAgent with a millisecond timeout; a missing ~/.gemini folder is skipped, not created", () => {
+function withHome(home, fn) {
+  const prev = process.env.HOME;
+  process.env.HOME = home;
+  try { return fn(); } finally { if (prev === undefined) delete process.env.HOME; else process.env.HOME = prev; }
+}
+
+test("install hook --agent antigravity: ~/.gemini/config/hooks.json gets a herdr-inbox hook with PreInvocation / Stop and a seconds timeout; no ~/.gemini/antigravity-cli means skipped and nothing created", () => {
   const home = hookHome();
-  const dir = tmp(), file = path.join(dir, "settings.json");
-  fs.writeFileSync(file, JSON.stringify({ theme: "x" }));
-  assert.equal(inst.hookSettings(home, file, false, NOW, "gemini").status, "installed");
-  const s = JSON.parse(fs.readFileSync(file, "utf8"));
-  assert.equal(s.theme, "x");
-  assert.deepEqual(Object.keys(s.hooks).sort(), ["AfterAgent", "BeforeAgent"]);
-  assert.equal(s.hooks.AfterAgent[0].hooks[0].timeout, 5000);
-  assert.match(s.hooks.AfterAgent[0].hooks[0].command, /agent-hook\.cjs" --agent gemini$/);
-  const gone = path.join(tmp(), "nope", "settings.json");
-  assert.equal(inst.hookSettings(home, gone, false, NOW, "gemini").status, "skipped");
-  assert.equal(fs.existsSync(path.dirname(gone)), false);
+  const ah = tmp();
+  fs.mkdirSync(path.join(ah, ".gemini", "antigravity-cli"), { recursive: true });
+  const file = path.join(ah, ".gemini", "config", "hooks.json");
+  withHome(ah, () => {
+    const r = inst.hookSettings(home, file, false, NOW, "antigravity");
+    assert.equal(r.status, "installed", r.error);
+    const s = JSON.parse(fs.readFileSync(file, "utf8"));
+    const cmd = `node "${path.join(home, "mods", "inbox", "agent-hook.cjs")}" --agent antigravity`;
+    assert.deepEqual(Object.keys(s), ["herdr-inbox"]);
+    assert.deepEqual(s["herdr-inbox"], { PreInvocation: [{ type: "command", command: cmd, timeout: 5 }], Stop: [{ type: "command", command: cmd, timeout: 5 }] });
+    assert.equal(inst.hookSettings(home, file, false, NOW, "antigravity").status, "present");
+    assert.equal(inst.hookSettings(home, file, true, NOW, "antigravity").status, "removed");
+    assert.deepEqual(JSON.parse(fs.readFileSync(file, "utf8")), {});
+    assert.equal(inst.hookSettings(home, file, true, NOW, "antigravity").status, "absent");
+  });
+  const bare = tmp();
+  const gone = path.join(bare, ".gemini", "config", "hooks.json");
+  withHome(bare, () => assert.equal(inst.hookSettings(home, gone, false, NOW, "antigravity").status, "skipped"));
+  assert.equal(fs.existsSync(path.join(bare, ".gemini")), false);
+});
+
+test("mergeHookAntigravity: installs the herdr-inbox name, reports present when equal, fixes a moved command, removes only our name and leaves every other hook alone", () => {
+  const spec = { events: ["PreInvocation", "Stop"], timeout: 5 };
+  const other = { "my-hook": { enabled: true, Stop: [{ type: "command", command: "other", timeout: 3 }] } };
+  const a = inst.mergeHookAntigravity(other, "cmd1", false, spec);
+  assert.equal(a.changed, true);
+  assert.deepEqual(a.settings["my-hook"], other["my-hook"]);
+  assert.deepEqual(a.settings[inst.AG_HOOK_NAME], { PreInvocation: [{ type: "command", command: "cmd1", timeout: 5 }], Stop: [{ type: "command", command: "cmd1", timeout: 5 }] });
+  assert.deepEqual(Object.keys(other), ["my-hook"], "the input is not changed");
+  assert.equal(inst.mergeHookAntigravity(a.settings, "cmd1", false, spec).changed, false, "present");
+  const moved = inst.mergeHookAntigravity(a.settings, "cmd2", false, spec);
+  assert.equal(moved.changed, true);
+  assert.equal(moved.settings[inst.AG_HOOK_NAME].Stop[0].command, "cmd2");
+  const r = inst.mergeHookAntigravity(a.settings, "cmd1", true, spec);
+  assert.deepEqual(r, { settings: other, changed: true });
+  assert.deepEqual(inst.mergeHookAntigravity(other, "cmd1", true, spec), { settings: other, changed: false }, "nothing of ours to remove");
+  assert.deepEqual(inst.mergeHookAntigravity({}, "c", false, spec).settings[inst.AG_HOOK_NAME].Stop.length, 1);
+  assert.throws(() => inst.mergeHookAntigravity([], "c", false, spec), /객체/);
+  assert.throws(() => inst.mergeHookAntigravity({ [inst.AG_HOOK_NAME]: [] }, "c", false, spec), /모양/);
+  assert.throws(() => inst.mergeHookAntigravity({ [inst.AG_HOOK_NAME]: null }, "c", true, spec), /모양/);
+  // mergeHook routes to it by format; hookSpec says so.
+  assert.equal(inst.hookSpec("antigravity").format, "antigravity");
+  assert.equal(inst.mergeHook({}, "c", false, inst.hookSpec("antigravity")).settings[inst.AG_HOOK_NAME].PreInvocation[0].timeout, 5);
 });
 
 test("install hook: which CLIs one run touches (--agent, --settings, --remove, else Claude plus the CLIs whose folder exists)", () => {
-  const env = { CLAUDE_CONFIG_DIR: "/c", CODEX_HOME: "/x", GEMINI_CLI_HOME: "/g" };
-  assert.deepEqual(inst.hookAgents({ agent: "gemini" }, env, () => false), ["gemini"]);
+  const env = { CLAUDE_CONFIG_DIR: "/c", CODEX_HOME: "/x", HOME: "/h" };
+  assert.deepEqual(inst.hookAgents({ agent: "antigravity" }, env, () => false), ["antigravity"]);
   assert.deepEqual(inst.hookAgents({ settings: "/f" }, env, () => true), ["claude"]);
-  assert.deepEqual(inst.hookAgents({ remove: true }, env, () => false), ["claude", "codex", "gemini"]);
+  assert.deepEqual(inst.hookAgents({ remove: true }, env, () => false), ["claude", "codex", "antigravity"]);
   assert.deepEqual(inst.hookAgents({}, env, (p) => p === "/x"), ["claude", "codex"]);
+  assert.deepEqual(inst.hookAgents({}, env, (p) => p === path.join("/h", ".gemini", "antigravity-cli")), ["claude", "antigravity"], "detected by ~/.gemini/antigravity-cli, not the hooks folder");
+  assert.deepEqual(inst.hookAgents({}, env, (p) => p === path.join("/h", ".gemini", "config")), ["claude"]);
+  assert.equal(inst.agentDirOf("antigravity", env), path.join("/h", ".gemini", "antigravity-cli"));
+  assert.equal(inst.agentDirOf("codex", env), "/x");
   assert.equal(inst.hookFileOf("codex", env), path.join("/x", "hooks.json"));
+  assert.equal(inst.hookFileOf("antigravity", env), path.join("/h", ".gemini", "config", "hooks.json"));
   assert.throws(() => inst.parseArgs(["hook", "--home", "/h", "--agent", "nope"]), /--agent/);
   assert.equal(inst.parseArgs(["hook", "--home", "/h", "--agent", "codex"]).agent, "codex");
+  assert.equal(inst.parseArgs(["hook", "--home", "/h", "--agent", "antigravity"]).agent, "antigravity");
 });
 
 test("install hook CLI: --agent codex writes the Codex file and tells the person to trust it in /hooks", () => {
@@ -227,15 +344,21 @@ test("install hook CLI: --agent codex writes the Codex file and tells the person
 });
 
 // ---- schedules
-test("schedules: gemini is a program; its argv has the model and auto_edit, no effort; claude and codex keep their auto-approval flags", () => {
-  assert.deepEqual(SCH.PROGRAMS ?? K.IDS, ["claude", "codex", "gemini"]);
+test("schedules: antigravity is a program; its argv has the model (with spaces), effort and --mode auto; claude and codex keep their auto-approval flags", () => {
+  assert.deepEqual(SCH.PROGRAMS ?? K.IDS, ["claude", "codex", "antigravity"]);
   const tail = (a) => { const v = SCH.launchArgs({ id: "x", name: "n", ...a }, "s", "/w", {}, null, true); return v.slice(v.indexOf("--") + 1); };
-  assert.deepEqual(tail({ program: "gemini", model: "flash", effort: "high" }), ["gemini", "-m", "flash", "--approval-mode", "auto_edit"]);
+  assert.deepEqual(tail({ program: "antigravity", model: "Gemini 3.7 Flash (Low)", effort: "high" }), ["agy", "--model", "Gemini 3.7 Flash (Low)", "--effort", "high", "--mode", "auto"]);
+  assert.deepEqual(tail({ program: "antigravity", model: "", effort: "" }), ["agy", "--mode", "auto"]);
   assert.deepEqual(tail({ program: "claude", model: "opus", effort: "high" }), ["claude", "--model", "opus", "--effort", "high", "--permission-mode", "auto"]);
   assert.deepEqual(tail({ program: "codex", model: "", effort: "" }), ["codex", "--approve-for-me"]);
   const base = { name: "n", prompt: "p", schedule: { preset: "daily", time: "09:00" }, folder: { mode: "existing", path: os.tmpdir() } };
-  assert.ok(!SCH.validateAutomation({ ...base, program: "gemini" }).some((e) => e.includes("프로그램")));
+  assert.ok(!SCH.validateAutomation({ ...base, program: "antigravity", model: "Gemini 3.7 Flash (Low)" }).some((e) => e.includes("모델")));
+  assert.ok(SCH.validateAutomation({ ...base, program: "claude", model: "Gemini 3.7 Flash (Low)" }).some((e) => e.includes("모델")), "spaces only for antigravity");
+  assert.ok(SCH.validateAutomation({ ...base, program: "antigravity", model: "a;b" }).some((e) => e.includes("모델")));
+  assert.ok(!SCH.validateAutomation({ ...base, program: "antigravity" }).some((e) => e.includes("프로그램")));
   assert.ok(SCH.validateAutomation({ ...base, program: "vim" }).some((e) => e.includes("프로그램")));
+  const o = SCH.options({}, { agyModels: () => ["M One", "M Two"] });
+  assert.deepEqual(o.antigravity, { models: ["M One", "M Two"] });
 });
 
 test("docs/multi-agent.md lists every ASSUMED value of agent-kinds.cjs", () => {

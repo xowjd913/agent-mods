@@ -331,7 +331,8 @@ function validateAutomation(a, { checkFolder = true } = {}) {
   if (typeof a.prompt !== "string" || !a.prompt.trim()) errors.push("프롬프트를 입력하세요.");
   if (a.account !== undefined && a.account !== null && a.account !== "" && !ACCOUNT_NAME.test(String(a.account))) errors.push("계정 이름이 올바르지 않습니다. 영문·숫자·_ - 만 씁니다.");
   for (const key of ["model", "effort"]) {
-    if (a[key] !== undefined && a[key] !== null && a[key] !== "" && !safeToken.test(String(a[key]))) errors.push(`${key === "model" ? "모델" : "강도"} 값에 쓸 수 없는 글자가 있습니다.`);
+    const ok = key === "model" && a.program === "antigravity" ? K.AGY_MODEL_RE : safeToken; // agy model names have spaces: "Gemini 3.7 Flash (Low)"
+    if (a[key] !== undefined && a[key] !== null && a[key] !== "" && !ok.test(String(a[key]))) errors.push(`${key === "model" ? "모델" : "강도"} 값에 쓸 수 없는 글자가 있습니다.`);
   }
   const tz = a.timezone || localZone();
   if (!validZone(tz)) errors.push(`알 수 없는 시간대입니다: ${tz}`);
@@ -912,7 +913,7 @@ function launchArgs(a, name, cwd, extraEnv = {}, claudeDir = null, win = WIN) {
     // 계정 이름·신원 파일 경로만 넘긴다. 토큰은 넘기지 않는다(세션 안의 gh·git 이 그때그때 받는다).
     for (const [k, v] of Object.entries(extraEnv)) if (k !== "PATH" && /^[A-Z_][A-Z0-9_]*$/.test(k)) argv.push(`${k}=${v}`);
   }
-  // Each CLI's own auto-approval (Claude --permission-mode auto, Codex --approve-for-me, Gemini --approval-mode auto_edit); never a bypass flag.
+  // Each CLI's own auto-approval (Claude --permission-mode auto, Codex --approve-for-me, Antigravity --mode auto); never a bypass flag.
   const kind = K.kindOf(a.program);
   argv.push(...K.launchArgv(kind.id, { model: a.model ? String(a.model) : "", effort: a.effort && kind.efforts.length ? String(a.effort) : "", perm: kind.autoPerm }));
   return ["run", "--bg", "--json", "--no-parent", "--name", name, "--cwd", cwd, "--label", `schedule=${a.id}`, "--label", `session=예약 · ${a.name}`, "--", ...argv];
@@ -1376,7 +1377,7 @@ function options({ path: dir } = {}, deps = defaultDeps()) {
     const p = a && a.folder && typeof a.folder.path === "string" ? a.folder.path : "";
     if (p && !folders.includes(p) && isDir(p)) folders.push(p);
   }
-  const out = { ok: true, codex: codexModels(), folders, isRepo: false, branches: [], defaultBranch: "", accounts: accountOptions(deps) };
+  const out = { ok: true, codex: codexModels(), antigravity: { models: (deps.agyModels ?? K.agyModels)() }, folders, isRepo: false, branches: [], defaultBranch: "", accounts: accountOptions(deps) };
   if (typeof dir === "string" && dir.trim() && isDir(dir.trim())) Object.assign(out, branchOptions(deps, dir.trim()));
   return out;
 }

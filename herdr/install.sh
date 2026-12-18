@@ -169,7 +169,7 @@ node "$DIR/install.cjs" "$@" || {
   exit 0
 }
 # 리더 보고 훅(inbox): Claude Code 설정(~/.claude/settings.json, CLAUDE_CONFIG_DIR이 있으면 그 폴더)의 Stop·UserPromptSubmit·SubagentStart·SubagentStop에 한 줄을 넣는다.
-# ~/.codex(hooks.json)나 ~/.gemini(settings.json)가 있으면 Codex·Gemini 훅도 같은 방식으로 넣는다.
+# ~/.codex(hooks.json)나 ~/.gemini/antigravity-cli(훅은 ~/.gemini/config/hooks.json)가 있으면 Codex·Antigravity 훅도 같은 방식으로 넣는다.
 # 다른 훅은 건드리지 않고 쓰기 전에 백업한다. 실패해도 설치는 계속한다.
 if [ -f "$HOME_DIR/mods/inbox/po-hook.cjs" ]; then
   node "$DIR/install.cjs" hook --home "$HOME_DIR" || echo "리더 보고 훅을 설정에 넣지 못했습니다(리더·중재자 답이 대화 화면에 자동으로 올라오지 않습니다)."

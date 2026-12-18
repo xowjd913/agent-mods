@@ -211,7 +211,7 @@ function answerLine(kind, leader, text, link) {
 // (`memo`, {<hc name>: name}) -> the hc name ("lead-po-inbox" -> "po inbox"). The "리더 · " prefix is dropped: the place already says
 // it is a leader, and the name then reads as its task.
 const sessionName = (s) => String(s ?? "").replace(/^[^\p{L}\p{N}\p{Ps}\p{Pi}#]+/u, "").replace(NAMES.prefixRe ?? /$^/, "").trim();
-const liveName = (term) => [labelOf(term, "labelSession"), term?.title].map(sessionName).find((n) => n && n !== term?.name && n !== term?.address && !["claude", "codex", "gemini"].includes(n.toLowerCase())) ?? "";
+const liveName = (term) => [labelOf(term, "labelSession"), term?.title].map(sessionName).find((n) => n && n !== term?.name && n !== term?.address && !["claude", "codex", "agy", "antigravity"].includes(n.toLowerCase())) ?? "";
 const leaderName = (leader, term, memo) => liveName(term) || sessionName(memo?.[leader]) || String(leader ?? "").replace(NAMES.stripRe ?? /$^/, "").replace(/-/g, " ").trim() || String(term?.address ?? "");
 // The memo with the live names of `terms` merged in; null when nothing changed. At most `max` leaders are kept (oldest dropped).
 function rememberNames(memo, terms, max = 60) {
@@ -392,7 +392,7 @@ export function acctInfo(r) {
   const argv = [];
   for (const t of Array.isArray(j.argv) ? j.argv : []) {
     if (typeof t !== "string") continue;
-    if (/(^|[\\/])(claude|codex|gemini)(\.exe|\.js)?$/i.test(t) || t.startsWith("-")) break; // the env part ends at the program (any agent CLI)
+    if (/(^|[\\/])(claude|codex|agy|antigravity)(\.exe|\.js)?$/i.test(t) || t.startsWith("-")) break; // the env part ends at the program (any agent CLI)
     if (t.startsWith("CLAUDE_CONFIG_DIR=")) { argv.push(t.slice(0, 600)); break; }
   }
   const f = j.foreground, pid = Number(f?.pid);

@@ -1,4 +1,4 @@
-// Session records (#194): which transcript each terminal's agent session (Claude, Codex, Gemini) writes, so the desk can read the model a leader or worker runs on.
+// Session records (#194): which transcript each terminal's agent session (Claude, Codex, Antigravity) writes, so the desk can read the model a leader or worker runs on.
 //   <inbox dir>/session/<terminal id>.json = {path, sid, at[, kind, model]}   (0600; `at` = ISO time of the last write)
 // Written by the po-hook on Stop and UserPromptSubmit for ANY terminal with a valid HC_TERMINAL_ID (before the PO gate: leaders and workers have no PO record),
 // one small file per terminal, whole-file tmp + rename. No `hc` call and nothing heavy is required: the hook must not slow a session. Never throws.
@@ -18,7 +18,7 @@ const MAX_RECORDS = 300;
 const inboxDir = (env = process.env) => env?.HERDR_INBOX_DIR || process.env.HERDR_INBOX_DIR || path.join(os.homedir(), ".herdr-inbox");
 const sessionFile = (dir, id) => (SAFE.test(String(id ?? "")) ? path.join(dir, DIR, `${id}.json`) : null);
 
-// {path, sid[, kind, model]} of a hook payload, or null when there is no usable absolute transcript path (.jsonl; Gemini writes one .json).
+// {path, sid[, kind, model]} of a hook payload, or null when there is no usable absolute transcript path (.jsonl, or .json).
 // kind / model only for a non-Claude session (agent-hook.cjs sets agent_kind): the desk shows that model as given instead of parsing a transcript it cannot read.
 // A non-Claude session may have no transcript path (Codex documents transcript_path: null): then the record is {sid, kind[, model]} with no path,
 // kept only when it carries a sid or a model. Readers must not assume `path`.
@@ -32,7 +32,7 @@ function recordOf(payload) {
   const rec = pathOk ? { path: p, sid } : { sid };
   if (kind) {
     rec.kind = kind;
-    const model = typeof payload.model === "string" ? payload.model.replace(/[^\w.:/-]/g, "").slice(0, 80) : "";
+    const model = typeof payload.model === "string" ? payload.model.replace(/[^\w.:/() -]/g, "").replace(/\s+/g, " ").trim().slice(0, 80) : "";
     if (model) rec.model = model;
     if (!pathOk && !sid && !model) return null;
   }

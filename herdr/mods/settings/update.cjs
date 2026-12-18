@@ -99,7 +99,7 @@ function changedAreas(files) {
   };
 }
 const SHELLS = /^(zsh|bash|sh|dash|fish)$/;
-// The agent kind of a foreground process ({name, argv}): its name or argv[0], or the script a node runtime runs (node <path>/gemini), is a known binary.
+// The agent kind of a foreground process ({name, argv}): its name or argv[0], or the script a node runtime runs (node <path>/agy), is a known binary.
 const JS_RUNTIME = /(^|[\\/])(node|bun|deno)(\.exe)?$/i;
 const kindOfProc = (f) => {
   const argv = Array.isArray(f?.argv) ? f.argv.map(String) : [];
@@ -131,7 +131,7 @@ function termOf(stdout) {
 const DROP_FLAGS = {
   claude: { value: new Set(["--resume", "-r", "--remote-control", "--session-id"]), bare: new Set(["--continue", "-c"]) },
   codex: { value: new Set(), bare: new Set(["--last"]) },
-  gemini: { value: new Set(["--resume", "-r"]), bare: new Set(["--list-sessions"]) },
+  antigravity: { value: new Set(["--conversation"]), bare: new Set(["--continue", "-c", "--remote-control"]) },
 };
 // {kind, flags} of a running agent's argv, or null (no agent binary, or started with a prompt). Codex's `resume [id]` subcommand is dropped too.
 function agentFlags(argv) {
@@ -388,7 +388,7 @@ async function restartOne(R, address) {
   if (!term.live) return "터미널이 실행 중이 아닙니다";
   if (!term.shell || !term.keep) return "에이전트가 끝나면 닫히는 터미널이라 직접 종료 후 다시 켜야 합니다";
   if (term.status === "blocked") return "코디네이터가 질문 중이라 건너뛰었습니다";
-  if (!term.pid) return "에이전트(Claude·Codex·Gemini)가 이 터미널에서 실행 중이 아닙니다";
+  if (!term.pid) return "에이전트(Claude·Codex·Antigravity)가 이 터미널에서 실행 중이 아닙니다";
   const old = K.kindOf(term.kind);
   if (!term.cwd) return `${old.label}가 실행 중인 폴더를 알 수 없습니다`;
   const oldPid = term.pid, cwd = term.cwd, argv = term.argv;

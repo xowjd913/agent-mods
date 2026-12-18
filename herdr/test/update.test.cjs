@@ -13,30 +13,31 @@ test("agentFlags: 실행 중인 CLI를 알아보고 그 CLI의 이어 하기·�
   assert.deepEqual(U.agentFlags(["/opt/homebrew/bin/codex", "resume", "0199-abc", "-m", "gpt-5", "-c", "model_reasoning_effort=high", "--approve-for-me"]), { kind: "codex", flags: ["-m", "gpt-5", "-c", "model_reasoning_effort=high", "--approve-for-me"] });
   assert.deepEqual(U.agentFlags(["codex", "resume", "--last", "-m", "x"]), { kind: "codex", flags: ["-m", "x"] });
   assert.deepEqual(U.agentFlags(["codex", "-c", "a=b"]), { kind: "codex", flags: ["-c", "a=b"] }, "Codex -c는 설정이라 남긴다");
-  assert.deepEqual(U.agentFlags(["node", "/u/lib/node_modules/.bin/gemini", "--resume", "latest", "-m", "pro", "--approval-mode", "yolo"]), { kind: "gemini", flags: ["-m", "pro", "--approval-mode", "yolo"] });
+  assert.deepEqual(U.agentFlags(["node", "/u/lib/node_modules/.bin/agy", "--conversation", "c-1", "--continue", "-c", "--remote-control", "--model", "Gemini 3.7 Flash (Low)", "--mode", "plan"]), { kind: "antigravity", flags: ["--model", "Gemini 3.7 Flash (Low)", "--mode", "plan"] });
+  assert.deepEqual(U.agentFlags(["agy", "--effort", "high"]), { kind: "antigravity", flags: ["--effort", "high"] });
   assert.deepEqual(U.agentFlags(["claude", "-c", "--model", "x"]), { kind: "claude", flags: ["--model", "x"] }, "Claude -c는 이어 하기라 뺀다");
-  assert.equal(U.agentFlags(["gemini", "hello"]), null);
+  assert.equal(U.agentFlags(["agy", "hello"]), null);
   assert.equal(U.agentFlags(["vim"]), null);
 });
 
 test("relaunchLine: CLI마다 그 바이너리로, 원격 이름은 Claude만, 계정 폴더도 Claude만", () => {
   assert.equal(U.relaunchLine({ cwd: "/w/a", argv: ["codex", "-m", "gpt-5"], acctDir: "/h/.claude-accounts/w" }), "cd '/w/a' && codex '-m' 'gpt-5'");
-  assert.equal(U.relaunchLine({ cwd: "/w/a", argv: ["node", "/x/gemini", "--approval-mode", "yolo"] }), "cd '/w/a' && gemini '--approval-mode' 'yolo'");
+  assert.equal(U.relaunchLine({ cwd: "/w/a", argv: ["node", "/x/agy", "--mode", "plan"] }), "cd '/w/a' && agy '--mode' 'plan'");
   assert.equal(U.relaunchLine({ cwd: "/w/a", argv: ["codex"] }), "cd '/w/a' && codex");
   // 플래그를 못 읽으면 agent-cli.json의 코디네이터 값, 그것도 없으면 Claude 기본
   assert.equal(U.relaunchLine({ cwd: "/w/a", argv: null, choice: { program: "codex", model: "", effort: "high", perm: "auto" } }), "cd '/w/a' && codex '-c' 'model_reasoning_effort=high' '--approve-for-me'");
-  assert.equal(U.relaunchLine({ cwd: "/w/a", argv: null, choice: { program: "gemini", model: "flash", effort: "", perm: "" } }), "cd '/w/a' && gemini '-m' 'flash'");
+  assert.equal(U.relaunchLine({ cwd: "/w/a", argv: null, choice: { program: "antigravity", model: "Gemini 3.7 Flash (Low)", effort: "low", perm: "" } }), "cd '/w/a' && agy '--model' 'Gemini 3.7 Flash (Low)' '--effort' 'low'");
   assert.equal(U.relaunchLine({ cwd: "/w/a", argv: null, choice: { program: "claude", model: "opus", effort: "high", perm: "" }, acctDir: "/h/.claude-accounts/w" }), "cd '/w/a' && CLAUDE_CONFIG_DIR='/h/.claude-accounts/w' claude '--model' 'opus' '--effort' 'high' '--remote-control' '코디네이터 · a'");
   assert.equal(U.relaunchLine({ cwd: "/w/a", argv: null }), "cd '/w/a' && claude '--model' 'claude-sonnet-5-5' '--effort' 'medium' '--remote-control' '코디네이터 · a'");
   assert.equal(U.resumeLine("codex"), "$coordinator resume");
-  assert.equal(U.resumeLine("gemini"), "/coordinator resume");
+  assert.equal(U.resumeLine("antigravity"), "/coordinator resume");
   assert.equal(U.resumeLine("claude"), U.RESUME_LINE);
 });
 
-test("termOf: 앞 프로그램이 codex·gemini(node 스크립트)여도 에이전트로 보고 종류를 적는다", () => {
+test("termOf: 앞 프로그램이 codex·agy(node 스크립트)여도 에이전트로 보고 종류를 적는다", () => {
   const get = (fg) => JSON.stringify({ state: "live", exit_code: null, argv: ["-zsh"], keep: true, status: { state: "idle" }, foreground: { cwd: "/w", ...fg } });
   assert.equal(U.termOf(get({ pid: 7, name: "codex", argv: ["codex"] })).kind, "codex");
-  assert.equal(U.termOf(get({ pid: 7, name: "node", argv: ["node", "/x/bin/gemini"] })).kind, "gemini");
+  assert.equal(U.termOf(get({ pid: 7, name: "node", argv: ["node", "/x/bin/agy"] })).kind, "antigravity");
   assert.equal(U.termOf(get({ pid: 7, name: "vim", argv: ["vim", "claude"] })).pid, null, "인자에 이름이 있어도 에이전트가 아니다");
   assert.equal(U.termOf(get({ pid: 7, name: "zsh", argv: ["-zsh"] })).kind, null);
 });

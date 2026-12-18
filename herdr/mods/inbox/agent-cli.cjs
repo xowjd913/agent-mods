@@ -1,4 +1,4 @@
-// Which agent CLI (Claude Code, Codex CLI, Gemini CLI) the coordinator and the workers start with: <inbox dir>/agent-cli.json (docs/inbox-contract.md §16).
+// Which agent CLI (Claude Code, Codex CLI, Antigravity CLI) the coordinator and the workers start with: <inbox dir>/agent-cli.json (docs/inbox-contract.md §16).
 //   {v: 1, coordinator: {program, model, effort, perm}, worker: {program, model, effort, perm}}   (0600, tmp + rename)
 // A missing file or key is today's behaviour: Claude, the coordinator on MEDIATOR_MODEL / MEDIATOR_EFFORT. The settings window and the desk cannot require a .cjs:
 //   node agent-cli.cjs get | set '<json patch>' | kinds | launch <coordinator|worker> ['<json opts>']   -> one JSON line, exit 0 (exit 2 for a wrong command line)
@@ -19,7 +19,7 @@ const VERSION = 1;
 const ROLES = ["coordinator", "worker"];
 const FIELDS = ["program", "model", "effort", "perm"];
 const MEDIATOR_MODEL = "claude-sonnet-5-5", MEDIATOR_EFFORT = "medium"; // inbox.cjs MEDIATOR_MODEL / MEDIATOR_EFFORT (a test keeps them equal)
-const MODEL_RE = /^[A-Za-z0-9][A-Za-z0-9._:/\-[\]]{0,80}$/;
+const MODEL_RE = K.AGY_MODEL_RE; // the widest model rule: Antigravity names are display names ("Gemini 3.7 Flash (Low)")
 
 const isObj = (v) => v !== null && typeof v === "object" && !Array.isArray(v);
 const str = (v) => (typeof v === "string" ? v.trim() : "");
@@ -131,12 +131,17 @@ function codexModels() {
   }
   return [];
 }
-// publicKinds() with Codex's models filled in from its cache, and the list of unmeasured values.
-function kinds() {
+// publicKinds() with Codex's models filled in from its cache and Antigravity's from `agy models`, and the list of unmeasured values.
+function kinds(agy = K.agyModels) {
   const codex = codexModels();
+  let ag = null;
   return {
     ok: true,
-    kinds: K.publicKinds().map((k) => (k.id === "codex" && codex.length ? { ...k, models: codex.map((m) => m.slug), modelNames: Object.fromEntries(codex.map((m) => [m.slug, m.name])) } : k)),
+    kinds: K.publicKinds().map((k) => {
+      if (k.id === "codex" && codex.length) return { ...k, models: codex.map((m) => m.slug), modelNames: Object.fromEntries(codex.map((m) => [m.slug, m.name])) };
+      if (k.id === "antigravity" && (ag ??= agy()).length) return { ...k, models: ag };
+      return k;
+    }),
     assumed: K.ASSUMED,
   };
 }

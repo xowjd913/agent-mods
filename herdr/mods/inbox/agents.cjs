@@ -119,7 +119,7 @@ function ruleRole(v) {
 }
 function ruleModel(v) {
   const s = String(v ?? "").trim();
-  return MODEL_RE.test(s) ? { value: s } : { error: "모델(model) 형식이 맞지 않습니다 (예: sonnet, opus[1m], claude-opus-5-5)" };
+  return MODEL_RE.test(s) || K.AGY_MODEL_RE.test(s) ? { value: s } : { error: "모델(model) 형식이 맞지 않습니다 (예: sonnet, opus[1m], claude-opus-5-5)" };
 }
 function ruleEffort(v) {
   const s = String(v ?? "").trim();
@@ -145,9 +145,10 @@ function programFit(t) {
   const k = K.kindOf(t.program || "claude");
   if (t.perm && !permsOf(t.program).includes(t.perm)) return `권한(perm)은 ${k.label}에서 ${permsOf(t.program).join(", ")} 중 하나여야 합니다`;
   if (t.effort && k.efforts.length && !k.efforts.includes(t.effort)) return `노력(effort)은 ${k.label}에서 ${k.efforts.join(", ")} 중 하나여야 합니다`;
+  if (t.model && k.id !== "antigravity" && !MODEL_RE.test(t.model)) return "모델(model) 형식이 맞지 않습니다 (예: sonnet, opus[1m], claude-opus-5-5)"; // display names with spaces are Antigravity's only
   return "";
 }
-// Fields a template must have: effort only when its program has an effort setting (Gemini has none).
+// Fields a template must have: effort only when its program has an effort setting (every kind today; Claude's templates always had one).
 const requiredOf = (t) => ["name", "role", "model", ...(K.kindOf(t.program || "claude").efforts.length ? ["effort"] : [])];
 const isoOk = (v) => typeof v === "string" && v.length <= 40 && Number.isFinite(Date.parse(v));
 const newId = (prefix, taken) => {

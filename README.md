@@ -24,7 +24,7 @@ Herdr는 터미널 작업 공간 앱이고, 모드는 그 화면에 패널과 �
 | 설정 (`settings`) | 탭 줄의 `설정` 버튼으로 여는 창입니다. GitHub·Claude 계정(아래 계정 패널 그대로), 규칙·모드 한 번에 갱신, 이름 규칙(프로필), 대화 글자 크기, 설치된 모드를 한곳에서 봅니다 | 기본 | [settings](docs/mods/settings.md) |
 | Work (`work`) | 세션마다 맡은 이슈, 워크트리, PR, CI를 한 트리로 봅니다 | 기본 | [work](docs/mods/work.md) |
 | PRs (`prs`) | 저장소별 열린 PR과 리뷰 상태, 정리할 워크트리를 봅니다 | 기본 | [prs](docs/mods/prs.md) |
-| 예약 (`schedules`) | 정해진 시각에 Claude·Codex·Gemini 세션을 띄워 프롬프트를 보냅니다 | 기본 | [schedules](docs/mods/schedules.md) |
+| 예약 (`schedules`) | 정해진 시각에 Claude·Codex·Antigravity 세션을 띄워 프롬프트를 보냅니다 | 기본 | [schedules](docs/mods/schedules.md) |
 | 워크트리 메뉴 (`wt-menu`) | 워크트리를 IDE, Herdr 공간, Finder·탐색기, GitHub로 바로 엽니다 | 기본 | [wt-menu](docs/mods/wt-menu.md) |
 | Claude 사용률 (`usage-status`) | 아래 상태 줄에 Claude 5시간·7일 사용률을 막대로 보여 줍니다 | 추가 | [usage-status](docs/mods/usage-status.md) |
 | 리소스 모니터 (`resource-monitor`) | 아래 상태 줄 오른쪽에 Herdr와 모든 터미널의 CPU·메모리 합계(PC 전체 대비)를 보여 주고, 누르면 프로젝트별 AI 세션으로 펼칩니다 | 추가 | [resource-monitor](docs/mods/resource-monitor.md) |

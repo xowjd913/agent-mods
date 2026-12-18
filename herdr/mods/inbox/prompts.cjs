@@ -9,13 +9,13 @@ const fs = require("fs");
 const PRIVATE_MEDIATOR = "~/.claude/skills/po/SKILL.md";
 const PRIVATE_LEADER = "~/.claude/skills/leader/leader-start.sh";
 const PRIVATE_COORDINATOR = "~/.claude/skills/coordinator/SKILL.md";
-// Where the rules repo puts the coordinator skill for the other CLIs (assumed, not measured yet): Codex skills, Gemini user commands.
+// Where the rules repo puts the coordinator skill for the other CLIs (assumed, not measured yet): Codex skills, Antigravity skills (CLI-only folder first).
 const PRIVATE_COORDINATOR_OF = {
   claude: (home) => [expand(PRIVATE_COORDINATOR, home)],
   codex: (home, env) => [path.join(env.CODEX_HOME || path.join(home, ".codex"), "skills", "coordinator", "SKILL.md"), path.join(home, ".agents", "skills", "coordinator", "SKILL.md")],
-  gemini: (home, env) => [path.join(env.GEMINI_CLI_HOME || path.join(home, ".gemini"), "commands", "coordinator.toml")],
+  antigravity: (home) => [".gemini/antigravity-cli/skills", ".gemini/skills", ".gemini/config/skills", ".agents/skills"].map((d) => path.join(home, d, "coordinator", "SKILL.md")),
 };
-const KIND_LINE = { claude: "/coordinator", codex: "$coordinator", gemini: "/coordinator" }; // agent-kinds.cjs coordinatorLine (main.js passes the kind id only)
+const KIND_LINE = { claude: "/coordinator", codex: "$coordinator", antigravity: "/coordinator" }; // agent-kinds.cjs coordinatorLine (main.js passes the kind id only)
 const BUNDLED = { mediator: "mediator.md", leader: "leader.md", coordinator: "coordinator.md" };
 
 const expand = (p, home) => (/^~(?=$|[\\/])/.test(p) ? home + p.slice(1) : p);

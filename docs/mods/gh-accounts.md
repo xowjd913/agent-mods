@@ -107,14 +107,14 @@ Codex CLI 계정을 여럿 쓰는 사람을 위한 칸입니다. Claude 계정 �
 - **공통 설정 연결**: 설치할 때마다 등록된 Codex 계정 폴더의 링크와 `config.toml`의 파일 저장 줄을 다시 맞춥니다("Codex 계정 폴더 N개에 공통 설정을 연결했습니다"). `install.cjs hook`이 Codex 훅을 넣거나 찾은 뒤에도 한 번 더 맞춥니다(첫 설치 때 `hooks.json` 링크). `config.toml` 말고 계정 폴더의 진짜 파일은 덮어쓰지 않고, 실패해도 설치는 계속합니다. 따로 하려면 `node agent-account.cjs codex sync`.
 - Windows에서는 Claude 칸처럼 추가·선택·로그인을 막고 안내만 합니다.
 
-### Gemini
+### Antigravity
 
-Gemini CLI는 계정을 하나만 씁니다(여러 계정·규칙 없음).
+Antigravity CLI(`agy`)는 Google 로그인을 컴퓨터에 하나만 둡니다(OS 키체인). 설정 폴더를 바꾸는 변수가 없어 여러 계정·규칙은 없습니다.
 
-- **로그인 여부**: `GEMINI_API_KEY`(또는 Vertex AI 변수)가 있거나, 저장된 Google 로그인 파일(`~/.gemini/oauth_creds.json`, `GEMINI_CLI_HOME`이면 그 폴더)이 있으면 `로그인됨`입니다. 파일은 있는지만 보고 읽지 않습니다. 패널이 보는 환경 변수는 Herdr 앱이 가진 것뿐이라, 셸 설정에만 넣은 키는 보이지 않을 수 있습니다.
-- **로그인**: Gemini CLI에는 로그인 명령이 없어 `로그인`을 누르면 백그라운드 터미널에서 `gemini`를 띄우고 앞에 보여 줍니다. 그 화면에서 로그인 방법을 고르고 끝내면, 로그인이 보이는 대로 카드가 끝나고 그 터미널을 닫습니다.
-- **로그아웃 없음**: Gemini CLI에는 로그아웃·상태 명령이 없습니다. 로그인 방법은 Gemini 안의 `/auth`로 바꿉니다.
-- Google은 2026-06-18에 개인 계정(무료·Pro·Ultra)의 Gemini CLI 사용을 끝냈습니다. 유료 API 키는 계속 됩니다. 칸에 같은 안내를 흐리게 보여 줍니다.
+- **로그인 여부**: `agy login --status`의 종료 코드(0 = 로그인됨, 1 = 아님)로 봅니다. 결과는 잠시 저장해 두고 패널을 열 때 오래된 것만 다시 묻습니다. 앱 환경에 `GEMINI_API_KEY`가 있으면 `api-key`, `AGY_ADC_AUTH=true`면 `adc`, 아니면 `google`로 표시합니다.
+- **로그인**: `로그인`은 백그라운드 터미널에서 `agy login`을 돌려 브라우저를 엽니다. 브라우저를 못 여는 경우 `코드로 로그인`(`agy login --no-browser`)을 누르면 카드에 주소가 나오고, 브라우저가 준 코드를 `터미널 보기`로 연 터미널에 붙여 넣습니다. 명령이 0으로 끝나고 상태가 로그인됨이면 카드가 끝납니다.
+- **다른 계정으로**: 한 번 묻고 `agy logout` 뒤 로그인을 시작합니다. 로그아웃이 실패하면 로그인은 시작하지 않습니다. 로그인은 컴퓨터에 하나뿐이라 이미 열린 Antigravity 세션도 새 계정을 씁니다.
+- **로그아웃**: 한 번 묻고 `agy logout`을 부릅니다. 키체인 항목은 `agy`가 지우고, 패널은 토큰을 보지 않습니다.
 
 ### 규칙
 
@@ -131,7 +131,7 @@ Gemini CLI는 계정을 하나만 씁니다(여러 계정·규칙 없음).
 - [gh-account](../gh-account.md) 도구: 패널과 함께 복사됩니다. 실제로 쓰이게 하는 설치는 패널의 `설치…` 버튼이나 `sh herdr/install.sh --gh-account`로 합니다.
 - Node.js, gh 2.60 이상
 - Claude 계정 칸: `claude` 명령과 `hc`(Herdr 터미널 도구)가 PATH 에 있어야 합니다.
-- Codex 계정·Gemini 칸: `codex`·`gemini` 명령과 `hc`가 PATH 에 있어야 합니다. `agent-account.cjs`는 패널과 함께 복사됩니다.
+- Codex 계정·Antigravity 칸: `codex`·`agy` 명령과 `hc`가 PATH 에 있어야 합니다. `agent-account.cjs`는 패널과 함께 복사됩니다.
 - macOS·Linux. Windows는 gh-account 도구가 아직 지원하지 않습니다.
 
 ## 설치

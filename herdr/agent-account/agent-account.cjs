@@ -2,8 +2,9 @@
 // agent-account: login and accounts of the agent CLIs other than Claude (Claude has claude-account.cjs), one spec entry per CLI in SPECS.
 //   codex  = several accounts: one CODEX_HOME per account (~/.codex-accounts/<id>), store ~/.herdr-inbox/codex-accounts.json (ids, labels, dirs,
 //            folder/repo rules; the same shape as claude-accounts.json), login in a background hc terminal, `codex login status`, `codex logout`.
-//   gemini = the default folder only: login state from GEMINI_API_KEY or the cached Google sign-in file, login = an hc terminal running `gemini`.
-// The default account is the variable UNSET. No token is ever read, copied or printed: auth.json / oauth_creds.json are only checked for existence.
+//   antigravity = one sign-in per machine (agy keeps it in the OS keyring and has no config-folder variable): `agy login --status` (exit code),
+//            login in a background hc terminal (`agy login`, `--no-browser` for a pasted code), `agy logout`; another account = logout, then login.
+// The default account is the variable UNSET. No token is ever read, copied or printed: auth.json is only checked for existence, the keyring never touched.
 // Mods cannot require this file; they call it as a CLI: `node agent-account.cjs <kind> <command> ...` prints one JSON line.
 "use strict";
 const fs = require("fs");
@@ -33,13 +34,14 @@ const SPECS = {
     logoutArgs: ["logout"],
     reduceStatus: reduceCodexStatus,
   },
-  gemini: {
-    id: "gemini", label: "Gemini", bin: "gemini", env: "GEMINI_CLI_HOME", multi: false, login: "gemini-login.json",
-    defaultDir: (ctx) => ctx.env.GEMINI_CLI_HOME || path.join(homeDir(ctx), ".gemini"),
-    loginArgs: () => [],
-    credsFile: "oauth_creds.json",
-    note: "Google은 2026-06-18에 개인 계정(무료·Pro·Ultra)의 Gemini CLI 사용을 끝냈습니다. 유료 API 키(GEMINI_API_KEY)는 계속 됩니다.",
-    logoutHint: "Gemini CLI에는 로그아웃 명령이 없습니다. Gemini 안에서 /auth로 로그인 방법을 바꾸세요.",
+  antigravity: {
+    id: "antigravity", label: "Antigravity", bin: "agy", env: null, multi: false, switchable: true,
+    cache: "antigravity-accounts-cache.json", login: "antigravity-login.json",
+    loginArgs: (o) => (o.device ? ["login", "--no-browser"] : ["login"]),
+    statusArgs: ["login", "--status"],
+    logoutArgs: ["logout"],
+    reduceStatus: reduceAgyStatus,
+    note: "Antigravity CLI는 Google 로그인을 이 컴퓨터에 하나만 둡니다(OS 키체인). 다른 계정으로 바꾸면 이미 열린 Antigravity 세션도 다음 요청부터 그 계정을 씁니다.",
   },
 };
 const KIND_IDS = Object.keys(SPECS);
@@ -168,11 +170,12 @@ function sync(ctx, s) {
 // ---- env / argv ----
 function cliEnv(ctx, s, dir) {
   const env = { ...ctx.env };
+  if (!s.env) return env;
   delete env[s.env];
   if (dir) env[s.env] = normDir(dir);
   return env;
 }
-function envArgs(s, dir) { return dir ? [`${s.env}=${normDir(dir)}`] : []; }
+function envArgs(s, dir) { return dir && s.env ? [`${s.env}=${normDir(dir)}`] : []; }
 // The login command the background terminal runs (hc run has no --env, so `env` carries PATH and the account folder).
 function loginArgv(ctx, s, dir, o = {}) { return ["env", `PATH=${ctx.env.PATH || ""}`, ...envArgs(s, dir), s.bin, ...s.loginArgs(o)]; }
 
@@ -185,11 +188,12 @@ function reduceCodexStatus(r) {
   const m = /chatgpt/i.test(t) ? "chatgpt" : /api[\s_-]*key/i.test(t) ? "api-key" : null;
   return { loggedIn: true, authMethod: m };
 }
-function geminiStatus(ctx, s) {
-  if (typeof ctx.env.GEMINI_API_KEY === "string" && ctx.env.GEMINI_API_KEY.trim()) return { loggedIn: true, authMethod: "api-key" };
-  if (ctx.env.GOOGLE_GENAI_USE_VERTEXAI === "true" && (ctx.env.GOOGLE_API_KEY || ctx.env.GOOGLE_CLOUD_PROJECT)) return { loggedIn: true, authMethod: "vertex-ai" };
-  try { if (fs.statSync(path.join(s.defaultDir(ctx), s.credsFile)).isFile()) return { loggedIn: true, authMethod: "google" }; } catch { /* no cached sign-in */ }
-  return { loggedIn: false, authMethod: null };
+// `agy login --status`: exit 0 = signed in, 1 = not (documented). The method comes from the variables agy reads, never from its output.
+function reduceAgyStatus(r, env = {}) {
+  if (!r || r.status === -1 || r.status === null || r.status === undefined) return null;
+  if (r.status !== 0) return { loggedIn: false, authMethod: null };
+  const m = typeof env.GEMINI_API_KEY === "string" && env.GEMINI_API_KEY.trim() ? "api-key" : env.AGY_ADC_AUTH === "true" ? "adc" : "google";
+  return { loggedIn: true, authMethod: m };
 }
 function readCache(ctx, s) { try { return JSON.parse(fs.readFileSync(path.join(inboxDir(ctx), s.cache), "utf8")) || {}; } catch { return {}; } }
 function writeCache(ctx, s, c) { try { writeAtomic(path.join(inboxDir(ctx), s.cache), c); } catch { /* a cache */ } }
@@ -200,8 +204,8 @@ function cachedStatus(ctx, s, key) {
 }
 function dropCache(ctx, s, key) { if (!s.cache) return; const c = readCache(ctx, s); if (key in c) { delete c[key]; writeCache(ctx, s, c); } }
 function refreshStatus(ctx, s, key, dir) {
-  if (!s.multi) return { ...geminiStatus(ctx, s), at: ctx.now, fresh: true };
-  const st = s.reduceStatus(ctx.run(s.bin, s.statusArgs, { env: cliEnv(ctx, s, dir), timeout: 20000 }));
+  const env = cliEnv(ctx, s, dir);
+  const st = s.reduceStatus(ctx.run(s.bin, s.statusArgs, { env, timeout: 20000 }), env);
   if (!st) return { loggedIn: null, authMethod: null, error: `${s.bin} ${s.statusArgs.join(" ")} 를 실행하지 못했습니다.` };
   const c = readCache(ctx, s);
   c[key] = { ...st, at: ctx.now };
@@ -212,15 +216,18 @@ function refreshStatus(ctx, s, key, dir) {
 // ---- commands ----
 function list(ctx, s) {
   if (!s.multi) {
-    return { ok: true, kind: s.id, multi: false, note: s.note ?? null, logoutHint: s.logoutHint ?? null, selected: null, rules: [],
-      accounts: [{ id: null, label: DEFAULT_LABEL, folder: null, status: { ...geminiStatus(ctx, s), at: ctx.now, fresh: true }, selected: true }] };
+    return { ok: true, kind: s.id, multi: false, switchable: Boolean(s.switchable), note: s.note ?? null, logoutHint: s.logoutHint ?? null, selected: null, rules: [],
+      accounts: [{ id: null, label: DEFAULT_LABEL, folder: null, status: cachedStatus(ctx, s, "default"), selected: true }] };
   }
   const store = readStore(ctx, s);
   const row = (id, label, dir) => ({ id, label, folder: dir ? path.basename(dir) : null, status: cachedStatus(ctx, s, id || "default"), selected: (store.selected ?? null) === id });
   return { ok: true, kind: s.id, multi: true, selected: store.selected, accounts: [row(null, DEFAULT_LABEL, null), ...store.accounts.map((a) => row(a.id, a.label, a.dir))], rules: store.rules };
 }
 function status(ctx, s, id, force) {
-  if (!s.multi) return { ok: true, ...refreshStatus(ctx, s, "default", null) };
+  if (!s.multi) {
+    const c = cachedStatus(ctx, s, "default");
+    return c && c.fresh && !force ? { ok: true, ...c } : { ok: true, ...refreshStatus(ctx, s, "default", null) };
+  }
   const store = readStore(ctx, s);
   const a = id ? findAccount(store, id) : null;
   if (id && !a) return { ok: false, message: "목록에 없는 계정입니다." };
@@ -268,11 +275,11 @@ function remove(ctx, s, id) {
   return { ok: true, keptFolder: a.dir };
 }
 function logout(ctx, s, id) {
-  if (!s.multi) return { ok: false, message: s.logoutHint };
-  const a = findAccount(readStore(ctx, s), id);
-  if (!a) return { ok: false, message: "목록에 없는 계정입니다." };
-  const r = ctx.run(s.bin, s.logoutArgs, { env: cliEnv(ctx, s, a.dir), timeout: 30000 });
-  dropCache(ctx, s, id);
+  if (!s.logoutArgs) return { ok: false, message: s.logoutHint };
+  const a = s.multi ? findAccount(readStore(ctx, s), id) : null;
+  if (s.multi && !a) return { ok: false, message: "목록에 없는 계정입니다." };
+  const r = ctx.run(s.bin, s.logoutArgs, { env: cliEnv(ctx, s, a ? a.dir : null), timeout: 30000 });
+  dropCache(ctx, s, s.multi ? id : "default");
   return r.status === 0 ? { ok: true } : { ok: false, message: "로그아웃하지 못했습니다." };
 }
 function resolve(ctx, s, cwd) {
@@ -323,14 +330,20 @@ function loginStart(ctx, s, id, o = {}) {
   }
   const cur = loginStatus(ctx, s);
   if (RUNNING.has(cur.state)) return { ok: false, message: "이미 로그인이 진행 중입니다.", login: cur };
+  if (o.switch) {
+    // Another account on a one-sign-in CLI: sign the current one out first, or `agy login` may keep it.
+    if (s.multi || !s.switchable) return { ok: false, message: `${s.label}는 이 방법으로 계정을 바꾸지 않습니다.` };
+    const out = ctx.run(s.bin, s.logoutArgs, { env: cliEnv(ctx, s, null), timeout: 30000 });
+    dropCache(ctx, s, "default");
+    if (!out || out.status !== 0) return { ok: false, message: "지금 계정에서 로그아웃하지 못해 계정을 바꾸지 않았습니다." };
+  }
   const cwd = a ? a.dir : homeDir(ctx);
   if (a) seed(ctx, s, a.dir);
   const r = ctx.hc(["run", "--bg", "--json", "--no-parent", "--cwd", cwd, "--label", `${s.id}-login=${a ? a.id : "default"}`, "--", ...loginArgv(ctx, s, a ? a.dir : null, o)]);
   let addr = null;
   try { addr = JSON.parse(r.stdout)?.address ?? null; } catch { /* below */ }
   if (r.status !== 0 || !addr) return { ok: false, message: "로그인 터미널을 열지 못했습니다. Herdr 가 켜져 있는지 보세요." };
-  // Gemini signs in inside its own screen: the person needs the terminal, so the state is "waiting" at once.
-  writeLogin(ctx, s, { kind: s.id, id: a ? a.id : null, label: a ? a.label : s.label, terminal: addr, state: s.multi ? "starting" : "waiting", url: null, screen: null, device: Boolean(o.device), startedAt: ctx.now, message: null });
+  writeLogin(ctx, s, { kind: s.id, id: a ? a.id : null, label: a ? a.label : s.label, terminal: addr, state: "starting", url: null, screen: null, device: Boolean(o.device), startedAt: ctx.now, message: null });
   return { ok: true, login: readLogin(ctx, s) };
 }
 function endLogin(ctx, s, st, state, message, terminal, kill = false) {
@@ -344,13 +357,6 @@ function loginStatus(ctx, s) {
   if (!st) return { state: "none" };
   if (!RUNNING.has(st.state)) return st;
   const info = hcJson(ctx, ["get", st.terminal, "--json"]);
-  if (!s.multi) {
-    // Gemini stays open after the sign-in (its chat): done as soon as the login is seen, then its terminal is closed.
-    if (geminiStatus(ctx, s).loggedIn) return endLogin(ctx, s, st, "done", null, info ? st.terminal : null, Boolean(info && info.state === "live"));
-    if (!info || info.state !== "live") return endLogin(ctx, s, st, "failed", "로그인을 확인하지 못한 채 Gemini 터미널이 닫혔습니다.", info ? st.terminal : null);
-    if (ctx.now - st.startedAt > LOGIN_TIMEOUT) return endLogin(ctx, s, st, "failed", "15분 안에 로그인이 끝나지 않아 멈췄습니다.", st.terminal, true);
-    return st;
-  }
   if (!info) return endLogin(ctx, s, st, "failed", "로그인 터미널을 찾지 못했습니다. 다시 시도하세요.", null);
   if (info.state === "live") {
     if (ctx.now - st.startedAt > LOGIN_TIMEOUT) return endLogin(ctx, s, st, "failed", "15분 안에 로그인이 끝나지 않아 멈췄습니다.", st.terminal, true);
@@ -361,8 +367,8 @@ function loginStatus(ctx, s) {
     return st;
   }
   if (info.exit_code === 0) {
-    const a = findAccount(readStore(ctx, s), st.id);
-    const r = refreshStatus(ctx, s, st.id, a ? a.dir : null);
+    const a = s.multi ? findAccount(readStore(ctx, s), st.id) : null;
+    const r = refreshStatus(ctx, s, s.multi ? st.id : "default", a ? a.dir : null);
     // No duplicate check: auth.json has no documented per-person id (its account id can be a shared ChatGPT workspace).
     return r.loggedIn === true ? endLogin(ctx, s, st, "done", null, st.terminal) : endLogin(ctx, s, st, "failed", "로그인 명령은 끝났지만 로그인된 계정을 확인하지 못했습니다.", st.terminal);
   }
@@ -376,11 +382,11 @@ function loginCancel(ctx, s) {
 }
 
 // What a desk may know of the specs (plain data).
-function publicSpecs() { return KIND_IDS.map((id) => { const s = SPECS[id]; return { id, label: s.label, env: s.env, multi: s.multi, note: s.note ?? null, logoutHint: s.logoutHint ?? null }; }); }
+function publicSpecs() { return KIND_IDS.map((id) => { const s = SPECS[id]; return { id, label: s.label, env: s.env, multi: s.multi, switchable: Boolean(s.switchable), note: s.note ?? null, logoutHint: s.logoutHint ?? null }; }); }
 
 // ---- CLI ----
 function flag(args, name) { const i = args.indexOf(name); return i >= 0 ? args[i + 1] : undefined; }
-const USAGE = `usage: agent-account kinds | <${KIND_IDS.join("|")}> list|status [--id <id>] [--refresh]|add --label <l>|select [--id <id>]|remove --id <id>|logout --id <id>|login start [--id <id>] [--device]|login status|login cancel|resolve --cwd <path>|sync|rule add|remove (--path <p> | --repo <o[/r]>) [--account <id|default>]\n`;
+const USAGE = `usage: agent-account kinds | <${KIND_IDS.join("|")}> list|status [--id <id>] [--refresh]|add --label <l>|select [--id <id>]|remove --id <id>|logout --id <id>|login start [--id <id>] [--device] [--switch]|login status|login cancel|resolve --cwd <path>|sync|rule add|remove (--path <p> | --repo <o[/r]>) [--account <id|default>]\n`;
 function main(argv, over = {}) {
   const ctx = makeCtx({ hc: (a, o) => makeCtx().run("hc", a, o), ...over });
   const out = (o) => { process.stdout.write(JSON.stringify(o) + "\n"); return o.ok === false ? 1 : 0; };
@@ -398,7 +404,7 @@ function main(argv, over = {}) {
       case "logout": return out(logout(ctx, s, id));
       case "login": {
         const [sub, ...a] = rest;
-        if (sub === "start") return out(loginStart(ctx, s, flag(a, "--id"), { device: a.includes("--device") }));
+        if (sub === "start") return out(loginStart(ctx, s, flag(a, "--id"), { device: a.includes("--device"), switch: a.includes("--switch") }));
         if (sub === "status") return out(loginStatus(ctx, s));
         if (sub === "cancel") return out(loginCancel(ctx, s));
         break;
@@ -421,7 +427,7 @@ function main(argv, over = {}) {
 
 module.exports = {
   SPECS, KIND_IDS, FILE_STORE, specOf, makeCtx, dirFor, readStore, writeStore, withFileStore, ensureConfig, seed, syncAccount, sync, cliEnv, envArgs, loginArgv,
-  reduceCodexStatus, geminiStatus, cachedStatus, list, status, add, select, remove, logout, resolve, ruleAdd, ruleRemove, screenTail, loginStart, loginStatus, loginCancel,
+  reduceCodexStatus, reduceAgyStatus, cachedStatus, list, status, add, select, remove, logout, resolve, ruleAdd, ruleRemove, screenTail, loginStart, loginStatus, loginCancel,
   publicSpecs, main,
 };
 if (require.main === module) process.exitCode = main(process.argv.slice(2));

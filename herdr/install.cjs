@@ -12,8 +12,8 @@
 //     새로 복제해야 할 레이아웃 이름을 출력한다. 이미 있으면 아무것도 출력하지 않는다.
 //   node install.cjs layout --home <home> [--created]
 //     우리 레이아웃에 모드 블록을 처음 한 번만 넣는다. --created는 방금 복제한 레이아웃이라는 뜻이다.
-//   node install.cjs hook --home <home> [--agent <claude|codex|gemini>] [--settings <settings.json>] [--remove]
-//     --agent가 없으면 Claude에 더해 ~/.codex·~/.gemini 폴더가 있는 CLI에도 넣고(Codex는 /hooks에서 한 번 신뢰해야 돈다), --remove는 셋 다에서 뺀다.
+//   node install.cjs hook --home <home> [--agent <claude|codex|antigravity>] [--settings <settings.json>] [--remove]
+//     --agent가 없으면 Claude에 더해 ~/.codex·~/.gemini/antigravity-cli 폴더가 있는 CLI에도 넣고(Codex는 /hooks에서 한 번 신뢰해야 돈다), --remove는 셋 다에서 뺀다.
 //     워커 보고 훅(inbox의 po-hook.cjs) 한 줄을 Claude Code 설정(기본 ~/.claude/settings.json, CLAUDE_CONFIG_DIR이 있으면 그 폴더)의
 //     Stop·UserPromptSubmit·SubagentStart·SubagentStop에 넣는다. 다른 훅은 그대로 두고, 이미 있으면 바꾸지 않으며, 쓰기 전에 백업하고, JSON을 읽지 못하면 쓰지 않는다.
 //     --solo를 붙이면 혼자 모드 기록(대화 화면이 코디네이터 없는 Claude 터미널의 말을 ~/.herdr-inbox/solo/에 저장)도 켠다(--remove --solo는 워커 보고 훅은 그대로 두고 기록 표시만 끈다). 기본은 꺼짐이다.
@@ -27,7 +27,7 @@
 "use strict";
 const fs = require("node:fs");
 const path = require("node:path");
-const AK = require("./agent-kinds/agent-kinds.cjs"); // agent CLI adapters (Claude, Codex, Gemini)
+const AK = require("./agent-kinds/agent-kinds.cjs"); // agent CLI adapters (Claude, Codex, Antigravity)
 
 const CORE = ["tabs-mine", "settings", "gh-accounts", "work", "prs", "wt-menu", "schedules"];
 const EXTRAS = ["usage-status", "resource-monitor", "agent-groups", "leader-tabs", "path-menu", "inbox", "memo"];
@@ -67,7 +67,7 @@ const CLAUDE_ACCOUNT = ["claude-account/claude-account.cjs", "claude-account.cjs
 const INBOX_PROFILE = ["mods/inbox/profile.cjs", "profile.cjs"]; // work: collect.cjs reads the inbox profile (names, labels); settings: rules.cjs (규칙 칸) validates and writes it
 // inbox also gets inbox-write.cjs (#297): the writer the generic (no private rules) leader text calls
 const AGENT_KINDS = ["agent-kinds/agent-kinds.cjs", "agent-kinds.cjs"]; // the agent CLI adapters every helper asks instead of naming `claude`
-const AGENT_ACCOUNT = ["agent-account/agent-account.cjs", "agent-account.cjs"]; // Codex accounts and Gemini login; needs claude-account.cjs next to it
+const AGENT_ACCOUNT = ["agent-account/agent-account.cjs", "agent-account.cjs"]; // Codex accounts and Antigravity login; needs claude-account.cjs next to it
 const BUNDLE = { "gh-accounts": [["gh-account/gh-account.cjs", "gh-account.cjs"], CLAUDE_ACCOUNT, AGENT_ACCOUNT], schedules: [CLAUDE_ACCOUNT, AGENT_KINDS, AGENT_ACCOUNT], inbox: [CLAUDE_ACCOUNT, ["tools/inbox-write.cjs", "inbox-write.cjs"], AGENT_KINDS, AGENT_ACCOUNT], "agent-groups": [CLAUDE_ACCOUNT, AGENT_KINDS], work: [INBOX_PROFILE, AGENT_KINDS], settings: [INBOX_PROFILE, AGENT_KINDS, ["mods/inbox/agent-cli.cjs", "agent-cli.cjs"]] };
 
 function log(msg) { process.stdout.write(msg + "\n"); }
@@ -682,7 +682,8 @@ function listMods(home) {
 // ---- PO hook: one entry in Claude Code's settings.json (Stop, UserPromptSubmit, SubagentStart and SubagentStop) that runs inbox/po-hook.cjs.
 // Our entry is told apart from every other hook by its exact command shape: node "<home>/mods/inbox/po-hook.cjs" (what hookCommand writes).
 // SubagentStart / SubagentStop (#160) feed the subagent rows of agent-groups; po-hook branches on the event name, so it is the same one command.
-// Codex CLI and Gemini CLI (agent-kinds.cjs KINDS: hookFile, hookEvents, hookTimeoutUnit) get the same entry in their own file, running inbox/agent-hook.cjs --agent <id>.
+// Codex CLI and Antigravity CLI (agent-kinds.cjs KINDS: hookFile, hookFormat, hookEvents) get the same entry in their own file, running inbox/agent-hook.cjs --agent <id>.
+// Antigravity's hooks.json has no "hooks" wrapper: our entry is the top-level hook name AG_HOOK_NAME (mergeHookAntigravity).
 const HOOK_EVENTS = ["Stop", "UserPromptSubmit", "SubagentStart", "SubagentStop"];
 const HOOK_SCRIPT = "po-hook.cjs";
 const AGENT_HOOK_SCRIPT = "agent-hook.cjs";
@@ -695,26 +696,29 @@ function hookCommand(script, agent = "claude") {
   if (/["\n\r]/.test(script)) throw new Error(`훅 스크립트 경로에 쓸 수 없는 글자가 있습니다: ${script}`);
   return agent === "claude" ? `node "${script}"` : `node "${script}" --agent ${AK.kindOf(agent).id}`;
 }
-// Which events and timeout an agent's hook file gets: {events, timeout} (Gemini counts milliseconds).
+// Which events and timeout an agent's hook file gets: {events, timeout, format}.
 function hookSpec(agent = "claude") {
   if (agent === "claude") return { events: HOOK_EVENTS, timeout: HOOK_TIMEOUT_S };
   const k = AK.kindOf(agent);
-  return { events: Object.keys(k.hookEvents), timeout: k.hookTimeoutUnit === "ms" ? HOOK_TIMEOUT_S * 1000 : HOOK_TIMEOUT_S };
+  return { events: Object.keys(k.hookEvents), timeout: k.hookTimeoutUnit === "ms" ? HOOK_TIMEOUT_S * 1000 : HOOK_TIMEOUT_S, format: k.hookFormat };
 }
 const hookFileOf = (agent, env = process.env) => (agent === "claude" ? settingsPath(env) : AK.kindOf(agent).hookFile(env));
+// The folder whose presence says the CLI is installed: its own detectDir (Antigravity: ~/.gemini/antigravity-cli), else the hook file's folder.
+const agentDirOf = (agent, env = process.env) => { const k = AK.kindOf(agent); return k.detectDir ? k.detectDir(env) : path.dirname(hookFileOf(agent, env)); };
 // The agents one `hook` run touches: the one --agent names; with --settings only Claude; a removal all of them;
-// otherwise Claude plus each other CLI whose config folder exists (~/.codex, ~/.gemini or its env override).
+// otherwise Claude plus each other CLI whose config folder exists (~/.codex or CODEX_HOME, ~/.gemini/antigravity-cli).
 function hookAgents(args, env = process.env, exists = fs.existsSync) {
   if (args.agent) return [args.agent];
   if (args.settings) return ["claude"];
   if (args.remove) return [...AK.IDS];
-  return AK.IDS.filter((id) => id === "claude" || exists(path.dirname(hookFileOf(id, env))));
+  return AK.IDS.filter((id) => id === "claude" || exists(agentDirOf(id, env)));
 }
 // The settings object with our entry added to (or taken out of, `remove`) every event: {settings, changed}. Pure: the input is not changed.
 // Everything else (other hooks, other groups, other keys) is kept as it is. An entry of ours that already has `command` is left alone; one
 // with another command (the install moved) gets the new command. Throws a Korean message when `hooks` or an event has an unexpected shape:
 // nothing is guessed, so nothing is written over it.
-function mergeHook(settings, command, remove = false, { events = HOOK_EVENTS, timeout = HOOK_TIMEOUT_S } = {}) {
+function mergeHook(settings, command, remove = false, { events = HOOK_EVENTS, timeout = HOOK_TIMEOUT_S, format } = {}) {
+  if (format === "antigravity") return mergeHookAntigravity(settings, command, remove, { events, timeout });
   if (!settings || typeof settings !== "object" || Array.isArray(settings)) throw new Error("설정 파일의 최상위가 객체가 아닙니다.");
   const out = JSON.parse(JSON.stringify(settings));
   let changed = false;
@@ -747,12 +751,30 @@ function mergeHook(settings, command, remove = false, { events = HOOK_EVENTS, ti
   if (remove && !Object.keys(out.hooks).length) delete out.hooks;
   return { settings: out, changed };
 }
+// Antigravity's hooks.json: {"<hook name>": {enabled?, "<Event>": [{type, command, timeout}]}}. Ours is the one name AG_HOOK_NAME; other names are
+// never touched. Our name with a value of another shape is an error (nothing guessed). Same {settings, changed} answer as mergeHook.
+const AG_HOOK_NAME = "herdr-inbox";
+function mergeHookAntigravity(settings, command, remove, { events, timeout }) {
+  if (!settings || typeof settings !== "object" || Array.isArray(settings)) throw new Error("훅 파일의 최상위가 객체가 아닙니다.");
+  const out = JSON.parse(JSON.stringify(settings));
+  const cur = out[AG_HOOK_NAME];
+  if (cur !== undefined && (!cur || typeof cur !== "object" || Array.isArray(cur))) throw new Error(`훅 파일의 ${AG_HOOK_NAME} 항목 모양을 알 수 없습니다.`);
+  if (remove) {
+    if (cur === undefined) return { settings: out, changed: false };
+    delete out[AG_HOOK_NAME];
+    return { settings: out, changed: true };
+  }
+  const want = Object.fromEntries(events.map((ev) => [ev, [{ type: "command", command, timeout }]]));
+  if (cur && JSON.stringify(cur) === JSON.stringify(want)) return { settings: out, changed: false };
+  out[AG_HOOK_NAME] = want;
+  return { settings: out, changed: true };
+}
 const indentOf = (text) => { const m = /\n([ \t]+)\S/.exec(text); return m ? m[1] : "  "; };
 // Install or remove the hook entry in the settings file `file`. Returns {status, file, backup?}:
 //   status "installed" | "updated"-free: "installed" (added or fixed), "present" (already there, nothing written), "removed", "absent" (nothing to remove),
 //   "skipped" (the script is not installed), "invalid" (the file is not usable JSON: nothing written; `error` says why).
 // The file is backed up (<file>.bak-herdr-<time>) before it is changed and replaced atomically (a temp file in the same folder, then rename);
-// a symlinked settings file is written through the link. A missing file is created on install (Codex / Gemini: only when their config folder exists).
+// a symlinked settings file is written through the link. A missing file is created on install (Codex / Antigravity: only when the CLI's folder exists).
 function hookSettings(home, file, remove = false, now = Date.now(), agent = "claude") {
   const script = hookScript(home, agent);
   if (!remove && !fs.existsSync(script)) return { status: "skipped", file, error: `${script} 이(가) 없습니다. inbox 모드를 먼저 설치하세요.` };
@@ -764,7 +786,7 @@ function hookSettings(home, file, remove = false, now = Date.now(), agent = "cla
   if (text !== null) {
     try { cur = JSON.parse(text.replace(/^\uFEFF/, "")); } catch (e) { return { status: "invalid", file, error: `설정 파일이 올바른 JSON이 아니라 건드리지 않았습니다: ${e.message}` }; }
   } else if (remove) return { status: "absent", file };
-  else if (agent !== "claude" && !fs.existsSync(path.dirname(real))) return { status: "skipped", file, error: `${path.dirname(real)} 폴더가 없습니다(${AK.kindOf(agent).label} CLI가 설치되지 않은 것 같습니다).` };
+  else if (agent !== "claude" && !fs.existsSync(AK.kindOf(agent).detectDir ? agentDirOf(agent) : path.dirname(real))) return { status: "skipped", file, error: `${path.dirname(real)} 폴더가 없습니다(${AK.kindOf(agent).label} CLI가 설치되지 않은 것 같습니다).` };
   let merged;
   try { merged = mergeHook(cur, hookCommand(script, agent), remove, hookSpec(agent)); } catch (e) { return { status: "invalid", file, error: `${e.message} 건드리지 않았습니다.` }; }
   if (!merged.changed) return { status: remove ? "absent" : "present", file };
@@ -889,7 +911,7 @@ function soloSetting(on, dir) {
 module.exports = {
   CORE, EXTRAS, ALL, MODS, MARK, LEGACY_MARK, LAYOUT_NAME, SOURCE_FILE,
   parseArgs, installMods, syncClaudeAccounts, syncAgentAccounts, applyLayout, addStatusSide, dropStatusSide, deriveUiLayout, pendingLayout, removeMods, listMods,
-  HOOK_EVENTS, HOOK_SCRIPT, AGENT_HOOK_SCRIPT, isOurHook, settingsPath, hookScript, hookCommand, hookSpec, hookFileOf, hookAgents, mergeHook, hookSettings, soloSetting,
+  HOOK_EVENTS, HOOK_SCRIPT, AGENT_HOOK_SCRIPT, isOurHook, settingsPath, hookScript, hookCommand, hookSpec, hookFileOf, agentDirOf, hookAgents, mergeHook, mergeHookAntigravity, AG_HOOK_NAME, hookSettings, soloSetting,
   isOurStatusLine, writerScript, writerCommand, statusLineSettings, CHAIN_FILE,
 };
 
@@ -941,7 +963,7 @@ if (require.main === module) {
       if (!args.agent && agent !== "claude" && r.status === "absent") continue; // a CLI that never had our hook is not news
       log(say[r.status]);
       if (agent === "codex" && (r.status === "installed" || r.status === "present")) { codexHook = true; log("Codex는 새 훅을 한 번 믿어 줘야 돌립니다: Codex에서 /hooks를 열고 이 훅을 신뢰로 표시하세요."); }
-      // Without --agent a broken Codex/Gemini file is only a warning: install.sh reads exit 1 as "the Claude hook failed".
+      // Without --agent a broken Codex/Antigravity file is only a warning: install.sh reads exit 1 as "the Claude hook failed".
       if (r.status === "invalid" && (agent === "claude" || args.agent)) bad = true;
     }
     // On a first install `mods` ran before hooks.json existed, so the Codex account folders get their hooks.json link only now.

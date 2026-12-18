@@ -1742,7 +1742,7 @@ const leaderWait = (t) => (AUTO_WAITS.has(t?.name) ? "" : waitingKind(t));
 // (`memo`, {<hc name>: name}) -> the hc name ("lead-po-inbox" -> "po inbox"). The "리더 · " prefix is dropped: the place already says
 // it is a leader, and the name then reads as its task.
 const sessionName = (s) => String(s ?? "").replace(/^[^\p{L}\p{N}\p{Ps}\p{Pi}#]+/u, "").replace(NAMES.prefixRe ?? /$^/, "").trim();
-const liveName = (term) => [labelOf(term, "labelSession"), term?.title].map(sessionName).find((n) => n && n !== term?.name && n !== term?.address && !["claude", "codex", "gemini"].includes(n.toLowerCase())) ?? "";
+const liveName = (term) => [labelOf(term, "labelSession"), term?.title].map(sessionName).find((n) => n && n !== term?.name && n !== term?.address && !["claude", "codex", "agy", "antigravity"].includes(n.toLowerCase())) ?? "";
 const leaderName = (leader, term, memo) => liveName(term) || sessionName(memo?.[leader]) || String(leader ?? "").replace(NAMES.stripRe ?? /$^/, "").replace(/-/g, " ").trim() || String(term?.address ?? "");
 // The memo with the live names of `terms` merged in; null when nothing changed. At most `max` leaders are kept (oldest dropped).
 function rememberNames(memo, terms, max = 60) {
@@ -4554,13 +4554,13 @@ function restartTerm(r) {
   const turn = Number(j.turn);
   return { live: String(j.state ?? "") === "live" && (j.exit_code === null || j.exit_code === undefined), status: String(j?.status?.state ?? "").trim().toLowerCase(), turn: Number.isFinite(turn) ? turn : null };
 }
-// The agent CLI (claude, codex, gemini) a foreground process runs: its name or argv[0], or the script a node runtime runs (node <path>/gemini). null = none.
-const AGENT_BIN = /(^|[\\/])(claude|codex|gemini)(\.exe|\.js)?$/i;
+// The agent CLI (claude, codex, agy) a foreground process runs: its name or argv[0], or the script a node runtime runs (node <path>/agy). null = none.
+const AGENT_BIN = /(^|[\\/])(claude|codex|agy|antigravity)(\.exe|\.js)?$/i;
 const JS_RUNTIME = /(^|[\\/])(node|bun|deno)(\.exe)?$/i;
 function procKind(f) {
   const argv = Array.isArray(f?.argv) ? f.argv.map(String) : [];
   const names = [String(f?.name ?? ""), ...argv.slice(0, 1), ...(JS_RUNTIME.test(argv[0] ?? "") || JS_RUNTIME.test(String(f?.name ?? "")) ? argv.slice(1).filter((a) => !a.startsWith("-")).slice(0, 1) : [])];
-  for (const n of names) { const m = n.match(AGENT_BIN); if (m) return m[2].toLowerCase(); }
+  for (const n of names) { const m = n.match(AGENT_BIN); if (m) { const b = m[2].toLowerCase(); return b === "agy" ? "antigravity" : b; } } // the kind id, not the binary name
   return null;
 }
 // The agent process of a terminal from `hc get <t> --json` ({code, stdout}): its foreground process when that is an agent CLI, else null (a shell prompt, a child in front).

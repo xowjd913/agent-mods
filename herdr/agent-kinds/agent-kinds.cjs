@@ -1,4 +1,4 @@
-// Agent CLI adapters: the one place that knows how Claude Code, Codex CLI and Gemini CLI differ (start command, hook files and events,
+// Agent CLI adapters: the one place that knows how Claude Code, Codex CLI and Antigravity CLI (agy) differ (start command, hook files and events,
 // hook payload fields, transcript format, slash lines, what the desk can show). Every mod helper (.cjs) asks this file instead of naming `claude`.
 // The mods' main.js files cannot require a .cjs: they get `publicKinds()` through a helper's JSON output.
 // Values that were not measured on a real machine yet are marked `assumed: true` and listed in ASSUMED (docs/multi-agent.md shows the same list).
@@ -9,27 +9,30 @@ const path = require("path");
 const shq = (s) => `'${String(s).replace(/'/g, `'\\''`)}'`;
 const str = (v) => (typeof v === "string" ? v : "");
 
-// Things to check on the user's Mac (hc 0.1.x, codex, gemini). Keep docs/multi-agent.md in step.
+// Things to check on the user's Mac (hc 0.1.x, codex, agy). Keep docs/multi-agent.md in step.
 const ASSUMED = Object.freeze([
   { key: "hcAgent.codex", what: "hc ls의 agent 값이 Codex 터미널에서 \"codex\"", where: "agent-kinds.cjs KINDS.codex.hcAgents" },
-  { key: "hcAgent.gemini", what: "hc ls의 agent 값이 Gemini 터미널에서 \"gemini\"(또는 \"gemini-cli\")", where: "agent-kinds.cjs KINDS.gemini.hcAgents" },
-  { key: "hookEnv", what: "Codex·Gemini 훅 프로세스에 HC_TERMINAL_ID가 그대로 전달됨", where: "inbox/agent-hook.cjs" },
+  { key: "hookEnv", what: "Codex·Antigravity 훅 프로세스에 HC_TERMINAL_ID가 그대로 전달됨", where: "inbox/agent-hook.cjs" },
   { key: "subTurn.codex", what: "Codex 서브에이전트 스레드의 UserPromptSubmit·Stop은 agent_id를 실어 오므로, 그런 것은 버려도 부모 세션의 턴은 빠지지 않음", where: "inbox/agent-hook.cjs toPayload" },
   { key: "hcSend.codex", what: "hc send 글이 Codex 입력칸에도 <hc from=...> 껍질로 들어감", where: "inbox/coordinator.cjs hcFrom" },
-  { key: "hcSend.gemini", what: "hc send 글이 Gemini 입력칸에도 <hc from=...> 껍질로 들어감", where: "inbox/coordinator.cjs hcFrom" },
   { key: "slash.codex", what: "Codex에서 hc keys로 친 `$coordinator resume`이 스킬을 부름", where: "agent-kinds.cjs KINDS.codex.coordinatorLine" },
   { key: "exit.codex", what: "Codex는 /quit으로 끝남", where: "agent-kinds.cjs KINDS.codex.exitLine" },
-  { key: "exit.gemini", what: "Gemini는 /quit으로 끝남", where: "agent-kinds.cjs KINDS.gemini.exitLine" },
-  { key: "transcript.gemini", what: "Gemini transcript_path는 .json 파일", where: "agent-kinds.cjs KINDS.gemini.transcriptExt" },
-  { key: "account.gemini", what: "Gemini 설정 폴더는 GEMINI_CLI_HOME으로 바꿀 수 있음", where: "agent-kinds.cjs KINDS.gemini.accountEnv" },
   { key: "perm.codex", what: "Codex 자동 승인 플래그 --approve-for-me (예약 모드가 쓰던 값)", where: "agent-kinds.cjs KINDS.codex.permArgs" },
   { key: "hookOn.codex", what: "Codex가 hooks.json 훅을 다른 설정 없이 돌림(/hooks 신뢰 한 번이면 됨)", where: "install.cjs hookSettings(--agent codex)" },
-  { key: "hookOn.gemini", what: "Gemini가 settings.json hooks를 다른 설정 없이 돌림", where: "install.cjs hookSettings(--agent gemini)" },
+  { key: "hcAgent.antigravity", what: "hc ls의 agent 값이 Antigravity 터미널에서 \"antigravity\"(또는 \"agy\")", where: "agent-kinds.cjs KINDS.antigravity.hcAgents" },
+  { key: "hcSend.antigravity", what: "hc send 글이 Antigravity 입력칸에도 <hc from=...> 껍질로 들어감", where: "inbox/coordinator.cjs hcFrom" },
+  { key: "slash.antigravity", what: "Antigravity에서 /coordinator가 ~/.gemini/antigravity-cli/skills/coordinator(또는 ~/.gemini/config/skills·~/.agents/skills) 스킬을 부름", where: "agent-kinds.cjs KINDS.antigravity.coordinatorLine, inbox/prompts.cjs" },
+  { key: "prompt.antigravity", what: "PreInvocation의 invocationNum은 사람이 보낸 줄마다 0부터 다시 세므로, invocationNum 0의 lastUserInput이 그 턴의 프롬프트", where: "agent-kinds.cjs normalizeAntigravity" },
+  { key: "subTurn.antigravity", what: "서브에이전트 대화는 conversationId가 rootConversationId와 달라서, 그런 턴을 버려도 부모 대화는 빠지지 않음", where: "agent-kinds.cjs normalizeAntigravity" },
+  { key: "transcript.antigravity", what: "Stop에 답 글이 없어 transcript.jsonl 끝에서 마지막 모델 답(PLANNER_RESPONSE 등)을 찾아 읽음. 줄 모양은 문서에 없음", where: "inbox/agent-hook.cjs lastReply" },
+  { key: "models.antigravity", what: "agy models가 모델 표시 이름을 한 줄에 하나씩 찍음(머리줄·글머리표는 버림)", where: "agent-kinds.cjs parseAgyModels" },
+  { key: "effort.antigravity", what: "--effort 값이 low·medium·high", where: "agent-kinds.cjs KINDS.antigravity.efforts" },
+  { key: "perm.antigravity", what: "--mode 값 accept-edits·auto·plan, 예약에 쓰는 --mode auto가 사람 없이 끝까지 돎", where: "agent-kinds.cjs KINDS.antigravity.permArgs, schedules.cjs launchArgs" },
+  { key: "hookOn.antigravity", what: "~/.gemini/config/hooks.json 훅이 다른 설정·신뢰 없이 돎", where: "install.cjs hookSettings(--agent antigravity)" },
+  { key: "login.antigravityUrl", what: "agy login --no-browser가 로그인 주소(https://...)를 터미널에 찍고, 코드를 붙여 넣은 뒤 종료 코드 0으로 끝남", where: "agent-account.cjs loginStatus" },
   { key: "login.codexStatus", what: "codex login status가 로그인돼 있으면 종료 코드 0, 아니면 0이 아님(출력 모양은 문서에 없음)", where: "agent-account.cjs reduceCodexStatus" },
   { key: "login.codexKeyring", what: "키링(keyring·auto) 저장은 CODEX_HOME마다 따로가 아닐 수 있어, 계정 폴더 config.toml에 cli_auth_credentials_store = \"file\"을 넣으면 계정마다 auth.json으로 나뉨", where: "agent-account.cjs withFileStore" },
   { key: "login.codexUrl", what: "codex login이 로그인 주소(https://...)를 터미널에 찍고, 승인 뒤 종료 코드 0으로 끝남", where: "agent-account.cjs loginStatus" },
-  { key: "login.geminiCreds", what: "Gemini의 Google 로그인은 ~/.gemini/oauth_creds.json(GEMINI_CLI_HOME이면 그 폴더)에 저장됨", where: "agent-account.cjs geminiStatus" },
-  { key: "sched.gemini", what: "예약 실행의 Gemini --approval-mode auto_edit가 사람 없이 끝까지 돎(셸 명령 승인에서 멈추지 않음)", where: "schedules.cjs launchArgs" },
 ]);
 
 // Common hook event names after normalize(): prompt (a line the person or hc sent), turnEnd (the final reply of a turn), subStart / subStop.
@@ -73,22 +76,23 @@ const KINDS = {
     nameArgs: () => [],
     remoteArgs: () => [],
   },
-  gemini: {
-    id: "gemini", label: "Gemini", bin: "gemini", binRe: /(^|[\\/])gemini(\.exe|\.js)?$/i,
-    hcAgents: ["gemini", "gemini-cli"], assumed: ["hcAgent.gemini"],
-    models: ["auto", "pro", "flash", "flash-lite"], efforts: [],
-    defaultModel: "auto", defaultEffort: "",
-    permModes: ["default", "auto_edit", "yolo", "plan"], autoPerm: "auto_edit",
-    configEnv: "GEMINI_CLI_HOME", configDefault: () => path.join(os.homedir(), ".gemini"),
-    accountEnv: "GEMINI_CLI_HOME",
-    hookFile: (env = process.env) => path.join(env.GEMINI_CLI_HOME || path.join(os.homedir(), ".gemini"), "settings.json"),
-    hookFormat: "claude", hookTimeoutUnit: "ms",
-    hookEvents: { BeforeAgent: "prompt", AfterAgent: "turnEnd" }, // no subagent events in Gemini CLI
-    transcriptExt: ".json",
-    coordinatorLine: "/coordinator", exitLine: "/quit", remoteControl: false,
-    caps: { subagents: false, cost: false, images: false, usage: false, remoteControl: false, model: false }, // model = the badge: Gemini hook input has no model field
-    permArgs: (perm) => (perm && perm !== "default" ? ["--approval-mode", perm] : []),
-    modelArgs: (model) => (model ? ["-m", model] : []),
+  antigravity: {
+    id: "antigravity", label: "Antigravity", bin: "agy", binRe: /(^|[\\/])(agy|antigravity)(\.exe|\.js)?$/i,
+    hcAgents: ["antigravity", "agy"], assumed: ["hcAgent.antigravity"],
+    models: [], efforts: ["low", "medium", "high"], // models: display names that agyModels() reads from `agy models` at run time
+    defaultModel: "", defaultEffort: "",
+    permModes: ["default", "accept-edits", "auto", "plan"], autoPerm: "auto",
+    // No config-folder variable: one sign-in per machine in the OS keyring (agent-account.cjs), so no per-session account folder either.
+    configEnv: "", configDefault: () => path.join(os.homedir(), ".gemini"), accountEnv: "",
+    detectDir: (env = process.env) => path.join(env.HOME || os.homedir(), ".gemini", "antigravity-cli"),
+    hookFile: (env = process.env) => path.join(env.HOME || os.homedir(), ".gemini", "config", "hooks.json"),
+    hookFormat: "antigravity", hookTimeoutUnit: "s", // {"<hook name>": {"<Event>": [{type, command, timeout}]}}, no "hooks" wrapper
+    hookEvents: { PreInvocation: "prompt", Stop: "turnEnd" }, // no prompt-submit or subagent events: see normalizeAntigravity
+    transcriptExt: ".jsonl",
+    coordinatorLine: "/coordinator", exitLine: "/exit", remoteControl: false,
+    caps: { subagents: false, cost: false, images: false, usage: false, remoteControl: false, model: true },
+    permArgs: (perm) => (perm && perm !== "default" ? ["--mode", perm] : []),
+    modelArgs: (model, effort) => [...(model ? ["--model", model] : []), ...(effort ? ["--effort", effort] : [])],
     nameArgs: () => [],
     remoteArgs: () => [],
   },
@@ -108,7 +112,7 @@ function kindOfTerminal(t) {
   for (const id of IDS) if (names.some((n) => KINDS[id].binRe.test(n))) return id;
   return null;
 }
-// The argv entries that name the program: argv[0], and for a JS runtime the first non-flag argument after it (`node --x /y/gemini`), never later ones (`vim claude`).
+// The argv entries that name the program: argv[0], and for a JS runtime the first non-flag argument after it (`node --x /y/agy`), never later ones (`vim claude`).
 const RUNTIME_RE = /(^|[\\/])(node|bun|deno)(\.exe)?$/i;
 function procNames(argv) {
   const out = argv.length ? [str(argv[0])] : [];
@@ -149,9 +153,10 @@ function launchLine(id, opts = {}) {
 function normalize(id, p) {
   const k = kindOf(id);
   if (!p || typeof p !== "object") return null;
+  if (k.hookFormat === "antigravity") return normalizeAntigravity(k, p);
   const event = k.hookEvents[str(p.hook_event_name)];
   if (!event) return null;
-  const text = event === "prompt" ? str(p.prompt) : event === "turnEnd" ? str(k.id === "gemini" ? p.prompt_response : p.last_assistant_message) : "";
+  const text = event === "prompt" ? str(p.prompt) : event === "turnEnd" ? str(p.last_assistant_message) : "";
   const tp = str(p.transcript_path);
   return {
     kind: k.id, event, text,
@@ -162,6 +167,25 @@ function normalize(id, p) {
     again: p.stop_hook_active === true,
   };
 }
+// Antigravity: camelCase fields, no prompt-submit event (the first model call of a turn, invocationNum 0, carries lastUserInput) and no reply
+// text in Stop (agent-hook.cjs reads it from the transcript). A subagent conversation has its own conversationId under the root one: agentId.
+function normalizeAntigravity(k, p) {
+  const name = str(p.hookEventName);
+  const event = k.hookEvents[name];
+  if (!event) return null;
+  if (event === "prompt" && p.invocationNum !== 0) return null;
+  const conv = str(p.conversationId), root = str(p.rootConversationId);
+  const tp = str(p.transcriptPath);
+  return {
+    kind: k.id, event, text: event === "prompt" ? str(p.lastUserInput) : "",
+    pid: "",
+    sessionId: (root || conv).slice(0, 80),
+    transcript: tp && path.isAbsolute(tp) && tp.endsWith(k.transcriptExt) ? tp : "",
+    cwd: str(p.cwd), model: str(p.modelName), agentId: root && conv && root !== conv ? conv.slice(0, 80) : "", agentType: "",
+    again: p.continuationActive === true,
+  };
+}
+
 // The common event back in Claude's payload shape, so the existing hook code (po-hook, session, subagents, hookLine) runs unchanged.
 const CLAUDE_EVENT = { prompt: "UserPromptSubmit", turnEnd: "Stop", subStart: "SubagentStart", subStop: "SubagentStop" };
 function asClaudePayload(ev) {
@@ -178,6 +202,23 @@ function asClaudePayload(ev) {
 // A prompt line that starts the coordinator skill in any kind (`/coordinator`, `$coordinator`).
 const COORDINATOR_PROMPT = /^\s*[/$]coordinator(?:\s|$)/;
 
+// The model names agy takes: display names with spaces and brackets ("Gemini 3.7 Flash (Low)").
+const AGY_MODEL_RE = /^[A-Za-z0-9][A-Za-z0-9._:/\-[\]() ]{0,80}$/;
+// Antigravity models: one name per line of `agy models` (ASSUMED models.antigravity; bullets and table rules dropped), or [] when agy is missing or slow.
+function parseAgyModels(text) {
+  const out = [];
+  for (const raw of String(text || "").replace(/\x1b\[[0-9;?]*[A-Za-z]/g, "").split("\n")) {
+    const l = raw.replace(/^[\s*•\-─>]+/, "").replace(/\s+(\(default\)|\(current\)|✓|\*)$/i, "").trim();
+    if (l && AGY_MODEL_RE.test(l) && !/^(available|models?)\b/i.test(l) && !out.includes(l)) out.push(l);
+  }
+  return out.slice(0, 40);
+}
+function agyModels(run = require("child_process").spawnSync) {
+  try {
+    const r = run("agy", ["models"], { encoding: "utf8", timeout: 6000 });
+    return r && r.status === 0 ? parseAgyModels(r.stdout) : [];
+  } catch { return []; }
+}
 // What main.js files may know: plain data only.
 function publicKinds() {
   return IDS.map((id) => {
@@ -186,4 +227,4 @@ function publicKinds() {
   });
 }
 
-module.exports = { KINDS, IDS, DEFAULT_ID, ASSUMED, isKind, kindOf, kindOfTerminal, procNames, isAgentTerminal, launchArgv, launchLine, accountDirOk, normalize, asClaudePayload, COORDINATOR_PROMPT, publicKinds, shq };
+module.exports = { KINDS, IDS, DEFAULT_ID, ASSUMED, isKind, kindOf, kindOfTerminal, procNames, isAgentTerminal, launchArgv, launchLine, accountDirOk, normalize, asClaudePayload, COORDINATOR_PROMPT, publicKinds, AGY_MODEL_RE, parseAgyModels, agyModels, shq };

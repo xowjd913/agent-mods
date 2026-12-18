@@ -466,7 +466,7 @@ agent-playbook의 `/coordinator` 스킬을 쓰는 방식입니다. 저장소마�
 
 ## 16. 에이전트 CLI 선택 (`agent-cli.json`)
 
-코디네이터와 스레드(워커)를 어느 에이전트 CLI(Claude Code·Codex CLI·Gemini CLI)로 띄울지 정하는 파일입니다. 설정 창 `에이전트 CLI` 칸이 쓰고, 데스크·설정 창 갱신 도우미·리더 실행 도구가 읽습니다. 규칙 저장소의 코디네이터 스킬도 워커를 띄울 때 `worker`를 읽어 CLI를 고릅니다.
+코디네이터와 스레드(워커)를 어느 에이전트 CLI(Claude Code·Codex CLI·Antigravity CLI)로 띄울지 정하는 파일입니다. 설정 창 `에이전트 CLI` 칸이 쓰고, 데스크·설정 창 갱신 도우미·리더 실행 도구가 읽습니다. 규칙 저장소의 코디네이터 스킬도 워커를 띄울 때 `worker`를 읽어 CLI를 고릅니다.
 
 - 위치: `<받은편지함 폴더>/agent-cli.json`(`HERDR_INBOX_DIR`, 없으면 `~/.herdr-inbox`). 파일 0600, 쓰기는 임시 파일 + rename.
 - 모양:
@@ -481,10 +481,10 @@ agent-playbook의 `/coordinator` 스킬을 쓰는 방식입니다. 저장소마�
 
 | 키 | 값 |
 |---|---|
-| `program` | `claude`, `codex`, `gemini`(agent-kinds.cjs `KINDS`의 id). 빈 값·없음 = `claude`. |
-| `model` | 그 CLI에 넘길 모델 이름(영문·숫자·`._:/-[]`, 81자까지). 빈 값 = 기본값: 코디네이터 Claude는 `claude-sonnet-5-5`, 코디네이터 Codex는 CLI 설정값, 코디네이터 Gemini는 `auto`, 워커는 CLI 자체 기본값(플래그 없음). |
-| `effort` | 그 CLI의 노력 단계(Claude `low`~`max`, Codex `low`~`xhigh`, Gemini 없음). 빈 값 = 코디네이터는 `medium`, 워커는 플래그 없음. |
-| `perm` | 그 CLI의 권한 모드(Claude `--permission-mode` 값, Codex `default`·`auto`(`--approve-for-me`), Gemini `--approval-mode` 값). 빈 값 = 플래그 없음. |
+| `program` | `claude`, `codex`, `antigravity`(agent-kinds.cjs `KINDS`의 id). 빈 값·없음 = `claude`. |
+| `model` | 그 CLI에 넘길 모델 이름(영문·숫자·`._:/-[]()`와 빈칸, 81자까지. 빈칸·괄호는 Antigravity 표시 이름용). 빈 값 = 기본값: 코디네이터 Claude는 `claude-sonnet-5-5`, 코디네이터 Codex는 CLI 설정값, 코디네이터 Antigravity는 CLI 설정값, 워커는 CLI 자체 기본값(플래그 없음). |
+| `effort` | 그 CLI의 노력 단계(Claude `low`~`max`, Codex `low`~`xhigh`, Antigravity `low`~`high`). 빈 값 = 코디네이터는 `medium`, 워커는 플래그 없음. |
+| `perm` | 그 CLI의 권한 모드(Claude `--permission-mode` 값, Codex `default`·`auto`(`--approve-for-me`), Antigravity `--mode` 값 `accept-edits`·`auto`·`plan`). 빈 값 = 플래그 없음. |
 
 - **없을 때**: 파일이나 키가 없으면 지금과 같습니다(모두 Claude, 코디네이터는 `claude --model claude-sonnet-5-5 --effort medium`). 그 CLI에 맞지 않는 값은 읽을 때 빈 값으로 봅니다. 읽을 수 없거나 `v`가 다른 파일은 덮어쓰지 않고, 읽는 쪽은 기본값을 씁니다.
 - **코디네이터**(`coordinator`): 데스크의 `코디네이터 켜기`·`새 스페이스`·`새 세션 시작`·`Claude 새로 시작`이 이 값으로 띄웁니다. 시작 줄은 그 CLI의 `coordinatorLine`(`/coordinator`, Codex `$coordinator`)이고, 규칙 파일 줄(스킬이 없는 PC)은 CLI와 상관없이 같습니다. `--remote-control <이름>`과 원격 연결 확인은 Claude만 합니다. 설정 창 `갱신`의 코디네이터 다시 시작은 도는 코디네이터의 CLI와 플래그를 그대로 쓰고, 읽지 못할 때만 이 값을 씁니다.

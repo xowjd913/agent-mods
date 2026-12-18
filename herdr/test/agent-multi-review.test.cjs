@@ -1,5 +1,5 @@
 // node --test herdr/test/agent-multi-review.test.cjs
-// Codex·Gemini 지원 리뷰에서 나온 고침: 설치 순서(Codex 계정 hooks.json 링크), 경로 없는 세션 기록, 터미널 종류 판별, 서브에이전트 턴, config.toml 만들기,
+// Codex·Antigravity 지원 리뷰에서 나온 고침: 설치 순서(Codex 계정 hooks.json 링크), 경로 없는 세션 기록, 터미널 종류 판별, 서브에이전트 턴, config.toml 만들기,
 // 훅 단계 종료 코드, 노드 런타임 스크립트, 설치된 평평한 폴더의 require. 임시 HOME 만 쓴다.
 "use strict";
 require("./helpers/po-home.cjs");
@@ -32,7 +32,7 @@ test("hookFileOf codex: CODEX_HOME inside ~/.codex-accounts/ still targets the b
 
 function hookEnv(home) {
   const env = { ...process.env, HOME: home, USERPROFILE: home, CLAUDE_CONFIG_DIR: path.join(home, ".claude"), HERDR_INBOX_DIR: path.join(home, ".herdr-inbox") };
-  delete env.CODEX_HOME; delete env.GEMINI_CLI_HOME;
+  delete env.CODEX_HOME; delete env.GEMINI_CLI_HOME; delete env.GEMINI_API_KEY;
   return env;
 }
 function modHome() {
@@ -42,7 +42,7 @@ function modHome() {
 }
 const runInstall = (args, env) => spawnSync(process.execPath, [INSTALL, ...args], { encoding: "utf8", env });
 
-test("install hook without --agent: Claude plus ~/.codex (found), no ~/.gemini (silently skipped), exit 0, and the Codex account made before gets its hooks.json link", { skip: WIN && "계정 추가는 윈도우를 지원하지 않는다" }, () => {
+test("install hook without --agent: Claude plus ~/.codex (found), no ~/.gemini/antigravity-cli (silently skipped), exit 0, and the Codex account made before gets its hooks.json link", { skip: WIN && "계정 추가는 윈도우를 지원하지 않는다" }, () => {
   const home = tmp(), mods = modHome();
   fs.mkdirSync(path.join(home, ".codex"));
   const ctx = AA.makeCtx({ home, env: { HOME: home, HERDR_INBOX_DIR: path.join(home, ".herdr-inbox") }, platform: "darwin" });
@@ -53,24 +53,46 @@ test("install hook without --agent: Claude plus ~/.codex (found), no ~/.gemini (
   assert.equal(r.status, 0, r.stdout + r.stderr);
   assert.ok(fs.existsSync(path.join(home, ".claude", "settings.json")));
   assert.ok(JSON.parse(fs.readFileSync(path.join(home, ".codex", "hooks.json"), "utf8")).hooks.Stop);
-  assert.doesNotMatch(r.stdout, /Gemini/);
+  assert.doesNotMatch(r.stdout, /Antigravity/);
   assert.equal(fs.existsSync(path.join(home, ".gemini")), false);
   assert.ok(fs.lstatSync(path.join(dir, "hooks.json")).isSymbolicLink());
   assert.equal(fs.realpathSync(path.join(dir, "hooks.json")), fs.realpathSync(path.join(home, ".codex", "hooks.json")));
   assert.match(r.stdout, /Codex 계정 폴더 1개/);
 });
 
-test("install hook: a broken Gemini file is a warning without --agent (exit 0, --solo still applied) and an error with --agent gemini (exit 1)", () => {
+test("install hook without --agent: with ~/.gemini/antigravity-cli present the hook goes into ~/.gemini/config/hooks.json (the folder is made), other names kept; --remove takes only ours", () => {
   const home = tmp(), mods = modHome();
-  fs.mkdirSync(path.join(home, ".gemini"));
-  fs.writeFileSync(path.join(home, ".gemini", "settings.json"), "{ not json");
+  fs.mkdirSync(path.join(home, ".gemini", "antigravity-cli"), { recursive: true });
+  const env = hookEnv(home);
+  const r = runInstall(["hook", "--home", mods], env);
+  assert.equal(r.status, 0, r.stdout + r.stderr);
+  const file = path.join(home, ".gemini", "config", "hooks.json");
+  const j = JSON.parse(fs.readFileSync(file, "utf8"));
+  assert.deepEqual(Object.keys(j), ["herdr-inbox"]);
+  assert.deepEqual(Object.keys(j["herdr-inbox"]).sort(), ["PreInvocation", "Stop"]);
+  assert.match(j["herdr-inbox"].Stop[0].command, /agent-hook\.cjs" --agent antigravity$/);
+  assert.equal(j["herdr-inbox"].Stop[0].timeout, 5);
+  j.mine = { Stop: [{ type: "command", command: "keep-me", timeout: 1 }] };
+  fs.writeFileSync(file, JSON.stringify(j));
+  assert.equal(runInstall(["hook", "--home", mods], env).status, 0);
+  assert.equal(JSON.parse(fs.readFileSync(file, "utf8")).mine.Stop[0].command, "keep-me");
+  const rm = runInstall(["hook", "--home", mods, "--remove"], env);
+  assert.equal(rm.status, 0, rm.stdout + rm.stderr);
+  assert.deepEqual(JSON.parse(fs.readFileSync(file, "utf8")), { mine: j.mine });
+});
+
+test("install hook: a broken Antigravity file is a warning without --agent (exit 0, --solo still applied) and an error with --agent antigravity (exit 1)", () => {
+  const home = tmp(), mods = modHome();
+  fs.mkdirSync(path.join(home, ".gemini", "antigravity-cli"), { recursive: true });
+  fs.mkdirSync(path.join(home, ".gemini", "config"));
+  fs.writeFileSync(path.join(home, ".gemini", "config", "hooks.json"), "{ not json");
   const env = hookEnv(home);
   const r = runInstall(["hook", "--home", mods, "--solo"], env);
   assert.equal(r.status, 0, r.stdout + r.stderr);
-  assert.match(r.stdout, /Gemini 워커 보고 훅을 넣지 못했습니다/);
+  assert.match(r.stdout, /Antigravity 워커 보고 훅을 넣지 못했습니다/);
   assert.ok(fs.existsSync(path.join(home, ".claude", "settings.json")), "Claude hook still installed");
   assert.equal(I.soloEnabled(env.HERDR_INBOX_DIR), true, "solo handling not skipped");
-  assert.equal(runInstall(["hook", "--home", mods, "--agent", "gemini"], env).status, 1);
+  assert.equal(runInstall(["hook", "--home", mods, "--agent", "antigravity"], env).status, 1);
   fs.writeFileSync(path.join(home, ".claude", "settings.json"), "{ broken");
   assert.equal(runInstall(["hook", "--home", mods], env).status, 1, "the Claude hook keeps its exit code");
 });
@@ -96,7 +118,7 @@ test("session record: a Codex payload with transcript_path null keeps {sid, kind
 test("kindOfTerminal: `vim claude` and `less ~/x/codex` are not agent sessions; node/bun/deno running the CLI script are", () => {
   assert.equal(K.kindOfTerminal({ foreground: { name: "vim", argv: ["vim", "claude"] } }), null);
   assert.equal(K.kindOfTerminal({ foreground: { name: "less", argv: ["less", "/home/x/codex"] } }), null);
-  assert.equal(K.kindOfTerminal({ foreground: { name: "node", argv: ["node", "--no-warnings", "/opt/bin/gemini", "codex"] } }), "gemini");
+  assert.equal(K.kindOfTerminal({ foreground: { name: "node", argv: ["node", "--no-warnings", "/opt/bin/agy", "codex"] } }), "antigravity");
   assert.equal(K.kindOfTerminal({ foreground: { name: "bun", argv: ["/usr/bin/bun", "/x/claude.js"] } }), "claude");
   assert.equal(K.kindOfTerminal({ foreground: { name: "node", argv: ["node", "/x/server.js", "/x/codex"] } }), null);
   assert.equal(K.kindOfTerminal({ foreground: { name: "codex", argv: [] } }), "codex");
@@ -142,18 +164,18 @@ test("roomShowsUsage (inbox main.js): hc's agent value comes before the program 
   const line = src.split("\n").find((l) => l.startsWith("const roomShowsUsage = "));
   const f = new Function(`${line}\nreturn roomShowsUsage;`)();
   assert.equal(f({ agent: "codex", program: { name: "zsh" } }), false);
-  assert.equal(f({ agent: "", program: { name: "gemini" } }), false);
+  assert.equal(f({ agent: "", program: { name: "agy" } }), false);
   assert.equal(f({ agent: "claude-code", program: { name: "zsh" } }), true);
   assert.equal(f(undefined), true);
 });
 
 // ---- 10) node runtime: the first non-flag argument
 test("procKind (inbox.cjs, main.js copy) and update.cjs kindOfProc: node runs the CLI script given after its flags", () => {
-  for (const f of [{ argv: ["node", "/x/gemini"] }, { argv: ["node", "--flag", "/x/gemini"] }, { name: "node", argv: ["/usr/bin/node", "--a", "--b", "/x/gemini"] }]) {
-    assert.equal(I.procKind(f), "gemini", JSON.stringify(f));
-    assert.equal(U.kindOfProc(f), "gemini", JSON.stringify(f));
+  for (const f of [{ argv: ["node", "/x/agy"] }, { argv: ["node", "--flag", "/x/agy"] }, { name: "node", argv: ["/usr/bin/node", "--a", "--b", "/x/agy"] }]) {
+    assert.equal(I.procKind(f), "antigravity", JSON.stringify(f)); // the kind id, also for the agy binary
+    assert.equal(U.kindOfProc(f), "antigravity", JSON.stringify(f));
   }
-  assert.equal(I.procKind({ argv: ["node", "/x/app.js", "/x/gemini"] }), null);
+  assert.equal(I.procKind({ argv: ["node", "/x/app.js", "/x/agy"] }), null);
   assert.equal(U.kindOfProc({ argv: ["vim", "claude"] }), null);
   const block = (src) => src.slice(src.indexOf("const AGENT_BIN = "), src.indexOf("// The agent process of a terminal from `hc get"));
   const read = (p) => fs.readFileSync(path.join(__dirname, "..", "mods", "inbox", p), "utf8").replace(/\r\n/g, "\n");

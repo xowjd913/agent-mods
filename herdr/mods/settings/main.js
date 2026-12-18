@@ -5,7 +5,7 @@
 // 고른 값은 herdr 공유 값(settings.uiFontSize, Herdr가 저장한다)에 올려 inbox가 다시 시작하지 않아도 따른다. Claude 계정(#123)은 `계정` 칸(gh-accounts)에 들어 있다.
 // `규칙` 칸(#126)은 리더·중재자 규칙 / 규칙 없음 중 하나를 고르고 이름 규칙 몇 가지를 고친다. 쓰기는 모두 같은 폴더의 rules.cjs(node)가 하고
 // (프로필 파일을 inbox의 loadProfile로 검사한 뒤 백업하고 한 번에 바꾼다), 이 창은 herdr `exec`로 부르기만 한다.
-// `에이전트 CLI` 칸은 코디네이터와 스레드(워커)가 쓸 CLI(Claude·Codex·Gemini)와 모델·노력·권한을 고른다. 읽기·쓰기는 agent-cli.cjs(node)가 하고 이 창은 exec로 부르기만 한다.
+// `에이전트 CLI` 칸은 코디네이터와 스레드(워커)가 쓸 CLI(Claude·Codex·Antigravity)와 모델·노력·권한을 고른다. 읽기·쓰기는 agent-cli.cjs(node)가 하고 이 창은 exec로 부르기만 한다.
 // `리소스 모니터` 칸(#214)은 상태 줄 resource-monitor의 갱신 간격(5·10·30·60초, 기본 10초)을 공유 값(settings.resourceRefreshSec)에 올린다.
 // 설치·제거는 `모드` 칸에서 한다. `갱신` 칸은 같은 폴더의 update.cjs를 떼어 놓고(detached) 돌려 규칙·모드·폰 앱·코디네이터를 한 번에 최신으로 맞춘다.
 // `모드` 칸은 설치기(install.sh, Windows는 install.ps1)를 herdr `exec`로 돌려 설치·제거한다(기본 모드는 제거하지 않는다).
@@ -44,7 +44,7 @@ const SECTIONS = [
   { id: "update", label: "갱신", hint: "규칙·스킬·훅, 모드, 폰 앱, 코디네이터를 버튼 하나로 최신으로" },
   { id: "mods", label: "모드", hint: "설치된 모드를 설치·제거" },
   { id: "rules", label: "규칙", hint: "워커·코디네이터 이름 규칙 고르기" },
-  { id: "agentcli", label: "에이전트 CLI", hint: "코디네이터와 스레드(워커)가 쓸 Claude·Codex·Gemini와 모델·노력·권한" },
+  { id: "agentcli", label: "에이전트 CLI", hint: "코디네이터와 스레드(워커)가 쓸 Claude·Codex·Antigravity와 모델·노력·권한" },
   { id: "fontsize", label: "대화 글자 크기", hint: "대화 글자를 Herdr 크기에 맞추거나 따로 정하기" },
   { id: "resources", label: "리소스 모니터", hint: "아래 상태 줄 CPU·메모리 표시의 갱신 간격" },
 ];
@@ -730,7 +730,7 @@ export default class Settings extends View {
       .child(div().id("cli-refresh").p(3).rounded(5).text_color(t.dim).hover((s) => s.bg(t.hover).text_color(t.foreground)).on_mouse_down("left", stop)
         .on_click((_e, cx) => { this.cli = null; this.loadCli(cx); cx.notify(); }).tooltip("새로고침").child(div().text_size(14).child("↻")));
     const intro = div().pl(14).pr(INSET_R).pb(8).text_size(12).text_color(t.dim)
-      .child("코디네이터와 스레드(워커)를 어느 CLI(Claude Code·Codex CLI·Gemini CLI)로 띄울지 고릅니다. 고르면 바로 저장되고(agent-cli.json), 다음에 켜거나 다시 시작하는 세션부터 따릅니다.");
+      .child("코디네이터와 스레드(워커)를 어느 CLI(Claude Code·Codex CLI·Antigravity CLI)로 띄울지 고릅니다. 고르면 바로 저장되고(agent-cli.json), 다음에 켜거나 다시 시작하는 세션부터 따릅니다.");
     const note = this.cliNote ? div().pl(14).pr(INSET_R).pb(8).text_size(11).text_color(this.cliNote.ok ? t.working : t.blocked).child(this.cliNote.text) : null;
     if (!this.cli || !this.cliKinds) {
       return v_flex().size_full().min_h(0).bg(t.chrome).text_size(13).child(head).child(intro)
@@ -738,7 +738,7 @@ export default class Settings extends View {
     }
     const file = div().pl(14).pr(INSET_R).pb(8).text_size(11).text_color(t.muted).child(`설정 파일: ${this.cli.file} · ${this.cli.exists ? "있음" : "없음(모두 Claude 기본값)"}`);
     const assumed = div().pl(14).pr(INSET_R).pb(8).text_size(11).text_color(t.dim)
-      .child("Codex·Gemini의 일부 값(종료 명령, 스킬 줄, 자동 승인 플래그 등)은 추정(실측 전)입니다. 목록은 docs/multi-agent.md에 있습니다.");
+      .child("Codex·Antigravity의 일부 값(종료 명령, 스킬 줄, 자동 승인 플래그 등)은 추정(실측 전)입니다. 목록은 docs/multi-agent.md에 있습니다.");
     return v_flex().size_full().min_h(0).bg(t.chrome).text_size(13).child(head)
       .child(v_flex().id("cli-scroll").flex_1().min_h(0).overflow_y_scrollbar().mode("always")
         .child(intro).child(file).children(CLI_ROLES.map((r) => this.cliRow(t, r))).when(Boolean(note), (el) => el.child(note)).child(assumed));

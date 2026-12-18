@@ -30,7 +30,7 @@ test("restartClaudeTerm: 셸 이름·keep·claude pid·상태를 읽고, 읽을 
   assert.equal(I.restartClaudeTerm(get({ keep: "true" })).keep, false, "only the boolean true");
   assert.equal(I.restartClaudeTerm(get({ foreground: { argv: ["vim"], name: "vim", pid: 9 } })).pid, null, "another program in front");
   assert.equal(I.restartClaudeTerm(get({ foreground: { argv: ["vim", "claude"], name: "vim", pid: 9 } })).pid, null, "an agent name as an argument is not the agent");
-  for (const [f, kind] of [[{ argv: ["codex", "-m", "x"], name: "codex", pid: 9 }, "codex"], [{ argv: ["node", "/opt/bin/gemini"], name: "node", pid: 9 }, "gemini"], [{ argv: ["/u/.local/bin/claude"], name: "claude", pid: 9 }, "claude"]]) {
+  for (const [f, kind] of [[{ argv: ["codex", "-m", "x"], name: "codex", pid: 9 }, "codex"], [{ argv: ["node", "/opt/bin/agy"], name: "node", pid: 9 }, "antigravity"], [{ argv: ["/u/.local/bin/claude"], name: "claude", pid: 9 }, "claude"]]) {
     const x = I.restartClaudeTerm(get({ foreground: { ...f, cwd: "/w" } }));
     assert.equal(x.pid, 9, kind);
     assert.equal(x.kind, kind);
@@ -264,8 +264,8 @@ test("restartClaudeLine: 코디네이터 CLI(launch)의 argv로, 계정 폴더�
   const d = "/Users/me/.claude-accounts/work";
   const codex = { kind: "codex", argv: ["codex", "-m", "gpt-5", "-c", "model_reasoning_effort=high"], remoteFlag: null };
   assert.equal(I.restartClaudeLine({ cwd: "/work/app", remote: true, dir: d, launch: codex }), "cd '/work/app' && codex '-m' 'gpt-5' '-c' 'model_reasoning_effort=high'");
-  const gemini = { kind: "gemini", argv: ["gemini", "--approval-mode", "yolo"], remoteFlag: null };
-  assert.equal(I.restartClaudeLine({ cwd: "/work/app", remote: true, launch: gemini }), "cd '/work/app' && gemini '--approval-mode' 'yolo'");
+  const agy = { kind: "antigravity", argv: ["agy", "--model", "Gemini 3.7 Flash (Low)", "--mode", "plan"], remoteFlag: null };
+  assert.equal(I.restartClaudeLine({ cwd: "/work/app", remote: true, launch: agy }), "cd '/work/app' && agy '--model' 'Gemini 3.7 Flash (Low)' '--mode' 'plan'");
   const claude = { kind: "claude", argv: ["claude", "--model", "opus", "--effort", "high"], remoteFlag: "--remote-control" };
   assert.equal(I.restartClaudeLine({ cwd: "/work/app", remote: true, dir: d, launch: claude }), "cd '/work/app' && CLAUDE_CONFIG_DIR='/Users/me/.claude-accounts/work' claude '--model' 'opus' '--effort' 'high' --remote-control '코디네이터 · app'");
   assert.equal(I.restartClaudeLine({ cwd: "/work/app", launch: claude }), "cd '/work/app' && claude '--model' 'opus' '--effort' 'high'");
@@ -278,7 +278,7 @@ test("restartClaudeLine: 코디네이터 CLI(launch)의 argv로, 계정 폴더�
 test("restartClaudeSteps·Confirm·Block: CLI 이름과 종료 줄을 받아 쓴다(기본은 Claude, /exit)", () => {
   assert.equal(I.restartClaudeSteps(0, false, false, false, "Codex")[0].label, "Codex 종료");
   assert.equal(I.restartClaudeSteps(0)[0].label, "Claude 종료");
-  assert.match(I.restartClaudeConfirm({ label: "Gemini", exit: "/quit" }), /이 터미널의 Gemini를 종료\(\/quit\)하고, 같은 터미널에서 Gemini를 새로 실행한 뒤/);
+  assert.match(I.restartClaudeConfirm({ label: "Antigravity", exit: "/exit" }), /이 터미널의 Antigravity를 종료\(\/exit\)하고, 같은 터미널에서 Antigravity를 새로 실행한 뒤/);
   assert.match(I.restartClaudeConfirm({}), /Claude를 종료\(\/exit\)/);
   const term = { live: true, shell: true, keep: true, pid: null, cwd: "/w", status: "idle" };
   assert.equal(I.restartClaudeBlock({ po: "w1.t1", term, label: "Codex" }), "Codex가 이 터미널에서 실행 중이 아닙니다");

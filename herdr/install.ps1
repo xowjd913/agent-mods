@@ -139,7 +139,7 @@ try {
   Write-Host -NoNewline $R.Out
   if ($R.Code -eq 2) { return }
   if ($R.Code -ne 0) { Write-Host '모드를 복사하지 못했습니다.'; return }
-  # PO 훅(inbox): Claude Code 설정(~\.claude\settings.json, CLAUDE_CONFIG_DIR이 있으면 그 폴더)의 Stop·UserPromptSubmit에 한 줄을 넣는다. ~\.codex·~\.gemini가 있으면 Codex·Gemini 훅도 넣는다. 실패해도 설치는 계속한다.
+  # PO 훅(inbox): Claude Code 설정(~\.claude\settings.json, CLAUDE_CONFIG_DIR이 있으면 그 폴더)의 Stop·UserPromptSubmit에 한 줄을 넣는다. ~\.codex·~\.gemini\antigravity-cli가 있으면 Codex·Antigravity 훅도 넣는다. 실패해도 설치는 계속한다.
   if (Test-Path (Join-Path $AppHome 'mods\inbox\po-hook.cjs')) {
     $H = Invoke-Helper @('hook', '--home', $AppHome)
     Write-Host -NoNewline $H.Out

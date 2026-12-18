@@ -74,23 +74,26 @@ test("install BUNDLE: inbox 모드에 inbox-write.cjs가 들어 있다", () => {
 
 // 코디네이터의 에이전트 CLI(agent-cli.json coordinator)에 따른 시작 줄
 const kctx = (kind, have = []) => ({ home: "/h", modDir: "/m", exists: (p) => have.includes(p), kind, env: {} });
-test("코디네이터 CLI: Codex는 스킬이 있으면 $coordinator, Gemini는 사용자 명령 파일이 있으면 /coordinator", () => {
+test("코디네이터 CLI: Codex는 스킬이 있으면 $coordinator, Antigravity는 스킬 폴더 중 하나에 스킬이 있으면 /coordinator", () => {
   assert.deepEqual(P.resolveMediatorLine({ preset: "coordinator" }, kctx("codex", [path.join("/h", ".codex", "skills", "coordinator", "SKILL.md")])), { line: "$coordinator", slash: true });
   assert.deepEqual(P.resolveMediatorLine({ preset: "coordinator" }, kctx("codex", [path.join("/h", ".agents", "skills", "coordinator", "SKILL.md")])), { line: "$coordinator", slash: true });
   assert.deepEqual(P.resolveMediatorLine({ preset: "coordinator" }, { ...kctx("codex", ["/c/skills/coordinator/SKILL.md".replace(/\//g, path.sep)]), env: { CODEX_HOME: path.join("/c") } }), { line: "$coordinator", slash: true });
-  assert.deepEqual(P.resolveMediatorLine({ preset: "coordinator" }, kctx("gemini", [path.join("/h", ".gemini", "commands", "coordinator.toml")])), { line: "/coordinator", slash: true });
+  for (const d of [".gemini/antigravity-cli/skills", ".gemini/skills", ".gemini/config/skills", ".agents/skills"]) {
+    assert.deepEqual(P.resolveMediatorLine({ preset: "coordinator" }, kctx("antigravity", [path.join("/h", d, "coordinator", "SKILL.md")])), { line: "/coordinator", slash: true }, d);
+  }
+  assert.deepEqual(P.resolveMediatorLine({ preset: "coordinator" }, kctx("antigravity", [path.join("/h", ".gemini", "commands", "coordinator.toml")])).slash, false, "예전 Gemini 명령 파일은 더 보지 않는다");
 });
 test("코디네이터 CLI: 스킬이 없으면 CLI와 상관없이 같은 규칙 파일 줄, Claude 스킬 파일만으로는 Codex에 $coordinator를 보내지 않는다", () => {
   const claudeSkill = "/h/.claude/skills/coordinator/SKILL.md";
-  for (const kind of ["codex", "gemini"]) {
+  for (const kind of ["codex", "antigravity"]) {
     const r = P.resolveMediatorLine({ preset: "coordinator" }, kctx(kind, [claudeSkill]));
     assert.deepEqual(r, { line: readLine("/m/rules/coordinator.md"), slash: false }, kind);
   }
   assert.deepEqual(P.resolveMediatorLine({ preset: "coordinator" }, kctx("claude", [claudeSkill])), { line: "/coordinator", slash: true });
 });
-test("코디네이터 CLI: /PO 사설 스킬은 Claude 것이라 Codex·Gemini는 번들 규칙 줄, 직접 적은 /명령은 Codex에서 $명령", () => {
+test("코디네이터 CLI: /PO 사설 스킬은 Claude 것이라 Codex·Antigravity는 번들 규칙 줄, 직접 적은 /명령은 Codex에서 $명령", () => {
   assert.ok(P.resolveMediatorLine({}, kctx("codex", [SKILL])).line.startsWith(readLine("/m/rules/mediator.md")));
   assert.deepEqual(P.resolveMediatorLine({ promptMediator: "/coordinator" }, kctx("codex")), { line: "$coordinator", slash: true });
-  assert.deepEqual(P.resolveMediatorLine({ promptMediator: "/coordinator" }, kctx("gemini")), { line: "/coordinator", slash: true });
+  assert.deepEqual(P.resolveMediatorLine({ promptMediator: "/coordinator" }, kctx("antigravity")), { line: "/coordinator", slash: true });
   assert.deepEqual(P.resolveMediatorLine({}, kctx("nobody", [SKILL])), { line: "/PO", slash: true }, "an unknown kind is Claude");
 });

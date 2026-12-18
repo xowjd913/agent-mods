@@ -1,6 +1,6 @@
 // node --test herdr/test/agent-account.test.cjs
-// agent-account CLI: Codex 계정(저장소, 폴더 준비, 로그인 상태 기계, 규칙)과 Gemini 로그인, 그리고 새 세션이 CLI 종류에 맞는 계정 변수를 받는지.
-// 임시 HOME 과 가짜 run/hc 만 쓴다. 진짜 codex·gemini·hc·키체인은 건드리지 않는다.
+// agent-account CLI: Codex 계정(저장소, 폴더 준비, 로그인 상태 기계, 규칙)과 Antigravity 로그인, 그리고 새 세션이 CLI 종류에 맞는 계정 변수를 받는지.
+// 임시 HOME 과 가짜 run/hc 만 쓴다. 진짜 codex·agy·hc·키체인은 건드리지 않는다.
 const test = require("node:test");
 const assert = require("node:assert/strict");
 const fs = require("fs");
@@ -11,7 +11,7 @@ const K = require("../agent-kinds/agent-kinds.cjs");
 
 const WIN = process.platform === "win32";
 const opt = { skip: WIN && "계정 추가는 윈도우를 지원하지 않는다" };
-const CX = AA.SPECS.codex, GM = AA.SPECS.gemini;
+const CX = AA.SPECS.codex, GM = AA.SPECS.antigravity;
 function tmp() { return fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "aa-test-"))); }
 function mk(over = {}) {
   const home = tmp();
@@ -42,15 +42,16 @@ function hcStub(state) {
 }
 
 // ---- spec ----
-test("SPECS: Codex 는 CODEX_HOME(agent-kinds accountEnv)·여러 계정, Gemini 는 GEMINI_CLI_HOME·계정 하나", () => {
+test("SPECS: Codex 는 CODEX_HOME(agent-kinds accountEnv)·여러 계정, Antigravity 는 환경 변수 없이 계정 하나(바꿀 수 있음)", () => {
   assert.equal(CX.env, K.KINDS.codex.accountEnv);
   assert.equal(CX.root, K.KINDS.codex.accountRoot);
-  assert.equal(GM.env, K.KINDS.gemini.accountEnv);
-  assert.deepEqual([CX.multi, GM.multi], [true, false]);
+  assert.equal(GM.env, null);
+  assert.equal(GM.bin, K.KINDS.antigravity.bin);
+  assert.deepEqual([CX.multi, GM.multi, GM.switchable], [true, false, true]);
   assert.ok(!CX.shared.includes("auth.json") && !CX.shared.includes("sessions") && !CX.shared.includes("config.toml"));
   for (const id of AA.KIND_IDS) assert.ok(K.isKind(id), id);
-  assert.deepEqual(AA.publicSpecs().map((s) => s.id), ["codex", "gemini"]);
-  assert.match(GM.note, /2026-06-18/);
+  assert.deepEqual(AA.publicSpecs().map((s) => s.id), ["codex", "antigravity"]);
+  assert.match(GM.note, /키체인/);
 });
 
 // ---- store ----
@@ -175,7 +176,9 @@ test("loginArgv·cliEnv: 기본 계정은 CODEX_HOME 을 넣지 않고, 계정�
   const { ctx } = mk();
   assert.deepEqual(AA.loginArgv(ctx, CX, null), ["env", "PATH=/bin:/usr/bin", "codex", "login"]);
   assert.deepEqual(AA.loginArgv(ctx, CX, "/h/.codex-accounts/a/", { device: true }), ["env", "PATH=/bin:/usr/bin", `CODEX_HOME=${path.resolve("/h/.codex-accounts/a")}`, "codex", "login", "--device-auth"]);
-  assert.deepEqual(AA.loginArgv(ctx, GM, null), ["env", "PATH=/bin:/usr/bin", "gemini"]);
+  assert.deepEqual(AA.loginArgv(ctx, GM, null), ["env", "PATH=/bin:/usr/bin", "agy", "login"]);
+  assert.deepEqual(AA.loginArgv(ctx, GM, null, { device: true }), ["env", "PATH=/bin:/usr/bin", "agy", "login", "--no-browser"]);
+  assert.deepEqual(Object.keys(AA.cliEnv(AA.makeCtx({ env: { A: "1" } }), GM, "/x")), ["A"], "환경 변수가 없는 CLI 는 환경을 그대로 둔다");
   const env = AA.cliEnv(AA.makeCtx({ env: { CODEX_HOME: "/other", X: "1" } }), CX, null);
   assert.equal(env.CODEX_HOME, undefined);
   assert.equal(env.X, "1");
@@ -218,24 +221,56 @@ test("status: 그 폴더의 CODEX_HOME 으로 codex login status 를 부르고 �
   assert.equal(l.accounts[1].status.loggedIn, true);
 });
 
-test("Gemini status: GEMINI_API_KEY, Vertex 변수, 저장된 Google 로그인 파일(있는지만) 순으로 본다", () => {
+test("reduceAgyStatus: agy login --status 종료 코드 0 = 로그인, 방법은 출력이 아니라 읽는 변수로만 고른다", () => {
+  assert.deepEqual(AA.reduceAgyStatus({ status: 0, stdout: "Logged in as secret@x.com" }, {}), { loggedIn: true, authMethod: "google" });
+  assert.deepEqual(AA.reduceAgyStatus({ status: 0 }, { GEMINI_API_KEY: "k" }), { loggedIn: true, authMethod: "api-key" });
+  assert.deepEqual(AA.reduceAgyStatus({ status: 0 }, { AGY_ADC_AUTH: "true" }), { loggedIn: true, authMethod: "adc" });
+  assert.deepEqual(AA.reduceAgyStatus({ status: 0 }, { GEMINI_API_KEY: "  " }), { loggedIn: true, authMethod: "google" });
+  assert.deepEqual(AA.reduceAgyStatus({ status: 1, stdout: "not logged in" }, {}), { loggedIn: false, authMethod: null });
+  assert.equal(AA.reduceAgyStatus({ status: -1 }, {}), null, "agy 가 없으면 모름");
+  assert.equal(AA.reduceAgyStatus(null, {}), null);
+  assert.ok(!JSON.stringify(AA.reduceAgyStatus({ status: 0, stdout: "secret@x.com" }, {})).includes("secret"));
+});
+
+test("Antigravity status·list: agy login --status 를 부르고 \"default\" 로 캐시하며, 계정 추가·선택·규칙은 거절한다", () => {
   const { home, ctx } = mk();
-  assert.deepEqual(AA.geminiStatus(ctx, GM), { loggedIn: false, authMethod: null });
-  fs.mkdirSync(path.join(home, ".gemini"), { recursive: true });
-  fs.writeFileSync(path.join(home, ".gemini", "oauth_creds.json"), '{"access_token":"secret"}');
-  assert.deepEqual(AA.geminiStatus(ctx, GM), { loggedIn: true, authMethod: "google" });
-  assert.deepEqual(AA.geminiStatus(AA.makeCtx({ home: tmp(), env: { HOME: "/x", GEMINI_API_KEY: "k" } }), GM), { loggedIn: true, authMethod: "api-key" });
-  assert.deepEqual(AA.geminiStatus(AA.makeCtx({ home: tmp(), env: { HOME: "/x", GOOGLE_GENAI_USE_VERTEXAI: "true", GOOGLE_CLOUD_PROJECT: "p" } }), GM).authMethod, "vertex-ai");
-  const gh = tmp();
-  fs.writeFileSync(path.join(gh, "oauth_creds.json"), "{}");
-  assert.equal(AA.geminiStatus(AA.makeCtx({ home: tmp(), env: { HOME: "/x", GEMINI_CLI_HOME: gh } }), GM).loggedIn, true, "GEMINI_CLI_HOME 폴더");
+  const seen = [];
+  ctx.run = (cmd, args, o) => { seen.push([cmd, ...args]); return { status: 0, stdout: "secret@x.com", stderr: "" }; };
+  assert.deepEqual(AA.status(ctx, GM, null, false), { ok: true, loggedIn: true, authMethod: "google", at: ctx.now, fresh: true });
+  AA.status(ctx, GM, null, false);
+  assert.equal(seen.length, 1, "신선한 캐시");
+  AA.status(ctx, GM, null, true);
+  assert.equal(seen.length, 2, "--refresh");
+  assert.deepEqual(seen[0], ["agy", "login", "--status"]);
+  const cache = fs.readFileSync(path.join(home, ".herdr-inbox", "antigravity-accounts-cache.json"), "utf8");
+  assert.ok(!cache.includes("secret"));
+  assert.ok(JSON.parse(cache).default);
   const l = AA.list(ctx, GM);
   assert.equal(l.multi, false);
+  assert.equal(l.switchable, true);
   assert.equal(l.accounts.length, 1);
-  assert.ok(!JSON.stringify(l).includes("secret"));
+  assert.equal(l.accounts[0].status.loggedIn, true);
+  ctx.run = () => ({ status: 1, stdout: "", stderr: "" });
+  assert.equal(AA.status(ctx, GM, null, true).loggedIn, false);
+  ctx.run = () => ({ status: -1, stdout: "", stderr: "" });
+  const bad = AA.status(ctx, GM, null, true);
+  assert.equal(bad.loggedIn, null);
+  assert.match(bad.error, /agy login --status/);
   for (const f of [AA.add(ctx, GM, "x"), AA.select(ctx, GM, "x"), AA.remove(ctx, GM, "x"), AA.ruleAdd(ctx, GM, { repo: "a" }, "default")]) assert.equal(f.ok, false);
-  assert.match(AA.logout(ctx, GM).message, /로그아웃 명령이 없습니다/);
   assert.equal(AA.resolve(ctx, GM, "/w").dir, null);
+});
+
+test("logout(Antigravity): agy logout 을 부르고 \"default\" 캐시를 지우며, 실패하면 ok:false", () => {
+  const { home, ctx } = mk();
+  ctx.run = () => ({ status: 0, stdout: "", stderr: "" });
+  AA.status(ctx, GM, null, true);
+  const seen = [];
+  ctx.run = (cmd, args) => { seen.push([cmd, ...args]); return { status: 0, stdout: "", stderr: "" }; };
+  assert.equal(AA.logout(ctx, GM, null).ok, true);
+  assert.deepEqual(seen, [["agy", "logout"]]);
+  assert.equal(JSON.parse(fs.readFileSync(path.join(home, ".herdr-inbox", "antigravity-accounts-cache.json"), "utf8")).default, undefined);
+  ctx.run = () => ({ status: 1, stdout: "", stderr: "" });
+  assert.equal(AA.logout(ctx, GM, null).ok, false);
 });
 
 // ---- login ----
@@ -309,23 +344,53 @@ test("logout(Codex): 그 폴더의 CODEX_HOME 으로 codex logout 만 부르고 
   assert.equal(AA.logout(ctx, CX, "nobody").ok, false);
 });
 
-test("login(Gemini): 홈에서 gemini 를 띄우고 바로 waiting, 로그인이 보이면 터미널을 닫고 done, 로그인 없이 닫히면 failed", () => {
+test("login(Antigravity): 홈에서 agy login 을 띄우고 starting, 종료 코드 0 이면 상태를 확인해 done, 실패 종료·확인 실패는 failed", () => {
   const { home, ctx } = mk();
   ctx.hc = hcStub({ state: "live" });
   const r = AA.loginStart(ctx, GM, null);
   assert.equal(r.ok, true);
-  assert.deepEqual(ctx.hc.calls[0], ["run", "--bg", "--json", "--no-parent", "--cwd", home, "--label", "gemini-login=default", "--", "env", "PATH=/bin:/usr/bin", "gemini"]);
-  assert.equal(r.login.state, "waiting");
-  assert.equal(AA.loginStatus(ctx, GM).state, "waiting");
-  fs.mkdirSync(path.join(home, ".gemini"), { recursive: true });
-  fs.writeFileSync(path.join(home, ".gemini", "oauth_creds.json"), "{}");
+  assert.deepEqual(ctx.hc.calls[0], ["run", "--bg", "--json", "--no-parent", "--cwd", home, "--label", "antigravity-login=default", "--", "env", "PATH=/bin:/usr/bin", "agy", "login"]);
+  assert.equal(r.login.state, "starting");
+  assert.equal(AA.loginStart(ctx, GM, null).ok, false, "진행 중에는 또 시작하지 않는다");
+  const st = { state: "finished", exit: 0 };
+  ctx.hc = hcStub(st);
+  ctx.run = () => ({ status: 0, stdout: "", stderr: "" });
   assert.equal(AA.loginStatus(ctx, GM).state, "done");
-  assert.ok(ctx.hc.calls.some((c) => c[0] === "kill") && ctx.hc.calls.some((c) => c[0] === "rm"));
+  assert.equal(AA.list(ctx, GM).accounts[0].status.loggedIn, true);
   const m = mk();
   m.ctx.hc = hcStub({ state: "live" });
-  AA.loginStart(m.ctx, GM, null);
+  AA.loginStart(m.ctx, GM, null, { device: true });
+  assert.deepEqual(m.ctx.hc.calls[0].slice(-3), ["agy", "login", "--no-browser"]);
   m.ctx.hc = hcStub({ state: "finished", exit: 0 });
-  assert.equal(AA.loginStatus(m.ctx, GM).state, "failed");
+  m.ctx.run = () => ({ status: 1, stdout: "", stderr: "" });
+  assert.equal(AA.loginStatus(m.ctx, GM).state, "failed", "종료 코드 0 이어도 로그인이 보이지 않으면 failed");
+  const n = mk();
+  n.ctx.hc = hcStub({ state: "live" });
+  AA.loginStart(n.ctx, GM, null);
+  n.ctx.hc = hcStub({ state: "finished", exit: 1 });
+  assert.equal(AA.loginStatus(n.ctx, GM).state, "failed");
+});
+
+test("login start --switch(Antigravity): 먼저 agy logout 을 돌리고 나서 터미널을 열며, 로그아웃이 실패하면 터미널 없이 거절한다", () => {
+  const { ctx } = mk();
+  const order = [];
+  ctx.run = (cmd, args) => { order.push(["run", cmd, ...args].join(" ")); return { status: 0, stdout: "", stderr: "" }; };
+  const hc = hcStub({ state: "live" });
+  ctx.hc = (a) => { order.push(["hc", a[0]].join(" ")); return hc(a); };
+  const r = AA.loginStart(ctx, GM, null, { switch: true });
+  assert.equal(r.ok, true);
+  assert.deepEqual(order, ["run agy logout", "hc run"]);
+  const m = mk();
+  m.ctx.run = () => ({ status: 1, stdout: "", stderr: "" });
+  m.ctx.hc = hcStub({ state: "live" });
+  const f = AA.loginStart(m.ctx, GM, null, { switch: true });
+  assert.equal(f.ok, false);
+  assert.match(f.message, /로그아웃하지 못해/);
+  assert.equal(m.ctx.hc.calls.length, 0, "터미널을 열지 않는다");
+  assert.equal(AA.loginStatus(m.ctx, GM).state, "none");
+  const c = mk();
+  c.ctx.hc = hcStub({ state: "live" });
+  assert.equal(AA.loginStart(c.ctx, CX, null, { switch: true }).ok, false, "Codex 는 이 방법으로 계정을 바꾸지 않는다");
 });
 
 // ---- CLI ----
@@ -348,17 +413,19 @@ test("CLI: <kind> <명령> 이 JSON 한 줄을 내고, 모르는 종류·명령�
   assert.deepEqual([res.ok, res.dir], [true, null]);
   assert.equal(JSON.parse(capture(["codex", "list"]).out).rules[0].repo, "acme");
   assert.equal(JSON.parse(capture(["kinds"]).out).kinds.length, 2);
-  assert.equal(capture(["gemini", "add", "--label", "x"]).code, 1);
+  assert.equal(capture(["antigravity", "add", "--label", "x"]).code, 1);
+  assert.equal(JSON.parse(capture(["antigravity", "status"]).out).loggedIn, false);
+  assert.equal(capture(["antigravity", "login", "start", "--switch"]).code, 1, "로그아웃이 실패하면 거절");
   assert.equal(capture(["llama", "list"]).code, 2);
   assert.equal(capture(["codex", "nope"]).code, 2);
 });
 
 // ---- launch env per kind ----
-test("accountDirOk: Claude 는 예전처럼 어떤 폴더든, Codex 는 ~/.codex-accounts/<id> 만, Gemini 는 없음", () => {
+test("accountDirOk: Claude 는 예전처럼 어떤 폴더든, Codex 는 ~/.codex-accounts/<id> 만, Antigravity 는 없음", () => {
   assert.equal(K.accountDirOk("claude", "/h/.claude-a"), true);
   assert.equal(K.accountDirOk("codex", "/h/.codex-accounts/a-1"), true);
   for (const bad of ["/h/.claude-accounts/a", "/h/.codex-accounts/A", "rel/.codex-accounts/a", "/h/.codex-accounts/a\nb", "", null]) assert.equal(K.accountDirOk("codex", bad), false, String(bad));
-  assert.equal(K.accountDirOk("gemini", "/h/.gemini-accounts/a"), false);
+  assert.equal(K.accountDirOk("antigravity", "/h/.gemini-accounts/a"), false);
 });
 
 test("agent-launch: Codex 워커는 CODEX_HOME 을 붙이고(규칙으로 정한 폴더), Claude 계정 폴더는 Codex 에 붙지 않는다", () => {
@@ -366,7 +433,7 @@ test("agent-launch: Codex 워커는 CODEX_HOME 을 붙이고(규칙으로 정한
   const base = { program: "codex", model: "gpt-5", effort: "high", perm: "auto", settingsFile: "/i/s.json", session: "리더 · dev" };
   assert.equal(L.buildCommand({ ...base, accountDir: "/h/.codex-accounts/w-1" }), "env 'CODEX_HOME=/h/.codex-accounts/w-1' codex -m 'gpt-5' -c 'model_reasoning_effort=high' --approve-for-me");
   assert.equal(L.buildCommand({ ...base, accountDir: "/h/.claude-accounts/w" }), "codex -m 'gpt-5' -c 'model_reasoning_effort=high' --approve-for-me");
-  assert.equal(L.buildCommand({ ...base, program: "gemini", model: "flash", effort: "", perm: "", accountDir: "/h/.codex-accounts/w-1" }), "gemini -m 'flash'");
+  assert.equal(L.buildCommand({ ...base, program: "antigravity", model: "Gemini 3 Flash", effort: "low", perm: "auto", accountDir: "/h/.codex-accounts/w-1" }), "agy --model 'Gemini 3 Flash' --effort 'low' --mode 'auto'");
 });
 
 test("agent-launch agentAccountDir: Codex 저장소의 규칙·선택을 읽고, Windows·없는 계정·다른 종류는 null", opt, () => {
@@ -378,7 +445,7 @@ test("agent-launch agentAccountDir: Codex 저장소의 규칙·선택을 읽고,
   AA.select(ctx, CX, a.id);
   assert.equal(L.agentAccountDir("codex", "/w", { env, home, platform: "darwin" }), AA.dirFor(ctx, CX, a.id));
   assert.equal(L.agentAccountDir("codex", "/w", { env, home, platform: "win32" }), null);
-  assert.equal(L.agentAccountDir("gemini", "/w", { env, home, platform: "darwin" }), null);
+  assert.equal(L.agentAccountDir("antigravity", "/w", { env, home, platform: "darwin" }), null);
 });
 
 test("schedules launchArgs: Codex 예약은 CODEX_HOME, Claude 는 CLAUDE_CONFIG_DIR, 서로의 폴더는 넣지 않는다", () => {
@@ -387,10 +454,10 @@ test("schedules launchArgs: Codex 예약은 CODEX_HOME, Claude 는 CLAUDE_CONFIG
   assert.deepEqual(tokens("codex", "/h/.codex-accounts/c-1"), ["CODEX_HOME=/h/.codex-accounts/c-1"]);
   assert.deepEqual(tokens("codex", "/h/.claude-accounts/w"), []);
   assert.deepEqual(tokens("claude", "/h/.claude-accounts/w"), ["CLAUDE_CONFIG_DIR=/h/.claude-accounts/w"]);
-  assert.deepEqual(tokens("gemini", "/h/.codex-accounts/c-1"), []);
+  assert.deepEqual(tokens("antigravity", "/h/.codex-accounts/c-1"), []);
   assert.deepEqual(sch.launchArgs({ id: "x", name: "n", program: "codex" }, "n", "C:\\w", {}, "C:\\h\\.codex-accounts\\c-1", true).filter((t) => String(t).includes("CODEX_HOME")), [], "Windows 는 넣지 않는다");
   assert.equal(typeof sch.agentAccountDir, "function");
-  assert.deepEqual(sch.agentAccountDir("gemini", false, "/w"), { dir: null, warning: null });
+  assert.deepEqual(sch.agentAccountDir("antigravity", false, "/w"), { dir: null, warning: null });
 });
 
 test("settings relaunchLine: 다시 켜는 Codex 코디네이터는 Codex 계정 폴더를 CODEX_HOME 으로 받는다", () => {
@@ -409,7 +476,7 @@ test("inbox restartClaudeLine·claudeAcctDir·withAccount: Codex 코디네이터
   const codex = { kind: "codex", argv: ["codex", "-m", "gpt-5"], remoteFlag: null };
   assert.equal(I.restartClaudeLine({ cwd: "/w/app", dir: "/Users/me/.codex-accounts/c-1", launch: codex }), "cd '/w/app' && CODEX_HOME='/Users/me/.codex-accounts/c-1' codex '-m' 'gpt-5'");
   assert.equal(I.restartClaudeLine({ cwd: "/w/app", dir: "/Users/me/.codex-accounts/c-1" }), "cd '/w/app' && CLAUDE_CONFIG_DIR='/Users/me/.codex-accounts/c-1' claude --model claude-sonnet-5-5 --effort medium", "Claude 는 받은 폴더를 예전처럼 쓴다");
-  assert.equal(I.restartClaudeLine({ cwd: "/w/app", dir: "/Users/me/.codex-accounts/c-1", launch: { kind: "gemini", argv: ["gemini"], remoteFlag: null } }), "cd '/w/app' && gemini");
+  assert.equal(I.restartClaudeLine({ cwd: "/w/app", dir: "/Users/me/.codex-accounts/c-1", launch: { kind: "antigravity", argv: ["agy"], remoteFlag: null } }), "cd '/w/app' && agy");
   assert.deepEqual(I.ACCOUNT_ENV, { claude: "CLAUDE_CONFIG_DIR", codex: "CODEX_HOME" });
   const ok = (dir) => JSON.stringify({ ok: true, dir });
   assert.equal(I.claudeAcctDir(ok("/Users/me/.codex-accounts/c-1"), "/Users/me", ".codex-accounts"), "/Users/me/.codex-accounts/c-1");
@@ -443,9 +510,9 @@ test("install: agent-account 를 함께 복사한 모드를 깔면 Codex 계정 
   assert.ok(logs.join("").includes("Codex 계정 폴더 1개에 공통 설정을 연결했습니다"));
 });
 
-test("ASSUMED: Codex·Gemini 로그인의 실측 필요 값이 agent-kinds 와 docs/multi-agent.md 에 같이 있다", () => {
+test("ASSUMED: Codex·Antigravity 로그인의 실측 필요 값이 agent-kinds 와 docs/multi-agent.md 에 같이 있다", () => {
   const doc = fs.readFileSync(path.join(__dirname, "../../docs/multi-agent.md"), "utf8");
-  for (const key of ["login.codexStatus", "login.codexKeyring", "login.geminiCreds", "login.codexUrl"]) {
+  for (const key of ["login.codexStatus", "login.codexKeyring", "login.antigravityUrl", "login.codexUrl"]) {
     assert.ok(K.ASSUMED.some((a) => a.key === key), key);
     assert.ok(doc.includes(`\`${key}\``), `doc ${key}`);
   }

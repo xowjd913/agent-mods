@@ -33,7 +33,7 @@ const cli = (args, timeout = TIMEOUT) => exec("env",
 // claude-account CLI(Claude 계정 목록·전환·로그인). 같은 PATH 를 넘기고, 로그인 시작은 이 CLI 가 hc 로 백그라운드 터미널을 연다.
 const ccli = (args, timeout = TIMEOUT) => exec("env",
   [`HERDR_APP_HOME=${appHome()}`, ...(shellPath ? [`PATH=${shellPath}`] : []), "node", CAPP(), ...args], { timeout });
-// agent-account CLI(Codex 계정·Gemini 로그인). 첫 인자가 CLI 종류다.
+// agent-account CLI(Codex 계정·Antigravity 로그인). 첫 인자가 CLI 종류다.
 const acli = (kind, args, timeout = TIMEOUT) => exec("env",
   [`HERDR_APP_HOME=${appHome()}`, ...(shellPath ? [`PATH=${shellPath}`] : []), "node", AAPP(), kind, ...args], { timeout });
 const missingTool = (r) => r.code !== 0 && /Cannot find module|MODULE_NOT_FOUND/.test(r.stderr || "");
@@ -103,13 +103,13 @@ export default class Accounts extends View {
     this.clRuleInput = this.input("폴더 경로 또는 owner/repo");
     this.clRuleAcct = null; // 규칙에 쓸 계정: 계정 id 또는 "default"(기본 계정)
     this.agState("codex");
-    this.agState("gemini");
+    this.agState("antigravity");
     this.ruleInput = this.input("owner/* 또는 owner/repo");
     this.targetInput = this.input("폴더 경로 또는 owner/repo");
     if (checking()) return;
     this.load(cx);
     cx.timer.every(REFRESH_MS, (cx) => { if (!this.saving) this.load(cx); });
-    cx.timer.every(LOGIN_POLL_MS, (cx) => { this.poll(cx); this.pollClaude(cx); this.pollAgent(cx, "codex"); this.pollAgent(cx, "gemini"); });
+    cx.timer.every(LOGIN_POLL_MS, (cx) => { this.poll(cx); this.pollClaude(cx); this.pollAgent(cx, "codex"); this.pollAgent(cx, "antigravity"); });
   }
 
   input(placeholder) {
@@ -157,7 +157,7 @@ export default class Accounts extends View {
         cx.notify();
         this.loadClaude(cx);
         this.loadAgent(cx, "codex");
-        this.loadAgent(cx, "gemini");
+        this.loadAgent(cx, "antigravity");
         if (this.queued) { this.queued = false; this.load(cx); }
       }
     });
@@ -652,7 +652,7 @@ export default class Accounts extends View {
     try { cx.timer.after(50, () => { try { this.clInput.focus(); } catch {} }); } catch {}
   }
 
-  // ---- Codex 계정·Gemini 로그인(agent-account CLI). Claude 계정과 같은 모양이고, 상태는 this.ag[kind] 에 둔다 ----
+  // ---- Codex 계정·Antigravity 로그인(agent-account CLI). Claude 계정과 같은 모양이고, 상태는 this.ag[kind] 에 둔다 ----
 
   agState(kind) {
     this.ag ??= {};
@@ -660,7 +660,7 @@ export default class Accounts extends View {
       input: this.input("계정 이름(예: 회사, 개인)"), ruleInput: this.input("폴더 경로 또는 owner/repo"), ruleAcct: null });
   }
 
-  // 목록을 읽고, 로그인 여부를 모르거나 오래된 계정은 하나씩 확인한다(codex login status 는 느려서 렌더가 아니라 여기서만).
+  // 목록을 읽고, 로그인 여부를 모르거나 오래된 계정은 하나씩 확인한다(codex login status·agy login --status 는 느려서 렌더가 아니라 여기서만).
   loadAgent(cx, kind) {
     const s = this.agState(kind);
     if (s.busy || checking()) return;
@@ -674,7 +674,7 @@ export default class Accounts extends View {
         if (!d) return;
         s.list = d;
         cx.notify();
-        const stale = d.multi ? d.accounts.filter((a) => !a.status || !a.status.fresh) : [];
+        const stale = d.accounts.filter((a) => !a.status || !a.status.fresh);
         for (const a of stale) await acli(kind, ["status", ...(a.id ? ["--id", a.id] : [])], 60000);
         if (stale.length) {
           r = await acli(kind, ["list"]);
@@ -708,18 +708,18 @@ export default class Accounts extends View {
     });
   }
 
-  // 로그인 터미널(백그라운드 hc 터미널)을 앞에 띄운다. Gemini 는 그 화면 안에서 로그인하고, Codex 는 기기 코드나 오류를 볼 때 쓴다.
+  // 로그인 터미널(백그라운드 hc 터미널)을 앞에 띄운다. 기기 코드·붙여 넣을 코드·오류를 볼 때 쓴다.
   showTerminal(addr) { if (addr) { try { run("terminal.peek", { terminal: addr }); } catch {} } }
 
-  startAgentLogin(cx, kind, id, prefix = "") {
+  startAgentLogin(cx, kind, id, prefix = "", extra = []) {
     const s = this.agState(kind);
     return (async () => {
-      const r = await acli(kind, ["login", "start", ...(id ? ["--id", id] : [])]);
+      const r = await acli(kind, ["login", "start", ...(id ? ["--id", id] : []), ...extra], 60000);
       const j = parse(r.stdout);
       if (j?.ok) {
         s.login = j.login;
-        if (kind === "gemini") this.showTerminal(j.login?.terminal);
-        this.note = { text: `${prefix} ${kind === "gemini" ? "열린 터미널에서 Google 로그인을 끝내세요." : "로그인 주소를 기다리는 중입니다."}`.trim(), bad: false };
+        const browser = kind === "antigravity" && !extra.includes("--device");
+        this.note = { text: `${prefix} ${browser ? "열린 브라우저에서 Google 로그인을 끝내세요." : "로그인 주소를 기다리는 중입니다."}`.trim(), bad: false };
       } else this.note = { text: `${prefix} ${j?.message ?? "로그인을 시작하지 못했습니다."} 로그인 단추로 다시 시도하세요.`.trim(), bad: true };
       cx.notify();
     })();
@@ -870,11 +870,14 @@ export default class Accounts extends View {
     const l = s.login;
     const mac = window()?.platform === "macos";
     const card = v_flex().mx(8).my(4).p(8).gap(6).rounded(8).border(1).border_color(t.accent).bg(t.background)
-      .child(div().text_size(12.5).font_semibold().text_color(t.foreground).child(kind === "gemini" ? "Gemini 로그인 중" : `${l.label ?? "Codex"} 계정 로그인 중`));
-    if (kind === "gemini") card.child(div().text_size(11.5).text_color(t.muted).child("열린 Gemini 터미널에서 로그인 방법(Google 로그인 또는 API 키)을 고르고 끝내세요. 로그인이 보이면 여기가 저절로 끝나고 그 터미널을 닫습니다."));
+      .child(div().text_size(12.5).font_semibold().text_color(t.foreground).child(kind === "antigravity" ? "Antigravity 로그인 중" : `${l.label ?? "Codex"} 계정 로그인 중`));
+    const ag = kind === "antigravity";
+    if (ag && !l.device) card.child(div().text_size(11.5).text_color(t.muted).child("열린 브라우저에서 쓸 Google 계정으로 로그인하세요. 끝나면 여기가 저절로 닫힙니다. 브라우저가 안 열렸으면 그만두고 '코드로 로그인'을 쓰세요."));
     else if (!l.url) card.child(div().text_size(11.5).text_color(t.dim).child("로그인 주소를 기다리는 중입니다…"));
     else {
-      card.child(div().text_size(11.5).text_color(t.muted).child(`1. 주소 복사를 누릅니다. 2. 시크릿 창(${mac ? "Cmd+Shift+N" : "Ctrl+Shift+N"})에 붙여 넣고, 더할 ChatGPT 계정으로 로그인합니다. 3. 승인하면 여기가 저절로 끝납니다.`))
+      card.child(div().text_size(11.5).text_color(t.muted).child(ag
+        ? "1. 주소 복사를 누르고 브라우저에 붙여 넣어 Google 계정으로 로그인합니다. 2. 브라우저가 보여 주는 코드를 복사합니다. 3. 터미널 보기를 눌러 그 코드를 붙여 넣고 Enter를 누르면 여기가 저절로 끝납니다."
+        : `1. 주소 복사를 누릅니다. 2. 시크릿 창(${mac ? "Cmd+Shift+N" : "Ctrl+Shift+N"})에 붙여 넣고, 더할 ChatGPT 계정으로 로그인합니다. 3. 승인하면 여기가 저절로 끝납니다.`))
         .child(div().text_size(11).text_color(t.dim).max_h(48).overflow_hidden().child(l.url))
         .when(Boolean(l.device && l.screen), (e) => e.child(div().text_size(11).text_color(t.muted).max_h(96).overflow_hidden().child(l.screen)))
         .child(this.button(t, `${kind}-login-copy`, "주소 복사", (cx) => { copyText(l.url); this.note = { text: "주소를 복사했습니다. 시크릿 창에 붙여 넣으세요.", bad: false }; cx.notify(); }, { primary: true }));
@@ -910,21 +913,47 @@ export default class Accounts extends View {
     return out;
   }
 
-  geminiBlock(t) {
-    const s = this.agState("gemini");
+  // Antigravity 는 로그인을 컴퓨터에 하나만 둔다(OS 키체인): 계정 바꾸기 = 로그아웃 후 로그인. 둘 다 열린 세션에도 닿으니 한 번 묻는다.
+  antigravityConfirmCard(t) {
+    const s = this.agState("antigravity");
+    const c = s.confirm;
+    const sw = c.kind === "switch";
+    return v_flex().mx(8).my(4).p(8).gap(4).rounded(8).border(1).border_color(t.accent).bg(t.background)
+      .child(div().text_size(12.5).font_semibold().text_color(t.foreground).child(sw ? "다른 Google 계정으로 바꿀까요?" : "Antigravity에서 로그아웃할까요?"))
+      .child(div().text_size(11).text_color(t.muted).child(sw
+        ? "지금 계정에서 로그아웃(agy logout)한 뒤 로그인을 시작합니다. 로그인은 이 컴퓨터에 하나뿐이라 이미 열린 Antigravity 세션도 새 계정을 쓰고, 로그인을 끝낼 때까지 요청이 실패합니다."
+        : "agy logout 으로 이 컴퓨터의 Antigravity 로그인을 지웁니다. 열린 Antigravity 세션도 다시 로그인할 때까지 요청이 실패합니다."))
+      .child(h_flex().pt(4).gap(6)
+        .child(this.button(t, "ag-confirm-go", sw ? "바꾸기" : "로그아웃", (cx) => {
+          s.confirm = null;
+          if (sw) this.startAgentLogin(cx, "antigravity", null, "로그아웃했습니다.", ["--switch"]);
+          else this.agentRun(cx, "antigravity", ["logout"], { ok: "Antigravity에서 로그아웃했습니다." });
+        }, { primary: true }))
+        .child(this.button(t, "ag-confirm-no", "취소", (cx) => { s.confirm = null; cx.notify(); })));
+  }
+
+  antigravityBlock(t) {
+    const s = this.agState("antigravity");
     const out = [];
     const a = s.list?.accounts?.[0] ?? null;
-    out.push(this.heading(t, "Gemini", false, "Gemini CLI는 계정을 하나만 씁니다. GEMINI_API_KEY가 있거나 Google 로그인이 저장돼 있으면 로그인된 것으로 봅니다."));
+    out.push(this.heading(t, "Antigravity", false, "Antigravity CLI(agy)의 Google 로그인입니다. agy login --status 로 확인하고, 로그인·로그아웃·계정 바꾸기는 agy login / agy logout 을 부릅니다."));
     if (s.missing) { out.push(div().px(8).text_size(11.5).text_color(t.idle ?? t.dim).child(MISSING_HINT.replace("gh-account.cjs", "agent-account.cjs"))); return out; }
     if (!a) { out.push(div().px(8).text_size(11.5).text_color(t.dim).child("불러오는 중…")); return out; }
-    if (s.login) out.push(this.agentLoginCard(t, "gemini"));
+    if (s.confirm) out.push(this.antigravityConfirmCard(t));
+    if (s.login) out.push(this.agentLoginCard(t, "antigravity"));
     const st = this.agentState(a);
-    out.push(h_flex().flex_none().px(8).py(4).gap(8).items_center()
+    const busy = Boolean(s.login) || isWin();
+    const on = a.status?.loggedIn === true;
+    out.push(h_flex().flex_none().px(8).py(4).gap(6).items_center()
       .child(div().flex_1().min_w(0).truncate().text_size(12.5).text_color(t.foreground).child(a.label))
       .child(div().flex_none().text_size(11).text_color(st.color(t)).child(st.text))
-      .when(a.status?.loggedIn !== true, (e) => e.child(this.button(t, "gm-login", "로그인", (cx) => { this.startAgentLogin(cx, "gemini", null); }, { disabled: Boolean(s.login) || isWin() }))));
-    if (s.list.note) out.push(div().px(8).text_size(11).text_color(t.dim).child(s.list.note));
-    if (s.list.logoutHint) out.push(div().px(8).pb(10).text_size(11).text_color(t.dim).child(s.list.logoutHint));
+      .when(!on, (e) => e
+        .child(this.button(t, "ag-login", "로그인", (cx) => { this.startAgentLogin(cx, "antigravity", null); }, { disabled: busy }))
+        .child(this.button(t, "ag-login-code", "코드로 로그인", (cx) => { this.startAgentLogin(cx, "antigravity", null, "", ["--device"]); }, { disabled: busy })))
+      .when(on, (e) => e
+        .child(this.button(t, "ag-switch", "다른 계정으로", (cx) => { s.confirm = { kind: "switch" }; cx.notify(); }, { disabled: busy }))
+        .child(this.button(t, "ag-logout", "로그아웃", (cx) => { s.confirm = { kind: "logout" }; cx.notify(); }, { disabled: busy }))));
+    if (s.list.note) out.push(div().px(8).pb(10).text_size(11).text_color(t.dim).child(s.list.note));
     return out;
   }
 
@@ -1146,7 +1175,7 @@ export default class Accounts extends View {
           .child(this.button(t, "rule-add", "추가", (cx) => this.addRule(cx), { primary: true })));
       }
     }
-    body.push(...this.claudeBlock(t), ...this.codexBlock(t), ...this.geminiBlock(t));
+    body.push(...this.claudeBlock(t), ...this.codexBlock(t), ...this.antigravityBlock(t));
     return v_flex().size_full().min_h(0).bg(t.chrome).text_size(13)
       .child(h_flex().h(38).px(14).flex_none().items_center().justify_between()
         .child(h_flex().gap(6).items_center()

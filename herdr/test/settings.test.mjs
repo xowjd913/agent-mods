@@ -990,21 +990,21 @@ test("에이전트 CLI 칸: 두 줄(코디네이터·스레드)을 그리고, �
   assert.ok(h.texts.some((x) => /^Codex: .*원격 조작\(Remote Control\).*없음$/.test(x)), "Codex에 없는 기능 한 줄");
 });
 
-test("에이전트 CLI 칸: Gemini는 노력 드롭다운이 없고, 도우미를 못 돌리면 까닭을 보인다", async () => {
+test("에이전트 CLI 칸: Antigravity는 모델·노력 드롭다운이 있고, 도우미를 못 돌리면 까닭을 보인다", async () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "agentcli-ui-"));
-  CLI.write(dir, { coordinator: { program: "gemini" } });
+  CLI.write(dir, { coordinator: { program: "antigravity" } });
   const { h, v, c } = make("agentcli", {}, { execResult: cliExec(dir, []) });
   await settle();
   h.clicks = {};
   v.render(c);
   assert.ok(Object.keys(h.clicks).some((k) => k.startsWith("cli-coordinator-model-i")));
-  assert.ok(!Object.keys(h.clicks).some((k) => k.startsWith("cli-coordinator-effort-i")), "Gemini: 노력 없음");
+  assert.ok(Object.keys(h.clicks).some((k) => k.startsWith("cli-coordinator-effort-i")), "Antigravity: 노력 low·medium·high");
   for (const f of ["model", "effort", "perm"]) assert.ok(!Object.keys(h.clicks).some((k) => k.startsWith(`cli-worker-${f}-i`)), `Claude 워커: ${f} 숨김`);
   assert.ok(Object.keys(h.clicks).some((k) => k.startsWith("cli-worker-program-i")), "Claude 워커: 프로그램은 고를 수 있음");
   h.texts.length = 0;
   v.render(c);
   assert.ok(h.texts.includes("Claude 워커는 에이전트 템플릿 값을 씀"));
-  CLI.write(dir, { coordinator: { program: "gemini" }, worker: { program: "codex" } });
+  CLI.write(dir, { coordinator: { program: "antigravity" }, worker: { program: "codex" } });
   v.cli = null; v.loadCli(c);
   await settle();
   h.clicks = {}; h.texts.length = 0;

@@ -31,22 +31,24 @@ test("set: 고친 키만 바꾸고 0600으로 쓰며, 프로그램을 바꾸면 
   r = C.write(dir, { coordinator: { program: "codex" } });
   assert.deepEqual(r.store.coordinator, { program: "codex", model: "", effort: "", perm: "" });
   assert.deepEqual(r.effective.coordinator, { program: "codex", model: "", effort: "medium", perm: "" });
-  r = C.write(dir, { worker: { program: "gemini", model: "flash" } });
+  r = C.write(dir, { worker: { program: "antigravity", model: "Gemini 3.7 Flash (Low)", effort: "low" } });
   assert.equal(r.store.coordinator.program, "codex", "the other role is kept");
-  assert.deepEqual(r.effective.worker, { program: "gemini", model: "flash", effort: "", perm: "" });
+  assert.deepEqual(r.effective.worker, { program: "antigravity", model: "Gemini 3.7 Flash (Low)", effort: "low", perm: "" });
   if (!WIN) assert.equal(fs.statSync(path.join(dir, C.FILE)).mode & 0o777, 0o600);
   assert.deepEqual(fs.readdirSync(dir), [C.FILE], "no tmp file left");
 });
 
 test("set: 그 CLI에 없는 값은 거절하고 파일은 그대로", () => {
   const dir = tmp();
-  C.write(dir, { worker: { program: "gemini" } });
+  C.write(dir, { worker: { program: "antigravity" } });
   const before = fs.readFileSync(path.join(dir, C.FILE), "utf8");
   for (const [patch, re] of [
-    [{ worker: { effort: "high" } }, /Gemini에는 노력/],
+    [{ worker: { effort: "max" } }, /노력\(effort\)은 low, medium, high/],
+    [{ worker: { perm: "yolo" } }, /accept-edits/],
     [{ worker: { perm: "acceptEdits" } }, /권한\(perm\)/],
     [{ worker: { program: "llama" } }, /프로그램\(program\)/],
-    [{ worker: { model: "a b" } }, /모델\(model\)/],
+    [{ worker: { model: "a;b" } }, /모델\(model\)/],
+    [{ worker: { model: "(x)" } }, /모델\(model\)/],
     [{ coordinator: { program: "codex", effort: "max" } }, /코디네이터: 노력/],
     [{ worker: "x" }, /올바르지/],
   ]) assert.match(C.write(dir, patch).error, re, JSON.stringify(patch));
@@ -91,13 +93,16 @@ test("kinds: 세 CLI와 추정 값 목록, Codex 모델은 예약 모드의 캐�
   const prev = process.env.SCHEDULES_CODEX_CACHE;
   process.env.SCHEDULES_CODEX_CACHE = cache;
   try {
-    const k = C.kinds();
-    assert.deepEqual(k.kinds.map((x) => x.id), ["claude", "codex", "gemini"]);
+    const k = C.kinds(() => ["Gemini 3.7 Flash (Low)", "Claude Sonnet 4.6"]);
+    assert.deepEqual(k.kinds.map((x) => x.id), ["claude", "codex", "antigravity"]);
     const codex = k.kinds.find((x) => x.id === "codex");
     assert.deepEqual(codex.models, ["gpt-5.5"]);
     assert.equal(codex.modelNames["gpt-5.5"], "GPT-5.5");
     assert.ok(k.assumed.length > 0);
-    assert.deepEqual(k.kinds.find((x) => x.id === "gemini").efforts, []);
+    const agy = k.kinds.find((x) => x.id === "antigravity");
+    assert.deepEqual(agy.efforts, ["low", "medium", "high"]);
+    assert.deepEqual(agy.models, ["Gemini 3.7 Flash (Low)", "Claude Sonnet 4.6"], "agy models 로 채운다");
+    assert.deepEqual(C.kinds(() => []).kinds.find((x) => x.id === "antigravity").models, [], "agy 가 없으면 빈 목록");
   } finally { if (prev === undefined) delete process.env.SCHEDULES_CODEX_CACHE; else process.env.SCHEDULES_CODEX_CACHE = prev; }
 });
 

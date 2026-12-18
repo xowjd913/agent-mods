@@ -4,7 +4,7 @@
 
 export const WEEKDAYS = ["일", "월", "화", "수", "목", "금", "토"]; // schedules.cjs WEEKDAY_KO: 0 is Sunday
 export const PRESETS = [["hourly", "매시간"], ["daily", "매일"], ["weekdays", "평일"], ["weekly", "매주"]];
-export const PROGRAMS = ["claude", "codex", "gemini"]; // herdr/agent-kinds/agent-kinds.cjs IDS (the phone cannot require it)
+export const PROGRAMS = ["claude", "codex", "antigravity"]; // herdr/agent-kinds/agent-kinds.cjs IDS (the phone cannot require it)
 export const NAME_MAX = 60, PROMPT_MAX = 8000; // the bridge's SCHED_NAME_MAX / SCHED_PROMPT_MAX
 const SID_RE = /^[0-9a-f]{8}$/, TIME_RE = /^([01]\d|2[0-3]):[0-5]\d$/, CTRL_RE = /[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f]/;
 const str = (v, n) => (typeof v === "string" ? v : "").slice(0, n);
