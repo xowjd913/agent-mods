@@ -75,10 +75,10 @@ test("phone: the bridge answers {t:\"threads\"} and the app waits for it, lists 
   assert.match(APP, /go\(\{ type: "lead", name: r\.kind === "lead"/);
 });
 
-test("phone: the thread list draws a 유휴 section (count in its header, folded by default) from the bridge's idle rows", () => {
+test("phone: the thread list draws a 유휴 section (count in its header, folded by default while a thread is in progress, #471) from the bridge's idle rows", () => {
   assert.match(APP, /`유휴 · \$\{idle\.length\}`/);
-  assert.match(APP, /thIdle \? idle\.map/);
-  assert.match(APP, /let thr = null, thDone = false, thIdle = false/);
+  assert.match(APP, /fold\.idle \? idle\.map/);
+  assert.match(APP, /let thr = null, thDone = null, thIdle = null/);
 });
 
 test("phone thread list: a team member working or an error line keeps the thread 진행 중 like the desk; a big channel's answer fits one relay frame", () => asCoordinator(() => {

@@ -31,7 +31,18 @@ export function poCtx(body) {
   const s = String(body ?? ""), m = s.match(PO_CTX_RE);
   return m ? { quote: m[1], text: s.slice(m[0].length) } : null;
 }
+// #471 the desk's unwrapTags (inbox.cjs): the <hc ...> / <pasted_content ...> wrapper (also <\pasted_content ...>) around a hook-recorded line.
+const WRAP_OPEN = /^[ \t]*<[\\/]{0,2}(?:hc|pasted_content)\b[^<>\n]*>[ \t]*/gim;
+const WRAP_CLOSE = /(?<![ \t])[ \t]*<\\?\/(?:hc|pasted_content)\b[^<>\n]*>[ \t]*$/gim;
+export function unwrapTags(text) {
+  const t = String(text ?? "");
+  if (!t.includes("<")) return t;
+  return t.replace(/\r\n?/g, "\n").replace(WRAP_OPEN, "").replace(WRAP_CLOSE, "").replace(/\n{3,}/g, "\n\n").trim();
+}
 export const stripPoCtx = (body) => poCtx(body)?.text ?? String(body ?? "");
+export const ATTACH_RE = /^\[(image|file): (.+?) — open it with the Read tool\]$/;
+// the words of a line without its attachment lines (and #324 without a thread reply's context line)
+export const stripAttach = (t) => stripPoCtx(t).split("\n").filter((l) => !ATTACH_RE.test(l.trim())).join("\n").trim();
 // #368 the desk's answer line as it reaches the hub terminal (inbox.cjs answerLine): `Panel answer (verify) for lead-x: "확인 완료". Target: <link>`, the
 // template coming from the bridge (meta.answerLine; this default is the bridge's own). Read it back with the same template. A `{… {link} …}` group of the
 // template is optional. Only the first line is the wrapper; the lines after it (attachment lines) stay with the text.
@@ -810,6 +821,8 @@ export function threadSearch(rows, q) {
 // The desk's resolved rows (inbox.cjs threadDoneShown): the newest THREAD_DONE_MAX until "더 보기", a search word shows every match.
 export const THREAD_DONE_MAX = 20;
 export const threadDoneShown = (done, more = false, q = "") => (more || String(q ?? "").trim() ? done : done.slice(0, THREAD_DONE_MAX));
+// #471 the 유휴 and 해결됨 folds: what the person chose (true/false), else open when no thread is in progress, so the list does not look empty.
+export const threadFolds = (openN, idle = null, done = null) => ({ idle: idle ?? openN === 0, done: done ?? openN === 0 });
 // The thread button's text, like the desk's channel header: the open count after it when there is one.
 export const threadsBtnText = (open) => `🧵 스레드${open > 0 ? ` ${open}` : ""}`;
 // The desk's split (#219): leaders that wait on the person or are live (`live(L)`) stay first; the others with a last line are finished, newest
