@@ -4405,6 +4405,10 @@ function usageResetText(ms, now) {
   const left = usageLeft(ms, now);
   return left ? `${left} 후 재설정 · ${usageClock(ms, now)}` : "";
 }
+// A folded card's one line: "세션 3% · 주간 54%" (at most 3 rows), else `empty`.
+function usageFoldText(rows, empty = "") {
+  return Array.isArray(rows) && rows.length ? rows.slice(0, 3).map((r) => `${r.name} ${r.percent}%`).join(" · ") : empty;
+}
 // "US$49.98 / US$50.00" (the limit part only when known).
 function usageMoney(x) {
   const f = (n) => `US$${n.toFixed(2)}`;
@@ -5135,6 +5139,7 @@ export default class Inbox extends View {
       if (!this.usageP) return;
       this.usageP.cards = cards;
       this.usageP.on = on;
+      if (this.usageP.open === undefined) this.usageP.open = cards[0]?.key ?? null;
       try { cx.notify(); } catch {}
       // Codex accounts (their session files) and Antigravity (`agy usage --json`, only with the detail on): usage-status/agent-usage.cjs, one JSON line.
       try {
@@ -5176,12 +5181,26 @@ export default class Inbox extends View {
       .child(div().h(5).w_full().rounded(3).bg(t.border).child(div().h(5).rounded(3).bg(color).w(`${w}%`)))
       .when(Boolean(sub), (el) => el.child(div().text_size(fz(10.5)).text_color(t.dim).child(sub)));
   }
+  // The cards fold: one is open at a time (the first Claude card when the panel opens), the others are one row with their numbers, so the panel fits
+  // without scrolling (a scroll list inside this overlay never scrolled). A click on a card's head opens it, or folds the open one.
+  usageHead(t, key, head, summary) {
+    const p = this.usageP, open = p?.open === key;
+    const row = h_flex().id(`usage-head-${key}`).gap(8).items_center().cursor_pointer().on_mouse_down("left", stop)
+      .on_click((_e, c) => { if (this.usageP) { this.usageP.open = open ? null : key; c.notify(); } })
+      .child(div().flex_none().w(fz(10)).text_size(fz(10)).text_color(t.dim).child(open ? "▾" : "▸"))
+      .child(head.flex_1().min_w(0));
+    if (open) return { open, el: row };
+    return { open, el: v_flex().id(`usage-card-${key}`).flex_none().px(14).py(10).gap(4).rounded(10).border(1).border_color(t.border).bg(t.background).child(row)
+      .when(Boolean(summary), (x) => x.child(div().pl(fz(18)).truncate().text_size(fz(11)).text_color(t.dim).child(summary))) };
+  }
   usageCard(t, card, now) {
     const d = card.d, p = this.usageP;
     const head = h_flex().gap(8).items_center()
       .child(div().text_size(fz(13)).font_semibold().text_color(t.foreground).child(card.label ? `Claude · ${card.label}` : "Claude"))
       .when(Boolean(d?.plan), (el) => el.child(div().flex_none().px(7).h(fz(18)).rounded(9).flex().items_center().bg(t.raised).border(1).border_color(t.border).text_size(fz(10.5)).text_color(t.muted).child(d.plan)));
-    let body = v_flex().id(`usage-card-${card.key}`).flex_none().p(14).gap(12).rounded(10).border(1).border_color(t.border).bg(t.background).child(head);
+    const h = this.usageHead(t, card.key, head, usageFoldText(d?.rows, !d ? "사용률 파일 없음" : "사용률 없음"));
+    if (!h.open) return h.el;
+    let body = v_flex().id(`usage-card-${card.key}`).flex_none().p(14).gap(12).rounded(10).border(1).border_color(t.border).bg(t.background).child(h.el);
     if (!d) return body.child(div().text_size(fz(11.5)).text_color(t.dim).child("사용률 파일이 없습니다. 상태 줄 기록기(install --statusline)를 켜고 Claude Code를 한 번 쓰면 생깁니다."));
     const bar = (r, i, k) => {
       const warn = r.percent >= USAGE_WARN;
@@ -5212,7 +5231,9 @@ export default class Inbox extends View {
       .when(Boolean(cd.plan), (el) => el.child(div().flex_none().px(7).h(fz(18)).rounded(9).flex().items_center().bg(t.raised).border(1).border_color(t.border).text_size(fz(10.5)).text_color(t.muted).child(cd.plan)))
       .when(cd.loggedIn === true && !cd.rows?.length, (el) => el.child(div().flex_none().text_size(fz(10.5)).text_color(t.dim).child("로그인됨")))
       .when(Boolean(cd.selected), (el) => el.child(div().flex_none().text_size(fz(10.5)).text_color(t.dim).child("새 세션에 사용")));
-    let body = v_flex().id(`usage-card-${cd.key}`).flex_none().p(14).gap(12).rounded(10).border(1).border_color(t.border).bg(t.background).child(head);
+    const h = this.usageHead(t, cd.key, head, usageFoldText(cd.rows, cd.note || (cd.loggedIn === true ? "로그인됨" : "")));
+    if (!h.open) return h.el;
+    let body = v_flex().id(`usage-card-${cd.key}`).flex_none().p(14).gap(12).rounded(10).border(1).border_color(t.border).bg(t.background).child(h.el);
     body = (Array.isArray(cd.rows) ? cd.rows : []).reduce((el, r, i) => {
       const warn = r.percent >= USAGE_WARN;
       return el.child(this.usageBar(t, `usage-a-${cd.key}-${i}`, r.name, `${r.percent}% 사용됨`, r.percent, r.reset ? "그 뒤로 창이 재설정됐습니다" : usageResetText(r.resetsAt, now), warn ? t.blocked : t.working));
@@ -5239,8 +5260,7 @@ export default class Inbox extends View {
           : "Claude 모델별·추가 사용량·플랜과 Antigravity 한도는 상세 조회를 켜면 보입니다(Claude Code 로그인 토큰으로 Anthropic 사용량 API, agy usage를 5분마다 읽음)."))
         .when(p.on !== null, (el) => el.child(this.button(t, "usage-detail-toggle", p.busy ? "바꾸는 중…" : p.on ? "끄기" : "켜기", (c) => this.setUsageDetail(!p.on, c), { primary: !p.on }))))
       .when(Boolean(p.note), (el) => el.child(div().flex_none().text_size(fz(11)).text_color(t.blocked).child(p.note)));
-    // The wheel stops at the panel: the chat list behind it is hit as well (the layer does not block it) and scrolled with every turn.
-    return h_flex().id("usage-panel-layer").on_scroll_wheel((_e, c) => { try { c.stop_propagation(); } catch {} }).absolute().top(0).left(0).right(0).bottom(0).items_center().justify_center().p(14).bg(t.chrome + "99")
+    return h_flex().id("usage-panel-layer").absolute().top(0).left(0).right(0).bottom(0).items_center().justify_center().p(14).bg(t.chrome + "99")
       .on_mouse_down("left", (_e, c) => { c.stop_propagation(); close(c); }).child(card);
   }
 
