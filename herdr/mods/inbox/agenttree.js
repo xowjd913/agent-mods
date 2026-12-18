@@ -17,6 +17,29 @@ export function agStatus(status, paneless = false) {
   return AG_STATUS.includes(s) ? s : "idle";
 }
 
+// The AI behind a terminal: "claude" | "codex" | "antigravity", or "" when it is none of them (hc's agent value, the program name, the foreground program).
+// Same names as agent-kinds.cjs (hcAgents / binRe); a .js mod cannot require that .cjs.
+export const AG_KIND_FULL = { claude: "Claude", codex: "Codex", antigravity: "Antigravity" };
+export const AG_KIND_LABEL = { claude: "Claude", codex: "Codex", antigravity: "Agy" };
+const KIND_RES = [["claude", /^(claude(-code)?)(\.exe|\.js)?$/i], ["codex", /^codex(-cli)?(\.exe|\.js)?$/i], ["antigravity", /^(agy|antigravity)(-cli)?(\.exe|\.js)?$/i]];
+const kindOfName = (n) => { const b = str(n).split(/[\\/]/).pop(); for (const [id, re] of KIND_RES) if (re.test(b)) return id; return ""; };
+export function agKind(t) {
+  const f = t?.foreground ?? {};
+  const argv = Array.isArray(f.argv) ? f.argv.map(String) : [];
+  for (const n of [t?.agent, t?.program?.name, f.name, argv[0], /^(node|bun|deno)(\.exe)?$/i.test(str(argv[0]).split(/[\\/]/).pop()) ? argv.slice(1).find((a) => !a.startsWith("-")) : ""]) {
+    const k = kindOfName(n);
+    if (k) return k;
+  }
+  return "";
+}
+// The badge text of a row: "Claude Opus 5.5" / "Codex gpt-5.5" / "Agy"; the model badge's effort ("Opus 5.5 · medium") is dropped. "" without a kind.
+export function agBadge(kind, model) {
+  const label = AG_KIND_LABEL[kind];
+  if (!label) return "";
+  const m = str(model).split(" · ")[0].trim();
+  return m ? `${label} ${m}` : label;
+}
+
 // A short age: "<1m", "5m", "3h", "2d"; "" for an unknown age.
 export function agAge(ms) {
   if (typeof ms !== "number" || !Number.isFinite(ms) || ms < 0) return "";
@@ -61,7 +84,7 @@ export function hubChannelName(channels, po, channelId) {
 //   terms:  terminals() records; spaces: spaces() records.
 //   o.agents: agents() records (pane-backed agents: their space and `since`); o.panes: panes() (which terminals have a pane);
 //   o.stamps: agStamps() map (the age of a terminal without `since`); o.now: epoch ms;
-//   o.isAgent(t) / o.isHub(t) / o.label(t) / o.acct(t): the caller's agent test, hub (PO) test, row label and account tag.
+//   o.kind(t) / o.model(t): the AI kind (agKind) and model badge of a terminal; o.isAgent(t) / o.isHub(t) / o.label(t) / o.acct(t): the caller's agent test, hub (PO) test, row label and account tag.
 //   o.hubName(t): the channel name a hub row gets after its label ("코디네이터 · 이름"); without one the space name; hubs with the same label are numbered.
 // Row: { address, label, depth, lead, status, acct, age, space, spaceName, paneless }. paneless is null when panes() is unknown.
 export function agentRows(terms, spaces, o = {}) {
@@ -69,6 +92,8 @@ export function agentRows(terms, spaces, o = {}) {
   const now = typeof o.now === "number" ? o.now : Date.now();
   const isAgent = typeof o.isAgent === "function" ? o.isAgent : agentLike;
   const labelFn = typeof o.label === "function" ? o.label : defaultLabel;
+  const kindFn = typeof o.kind === "function" ? o.kind : () => "";
+  const modelFn = typeof o.model === "function" ? o.model : () => "";
   const acctFn = typeof o.acct === "function" ? o.acct : () => "";
   const isHub = typeof o.isHub === "function" ? o.isHub : (t) => str(t?.labels?.role).toLowerCase() === "po";
   const sp = (Array.isArray(spaces) ? spaces : []).filter((s) => s && str(s.id) && !s.machine);
@@ -127,7 +152,11 @@ export function agentRows(terms, spaces, o = {}) {
     let label = "", acct = "";
     try { label = str(labelFn(t)); } catch {}
     try { acct = str(acctFn(t)); } catch {}
-    return { address: a, label: label || a, depth, lead, status: agStatus(t.status, paneless === true), acct, age: ageOf(a), space, spaceName: spaceName.get(space) ?? "", paneless };
+    let kind = "";
+    try { kind = str(kindFn(t)); } catch {}
+    let model = "";
+    try { model = str(modelFn(t)); } catch {}
+    return { address: a, label: label || a, depth, lead, kind, model, status: agStatus(t.status, paneless === true), acct, age: ageOf(a), space, spaceName: spaceName.get(space) ?? "", paneless };
   };
   // A root's tree, depth-first; a child sits in its root's space (a paneless "seat" has none of its own).
   const walk = (t, depth, lead, space, out, seen) => {
@@ -184,7 +213,7 @@ function withSubs(rows, subs, now) {
     list.forEach((x, i) => {
       if (!x || !str(x.id)) return;
       const started = Number(x.started) || 0;
-      out.push({ address: `${r.address}#sub:${str(x.id)}`, parent: r.address, sub: true, label: str(x.label) || "서브에이전트", depth: r.depth + 1, lead: `${base}${i === list.length - 1 ? "└" : "├"}`, status: "working", acct: "", age: started ? Math.max(0, now - started) : null, space: r.space, spaceName: r.spaceName, paneless: false });
+      out.push({ address: `${r.address}#sub:${str(x.id)}`, parent: r.address, sub: true, label: str(x.label) || "서브에이전트", depth: r.depth + 1, kind: r.kind, model: "", lead: `${base}${i === list.length - 1 ? "└" : "├"}`, status: "working", acct: "", age: started ? Math.max(0, now - started) : null, space: r.space, spaceName: r.spaceName, paneless: false });
     });
   }
   return out;

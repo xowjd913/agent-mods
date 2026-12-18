@@ -2,7 +2,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import fs from "node:fs";
-import { agentRows, hubChannelName, agentGroups, agentSplit, agStatus, agAge, agStamps, AG_STATUS_LABEL } from "../mods/inbox/agenttree.js";
+import { agentRows, hubChannelName, agentGroups, agentSplit, agStatus, agAge, agStamps, AG_STATUS_LABEL, agKind, agBadge } from "../mods/inbox/agenttree.js";
 
 const SP = [
   { id: "s2", index: 2, name: "beta", machine: null, tabs: [{ id: "tb2" }] },
@@ -171,4 +171,17 @@ test("hubChannelName: 이름 없이 옮겨진 채널(이름이 id나 po와 같�
   assert.equal(hubChannelName(null, "ch-aaa", "ch-aaa"), "");
   const rows = agentRows([T({ address: "h", labels: { role: "po", "herdr.space": "s1" } })], SP, { now: NOW, isHub: () => true, label: () => "코디네이터", hubName: () => hubChannelName(channels, "ch-bbb", "") });
   assert.equal(rows[0].label, "코디네이터 · alpha");
+});
+
+test("AI kind badge: agKind reads hc's agent value, the program name and the foreground argv; agBadge joins the label and the model without its effort; rows and subagent rows carry the kind", () => {
+  assert.equal(agKind({ agent: "claude-code" }), "claude");
+  assert.equal(agKind({ program: { name: "codex" } }), "codex");
+  assert.equal(agKind({ foreground: { argv: ["node", "--x", "/opt/bin/agy"] } }), "antigravity");
+  assert.equal(agKind({ foreground: { argv: ["vim", "claude"] } }), "");
+  assert.equal(agBadge("claude", "Opus 5.5 · medium"), "Claude Opus 5.5");
+  assert.equal(agBadge("antigravity", ""), "Agy");
+  assert.equal(agBadge("", "x"), "");
+  const terms = [{ address: "t1", name: "w-a", status: "working", state: "live", labels: { "herdr.space": "s1" }, agent: "codex", program: { agent: true } }];
+  const rows = agentRows(terms, [{ id: "s1", name: "S", index: 0 }], { kind: agKind, model: () => "gpt-5.5", subs: () => [{ id: "a", label: "sub", started: 1 }] });
+  assert.deepEqual(rows.map((r) => [r.kind, r.model]), [["codex", "gpt-5.5"], ["codex", ""]]);
 });
