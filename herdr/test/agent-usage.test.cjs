@@ -79,5 +79,15 @@ test("인박스 패널 배선: 패널이 agent-usage.cjs를 읽고 Codex·Antigr
   assert.match(MAIN, /id\("usage-cards"\)[^\n]*overflow_y_scrollbar\(\)\.when\(Boolean\(this\.usageScroll\), \(el\) => el\.track_scroll\(this\.usageScroll\)\)/, "the card list keeps its scroll across redraws");
   assert.match(MAIN, /this\.usageScroll = ScrollHandle\.new\(\)/);
   assert.match(MAIN, /id\("usage-cards"\)\.flex_1\(\)\.min_h\(0\)\.max_h\(fz\(USAGE_CARDS_MAX_H\)\)/, "the list has a height of its own, so its content can be taller than it");
-  assert.match(MAIN, /id\("usage-panel-layer"\)\.on_scroll_wheel\(\(_e, c\) => \{ try \{ c\.stop_propagation\(\); \} catch \{\} \}\)/, "the chat list behind does not scroll");
+  assert.doesNotMatch(MAIN, /id\("usage-panel-layer"\)\.on_scroll_wheel/, "the panel does not swallow the wheel (it stopped the chat behind from scrolling too)");
+  assert.match(MAIN, /if \(this\.usageP\.open === undefined\) this\.usageP\.open = cards\[0\]\?\.key \?\? null;/, "the first Claude card opens, the others fold");
+  assert.match(MAIN, /const h = this\.usageHead\(t, card\.key, head, /);
+  assert.match(MAIN, /const h = this\.usageHead\(t, cd\.key, head, /);
+});
+
+test("인박스 패널: 접힌 카드 한 줄 요약", () => {
+  const I = require("../mods/inbox/inbox.cjs");
+  assert.equal(I.usageFoldText([{ name: "세션", percent: 3 }, { name: "주간", percent: 54 }]), "세션 3% · 주간 54%");
+  assert.equal(I.usageFoldText([], "로그인됨"), "로그인됨");
+  assert.equal(I.usageFoldText(undefined), "");
 });
