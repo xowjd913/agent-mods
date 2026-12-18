@@ -80,7 +80,11 @@ test("bridge: {t:\"agents\"} reads and saves agent-cli.json and drives the accou
   const cs = await bridge.agentsAnswer({ op: "set", patch: { channel: "ch-a1", coordinator: null, worker: { program: "codex" } } }, { run, hc }); // one channel's own roles; null = back to the default
   assert.equal(cs.ok, true);
   assert.deepEqual(JSON.parse(calls.at(-1)[1]), { channel: "ch-a1", coordinator: null, worker: { program: "codex" } });
-  for (const p of [{ coordinator: null }, { channel: "../x", worker: { program: "codex" } }, { channel: "ch-a1" }, { channel: 3, worker: {} }])
+  await bridge.agentsAnswer({ op: "set", patch: { reviewer: { program: "antigravity", effort: "high" } } }, { run, hc }); // the reviewer passes like the worker
+  assert.deepEqual(JSON.parse(calls.at(-1)[1]), { reviewer: { program: "antigravity", effort: "high" } });
+  await bridge.agentsAnswer({ op: "set", patch: { channel: "ch-a1", reviewer: null } }, { run, hc });
+  assert.deepEqual(JSON.parse(calls.at(-1)[1]), { channel: "ch-a1", reviewer: null });
+  for (const p of [{ coordinator: null }, { reviewer: null }, { reviewer: { model: 3 } }, { channel: "../x", worker: { program: "codex" } }, { channel: "ch-a1" }, { channel: 3, worker: {} }])
     assert.equal((await bridge.agentsAnswer({ op: "set", patch: p }, { run, hc })).ok, false, JSON.stringify(p));
   for (const bad of [{ op: "set", patch: [] }, { op: "set", patch: { worker: { model: "a\u0001" } } }, { op: "set", patch: { worker: { model: 3 } } }, { op: "set", patch: {} },
     { op: "acct", kind: "claude", cmd: "list" }, { op: "acct", kind: "codex", cmd: "select", id: "../x" }, { op: "acct", kind: "codex", cmd: "add", label: "" },

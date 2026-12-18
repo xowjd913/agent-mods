@@ -890,7 +890,8 @@ export function kindCounts(kinds) {
 }
 
 // The settings window's 에이전트 CLI words (settings/main.js): what an empty value starts with, per role.
-export const ROLE_LABEL = { coordinator: "코디네이터", worker: "스레드(워커)" };
+export const ROLE_LABEL = { coordinator: "코디네이터", worker: "스레드(워커)", reviewer: "리뷰어" };
+export const REVIEWER_AUTO = "구현자와 다른 도구"; // agent-cli.json reviewer.program "": the coordinator's rules pick
 export const PERM_LABEL = { "": "기본(플래그 없음)", default: "default", auto: "auto", acceptEdits: "acceptEdits", plan: "plan", bypassPermissions: "bypassPermissions", "accept-edits": "accept-edits" };
 export function roleSummary(eff) {
   if (!eff || !KIND_FULL[eff.program]) return "";
