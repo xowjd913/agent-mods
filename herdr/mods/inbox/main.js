@@ -29,7 +29,8 @@ const HELPER = () => `${appHome()}/mods/inbox/inbox.cjs`;
 const PROMPTS = () => `${appHome()}/mods/inbox/prompts.cjs`; // #297: the line a new 코디네이터 gets ("/PO" when the private skill exists, else the bundled rules file)
 const AGENT_CLI = () => `${appHome()}/mods/inbox/agent-cli.cjs`; // which agent CLI (Claude, Codex, Antigravity) a new coordinator starts with (agent-cli.json)
 const ACCT = () => `${appHome()}/mods/inbox/claude-account.cjs`; // which Claude account a session runs on (#121); bundled by the installer
-const AACCT = () => `${appHome()}/mods/inbox/agent-account.cjs`; // the Codex account a new Codex session starts on; bundled by the installer
+const AACCT = () => `${appHome()}/mods/inbox/agent-account.cjs`;
+const CODEX_RC = () => `${appHome()}/mods/inbox/codex-remote.cjs`; // a Codex room's remote control: the app-server daemon and the phone pairing code // the Codex account a new Codex session starts on; bundled by the installer
 // #434: reportCard / sayCard kept by their words (a thread redraws every bubble on each draw)
 const threadCard = (title, body, link) => tlMemoGet("rc", `${title ?? ""}\u0001${link ?? ""}\u0001${body ?? ""}`, () => reportCard(title, body, link));
 const threadSayCard = (title, body) => tlMemoGet("sc", `${title ?? ""}\u0001${body ?? ""}`, () => sayCard(title, body));
@@ -2730,6 +2731,7 @@ function remoteBlock({ po = "", status = "", running = false, sending = false } 
   if (sending) return "원격 연결 명령을 보내는 중입니다";
   return restartBlock({ po, status, running });
 }
+const CODEX_RC_TIP = "폰 ChatGPT 앱(Codex)에서 이 대화를 이어 쓰게 합니다. 이 Mac의 Codex 원격 연결 서버를 켜고, 실행 중인 Codex를 종료(/quit)한 뒤 같은 대화를 그 서버에 붙여 다시 실행합니다. 처음 연결하는 폰용 페어링 코드를 채널에 보여 줍니다";
 const REMOTE_POLLS = 5, REMOTE_POLL_MS = 1000; // after the send: this many screen reads, this far apart (~5 s)
 const REMOTE_URL = /https:\/\/claude\.ai\/code\/[^\s)\]>"'`]+/g;
 // What the PO's screen says about Remote Control. `menu` = Claude Code's "already connected" menu (Disconnect this session / Show QR code / Continue), `active` = the
@@ -2750,13 +2752,21 @@ function remoteScreen(text) {
   return { menu, active, seen: active || (on >= 0 && on > off), off: !active && off >= 0 && off > on, url: urls.length ? urls[urls.length - 1].replace(/[.,;:]+$/, "") : "" };
 }
 // The one-line system note for the room's chat. kind: on | already | fail | unknown.
-function remoteNote(kind, { url = "", why = "" } = {}) {
+function remoteNote(kind, r = {}) {
+  const { url = "", why = "" } = r ?? {};
   const u = url ? ` — ${url}` : "";
   if (kind === "on") return `원격 연결 켜짐${u}`;
   if (kind === "already") return `이미 켜져 있음${u}`;
   if (kind === "unknown") return "원격 연결 명령을 보냈지만 5초 안에 화면에서 결과를 확인하지 못했습니다. 터미널에서 확인하세요";
   if (kind === "restore") return "Claude를 다시 시작했지만 원격 연결이 켜졌는지 화면에서 확인하지 못했습니다. 터미널에서 확인하세요";
+  if (kind === "codex") return codexRemoteNote(r ?? {});
   return `켜지 못함: ${why || "알 수 없는 이유"}`;
+}
+// A Codex room: the phone's ChatGPT app (Codex) lists this Mac by its server name; a phone not paired yet types the short code before it expires.
+function codexRemoteNote({ server = "", code = "", expiresAt = 0 } = {}) {
+  const mac = server ? `이 Mac(${server})` : "이 Mac";
+  const until = code && expiresAt ? ` · ${new Date(expiresAt).toTimeString().slice(0, 5)}까지` : "";
+  return `원격 연결 켜짐 — 폰 ChatGPT 앱의 Codex에서 ${mac}을 고르면 이 대화가 보입니다${code ? `. 처음 연결하는 폰이면 페어링 코드 ${code}${until}` : ""}`;
 }
 // The line pasted into the PO (English: it is read by an agent). `file` is where the note goes (shown with ~).
 function handoffAsk(file) {
@@ -7514,6 +7524,7 @@ export default class Inbox extends View {
     if (!this.claudeSet(room, g, { n: 1 }, cx)) return;
     if (remote) await this.remoteHelper("remote-clear", room); // the saved on-record belongs to the old process
     remote = useRemote;
+    if (!useRemote && this.rc.has(room)) { this.rc.delete(room); try { cx.notify(); } catch {} } // a Codex room starts again off the daemon: off until pressed again
     // 4. The line goes to the shell (it prints started:false there: shellSendResult), then claude must be back as a NEW process, and ready (not working, not on a question).
     await this.sleepOn(cx, 300); // the shell draws its prompt
     if (!alive()) return;
@@ -7692,6 +7703,64 @@ export default class Inbox extends View {
       .child(h_flex().min_w(0).gap(6).items_center().child(this.button(t, "ss-close", r.phase === "run" ? "취소" : "닫기", (c) => this.soloClose(room, c), { tip: r.phase === "run" ? "기다리기를 멈춥니다(이미 보낸 /clear는 그대로입니다)" : "" })));
   }
 
+  // A Codex room: the phone reaches Codex only through its app-server daemon, so the daemon is turned on with remote control (codex-remote.cjs on) and a TUI not
+  // joined to it is quit and its session resumed there (`codex resume <sid> --remote unix://`, the conversation continues). The note carries the pairing code.
+  codexRoom(po) { return roomAgentKind(this.liveTerms().find((t) => t.address === po)) === "codex"; }
+  async codexArgv(po) {
+    try {
+      const r = await hc(["get", po, "--json"]);
+      const a = r && r.code === 0 ? JSON.parse(String(r.stdout ?? ""))?.foreground?.argv : null;
+      return Array.isArray(a) && a.every((x) => typeof x === "string") ? a : null;
+    } catch { return null; }
+  }
+  async codexRc(args) {
+    try {
+      const r = await exec("node", [CODEX_RC(), ...args], { timeout: 90000 });
+      const j = JSON.parse(String(r?.stdout ?? "").trim().split("\n").pop());
+      return j && typeof j === "object" ? j : null;
+    } catch { return null; }
+  }
+  async codexRemoteOn(room, po, cx) {
+    const fail = (why) => this.remoteSet(room, { phase: "fail", kind: "fail", why }, cx);
+    try {
+      const term = await this.claudeTerm(po);
+      const argv = await this.codexArgv(po);
+      if (!term || term.kind !== "codex" || !term.pid || !argv) { fail("이 터미널에서 실행 중인 Codex를 찾지 못했습니다"); return; }
+      const dir = await this.codexDirFor(term.cwd);
+      const on = await this.codexRc(["on", ...(dir ? ["--home", dir] : [])]);
+      if (!on?.ok) { fail(on?.error || "원격 연결 서버를 켜지 못했습니다"); return; }
+      const info = { server: on.server, code: on.code, expiresAt: on.expiresAt, url: "" };
+      if (on.pairError) this.diag(`codex remote: no pairing code: ${on.pairError}`);
+      if (argv.some((a) => a === "--remote" || a.startsWith("--remote="))) { this.remoteSet(room, { phase: "already", kind: "codex", why: "", ...info }, cx); return; }
+      const prep = await this.codexRc(["prep", "--terminal", po, "--cwd", term.cwd, "--argv", JSON.stringify(argv), ...(dir ? ["--home", dir] : [])]);
+      if (!prep?.ok || typeof prep.line !== "string") { fail(prep?.error || "다시 붙일 Codex 명령을 만들지 못했습니다"); return; }
+      const wait = async (ms, ok) => {
+        const t0 = Date.now();
+        while (Date.now() - t0 < ms) {
+          await this.sleepOn(cx, CLAUDE_POLL_MS);
+          const x = await this.claudeTerm(po);
+          if (x && ok(x)) return x;
+        }
+        return null;
+      };
+      const ex = await this.sendLine(po, "/quit", () => true, room);
+      if (!ex.ok) { fail(`/quit를 보내지 못했습니다(${ex.why})`); return; }
+      const out = await wait(CLAUDE_EXIT_MS, (x) => !x.live || !x.pid);
+      if (!out || !out.live) { fail("Codex가 종료되지 않았습니다. 터미널에서 직접 확인하세요"); return; }
+      await this.sleepOn(cx, 300);
+      let r = null;
+      const text = prep.line; // the same send call as claudeFlow (one place that sends text)
+      try { r = await hc(["send", "--json", "--", po, text]); } catch (e) { r = { code: -1, stdout: "", stderr: String(e?.message ?? e) }; }
+      const sent = shellSendResult(r);
+      const hint = `터미널에서 직접 실행하세요: ${prep.line}`;
+      if (!sent.ok) { this.diag(`codex remote: resume line not sent: ${sent.detail}`); fail(`Codex를 다시 실행하지 못했습니다(${sent.why}). ${hint}`); return; }
+      const back = await wait(CLAUDE_BACK_MS, (x) => x.live && x.pid && x.pid !== term.pid);
+      if (!back) { fail(`Codex가 다시 실행되지 않았습니다. ${hint}`); return; }
+      this.goneAt?.delete(po);
+      this.diag(`codex remote: resumed ${prep.sid} on the daemon (pid ${back.pid})`);
+      this.remoteSet(room, { phase: "on", kind: "codex", why: "", ...info }, cx);
+    } catch (e) { fail(cutHead(String(e?.message ?? e), 100)); }
+  }
   // ---- "원격 연결 켜기" (#79), per terminal: `room` = the key of the state, `po` = the terminal address, `status` = its hc status. A room of any kind can use it (PO room
   // now, a solo room later): it needs only the terminal's address. The flow: read the screen (already on? the "already connected" menu open? then no send), send the one line
   // /remote-control, read the screen again a few times (~5 s) to see what it did, and close the "already connected" menu with Esc only (never Disconnect, never Enter) after
@@ -7731,6 +7800,7 @@ export default class Inbox extends View {
     const why = soloWords(remoteBlock({ po, status: st, running: Boolean(rs && (rs.phase === "run" || rs.phase === "clear")) || this.ss?.get(room)?.phase === "run" || this.cr?.get(room)?.phase === "run", sending: r0?.phase === "send" }));
     if (why) { this.remoteSet(room, { phase: "fail", kind: "fail", why }, c); return; }
     this.remoteSet(room, { phase: "send", why: "" }, c);
+    if (this.codexRoom?.(po)) { c.spawn(async (cx) => this.codexRemoteOn(room, po, cx)); return; }
     c.spawn(async (cx) => {
       const done = (phase, kind, extra = {}) => { this.remoteSet(room, { phase, kind, why: "", url: "", ...extra }, cx); if (phase === "on" || phase === "already") this.remoteMark(room, po, extra.url ?? ""); };
       try {
@@ -7768,9 +7838,10 @@ export default class Inbox extends View {
     const why = soloWords(remoteBlock({ po, status, running: Boolean(rs && (rs.phase === "run" || rs.phase === "clear")) || this.ss?.get(room)?.phase === "run" || this.cr?.get(room)?.phase === "run", sending: r?.phase === "send" }));
     const on = r && (r.phase === "on" || r.phase === "already");
     const at = on ? new Date(r.at).toTimeString().slice(0, 5) : "";
+    const codex = Boolean(this.codexRoom?.(po));
     return h_flex().id(`rc-${room}`).flex_none().min_w(0).gap(6).items_center()
       .when(r?.phase === "send", (el) => el.child(div().flex_none().text_size(fz(10.5)).text_color(t.dim).child("확인 중…")))
-      .child(this.button(t, on ? "rc-on-done" : "rc-on", on ? h_flex().items_center().gap(6).child(div().flex_none().w(8).h(8).rounded(4).bg(t.working)).child("원격 연결 켜짐") : "원격 연결 켜기", (c) => this.remoteOn(room, po, c), { disabled: why, tip: why || (on ? `${at}에 화면으로 확인한 상태입니다. 그 뒤 터미널에서 끊었는지는 보지 않습니다. 누르면 화면을 다시 확인하고, 꺼져 있을 때만 /remote-control을 보냅니다` : "이 코디네이터 터미널에 /remote-control을 보내 원격 연결(Remote Control)을 켭니다. Herdr를 다시 켜도 이 데스크가 켜짐을 본 적이 있으면 켜짐으로 이어서 보여 줍니다. 본 적이 없거나 확인할 수 없는 경우(예: Windows)에는 이미 켜져 있어도 이 글자로 보일 수 있습니다. 눌러도 안전합니다: 화면을 먼저 확인하고, 이미 켜져 있으면 연결 메뉴를 Esc로 닫기만 합니다") }));
+      .child(this.button(t, on ? "rc-on-done" : "rc-on", on ? h_flex().items_center().gap(6).child(div().flex_none().w(8).h(8).rounded(4).bg(t.working)).child("원격 연결 켜짐") : "원격 연결 켜기", (c) => this.remoteOn(room, po, c), { disabled: why, tip: why || (codex ? CODEX_RC_TIP : on ? `${at}에 화면으로 확인한 상태입니다. 그 뒤 터미널에서 끊었는지는 보지 않습니다. 누르면 화면을 다시 확인하고, 꺼져 있을 때만 /remote-control을 보냅니다` : "이 코디네이터 터미널에 /remote-control을 보내 원격 연결(Remote Control)을 켭니다. Herdr를 다시 켜도 이 데스크가 켜짐을 본 적이 있으면 켜짐으로 이어서 보여 줍니다. 본 적이 없거나 확인할 수 없는 경우(예: Windows)에는 이미 켜져 있어도 이 글자로 보일 수 있습니다. 눌러도 안전합니다: 화면을 먼저 확인하고, 이미 켜져 있으면 연결 메뉴를 Esc로 닫기만 합니다") }));
   }
   // The system note of the last 원격 연결 try, as a quiet line at the end of the room's chat.
   remoteNoteRow(t, room) {
@@ -7966,6 +8037,15 @@ export default class Inbox extends View {
     for (const p of pos) {
       this.rcChecked.add(p.address);
       cx.spawn(async (c) => {
+        if (this.codexRoom?.(p.address)) { // a Codex room is on while its TUI runs joined to the daemon
+          const a = await this.codexArgv(p.address);
+          if (a === null) { this.rcChecked.delete(p.address); return; }
+          const r = this.rc.get(p.id);
+          if (!a.includes("--remote") || (r && r.phase !== "on" && r.phase !== "already")) return;
+          this.rc.set(p.id, { ...(r ?? {}), phase: "on", at: Date.now(), url: "", why: "" });
+          this.noteReq?.("remote"); try { c.notify(); } catch {}
+          return;
+        }
         const txt = await this.remoteRead(p.address);
         if (txt === null) { this.rcChecked.delete(p.address); return; } // could not read: try again at the next load
         const sc = remoteScreen(txt);
@@ -7995,8 +8075,9 @@ export default class Inbox extends View {
     const pos = (soloMode(terms) ? soloRooms(terms, this.data?.solo) : poList(terms)).filter((p) => this.rcChecked.has(p.address) && !on.has(p.id));
     for (const p of pos) {
       cx.spawn(async (c) => {
-        const pid = await this.remotePid(p.address);
-        const j = pid ? await this.remoteHelper("remote-check", p.id, String(pid)) : null;
+        const codex = Boolean(this.codexRoom?.(p.address));
+        const pid = codex ? null : await this.remotePid(p.address);
+        const j = codex ? ((await this.codexArgv(p.address))?.includes("--remote") ? { on: true, url: "" } : null) : pid ? await this.remoteHelper("remote-check", p.id, String(pid)) : null;
         const r = this.rc.get(p.id);
         if (!j || j.on !== true || r?.phase === "send") return; // a try in progress is newer
         this.rc.set(p.id, { ...(r ?? {}), phase: "on", at: Date.now(), url: String(j.url ?? "") || r?.url || "", why: "" });
