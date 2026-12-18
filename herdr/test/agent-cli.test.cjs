@@ -43,7 +43,7 @@ test("set: 그 CLI에 없는 값은 거절하고 파일은 그대로", () => {
   C.write(dir, { worker: { program: "antigravity" } });
   const before = fs.readFileSync(path.join(dir, C.FILE), "utf8");
   for (const [patch, re] of [
-    [{ worker: { effort: "max" } }, /노력\(effort\)은 low, medium, high/],
+    [{ worker: { effort: "ultra" } }, /노력\(effort\)은 low, medium, high, xhigh, max/],
     [{ worker: { perm: "yolo" } }, /accept-edits/],
     [{ worker: { perm: "acceptEdits" } }, /권한\(perm\)/],
     [{ worker: { program: "llama" } }, /프로그램\(program\)/],
@@ -100,7 +100,7 @@ test("kinds: 세 CLI와 추정 값 목록, Codex 모델은 예약 모드의 캐�
     assert.equal(codex.modelNames["gpt-5.5"], "GPT-5.5");
     assert.ok(k.assumed.length > 0);
     const agy = k.kinds.find((x) => x.id === "antigravity");
-    assert.deepEqual(agy.efforts, ["low", "medium", "high"]);
+    assert.deepEqual(agy.efforts, ["low", "medium", "high", "xhigh", "max"]);
     assert.deepEqual(agy.models, ["Gemini 3.7 Flash (Low)", "Claude Sonnet 4.6"], "agy models 로 채운다");
     assert.deepEqual(C.kinds(() => []).kinds.find((x) => x.id === "antigravity").models, [], "agy 가 없으면 빈 목록");
   } finally { if (prev === undefined) delete process.env.SCHEDULES_CODEX_CACHE; else process.env.SCHEDULES_CODEX_CACHE = prev; }

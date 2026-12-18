@@ -64,6 +64,7 @@ test("normalizeAntigravity: a subagent conversation (rootConversationId differs)
 test("parseAgyModels: one display name per line of `agy models`, bullets, colors, headings and duplicates dropped; agyModels runs agy once and returns [] on failure", () => {
   const out = "\x1b[1mAvailable models\x1b[0m\n  * Gemini 3.7 Flash (Low)\n- Claude Sonnet 4.6 (default)\n• Gemini 3.7 Flash (Low)\n\n  GPT-OSS 120B (Medium) ✓\n$$ bad ;\n";
   assert.deepEqual(K.parseAgyModels(out), ["Gemini 3.7 Flash (Low)", "Claude Sonnet 4.6", "GPT-OSS 120B (Medium)"]);
+  assert.deepEqual(K.parseAgyModels("Fetching available models...\ngemini-4-hydrogen-high\tGemini 4 Hydrogen (High)\ngemini-4-hydrogen-low\tGemini 4 Hydrogen (Low)\n"), ["Gemini 4 Hydrogen (High)", "Gemini 4 Hydrogen (Low)"], "agy 1.6 output");
   assert.deepEqual(K.parseAgyModels(""), []);
   assert.deepEqual(K.parseAgyModels(null), []);
   assert.equal(K.parseAgyModels(Array.from({ length: 60 }, (_, i) => `Name ${i}`).join("\n")).length, 40);

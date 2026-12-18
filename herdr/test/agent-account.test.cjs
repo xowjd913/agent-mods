@@ -516,7 +516,7 @@ test("install: agent-account 를 함께 복사한 모드를 깔면 Codex 계정 
 
 test("ASSUMED: Codex·Antigravity 로그인의 실측 필요 값이 agent-kinds 와 docs/multi-agent.md 에 같이 있다", () => {
   const doc = fs.readFileSync(path.join(__dirname, "../../docs/multi-agent.md"), "utf8");
-  for (const key of ["login.codexStatus", "login.codexKeyring", "login.antigravityUrl", "login.codexUrl"]) {
+  for (const key of ["login.codexKeyring", "login.antigravityUrl", "login.codexUrl"]) {
     assert.ok(K.ASSUMED.some((a) => a.key === key), key);
     assert.ok(doc.includes(`\`${key}\``), `doc ${key}`);
   }

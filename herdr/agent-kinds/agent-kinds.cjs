@@ -12,26 +12,14 @@ const str = (v) => (typeof v === "string" ? v : "");
 // Things to check on the user's Mac (hc 0.1.x, codex, agy). Keep docs/multi-agent.md in step.
 const ASSUMED = Object.freeze([
   { key: "hcAgent.codex", what: "hc ls의 agent 값이 Codex 터미널에서 \"codex\"", where: "agent-kinds.cjs KINDS.codex.hcAgents" },
-  { key: "hookEnv", what: "Codex·Antigravity 훅 프로세스에 HC_TERMINAL_ID가 그대로 전달됨", where: "inbox/agent-hook.cjs" },
   { key: "subTurn.codex", what: "Codex 서브에이전트 스레드의 UserPromptSubmit·Stop은 agent_id를 실어 오므로, 그런 것은 버려도 부모 세션의 턴은 빠지지 않음", where: "inbox/agent-hook.cjs toPayload" },
   { key: "hcSend.codex", what: "hc send 글이 Codex 입력칸에도 <hc from=...> 껍질로 들어감", where: "inbox/coordinator.cjs hcFrom" },
   { key: "slash.codex", what: "Codex에서 hc keys로 친 `$coordinator resume`이 스킬을 부름", where: "agent-kinds.cjs KINDS.codex.coordinatorLine" },
   { key: "exit.codex", what: "Codex는 /quit으로 끝남", where: "agent-kinds.cjs KINDS.codex.exitLine" },
   { key: "perm.codex", what: "Codex 자동 승인 플래그 --approve-for-me (예약 모드가 쓰던 값)", where: "agent-kinds.cjs KINDS.codex.permArgs" },
   { key: "hookOn.codex", what: "Codex가 hooks.json 훅을 다른 설정 없이 돌림(/hooks 신뢰 한 번이면 됨)", where: "install.cjs hookSettings(--agent codex)" },
-  { key: "hcAgent.antigravity", what: "hc ls의 agent 값이 Antigravity 터미널에서 \"antigravity\"(또는 \"agy\")", where: "agent-kinds.cjs KINDS.antigravity.hcAgents" },
-  { key: "hcSend.antigravity", what: "hc send 글이 Antigravity 입력칸에도 <hc from=...> 껍질로 들어감", where: "inbox/coordinator.cjs hcFrom" },
-  { key: "slash.antigravity", what: "Antigravity에서 /coordinator가 ~/.gemini/antigravity-cli/skills/coordinator(또는 ~/.gemini/config/skills·~/.agents/skills) 스킬을 부름", where: "agent-kinds.cjs KINDS.antigravity.coordinatorLine, inbox/prompts.cjs" },
-  { key: "prompt.antigravity", what: "PreInvocation의 invocationNum은 사람이 보낸 줄마다 0부터 다시 세므로, invocationNum 0의 lastUserInput이 그 턴의 프롬프트", where: "agent-kinds.cjs normalizeAntigravity" },
-  { key: "subTurn.antigravity", what: "서브에이전트 대화는 conversationId가 rootConversationId와 달라서, 그런 턴을 버려도 부모 대화는 빠지지 않음", where: "agent-kinds.cjs normalizeAntigravity" },
   { key: "stop.antigravity", what: "Stop은 턴마다 fullyIdle true로 한 번 오고, 배경 작업이 남으면 fullyIdle false로 먼저 온 뒤 다시 옴", where: "agent-kinds.cjs normalizeAntigravity" },
-  { key: "transcript.antigravity", what: "Stop에 답 글이 없어 transcript.jsonl 끝에서 마지막 모델 답(PLANNER_RESPONSE 등)을 찾아 읽음. 줄 모양은 문서에 없음", where: "inbox/agent-hook.cjs lastReply" },
-  { key: "models.antigravity", what: "agy models가 모델 표시 이름을 한 줄에 하나씩 찍음(머리줄·글머리표는 버림)", where: "agent-kinds.cjs parseAgyModels" },
-  { key: "effort.antigravity", what: "--effort 값이 low·medium·high", where: "agent-kinds.cjs KINDS.antigravity.efforts" },
-  { key: "perm.antigravity", what: "--mode 값 accept-edits·auto·plan, 예약에 쓰는 --mode auto가 사람 없이 끝까지 돎", where: "agent-kinds.cjs KINDS.antigravity.permArgs, schedules.cjs launchArgs" },
-  { key: "hookOn.antigravity", what: "~/.gemini/config/hooks.json 훅이 다른 설정·신뢰 없이 돎", where: "install.cjs hookSettings(--agent antigravity)" },
   { key: "login.antigravityUrl", what: "agy login --no-browser가 로그인 주소(https://...)를 터미널에 찍고, 코드를 붙여 넣은 뒤 종료 코드 0으로 끝남", where: "agent-account.cjs loginStatus" },
-  { key: "login.codexStatus", what: "codex login status가 로그인돼 있으면 종료 코드 0, 아니면 0이 아님(출력 모양은 문서에 없음)", where: "agent-account.cjs reduceCodexStatus" },
   { key: "login.codexKeyring", what: "키링(keyring·auto) 저장은 CODEX_HOME마다 따로가 아닐 수 있어, 계정 폴더 config.toml에 cli_auth_credentials_store = \"file\"을 넣으면 계정마다 auth.json으로 나뉨", where: "agent-account.cjs withFileStore" },
   { key: "login.codexUrl", what: "codex login이 로그인 주소(https://...)를 터미널에 찍고, 승인 뒤 종료 코드 0으로 끝남", where: "agent-account.cjs loginStatus" },
 ]);
@@ -79,8 +67,8 @@ const KINDS = {
   },
   antigravity: {
     id: "antigravity", label: "Antigravity", bin: "agy", binRe: /(^|[\\/])(agy|antigravity)(\.exe|\.js)?$/i,
-    hcAgents: ["antigravity", "agy"], assumed: ["hcAgent.antigravity"],
-    models: [], efforts: ["low", "medium", "high"], // models: display names that agyModels() reads from `agy models` at run time
+    hcAgents: ["antigravity", "agy"],
+    models: [], efforts: ["low", "medium", "high", "xhigh", "max"], // models: display names that agyModels() reads from `agy models` at run time
     defaultModel: "", defaultEffort: "",
     permModes: ["default", "accept-edits", "auto", "plan"], autoPerm: "auto",
     // No config-folder variable: one sign-in per machine in the OS keyring (agent-account.cjs), so no per-session account folder either.
@@ -183,7 +171,7 @@ function normalizeAntigravity(k, p) {
     sessionId: (root || conv).slice(0, 80),
     transcript: tp && path.isAbsolute(tp) && tp.endsWith(k.transcriptExt) ? tp : "",
     cwd: str(p.cwd), model: str(p.modelName), agentId: root && conv && root !== conv ? conv.slice(0, 80) : "", agentType: "",
-    again: p.continuationActive === true || p.fullyIdle === false, // not the turn's last Stop (ASSUMED stop.antigravity)
+    again: p.continuationActive === true || p.fullyIdle === false, // not the turn's last Stop (fullyIdle false not seen yet: one Stop per turn so far)
   };
 }
 
@@ -205,11 +193,14 @@ const COORDINATOR_PROMPT = /^\s*[/$]coordinator(?:\s|$)/;
 
 // The model names agy takes: display names with spaces and brackets ("Gemini 3.7 Flash (Low)").
 const AGY_MODEL_RE = /^[A-Za-z0-9][A-Za-z0-9._:/\-[\]() ]{0,80}$/;
-// Antigravity models: one name per line of `agy models` (ASSUMED models.antigravity; bullets and table rules dropped), or [] when agy is missing or slow.
+// Antigravity models: `agy models` prints "Fetching available models..." then "<id>\t<display name>" per line (agy 1.6); the display name is kept
+// (--model takes it), bullets and table rules dropped. [] when agy is missing or slow.
 function parseAgyModels(text) {
   const out = [];
   for (const raw of String(text || "").replace(/\x1b\[[0-9;?]*[A-Za-z]/g, "").split("\n")) {
-    const l = raw.replace(/^[\s*•\-─>]+/, "").replace(/\s+(\(default\)|\(current\)|✓|\*)$/i, "").trim();
+    if (/^\s*fetching\b|\.\.\.\s*$/i.test(raw)) continue;
+    const l = (raw.split("\t").filter((x) => x.trim()).pop() ?? "").replace(/^[\s*•\-─>]+/, "")
+      .replace(/\s+(\(default\)|\(current\)|✓|\*)$/i, "").trim();
     if (l && AGY_MODEL_RE.test(l) && !/^(available|models?)\b/i.test(l) && !out.includes(l)) out.push(l);
   }
   return out.slice(0, 40);
