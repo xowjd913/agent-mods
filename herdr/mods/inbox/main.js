@@ -7071,7 +7071,7 @@ export default class Inbox extends View {
   // One line to the PO through `hc send` (paste + Enter in one command, the way leaders send). Before it: the PO must be running, not on a prompt, not working
   // (no `--if`: that accepts only "idle", and a PO that just finished is "done"). Resolves {ok, why, turn}: turn = the PO's counter from before the send.
   // On a failure nothing was sent; on success a draft left in the PO's input box would have been sent along (hc send does not empty it), and the trimmed output goes to diag.log.
-  async sendLine(po, text, still = () => true, room = "") {
+  async sendLine(po, text, still = () => true, room = "", cx = null) {
     const no = (why) => ({ ok: false, why, turn: null });
     if (!still()) return no("취소되었습니다");
     let mineNow = []; try { mineNow = shared(CHAT_KEY) ?? []; } catch {}
@@ -7089,9 +7089,16 @@ export default class Inbox extends View {
     r = await sendText(text);
     let res = restartSendResult(r);
     if (!res.ok && text.startsWith("$") && skillLineHeld(text, r)) { // an empty send is one more Enter
-      const again = restartSendResult(await sendText(""));
-      this.diag(`restart send: skill line held in the input, Enter again ${again.ok ? "started it" : `failed: ${again.detail}`} (po ${po})`);
-      if (again.ok) res = again;
+      // A fresh Codex refuses sends (kind "unavailable", exit 5, "still starting") until its output settles; the line stays in the box, so only the Enter is retried.
+      for (let i = 0; i < 8; i++) {
+        const raw = await sendText("");
+        const again = restartSendResult(raw);
+        const waiting = !again.ok && /"kind"\s*:\s*"unavailable"/.test(String(raw?.stderr ?? ""));
+        this.diag(`restart send: skill line held in the input, Enter again ${again.ok ? "started it" : `failed: ${again.detail}`} (po ${po})`);
+        if (again.ok) { res = again; break; }
+        if (!waiting || !cx || !still()) { res = again; break; }
+        try { await this.sleepOn(cx, 1500); } catch { break; }
+      }
     }
     if (!res.ok) { this.diag(`restart send failed: ${res.detail} (po ${po})`); return no(res.why); }
     return { ok: true, why: "", turn: res.turn ?? term.turn, at };
@@ -7178,7 +7185,7 @@ export default class Inbox extends View {
     if (!alive()) return;
     this.restartSet(room, g, { n: base + 1 }, cx);
     const mline = await this.medLine();
-    const fin = await this.sendLine(po, mline, alive, room);
+    const fin = await this.sendLine(po, mline, alive, room, cx);
     if (!alive()) return;
     if (!fin.ok) { this.restartFail(room, g, `시작 줄을 보내지 못했습니다(${fin.why})`, cx); return; }
     // Report only (no step depends on it): did the hook see the /PO line?
@@ -7474,7 +7481,7 @@ export default class Inbox extends View {
     if (!alive()) return;
     // 6. /PO is a user-only skill: it goes in as typed text (sendLine), like the PO 새로 시작.
     const mline = await this.medLine(kind);
-    const fin = await this.sendLine(po, mline, alive, room);
+    const fin = await this.sendLine(po, mline, alive, room, cx);
     if (!alive()) return;
     if (!fin.ok) { fail(`시작 줄을 보내지 못했습니다(${fin.why}). ${label}는 이미 새로 실행되어 있으니 터미널에서 코디네이터 시작 줄을 직접 입력하세요`); return; }
     // Report only (no step depends on it): did the hook see the /PO line?
@@ -10811,7 +10818,7 @@ export default class Inbox extends View {
     await this.sleepOn(cx, 800); // the new claude draws its input box
     await this.medTabName(po, cwd);
     const mline = await this.medLine(kind);
-    const fin = await this.sendLine(po, mline, () => true, "");
+    const fin = await this.sendLine(po, mline, () => true, "", cx);
     if (!fin.ok) return `시작 줄을 보내지 못했습니다(${fin.why}). 터미널에서 시작 줄을 입력한 뒤 다시 누르세요`;
     // 4. Bind: channels.json gets the po (the helper refuses an id another channel took); the channel then shows the room.
     let out = {};

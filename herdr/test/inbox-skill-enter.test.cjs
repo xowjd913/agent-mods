@@ -50,3 +50,22 @@ test("sendLine: 다시 눌러도 시작하지 않으면 실패, $스킬 줄이 �
   assert.equal((await w2.self.sendLine("t1", "/coordinator")).ok, false);
   assert.deepEqual(w2.log.hc, ['["t1","/coordinator"]']);
 });
+
+test("sendLine: Codex가 아직 시작 중(unavailable)이면 cx가 있을 때 Enter를 기다렸다 다시 눌러 시작시킨다", async () => {
+  const log = { hc: [] };
+  let n = 0;
+  const busy = { code: 5, stdout: "", stderr: JSON.stringify({ error: { kind: "unavailable", message: "t1 is still starting" } }) };
+  const self = {
+    ...methods({
+      shared: () => [], CHAT_KEY: "k", restartDraft: () => "", restartSendBlock: () => "", restartSendResult: I.restartSendResult, skillLineHeld,
+      hc: async (a) => { log.hc.push(a.length); const k = n++; return k === 0 ? out({ started: false, status: "idle", turn: 0 }) : k < 3 ? busy : out({ started: true, status: "idle", turn: 1 }); },
+    }),
+    poTerm: async () => ({ live: true, status: "idle", turn: 0 }),
+    diag: () => {},
+    sleepOn: async () => {},
+  };
+  assert.equal((await self.sendLine("t1", "$coordinator", () => true, "", {})).ok, true);
+  assert.equal(log.hc.length, 4);
+  n = 0;
+  assert.equal((await self.sendLine("t1", "$coordinator")).ok, false);
+});
