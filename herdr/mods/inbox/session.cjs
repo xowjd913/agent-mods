@@ -14,6 +14,7 @@ const SAFE = /^[A-Za-z0-9][A-Za-z0-9._-]{0,79}$/; // the same rule as subagents.
 const MAX_AGE_MS = 7 * 86400000; // a record older than this is ignored when reading
 const REFRESH_MS = 6 * 3600000; // an unchanged record is rewritten only when its `at` is this old (so a long session never ages out)
 const MAX_RECORDS = 300;
+const SCAN_MAX = 2000; // files looked at before the newest MAX_RECORDS are kept
 
 const inboxDir = (env = process.env) => env?.HERDR_INBOX_DIR || process.env.HERDR_INBOX_DIR || path.join(os.homedir(), ".herdr-inbox");
 const sessionFile = (dir, id) => (SAFE.test(String(id ?? "")) ? path.join(dir, DIR, `${id}.json`) : null);
@@ -58,22 +59,24 @@ function record(env, payload, now = Date.now(), dir = inboxDir(env)) {
   } catch { return false; }
 }
 
-// The reader side: {<terminal id>: {path, sid}} of every record refreshed within 7 days of `now`. A missing folder or a broken file is nothing.
+// The reader side: {<terminal id>: {path, sid}} of every record refreshed within 7 days of `now`, newest first (readers cap how many they use).
+// A missing folder or a broken file is nothing.
 function readAll(dir = inboxDir(), now = Date.now()) {
-  const out = {};
+  const found = [];
   let names = [];
-  try { names = fs.readdirSync(path.join(dir, DIR)); } catch { return out; }
-  for (const n of names.slice(0, MAX_RECORDS)) {
+  try { names = fs.readdirSync(path.join(dir, DIR)); } catch { return {}; }
+  for (const n of names.slice(0, SCAN_MAX)) {
     const id = n.endsWith(".json") ? n.slice(0, -5) : "";
     if (!SAFE.test(id)) continue;
     try {
       const o = JSON.parse(fs.readFileSync(path.join(dir, DIR, n), "utf8"));
       const rec = recordOf({ transcript_path: o?.path, session_id: o?.sid, agent_kind: o?.kind, model: o?.model });
       const at = Date.parse(o?.at);
-      if (rec && Number.isFinite(at) && now - at <= MAX_AGE_MS) out[id] = rec;
+      if (rec && Number.isFinite(at) && now - at <= MAX_AGE_MS) found.push([id, rec, at]);
     } catch {}
   }
-  return out;
+  found.sort((a, b) => b[2] - a[2]);
+  return Object.fromEntries(found.slice(0, MAX_RECORDS).map(([id, rec]) => [id, rec]));
 }
 
 // #237: when each terminal's session last began a turn (UserPromptSubmit) and last ended one (Stop), in ms: <inbox dir>/turn/<terminal id>.json = {prompt, stop}.

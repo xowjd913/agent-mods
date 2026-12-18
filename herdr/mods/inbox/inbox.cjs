@@ -1195,14 +1195,19 @@ function modelBadge(model, effort) {
   const eff = /^[a-z]{2,10}$/.test(String(effort ?? "").trim().toLowerCase()) ? String(effort).trim().toLowerCase() : "";
   return name ? (eff ? `${name} · ${eff}` : name) : "";
 }
-// {model, effort} of the LAST main-thread assistant line of the transcript text (subagent lines are separate files, a sidechain line is skipped), or empties.
+// {model, effort} of the LAST main-thread assistant line (or Codex turn_context) of the transcript text (subagent lines are separate files, a sidechain line is skipped), or empties.
 function modelOf(text) {
   const lines = String(text ?? "").split("\n");
   for (let i = lines.length - 1; i >= 0; i--) {
     const line = lines[i];
-    if (!line.includes('"assistant"') || !line.includes('"model"')) continue;
+    if (!line.includes('"model"') || !(line.includes('"assistant"') || line.includes('"turn_context"'))) continue;
     try {
       const o = JSON.parse(line);
+      if (o?.type === "turn_context") { // a Codex rollout: each turn starts with its model and reasoning effort
+        const p = o.payload;
+        if (typeof p?.model === "string" && modelName(p.model)) return { model: p.model, effort: typeof p.effort === "string" ? p.effort : "" };
+        continue;
+      }
       const model = o?.message?.model;
       if (o?.type !== "assistant" || o.isSidechain === true || typeof model !== "string" || !modelName(model)) continue;
       const effort = typeof o.effort === "string" ? o.effort : typeof o.perTurnEffort === "string" ? o.perTurnEffort : "";
@@ -1245,8 +1250,13 @@ function fileBadge(file, now) {
 }
 // {models, poModels}: models = {<terminal address>: badge} from the session records the hook writes (session.cjs), poModels = {<po id>: badge} from the
 // PO session records. A session with no reply yet, a missing transcript or a record older than 7 days has no entry.
-// A non-Claude session's badge is the model its hook payload named (rec.model); its transcript is never parsed.
-const recBadge = (rec, now) => (claudeRec(rec) ? fileBadge(rec.path, now) : modelBadge(rec.model, ""));
+// A Codex session's badge is the last turn_context of its rollout (model · effort), else the model its hook payload named (rec.model);
+// other non-Claude sessions only show rec.model. Records come newest first (session.readAll), so the MODEL_MAX cap keeps the live sessions.
+function recBadge(rec, now) {
+  if (claudeRec(rec)) return fileBadge(rec.path, now);
+  const own = rec.kind === "codex" && rec.path ? fileBadge(rec.path, now) : "";
+  return own || modelBadge(rec.model, "");
+}
 function collectModels(dir = inboxDir(), now = Date.now()) {
   const models = {}, poModels = {};
   let left = MODEL_MAX;

@@ -227,7 +227,7 @@ test("session.recordOf: an Antigravity .jsonl transcript is accepted; kind and m
   assert.deepEqual(S.readAll(d, NOW), { t1: { path: abs("x", "r.jsonl"), sid: "s", kind: "codex", model: "gpt-5-mini" } });
 });
 
-test("collectModels / poCosts: a non-Claude session shows the model its hook named and is never parsed or priced", () => {
+test("collectModels / poCosts: a non-Claude session without a turn_context shows the model its hook named and is never priced", () => {
   const d = tmp();
   const tp = path.join(d, "rollout.jsonl");
   fs.writeFileSync(tp, JSON.stringify({ type: "response_item", payload: { type: "message" } }) + "\n");
@@ -238,6 +238,34 @@ test("collectModels / poCosts: a non-Claude session shows the model its hook nam
   assert.deepEqual(m, { models: { t1: "gpt-5.2-codex" }, poModels: { room: "gemini 3.7 flash (low)" } });
   assert.deepEqual(I.poCosts(d), {});
   assert.equal(I.readPoSession(d, "room").kind, "antigravity");
+});
+
+test("#479 modelOf / collectModels: a Codex rollout's last turn_context gives model and effort; the hook's model is the fallback", () => {
+  const ctx = (model, effort) => JSON.stringify({ type: "turn_context", payload: { turn_id: "x", model, effort } });
+  const msg = JSON.stringify({ type: "response_item", payload: { type: "message", role: "assistant", content: [{ type: "output_text", text: "model" }] } });
+  assert.deepEqual(I.modelOf([ctx("gpt-6-luna", "low"), msg, ctx("gpt-6.2-sol", "high"), msg].join("\n")), { model: "gpt-6.2-sol", effort: "high" });
+  assert.deepEqual(I.modelOf(ctx("gpt-6-luna", null)), { model: "gpt-6-luna", effort: "" });
+  const d = tmp();
+  const tp = path.join(d, "rollout.jsonl");
+  fs.writeFileSync(tp, [ctx("gpt-6-luna", "low"), msg, ctx("gpt-6.2-sol", "medium"), msg].join("\n") + "\n");
+  S.record({ HC_TERMINAL_ID: "t1" }, { hook_event_name: "Stop", transcript_path: tp, session_id: "s", agent_kind: "codex", model: "gpt-6-luna" }, Date.now(), d);
+  S.record({ HC_TERMINAL_ID: "t2" }, { hook_event_name: "Stop", transcript_path: path.join(d, "missing.jsonl"), session_id: "s", agent_kind: "codex", model: "gpt-6-luna" }, Date.now(), d);
+  I.writePoSession(d, "room", { transcript_path: tp, session_id: "s", agent_kind: "codex", model: "gpt-6-luna" });
+  assert.deepEqual(I.collectModels(d), { models: { t1: "gpt-6.2-sol · medium", t2: "gpt-6-luna" }, poModels: { room: "gpt-6.2-sol · medium" } });
+  assert.deepEqual(I.poCosts(d), {});
+});
+
+test("#479 session.readAll / collectModels: records come newest first, so the badge cap keeps the live sessions", () => {
+  const d = tmp();
+  const now = Date.now();
+  const tp = path.join(d, "r.jsonl");
+  fs.writeFileSync(tp, "\n");
+  for (let i = 0; i < 50; i++) S.record({ HC_TERMINAL_ID: `a${String(i).padStart(2, "0")}` }, { hook_event_name: "Stop", transcript_path: tp, session_id: "s", agent_kind: "codex", model: "gpt-old" }, now - 3600000 - i, d);
+  S.record({ HC_TERMINAL_ID: "z9" }, { hook_event_name: "Stop", transcript_path: tp, session_id: "s", agent_kind: "codex", model: "gpt-new" }, now, d);
+  assert.equal(Object.keys(S.readAll(d, now))[0], "z9");
+  const m = I.collectModels(d, now).models;
+  assert.equal(m.z9, "gpt-new");
+  assert.equal(Object.keys(m).length, 40);
 });
 
 test("seedSessions: only a Claude terminal is seeded from Claude's session files; Codex and Antigravity terminals are skipped", () => {
