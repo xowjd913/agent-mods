@@ -817,3 +817,76 @@ export function pastChannels(past, channels) {
   const chans = [...channels.values()].filter((c) => past.some((L) => L.chan === c.id));
   return { chans, loose: past.filter((L) => !channels.has(L.chan)) };
 }
+
+// ---- 멀티에이전트: subagent bubbles, the AI kind badge, the agent CLI settings, other CLIs' usage cards ----------------------------------------------
+// A worker's subagent lines (sub / subfill / subrx records, the desk's subchat.cjs parseSubs) -> its bubbles, oldest first: the worker's ask (its text
+// replaced by a longer subfill of the same ref) with the subagent's reactions on it, and the subagent's answer. Never reports, unread or waits.
+export const SUB_REC_KINDS = new Set(["sub", "subfill", "subrx"]);
+export function subBubbles(recs, worker = "") {
+  const subs = [], fills = new Map(), rxs = [];
+  for (const r of recs ?? []) {
+    if (!r || typeof r.ref !== "string" || !r.ref) continue;
+    if (r.kind === "sub" && typeof r.from === "string" && r.from) subs.push({ key: `sub|${worker}|${r.ref}|${r.from}`, ref: r.ref, at: Number(r.at) || 0, from: r.from, to: String(r.to ?? ""), type: String(r.type ?? ""), body: String(r.body ?? ""), ask: r.ask === true || r.from === worker, rx: [] });
+    else if (r.kind === "subfill" && typeof r.body === "string") fills.set(r.ref, r.body);
+    else if (r.kind === "subrx" && (r.op === "add" || r.op === "clear") && r.emoji) rxs.push(r);
+  }
+  const seen = new Set(), out = [];
+  for (const s of subs) {
+    if (seen.has(s.key)) continue;
+    seen.add(s.key);
+    if (s.ask) {
+      const f = fills.get(s.ref);
+      if (f && [...f].length > [...s.body].length) s.body = f;
+      for (const r of rxs) {
+        if (r.ref !== s.ref) continue;
+        const by = String(r.by ?? ""), at = s.rx.findIndex((x) => x.emoji === r.emoji && x.by === by);
+        if (r.op === "add" && at < 0) s.rx.push({ emoji: r.emoji, by });
+        if (r.op === "clear" && at >= 0) s.rx.splice(at, 1);
+      }
+    }
+    out.push(s);
+  }
+  return out.sort((a, b) => a.at - b.at);
+}
+export const SUB_RX_TIP = { "👀": "확인 중", "⚠️": "답 없이 끝남" };
+
+// The AI behind a terminal (the bridge's live k: agent-kinds.cjs ids) and the desk's badge text ("Claude Opus 5.5", "Codex gpt-5.5", "Agy"; agenttree.js agBadge).
+export const KIND_FULL = { claude: "Claude", codex: "Codex", antigravity: "Antigravity" };
+export const KIND_LABEL = { claude: "Claude", codex: "Codex", antigravity: "Agy" };
+export function kindBadge(kind, model = "") {
+  const label = KIND_LABEL[kind];
+  if (!label) return "";
+  const m = String(model ?? "").split(" · ")[0].trim();
+  return m ? `${label} ${m}` : label;
+}
+// "Claude 2 · Codex 1": the workers' AIs of a channel (a worker whose AI is unknown is left out), like the desk's room header (roomKinds).
+export function kindCounts(kinds) {
+  const n = new Map();
+  for (const k of kinds ?? []) if (KIND_FULL[k]) n.set(k, (n.get(k) ?? 0) + 1);
+  return [...n].map(([k, c]) => `${KIND_FULL[k]} ${c}`).join(" · ");
+}
+
+// The settings window's 에이전트 CLI words (settings/main.js): what an empty value starts with, per role.
+export const ROLE_LABEL = { coordinator: "코디네이터", worker: "스레드(워커)" };
+export const PERM_LABEL = { "": "기본(플래그 없음)", default: "default", auto: "auto", acceptEdits: "acceptEdits", plan: "plan", bypassPermissions: "bypassPermissions", "accept-edits": "accept-edits" };
+export function roleSummary(eff) {
+  if (!eff || !KIND_FULL[eff.program]) return "";
+  return [KIND_FULL[eff.program], eff.model, eff.effort, eff.perm ? `권한 ${eff.perm}` : ""].filter(Boolean).join(" · ");
+}
+export const LOGIN_RUNNING = new Set(["starting", "waiting"]);
+export function acctState(st) {
+  if (!st || st.loggedIn === null || st.loggedIn === undefined) return "확인 안 됨";
+  return st.loggedIn ? `로그인됨${st.method === "api-key" ? " (API 키)" : ""}` : "로그인 안 됨";
+}
+
+// Codex / Antigravity usage cards (usage-status/agent-usage.cjs collect) as the phone keeps them: known fields of the expected types only.
+export function cleanAgentUsage(list) {
+  if (!Array.isArray(list)) return [];
+  const s = (v, n) => (typeof v === "string" ? v.replace(/[\u0000-\u001f\u007f]/g, "").trim().slice(0, n) : "");
+  return list.slice(0, 10).filter((c) => c && (c.kind === "codex" || c.kind === "antigravity")).map((c) => ({
+    kind: c.kind, key: s(c.key, 40), title: s(c.title, 30), label: s(c.label, 40), plan: s(c.plan, 30), note: s(c.note, 200), credits: s(c.credits, 30),
+    selected: c.selected === true, loggedIn: typeof c.loggedIn === "boolean" ? c.loggedIn : null, at: Number.isFinite(c.at) ? c.at : 0,
+    rows: Array.isArray(c.rows) ? c.rows.slice(0, 12).filter((r) => r && typeof r.name === "string" && Number.isFinite(r.percent))
+      .map((r) => ({ name: s(r.name, 60), percent: Math.max(0, Math.min(999, Math.round(r.percent))), resetsAt: Number.isFinite(r.resetsAt) ? r.resetsAt : 0, ...(r.reset === true ? { reset: true } : {}) })) : [],
+  }));
+}

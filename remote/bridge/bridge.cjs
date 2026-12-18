@@ -69,9 +69,29 @@ function toRecord(file, line) {
     return { agent: `po:${file.hub}`, file: "po", rec };
   }
   if (o.kind === "react") { const x = reactOf(o); return x ? { agent: file.agent, file: "agent", rec: { ts: s(o.ts, 40), kind: "react", ...x } } : null; } // herdr-team.sh react
+  if (SUB_KINDS.has(o.kind)) return subRecord(file.agent, o, s);
   if (!REPORT_KINDS.has(o.kind)) return null;
   const rx = rxOf(file, line, o);
   return { agent: file.agent, file: "agent", rec: { ts: s(o.ts, 40), kind: o.kind, title: s(o.title, 300), body: s(o.body, BODY_MAX), link: s(o.link, 500), terminal: s(o.terminal, 64), po: s(o.po, 40), channel: s(o.channel, 40), ...(rx ? { rx } : {}) } };
+}
+
+// A worker's subagent conversation (contract §4, subchat.cjs): bubbles and their reactions in the worker's thread only, never reports, unread or pushes.
+const SUB_KINDS = new Set(["sub", "subfill", "subrx"]);
+const SUB_REF = /^[A-Za-z0-9][A-Za-z0-9._-]{0,79}$/, SUB_EMOJI = new Set(["👀", "✅", "👍", "⚠️"]);
+function subRecord(agent, o, s) {
+  if (!SUB_REF.test(String(o.ref ?? "")) || !(tsMs(o.ts) > 0)) return null;
+  const rec = { ts: s(o.ts, 40), kind: o.kind, ref: o.ref };
+  if (o.kind === "sub") {
+    if (typeof o.text !== "string" || !s(o.from, 40).trim()) return null;
+    Object.assign(rec, { from: s(o.from, 40), to: s(o.to, 40), type: s(o.type, 60), body: o.text.slice(0, BODY_MAX), ...(o.from === (o.leader || agent) ? { ask: true } : {}) });
+  } else if (o.kind === "subfill") {
+    if (typeof o.text !== "string") return null;
+    rec.body = o.text.slice(0, BODY_MAX);
+  } else {
+    if (!SUB_EMOJI.has(o.emoji) || !REACT_OPS.has(o.op)) return null;
+    Object.assign(rec, { by: s(o.by, 40), emoji: o.emoji, op: o.op });
+  }
+  return { agent, file: "agent", rec };
 }
 
 class Tail {
@@ -107,7 +127,9 @@ class Tail {
       let lines = text.split("\n"); if (from > 0) lines = lines.slice(1); // the first line may be cut in half
       const recs = lines.map((l) => toRecord(meta, l)).filter(Boolean);
       this.files.set(p, { off: size - Buffer.byteLength(rest), meta }); // a partial last line is re-read by poll() once it is finished
-      all.push(...recs.slice(meta.hub ? -BACKLOG_FILE * 4 : -BACKLOG_FILE)); // a channel's own conversation is denser
+      if (meta.hub) { all.push(...recs.slice(-BACKLOG_FILE * 4)); continue; } // a channel's own conversation is denser
+      const subs = recs.filter((r) => SUB_KINDS.has(r.rec.kind)); // a worker's subagent lines never push its reports out of the backlog
+      all.push(...recs.filter((r) => !SUB_KINDS.has(r.rec.kind)).slice(-BACKLOG_FILE), ...subs.slice(-BACKLOG_FILE * 2));
     }
     return all.sort((a, b) => tsMs(a.rec.ts) - tsMs(b.rec.ts)).slice(-BACKLOG_TOTAL);
   }
@@ -285,7 +307,10 @@ const SUB_NAMES = 2;
 const subNames = (subs, addr) => (Array.isArray(subs?.[addr]) ? subs[addr] : []).filter((r) => r && typeof r.id === "string" && r.state !== "done")
   .sort((a, b) => (Number(b.started) || 0) - (Number(a.started) || 0))
   .map((r) => { const n = String(r.desc || r.type || "").replace(/\s+/g, " ").trim(); return n ? (n.length > 40 ? `${n.slice(0, 40)}…` : n) : "서브에이전트"; });
-function liveState(terms, { leaders = [], hubs = {}, turns = {}, steps = {}, subs = {} } = {}) {
+// k / md: the AI that runs in the terminal (agent-kinds.cjs kindOfTerminal: claude | codex | antigravity) and its model badge (inbox.cjs collectModels), like the desk's agent rows.
+let kinds_ = null;
+const kindOfTerm = (t) => { try { return (kinds_ ??= require(path.join(__dirname, "..", "..", "herdr", "agent-kinds", "agent-kinds.cjs"))).kindOfTerminal(t) ?? ""; } catch { return ""; } };
+function liveState(terms, { leaders = [], hubs = {}, turns = {}, steps = {}, subs = {}, models = {} } = {}) {
   const by = new Map(), kids = new Map(), st = (t) => String(t?.status ?? "").toLowerCase().slice(0, 20);
   for (const t of Array.isArray(terms) ? terms : []) {
     if (!SAFE_TERM.test(String(t?.address ?? ""))) continue;
@@ -302,8 +327,10 @@ function liveState(terms, { leaders = [], hubs = {}, turns = {}, steps = {}, sub
   };
   const entry = (addr) => {
     const t = by.get(addr); if (!t) return null;
-    const o = { s: st(t) }, crew = crewOf(addr), tu = turns[addr];
+    const o = { s: st(t) }, crew = crewOf(addr), tu = turns[addr], k = kindOfTerm(t), md = typeof models[addr] === "string" ? models[addr].slice(0, 60) : "";
     if (crew) o.crew = crew;
+    if (k) o.k = k;
+    if (md) o.md = md;
     if (tu && (tu.prompt || tu.stop)) { o.p = Number(tu.prompt) || 0; o.e = Number(tu.stop) || 0; }
     if (BUSY.has(o.s) && typeof steps[addr] === "string" && steps[addr]) o.m = steps[addr].slice(0, 200);
     const u = BUSY.has(o.s) ? subNames(subs, addr) : [];
@@ -1148,6 +1175,22 @@ function usageKick(home = os.homedir(), start) {
   }
   return n;
 }
+// The usage panel's Codex and Antigravity cards (usage-status/agent-usage.cjs): file reads only here. With the detail on, `agy usage --json` is run in a
+// child process at most every AGY_EVERY_MS (agent-usage.cjs keeps its own cache), so a slow agy never holds up the bridge.
+const AGENT_USAGE = path.join(__dirname, "..", "..", "herdr", "mods", "usage-status", "agent-usage.cjs");
+function agentUsage(home = os.homedir(), now = Date.now()) {
+  try { return require(AGENT_USAGE).collect(process.env, home, { fetch: false }, now).cards.slice(0, 10); } catch { return []; }
+}
+let agyAt = 0, agyBusy = false;
+function agentUsageKick(home = os.homedir(), now = Date.now()) {
+  if (agyBusy || now - agyAt < 5 * 60 * 1000) return false;
+  let on = false;
+  try { on = require(path.join(__dirname, "..", "..", "herdr", "mods", "usage-status", "usage-detail.cjs")).enabled(home); } catch {}
+  if (!on) return false;
+  agyAt = now; agyBusy = true;
+  execFile(process.execPath, [AGENT_USAGE, "--agy"], { timeout: 40000, windowsHide: true }, () => { agyBusy = false; });
+  return true;
+}
 function deskDirect(sh, n = DESK_DIRECT_MAX) {
   const l = Array.isArray(sh?.[CHAT_KEY]) ? sh[CHAT_KEY] : [];
   const out = [];
@@ -1325,6 +1368,85 @@ function schedRequest(m) {
     }
   }
   return { ok: true, req };
+}
+// ---- 에이전트 CLI (the settings window's agent CLI section) ----------------------------------------------------------------------------
+// The phone reads and changes agent-cli.json (which CLI, model, effort and permission the coordinator and the workers start with) and the Codex /
+// Antigravity accounts through the same CLIs the settings window calls (agent-cli.cjs, agent-account.cjs), each in a child process: they may run
+// `agy models`, `codex login status` or hc. Login from the phone is the code (device) login only: a browser on this Mac is no use to a phone.
+// m = {op: "get"} | {op: "set", patch: {coordinator?, worker?}} | {op: "acct", kind, cmd: "select" | "add" | "login" | "status" | "cancel" | "check" | "code", id?, label?, code?}
+const AGENT_CLI = path.join(__dirname, "..", "..", "herdr", "mods", "inbox", "agent-cli.cjs");
+const AGENT_ACCOUNT = path.join(__dirname, "..", "..", "herdr", "agent-account", "agent-account.cjs");
+const ACCT_KINDS = ["codex", "antigravity"], ACCT_ID = /^[a-z0-9][a-z0-9-]{0,18}$/, LOGIN_CODE = /^[A-Za-z0-9._~:/#=+-]{4,300}$/;
+const nodeJson = (args, timeout = 30000) => new Promise((resolve) => {
+  execFile(process.execPath, args, { env: hcEnv(), timeout, maxBuffer: 1 << 20, windowsHide: true }, (err, stdout) => {
+    const o = parseJson(String(stdout ?? "").trim().split("\n").pop());
+    resolve(o && typeof o === "object" ? o : { ok: false, error: err ? String(err.message).slice(0, 120) : "응답을 읽지 못했습니다" });
+  });
+});
+const agentErr = (o, fallback) => String(o?.error || o?.message || fallback).slice(0, 200);
+const LOGIN_KEEP = ["state", "id", "label", "url", "screen", "device", "startedAt", "message"];
+const loginView = (o) => Object.fromEntries(LOGIN_KEEP.filter((k) => o?.[k] !== undefined && o[k] !== null).map((k) => [k, typeof o[k] === "string" ? o[k].slice(0, k === "screen" ? 1200 : 500) : o[k]]));
+function acctView(o) {
+  if (!o || o.ok === false) return { ok: false, msg: agentErr(o, "계정 목록을 읽지 못했습니다") };
+  const st = (x) => (x && typeof x === "object" ? { loggedIn: typeof x.loggedIn === "boolean" ? x.loggedIn : null, method: typeof x.authMethod === "string" ? x.authMethod.slice(0, 20) : "" } : null);
+  return { ok: true, multi: o.multi === true, accounts: (Array.isArray(o.accounts) ? o.accounts : []).slice(0, 9).map((a) => ({ id: typeof a.id === "string" && ACCT_ID.test(a.id) ? a.id : null, label: String(a.label ?? "").slice(0, 40), selected: a.selected === true, status: st(a.status) })) };
+}
+async function agentsGet(run = nodeJson) {
+  const [cli, kinds, ...rest] = await Promise.all([run([AGENT_CLI, "get"]), run([AGENT_CLI, "kinds"]), ...ACCT_KINDS.flatMap((k) => [run([AGENT_ACCOUNT, k, "list"]), run([AGENT_ACCOUNT, k, "login", "status"])])]);
+  const accts = {}, login = {};
+  ACCT_KINDS.forEach((k, i) => { accts[k] = acctView(rest[i * 2]); login[k] = loginView(rest[i * 2 + 1]); });
+  const kindView = (k) => ({ id: k.id, label: k.label, models: (k.models ?? []).slice(0, 40), modelNames: k.modelNames ?? {}, efforts: k.efforts ?? [], permModes: k.permModes ?? [], defaultModel: k.defaultModel ?? "", defaultEffort: k.defaultEffort ?? "" });
+  return {
+    ok: cli?.ok === true, ...(cli?.ok === true ? { store: cli.store, effective: cli.effective } : { msg: agentErr(cli, "에이전트 CLI 설정을 읽지 못했습니다") }),
+    kinds: Array.isArray(kinds?.kinds) ? kinds.kinds.map(kindView) : [], accts, login,
+  };
+}
+async function agentsAnswer(m, { run = nodeJson, hc = hcRun } = {}) {
+  const op = m?.op;
+  if (op === "get") return agentsGet(run);
+  if (op === "set") {
+    const p = m.patch;
+    if (!p || typeof p !== "object" || Array.isArray(p)) return { ok: false, msg: "설정 값이 올바르지 않습니다" };
+    const patch = {};
+    for (const role of ["coordinator", "worker"]) {
+      const r = p[role];
+      if (r === undefined) continue;
+      if (!r || typeof r !== "object" || Array.isArray(r)) return { ok: false, msg: "설정 값이 올바르지 않습니다" };
+      patch[role] = {};
+      for (const f of ["program", "model", "effort", "perm"]) if (r[f] !== undefined) { if (typeof r[f] !== "string" || r[f].length > 100 || CTRL_RE.test(r[f])) return { ok: false, msg: "설정 값이 올바르지 않습니다" }; patch[role][f] = r[f]; }
+    }
+    if (!Object.keys(patch).length) return { ok: false, msg: "바꿀 값이 없습니다" };
+    const o = await run([AGENT_CLI, "set", JSON.stringify(patch)]);
+    return o.ok === true ? { ok: true, store: o.store, effective: o.effective } : { ok: false, msg: agentErr(o, "저장하지 못했습니다") };
+  }
+  if (op !== "acct" || !ACCT_KINDS.includes(m.kind)) return { ok: false, msg: "알 수 없는 요청" };
+  const k = m.kind, id = m.id === null || m.id === undefined || m.id === "" ? null : String(m.id);
+  if (id !== null && !ACCT_ID.test(id)) return { ok: false, msg: "목록에 없는 계정입니다" };
+  const idArgs = id ? ["--id", id] : [];
+  const done = async (o) => (o.ok === false ? { ok: false, msg: agentErr(o, "처리하지 못했습니다"), login: loginView(o.login) } : { ok: true, ...(o.warning ? { msg: String(o.warning).slice(0, 200) } : {}), accts: acctView(await run([AGENT_ACCOUNT, k, "list"])), login: loginView(o.login ?? await run([AGENT_ACCOUNT, k, "login", "status"])) });
+  switch (m.cmd) {
+    case "select": return done(await run([AGENT_ACCOUNT, k, "select", ...idArgs]));
+    case "add": {
+      if (typeof m.label !== "string" || !m.label.trim() || m.label.length > 40 || CTRL_RE.test(m.label)) return { ok: false, msg: "계정 이름을 확인하세요" };
+      return done(await run([AGENT_ACCOUNT, k, "add", "--label", m.label.trim()]));
+    }
+    case "login": return done(await run([AGENT_ACCOUNT, k, "login", "start", ...idArgs, "--device"]));
+    case "cancel": return done(await run([AGENT_ACCOUNT, k, "login", "cancel"]));
+    case "check": { // 로그인 상태 다시 확인: every account's `<cli> login status`, one after another (the cache the settings window reads too)
+      const l = acctView(await run([AGENT_ACCOUNT, k, "list"]));
+      for (const a of (l.accounts ?? []).slice(0, 9)) await run([AGENT_ACCOUNT, k, "status", ...(a.id ? ["--id", a.id] : []), "--refresh"]);
+      return done({ ok: true });
+    }
+    case "status": { const o = await run([AGENT_ACCOUNT, k, "login", "status"]); return { ok: true, login: loginView(o), ...(o.state === "done" ? { accts: acctView(await run([AGENT_ACCOUNT, k, "list"])) } : {}) }; }
+    case "code": { // Antigravity's code login: the code the browser showed goes into the login terminal, like typing it there
+      if (typeof m.code !== "string" || !LOGIN_CODE.test(m.code.trim())) return { ok: false, msg: "코드를 확인하세요" };
+      const st = await run([AGENT_ACCOUNT, k, "login", "status"]);
+      if (!["starting", "waiting"].includes(st.state) || !SAFE_TERM.test(String(st.terminal ?? ""))) return { ok: false, msg: "진행 중인 로그인이 없습니다", login: loginView(st) };
+      const w = await hc(["send", "--json", "--force", "--", st.terminal, m.code.trim()]);
+      return w.code === 0 ? { ok: true, msg: "코드를 넣었습니다", login: loginView(st) } : { ok: false, msg: "로그인 터미널에 코드를 넣지 못했습니다", login: loginView(st) };
+    }
+    default: return { ok: false, msg: "알 수 없는 요청" };
+  }
 }
 // The spec handed to the CLI's validate / save: a new schedule from fixed defaults, an edit from the stored one with only name, prompt and time changed.
 function schedSpec(req, stored) {
@@ -1561,7 +1683,7 @@ const PING_MS = 25000, SILENT_MS = 60000, REPLACED_WAIT_MS = 5 * 60 * 1000, LOCK
 const NOTIFY_KINDS = new Set(["decision", "verify", "stop"]), NOTIFY_AGE_MS = 10 * 60 * 1000;
 // A record worth waking the phone for: an agent's decision / verify / stop written in the last 10 minutes; with all (모든 메시지) any of its
 // records but an answered mark or a raw 자동 전달.
-const QUIET_KINDS = new Set(["answered", "auto"]);
+const QUIET_KINDS = new Set(["answered", "auto", "sub", "subfill", "subrx"]);
 const shouldNotify = (r, now = Date.now(), all = false) => { const t = tsMs(r?.rec?.ts), k = r?.rec?.kind; return r?.file === "agent" && (all ? typeof k === "string" && !QUIET_KINDS.has(k) : NOTIFY_KINDS.has(k)) && t > 0 && now - t < NOTIFY_AGE_MS; };
 // What the push shows (sealed for the phone only): {t: "<leader's name> · <kind>", b: the first line that says something, go: the leader's conversation}.
 // A title that only names the kind ("결정 필요", "[lead-x] 최종 확인 요청") is skipped for the body's first line. labels = readLeaderNames().
@@ -1698,7 +1820,7 @@ async function run() {
   setInterval(() => refresh(false), 10000).unref?.();
 
   // Every 3 s while connected: who works, sent only when it changed ({t:"live"}; not kept by the relay, a phone that connects later asks with sync).
-  let live = {}, liveSig = "", liveBusy = false, liveForce = false, hubAddr = {}, hubAt = 0;
+  let live = {}, liveSig = "", liveBusy = false, liveForce = false, hubAddr = {}, hubAt = 0, models = {}, modelAt = 0;
   const steps = new Map(); // address -> {m, at}
   const liveTick = async (force) => {
     if (liveBusy) { liveForce ||= force; return; } // a sync during a tick: send the next one even if unchanged
@@ -1723,7 +1845,8 @@ async function run() {
         steps.set(a, { m: stepOf(g), at: now });
       }
       for (const a of steps.keys()) if (!busyNow.includes(a)) steps.delete(a);
-      const next = liveState(terms, { leaders: lead, hubs: hubAddr, turns: readTurns(dir), subs: readSubs(dir), steps: Object.fromEntries([...steps].map(([a, v]) => [a, v.m])) });
+      if (now - modelAt > 30000) { modelAt = now; try { models = desk().collectModels(dir, now).models ?? {}; } catch { models = {}; } } // reads session records and transcript tails: not every tick
+      const next = liveState(terms, { leaders: lead, hubs: hubAddr, turns: readTurns(dir), subs: readSubs(dir), models, steps: Object.fromEntries([...steps].map(([a, v]) => [a, v.m])) });
       const sig = JSON.stringify(next);
       if (force || sig !== liveSig) { live = next; liveSig = sig; send({ t: "live", live }, false); }
     } catch (e) { logErr("live:", e.message); } finally { liveBusy = false; }
@@ -1764,13 +1887,14 @@ async function run() {
     if (ws?.readyState !== 1) return;
     try {
       try { usageKick(); } catch {}
-      const list = usageInfo(), sig = JSON.stringify(list);
-      if (force || sig !== useSig) { useSig = sig; send({ t: "usage", list, at: Date.now() }, false); }
+      try { agentUsageKick(); } catch {}
+      const list = usageInfo(), agents = agentUsage(), sig = JSON.stringify([list, agents]);
+      if (force || sig !== useSig) { useSig = sig; send({ t: "usage", list, agents, at: Date.now() }, false); }
     } catch (e) { logErr("usage:", e.message); }
   };
   setInterval(() => usageTick(false), 30000).unref?.();
 
-  let schedBusy = 0;
+  let schedBusy = 0, agentsBusy = 0;
   const onPhone = async (m) => {
     if (m?.t === "sync") {
       const since = Number(m.since) || 0;
@@ -1822,6 +1946,14 @@ async function run() {
       try { r = await schedAnswer(m); } catch (e) { r = { ok: false, msg: String(e?.message ?? e).slice(0, 160) }; } finally { schedBusy--; }
       if (!r.ok) log(`sched ${String(m.op).slice(0, 10)}: ${r.msg}`);
       send({ t: "sched", id, ...r }, false);
+    } else if (m?.t === "agents") { // 에이전트 CLI: the log names the op, never an account name or a login code
+      const id = String(m.id ?? "").slice(0, 40);
+      if (agentsBusy >= 2) { send({ t: "agents", id, ok: false, msg: "요청이 밀려 있습니다. 잠시 뒤에 다시 해 주세요" }, false); return; }
+      agentsBusy++;
+      let r;
+      try { r = await agentsAnswer(m); } catch (e) { r = { ok: false, msg: String(e?.message ?? e).slice(0, 160) }; } finally { agentsBusy--; }
+      if (m.op !== "get" && !(m.op === "acct" && m.cmd === "status")) log(`agents ${String(m.op).slice(0, 8)}${m.op === "acct" ? ` ${ACCT_KINDS.includes(m.kind) ? m.kind : "?"} ${String(m.cmd).slice(0, 8)}` : ""}: ${r.ok ? "ok" : r.msg}`);
+      send({ t: "agents", id, ...r }, false);
     } else if (m?.t === "file") {
       const res = uploads.add(m);
       if (res) { if (!res.ok) log(`file ${res.fid}: ${res.msg}`); send({ t: "fileack", ...res }, false); }
@@ -2028,7 +2160,7 @@ async function status(opts) {
 }
 
 module.exports = { phoneThreads, phoneRoom, schedCli, schedExec, schedRequest, schedSpec, schedItem, schedFit, schedAnswer, transcriptAnswer, runResult, SCHED_PROMPT_MAX, BATCH_BYTES, readArchived, readLeft, actNews, readTemplates, readSlash, appendRemoteAct, actDone, deskSpaces, archRooms, readMute, writeMute, mutedRec, readLoud, writeLevel, recIn, hcEnv, appendRemoteReact, myReacts, rxOf, hubMeRx, readShared, Tail, State, closeSent, Uploads, toRecord, liveState, stepOf, deliver, threadQuote, poThreadLine, appendRemoteSent, configMoved, answerLine, loadNames, readChannels, readGone, readRoster, readRosterHubs, readSessionLabels, readLeaderNames, batches, cleanText, SAFE_TERM, SAFE_AGENT, CHUNK_MAX,
-  stripAnsi, screenLines, findTerm, phoneStop, phoneScreen, phonePrompt, phonePkey, phoneEnter, phoneTwrite, twriteAck, TWRITE_KEYS, readOlder, olderOf, searchInbox, searchSnip, writeSeen, readSeenFile, seenMap, deskDirect, fileReacts, appDirect, directAll, usageInfo, usageKick, readImage, imageFrames, rememberEnter,
+  stripAnsi, screenLines, findTerm, phoneStop, phoneScreen, phonePrompt, phonePkey, phoneEnter, phoneTwrite, twriteAck, TWRITE_KEYS, readOlder, olderOf, searchInbox, searchSnip, writeSeen, readSeenFile, seenMap, deskDirect, fileReacts, appDirect, directAll, usageInfo, usageKick, agentUsage, agentsAnswer, agentsGet, subRecord, readImage, imageFrames, rememberEnter,
   prRepoOf, gitPath, splitDiff, checkSummary, prSummary, prFiles, prFrames, ghFail, agentRepo, phonePr, mergeBlock, mergeFail, phonePrMerge, SAFE_REPO,
   shouldNotify, noteOf, readMarks, deskUrl, takeLock, releaseLock, lockHolder, plistXml, launchEnv, launchPaths, install, uninstall, status, LABEL };
 
