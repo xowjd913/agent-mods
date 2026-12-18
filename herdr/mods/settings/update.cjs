@@ -14,7 +14,7 @@ const CLI = need(["./agent-cli.cjs", "../inbox/agent-cli.cjs"]);
 
 const REF_RE = /^[A-Za-z0-9][A-Za-z0-9._/-]{0,99}$/;
 const PATH_MAX = 500;
-const DEFAULT_BRANCH = "feature/usage-panel"; // develop에 합쳐지면 develop으로
+const DEFAULT_BRANCH = "develop";
 const STEP_TIMEOUT_MS = 20 * 60 * 1000;
 const BEAT_MS = 5000;
 const STALE_MS = 30000;
@@ -311,35 +311,54 @@ async function runPlaybook(R, cfg) {
   return true;
 }
 
+function fixSavedBranch(home, gone) {
+  const file = filesOf(home).config;
+  const saved = readJson(file);
+  if (saved?.branch !== gone) return;
+  writeJson(file, { ...saved, branch: DEFAULT_BRANCH });
+}
+
 async function runMods(R, cfg) {
   const { git, set, cmd, lastLine, state, flags, home } = R;
-  const repo = cfg.modsRepo, wt = cfg.worktree, br = cfg.branch;
+  const repo = cfg.modsRepo, wt = cfg.worktree;
   set("mods", "run");
-  if (!repo || !isDir(path.join(repo, ".git"))) { set("mods", "fail", `모드 저장소를 찾지 못했습니다(${repo || "폴더 미지정"})`); return { ran: false }; }
-  if (!wt) { set("mods", "fail", "설치 워크트리 폴더를 정해 주세요"); return { ran: false }; }
-  const fe = await cmd("git", ["-C", repo, "fetch", "origin", br], { timeout: 180000 });
-  if (fe.code !== 0) { set("mods", "fail", `${br} 브랜치를 받지 못했습니다: ${lastLine(fe.out)}`); return { ran: false }; }
+  if (!repo || !isDir(path.join(repo, ".git"))) { set("mods", "fail", `모드 저장소를 찾지 못했습니다(${repo || "폴더 미지정"})`); return { ran: false, failed: true }; }
+  if (!wt) { set("mods", "fail", "설치 워크트리 폴더를 정해 주세요"); return { ran: false, failed: true }; }
+  let br = cfg.branch;
+  let fe = await cmd("git", ["-C", repo, "fetch", "origin", br], { timeout: 180000 });
+  let fellBack = "";
+  if (fe.code !== 0 && br !== DEFAULT_BRANCH) {
+    const gone = await cmd("git", ["-C", repo, "ls-remote", "--exit-code", "--heads", "origin", br]);
+    if (gone.code === 2) {
+      fellBack = br;
+      br = DEFAULT_BRANCH;
+      cfg.branch = br;
+      fe = await cmd("git", ["-C", repo, "fetch", "origin", br], { timeout: 180000 });
+      if (fe.code === 0) fixSavedBranch(home, fellBack);
+    }
+  }
+  if (fe.code !== 0) { set("mods", "fail", `${br} 브랜치를 받지 못했습니다: ${lastLine(fe.out)}`); return { ran: false, failed: true }; }
   const target = git(["-C", repo, "rev-parse", "--verify", `refs/remotes/origin/${br}^{commit}`]).stdout.trim();
-  if (!target) { set("mods", "fail", `origin/${br}를 찾지 못했습니다`); return { ran: false }; }
+  if (!target) { set("mods", "fail", `origin/${br}를 찾지 못했습니다`); return { ran: false, failed: true }; }
   if (!fs.existsSync(path.join(wt, ".git"))) {
-    if (fs.existsSync(wt)) { set("mods", "fail", `${wt}가 git 워크트리가 아니라 건드리지 않았습니다`); return { ran: false }; }
+    if (fs.existsSync(wt)) { set("mods", "fail", `${wt}가 git 워크트리가 아니라 건드리지 않았습니다`); return { ran: false, failed: true }; }
     fs.mkdirSync(path.dirname(wt), { recursive: true });
     const add = await cmd("git", ["-C", repo, "worktree", "add", "--detach", wt, target]);
-    if (add.code !== 0) { set("mods", "fail", `설치 워크트리를 만들지 못했습니다: ${lastLine(add.out)}`); return { ran: false }; }
+    if (add.code !== 0) { set("mods", "fail", `설치 워크트리를 만들지 못했습니다: ${lastLine(add.out)}`); return { ran: false, failed: true }; }
   }
   const old = state.last.mods || null;
   const at = git(["-C", wt, "rev-parse", "HEAD"]).stdout.trim();
-  if (!flags.force && old === target && at === target) { set("mods", "skip", `바뀐 것 없음 (${br} ${short(target)})`); return { ran: false }; }
-  if (git(["-C", wt, "status", "--porcelain", "--untracked-files=no"]).stdout.trim()) { set("mods", "fail", `설치 워크트리(${wt})에 고친 파일이 있어 건드리지 않았습니다`); return { ran: false }; }
+  if (!flags.force && old === target && at === target) { set("mods", "skip", `바뀐 것 없음 (${br} ${short(target)})${fellBack ? ` · ${fellBack}는 원격에 없어 ${br}로 되돌림` : ""}`); return { ran: false, failed: true }; }
+  if (git(["-C", wt, "status", "--porcelain", "--untracked-files=no"]).stdout.trim()) { set("mods", "fail", `설치 워크트리(${wt})에 고친 파일이 있어 건드리지 않았습니다`); return { ran: false, failed: true }; }
   const co = await cmd("git", ["-C", wt, "checkout", "--detach", target]);
-  if (co.code !== 0) { set("mods", "fail", `워크트리를 ${short(target)}로 옮기지 못했습니다: ${lastLine(co.out)}`); return { ran: false }; }
+  if (co.code !== 0) { set("mods", "fail", `워크트리를 ${short(target)}로 옮기지 못했습니다: ${lastLine(co.out)}`); return { ran: false, failed: true }; }
   const inst = await cmd("sh", [path.join(wt, "herdr", "install.sh"), "--add", "inbox"], { cwd: wt, env: { HERDR_APP_HOME: home } });
-  if (inst.code !== 0) { set("mods", "fail", `install.sh 실패(${inst.code}): ${lastLine(inst.out)}`); return { ran: false }; }
+  if (inst.code !== 0) { set("mods", "fail", `install.sh 실패(${inst.code}): ${lastLine(inst.out)}`); return { ran: false, failed: true }; }
   let files = null;
   if (old) { const d = git(["-C", repo, "diff", "--name-only", old, target]); if (d.code === 0) files = d.stdout.split("\n").map((s) => s.trim()).filter(Boolean); }
   state.last.mods = target;
   state.last.modsBranch = br;
-  set("mods", "done", `${br} ${short(target)} 설치${old ? ` (이전 ${short(old)})` : ""}`);
+  set("mods", "done", `${br} ${short(target)} 설치${old ? ` (이전 ${short(old)})` : ""}${fellBack ? ` · ${fellBack}는 원격에 없어 ${br}로 되돌림` : ""}`);
   return { ran: true, files };
 }
 
@@ -348,6 +367,7 @@ async function runRemote(R, cfg, mods) {
   const wt = cfg.worktree;
   const need = flags.force ? { relay: true, bridge: true } : mods.ran ? changedAreas(mods.files) : { relay: false, bridge: false };
   const why = mods.ran ? "remote/ 변경 없음" : "모드가 그대로라 건너뜀";
+  if (mods.failed) { set("relay", "skip", "모드 설치 실패로 건너뜀"); set("bridge", "skip", "모드 설치 실패로 건너뜀"); return; }
   if (!need.relay) set("relay", "skip", why);
   else {
     set("relay", "run");
@@ -480,7 +500,7 @@ async function run(home, flags, env = process.env) {
       rules = await runPlaybook(R, cfg);
       const mods = await runMods(R, cfg);
       await runRemote(R, cfg, mods);
-      R.set("herdr", mods.ran ? "user" : "skip", mods.ran ? "모드를 새로 설치했습니다. Herdr를 다시 시작하면 적용됩니다" : "모드가 그대로라 필요 없음");
+      R.set("herdr", mods.ran ? "user" : "skip", mods.ran ? "모드를 새로 설치했습니다. Herdr를 다시 시작하면 적용됩니다" : mods.failed ? "모드 설치 실패로 건너뜀" : "모드가 그대로라 필요 없음");
     }
     await runCoord(R, flags.only === "restart" || rules || flags.force);
     if (R.state.run.phase !== "ask") R.state.run.phase = R.state.steps.some((s) => s.state === "fail") ? "fail" : "done";

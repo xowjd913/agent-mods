@@ -268,3 +268,31 @@ test("run --only restart: Codex 코디네이터는 /quit → 같은 CLI·플래�
   const sent = w.hc().sent.filter(([a]) => a === "w1.t1").map(([, t]) => t);
   assert.deepEqual(sent, ["/quit", "cd '/w/herdr-mods' && codex '-c' 'model_reasoning_effort=high'", "$coordinator resume"]);
 });
+
+test("run: 저장된 브랜치가 원격에서 지워졌으면 develop 최신으로 되돌리고 저장값도 고친다. 설정이 없어도 develop 최신", { timeout: 60000 }, async () => {
+  const w = world();
+  const wt = path.join(w.root, "wt", "install");
+  w.cli("config", encodeURIComponent(JSON.stringify({ playbookDir: path.join(w.root, "agent-playbook"), modsRepo: path.join(w.root, "herdr-mods"), worktree: wt, branch: "feature/gone" })));
+  await w.run();
+  const mods = w.state().steps.find((x) => x.id === "mods");
+  assert.equal(mods.state, "done", JSON.stringify(mods));
+  assert.match(mods.note, /feature\/gone는 원격에 없어 develop로 되돌림/);
+  assert.equal(git(wt, "rev-parse", "HEAD"), git(w.seed, "rev-parse", "HEAD"));
+  assert.equal(JSON.parse(fs.readFileSync(path.join(w.app, "data", "settings", "update.json"), "utf8")).branch, "develop");
+  assert.equal(w.steps().relay, "done");
+  fs.rmSync(w.root, { recursive: true, force: true });
+});
+
+test("run: 모드 단계가 실패하면 relay·bridge는 '모드 설치 실패로 건너뜀'", { timeout: 60000 }, async () => {
+  const w = world();
+  w.cli("config", encodeURIComponent(JSON.stringify({ playbookDir: path.join(w.root, "agent-playbook"), modsRepo: path.join(w.root, "herdr-mods"), worktree: path.join(w.root, "wt", "install"), branch: "develop" })));
+  git(path.join(w.root, "herdr-mods"), "remote", "set-url", "origin", path.join(w.root, "nowhere.git"));
+  await w.run("--force");
+  const by = Object.fromEntries(w.state().steps.map((x) => [x.id, x]));
+  assert.equal(by.mods.state, "fail");
+  assert.equal(by.relay.state, "skip");
+  assert.equal(by.relay.note, "모드 설치 실패로 건너뜀");
+  assert.equal(by.bridge.note, "모드 설치 실패로 건너뜀");
+  assert.deepEqual(w.lines("npx.log"), []);
+  fs.rmSync(w.root, { recursive: true, force: true });
+});
