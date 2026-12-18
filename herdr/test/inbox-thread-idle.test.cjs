@@ -78,4 +78,8 @@ test("#478 termAlive: 에이전트 상태가 있는 열린 터미널만 산 것�
   assert.equal(I.termAlive({ name: "dev-a" }), false);
   assert.equal(I.termAlive({ name: "dev-a", status: "done", state: "exited" }), false);
   assert.equal(I.termAlive(null), false);
+  // real `hc ls --json` rows (2026-12-18): a kept shell whose Claude exited has no status; a worker whose Claude still runs reports done
+  assert.equal(I.termAlive({ address: "t1p1", name: "lead-token-saving-rules", agent: "zsh", state: "live" }), false);
+  assert.equal(I.termAlive({ address: "t1p1", name: "lead-token-saving-rules", state: "live", status: null }), false);
+  assert.equal(I.termAlive({ address: "t1w4", name: "dev-146-install-staging", agent: "claude-code", state: "live", status: "done" }), true);
 });
