@@ -183,7 +183,7 @@ test("#475 review: a 완료 report wins over a working terminal; a finished work
   const now = T0 + 5 * MIN;
   const data = desk.collect(fixture({
     "dev-a": rep("dev-a", T0, "start"),
-    "dev-b": rep("dev-b", T0, "start") + rep("dev-b", T0 + MIN, "done", { title: "[dev-b] 완료" }),
+    "dev-b": rep("dev-b", T0, "start") + rep("dev-b", T0 + 4 * MIN, "done", { title: "[dev-b] 완료" }), // #478 within the grace: a tail right after the report
     "dev-c": rep("dev-c", T0, "start") + rep("dev-c", T0 + MIN, "done", { title: "[dev-c] 완료" }),
   }));
   const terms = [hub, term("dev-a", "working"), term("dev-b", "working"), term("dev-c", "idle")];
@@ -234,3 +234,15 @@ test("#478 the desk (main.js) keeps the same termAlive and threadGroup as inbox.
   assert.match(src("main.js"), /if \(termAlive\(t\)\) alive\.add\(name\);/);
   assert.match(src("main.js"), /return \{ working, err, alive \};/);
 });
+
+test("#478 review: a reused worker (no new start report) that works past 2 minutes after its 완료 is 진행 중; a short tail right after the report stays 유휴", () => asCoordinator(() => {
+  const data = desk.collect(fixture({ "dev-a": rep("dev-a", T0, "start") + rep("dev-a", T0 + MIN, "done", { title: "[dev-a] 완료" }) }));
+  const terms = [hub, term("dev-a", "working")];
+  const at = (now) => bridge.phoneThreads("main", { data, terms, channels, now });
+  assert.deepEqual(at(T0 + 2 * MIN).idle.map((x) => [x.lead, x.status]), [["dev-a", "done"]], "1 minute after the report");
+  assert.deepEqual(at(T0 + 3 * MIN).open.map((x) => [x.lead, x.status]), [["dev-a", "work"]], "2 minutes after the report");
+  const roots = bridge.phoneRoom("main", { data, terms, channels, now: T0 + 3 * MIN }).roots;
+  const live = { working: new Set(["dev-a"]), err: new Map(), alive: new Set(["dev-a"]) };
+  assert.deepEqual(desk.threadList(roots, live, "", T0 + 3 * MIN).open.map((x) => x.status), ["work"]);
+  assert.deepEqual(desk.threadList(roots, live, "", T0 + 2 * MIN).idle.map((x) => x.status), ["done"]);
+}));

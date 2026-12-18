@@ -5662,7 +5662,7 @@ function msgReplyTo(th, live = null) {
 }
 // The channel's thread list (the side panel, like Claude's 스레드 list): the threads a worker works in (a "lead" thread, or a message thread a worker
 // holds or answered), newest activity first, split into open ones and resolved ones (no status left, or ✅ 완료). `q` filters on the title, the summary and
-// the message. -> {open: [row], idle: [row], done: [row]}, row = {key, kind, lead, workers, status, title, summary, ms, unread}.
+// the message. -> {open: [row], idle: [row], done: [row]}, row = {key, kind, lead, workers, status, title, summary, ms, unread, by (the worker whose ✅ 완료 it is, else "")}.
 // #401: a thread no worker works on (all rest) for THREAD_REST_GRACE_MS, or quiet for THREAD_IDLE_MS (when `now` is given), is idle, unless it waits on the person or hit an error.
 // #478: a ✅ 완료 thread whose reporting worker (`by`, else its lead) is still alive (`live.alive`) is idle too: a finished worker kept for more work; done once it is gone.
 const THREAD_IDLE_MS = 30 * 60 * 1000;
@@ -5688,8 +5688,10 @@ function threadList(threads, live = {}, q = "", now = 0) {
     if (!workers.length) continue;
     const shown = th.items.filter((e) => !isAuto(e) && !(e.wait && String(e.key).startsWith("w|")));
     const last = [...shown].reverse().find((e) => entryLeader(e)) ?? shown[shown.length - 1]; // the worker's newest line says what it does
-    const status = msgStatus(th, live);
-    const row = { key: th.key, kind: th.kind, lead: th.kind === "lead" ? th.lead : workers[0], workers, status, title: th.root ? firstLine(th.root.text) : th.origin ? firstLine(th.origin.text) : "", task: th.task ?? "", summary: last && last !== th.root ? lineOf(last) : "", ms: Number(th.last) || Number(th.ms) || 0, unread: Number(th.unread) || 0, by: status === "done" ? entryLeader(th.head) : "" };
+    const by = th.head?.it?.kind === "done" ? entryLeader(th.head) : "";
+    // #478: a reused worker sends no new start report, so working past the grace after its 완료 is new work
+    const st = msgStatus(th, live), status = st === "done" && now > 0 && live?.working?.has?.(by) && now - (Number(th.head.ms) || 0) >= THREAD_REST_GRACE_MS ? "work" : st;
+    const row = { key: th.key, kind: th.kind, lead: th.kind === "lead" ? th.lead : workers[0], workers, status, title: th.root ? firstLine(th.root.text) : th.origin ? firstLine(th.origin.text) : "", task: th.task ?? "", summary: last && last !== th.root ? lineOf(last) : "", ms: Number(th.last) || Number(th.ms) || 0, unread: Number(th.unread) || 0, by: status === "done" ? by : "" };
     if (want && ![row.title, row.task, row.summary, ...workers].some((x) => String(x).toLowerCase().includes(want))) continue;
     groups[threadGroup(row, live, now)].push(row);
   }
