@@ -18,7 +18,7 @@
 // keys", no <hc from=...> tag, which the tagged send command adds). Shift+Enter is a line break; the line breaks stay in the paste.
 
 import { View, div, svg, image } from "gpui-kit";
-import { v_flex, h_flex, InputState, Input, TextareaState, Textarea, TextView, ScrollHandle } from "gpui-base";
+import { v_flex, h_flex, InputState, Input, TextareaState, Textarea, TextView, ScrollHandle, Scrollbar } from "gpui-base";
 import { newSpaceArgs, reopenSpaceArgs, withAccount, PICK_FOLDER } from "./newspace.js";
 import { spaceRows, spaceGroups, spaceMove, spaceDropSide, anySpace, spaceBadge, gitTail, parseAheadBehind, spaceColor, spaceStatus, SP_GIT_MS, AHEAD_BEHIND, spaceFolder, spaceBusy, spaceFolderPlan, spaceMade } from "./spacelist.js";
 import { agentRows, hubChannelName, agentGroups, agentSplit, agStamps, agAge, AG_STATUS_LABEL, AG_KIND_FULL, agKind, agBadge } from "./agenttree.js";
@@ -4423,9 +4423,9 @@ function usageWith5h(rows) {
 // The detail fetch's error code -> what the panel says.
 const USAGE_DETAIL_ERR = { login: "이 계정의 Claude Code 로그인을 찾지 못했습니다.", token: "로그인이 만료됐습니다. Claude Code를 한 번 쓰면 다시 받아 옵니다.", network: "사용량 API에 연결하지 못했습니다." };
 // usageLine:end
-// The card list's own height cap: the panel has only a max height, so without one the list took its full content height (viewport = content, nothing to
-// scroll) and the panel clipped it. 640 (panel) - padding, header, footer.
-const USAGE_CARDS_MAX_H = 470;
+// The panel's fixed height: overflow_y_scrollbar() wraps its element, so flex sizing and max_h never reach the layout; the card list is instead an
+// absolute overflow_y_scroll() inside a flex_1 holder, which needs a parent of definite height (the pattern of Herdr's own changes and what's-new panels).
+const USAGE_PANEL_H = 640;
 const USAGE_PANEL_FETCH_MS = 2 * 60 * 1000, USAGE_IDLE_FETCH_MS = 6 * 60 * 1000;
 
 // costLine:begin
@@ -5139,7 +5139,6 @@ export default class Inbox extends View {
       if (!this.usageP) return;
       this.usageP.cards = cards;
       this.usageP.on = on;
-      if (this.usageP.open === undefined) this.usageP.open = cards[0]?.key ?? null;
       try { cx.notify(); } catch {}
       // Codex accounts (their session files) and Antigravity (`agy usage --json`, only with the detail on): usage-status/agent-usage.cjs, one JSON line.
       try {
@@ -5181,12 +5180,11 @@ export default class Inbox extends View {
       .child(div().h(5).w_full().rounded(3).bg(t.border).child(div().h(5).rounded(3).bg(color).w(`${w}%`)))
       .when(Boolean(sub), (el) => el.child(div().text_size(fz(10.5)).text_color(t.dim).child(sub)));
   }
-  // The cards fold: one is open at a time (the first Claude card when the panel opens), the others are one row with their numbers, so the panel fits
-  // without scrolling (a scroll list inside this overlay never scrolled). A click on a card's head opens it, or folds the open one.
+  // Every card starts open and the list scrolls; a click on a card's head folds it to one row with its numbers, or opens it again.
   usageHead(t, key, head, summary) {
-    const p = this.usageP, open = p?.open === key;
+    const p = this.usageP, open = !p?.folded?.[key];
     const row = h_flex().id(`usage-head-${key}`).gap(8).items_center().cursor_pointer().on_mouse_down("left", stop)
-      .on_click((_e, c) => { if (this.usageP) { this.usageP.open = open ? null : key; c.notify(); } })
+      .on_click((_e, c) => { if (this.usageP) { this.usageP.folded = { ...this.usageP.folded, [key]: open }; c.notify(); } })
       .child(div().flex_none().w(fz(10)).text_size(fz(10)).text_color(t.dim).child(open ? "▾" : "▸"))
       .child(head.flex_1().min_w(0));
     if (open) return { open, el: row };
@@ -5248,12 +5246,14 @@ export default class Inbox extends View {
     const close = (c) => { this.usageP = null; c.notify(); };
     const icon = (id, name, tip, fn) => div().id(id).flex_none().w(fz(24)).h(fz(24)).rounded(5).flex().items_center().justify_center().cursor_pointer().text_color(t.dim)
       .hover((x) => x.bg(t.hover).text_color(t.foreground)).on_mouse_down("left", stop).on_click((_e, c) => fn(c)).tooltip(tip).child(name);
-    const card = v_flex().id("usage-panel").w(460).max_w_full().max_h(fz(640)).min_h(0).p(18).gap(12).rounded(12).bg(t.chrome).border(1).border_color(t.border).shadow_md().on_mouse_down("left", stop)
+    const card = v_flex().id("usage-panel").w(460).max_w_full().h(fz(USAGE_PANEL_H)).max_h_full().min_h(0).p(18).gap(12).rounded(12).bg(t.chrome).border(1).border_color(t.border).shadow_md().on_mouse_down("left", stop)
       .child(h_flex().flex_none().items_center().gap(6).child(div().flex_1().text_size(fz(15)).font_semibold().text_color(t.foreground).child("사용량"))
         .child(icon("usage-reload", "↻", "다시 읽기", (c) => this.loadUsagePanel(c, true)))
         .child(icon("usage-close", "✕", "닫기", close)))
       .child(p.cards === null ? div().text_size(fz(11.5)).text_color(t.dim).child("읽는 중…")
-        : v_flex().id("usage-cards").flex_1().min_h(0).max_h(fz(USAGE_CARDS_MAX_H)).gap(10).overflow_y_scrollbar().when(Boolean(this.usageScroll), (el) => el.track_scroll(this.usageScroll)).children([...p.cards.map((cd) => this.usageCard(t, cd, now)), ...(p.agents ?? []).map((cd) => this.agentUsageCard(t, cd, now))]))
+        : div().flex_1().min_h(0).relative()
+          .child(v_flex().id("usage-cards").absolute().inset_0().overflow_y_scroll().gap(10).when(Boolean(this.usageScroll), (el) => el.track_scroll(this.usageScroll)).children([...p.cards.map((cd) => this.usageCard(t, cd, now)), ...(p.agents ?? []).map((cd) => this.agentUsageCard(t, cd, now))]))
+          .child(Scrollbar.vertical("usage-cards").absolute().inset_0()))
       .child(h_flex().flex_none().gap(8).items_center()
         .child(div().flex_1().min_w(0).text_size(fz(10.5)).text_color(t.dim).child(p.on
           ? "상세 조회 켜짐: 기록기가 Claude Code 로그인 토큰으로 Anthropic 사용량 API를, 패널이 agy usage를 5분마다 읽습니다. Codex는 세션 기록만 읽습니다."

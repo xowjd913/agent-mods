@@ -39,6 +39,20 @@ function codexAccounts(env, home) {
   const selected = typeof s?.selected === "string" && seen.has(s.selected) ? s.selected : null;
   return out.map((a) => ({ ...a, selected: a.id === selected }));
 }
+// Who a CODEX_HOME is signed in as, from its auth.json: the ChatGPT account id and the user id in the id token's claims (read, never verified; no token
+// leaves this function). "" for an API key login or anything unreadable, so such folders are never merged.
+function codexIdentity(dir) {
+  const a = readJson(path.join(dir, "auth.json")), tk = isObj(a?.tokens) ? a.tokens : null;
+  if (!tk) return "";
+  let user = "";
+  try {
+    const part = String(tk.id_token ?? "").split(".")[1];
+    const c = part ? JSON.parse(Buffer.from(part, "base64url").toString("utf8")) : null;
+    user = String(c?.["https://api.openai.com/auth"]?.chatgpt_user_id ?? c?.sub ?? "");
+  } catch {}
+  const acct = typeof tk.account_id === "string" ? tk.account_id : "";
+  return acct && user ? `${acct}|${user}` : "";
+}
 // {"default"|id: true|false} from an agent-account status cache.
 function logins(file) {
   const c = readJson(file), out = {};
@@ -116,25 +130,54 @@ function codexCard(a, loggedIn, found, now) {
   if (!card.rows.length) card.note = "사용률 기록에 창 정보가 없습니다(API 키 로그인일 수 있음).";
   return card;
 }
-function codexCards(env, home, now) {
+// Folders signed in to the same ChatGPT account share one card: its labels joined, the newest numbers of any of them, selected / logged in if any is.
+function codexCards(env, home, now, ident = codexIdentity) {
   const accts = codexAccounts(env, home);
   if (accts.length === 1 && !fs.existsSync(accts[0].dir)) return [];
   const lg = logins(path.join(inboxDir(env, home), "codex-accounts-cache.json"));
-  return accts.map((a) => {
+  const groups = [], byId = new Map();
+  for (const a of accts) {
+    const who = ident(a.dir);
+    const g = who && byId.get(who);
+    if (g) g.push(a); else { const n = [a]; groups.push(n); if (who) byId.set(who, n); }
+  }
+  return groups.map((g) => {
     let found = null;
-    for (const f of sessionFiles(a.dir)) { found = lastRateLimits(tail(f)); if (found) break; }
-    return codexCard(a, lg[a.id ?? "default"], found, now);
+    for (const a of g) {
+      let f1 = null;
+      for (const f of sessionFiles(a.dir)) { f1 = lastRateLimits(tail(f)); if (f1) break; }
+      if (f1 && (!found || f1.at > found.at)) found = f1;
+    }
+    const ls = g.map((a) => lg[a.id ?? "default"]);
+    const loggedIn = ls.includes(true) ? true : ls.includes(false) ? false : undefined;
+    const one = { ...g[0], label: g.map((a) => a.label).join(" · "), selected: g.some((a) => a.selected) };
+    return codexCard(one, loggedIn, found, now);
   });
 }
 
 // ---- Antigravity ----
 const pick = (o, keys) => { for (const k of keys) if (o[k] !== undefined && o[k] !== null) return o[k]; return undefined; };
 const pctOf = (v) => (typeof v === "number" && Number.isFinite(v) ? (v <= 1 && v >= 0 ? v * 100 : v) : typeof v === "string" && /^\s*[\d.]+\s*%?\s*$/.test(v) ? parseFloat(v) : undefined);
+const AGY_WINDOW = { weekly: "주간", daily: "일간", hourly: "시간당", monthly: "월간" };
+// agy 1.6's answer: command.data.groups[{name, buckets[{name, window, remaining_fraction, reset_time}]}] -> one row per bucket ("Gemini Models · 주간").
+function agyGroupRows(body) {
+  const groups = body?.command?.data?.groups;
+  if (!Array.isArray(groups)) return [];
+  const out = [];
+  for (const g of groups) for (const b of Array.isArray(g?.buckets) ? g.buckets : []) {
+    if (out.length >= 12 || !isObj(b)) continue;
+    const left = typeof b.remaining_fraction === "number" && Number.isFinite(b.remaining_fraction) ? b.remaining_fraction * 100 : undefined;
+    if (left === undefined) continue;
+    const win = str(b.window);
+    out.push({ name: [str(g.name), AGY_WINDOW[win] ?? (win || str(b.name))].filter(Boolean).join(" · "), percent: Math.max(0, Math.min(100, Math.round(100 - left))), resetsAt: Date.parse(String(b.reset_time ?? "")) || 0 });
+  }
+  return out;
+}
 // Every object in the answer that looks like a quota row (a name and a used/remaining amount), depth-first, at most 12.
 function agyRows(body) {
   const out = [];
   const walk = (v, depth, parent) => {
-    if (out.length >= 12 || depth > 5) return;
+    if (out.length >= 12 || depth > 8) return;
     if (Array.isArray(v)) { for (const x of v) walk(x, depth + 1, parent); return; }
     if (!isObj(v)) return;
     const name = [pick(v, ["modelGroup", "model_group", "group", "displayName", "display_name", "name", "model", "label"])].map(str)[0];
@@ -169,7 +212,8 @@ function agyFetch(env, run = spawnSync) {
   const text = String(r.stdout ?? "").trim();
   try { body = JSON.parse(text); } catch { try { body = JSON.parse(text.slice(text.indexOf("{"))); } catch {} }
   if (body === null) return { rows: [], error: "json" };
-  return { rows: agyRows(body), error: null, shape: shapeOf(body) };
+  const exact = agyGroupRows(body);
+  return { rows: exact.length ? exact : agyRows(body), error: null, shape: shapeOf(body) };
 }
 const AGY_ERR = { run: "agy를 실행하지 못했습니다.", "api-key": "Gemini API 키로 로그인하면 agy usage를 쓸 수 없습니다(AI Studio에서 확인).", json: "agy usage 출력을 읽지 못했습니다." };
 function agyCard(env, home, o = {}, now = Date.now()) {
@@ -177,7 +221,7 @@ function agyCard(env, home, o = {}, now = Date.now()) {
   const lg = logins(path.join(dir, "antigravity-accounts-cache.json")).default;
   const cacheFile = path.join(dir, "antigravity-usage.json");
   let c = readJson(cacheFile);
-  if (o.fetch && lg !== false && (o.force || !(c && now - (c.at || 0) < AGY_EVERY_MS))) {
+  if (o.fetch && lg !== false && (o.force || !(c && (c.error || c.rows?.length) && now - (c.at || 0) < AGY_EVERY_MS))) {
     c = { ...agyFetch(env, o.run), at: now };
     try { fs.mkdirSync(dir, { recursive: true }); fs.writeFileSync(cacheFile, `${JSON.stringify(c)}\n`); } catch {}
   }
@@ -195,7 +239,7 @@ function collect(env = process.env, home = os.homedir(), o = {}, now = Date.now(
   return { cards: [...codexCards(env, home, now), agyCard(env, home, o, now)].filter(Boolean) };
 }
 
-module.exports = { codexAccounts, sessionFiles, lastRateLimits, windowName, codexRow, codexCard, codexCards, agyRows, agyFetch, agyCard, collect, AGY_EVERY_MS };
+module.exports = { codexIdentity, agyGroupRows, codexAccounts, sessionFiles, lastRateLimits, windowName, codexRow, codexCard, codexCards, agyRows, agyFetch, agyCard, collect, AGY_EVERY_MS };
 
 if (require.main === module) {
   const a = process.argv.slice(2);

@@ -187,6 +187,22 @@ const shq = (a) => `'${String(a).replace(/'/g, `'\\''`)}'`;
 
 // ---- login status ----
 // `codex login status`: exit 0 = logged in (the output format is not documented); the text only picks the method name, the rest (a masked key) is dropped.
+// Who a CODEX_HOME is signed in as (ChatGPT account id + user id from the id token's claims, never verified, no token returned); "" when unknown.
+// The same reading as codexIdentity in usage-status/agent-usage.cjs (a test keeps them alike).
+function codexIdentity(dir) {
+  let a = null;
+  try { a = JSON.parse(fs.readFileSync(path.join(dir, "auth.json"), "utf8")); } catch { return ""; }
+  const tk = a && typeof a.tokens === "object" && a.tokens ? a.tokens : null;
+  if (!tk) return "";
+  let user = "";
+  try {
+    const part = String(tk.id_token ?? "").split(".")[1];
+    const c = part ? JSON.parse(Buffer.from(part, "base64url").toString("utf8")) : null;
+    user = String(c?.["https://api.openai.com/auth"]?.chatgpt_user_id ?? c?.sub ?? "");
+  } catch {}
+  const acct = typeof tk.account_id === "string" ? tk.account_id : "";
+  return acct && user ? `${acct}|${user}` : "";
+}
 function reduceCodexStatus(r) {
   if (!r || r.status === -1 || r.status === null || r.status === undefined) return null;
   if (r.status !== 0) return { loggedIn: false, authMethod: null };
@@ -227,7 +243,16 @@ function list(ctx, s) {
   }
   const store = readStore(ctx, s);
   const row = (id, label, dir) => ({ id, label, folder: dir ? path.basename(dir) : null, status: cachedStatus(ctx, s, id || "default"), selected: (store.selected ?? null) === id });
-  return { ok: true, kind: s.id, multi: true, selected: store.selected, accounts: [row(null, DEFAULT_LABEL, null), ...store.accounts.map((a) => row(a.id, a.label, a.dir))], rules: store.rules };
+  const rows = [row(null, DEFAULT_LABEL, null), ...store.accounts.map((a) => row(a.id, a.label, a.dir))];
+  if (s.id === "codex") {
+    const first = new Map();
+    [s.defaultDir(ctx), ...store.accounts.map((a) => a.dir)].forEach((dir, i) => {
+      const who = codexIdentity(dir);
+      if (!who) return;
+      if (first.has(who)) rows[i].sameAs = first.get(who); else first.set(who, rows[i].label);
+    });
+  }
+  return { ok: true, kind: s.id, multi: true, selected: store.selected, accounts: rows, rules: store.rules };
 }
 function status(ctx, s, id, force) {
   if (!s.multi) {
@@ -430,6 +455,7 @@ function main(argv, over = {}) {
 }
 
 module.exports = {
+  codexIdentity,
   SPECS, KIND_IDS, FILE_STORE, specOf, makeCtx, dirFor, readStore, writeStore, withFileStore, ensureConfig, seed, syncAccount, sync, cliEnv, envArgs, loginArgv,
   reduceCodexStatus, reduceAgyStatus, cachedStatus, list, status, add, select, remove, logout, resolve, ruleAdd, ruleRemove, screenTail, loginStart, loginStatus, loginCancel,
   publicSpecs, main,
