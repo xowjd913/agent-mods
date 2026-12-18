@@ -1631,7 +1631,7 @@ function deskThreads(id, lines) { // lines: how many hub lines the channel view 
   return cur;
 }
 function threadsBtn(id, text, sum) {
-  const b = h("button", "thbtn", h("span", "tl", text, sum?.working.length ? h("span", "thav", ...sum.working.map((n) => avatar(n, "xs")), sum.more ? h("span", "more", `+${sum.more}`) : null, h("span", "dot working")) : null), sum?.unread ? h("span", "badge", String(sum.unread)) : null, h("span", "go", "›"));
+  const b = h("button", "thbtn", h("span", "tl", h("span", "", text), sum?.working.length ? h("span", "thav", ...sum.working.map((n) => avatar(n, "xs")), sum.more ? h("span", "more", `+${sum.more}`) : null, h("span", "dot working")) : null), sum?.unread ? h("span", "badge", String(sum.unread)) : null, h("span", "go", "›"));
   b.onclick = () => go({ type: "threads", id });
   return b;
 }
@@ -1678,7 +1678,9 @@ function chanView(D, id) {
   const c = D.channels.get(id);
   const hub = c ? D.hubs.get(c.hub) ?? [] : [];
   const ctl = c ? ctlBar({ hub: c.hub }, "코디네이터 터미널") : null, box = h("div", "conv");
-  const tsum = c ? threadsSummary(deskThreads(id, hub.length).data) : null;
+  const tdata = c ? deskThreads(id, hub.length).data : null;
+  const tsum = c ? threadsSummary(tdata, 3, (n) => statusOf(n) === "working") : null;
+  if (c && !tdata) tsum.unread = [...c.leaders].reduce((n, name) => n + (D.leaders.get(name) ? unreadLeader(D.leaders.get(name)) : 0), 0); // the list has not come yet: the leaders' own unread, as the chips showed
   const tb = c ? threadsBtn(id, threadsBtnText(tsum.open), tsum) : null; // #400 the desk's 스레드 button of the channel header
   if (c) box.append(h("div", "stick", tb, ctl)); // #329 #471 #485 one sticky block: 스레드 (count, who works, unread), 터미널 보기
   const byPid = new Map();

@@ -841,10 +841,14 @@ export const threadDoneShown = (done, more = false, q = "") => (more || String(q
 export const threadFolds = (openN, idle = null, done = null) => ({ idle: idle ?? openN === 0, done: done ?? openN === 0 });
 // The thread button's text, like the desk's channel header: the open count after it when there is one.
 // #485 what the channel's 스레드 button tells at a glance (replaces the leader chip strip): how many threads are in progress, who works now (at most `max`
-// distinct workers, `more` = the rest) and the unread total of the open and idle threads. `data` = {open, idle} rows.
-export const threadsSummary = (data, max = 3) => {
-  const open = data?.open ?? [], workers = [...new Set(open.filter((r) => r.status === "work").map((r) => r.lead))];
-  const unread = [...open, ...(data?.idle ?? [])].reduce((n, r) => n + (Number(r.unread) || 0), 0);
+// distinct workers, `more` = the rest) and the unread total of all the channel's threads. `data` = {open, idle, done} rows; `working(name)` tells who works now
+// (a thread in progress shows all its working workers; with none of them working it shows its lead).
+export const threadsSummary = (data, max = 3, working = null) => {
+  const open = data?.open ?? [], workers = [...new Set(open.filter((r) => r.status === "work").flatMap((r) => {
+    const now = typeof working === "function" ? (r.workers ?? []).filter(working) : r.workers ?? [];
+    return now.length ? now : [r.lead];
+  }))];
+  const unread = [...open, ...(data?.idle ?? []), ...(data?.done ?? [])].reduce((n, r) => n + (Number(r.unread) || 0), 0);
   return { open: open.length, working: workers.slice(0, max), more: Math.max(0, workers.length - max), unread };
 };
 export const threadsBtnText = (open) => `🧵 스레드${open > 0 ? ` ${open}` : ""}`;

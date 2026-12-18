@@ -251,13 +251,21 @@ test("#485 the 스레드 button summary: open count, at most 3 working workers (
   const { threadsSummary } = await chat_();
   const row = (lead, status, unread = 0) => ({ lead, status, unread });
   assert.deepEqual(threadsSummary(null), { open: 0, working: [], more: 0, unread: 0 });
-  assert.deepEqual(threadsSummary({ open: [], idle: [], done: [row("w", "done", 9)] }), { open: 0, working: [], more: 0, unread: 0 }); // resolved threads add no unread
+  assert.deepEqual(threadsSummary({ open: [], idle: [], done: [row("w", "done", 9)] }), { open: 0, working: [], more: 0, unread: 9 }); // resolved threads count too
   const data = { open: [row("a", "work", 1), row("b", "ask", 2), row("a", "work"), row("c", "work"), row("d", "work"), row("e", "work", 3)], idle: [row("f", "done", 4)], done: [row("g", "done", 5)] };
   const s = threadsSummary(data);
-  assert.deepEqual(s, { open: 6, working: ["a", "c", "d"], more: 1, unread: 10 }); // b only asks (not working); a counts once
+  assert.deepEqual(s, { open: 6, working: ["a", "c", "d"], more: 1, unread: 15 }); // b only asks (not working); a counts once
   assert.deepEqual(threadsSummary(data, 2).working, ["a", "c"]);
   assert.deepEqual(s, desk.threadsSummary(data));
   assert.deepEqual(threadsSummary({ open: [row("a", "err")] }), { open: 1, working: [], more: 0, unread: 0 });
+  // every working worker of a thread in progress, once each, at most 3; a thread with none working shows its lead
+  const wk = (lead, workers, status = "work") => ({ lead, workers, status, unread: 0 });
+  const live = new Set(["w1", "w2", "w3", "w4"]), isLive = (n) => live.has(n);
+  const t = { open: [wk("w1", ["w1", "x1", "w2"]), wk("w3", ["w3", "w2", "w4"]), wk("q", ["q", "q2"]), wk("e", ["e1", "e2"], "err")] };
+  assert.deepEqual(threadsSummary(t, 3, isLive), { open: 4, working: ["w1", "w2", "w3"], more: 2, unread: 0 }); // w4 and q (nobody of its thread is live) are the rest
+  assert.deepEqual(threadsSummary(t, 3, isLive), desk.threadsSummary(t, 3, isLive));
+  assert.deepEqual(threadsSummary({ open: [wk("q", ["q", "q2"])] }, 3, isLive).working, ["q"]);
+  assert.deepEqual(threadsSummary({ open: [wk("q", ["q", "q2"])] }).working, ["q", "q2"]); // no live info: the thread's workers
   const arrow = (src) => { const i = src.indexOf("const threadsSummary = "); return src.slice(i, src.indexOf("\n};\n", i)); };
   const f = (n) => fs.readFileSync(path.join(__dirname, "../../herdr/mods/inbox", n), "utf8");
   assert.ok(arrow(f("main.js")).length > 100);
@@ -268,6 +276,11 @@ test("#485 the phone channel header has no leader chip strip; the 스레드 butt
   const app = fs.readFileSync(path.join(__dirname, "../pwa/app.js"), "utf8");
   assert.doesNotMatch(app, /h\("div", "strip", \.\.\.ls\.map/);
   assert.doesNotMatch(app, /const chip = \(L\) =>/);
+  const css = fs.readFileSync(path.join(__dirname, "../pwa/style.css"), "utf8");
+  assert.doesNotMatch(css, /\.lchip|\.strip\b/); // the chip strip's styles are gone
+  assert.match(css, /\.thbtn \.tl \{[^}]*overflow: hidden;/); // a narrow phone clips the avatars instead of overflowing
+  assert.match(app, /threadsSummary\(tdata, 3, \(n\) => statusOf\(n\) === "working"\)/);
+  assert.match(app, /if \(c && !tdata\) tsum\.unread = /); // before the list comes: the leaders' own unread
   assert.match(app, /box\.append\(h\("div", "stick", tb, ctl\)\)/);
   assert.match(app, /const tb = c \? threadsBtn\(id, threadsBtnText\(tsum\.open\), tsum\)/);
   assert.match(app, /sum\.working\.map\(\(n\) => avatar\(n, "xs"\)\)/);

@@ -47,7 +47,7 @@ svg { fill: none; stroke: currentColor; stroke-width: 2; stroke-linecap: round; 
 .sec .cnt { background: var(--warn); color: #fff; border-radius: 99px; padding: 0 7px; font-size: 11px; line-height: 18px; }
 .list { display: flex; flex-direction: column; }
 .row { display: flex; align-items: center; gap: 12px; width: 100%; padding: 10px 16px; }
-.row:active, .wait-card:active, .thread:active, .lchip:active { background: var(--hover); }
+.row:active, .wait-card:active, .thread:active { background: var(--hover); }
 .row .col, .wait-card .col { flex: 1; min-width: 0; }
 .top { display: flex; align-items: center; gap: 6px; min-width: 0; }
 .top b { font-weight: 650; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; min-width: 0; }
@@ -86,11 +86,6 @@ svg { fill: none; stroke: currentColor; stroke-width: 2; stroke-linecap: round; 
 
 /* ---- conversation ---- */
 .conv { min-height: 100%; display: flex; flex-direction: column; }
-.strip { position: sticky; top: 0; z-index: 2; display: flex; gap: 6px; overflow-x: auto; padding: 8px 12px; background: var(--bg); border-bottom: 1px solid var(--line); scrollbar-width: none; }
-.strip::-webkit-scrollbar { display: none; }
-.lchip { flex: none; display: inline-flex; align-items: center; gap: 7px; padding: 4px 10px 4px 4px; border-radius: 99px; background: var(--bg2); font-size: 13px; font-weight: 600; }
-.lchip.ask { box-shadow: inset 0 0 0 1.5px var(--warn); }
-.lchip .avw .dot { width: 10px; height: 10px; }
 .tl { flex: 1; display: flex; flex-direction: column; justify-content: flex-end; padding: 8px 0 16px; }
 .day { display: flex; align-items: center; gap: 10px; margin: 14px 16px 6px; color: var(--mut); font-size: 12px; font-weight: 600; }
 .day::before, .day::after { content: ""; flex: 1; height: 1px; background: var(--line); }
@@ -234,7 +229,6 @@ svg { fill: none; stroke: currentColor; stroke-width: 2; stroke-linecap: round; 
 .bub .pics img { display: block; max-width: 220px; max-height: 260px; width: auto; height: auto; border-radius: 12px; object-fit: cover; }
 .bub .pics img:only-child { max-width: min(240px, 100%); }
 /* Leaders show their Korean task names (meta.names), which can be long: keep chips and name lines to one cut line. */
-.lchip { max-width: 70vw; min-width: 0; } .lchip .nm { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; min-width: 0; }
 .thread { max-width: 100%; min-width: 0; } .thread b { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; min-width: 0; }
 .mh b { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; min-width: 0; } .mh time { flex: none; }
 /* connection pill: tappable, and its text may carry "· 3분 전", so it is cut with an ellipsis */
@@ -314,8 +308,7 @@ svg { fill: none; stroke: currentColor; stroke-width: 2; stroke-linecap: round; 
 .notice:active span { color: var(--fg); }
 .foldrow { align-self: flex-start; margin: 4px 16px; padding: 3px 8px; border-radius: 6px; background: none; border: 0; font: inherit; font-size: 12px; color: var(--mut); }
 .foldrow:active { background: var(--hover); }
-.list .past, .lchip.past { opacity: .65; }
-.lchip.pastchip { padding: 4px 12px; color: var(--mut); font-weight: 500; }
+.list .past { opacity: .65; }
 .codebox { position: relative; }
 .codebox .copy { position: absolute; top: 6px; right: 6px; padding: 2px 8px; border-radius: 6px; border: 1px solid var(--line); background: var(--bg); color: var(--mut); font-size: 11px; opacity: .9; }
 .codebox .copy:active { background: var(--hover); }
@@ -523,7 +516,7 @@ body.termopen #toast { bottom: auto; top: calc(env(safe-area-inset-top) + 64px);
 
 /* #329 the 터미널 보기 bar and the leader chips stick together, so neither covers the other */
 .stick { position: sticky; top: 0; z-index: 3; background: var(--bg); }
-.stick .ctl, .stick .strip { position: static; }
+.stick .ctl { position: static; }
 /* #324 desk actions from the phone */
 .sgroup { padding: 12px 20px 4px; font-size: 12px; font-weight: 650; color: var(--dim); border-top: 1px solid var(--line); margin-top: 6px; }
 .cacct { padding: 10px 16px 2px; font-size: 11.5px; font-weight: 650; color: var(--dim); }
@@ -604,8 +597,10 @@ textarea.fin.schta { min-height: 110px; resize: vertical; font-family: inherit; 
 /* #400 thread list */
 .thbtn { display: flex; align-items: center; justify-content: space-between; width: 100%; min-height: 40px; padding: 6px 16px; font-size: 13px; color: var(--mut); border-bottom: 1px solid var(--line, rgba(128,128,128,.2)); }
 .thbtn:active { background: var(--hover); }
-.thbtn .tl { flex: 1; min-width: 0; display: flex; align-items: center; gap: 8px; white-space: nowrap; }
-.thbtn .thav { display: inline-flex; align-items: center; }
+.thbtn .tl { flex: 1; min-width: 0; display: flex; align-items: center; gap: 8px; white-space: nowrap; overflow: hidden; }
+.thbtn .tl > :first-child { flex: none; }
+.thbtn .thav { display: inline-flex; align-items: center; min-width: 0; overflow: hidden; }
+.thbtn .thav .av { flex: 0 1 auto; }
 .thbtn .thav .av { margin-left: -6px; border: 2px solid var(--bg); box-sizing: content-box; }
 .thbtn .thav .av:first-child { margin-left: 0; }
 .thbtn .thav .more { margin-left: 4px; font-size: 11px; }

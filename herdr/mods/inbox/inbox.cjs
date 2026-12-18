@@ -5710,10 +5710,14 @@ function threadList(threads, live = {}, q = "", now = 0) {
 }
 // The resolved rows the thread list draws: the newest THREAD_DONE_MAX until "더 보기" is pressed; a search word shows every match, folded ones included.
 // #485 what the channel's 스레드 button tells at a glance (replaces the leader chip strip): how many threads are in progress, who works now (at most `max`
-// distinct workers, `more` = the rest) and the unread total of the open and idle threads. `data` = {open, idle} rows.
-const threadsSummary = (data, max = 3) => {
-  const open = data?.open ?? [], workers = [...new Set(open.filter((r) => r.status === "work").map((r) => r.lead))];
-  const unread = [...open, ...(data?.idle ?? [])].reduce((n, r) => n + (Number(r.unread) || 0), 0);
+// distinct workers, `more` = the rest) and the unread total of all the channel's threads. `data` = {open, idle, done} rows; `working(name)` tells who works now
+// (a thread in progress shows all its working workers; with none of them working it shows its lead).
+const threadsSummary = (data, max = 3, working = null) => {
+  const open = data?.open ?? [], workers = [...new Set(open.filter((r) => r.status === "work").flatMap((r) => {
+    const now = typeof working === "function" ? (r.workers ?? []).filter(working) : r.workers ?? [];
+    return now.length ? now : [r.lead];
+  }))];
+  const unread = [...open, ...(data?.idle ?? []), ...(data?.done ?? [])].reduce((n, r) => n + (Number(r.unread) || 0), 0);
   return { open: open.length, working: workers.slice(0, max), more: Math.max(0, workers.length - max), unread };
 };
 const THREAD_DONE_MAX = 20;
