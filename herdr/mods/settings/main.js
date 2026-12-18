@@ -239,7 +239,7 @@ const UPDATE_LOG_LINES = 40;
 const UPDATE_FIELDS = [
   { id: "playbookDir", label: "규칙 저장소 폴더", hint: "agent-playbook 로컬 checkout. main을 받아 setup.sh를 돌립니다(main이 아니거나 고친 파일이 있으면 건드리지 않습니다)" },
   { id: "modsRepo", label: "모드 저장소 폴더", hint: "agent-mods 로컬 checkout. 이 폴더는 바꾸지 않고 브랜치만 받아 옵니다" },
-  { id: "branch", label: "모드 브랜치", hint: "설치할 브랜치(예: develop, feature/usage-panel)" },
+  { id: "branch", label: "모드 브랜치", hint: "설치할 브랜치(기본 develop 최신). 원격에 없으면 develop으로 되돌립니다" },
   { id: "worktree", label: "설치 워크트리", hint: "설치 전용 워크트리. 없으면 만들고, 이 폴더의 herdr/install.sh --add inbox 를 돌립니다" },
 ];
 const UPDATE_MARK = { done: "✓", fail: "✕", run: "…", ask: "?", skip: "–", user: "!", todo: "·" };
