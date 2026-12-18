@@ -87,14 +87,45 @@ test("#483 relayLine: the answer line, plain or wrapped, becomes the person's wo
   assert.equal(relayLine(other, line), null);
 });
 
-test("#483 the phone drops the relay line when the same answer is already the person's bubble, and shows only the words otherwise", () => {
-  assert.match(APP, /const v = relayLine\(A\.meta\?\.answerLine, r\.body\);[^\n]*\n\s+if \(v\) \{ r\.body = v\.body; r\.relay = v\.agent; \}/);
-  assert.match(APP, /const relayDup = \(r\) => r\.kind === "me" && !r\.hc && Boolean\(r\.relay\) && ownAnswer\(r\.relay, r\.body, r\.at\);/);
-  assert.match(APP, /for \(const r of hub\) \{\n\s+if \(relayDup\(r\)\) \{ usedPid\.add\(r\.pid\); continue; \}/); // channel
-  assert.match(APP, /\|\| relayDup\(r\)\) continue;/); // thread lines
-  assert.match(APP, /if \(r\.relay === name && relayDup\(r\)\) continue;/); // lines forwarded from the channel
-  assert.match(APP, /&& !relayDup\(r\)\) \{\n\s+out\.push\(\{ at: r\.at, text: stripAttach\(r\.body\)/); // search
-  assert.doesNotMatch(APP, /a\?\.agent === name/);
+test("#483 relayDupIn: hidden only while the person's own bubble for that agent carries the same answer, inside the time window", async () => {
+  const { relayLine, relayDupIn, ownAnswerIn } = await chat_();
+  const T = Date.parse("2026-12-19T07:56:00.000Z"), text = "결정이 필요한 부분은 니 추천대로가";
+  const hubLine = (raw, at = T) => { const v = relayLine(undefined, raw); return { kind: "me", at, body: v.body, relay: v.agent }; };
+  const r = hubLine(ANS(text));
+  const mine = (over = {}) => ({ key: "ag:dev-482", at: T - 2000, text, ...over });
+  assert.equal(relayDupIn(r, [mine()], []), true); // this phone's bubble
+  assert.equal(relayDupIn(r, [], [{ to: "dev-482", ms: T - 2000, text }]), true); // the desk's
+  assert.equal(relayDupIn(hubLine(`<pasted_content id="1">\n${ANS(text)}\n</pasted_content id="1">`), [mine()], []), true);
+  assert.equal(relayDupIn(r, [], []), false); // answered at the desk or another phone: the relay line stays, as the words only
+  assert.equal(r.body, text);
+  assert.equal(relayDupIn(r, [mine({ key: "ag:dev-9" })], []), false); // another agent
+  assert.equal(relayDupIn(r, [mine({ text: "다른 답" })], []), false);
+  assert.equal(relayDupIn({ kind: "me", at: T, body: text }, [mine()], []), false); // not a relay line
+  assert.equal(relayDupIn({ ...r, hc: "dev-1" }, [mine()], []), false);
+  // window: the bubble may be up to 60 s after the hub line, and up to 11 min before it
+  assert.equal(ownAnswerIn([mine({ at: T + 60e3 })], [], "dev-482", text, T), true);
+  assert.equal(ownAnswerIn([mine({ at: T + 60e3 + 1 })], [], "dev-482", text, T), false);
+  assert.equal(ownAnswerIn([mine({ at: T - 11 * 60e3 })], [], "dev-482", text, T), true);
+  assert.equal(ownAnswerIn([mine({ at: T - 11 * 60e3 - 1 })], [], "dev-482", text, T), false);
+});
+
+test("#483 quotes and several lines in the answer: one line on the wire, read back as the words, matching the sent bubble", async () => {
+  const { relayLine, relayDupIn } = await chat_();
+  const T = Date.parse("2026-12-19T07:56:00.000Z");
+  const quoted = '"1안"으로 가고 "나머지"는 보류';
+  assert.equal(relayLine(undefined, ANS(quoted)).body, quoted);
+  assert.equal(relayDupIn({ kind: "me", at: T, ...(({ body, agent }) => ({ body, relay: agent }))(relayLine(undefined, ANS(quoted))) }, [{ key: "ag:dev-482", at: T, text: quoted }], []), true);
+  const multi = "첫 줄\n둘째 줄\n\n셋째 줄"; // the desk folds line breaks into spaces before pasting
+  const v = relayLine(undefined, ANS(multi));
+  assert.equal(v.body, "첫 줄 둘째 줄 셋째 줄");
+  assert.equal(relayDupIn({ kind: "me", at: T, body: v.body, relay: v.agent }, [{ key: "ag:dev-482", at: T, text: "첫 줄 둘째 줄 셋째 줄" }], []), true);
+  assert.equal(relayDupIn({ kind: "me", at: T, body: v.body, relay: v.agent }, [{ key: "ag:dev-482", at: T, text: multi }], []), true); // the sent bubble keeps its breaks: whitespace is folded
+});
+
+test("#483 phone wiring: each desk's own template, and every place the hub's me lines are counted skips the hidden relay line", () => {
+  assert.match(APP, /relayLine\(d\.meta\?\.answerLine, r\.body\)/);
+  assert.doesNotMatch(APP, /relayLine\(A\.meta/);
+  for (const re of [/c\.last = r;/, /for \(const r of hub\) if \(r\.kind === "me" && !r\.hc && !relayDup\(r, d\)\) \{\n\s+msgs\.push/, /if \(relayDup\(r\)\) \{ usedPid/, /\|\| relayDup\(r\)\) continue;/, /r\.relay === name && relayDup\(r\)/, /!relayDup\(r\)\) \{\n\s+out\.push/]) assert.match(APP, re);
 });
 
 test("#483 the desk is right: a wrapped relay line is one message with the sent answer (the hook line matches the record's line)", () => {
