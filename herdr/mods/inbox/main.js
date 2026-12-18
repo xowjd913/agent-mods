@@ -4419,6 +4419,9 @@ function usageWith5h(rows) {
 // The detail fetch's error code -> what the panel says.
 const USAGE_DETAIL_ERR = { login: "이 계정의 Claude Code 로그인을 찾지 못했습니다.", token: "로그인이 만료됐습니다. Claude Code를 한 번 쓰면 다시 받아 옵니다.", network: "사용량 API에 연결하지 못했습니다." };
 // usageLine:end
+// The card list's own height cap: the panel has only a max height, so without one the list took its full content height (viewport = content, nothing to
+// scroll) and the panel clipped it. 640 (panel) - padding, header, footer.
+const USAGE_CARDS_MAX_H = 470;
 const USAGE_PANEL_FETCH_MS = 2 * 60 * 1000, USAGE_IDLE_FETCH_MS = 6 * 60 * 1000;
 
 // costLine:begin
@@ -5229,14 +5232,15 @@ export default class Inbox extends View {
         .child(icon("usage-reload", "↻", "다시 읽기", (c) => this.loadUsagePanel(c, true)))
         .child(icon("usage-close", "✕", "닫기", close)))
       .child(p.cards === null ? div().text_size(fz(11.5)).text_color(t.dim).child("읽는 중…")
-        : v_flex().id("usage-cards").flex_1().min_h(0).gap(10).overflow_y_scrollbar().when(Boolean(this.usageScroll), (el) => el.track_scroll(this.usageScroll)).children([...p.cards.map((cd) => this.usageCard(t, cd, now)), ...(p.agents ?? []).map((cd) => this.agentUsageCard(t, cd, now))]))
+        : v_flex().id("usage-cards").flex_1().min_h(0).max_h(fz(USAGE_CARDS_MAX_H)).gap(10).overflow_y_scrollbar().when(Boolean(this.usageScroll), (el) => el.track_scroll(this.usageScroll)).children([...p.cards.map((cd) => this.usageCard(t, cd, now)), ...(p.agents ?? []).map((cd) => this.agentUsageCard(t, cd, now))]))
       .child(h_flex().flex_none().gap(8).items_center()
         .child(div().flex_1().min_w(0).text_size(fz(10.5)).text_color(t.dim).child(p.on
           ? "상세 조회 켜짐: 기록기가 Claude Code 로그인 토큰으로 Anthropic 사용량 API를, 패널이 agy usage를 5분마다 읽습니다. Codex는 세션 기록만 읽습니다."
           : "Claude 모델별·추가 사용량·플랜과 Antigravity 한도는 상세 조회를 켜면 보입니다(Claude Code 로그인 토큰으로 Anthropic 사용량 API, agy usage를 5분마다 읽음)."))
         .when(p.on !== null, (el) => el.child(this.button(t, "usage-detail-toggle", p.busy ? "바꾸는 중…" : p.on ? "끄기" : "켜기", (c) => this.setUsageDetail(!p.on, c), { primary: !p.on }))))
       .when(Boolean(p.note), (el) => el.child(div().flex_none().text_size(fz(11)).text_color(t.blocked).child(p.note)));
-    return h_flex().id("usage-panel-layer").absolute().top(0).left(0).right(0).bottom(0).items_center().justify_center().p(14).bg(t.chrome + "99")
+    // The wheel stops at the panel: the chat list behind it is hit as well (the layer does not block it) and scrolled with every turn.
+    return h_flex().id("usage-panel-layer").on_scroll_wheel((_e, c) => { try { c.stop_propagation(); } catch {} }).absolute().top(0).left(0).right(0).bottom(0).items_center().justify_center().p(14).bg(t.chrome + "99")
       .on_mouse_down("left", (_e, c) => { c.stop_propagation(); close(c); }).child(card);
   }
 
