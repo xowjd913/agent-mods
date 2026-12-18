@@ -43,6 +43,8 @@ export const stripPoCtx = (body) => poCtx(body)?.text ?? String(body ?? "");
 export const ATTACH_RE = /^\[(image|file): (.+?) — open it with the Read tool\]$/;
 // the words of a line without its attachment lines (and #324 without a thread reply's context line)
 export const stripAttach = (t) => stripPoCtx(t).split("\n").filter((l) => !ATTACH_RE.test(l.trim())).join("\n").trim();
+// #471 the hub's own copy of a message this phone sent: blanks folded, since unwrapTags squeezes runs of empty lines
+export const mineSame = (body, text) => foldWs(stripAttach(body)) === foldWs(text);
 // #368 the desk's answer line as it reaches the hub terminal (inbox.cjs answerLine): `Panel answer (verify) for lead-x: "확인 완료". Target: <link>`, the
 // template coming from the bridge (meta.answerLine; this default is the bridge's own). Read it back with the same template. A `{… {link} …}` group of the
 // template is optional. Only the first line is the wrapper; the lines after it (attachment lines) stay with the text.

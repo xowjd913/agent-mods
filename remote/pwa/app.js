@@ -4,7 +4,7 @@ import { Channel, importKey, randomId, ROOM_RE, KEY_RE } from "./crypto.js";
 import { pairSays, choicePressed, reactModel, workLabel, stepLine, subLine, untag, mentionOf, mentionAt, decisionHints, poRecommend, noticeText, foldRuns, foldLabel,
   hiddenLeads, mentionPills, chatPills, pillRepo, pillRepos, PILL_BOT, cleanScreen, tidyScreen, screenKinds, cleanPrompt, optionText, imgNameOf, imgPart, enterable, ENTER_TTL_MS,
   leaderAlert, TWRITE_MAX, TWRITE_KEYBAR, twriteLen, twriteMsg, cleanTwriteAck,
-  isTab, shortcuts, firstUnread, ACT_FILTERS, activityRows, mentionRows, searchHits, hitParts, cleanSearch, mergeHits, stripPoCtx, unwrapTags, ATTACH_RE, stripAttach, answerParse, foldWs, poRootId, poThreads, workerCard, poChoices, poCardText, reportCardText, linkRefsMd,
+  isTab, shortcuts, firstUnread, ACT_FILTERS, activityRows, mentionRows, searchHits, hitParts, cleanSearch, mergeHits, stripPoCtx, unwrapTags, ATTACH_RE, stripAttach, mineSame, answerParse, foldWs, poRootId, poThreads, workerCard, poChoices, poCardText, reportCardText, linkRefsMd,
   threadDoneShown, threadFolds, threadsBtnText, pastChannels, leaderSplit, flatLeaders, THREAD_DONE_MAX, prChipRefs, prChipLabel, prPart, prStateLabel, mergeLabel, prChecksText, diffRows, canMerge, mergeAsk, cleanThreads, cleanHide, lineHome, threadSearch,
   SUB_REC_KINDS, subBubbles, SUB_RX_TIP, KIND_FULL, kindBadge, kindCounts, ROLE_LABEL, REVIEWER_AUTO, PERM_LABEL, roleSummary, LOGIN_RUNNING, acctState, cleanAgentUsage } from "./chat.js";
 import { initSched } from "./sched.js";
@@ -297,8 +297,8 @@ function deskMsgOf(d, x) {
 }
 // A channel message from this phone that the hub already wrote back as its own "me" line.
 function mineMatched(D, m) {
-  const c = D.channels.get(m.key.slice(3)), t = String(m.text ?? "").trim();
-  return (D.hubs.get(c?.hub) ?? []).some((r) => r.kind === "me" && !r.hc && r.at >= m.at - 60e3 && stripAttach(r.body) === t);
+  const c = D.channels.get(m.key.slice(3));
+  return (D.hubs.get(c?.hub) ?? []).some((r) => r.kind === "me" && !r.hc && r.at >= m.at - 60e3 && mineSame(r.body, m.text));
 }
 // #368 does the person's own bubble for `name` (sent from this phone, or from the desk) already carry this answer text (an attachment line aside)? `at`: when the hub wrote it.
 function ownAnswer(name, text, at) {

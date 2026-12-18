@@ -38,6 +38,16 @@ test("phone: unwrapTags is the desk's, and a wrapped hub copy matches the sent m
   for (const s of samples) assert.equal(unwrapTags(s), desk.unwrapTags(s), JSON.stringify(s));
   for (const raw of WRAPPED) assert.equal(stripAttach(unwrapTags(raw)), SENT);
   assert.equal(stripAttach(WRAPPED[0]) === SENT, false); // why the old copy was shown twice
+});
+
+test("phone: a sent message with several empty lines in a row still matches its wrapped hub copy (mineSame)", async () => {
+  const { unwrapTags, mineSame } = await chat_();
+  const sent = "위\n\n\n\n아래  끝 ";
+  const body = bridge.toRecord({ hub: "main" }, meLine(`<pasted_content id="5">\n${sent}\n${IMG}\n</pasted_content id="5">`)).rec.body;
+  assert.equal(mineSame(body, sent), true);
+  assert.equal(mineSame(unwrapTags(`<pasted_content id="5">\n${sent}\n</pasted_content id="5">`), sent), true);
+  assert.equal(mineSame(body, "다른 글"), false);
+  assert.match(APP, /mineSame\(r\.body, m\.text\)/);
   assert.match(APP, /if \(r\.file === "po" && r\.kind === "me" && typeof r\.body === "string"\) r\.body = unwrapTags\(r\.body\);/); // addRecs, for a bridge from before the fix
 });
 
