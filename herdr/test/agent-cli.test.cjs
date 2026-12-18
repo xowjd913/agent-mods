@@ -127,7 +127,7 @@ test("채널별: 채널의 역할이 있으면 그 채널만 그 값을 쓰고, 
   let r = C.write(dir, { channel: "ch-a1", worker: { program: "codex", effort: "high" } });
   assert.equal(r.saved, true, r.error);
   assert.deepEqual(r.store.channels, { "ch-a1": { worker: { program: "codex", model: "", effort: "high", perm: "" } } });
-  assert.deepEqual(r.channel.own, { coordinator: null, worker: { program: "codex", model: "", effort: "high", perm: "" } });
+  assert.deepEqual(r.channel.own, { coordinator: null, worker: { program: "codex", model: "", effort: "high", perm: "" }, reviewer: null });
   assert.equal(r.channel.effective.worker.program, "codex");
   assert.equal(r.channel.effective.coordinator.model, "opus", "a role the channel did not set is the default's");
   assert.equal(r.effective.worker.program, "claude", "the default is untouched");
@@ -178,4 +178,75 @@ test("채널별: 데스크는 채널(방)의 코디네이터를 그 채널 값�
   assert.equal((src.match(/this\.coordLaunch\(this\.roomCh\(room\)\)/g) ?? []).length, 3, "Claude 새로 시작(확인 줄·실행), 새 세션 시작");
   assert.match(src, /run\(\["get", "--channel", d\.ch\.id\], 8000\)/);
   assert.match(src, /\[AGENT_CLI\(\), "set", JSON\.stringify\(\{ channel: d\.ch\.id, \.\.\.d\.cli \}\)\]/);
+});
+
+test("리뷰어: 없는 예전 파일은 그대로 읽고, 빈 program은 기본(모델·노력·권한 없음), 저장해도 다른 역할은 그대로", () => {
+  const dir = tmp();
+  const old = { v: 1, coordinator: { program: "codex", model: "", effort: "high", perm: "auto" }, worker: { program: "antigravity", model: "", effort: "low", perm: "" } };
+  fs.writeFileSync(path.join(dir, C.FILE), JSON.stringify(old));
+  let r = C.read(dir);
+  assert.equal(r.ok, true);
+  assert.deepEqual(r.store.reviewer, { program: "", model: "", effort: "", perm: "" });
+  assert.deepEqual(r.effective.reviewer, { program: "", model: "", effort: "", perm: "" }, "기본 = 규칙이 구현자와 다른 도구를 고름: claude로 채우지 않는다");
+  assert.deepEqual(C.choice("reviewer", dir), { program: "", model: "", effort: "", perm: "" });
+  r = C.write(dir, { reviewer: { program: "codex", effort: "high", perm: "auto" } });
+  assert.equal(r.saved, true, r.error);
+  assert.deepEqual(r.store.reviewer, { program: "codex", model: "", effort: "high", perm: "auto" });
+  assert.deepEqual(r.store.coordinator, old.coordinator);
+  assert.deepEqual(r.store.worker, old.worker);
+  r = C.write(dir, { reviewer: { program: "antigravity", model: "Gemini 3.7 Flash (Low)" } });
+  assert.deepEqual(r.store.reviewer, { program: "antigravity", model: "Gemini 3.7 Flash (Low)", effort: "", perm: "" }, "프로그램을 바꾸면 노력·권한을 비운다");
+  r = C.write(dir, { reviewer: { program: "" } });
+  assert.deepEqual(r.store.reviewer, { program: "", model: "", effort: "", perm: "" });
+  const saved = JSON.parse(fs.readFileSync(path.join(dir, C.FILE), "utf8"));
+  assert.deepEqual(saved.reviewer, { program: "", model: "", effort: "", perm: "" });
+  assert.deepEqual([saved.coordinator, saved.worker], [old.coordinator, old.worker]);
+  const before = fs.readFileSync(path.join(dir, C.FILE), "utf8");
+  for (const [patch, re] of [
+    [{ reviewer: { model: "opus" } }, /리뷰어: 모델·노력·권한은 프로그램을 고른 뒤/],
+    [{ reviewer: { program: "agy" } }, /리뷰어: 프로그램\(program\)/],
+    [{ reviewer: { program: "codex", effort: "max" } }, /리뷰어: 노력/],
+    [{ reviewer: null }, /리뷰어: 기본값은 지울 수 없습니다/],
+  ]) assert.match(C.write(dir, patch).error, re, JSON.stringify(patch));
+  assert.equal(fs.readFileSync(path.join(dir, C.FILE), "utf8"), before);
+  fs.writeFileSync(path.join(dir, C.FILE), JSON.stringify({ v: 1, reviewer: { model: "gpt-5", effort: "high" } }));
+  assert.deepEqual(C.read(dir).store.reviewer, { program: "", model: "", effort: "", perm: "" }, "프로그램 없는 손 값은 버린다");
+  assert.equal(C.launch("reviewer", {}, dir).ok, false, "리뷰어는 이 저장소가 띄우지 않는다");
+});
+
+test("리뷰어 채널별: 워커처럼 그 채널만 덮어쓰고, null·빈 program은 기본값 따름", () => {
+  const dir = tmp();
+  C.write(dir, { reviewer: { program: "codex" } });
+  let r = C.write(dir, { channel: "ch-r1", reviewer: { program: "claude", model: "opus", effort: "high" } });
+  assert.equal(r.saved, true, r.error);
+  assert.deepEqual(r.channel.own, { coordinator: null, worker: null, reviewer: { program: "claude", model: "opus", effort: "high", perm: "" } });
+  assert.deepEqual(r.channel.effective.reviewer, { program: "claude", model: "opus", effort: "high", perm: "" });
+  assert.deepEqual(r.effective.reviewer.program, "codex", "기본값은 그대로");
+  assert.deepEqual(C.choice("reviewer", dir, "ch-r1").program, "claude");
+  assert.deepEqual(C.choice("reviewer", dir, "ch-other").program, "codex");
+  r = C.write(dir, { channel: "ch-r1", reviewer: { model: "sonnet" } });
+  assert.deepEqual(r.channel.own.reviewer, { program: "claude", model: "sonnet", effort: "high", perm: "" }, "채널 값 위에 고친다");
+  r = C.write(dir, { channel: "ch-r1", reviewer: { program: "" } });
+  assert.equal(r.channel.own.reviewer, null);
+  assert.equal(JSON.parse(fs.readFileSync(path.join(dir, C.FILE), "utf8")).channels, undefined, "역할이 없는 채널은 뺀다");
+  C.write(dir, { reviewer: { program: "" } });
+  r = C.write(dir, { channel: "ch-r2", worker: { program: "codex" }, reviewer: { program: "antigravity" } });
+  assert.deepEqual(Object.keys(r.store.channels["ch-r2"]).sort(), ["reviewer", "worker"]);
+  assert.equal(C.write(dir, { channel: "ch-r3", reviewer: { model: "opus" } }).ok, false, "기본이 빈 program이면 프로그램 없이 모델만 정할 수 없다");
+  r = C.write(dir, { channel: "ch-r2", reviewer: null });
+  assert.deepEqual(r.channel.own, { coordinator: null, worker: r.store.channels["ch-r2"].worker, reviewer: null });
+  assert.deepEqual(r.channel.effective.reviewer, { program: "", model: "", effort: "", perm: "" });
+  fs.writeFileSync(path.join(dir, C.FILE), JSON.stringify({ v: 1, channels: { "ch-r4": { reviewer: { model: "x" } }, "ch-r5": { reviewer: { program: "codex" } } } }));
+  assert.deepEqual(Object.keys(C.read(dir).store.channels), ["ch-r5"], "program 없는 채널 리뷰어는 버린다");
+});
+
+test("리뷰어 화면: 설정 창 세 번째 줄, 채널 편집, 폰 시트가 reviewer를 읽고 쓴다", () => {
+  const settings = fs.readFileSync(path.join(__dirname, "../mods/settings/main.js"), "utf8");
+  assert.match(settings, /\{ id: "reviewer", label: "리뷰어 기본값"/);
+  assert.match(settings, /role\.id === "reviewer" \? \[\{ value: "", label: REVIEWER_AUTO \}\]/);
+  const inbox = fs.readFileSync(path.join(__dirname, "../mods/inbox/main.js"), "utf8");
+  assert.match(inbox, /reviewer: own\.reviewer \?\? null/);
+  assert.match(inbox, /this\.chCliRole\(t, d, "reviewer", "리뷰어"\)/);
+  const app = fs.readFileSync(path.join(__dirname, "../../remote/pwa/app.js"), "utf8");
+  assert.match(app, /\.\.\.roleBox\("reviewer"\)/);
 });

@@ -6,11 +6,11 @@ import { pairSays, choicePressed, reactModel, workLabel, stepLine, subLine, unta
   leaderAlert, TWRITE_MAX, TWRITE_KEYBAR, twriteLen, twriteMsg, cleanTwriteAck,
   isTab, shortcuts, firstUnread, ACT_FILTERS, activityRows, mentionRows, searchHits, hitParts, cleanSearch, mergeHits, stripPoCtx, answerParse, foldWs, poRootId, poThreads, workerCard, poChoices, poCardText, reportCardText, linkRefsMd,
   threadDoneShown, threadsBtnText, pastChannels, leaderSplit, flatLeaders, THREAD_DONE_MAX, prChipRefs, prChipLabel, prPart, prStateLabel, mergeLabel, prChecksText, diffRows, canMerge, mergeAsk, cleanThreads, cleanHide, lineHome, threadSearch,
-  SUB_REC_KINDS, subBubbles, SUB_RX_TIP, KIND_FULL, kindBadge, kindCounts, ROLE_LABEL, PERM_LABEL, roleSummary, LOGIN_RUNNING, acctState, cleanAgentUsage } from "./chat.js";
+  SUB_REC_KINDS, subBubbles, SUB_RX_TIP, KIND_FULL, kindBadge, kindCounts, ROLE_LABEL, REVIEWER_AUTO, PERM_LABEL, roleSummary, LOGIN_RUNNING, acctState, cleanAgentUsage } from "./chat.js";
 import { initSched } from "./sched.js";
 
 // The build the phone runs: the same name as sw.js CACHE (a test keeps them equal), shown in the desktop sheet.
-const APP_VERSION = "herdr-remote-v78";
+const APP_VERSION = "herdr-remote-v79";
 
 // ---- small helpers ----------------------------------------------------------------------------------------------------------
 const $ = (id) => document.getElementById(id);
@@ -2064,7 +2064,7 @@ function agentSheet() {
   const save = async (role, patch) => {
     say("저장하는 중…");
     const r = await agentAsk({ op: "set", patch: { ...(scope ? { channel: scope } : {}), [role]: patch } });
-    if (r.ok) { data.store = r.store; data.effective = r.effective; data.chans = r.chans ?? {}; say(`${ROLE_LABEL[role]} 설정을 저장했습니다. 다음에 띄우는 ${role === "coordinator" ? "코디네이터" : "워커"}부터 씁니다.`); }
+    if (r.ok) { data.store = r.store; data.effective = r.effective; data.chans = r.chans ?? {}; say(`${ROLE_LABEL[role]} 설정을 저장했습니다. ${role === "reviewer" ? "코디네이터가 다음에 맡기는 리뷰부터" : `다음에 띄우는 ${role === "coordinator" ? "코디네이터" : "워커"}부터`} 씁니다.`); }
     else say(r.msg || "저장하지 못했습니다", true);
   };
   const chans = () => (A.meta.channels ?? []).filter((c) => c && typeof c.id === "string" && !c.deleted);
@@ -2077,10 +2077,12 @@ function agentSheet() {
   const roleBox = (role) => {
     const own = scope ? ownOf(scope)?.[role] ?? null : null, def = data.effective?.[role] ?? {};
     const st = scope ? own ?? {} : data.store?.[role] ?? {}, eff = scope ? data.chans?.[scope]?.[role] ?? def : def;
-    const kind = data.kinds.find((k) => k.id === (st.program || "claude")) ?? data.kinds[0];
-    const out = [h("div", "agrole", h("b", "", ROLE_LABEL[role]), h("span", "umut", roleSummary(eff)))];
-    if (scope) out.push(...sel("프로그램", own ? own.program : "~", [["~", `기본값 따름 (${KIND_FULL[def.program] ?? def.program ?? "Claude"})`], ...data.kinds.map((k) => [k.id, k.label])], (v) => save(role, v === "~" ? null : { program: v })));
-    else out.push(...sel("프로그램", st.program || "", [["", "기본 (Claude)"], ...data.kinds.map((k) => [k.id, k.label])], (v) => save(role, { program: v })));
+    const rev = role === "reviewer";
+    const kind = rev && !st.program ? null : data.kinds.find((k) => k.id === (st.program || "claude")) ?? data.kinds[0];
+    const out = [h("div", "agrole", h("b", "", ROLE_LABEL[role]), h("span", "umut", rev && !eff.program ? `기본 (${REVIEWER_AUTO})` : roleSummary(eff)))];
+    const defName = rev && !def.program ? REVIEWER_AUTO : KIND_FULL[def.program] ?? def.program ?? "Claude";
+    if (scope) out.push(...sel("프로그램", own ? own.program : "~", [["~", `기본값 따름 (${defName})`], ...data.kinds.map((k) => [k.id, k.label])], (v) => save(role, v === "~" ? null : { program: v })));
+    else out.push(...sel("프로그램", st.program || "", [["", rev ? `기본 (${REVIEWER_AUTO})` : "기본 (Claude)"], ...data.kinds.map((k) => [k.id, k.label])], (v) => save(role, { program: v })));
     if (kind && (!scope || own)) {
       const models = [...new Set([...(kind.models ?? []), ...(st.model ? [st.model] : [])])];
       const dflt = role === "coordinator" ? (eff.program === "claude" && !st.model ? eff.model : kind.defaultModel) : "";
@@ -2139,8 +2141,8 @@ function agentSheet() {
     if (!alive()) return;
     if (!data) { box.replaceChildren(h("p", "fnote", note?.text ?? "읽는 중…")); return; }
     box.replaceChildren(
-      ...(data.ok ? [...scopeBox(), ...roleBox("coordinator"), ...roleBox("worker")] : [h("p", "fnote bad", data.msg || "설정을 읽지 못했습니다")]),
-      h("p", "fnote", "지금 도는 코디네이터·워커는 그대로이고, 새로 띄울 때부터 바뀐 CLI를 씁니다. 원격 연결(Remote Control)은 Claude만 됩니다."),
+      ...(data.ok ? [...scopeBox(), ...roleBox("coordinator"), ...roleBox("worker"), ...roleBox("reviewer")] : [h("p", "fnote bad", data.msg || "설정을 읽지 못했습니다")]),
+      h("p", "fnote", "지금 도는 코디네이터·워커는 그대로이고, 새로 띄울 때부터 바뀐 CLI를 씁니다. 리뷰어는 코디네이터가 다음에 맡기는 리뷰부터 씁니다. 원격 연결(Remote Control)은 Claude만 됩니다."),
       ...acctBox("codex"), ...acctBox("antigravity"),
       ...(note ? [h("p", `fnote${note.bad ? " bad" : ""}`, note.text)] : []));
   }

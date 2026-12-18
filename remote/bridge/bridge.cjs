@@ -1402,6 +1402,7 @@ async function agentsGet(run = nodeJson) {
     kinds: Array.isArray(kinds?.kinds) ? kinds.kinds.map(kindView) : [], accts, login,
   };
 }
+const AGENT_ROLES = ["coordinator", "worker", "reviewer"]; // agent-cli.cjs ROLES
 async function agentsAnswer(m, { run = nodeJson, hc = hcRun } = {}) {
   const op = m?.op;
   if (op === "get") return agentsGet(run);
@@ -1413,7 +1414,7 @@ async function agentsAnswer(m, { run = nodeJson, hc = hcRun } = {}) {
       if (typeof p.channel !== "string" || !CHANNEL_ID.test(p.channel)) return { ok: false, msg: "채널을 알 수 없습니다" };
       patch.channel = p.channel;
     }
-    for (const role of ["coordinator", "worker"]) {
+    for (const role of AGENT_ROLES) {
       const r = p[role];
       if (r === undefined) continue;
       if (r === null && patch.channel) { patch[role] = null; continue; }
@@ -1421,7 +1422,7 @@ async function agentsAnswer(m, { run = nodeJson, hc = hcRun } = {}) {
       patch[role] = {};
       for (const f of ["program", "model", "effort", "perm"]) if (r[f] !== undefined) { if (typeof r[f] !== "string" || r[f].length > 100 || CTRL_RE.test(r[f])) return { ok: false, msg: "설정 값이 올바르지 않습니다" }; patch[role][f] = r[f]; }
     }
-    if (!("coordinator" in patch) && !("worker" in patch)) return { ok: false, msg: "바꿀 값이 없습니다" };
+    if (!AGENT_ROLES.some((role) => role in patch)) return { ok: false, msg: "바꿀 값이 없습니다" };
     const o = await run([AGENT_CLI, "set", JSON.stringify(patch)]);
     return o.ok === true ? { ok: true, store: o.store, effective: o.effective, chans: o.channels ?? {} } : { ok: false, msg: agentErr(o, "저장하지 못했습니다") };
   }
