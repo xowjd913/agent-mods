@@ -3857,7 +3857,7 @@ function msgThreads(entries, chatLines = [], seen = {}) {
 // #226 (F): an auto-forward (자동 전달) is raw traffic: it only sets ⚙️ / ⚠️, never ❓ / ✅, even when it guesses "(추정: 최종 확인 요청)". Only a formal report waits.
 function msgStatus(th, live = {}) {
   if (!th) return "";
-  const holds = th.holds ?? [];
+  const holds = th.kind === "lead" && th.lead ? [th.lead, ...(th.holds ?? [])] : th.holds ?? []; // #475 a worker's own thread is in progress while it works, from its start
   if (th.err || holds.some((n) => live?.err?.get?.(n))) return "err";
   if (th.open?.length) return th.open.some((e) => e.waiting === "decision") ? "decision" : th.open.some((e) => e.waiting === "verify") ? "verify" : "ask";
   if (th.auto) return "work";
@@ -3924,8 +3924,11 @@ function threadList(threads, live = {}, q = "", now = 0) {
   const lineOf = (e) => (e.it ? firstLine(e.it.body) || firstLine(String(e.it.title ?? "").replace(/^\s*\[[^\]]*\]\s*/, "")) : firstLine(e.text));
   const want = String(q ?? "").trim().toLowerCase();
   const groups = { open: [], idle: [], done: [] };
+  const own = new Set(), hcOnly = new Set();
+  for (const th of threads ?? []) for (const e of th.items) { const n = entryLeader(e); if (n) (e.hc ? hcOnly : own).add(n); }
+  const notWorker = (n) => hcOnly.has(n) && !own.has(n) && !isAgentName(n); // #475 another channel's coordinator: only <hc> lines, no worker name
   for (const th of threads ?? []) {
-    const workers = [...new Set([th.kind === "lead" ? th.lead : "", ...(th.holds ?? []), ...(th.repliers ?? []), ...th.items.map(entryLeader)].filter((n) => n && n !== "po"))];
+    const workers = [...new Set([th.kind === "lead" ? th.lead : "", ...(th.holds ?? []), ...(th.repliers ?? []), ...th.items.map(entryLeader)].filter((n) => n && n !== "po" && !notWorker(n)))];
     if (!workers.length) continue;
     const shown = th.items.filter((e) => !isAuto(e) && !(e.wait && String(e.key).startsWith("w|")));
     const last = [...shown].reverse().find((e) => entryLeader(e)) ?? shown[shown.length - 1]; // the worker's newest line says what it does

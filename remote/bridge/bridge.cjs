@@ -1632,8 +1632,15 @@ function hiddenLines(roots) {
   }
   return { ms, pid }; // the desk reads the newest 100 hub lines (MAX_PO), so this stays small
 }
-function phoneRoom(chId, { data, terms = [], channels = [], shared = {}, seen = {}, now = Date.now() }) {
-  const D = desk(), ch = channels.find((c) => c.id === chId);
+// #475 `hc ls --json` prints no labels, so a live worker's channel (its parent hub's id label) is unknown: the hub terminals get their labels back from
+// `hubs` ({id: address}, hubAddress), names = loadNames(). A terminal that has labels keeps them.
+function hubLabeled(terms, hubs = {}, names = null) {
+  if (!names?.labelRole || !names.hubRole || !names.hubIdLabel) return terms;
+  const at = new Map(Object.entries(hubs ?? {}).filter(([id, a]) => SAFE_HUB.test(id) && SAFE_TERM.test(String(a))).map(([id, a]) => [a, id]));
+  return (terms ?? []).map((t) => (t && !t.labels && at.has(t.address) ? { ...t, labels: { [names.labelRole]: names.hubRole, [names.hubIdLabel]: at.get(t.address) } } : t));
+}
+function phoneRoom(chId, { data, terms: given = [], channels = [], shared = {}, seen = {}, hubs = {}, names = null, now = Date.now() }) {
+  const D = desk(), ch = channels.find((c) => c.id === chId), terms = hubLabeled(given, hubs, names);
   if (!ch) return { ok: false, msg: "알 수 없는 채널" };
   const room = ch.po || ch.id, owner = (s) => D.leaderOwner(terms, s.leader, s.terminal, s.po, s.channel);
   D.setChannelRooms(channels);
@@ -1654,7 +1661,7 @@ function phoneRoom(chId, { data, terms = [], channels = [], shared = {}, seen = 
 function phoneThreads(chId, args) {
   const m = phoneRoom(chId, args);
   if (!m.ok) return m;
-  const { terms = [], live = {}, steps = new Map(), now = Date.now() } = args, { room, raw, roots } = m, D = desk();
+  const { live = {}, steps = new Map(), now = Date.now() } = args, { room, raw, roots } = m, D = desk(), terms = hubLabeled(args.terms ?? [], args.hubs, args.names);
   const working = new Set(), err = new Map(); // like the desk's liveOf: a working terminal or team, and an agent's error line
   for (const t of terms) {
     const name = D.poId(t) === room ? "po" : t.name;
@@ -1936,8 +1943,10 @@ async function run() {
       threadsBusy = true;
       try {
         const terms = parseJson((await hcRun(["ls", "--json"])).stdout)?.terminals ?? [];
+        const room = channels.find((c) => c.id === chId)?.po, hubs = { ...hubAddr };
+        if (SAFE_HUB.test(String(room ?? "")) && !hubs[room]) { const a = await hubAddress(names, room).catch(() => ""); if (SAFE_TERM.test(a)) hubs[room] = a; }
         desk().loadNames({ ...process.env, HERDR_INBOX_DIR: dir });
-        r = phoneThreads(chId, { data: desk().collect(dir), terms: Array.isArray(terms) ? terms : [], channels, shared: readShared(), seen: seenMap(readShared(), channels, readSeenFile(dir)), live, steps });
+        r = phoneThreads(chId, { data: desk().collect(dir), terms: Array.isArray(terms) ? terms : [], channels, shared: readShared(), seen: seenMap(readShared(), channels, readSeenFile(dir)), live, steps, hubs, names });
       } catch (e) { r = { ok: false, msg: String(e?.message ?? e).slice(0, 160) }; } finally { threadsBusy = false; }
       send({ t: "threads", id, ch: chId, at: Date.now(), ...r }, false);
     } else if (m?.t === "search") {
@@ -2166,7 +2175,7 @@ async function status(opts) {
   return 0;
 }
 
-module.exports = { phoneThreads, phoneRoom, schedCli, schedExec, schedRequest, schedSpec, schedItem, schedFit, schedAnswer, transcriptAnswer, runResult, SCHED_PROMPT_MAX, BATCH_BYTES, readArchived, readLeft, actNews, readTemplates, readSlash, appendRemoteAct, actDone, deskSpaces, archRooms, readMute, writeMute, mutedRec, readLoud, writeLevel, recIn, hcEnv, appendRemoteReact, myReacts, rxOf, hubMeRx, readShared, Tail, State, closeSent, Uploads, toRecord, liveState, stepOf, deliver, threadQuote, poThreadLine, appendRemoteSent, configMoved, answerLine, loadNames, readChannels, readGone, readRoster, readRosterHubs, readSessionLabels, readLeaderNames, batches, cleanText, SAFE_TERM, SAFE_AGENT, CHUNK_MAX,
+module.exports = { phoneThreads, phoneRoom, hubLabeled, schedCli, schedExec, schedRequest, schedSpec, schedItem, schedFit, schedAnswer, transcriptAnswer, runResult, SCHED_PROMPT_MAX, BATCH_BYTES, readArchived, readLeft, actNews, readTemplates, readSlash, appendRemoteAct, actDone, deskSpaces, archRooms, readMute, writeMute, mutedRec, readLoud, writeLevel, recIn, hcEnv, appendRemoteReact, myReacts, rxOf, hubMeRx, readShared, Tail, State, closeSent, Uploads, toRecord, liveState, stepOf, deliver, threadQuote, poThreadLine, appendRemoteSent, configMoved, answerLine, loadNames, readChannels, readGone, readRoster, readRosterHubs, readSessionLabels, readLeaderNames, batches, cleanText, SAFE_TERM, SAFE_AGENT, CHUNK_MAX,
   stripAnsi, screenLines, findTerm, phoneStop, phoneScreen, phonePrompt, phonePkey, phoneEnter, phoneTwrite, twriteAck, TWRITE_KEYS, readOlder, olderOf, searchInbox, searchSnip, writeSeen, readSeenFile, seenMap, deskDirect, fileReacts, appDirect, directAll, usageInfo, usageKick, agentUsage, agentsAnswer, agentsGet, subRecord, readImage, imageFrames, rememberEnter,
   prRepoOf, gitPath, splitDiff, checkSummary, prSummary, prFiles, prFrames, ghFail, agentRepo, phonePr, mergeBlock, mergeFail, phonePrMerge, SAFE_REPO,
   shouldNotify, noteOf, readMarks, deskUrl, takeLock, releaseLock, lockHolder, plistXml, launchEnv, launchPaths, install, uninstall, status, LABEL };
