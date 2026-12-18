@@ -4,22 +4,22 @@ export const PICK_FOLDER = ["-e", 'POSIX path of (choose folder with prompt "새
 // 코디네이터(PO 허브 터미널, role=po)가 쓰는 모델과 노력 수준: agent-playbook MODEL_ASSIGNMENT의 PO/코디네이터 행을 따른다. 모델이 바뀌면 여기와
 // inbox.cjs/main.js의 MEDIATOR_MODEL·MEDIATOR_EFFORT를 함께 고친다(테스트가 둘이 같은지 확인한다). 플래그 없이 시작하면 계정 기본 모델로 뜬다.
 export const MEDIATOR_CLAUDE = { model: "claude-sonnet-5-5", effort: "medium" };
-// osascript 결과(exec 결과)에서 space.new 인자를 만든다. 취소·빈 출력이면 null. PO는 기존 `po` 실행 파일처럼 원격 제어를 켜고 /PO로 시작한다.
+// osascript 결과(exec 결과)에서 space.new 인자를 만든다. 취소·빈 출력이면 null. 원격 연결은 끈 채 /PO로 시작하고, 채널의 "원격 연결 켜기"로 켠다.
 export function newSpaceArgs(r, task = "/PO", hub = "코디네이터", launch = null) {
   if (!r || r.code !== 0) return null;
   return reopenSpaceArgs(String(r.stdout ?? ""), task, hub, launch);
 }
 // #192: the same space.new args for a known folder path (an off room's folder, no picker). Null for an empty or non-absolute path.
 // #297: `task` is the 코디네이터 start line (main.js medLine: "/PO" with the private skill, else the bundled rules line).
-// `hub` names the tab and the Remote Control session ("코디네이터 · <folder>").
-// `launch` = agent-cli.cjs launch's answer ({argv, remoteFlag}): the coordinator's chosen agent CLI; the Remote Control name is added only where it has the flag.
+// `hub` names the tab ("코디네이터 · <folder>"); Remote Control is not started here.
+// `launch` = agent-cli.cjs launch's answer ({argv}): the coordinator's chosen agent CLI.
 export function reopenSpaceArgs(folder, task = "/PO", hub = "코디네이터", launch = null) {
   const path = String(folder ?? "").trim().replace(/[\\/]+$/, "");
   const name = path.split(/[\\/]/).filter(Boolean).pop();
   if (!/^(\/|[A-Za-z]:[\\/]|\\\\)/.test(path) || !name) return null; // "/x", "C:\x", "C:/x" or "\\server\x"
   const tab = `${hub} · ${name}`;
   const own = Array.isArray(launch?.argv) && launch.argv.length && launch.argv.every((a) => typeof a === "string" && a) ? launch.argv : null;
-  const argv = own ? [...own, ...(typeof launch.remoteFlag === "string" && launch.remoteFlag ? [launch.remoteFlag, tab] : [])] : ["claude", "--model", MEDIATOR_CLAUDE.model, "--effort", MEDIATOR_CLAUDE.effort, "--remote-control", tab];
+  const argv = own ? [...own] : ["claude", "--model", MEDIATOR_CLAUDE.model, "--effort", MEDIATOR_CLAUDE.effort];
   return { name, folder: path, tab, argv, task: String(task || "/PO") };
 }
 // #206: the same args started on a Claude account: with `dir` (a folder claudeAcctDir accepted: <home>/.claude-accounts/<id>) the argv becomes

@@ -146,7 +146,7 @@ test("인박스 패널: usageDetail·usageWith5h·시각·금액 표시", () => 
 
 test("인박스 패널 배선: 사용률 줄을 누르면 패널이 열리고, Esc로 닫히며, 상세 켜기는 usage-detail.cjs를 실행한다", () => {
   const src = fs.readFileSync(path.join(__dirname, "../mods/inbox/main.js"), "utf8");
-  assert.equal((src.match(/on_click\(\(_e, c\) => this\.openUsagePanel\(c\)\)/g) ?? []).length, 2);
+  assert.equal((src.match(/on_click\(\(_e, c\) => this\.openUsagePanel\(c\)\)/g) ?? []).length, 3, "the Claude line, the all-accounts line and the Codex/Antigravity line");
   assert.equal((src.match(/\.when\(Boolean\(this\.usageP\), \(el\) => el\.child\(this\.usagePanel\(t\)\)\)/g) ?? []).length, 2);
   assert.match(src, /else if \(this\.usageP\) this\.usageP = null;/);
   assert.match(src, /mods\/usage-status\/usage-detail\.cjs`, on \? "--enable" : "--disable"\]/);
@@ -158,4 +158,34 @@ test("usage-detail: --dir는 ~/.claude(접미사 없는 기본)나 ~/.claude-acc
   assert.deepEqual(D.envForDir("/Users/me/.claude", { CLAUDE_CONFIG_DIR: "/x" }, home), {});
   assert.equal(D.envForDir("/etc", {}, home), null);
   assert.equal(D.envForDir("/Users/me/.claude-accounts/../x", {}, home), null);
+});
+
+test("채널 사용량 줄: Codex·Antigravity 코디네이터 방은 그 에이전트의 카드와 행을 고른다", () => {
+  assert.equal(I.roomAgentKind({ agent: "codex" }), "codex");
+  assert.equal(I.roomAgentKind({ agent: "", program: { name: "/usr/local/bin/agy" } }), "antigravity");
+  assert.equal(I.roomAgentKind({ agent: "claude-code" }), "claude");
+  const cards = [
+    { kind: "codex", title: "Codex", label: "기본 계정", selected: false, plan: "Plus", dirs: ["/h/.codex"], at: 1, rows: [{ name: "세션 (5시간)", short: "5h", percent: 5, resetsAt: 0 }, { name: "주간", short: "7d", percent: 3, resetsAt: 0 }] },
+    { kind: "codex", title: "Codex", label: "회사", selected: true, dirs: ["/h/.codex-accounts/w-1", "/h/.codex-accounts/w-2"], rows: [{ name: "세션 (5시간)", short: "5h", percent: 40 }] },
+    { kind: "antigravity", title: "Antigravity", label: "", rows: [{ name: "a · 주간", short: "주간", percent: 1 }, { name: "b", percent: 2 }, { name: "c", percent: 3 }, { name: "d", percent: 4 }] },
+  ];
+  assert.equal(I.agentUsageCard(cards, "codex", null, "/h/").label, "기본 계정", "no account folder: the default ~/.codex");
+  assert.equal(I.agentUsageCard(cards, "codex", "/h/.codex-accounts/w-2", "/h").label, "회사", "a folder merged into a shared card");
+  assert.equal(I.agentUsageCard(cards, "codex", "/h/.codex-accounts/x", "/h").label, "회사", "an unknown folder: the one new sessions use");
+  assert.equal(I.agentUsageCard([], "codex", null, "/h"), null);
+  assert.deepEqual(I.agentUsageRows(cards[0]), [{ label: "5h", percent: 5, resetsAt: 0 }, { label: "7d", percent: 3, resetsAt: 0 }]);
+  assert.deepEqual(I.agentUsageRows(I.agentUsageCard(cards, "antigravity")).map((r) => r.label), ["주간", "b", "c"]);
+  assert.match(I.agentUsageTip(cards[0], I.agentUsageRows(cards[0]), 2), /^Codex 기본 계정 · Plus: 초기화 시각 정보가 없습니다 \(.+ 마지막 응답 기준\)$/);
+  assert.equal(I.agentUsageTip({ title: "Codex", label: "새", rows: [], note: "로그인되지 않은 계정입니다." }, [], 0), "Codex 새: 로그인되지 않은 계정입니다.");
+  assert.match(I.agentUsageTip(null, [], 0), /알 수 없습니다/);
+});
+
+test("채널 사용량 줄 배선: Codex·Antigravity 방은 null 대신 그 에이전트 줄을 그리고, agent-usage.cjs는 그런 방이 있을 때만 돈다", () => {
+  const src = fs.readFileSync(path.join(__dirname, "../mods/inbox/main.js"), "utf8");
+  assert.match(src, /if \(room && !roomShowsUsage\(room\)\) return this\.agentUsageLine\(t, room\);/);
+  assert.match(src, /loadUsage\(cx\) \{\n\s*this\.loadAgentUsage\(cx\);/);
+  const fn = src.slice(src.indexOf("  loadAgentUsage(cx) {"), src.indexOf("  agentUsageLine(t, term) {"));
+  assert.match(fn, /if \(!rooms\.length \|\| this\.agentUsageBusy\) return;/);
+  assert.match(fn, /mods\/usage-status\/agent-usage\.cjs`\]/);
+  assert.doesNotMatch(fn, /--agy|--force/, "never runs agy usage from the header");
 });

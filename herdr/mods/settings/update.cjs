@@ -156,7 +156,16 @@ function agentFlags(argv) {
 const claudeFlags = (argv) => agentFlags(argv)?.flags ?? null;
 const shq = (s) => `'${String(s).replace(/'/g, `'\\''`)}'`;
 // The line typed into the shell: the running agent's own kind and flags when they can be read, else `choice` (agent-cli.json coordinator), else Claude on the mediator model.
-function relaunchLine({ cwd, argv, acctDir, choice }) {
+// Whether the agent being relaunched had Remote Control on: started with the flag, or the inbox's record (po-remote/<po>.json) names its process.
+// Remote Control is otherwise left off, as at the coordinator's start; the channel's "원격 연결 켜기" turns it on.
+function remoteWasOn(inboxDir, pid, argv) {
+  if (Array.isArray(argv) && argv.some((a) => /^--remote-control(=|$)/.test(String(a)))) return true;
+  if (!Number.isInteger(pid) || !inboxDir) return false;
+  let names = [];
+  try { names = fs.readdirSync(path.join(inboxDir, "po-remote")).filter((n) => n.endsWith(".json")); } catch { return false; }
+  return names.some((n) => { try { const o = JSON.parse(fs.readFileSync(path.join(inboxDir, "po-remote", n), "utf8")); return o?.on === true && o.pid === pid; } catch { return false; } });
+}
+function relaunchLine({ cwd, argv, acctDir, choice, remote: on = false }) {
   if (!absOk(cwd)) return "";
   const folder = cwd.split(/[\\/]/).filter(Boolean).pop() || "";
   const parsed = agentFlags(argv);
@@ -164,7 +173,7 @@ function relaunchLine({ cwd, argv, acctDir, choice }) {
   const k = K.kindOf(id);
   const flags = parsed ? parsed.flags : choice ? K.launchArgv(id, choice).slice(1) : ["--model", MEDIATOR_MODEL, "--effort", MEDIATOR_EFFORT];
   const env = absOk(acctDir) && K.accountDirOk(k.id, acctDir) ? `${k.accountEnv}=${shq(acctDir)} ` : "";
-  const remote = k.remoteControl ? k.remoteArgs(folder ? `코디네이터 · ${folder}` : "코디네이터") : [];
+  const remote = on && k.remoteControl ? k.remoteArgs(folder ? `코디네이터 · ${folder}` : "코디네이터") : [];
   return `cd ${shq(cwd)} && ${env}${k.bin}${[...flags, ...remote].map((a) => ` ${shq(a)}`).join("")}`;
 }
 // inbox.cjs claudeAcctDir와 같은 검사. `root` = 계정 폴더들의 부모 이름(Codex는 .codex-accounts).
@@ -440,7 +449,7 @@ async function restartOne(R, address) {
       break;
     }
   }
-  const line = relaunchLine({ cwd, argv, acctDir: acct, choice });
+  const line = relaunchLine({ cwd, argv, acctDir: acct, choice, remote: remoteWasOn(R.env.HERDR_INBOX_DIR || path.join(homeDir(R.env), ".herdr-inbox"), oldPid, argv) });
   const k = K.kindOf(next), resume = resumeLine(next);
   log(`[coord] ${address}: ${line}`);
   await sleep(300);
@@ -543,4 +552,4 @@ async function main(argv, env = process.env) {
 if (require.main === module) {
   main(process.argv.slice(2)).then((out) => { if (out) process.stdout.write(`${JSON.stringify(out)}\n`); }, (e) => { process.stdout.write(`${JSON.stringify({ ok: false, error: String(e?.message ?? e) })}\n`); process.exitCode = 1; });
 }
-module.exports = { STEPS, changedAreas, termOf, claudeFlags, agentFlags, kindOfProc, resumeLine, relaunchLine, acctDirOf, sessionsOf, checkConfig, effective, defaultsOf, isRunning, toolEnv, main, RESUME_LINE };
+module.exports = { STEPS, changedAreas, termOf, claudeFlags, agentFlags, kindOfProc, resumeLine, relaunchLine, remoteWasOn, acctDirOf, sessionsOf, checkConfig, effective, defaultsOf, isRunning, toolEnv, main, RESUME_LINE };

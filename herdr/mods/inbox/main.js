@@ -4429,6 +4429,36 @@ function usageWith5h(rows) {
 }
 // The detail fetch's error code -> what the panel says.
 const USAGE_DETAIL_ERR = { login: "이 계정의 Claude Code 로그인을 찾지 못했습니다.", token: "로그인이 만료됐습니다. Claude Code를 한 번 쓰면 다시 받아 옵니다.", network: "사용량 API에 연결하지 못했습니다." };
+// The agent a room's coordinator runs, for its usage line: "codex", "antigravity" or "claude" (anything unknown), from hc's agent value, else the program name.
+function roomAgentKind(term) {
+  const n = String(term?.agent || term?.program?.name || "");
+  if (/(^|[\\/])codex(-cli)?(\.exe|\.js)?$/i.test(n)) return "codex";
+  return /(^|[\\/])(agy|antigravity)(-cli)?(\.exe|\.js)?$/i.test(n) ? "antigravity" : "claude";
+}
+const AGENT_USAGE_TITLE = { codex: "Codex", antigravity: "Antigravity" };
+// The usage-status/agent-usage.cjs card a Codex or Antigravity room shows: for Codex the card holding the coordinator's account folder (`dir`, null = the
+// default <home>/.codex), else the one new sessions use, else the first; for Antigravity its one card. null when there is none.
+function agentUsageCard(cards, kind, dir, homeDir) {
+  const list = (Array.isArray(cards) ? cards : []).filter((c) => c && c.kind === kind);
+  if (kind !== "codex") return list[0] ?? null;
+  const norm = (d) => String(d ?? "").replace(/[\\/]+$/, "");
+  const want = norm(dir || `${norm(homeDir)}/.codex`);
+  return list.find((c) => (Array.isArray(c.dirs) ? c.dirs : []).some((d) => norm(d) === want)) ?? list.find((c) => c.selected) ?? list[0] ?? null;
+}
+// The card's rows as the header draws them ({label, percent, resetsAt}); Antigravity can list a bucket per model group, so at most 3.
+function agentUsageRows(card) {
+  return (Array.isArray(card?.rows) ? card.rows : []).filter((r) => r && Number.isFinite(r.percent)).slice(0, 3)
+    .map((r) => ({ label: String(r.short || r.name || ""), percent: r.percent, resetsAt: Number(r.resetsAt) || 0 }));
+}
+// The tooltip: account and plan, the reset times, and when the numbers were read (Codex writes them into its session file at each reply).
+function agentUsageTip(card, rows, now) {
+  if (!card) return "사용률을 알 수 없습니다: 이 에이전트의 사용률 기록을 아직 읽지 못했습니다";
+  const who = [card.label, card.plan].filter(Boolean).join(" · ");
+  const head = who ? `${card.title} ${who}` : String(card.title ?? "");
+  if (!rows?.length) return `${head}: ${card.note || "사용률 기록이 없습니다"}`;
+  const at = card.at ? ` (${usageClock(card.at, now)} ${card.kind === "codex" ? "마지막 응답" : "조회"} 기준)` : "";
+  return `${head}: ${usageTip(rows, now)}${at}`;
+}
 // usageLine:end
 // The panel's fixed height: overflow_y_scrollbar() wraps its element, so flex sizing and max_h never reach the layout; the card list is instead an
 // absolute overflow_y_scroll() inside a flex_1 holder, which needs a parent of definite height (the pattern of Herdr's own changes and what's-new panels).
@@ -5033,6 +5063,7 @@ export default class Inbox extends View {
   // #206: also the usage-limits.json of each other account folder a live PO runs on (this.usageBy, by folder); only that one file of the folder.
   // #206: and every account of the claude-account store (its ids/labels/dirs file and its login cache, both without secrets) for the all-accounts line (this.usageSegs, [] = one account).
   loadUsage(cx) {
+    this.loadAgentUsage(cx);
     cx.spawn(async (cx) => {
       let raw = null, store = null, cache = null;
       try { raw = await readTextFile(`${home()}/${USAGE_FILE}`); } catch {}
@@ -5067,7 +5098,8 @@ export default class Inbox extends View {
   // The usage line under the room title ("Claude 5h ▬ 54% · 7d ▬ 34%"); 80% and over is drawn in the warning color, the tooltip has the
   // time left until each reset. Nothing before the first read.
   usageLine(t, pick = "") {
-    if (pick && pick !== PO_OTHER && !roomShowsUsage(termsNow().find((x) => x?.address === poList(termsNow()).find((p) => p.id === pick)?.address))) return null;
+    const room = pick && pick !== PO_OTHER ? termsNow().find((x) => x?.address === poList(termsNow()).find((p) => p.id === pick)?.address) : null;
+    if (room && !roomShowsUsage(room)) return this.agentUsageLine(t, room);
     // #206: the picked PO's Claude account ("PO 계정: 개인"); a PO on an account other than the default reads that account folder's usage file.
     const acct = this.poAcct(pick);
     const rows = usageWith5h(acct?.dir ? this.usageBy?.get(acct.dir) : this.usage);
@@ -5116,6 +5148,60 @@ export default class Inbox extends View {
           .child(div().flex_none().text_color(warn ? t.blocked : on ? t.muted : t.dim).child(`${u.percent}%`));
       }, seg);
       return el.when(i > 0, (x) => x.child(div().flex_none().text_color(t.border).child("|"))).child(seg);
+    }, line);
+  }
+
+  // A room whose coordinator runs Codex or Antigravity draws that agent's numbers (usage-status/agent-usage.cjs, which reads Codex's session files and
+  // the cached `agy usage` answer, never the network here). Run only while such a room is live; each Codex room's account folder is resolved like a new
+  // session's in its folder (codexDirFor), cached per folder.
+  loadAgentUsage(cx) {
+    let list = [];
+    try { list = termsNow() ?? []; } catch {}
+    const rooms = list.filter((x) => isHubTerm(x) && !roomShowsUsage(x));
+    if (!rooms.length || this.agentUsageBusy) return;
+    this.agentUsageBusy = true;
+    this.codexDirs ??= new Map();
+    cx.spawn(async (cx) => {
+      try {
+        let cards = this.agentCards ?? null;
+        try {
+          const r = await exec("node", [`${appHome()}/mods/usage-status/agent-usage.cjs`], { timeout: 20000 });
+          const a = JSON.parse(String(r?.stdout ?? "") || "{}");
+          if (Array.isArray(a.cards)) cards = a.cards;
+          else this.diag(`agent usage: no cards (code ${r?.code}): ${cutHead(String(a.error ?? r?.stderr ?? ""), 120)}`);
+        } catch (e) { this.diag(`agent usage: ${cutHead(String(e?.message ?? e), 120)}`); }
+        const now = Date.now();
+        for (const x of rooms) {
+          if (roomAgentKind(x) !== "codex" || !x.cwd) continue;
+          const e = this.codexDirs.get(x.cwd);
+          if (e && now - e.at < ACCT_TTL_MS) continue;
+          this.codexDirs.set(x.cwd, { dir: await this.codexDirFor(x.cwd), at: now });
+        }
+        const sig = JSON.stringify([cards, [...this.codexDirs].map(([k, v]) => [k, v.dir])]);
+        this.agentCards = cards;
+        if (sig !== this.agentUsageSig) { this.agentUsageSig = sig; this.softNotify(cx, "usage"); }
+      } finally { this.agentUsageBusy = false; }
+    });
+  }
+
+  // The usage line of a Codex or Antigravity room, drawn like the Claude one: "Codex 5h ▬ 5% · 7d ▬ 3%". A click opens the same usage panel.
+  agentUsageLine(t, term) {
+    const kind = roomAgentKind(term);
+    const card = agentUsageCard(this.agentCards, kind, this.codexDirs?.get(term?.cwd)?.dir ?? null, home());
+    const rows = agentUsageRows(card);
+    const track = this.narrow ? 28 : USAGE_TRACK_W;
+    const line = h_flex().id("inbox-usage").flex_none().h(fz(22)).px(this.compact ? 10 : 14).gap(6).items_center().overflow_hidden().text_size(fz(11)).text_color(t.dim)
+      .when(!this.lite, (x) => x.tooltip(agentUsageTip(card, rows, Date.now()))).cursor_pointer().on_click((_e, c) => this.openUsagePanel(c)).child(div().flex_none().child(AGENT_USAGE_TITLE[kind] ?? "Agent"));
+    if (this.agentCards === undefined) return line;
+    if (!rows.length) return line.child(div().flex_none().text_color(card?.loggedIn === false ? t.blocked : t.muted).child(!card ? "Unknown" : card.loggedIn === false ? "로그인 필요" : "사용률 없음"));
+    return rows.reduce((el, u, i) => {
+      const warn = u.percent >= USAGE_WARN;
+      return el
+        .when(i > 0, (x) => x.child(div().flex_none().child("·")))
+        .child(div().flex_none().child(u.label))
+        .when(!this.lite, (x) => x.child(div().flex_none().w(track).h(USAGE_TRACK_H).rounded(USAGE_TRACK_H).bg(t.border)
+          .child(div().h(USAGE_TRACK_H).w(usageFill(u.percent, track)).rounded(USAGE_TRACK_H).bg(warn ? t.blocked : t.foreground))))
+        .child(div().flex_none().text_color(warn ? t.blocked : t.muted).child(`${u.percent}%`));
     }, line);
   }
 
@@ -10786,7 +10872,7 @@ export default class Inbox extends View {
     if (!shell.pid) {
       kind = launch?.kind ?? "claude";
       const dir = kind === "claude" ? await this.chAcctDir(ch, cwd) : await this.kindDirFor(kind, cwd);
-      const line = restartClaudeLine({ cwd, remote: true, dir, launch });
+      const line = restartClaudeLine({ cwd, remote: false, dir, launch }); // Remote Control stays off until the channel's "원격 연결 켜기" is pressed
       if (!line) return `스페이스 폴더 경로를 쓸 수 없어 ${label}를 실행하지 못했습니다`;
       await this.sleepOn(cx, 300); // the shell draws its prompt
       let r = null;

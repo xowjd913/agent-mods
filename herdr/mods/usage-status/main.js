@@ -1,10 +1,11 @@
 // Herdr 0.1.16 기본 workspace-status 모드를 복제하고 오른쪽에 Claude 사용률을 붙였다.
-// 사용률은 ~/.claude/usage-limits.json(Claude Code 상태 줄이 기록)만 읽는다. 네트워크 호출과 exec는 없다.
+// Claude 사용률은 ~/.claude/usage-limits.json(Claude Code 상태 줄이 기록)을 읽는다. 네트워크 호출은 없다.
+// Codex 사용률은 같은 폴더의 agent-usage.cjs(Codex 세션 기록의 마지막 rate_limits, 파일만 읽음)를 1분마다 한 번 실행해 붙인다. Codex 기록이 없으면 보이지 않는다.
 // #206: with more Claude accounts (~/.herdr-inbox/claude-accounts.json) it also reads each account folder's usage-limits.json and shows numbers only,
 //   e.g. "기본 5h 2% 7d 25% | 개인 5h 4% 7d 10%". Login state comes only from the 계정 panel's cache (loggedIn); no token or credential file is read.
 import { View, div, svg } from "gpui-kit";
 import { h_flex } from "gpui-base";
-import { spaces, agents, theme, run, window, keys, home, readTextFile } from "herdr";
+import { spaces, agents, theme, run, window, keys, home, readTextFile, exec, appHome } from "herdr";
 
 const REFRESH_MS = 60 * 1000; // 1분마다 다시 읽는다.
 const STALE_MS = 10 * 60 * 1000; // 10분 넘게 갱신되지 않으면 Unknown으로 본다.
@@ -120,11 +121,35 @@ export function segmentsTip(segs, now) {
   }).join("\n");
 }
 
+// agent-usage.cjs's answer -> the Codex cards that have numbers, as segments {name, label, selected, rows [{label, percent}], resets {label: ms}}.
+// One card is named "Codex"; several keep their account names.
+export function codexSegments(stdout) {
+  let a = null;
+  try { a = JSON.parse(String(stdout ?? "")); } catch { return []; }
+  const cards = (Array.isArray(a?.cards) ? a.cards : []).filter((c) => c?.kind === "codex" && Array.isArray(c.rows) && c.rows.length);
+  return cards.slice(0, ACCTS_MAX).map((c) => {
+    const rows = c.rows.filter((r) => r && Number.isFinite(r.percent)).slice(0, 3).map((r) => ({ label: String(r.short || r.name || ""), percent: r.percent }));
+    const resets = {};
+    for (const r of c.rows) if (r?.resetsAt && (r.short || r.name)) resets[r.short || r.name] = r.resetsAt;
+    const label = String(c.label ?? "").replace(/[\u0000-\u001f\u007f]/g, "").slice(0, 40);
+    return { name: label, label: `Codex ${label}`.trim(), selected: Boolean(c.selected), rows, resets, plan: String(c.plan ?? "") };
+  }).filter((s) => s.rows.length);
+}
+
+// Tooltip of the Codex part: one line per account with reset times; the numbers are as of that account's last Codex reply.
+export function codexTip(segs, now) {
+  return (segs ?? []).map((s) => {
+    const left = s.rows.filter((r) => s.resets?.[r.label]).map((r) => { const l = timeLeft(s.resets[r.label], now); return l ? `${r.label} 초기화까지 ${l}` : `${r.label} 초기화 시각이 지났습니다`; });
+    return `${s.label}${s.plan ? ` (${s.plan})` : ""}: ${s.rows.map((r) => `${r.label} ${r.percent}%`).join(" · ")}${left.length ? ` · ${left.join(" · ")}` : ""} — Codex 마지막 응답 기준`;
+  }).join("\n");
+}
+
 export default class UsageStatus extends View {
   init(_props, cx) {
     this.usage = null;
     this.why = { state: "missing" };
     this.segs = []; // #206: per-account segments; [] keeps the old single-account view
+    this.codex = []; // Codex accounts with numbers (codexSegments); [] shows no Codex part
     cx.spawn(async (cx) => {
       for (;;) {
         let raw = null, store = null, cache = null;
@@ -144,6 +169,7 @@ export default class UsageStatus extends View {
           segs.push(accountSegment(a, r, logins, now));
         }
         this.segs = segs;
+        try { this.codex = codexSegments((await exec("node", [`${appHome()}/mods/usage-status/agent-usage.cjs`], { timeout: 20000 }))?.stdout); } catch { this.codex = []; }
         cx.notify();
         await cx.sleep(REFRESH_MS);
       }
@@ -192,6 +218,27 @@ export default class UsageStatus extends View {
     }, row);
   }
 
+  // The Codex part after the Claude one: "Codex 5h ▬ 5% 7d ▬ 3%" (bars like the single Claude view), or numbers only per account when there are several.
+  codexView(t) {
+    const segs = this.codex ?? [];
+    const row = h_flex().id("usage-codex").gap(6).items_center().tooltip(codexTip(segs, Date.now())).child(div().text_color(t.dim).child("Codex"));
+    if (segs.length === 1) return segs[0].rows.reduce((el, u) => el.child(this.bar(t, u)), row.gap(8));
+    return segs.reduce((el, s, i) => {
+      const seg = s.rows.reduce((x, u) => x.child(div().text_color(t.dim).child(u.label)).child(div().text_color(u.percent >= WARN ? t.blocked : t.muted).child(`${u.percent}%`)),
+        h_flex().gap(4).items_center().child(div().max_w(80).truncate().text_color(s.selected ? t.foreground : t.dim).when(s.selected, (x) => x.font_semibold()).child(s.name)));
+      return el.when(i > 0, (x) => x.child(div().text_color(t.border).child("|"))).child(seg);
+    }, row);
+  }
+
+  bar(t, u) {
+    const warn = u.percent >= WARN;
+    return h_flex().gap(5).items_center()
+      .child(div().text_color(t.dim).child(u.label))
+      .child(div().flex_none().w(TRACK_W).h(TRACK_H).rounded(TRACK_H).bg(t.border)
+        .child(div().h(TRACK_H).w(fillWidth(u.percent)).rounded(TRACK_H).bg(warn ? t.blocked : t.foreground)))
+      .child(div().text_color(warn ? t.blocked : t.muted).child(`${u.percent}%`));
+  }
+
   render() {
     const t = theme();
     const space = spaces().find(s => s.active);
@@ -205,6 +252,7 @@ export default class UsageStatus extends View {
         .when(needs > 0, el => el.child(div().text_color(t.blocked).child(`· ${needs} needs you`))))
       .child(div().flex_1())
       .child(this.usageView(t))
+      .when(Boolean(this.codex?.length), (el) => el.child(div().text_color(t.border).child("|")).child(this.codexView(t)))
       .child(div().id("palette").text_color(t.dim).on_click(() => run("app.palette")).child(this.hint(t)));
   }
 }

@@ -31,8 +31,10 @@ test("relaunchLine: CLI마다 그 바이너리로, 원격 이름은 Claude만, �
   // 플래그를 못 읽으면 agent-cli.json의 코디네이터 값, 그것도 없으면 Claude 기본
   assert.equal(U.relaunchLine({ cwd: "/w/a", argv: null, choice: { program: "codex", model: "", effort: "high", perm: "auto" } }), `cd '/w/a' && codex '-c' 'model_reasoning_effort=high' '--approve-for-me'${CODEX_AUTO().map((a) => ` ${sh(a)}`).join("")}`);
   assert.equal(U.relaunchLine({ cwd: "/w/a", argv: null, choice: { program: "antigravity", model: "Gemini 3.7 Flash (Low)", effort: "low", perm: "" } }), `cd '/w/a' && agy '--model' 'Gemini 3.7 Flash (Low)' '--effort' 'low' ${AGY_SET().map(sh).join(" ")}`);
-  assert.equal(U.relaunchLine({ cwd: "/w/a", argv: null, choice: { program: "claude", model: "opus", effort: "high", perm: "" }, acctDir: "/h/.claude-accounts/w" }), "cd '/w/a' && CLAUDE_CONFIG_DIR='/h/.claude-accounts/w' claude '--model' 'opus' '--effort' 'high' '--remote-control' '코디네이터 · a'");
-  assert.equal(U.relaunchLine({ cwd: "/w/a", argv: null }), "cd '/w/a' && claude '--model' 'claude-sonnet-5-5' '--effort' 'medium' '--remote-control' '코디네이터 · a'");
+  assert.equal(U.relaunchLine({ cwd: "/w/a", argv: null, choice: { program: "claude", model: "opus", effort: "high", perm: "" }, acctDir: "/h/.claude-accounts/w" }), "cd '/w/a' && CLAUDE_CONFIG_DIR='/h/.claude-accounts/w' claude '--model' 'opus' '--effort' 'high'");
+  assert.equal(U.relaunchLine({ cwd: "/w/a", argv: null }), "cd '/w/a' && claude '--model' 'claude-sonnet-5-5' '--effort' 'medium'");
+  assert.equal(U.relaunchLine({ cwd: "/w/a", argv: null, remote: true }), "cd '/w/a' && claude '--model' 'claude-sonnet-5-5' '--effort' 'medium' '--remote-control' '코디네이터 · a'");
+  assert.equal(U.relaunchLine({ cwd: "/w/a", argv: ["codex"], remote: true }), "cd '/w/a' && codex", "Codex has no Remote Control flag");
   assert.equal(U.resumeLine("codex"), "$coordinator resume");
   assert.equal(U.resumeLine("antigravity"), "/coordinator resume");
   assert.equal(U.resumeLine("claude"), U.RESUME_LINE);
@@ -55,12 +57,25 @@ test("claudeFlags: 이어 하기·옛 원격 이름은 빼고 나머지 플래�
   assert.equal(U.claudeFlags(null), null);
 });
 
-test("relaunchLine: 같은 폴더·플래그로, 원격 이름은 코디네이터 · <폴더>, 계정 폴더는 CLAUDE_CONFIG_DIR", () => {
-  assert.equal(U.relaunchLine({ cwd: "/V/herdr-mods", argv: ["claude", "--model", "x"] }), "cd '/V/herdr-mods' && claude '--model' 'x' '--remote-control' '코디네이터 · herdr-mods'");
-  assert.equal(U.relaunchLine({ cwd: "/a/it's", argv: null, acctDir: "/h/.claude-accounts/w" }),
+test("relaunchLine: 같은 폴더·플래그로, 원격이 켜져 있던 경우만 원격 이름은 코디네이터 · <폴더>, 계정 폴더는 CLAUDE_CONFIG_DIR", () => {
+  assert.equal(U.relaunchLine({ cwd: "/V/herdr-mods", argv: ["claude", "--model", "x"], remote: true }), "cd '/V/herdr-mods' && claude '--model' 'x' '--remote-control' '코디네이터 · herdr-mods'");
+  assert.equal(U.relaunchLine({ cwd: "/V/herdr-mods", argv: ["claude", "--model", "x"] }), "cd '/V/herdr-mods' && claude '--model' 'x'");
+  assert.equal(U.relaunchLine({ cwd: "/a/it's", argv: null, acctDir: "/h/.claude-accounts/w", remote: true }),
     "cd '/a/it'\\''s' && CLAUDE_CONFIG_DIR='/h/.claude-accounts/w' claude '--model' 'claude-sonnet-5-5' '--effort' 'medium' '--remote-control' '코디네이터 · it'\\''s'");
   assert.equal(U.relaunchLine({ cwd: "rel/dir", argv: null }), "");
   assert.equal(U.relaunchLine({ cwd: "/a\nb", argv: null }), "");
+});
+
+test("remoteWasOn: 원격 플래그로 시작했거나 인박스 원격 기록이 그 프로세스를 가리킬 때만 켜진 것으로 본다", () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "rwo-"));
+  assert.equal(U.remoteWasOn(dir, 42, ["claude", "--remote-control", "x"]), true);
+  assert.equal(U.remoteWasOn(dir, 42, ["claude"]), false, "no record folder");
+  fs.mkdirSync(path.join(dir, "po-remote"));
+  fs.writeFileSync(path.join(dir, "po-remote", "a.json"), JSON.stringify({ on: true, pid: 41, start: "x" }));
+  assert.equal(U.remoteWasOn(dir, 42, ["claude"]), false, "a record of another process");
+  fs.writeFileSync(path.join(dir, "po-remote", "b.json"), JSON.stringify({ on: true, pid: 42, start: "x" }));
+  assert.equal(U.remoteWasOn(dir, 42, ["claude"]), true);
+  assert.equal(U.remoteWasOn(dir, null, ["claude"]), false);
 });
 
 test("acctDirOf: <home>/.claude-accounts/<id>만 받는다", () => {
