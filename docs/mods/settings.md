@@ -49,7 +49,7 @@
 | 프로그램 | Claude·Codex·Antigravity. 바꾸면 모델·노력·권한이 그 CLI의 기본값으로 돌아갑니다. |
 | 모델 | `기본`(코디네이터 Claude는 `claude-sonnet-5-5`, 코디네이터 Codex는 CLI 설정값, 코디네이터 Antigravity는 CLI 설정값, 워커는 CLI 자체 기본값(플래그 없음). [inbox 계약 §16](../inbox-contract.md#16-에이전트-cli-선택-agent-clijson)과 같음)과 그 CLI의 모델. Codex 모델은 `~/.codex/models_cache.json`(예약 모드의 읽기 함수)에서, Antigravity 모델은 `agy models` 출력에서 읽고, 목록에 없는 지금 값도 보입니다. |
 | 노력 | 그 CLI의 노력 단계(Antigravity는 `low`·`medium`·`high`). 노력 설정이 없는 CLI면 숨깁니다. |
-| 권한 | `기본`(플래그 없음)과 그 CLI의 권한 모드(Claude `--permission-mode`, Codex `auto`=`--approve-for-me`, Antigravity `--mode`). |
+| 권한 | `기본`(플래그 없음)과 그 CLI의 권한 모드(Claude `--permission-mode`, Codex `auto`=`--approve-for-me`(hc 보고용 폴더·네트워크 허용 포함), Antigravity `--mode`). |
 
 - `스레드(워커)` 줄에서 프로그램이 Claude면 모델·노력·권한 드롭다운을 숨기고 "Claude 워커는 에이전트 템플릿 값을 씀"을 흐리게 보입니다. Claude 워커는 `agent-launch`가 에이전트 템플릿의 값으로 띄우기 때문입니다.
 - 고른 CLI에 없는 기능은 줄 아래에 흐리게 한 줄로 보입니다(예: `Codex: 원격 조작(Remote Control), 비용 표시, 사용률 표시, 이미지 첨부 없음`).

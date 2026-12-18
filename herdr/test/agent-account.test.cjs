@@ -3,6 +3,9 @@
 // 임시 HOME 과 가짜 run/hc 만 쓴다. 진짜 codex·agy·hc·키체인은 건드리지 않는다.
 const test = require("node:test");
 const assert = require("node:assert/strict");
+const CODEX_AUTO = () => ["--add-dir", K.hcStateDir(), "-c", "sandbox_workspace_write.network_access=true"];
+const AGY_SET = () => ["--settings", K.agySessionSettings()];
+const sh = (a) => `'${String(a).replace(/'/g, `'\\''`)}'`;
 const fs = require("fs");
 const os = require("os");
 const path = require("path");
@@ -435,9 +438,9 @@ test("accountDirOk: Claude 는 예전처럼 어떤 폴더든, Codex 는 ~/.codex
 test("agent-launch: Codex 워커는 CODEX_HOME 을 붙이고(규칙으로 정한 폴더), Claude 계정 폴더는 Codex 에 붙지 않는다", () => {
   const L = require("../mods/inbox/agent-launch.cjs");
   const base = { program: "codex", model: "gpt-5", effort: "high", perm: "auto", settingsFile: "/i/s.json", session: "리더 · dev" };
-  assert.equal(L.buildCommand({ ...base, accountDir: "/h/.codex-accounts/w-1" }), "env 'CODEX_HOME=/h/.codex-accounts/w-1' codex -m 'gpt-5' -c 'model_reasoning_effort=high' --approve-for-me");
-  assert.equal(L.buildCommand({ ...base, accountDir: "/h/.claude-accounts/w" }), "codex -m 'gpt-5' -c 'model_reasoning_effort=high' --approve-for-me");
-  assert.equal(L.buildCommand({ ...base, program: "antigravity", model: "Gemini 3 Flash", effort: "low", perm: "auto", accountDir: "/h/.codex-accounts/w-1" }), "agy --model 'Gemini 3 Flash' --effort 'low' --mode 'auto'");
+  assert.equal(L.buildCommand({ ...base, accountDir: "/h/.codex-accounts/w-1" }), `env 'CODEX_HOME=/h/.codex-accounts/w-1' codex -m 'gpt-5' -c 'model_reasoning_effort=high' --approve-for-me --add-dir ${sh(K.hcStateDir())} -c 'sandbox_workspace_write.network_access=true'`);
+  assert.equal(L.buildCommand({ ...base, accountDir: "/h/.claude-accounts/w" }), `codex -m 'gpt-5' -c 'model_reasoning_effort=high' --approve-for-me --add-dir ${sh(K.hcStateDir())} -c 'sandbox_workspace_write.network_access=true'`);
+  assert.equal(L.buildCommand({ ...base, program: "antigravity", model: "Gemini 3 Flash", effort: "low", perm: "auto", accountDir: "/h/.codex-accounts/w-1" }), `agy --model 'Gemini 3 Flash' --effort 'low' --mode 'auto' --settings ${sh(K.agySessionSettings())}`);
 });
 
 test("agent-launch agentAccountDir: Codex 저장소의 규칙·선택을 읽고, Windows·없는 계정·다른 종류는 null", opt, () => {

@@ -3,6 +3,9 @@
 require("./helpers/po-home.cjs"); // a PO machine: a profile without `preset` is "po" (see the helper)
 const test = require("node:test");
 const assert = require("node:assert/strict");
+const CODEX_AUTO = () => ["--add-dir", K.hcStateDir(), "-c", "sandbox_workspace_write.network_access=true"];
+const AGY_SET = () => ["--settings", K.agySessionSettings()];
+const sh = (a) => `'${String(a).replace(/'/g, `'\\''`)}'`;
 const fs = require("node:fs");
 const os = require("node:os");
 const path = require("node:path");
@@ -85,10 +88,11 @@ test("parseAgyModels: one display name per line of `agy models`, bullets, colors
 
 test("launchArgv: each CLI's model, effort and auto-approval flags; launchLine quotes and prefixes the account folder", () => {
   assert.deepEqual(K.launchArgv("claude", { model: "opus", effort: "high", perm: "auto", name: "n" }), ["claude", "--model", "opus", "--effort", "high", "--permission-mode", "auto", "--name", "n"]);
-  assert.deepEqual(K.launchArgv("codex", { model: "gpt-5", effort: "low", perm: "auto", name: "n", remote: "x" }), ["codex", "-m", "gpt-5", "-c", "model_reasoning_effort=low", "--approve-for-me"]);
-  assert.deepEqual(K.launchArgv("antigravity", { model: "Gemini 3.7 Flash (Low)", effort: "high", perm: "accept-edits" }), ["agy", "--model", "Gemini 3.7 Flash (Low)", "--effort", "high", "--mode", "accept-edits"]);
-  assert.deepEqual(K.launchArgv("antigravity", { effort: "low", perm: "default" }), ["agy", "--effort", "low"]);
-  assert.deepEqual(K.launchArgv("antigravity", { perm: "default" }), ["agy"]);
+  assert.deepEqual(K.launchArgv("codex", { model: "gpt-5", effort: "low", perm: "auto", name: "n", remote: "x" }), ["codex", "-m", "gpt-5", "-c", "model_reasoning_effort=low", "--approve-for-me", ...CODEX_AUTO()]);
+  assert.deepEqual(K.launchArgv("antigravity", { model: "Gemini 3.7 Flash (Low)", effort: "high", perm: "accept-edits" }), ["agy", "--model", "Gemini 3.7 Flash (Low)", "--effort", "high", "--mode", "accept-edits", ...AGY_SET()]);
+  assert.deepEqual(K.launchArgv("antigravity", { effort: "low", perm: "default" }), ["agy", "--effort", "low", ...AGY_SET()]);
+  assert.deepEqual(K.launchArgv("antigravity", { perm: "default" }), ["agy", ...AGY_SET()]);
+  assert.deepEqual(K.launchArgv("antigravity", { perm: "plan" }), ["agy", "--mode", "plan"]);
   assert.equal(K.launchLine("codex", { model: "m", accountDir: "/a b" }), "env 'CODEX_HOME=/a b' codex '-m' 'm'");
   assert.equal(K.kindOfTerminal({ agent: "codex" }), "codex");
   assert.equal(K.kindOfTerminal({ agent: "", foreground: { argv: ["/usr/local/bin/agy"] } }), "antigravity");
@@ -359,10 +363,10 @@ test("install hook CLI: --agent codex writes the Codex file and tells the person
 test("schedules: antigravity is a program; its argv has the model (with spaces), effort and --mode auto; claude and codex keep their auto-approval flags", () => {
   assert.deepEqual(SCH.PROGRAMS ?? K.IDS, ["claude", "codex", "antigravity"]);
   const tail = (a) => { const v = SCH.launchArgs({ id: "x", name: "n", ...a }, "s", "/w", {}, null, true); return v.slice(v.indexOf("--") + 1); };
-  assert.deepEqual(tail({ program: "antigravity", model: "Gemini 3.7 Flash (Low)", effort: "high" }), ["agy", "--model", "Gemini 3.7 Flash (Low)", "--effort", "high", "--mode", "auto"]);
-  assert.deepEqual(tail({ program: "antigravity", model: "", effort: "" }), ["agy", "--mode", "auto"]);
+  assert.deepEqual(tail({ program: "antigravity", model: "Gemini 3.7 Flash (Low)", effort: "high" }), ["agy", "--model", "Gemini 3.7 Flash (Low)", "--effort", "high", "--mode", "auto", ...AGY_SET()]);
+  assert.deepEqual(tail({ program: "antigravity", model: "", effort: "" }), ["agy", "--mode", "auto", ...AGY_SET()]);
   assert.deepEqual(tail({ program: "claude", model: "opus", effort: "high" }), ["claude", "--model", "opus", "--effort", "high", "--permission-mode", "auto"]);
-  assert.deepEqual(tail({ program: "codex", model: "", effort: "" }), ["codex", "--approve-for-me"]);
+  assert.deepEqual(tail({ program: "codex", model: "", effort: "" }), ["codex", "--approve-for-me", ...CODEX_AUTO()]);
   const base = { name: "n", prompt: "p", schedule: { preset: "daily", time: "09:00" }, folder: { mode: "existing", path: os.tmpdir() } };
   assert.ok(!SCH.validateAutomation({ ...base, program: "antigravity", model: "Gemini 3.7 Flash (Low)" }).some((e) => e.includes("모델")));
   assert.ok(SCH.validateAutomation({ ...base, program: "claude", model: "Gemini 3.7 Flash (Low)" }).some((e) => e.includes("모델")), "spaces only for antigravity");
@@ -403,4 +407,19 @@ test("review fixes: --remove also takes the old Gemini hook out of ~/.gemini/set
   assert.deepEqual(JSON.parse(fs.readFileSync(file, "utf8")), { theme: "x", hooks: { AfterAgent: [{ hooks: [{ type: "command", command: "mine" }] }] } });
   assert.equal(inst.removeLegacyGeminiHook({ HOME: home }, NOW).status, "absent");
   assert.equal(inst.removeLegacyGeminiHook({ HOME: tmp() }, NOW).status, "absent");
+});
+
+test("agySessionSettings: keeps the person's permissions and adds the report rule once; the rule takes only the report line", () => {
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), "agy-set-"));
+  const env = { HOME: home };
+  assert.deepEqual(JSON.parse(K.agySessionSettings(env)), { permissions: { allow: [K.AGY_REPORT_RULE] } });
+  fs.mkdirSync(path.join(home, ".gemini", "antigravity-cli"), { recursive: true });
+  const file = path.join(home, ".gemini", "antigravity-cli", "settings.json");
+  fs.writeFileSync(file, JSON.stringify({ model: "x", permissions: { allow: ["command(git)", K.AGY_REPORT_RULE], deny: ["command(sudo)"] } }));
+  assert.deepEqual(JSON.parse(K.agySessionSettings(env)), { permissions: { allow: ["command(git)", K.AGY_REPORT_RULE], deny: ["command(sudo)"] } });
+  const re = new RegExp(`^(?:${K.AGY_REPORT_RULE.slice("command(regex:".length, -1)})$`);
+  for (const ok of ['hc send -- t1sr "$(cat report.txt)"', 'hc send -- t1sr "$(cat "$F")"', 'hc send -- t1 "$(cat /tmp/r.md)"', 'F=report3.txt\nhc send -- t1sr "$(cat "$F")"', 'F="/tmp/r.md"; hc send -- t1 "$(cat "$F")"']) assert.ok(re.test(ok), ok);
+  for (const bad of ['hc send -- t1 "$(rm -rf x)"', 'hc send -- t1 "$(cat a; rm b)"', 'hc send -- t1 "$(cat a)" && rm b', 'rm -rf x; hc send -- t1 "$(cat a)"', 'F=$(rm x); hc send -- t1 "$(cat "$F")"', 'PATH=/tmp; hc send -- t1 "$(cat a)"']) assert.ok(!re.test(bad), bad);
+  assert.equal(K.hcStateDir({ HOME: "/h" }), path.join("/h", ".local", "state", "herdr-core"));
+  assert.equal(K.hcStateDir({ HOME: "/h", XDG_STATE_HOME: "/s" }), path.join("/s", "herdr-core"));
 });

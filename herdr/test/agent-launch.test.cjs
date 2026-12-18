@@ -3,6 +3,10 @@
 require("./helpers/po-home.cjs");
 const test = require("node:test");
 const assert = require("node:assert/strict");
+const AK = require("../agent-kinds/agent-kinds.cjs");
+const CODEX_AUTO = () => ["--add-dir", AK.hcStateDir(), "-c", "sandbox_workspace_write.network_access=true"];
+const AGY_SET = () => ["--settings", AK.agySessionSettings()];
+const sh = (a) => `'${String(a).replace(/'/g, `'\\''`)}'`;
 const fs = require("fs");
 const os = require("os");
 const path = require("path");
@@ -375,9 +379,9 @@ test("CLI: one JSON line, exit 0; usage error exit 2", opt, () => {
 const CLI = require("../mods/inbox/agent-cli.cjs");
 test("buildCommand: Codex·Antigravity는 자기 바이너리와 플래그, 계정·--settings·--name은 Claude만", () => {
   const base = { model: "gpt-5", effort: "high", perm: "auto", accountDir: "/h/.claude-a", settingsFile: "/i/s.json", session: "리더 · dev" };
-  assert.equal(L.buildCommand({ ...base, program: "codex" }), "codex -m 'gpt-5' -c 'model_reasoning_effort=high' --approve-for-me");
+  assert.equal(L.buildCommand({ ...base, program: "codex" }), `codex -m 'gpt-5' -c 'model_reasoning_effort=high' --approve-for-me --add-dir ${sh(AK.hcStateDir())} -c 'sandbox_workspace_write.network_access=true'`);
   assert.equal(L.buildCommand({ ...base, program: "antigravity", model: "Gemini 3.7 Flash (Low)", effort: "low", perm: "plan" }), "agy --model 'Gemini 3.7 Flash (Low)' --effort 'low' --mode 'plan'");
-  assert.equal(L.buildCommand({ ...base, program: "antigravity", model: "", effort: "", perm: "default" }), "agy");
+  assert.equal(L.buildCommand({ ...base, program: "antigravity", model: "", effort: "", perm: "default" }), `agy --settings ${sh(AK.agySessionSettings())}`);
   assert.equal(L.buildCommand({ ...base, program: "claude", model: "opus", perm: "plan" }), "env 'CLAUDE_CONFIG_DIR=/h/.claude-a' claude --model 'opus' --effort 'high' --permission-mode 'plan' --settings '/i/s.json' --name '리더 · dev'");
 });
 
@@ -397,7 +401,7 @@ test("launch: agent-cli.json worker가 Codex면 Codex 명령, 계정·플러그�
   const r = L.launch(input(), { ...w.opts, usageWriter: "/x/usage-writer.cjs" });
   assert.equal(r.ok, true, r.error);
   const text = fs.readFileSync(path.join(w.tdir, "agent-dev.md"), "utf8");
-  assert.match(text, /^command: codex -c 'model_reasoning_effort=high' --approve-for-me$/m);
+  assert.match(text, /^command: codex -c 'model_reasoning_effort=high' --approve-for-me --add-dir '[^']+' -c 'sandbox_workspace_write.network_access=true'$/m);
   assert.ok(!fs.existsSync(path.join(w.dir, "agent-launch")), "no Claude session settings for Codex");
 });
 
@@ -408,7 +412,7 @@ test("launch: 템플릿 program(antigravity)은 agent-cli.json보다 우선한�
   assert.equal(t.ok, true, t.error);
   const r = L.launch(input({ template: "gem" }), w.opts);
   assert.equal(r.ok, true, r.error);
-  assert.match(fs.readFileSync(path.join(w.tdir, "agent-gem.md"), "utf8"), /^command: agy --model 'flash' --effort 'low' --mode 'accept-edits'$/m);
+  assert.match(fs.readFileSync(path.join(w.tdir, "agent-gem.md"), "utf8"), /^command: agy --model 'flash' --effort 'low' --mode 'accept-edits' --settings '\{"permissions".*'$/m);
 });
 
 test("템플릿 program 검사: 모르는 program, 그 CLI에 없는 권한·노력은 거절, Claude·Codex·Antigravity는 노력이 필수", () => {
