@@ -9,13 +9,16 @@
 
 import { View, div, svg } from "gpui-kit";
 import { v_flex, h_flex, InputState, Input, Popover } from "gpui-base";
-import { theme, exec, appHome, checking, spaces, panes, window, run } from "herdr";
+import { theme, exec, appHome, checking, spaces, panes, window, run, shared, setShared } from "herdr";
 
 const APP = () => `${appHome()}/mods/gh-accounts/gh-account.cjs`;
 const CAPP = () => `${appHome()}/mods/gh-accounts/claude-account.cjs`;
 const AAPP = () => `${appHome()}/mods/gh-accounts/agent-account.cjs`;
 const ICON = (name) => `mods/workspace-chrome/${name}.svg`;
 const inputIds = new WeakMap();
+// 받은함은 창을 누를 때마다 150ms 뒤 키보드를 가져간다. 그 위에 떠 있는 이 창의 입력칸이 키보드를 가진 동안은 이 값으로 알린다(inbox navFocus).
+const KB_KEY = "kb.overlay", KB_WHO = "gh-accounts";
+const kbHold = (on) => { try { if (on) setShared(KB_KEY, { who: KB_WHO, at: Date.now() }); else if (shared(KB_KEY)?.who === KB_WHO) setShared(KB_KEY, null); } catch {} };
 let inputSeq = 0;
 const TIMEOUT = 30000, TEST_TIMEOUT = 60000, REFRESH_MS = 60000, LOGIN_POLL_MS = 2000;
 const NONE = "-none-";
@@ -109,6 +112,7 @@ export default class Accounts extends View {
     this.ruleInput = this.input("owner/* 또는 owner/repo");
     this.targetInput = this.input("폴더 경로 또는 owner/repo");
     if (checking()) return;
+    kbHold(false);
     this.load(cx);
     cx.timer.every(REFRESH_MS, (cx) => { if (!this.saving) this.load(cx); });
     cx.timer.every(LOGIN_POLL_MS, (cx) => { this.poll(cx); this.pollClaude(cx); this.pollAgent(cx, "codex"); this.pollAgent(cx, "antigravity"); });
@@ -125,10 +129,12 @@ export default class Accounts extends View {
   input(placeholder) {
     const s = InputState.new({ value: "", placeholder });
     inputIds.set(s, ++inputSeq);
-    s.on("focus", (_e, cx) => { this.focusKey = s; cx.notify(); });
-    s.on("blur", (_e, cx) => { if (this.focusKey === s) this.focusKey = null; cx.notify(); });
+    s.on("focus", (_e, cx) => { this.focusKey = s; kbHold(true); cx.notify(); });
+    s.on("blur", (_e, cx) => { if (this.focusKey === s) { this.focusKey = null; kbHold(false); } cx.notify(); });
     return s;
   }
+
+  async close() { kbHold(false); }
 
   load(cx) {
     if (this.busy) { this.queued = true; return; }
@@ -1002,7 +1008,7 @@ export default class Accounts extends View {
       const on = it.value === value;
       return h_flex().id(`${id}-i${i}`).flex_none().min_h(28).px(8).gap(8).items_center().rounded(5).cursor_pointer()
         .text_size(12.5).text_color(t.foreground).hover((s) => s.bg(t.hover)).when(on, (e) => e.bg(t.selected))
-        .on_click((_e, cx) => { this.dd = null; if (it.value !== value) onPick(it.value, cx); else cx.notify(); })
+        .on_click((_e, cx) => { this.dd = null; kbHold(Boolean(this.focusKey)); if (it.value !== value) onPick(it.value, cx); else cx.notify(); })
         .child(div().w(14).flex_none().flex().items_center().when(on, (e) => e.child(svg(ICON("check")).size(12))))
         .child(div().flex_1().min_w(0).truncate().child(it.label))
         .when(Boolean(it.hint), (e) => e.child(div().flex_none().text_size(11).text_color(t.dim).child(it.hint)));
@@ -1010,7 +1016,7 @@ export default class Accounts extends View {
     const content = v_flex().id(`${id}-menu`).w(menuW).max_h(320).overflow_y_scrollbar().p(4).gap(1).rounded(8).border(1).border_color(t.border)
       .bg(t.popover ?? t.raised).shadow_lg().children(rows);
     return Popover.new(`${id}-pop`).anchor("top_right").open(open)
-      .on_open_change((o, cx) => { if (this.saving) return; this.dd = o ? id : this.dd === id ? null : this.dd; cx.notify(); })
+      .on_open_change((o, cx) => { if (this.saving) return; this.dd = o ? id : this.dd === id ? null : this.dd; kbHold(Boolean(this.dd || this.focusKey)); cx.notify(); })
       .trigger(trigger).content(content);
   }
 

@@ -1301,3 +1301,19 @@ test("navFocus: a release while a window drawn over the shell has the pointer do
   assert.equal(n, 1);
   assert.match(MAIN, /\.on_hover\(\(h\) => \{ this\.shellHover = h; \}\)/);
 });
+
+test("navFocus: while a text box in a window over the shell (설정 창) marks kb.overlay, the shell does not take the keyboard", () => {
+  let mark = { who: "gh-accounts", at: Date.now() };
+  const d = new (loadInbox({ base: { TextView: recTv([]) }, herdr: { shared: (k) => (k === "kb.overlay" ? mark : undefined) } }))();
+  d.ui = freshUi();
+  let took = 0;
+  d.navH = { is_focused: () => false, focus: () => { took++; } };
+  d.shellOn = true;
+  assert.equal(d.navFocus(), false);
+  assert.equal(took, 0);
+  mark = { who: "gh-accounts", at: Date.now() - 11 * 60 * 1000 }; // left behind by a closed window
+  assert.equal(d.navFocus(), true);
+  mark = null;
+  assert.equal(d.navFocus(), true);
+  assert.equal(took, 2);
+});

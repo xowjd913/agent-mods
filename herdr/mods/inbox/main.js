@@ -4545,7 +4545,12 @@ const TERM_FOCUS_LATE_MS = 150;
 // back (navFocus): the click that opened a terminal ends in a release that would otherwise race the terminal's pane.focus. Module-wide: every view of the mod.
 let keysAwayAt = 0;
 const keysAway = () => { keysAwayAt = Date.now(); };
+// The shell's hover and its press-outside both go by bounds, and a window drawn over it does not block them, so a press on such a window's text box
+// looks like a press in the shell: that window marks the keyboard as its own instead.
+const overlayTyping = () => { try { const k = shared(KB_OVERLAY_KEY); return Boolean(k && Date.now() - Number(k.at) < KB_OVERLAY_MAX_MS); } catch { return false; } };
 const NAV_TERM_MS = 600;
+const KB_OVERLAY_KEY = "kb.overlay"; // { who, at }: a text box in a window drawn over the shell (설정 창) has the keyboard (gh-accounts, settings)
+const KB_OVERLAY_MAX_MS = 10 * 60 * 1000; // an older mark is one a closed or crashed window left behind
 // #219: the multi-line box very likely binds Up/Down itself (input::MoveUp / MoveDown, in its key context "Input"), so the arrows never reach the
 // box wrapper's on_key_down. While a menu is open the wrapper declares the key context MENU_CTX; these host bindings send Up/Down to our own actions
 // there. "MENU_CTX > Input" matches at the box's own depth (a later binding wins a tie), plain MENU_CTX is the fallback. Whether the host takes them
@@ -5624,11 +5629,12 @@ export default class Inbox extends View {
     if (!h || !this.shellOn || this.ui.sel || this.ui.press) return false;
     if (this.chDlg || this.qs || this.tpl?.edit || this.tpl?.run) return false; // a dialog is open: a click on its chips must not take the keyboard from its box (and break a Hangul composition)
     if (Date.now() - keysAwayAt < NAV_TERM_MS) return false;
+    if (overlayTyping()) { this.diag("nav focus skipped: a text box in a window over the shell has the keyboard"); return false; }
     const k = this.kbBox;
     if (k && this.kbDrawn?.has(k.st)) return false;
     if (this.chatFocus && this.kbDrawn?.has(this.chat)) return false;
     try { if (h.is_focused()) return false; } catch {}
-    try { h.focus(); return true; } catch { return false; }
+    try { h.focus(); this.diag("nav focus: the shell took the keyboard"); return true; } catch { return false; }
   }
   // #233: follows which text box has the keyboard (its focus / blur events) and when it was last edited (for escIme). Once per state.
   kbWatch(st, kind, key = "") {

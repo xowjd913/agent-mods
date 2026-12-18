@@ -1017,3 +1017,10 @@ test("에이전트 CLI 칸: Antigravity는 모델·노력 드롭다운이 있고
   bad.v.render(bad.c);
   assert.ok(bad.h.texts.some((x) => /agent-cli\.cjs/.test(x)));
 });
+
+test("드롭다운: 트리거에서 누름을 멈추지 않는다(멈추면 Popover 가 열리지 않는다). 창 끌기를 막는 stop 은 Popover 바깥에 둔다", () => {
+  const body = SRC.settings.slice(SRC.settings.indexOf("  dropdown(t, id,"), SRC.settings.indexOf("\n  }\n", SRC.settings.indexOf("  dropdown(t, id,")));
+  const trigger = body.slice(body.indexOf("const trigger"), body.indexOf("const rows"));
+  assert.doesNotMatch(trigger, /on_mouse_down/);
+  assert.match(body, /div\(\)\.flex_none\(\)\.on_mouse_down\("left", stop\)\.child\(Popover\.new/);
+});
