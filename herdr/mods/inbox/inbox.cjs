@@ -1268,8 +1268,8 @@ function collectModels(dir = inboxDir(), now = Date.now()) {
     }
   } catch {}
   try {
-    for (const n of fs.readdirSync(path.join(dir, PO_SESSION_DIR)).slice(0, MODEL_MAX)) {
-      const id = n.endsWith(".json") ? n.slice(0, -5) : "";
+    for (const n of require("./session.cjs").newestFirst(path.join(dir, PO_SESSION_DIR), now, Infinity).slice(0, MODEL_MAX)) {
+      const id = n.slice(0, -5);
       const rec = id ? readPoSession(dir, id) : null;
       const b = rec ? recBadge(rec, now) : "";
       if (b) poModels[id] = b;

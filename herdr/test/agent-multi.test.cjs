@@ -255,17 +255,48 @@ test("#479 modelOf / collectModels: a Codex rollout's last turn_context gives mo
   assert.deepEqual(I.poCosts(d), {});
 });
 
-test("#479 session.readAll / collectModels: records come newest first, so the badge cap keeps the live sessions", () => {
+test("#479 modelOf / collectModels: a turn_context outside the 64 KiB tail is found by widening the read up to 1 MiB", () => {
+  const d = tmp();
+  const tp = path.join(d, "rollout.jsonl");
+  const big = JSON.stringify({ type: "response_item", payload: { type: "function_call_output", output: "x".repeat(200 * 1024) } });
+  fs.writeFileSync(tp, [JSON.stringify({ type: "turn_context", payload: { model: "gpt-6.2-sol", effort: "high" } }), big].join("\n") + "\n");
+  S.record({ HC_TERMINAL_ID: "t1" }, { hook_event_name: "Stop", transcript_path: tp, session_id: "s", agent_kind: "codex", model: "gpt-6-luna" }, Date.now(), d);
+  assert.deepEqual(I.collectModels(d).models, { t1: "gpt-6.2-sol · high" });
+  const far = path.join(d, "far.jsonl");
+  fs.writeFileSync(far, [JSON.stringify({ type: "turn_context", payload: { model: "gpt-6.2-sol", effort: "high" } }), "y".repeat(1100 * 1024)].join("\n") + "\n");
+  S.record({ HC_TERMINAL_ID: "t2" }, { hook_event_name: "Stop", transcript_path: far, session_id: "s", agent_kind: "codex", model: "gpt-6-luna" }, Date.now(), d);
+  assert.equal(I.collectModels(d).models.t2, "gpt-6-luna", "beyond 1 MiB: the hook's model, no effort");
+});
+
+test("#479 session.readAll / collectModels: records are read newest file first, so the badge caps keep the live sessions", () => {
   const d = tmp();
   const now = Date.now();
   const tp = path.join(d, "r.jsonl");
   fs.writeFileSync(tp, "\n");
-  for (let i = 0; i < 50; i++) S.record({ HC_TERMINAL_ID: `a${String(i).padStart(2, "0")}` }, { hook_event_name: "Stop", transcript_path: tp, session_id: "s", agent_kind: "codex", model: "gpt-old" }, now - 3600000 - i, d);
-  S.record({ HC_TERMINAL_ID: "z9" }, { hook_event_name: "Stop", transcript_path: tp, session_id: "s", agent_kind: "codex", model: "gpt-new" }, now, d);
+  const rec = (id, model, ago) => {
+    S.record({ HC_TERMINAL_ID: id }, { hook_event_name: "Stop", transcript_path: tp, session_id: "s", agent_kind: "codex", model }, now - ago, d);
+    const t = (now - ago) / 1000;
+    fs.utimesSync(path.join(d, S.DIR, `${id}.json`), t, t);
+  };
+  for (let i = 0; i < 40; i++) rec(`a${String(i).padStart(2, "0")}`, "gpt-old", 3600000 + i * 1000);
+  rec("z9", "gpt-new", 0);
   assert.equal(Object.keys(S.readAll(d, now))[0], "z9");
-  const m = I.collectModels(d, now).models;
-  assert.equal(m.z9, "gpt-new");
+  let m = I.collectModels(d, now).models;
   assert.equal(Object.keys(m).length, 40);
+  assert.equal(m.z9, "gpt-new", "the newest of 41 is inside the cap of 40");
+  assert.equal(m.a39, undefined, "the oldest one is the one left out");
+  rec("old", "gpt-x", 8 * 86400000);
+  assert.equal(S.readAll(d, now).old, undefined, "a file older than 7 days is not read");
+  for (let i = 0; i < 41; i++) {
+    const id = `p${String(i).padStart(2, "0")}`;
+    I.writePoSession(d, id, { transcript_path: tp, session_id: "s", agent_kind: "codex", model: i === 40 ? "gpt-new" : "gpt-old" });
+    const t = (now - (i === 40 ? 0 : 3600000 + i * 1000)) / 1000;
+    fs.utimesSync(I.poSessionFile(d, id), t, t);
+  }
+  m = I.collectModels(d, now).poModels;
+  assert.equal(Object.keys(m).length, 40);
+  assert.equal(m.p40, "gpt-new", "the coordinator cap keeps the newest record too");
+  assert.equal(m.p39, undefined);
 });
 
 test("seedSessions: only a Claude terminal is seeded from Claude's session files; Codex and Antigravity terminals are skipped", () => {
