@@ -93,13 +93,22 @@ function toPayload(id, raw, K = loadKinds(), readReply = lastReply, mem = NO_MEM
   return K.asClaudePayload(ev);
 }
 
-function main(argv = process.argv.slice(2), env = process.env, raw = readRaw(), run = (e, p) => require("./po-hook.cjs").run(e, p)) {
-  const payload = toPayload(agentArg(argv), raw, loadKinds(), lastReply, turnMemory(env));
-  if (!payload) return null;
-  return run(env, payload);
+// A Codex TUI joined to the app-server daemon (remote control) has its hooks run by the daemon, without the terminal's HC_TERMINAL_ID.
+function hookEnv(id, raw, env, find = (p, e) => require("./codex-remote.cjs").terminalFor(p, e)) {
+  if (id !== "codex" || String(env.HC_TERMINAL_ID ?? "").trim()) return env;
+  let t = "";
+  try { t = find(raw, env); } catch {}
+  return t ? { ...env, HC_TERMINAL_ID: t } : env;
 }
 
-module.exports = { agentArg, toPayload, lastReply, turnMemory, main };
+function main(argv = process.argv.slice(2), env = process.env, raw = readRaw(), run = (e, p) => require("./po-hook.cjs").run(e, p)) {
+  const id = agentArg(argv);
+  const payload = toPayload(id, raw, loadKinds(), lastReply, turnMemory(env));
+  if (!payload) return null;
+  return run(hookEnv(id, raw, env), payload);
+}
+
+module.exports = { agentArg, toPayload, lastReply, turnMemory, hookEnv, main };
 
 if (require.main === module) {
   try { main(); } catch { /* never fail the session */ }
