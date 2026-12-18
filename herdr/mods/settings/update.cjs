@@ -5,6 +5,12 @@ const fs = require("fs");
 const os = require("os");
 const path = require("path");
 const { spawn, spawnSync } = require("child_process");
+const need = (names) => {
+  for (const p of names) { try { return require(p); } catch (e) { if (e.code !== "MODULE_NOT_FOUND") throw e; } }
+  throw new Error(`${names[0]} not found`);
+};
+const K = need(["./agent-kinds.cjs", "../../agent-kinds/agent-kinds.cjs"]);
+const CLI = need(["./agent-cli.cjs", "../inbox/agent-cli.cjs"]);
 
 const REF_RE = /^[A-Za-z0-9][A-Za-z0-9._/-]{0,99}$/;
 const PATH_MAX = 500;
@@ -14,7 +20,8 @@ const BEAT_MS = 5000;
 const STALE_MS = 30000;
 const LOG_MAX = 512 << 10;
 const MEDIATOR_MODEL = "claude-sonnet-5-5", MEDIATOR_EFFORT = "medium"; // inbox.cjs MEDIATOR_MODEL·MEDIATOR_EFFORT: used only when the old claude's flags cannot be read
-const RESUME_LINE = "/coordinator resume";
+const RESUME_LINE = "/coordinator resume"; // Claude's; another kind sends its own coordinatorLine + " resume" (resumeLine)
+const resumeLine = (id) => `${K.kindOf(id).coordinatorLine} resume`;
 const STEPS = [
   { id: "playbook", label: "규칙·스킬·훅 (agent-playbook)" },
   { id: "mods", label: "모드 설치 (agent-mods)" },
@@ -92,60 +99,81 @@ function changedAreas(files) {
   };
 }
 const SHELLS = /^(zsh|bash|sh|dash|fish)$/;
-// inbox.cjs restartClaudeTerm과 같은 읽기에 claude argv를 더했다.
+// The agent kind of a foreground process ({name, argv}): its name or argv[0], or the script a node runtime runs (node <path>/agy), is a known binary.
+const JS_RUNTIME = /(^|[\\/])(node|bun|deno)(\.exe)?$/i;
+const kindOfProc = (f) => {
+  const argv = Array.isArray(f?.argv) ? f.argv.map(String) : [];
+  const names = [String(f?.name ?? ""), ...argv.slice(0, 1), ...(JS_RUNTIME.test(argv[0] ?? "") || JS_RUNTIME.test(String(f?.name ?? "")) ? argv.slice(1).filter((a) => !a.startsWith("-")).slice(0, 1) : [])];
+  return K.IDS.find((id) => names.some((n) => K.KINDS[id].binRe.test(n))) ?? null;
+};
+// inbox.cjs restartClaudeTerm과 같은 읽기에 에이전트 종류와 argv를 더했다.
 function termOf(stdout) {
   let j = null;
   try { j = JSON.parse(String(stdout ?? "")); } catch { return null; }
   if (!j || typeof j !== "object") return null;
   const base = (Array.isArray(j.argv) ? String(j.argv[0] ?? "") : "").split(/[\\/]/).pop().replace(/^-/, "").replace(/\.exe$/i, "").toLowerCase();
   const f = j.foreground ?? {};
-  const fname = String(f.name ?? (Array.isArray(f.argv) ? f.argv[0] : "") ?? "");
   const pid = Number(f.pid);
-  const isClaude = Number.isInteger(pid) && pid > 1 && /(^|[\\/])claude(\.exe)?$/i.test(fname);
+  const kind = Number.isInteger(pid) && pid > 1 ? kindOfProc(f) : null;
   const cwd = typeof f.cwd === "string" && absOk(f.cwd) ? f.cwd : "";
   return {
     live: String(j.state ?? "") === "live" && (j.exit_code === null || j.exit_code === undefined),
     status: String(j?.status?.state ?? "").trim().toLowerCase(),
     shell: SHELLS.test(base),
     keep: j.keep === true,
-    pid: isClaude ? pid : null,
+    pid: kind ? pid : null,
+    kind,
     cwd,
-    argv: isClaude && Array.isArray(f.argv) ? f.argv.map(String) : null,
+    argv: kind && Array.isArray(f.argv) ? f.argv.map(String) : null,
   };
 }
-const DROP_WITH_VALUE = new Set(["--resume", "-r", "--remote-control", "--session-id"]);
-const DROP = new Set(["--continue", "-c"]);
-function claudeFlags(argv) {
+// Flags a relaunch must not carry (it starts a new conversation, and the Remote Control name is set again): per kind, with or without a value.
+const DROP_FLAGS = {
+  claude: { value: new Set(["--resume", "-r", "--remote-control", "--session-id"]), bare: new Set(["--continue", "-c"]) },
+  codex: { value: new Set(), bare: new Set(["--last"]) },
+  antigravity: { value: new Set(["--conversation", "-p", "--print", "--prompt", "-i", "--prompt-interactive"]), bare: new Set(["--continue", "-c", "--remote-control"]) },
+};
+// {kind, flags} of a running agent's argv, or null (no agent binary, or started with a prompt). Codex's `resume [id]` subcommand is dropped too.
+function agentFlags(argv) {
   if (!Array.isArray(argv)) return null;
-  const at = argv.findIndex((a) => /(^|[\\/])claude(\.exe|\.js)?$/i.test(a) || /[\\/]cli\.js$/.test(a));
+  const at = argv.findIndex((a) => K.IDS.some((id) => K.KINDS[id].binRe.test(a)) || /[\\/]cli\.js$/.test(a));
   if (at < 0) return null;
+  const kind = K.IDS.find((id) => K.KINDS[id].binRe.test(argv[at])) ?? "claude";
+  const drop = DROP_FLAGS[kind];
+  let rest = argv.slice(at + 1).map(String);
+  if (kind === "codex" && rest[0] === "resume") { rest = rest.slice(1); if (rest[0] !== undefined && !rest[0].startsWith("-")) rest = rest.slice(1); }
   const out = [];
-  const rest = argv.slice(at + 1);
   for (let i = 0; i < rest.length; i++) {
     const a = rest[i];
     const key = a.split("=")[0];
-    if (DROP.has(a)) continue;
-    if (DROP_WITH_VALUE.has(key)) { if (!a.includes("=") && rest[i + 1] !== undefined && !rest[i + 1].startsWith("-")) i++; continue; }
+    if (drop.bare.has(a)) continue;
+    if (drop.value.has(key)) { if (!a.includes("=") && rest[i + 1] !== undefined && !rest[i + 1].startsWith("-")) i++; continue; }
     if (!a.startsWith("-") && out.length === 0) return null;
     out.push(a);
   }
-  return out;
+  return { kind, flags: out };
 }
+const claudeFlags = (argv) => agentFlags(argv)?.flags ?? null;
 const shq = (s) => `'${String(s).replace(/'/g, `'\\''`)}'`;
-function relaunchLine({ cwd, argv, acctDir }) {
+// The line typed into the shell: the running agent's own kind and flags when they can be read, else `choice` (agent-cli.json coordinator), else Claude on the mediator model.
+function relaunchLine({ cwd, argv, acctDir, choice }) {
   if (!absOk(cwd)) return "";
   const folder = cwd.split(/[\\/]/).filter(Boolean).pop() || "";
-  const flags = claudeFlags(argv) ?? ["--model", MEDIATOR_MODEL, "--effort", MEDIATOR_EFFORT];
-  const env = absOk(acctDir) ? `CLAUDE_CONFIG_DIR=${shq(acctDir)} ` : "";
-  return `cd ${shq(cwd)} && ${env}claude ${[...flags, "--remote-control", folder ? `코디네이터 · ${folder}` : "코디네이터"].map(shq).join(" ")}`;
+  const parsed = agentFlags(argv);
+  const id = parsed ? parsed.kind : K.isKind(choice?.program) ? choice.program : "claude";
+  const k = K.kindOf(id);
+  const flags = parsed ? parsed.flags : choice ? K.launchArgv(id, choice).slice(1) : ["--model", MEDIATOR_MODEL, "--effort", MEDIATOR_EFFORT];
+  const env = absOk(acctDir) && K.accountDirOk(k.id, acctDir) ? `${k.accountEnv}=${shq(acctDir)} ` : "";
+  const remote = k.remoteControl ? k.remoteArgs(folder ? `코디네이터 · ${folder}` : "코디네이터") : [];
+  return `cd ${shq(cwd)} && ${env}${k.bin}${[...flags, ...remote].map((a) => ` ${shq(a)}`).join("")}`;
 }
-// inbox.cjs claudeAcctDir와 같은 검사.
-function acctDirOf(stdout, home) {
+// inbox.cjs claudeAcctDir와 같은 검사. `root` = 계정 폴더들의 부모 이름(Codex는 .codex-accounts).
+function acctDirOf(stdout, home, root = ".claude-accounts") {
   let j = null;
   try { j = JSON.parse(String(stdout ?? "")); } catch { return null; }
   const dir = j && j.ok === true && typeof j.dir === "string" ? j.dir : "";
-  const root = path.join(home, ".claude-accounts") + path.sep;
-  return dir.startsWith(root) && /^[a-z0-9][a-z0-9-]{0,18}$/.test(dir.slice(root.length)) ? dir : null;
+  const base = path.join(home, root) + path.sep;
+  return dir.startsWith(base) && /^[a-z0-9][a-z0-9-]{0,18}$/.test(dir.slice(base.length)) ? dir : null;
 }
 function sessionsOf(list, names) {
   const terms = Array.isArray(list?.terminals) ? list.terminals : Array.isArray(list) ? list : [];
@@ -358,40 +386,54 @@ async function restartOne(R, address) {
   let term = get();
   if (!term) return "터미널 상태를 읽지 못했습니다";
   if (!term.live) return "터미널이 실행 중이 아닙니다";
-  if (!term.shell || !term.keep) return "Claude가 끝나면 닫히는 터미널이라 직접 /exit 후 다시 켜야 합니다";
+  if (!term.shell || !term.keep) return "에이전트가 끝나면 닫히는 터미널이라 직접 종료 후 다시 켜야 합니다";
   if (term.status === "blocked") return "코디네이터가 질문 중이라 건너뛰었습니다";
-  if (!term.pid) return "Claude가 이 터미널에서 실행 중이 아닙니다";
-  if (!term.cwd) return "Claude가 실행 중인 폴더를 알 수 없습니다";
+  if (!term.pid) return "에이전트(Claude·Codex·Antigravity)가 이 터미널에서 실행 중이 아닙니다";
+  const old = K.kindOf(term.kind);
+  if (!term.cwd) return `${old.label}가 실행 중인 폴더를 알 수 없습니다`;
   const oldPid = term.pid, cwd = term.cwd, argv = term.argv;
   if (term.status === "working") {
     hc(["keys", address, "esc"]);
     term = await wait(15000, (t) => t.status !== "working");
     if (!term) return "하던 작업이 멈추지 않아 종료하지 않았습니다";
   }
-  if (!sent(hc(["send", "--json", "--", address, "/exit"], 70000))) return "/exit를 보내지 못했습니다";
+  if (!sent(hc(["send", "--json", "--", address, old.exitLine], 70000))) return `${old.exitLine}를 보내지 못했습니다`;
   const out = await wait(20000, (t) => !t.live || !t.pid);
-  if (!out) return "Claude가 종료되지 않았습니다";
-  if (!out.live) return "Claude를 종료하자 터미널이 닫혔습니다";
+  if (!out) return `${old.label}가 종료되지 않았습니다`;
+  if (!out.live) return `${old.label}를 종료하자 터미널이 닫혔습니다`;
+  let choice = null;
+  try { choice = CLI.choice("coordinator", R.env.HERDR_INBOX_DIR || path.join(homeDir(R.env), ".herdr-inbox")); } catch {}
+  const next = agentFlags(argv)?.kind ?? choice?.program ?? "claude";
   let acct = null;
-  for (const p of [path.join(home, "mods", "inbox", "claude-account.cjs"), path.join(home, "mods", "gh-accounts", "claude-account.cjs")]) {
-    if (!isFile(p)) continue;
-    const r = spawnSync(process.execPath, [p, "resolve", "--cwd", cwd], { encoding: "utf8", env: R.tenv, timeout: 8000 });
-    if (r.status === 0) acct = acctDirOf(r.stdout, homeDir(R.env));
-    break;
+  if (next === "claude") {
+    for (const p of [path.join(home, "mods", "inbox", "claude-account.cjs"), path.join(home, "mods", "gh-accounts", "claude-account.cjs")]) {
+      if (!isFile(p)) continue;
+      const r = spawnSync(process.execPath, [p, "resolve", "--cwd", cwd], { encoding: "utf8", env: R.tenv, timeout: 8000 });
+      if (r.status === 0) acct = acctDirOf(r.stdout, homeDir(R.env));
+      break;
+    }
+  } else if (next === "codex") {
+    for (const p of [path.join(home, "mods", "inbox", "agent-account.cjs"), path.join(home, "mods", "gh-accounts", "agent-account.cjs")]) {
+      if (!isFile(p)) continue;
+      const r = spawnSync(process.execPath, [p, "codex", "resolve", "--cwd", cwd], { encoding: "utf8", env: R.tenv, timeout: 8000 });
+      if (r.status === 0) acct = acctDirOf(r.stdout, homeDir(R.env), K.KINDS.codex.accountRoot);
+      break;
+    }
   }
-  const line = relaunchLine({ cwd, argv, acctDir: acct });
+  const line = relaunchLine({ cwd, argv, acctDir: acct, choice });
+  const k = K.kindOf(next), resume = resumeLine(next);
   log(`[coord] ${address}: ${line}`);
   await sleep(300);
-  if (!sent(hc(["send", "--json", "--", address, line], 70000))) return `Claude를 다시 실행하지 못했습니다. 터미널에서 직접: ${line}`;
+  if (!sent(hc(["send", "--json", "--", address, line], 70000))) return `${k.label}를 다시 실행하지 못했습니다. 터미널에서 직접: ${line}`;
   const back = await wait(30000, (t) => t.live && t.pid && t.pid !== oldPid);
-  if (!back) return `Claude가 다시 실행되지 않았습니다. 터미널에서 직접: ${line}`;
+  if (!back) return `${k.label}가 다시 실행되지 않았습니다. 터미널에서 직접: ${line}`;
   const ready = await wait(45000, (t) => t.live && t.pid && t.status !== "working" && t.status !== "blocked");
-  if (!ready) return get()?.status === "blocked" ? "새 Claude가 질문 중입니다(폴더 신뢰 등). 답한 뒤 /coordinator resume을 직접 보내세요" : "새 Claude가 준비되지 않았습니다. /coordinator resume을 직접 보내세요";
+  if (!ready) return get()?.status === "blocked" ? `새 ${k.label}가 질문 중입니다(폴더 신뢰 등). 답한 뒤 ${resume}을 직접 보내세요` : `새 ${k.label}가 준비되지 않았습니다. ${resume}을 직접 보내세요`;
   await sleep(1500);
-  const r = hc(["send", "--json", "--", address, RESUME_LINE], 70000);
+  const r = hc(["send", "--json", "--", address, resume], 70000);
   let ok = false;
   try { ok = r.code === 0 && JSON.parse(r.stdout)?.started === true; } catch {}
-  return ok ? "" : `${RESUME_LINE}을 보내지 못했습니다. 직접 보내세요`;
+  return ok ? "" : `${resume}을 보내지 못했습니다. 직접 보내세요`;
 }
 
 async function runCoord(R, want) {
@@ -423,7 +465,7 @@ async function runCoord(R, want) {
     if (why) bad.push(`${c.name}: ${why}`);
     R.save();
   }
-  set("coord", bad.length ? "fail" : "done", bad.length ? bad.join(" / ") : `${coords.map((c) => c.name).join(", ")} 다시 시작, ${RESUME_LINE} 보냄`);
+  set("coord", bad.length ? "fail" : "done", bad.length ? bad.join(" / ") : `${coords.map((c) => c.name).join(", ")} 다시 시작, 코디네이터 resume 줄 보냄`);
 }
 
 async function run(home, flags, env = process.env) {
@@ -481,4 +523,4 @@ async function main(argv, env = process.env) {
 if (require.main === module) {
   main(process.argv.slice(2)).then((out) => { if (out) process.stdout.write(`${JSON.stringify(out)}\n`); }, (e) => { process.stdout.write(`${JSON.stringify({ ok: false, error: String(e?.message ?? e) })}\n`); process.exitCode = 1; });
 }
-module.exports = { STEPS, changedAreas, termOf, claudeFlags, relaunchLine, acctDirOf, sessionsOf, checkConfig, effective, defaultsOf, isRunning, toolEnv, main, RESUME_LINE };
+module.exports = { STEPS, changedAreas, termOf, claudeFlags, agentFlags, kindOfProc, resumeLine, relaunchLine, acctDirOf, sessionsOf, checkConfig, effective, defaultsOf, isRunning, toolEnv, main, RESUME_LINE };

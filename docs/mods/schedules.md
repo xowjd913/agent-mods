@@ -1,6 +1,6 @@
 # 예약 (schedules)
 
-정해진 시각에 Herdr가 Claude나 Codex 세션을 띄우고 프롬프트를 보냅니다.
+정해진 시각에 Herdr가 Claude·Codex·Antigravity 세션을 띄우고 프롬프트를 보냅니다.
 
 ![꺼 둔 예약 세 개(평일 09:00, 매주 월 17:00, cron)가 있는 예약 패널](../images/herdr-schedules.png)
 
@@ -16,7 +16,7 @@
 | 항목 | 고를 수 있는 값 |
 | --- | --- |
 | 일정 | `매시간`, `매일`, `평일`, `매주`, 사용자 지정 cron(5칸), 사용자 지정 RRULE |
-| 프로그램 | Claude 또는 Codex. 모델과 에포트도 고릅니다. |
+| 프로그램 | Claude, Codex, Antigravity. 모델과 에포트도 고릅니다(Antigravity 모델 목록은 `agy models`에서 읽습니다). |
 | 계정 | `자동 (매핑 따름)`(기본) 또는 gh 에 로그인된 GitHub 계정 하나. 아래 [GitHub 계정](#github-계정) |
 | 폴더 | 기존 폴더, 또는 실행마다 새 워크트리(`auto/<이름>-<시각>` 브랜치) |
 | 세션 | 매번 새로 시작하거나, 지난 실행 세션이 살아 있으면 거기에 다시 보냅니다. |
@@ -61,7 +61,7 @@
 
 ### 권한
 
-- Claude는 `--permission-mode auto`, Codex는 `--approve-for-me`로 띄웁니다.
+- Claude는 `--permission-mode auto`, Codex는 `--approve-for-me`, Antigravity는 `--mode auto`로 띄웁니다(추정, `perm.antigravity`).
 - `--dangerously-*` 옵션은 쓰지 않습니다.
 - 에이전트가 권한·질문 화면에서 멈추면 키를 대신 누르지 않습니다.
   - 그 실행은 `입력 대기`로 기록합니다.
@@ -75,7 +75,7 @@ Claude는 처음 보는 폴더에서 폴더 신뢰 화면을 띄우며, 예약�
 - 새 워크트리 방식은 저장소 본 폴더를 기준으로 봅니다.
 - 경고는 대화상자의 일정 미리보기, 저장 직후 알림 줄, 목록의 예약 줄에 `주의:`로 보입니다. 저장은 막지 않습니다.
 - 계정 폴더를 따로 쓰는 예약은 그 계정의 `.claude.json`을, 아니면 `CLAUDE_CONFIG_DIR` 또는 `~/.claude.json`을 읽습니다. 설정을 읽지 못하면 경고하지 않습니다(홈 폴더만 예외).
-- Codex 예약에는 적용하지 않습니다.
+- Codex·Antigravity 예약에는 적용하지 않습니다.
 
 ### GitHub 계정
 

@@ -23,10 +23,12 @@ const stub = "const h = () => globalThis.__herdr;" +
   "export const spaces = () => h().spaces;" +
   "export const panes = () => h().panes;" +
   "export const window = () => ({ platform: h().platform || 'macos' });" +
+  "export const run = (name, args) => { h().runs.push([name, args]); };" +
   // gh-account 호출이면 cli 경로 뒤의 인자만 reply 에 넘긴다(PATH= 인자가 끼어도 같다). 다른 명령(open, sh)은 기록만 한다.
   "export const exec = (cmd, args) => { const x = h(); x.calls.push([cmd, ...args]);" +
   "  const i = args.indexOf('node'); if (cmd !== 'env' || i < 0) return Promise.resolve({ code: 0, stdout: '', stderr: '' });" +
-  "  return Promise.resolve(String(args[i + 1]).endsWith('claude-account.cjs') ? x.claude(args.slice(i + 2)) : x.reply(args.slice(i + 2))); };";
+  "  const f = String(args[i + 1]);" +
+  "  return Promise.resolve(f.endsWith('claude-account.cjs') ? x.claude(args.slice(i + 2)) : f.endsWith('agent-account.cjs') ? x.agent(args.slice(i + 2)) : x.reply(args.slice(i + 2))); };";
 const hooks = `data:text/javascript,${encodeURIComponent(`
 export async function resolve(s, c, n) { return ["gpui-kit","gpui-base","herdr"].includes(s) ? { url: "stub:" + s, shortCircuit: true } : n(s, c); }
 export async function load(u, c, n) { return u.startsWith("stub:") ? { format: "module", source: ${JSON.stringify(stub)}, shortCircuit: true } : n(u, c); }
@@ -67,9 +69,24 @@ function claudeBase(a) {
   return ok({ ok: true });
 }
 
+// agent-account CLI 의 기본 답: Codex 는 기본 계정과 로그인 안 된 계정 하나, Antigravity 는 로그인 안 됨.
+const XLIST = { ok: true, kind: "codex", multi: true, selected: null, rules: [], accounts: [
+  { id: null, label: "기본 계정", folder: null, status: { loggedIn: true, authMethod: "chatgpt", at: 1, fresh: true }, selected: true },
+  { id: "biz-1a2b3c", label: "업무", folder: "biz-1a2b3c", status: { loggedIn: false, authMethod: null, at: 1, fresh: true }, selected: false },
+] };
+const alist = (loggedIn) => ({ ok: true, kind: "antigravity", multi: false, switchable: true, selected: null, rules: [], note: "Antigravity CLI는 Google 로그인을 이 컴퓨터에 하나만 둡니다(OS 키체인).", logoutHint: null,
+  accounts: [{ id: null, label: "기본 계정", folder: null, status: { loggedIn, authMethod: loggedIn ? "google" : null, at: 1, fresh: true }, selected: true }] });
+const GLIST = alist(false);
+function agentBase(a) {
+  if (a[1] === "list") return ok(a[0] === "codex" ? XLIST : GLIST);
+  if (a[1] === "login" && a[2] === "status") return ok({ state: "none" });
+  return ok({ ok: true });
+}
+
 function fake(over = {}) {
   globalThis.__herdr = {
-    calls: [], clicks: {}, texts: [], pr: {}, focused: [],
+    calls: [], clicks: {}, texts: [], pr: {}, focused: [], runs: [],
+    agent: (a) => agentBase(a),
     spaces: [{ id: 1, folder: "/w/app", tabs: [{ id: 10 }] }, { id: 2, folder: "/m", machine: true, tabs: [] }],
     panes: [{ tab: 10, cwd: "/w/app" }, { tab: 10, cwd: "/w/notes" }, { tab: 99, cwd: "/elsewhere" }],
     reply: (a) => base(a) ?? { code: 0, stdout: "바꿨습니다", stderr: "" },
@@ -93,7 +110,9 @@ function cxFake() {
 const CLI = "/app/mods/gh-accounts/gh-account.cjs";
 const CCLI = "/app/mods/gh-accounts/claude-account.cjs";
 const claudeArgs = (h) => h.calls.filter((c) => c[0] === "env" && c.includes(CCLI)).map((c) => c.slice(c.indexOf("node") + 2));
-const cliArgs = (h) => h.calls.filter((c) => c[0] === "env" && !c.includes(CCLI)).map((c) => {
+const ACLI = "/app/mods/gh-accounts/agent-account.cjs";
+const agentArgs = (h, kind) => h.calls.filter((c) => c[0] === "env" && c.includes(ACLI) && c[c.indexOf("node") + 2] === kind).map((c) => c.slice(c.indexOf("node") + 3));
+const cliArgs = (h) => h.calls.filter((c) => c[0] === "env" && !c.includes(CCLI) && !c.includes(ACLI)).map((c) => {
   assert.equal(c[1], "HERDR_APP_HOME=/app");
   const i = c.indexOf("node");
   assert.equal(c[i + 1], CLI);
@@ -646,4 +665,135 @@ test("Claude 계정: Windows 에서는 새 세션 선택·계정 추가·로그�
   h.clicks["cl-pick-default"]({}, cx);
   await cx.settle();
   assert.deepEqual(claudeChanges(h).at(-1), ["select"]);
+});
+
+// ---- Codex 계정·Antigravity 로그인(agent-account CLI) ----
+const agentChanges = (h, kind) => agentArgs(h, kind).filter((a) => !["list", "status"].includes(a[0]) && !(a[0] === "login" && a[1] === "status"));
+
+test("Codex 계정: 목록·로그인 여부·규칙 칸을 보여 주고, 고르기·로그아웃·빼기는 agent-account codex 명령으로 간다", async () => {
+  const { h, cx, v } = await open();
+  assert.deepEqual(agentArgs(h, "codex").slice(0, 2), [["list"], ["login", "status"]]);
+  v.render(cx);
+  for (const s of ["Codex 계정", "업무", "폴더 biz-1a2b3c", "로그인됨 · chatgpt", "Codex 계정 규칙"]) assert.ok(h.texts.includes(s), s);
+  h.clicks["cx-pick-biz-1a2b3c"]({}, cx);
+  await cx.settle();
+  assert.deepEqual(agentChanges(h, "codex"), [["select", "--id", "biz-1a2b3c"]]);
+  assert.match(v.note.text, /새로 여는 Codex 세션부터/);
+  v.render(cx);
+  h.clicks["cx-remove-biz-1a2b3c"]({}, cx);
+  v.render(cx);
+  h.clicks["cx-confirm-go"]({}, cx);
+  await cx.settle();
+  assert.deepEqual(agentChanges(h, "codex").at(-1), ["remove", "--id", "biz-1a2b3c"]);
+  assert.deepEqual(agentChanges(h, "antigravity"), [], "Codex 일은 Antigravity 를 부르지 않는다");
+});
+
+test("Codex 계정: 추가는 이름을 받아 add 한 뒤 로그인을 시작하고, 로그인 카드는 주소 복사·터미널 보기·그만두기를 준다", async () => {
+  let started = false;
+  const login = { kind: "codex", id: "n-1", label: "새계정", terminal: "w1:t9", state: "waiting", url: "https://auth.openai.com/oauth/authorize?x=1", screen: null };
+  const { h, cx, v } = await open({ agent: (a) => {
+    if (a[0] === "codex" && a[1] === "add") return ok({ ok: true, id: "n-1", label: "새계정" });
+    if (a[0] === "codex" && a[1] === "login" && a[2] === "start") { started = true; return ok({ ok: true, login }); }
+    if (a[0] === "codex" && a[1] === "login" && a[2] === "status") return ok(started ? login : { state: "none" });
+    return agentBase(a);
+  } });
+  v.render(cx);
+  h.clicks["cx-add"]({}, cx);
+  assert.equal(v.ag.codex.ask, true);
+  v.ag.codex.input.set_value(" 새계정 ");
+  v.addCodex(cx);
+  await cx.settle();
+  assert.deepEqual(agentChanges(h, "codex"), [["add", "--label", "새계정"], ["login", "start", "--id", "n-1"]]);
+  assert.equal(v.ag.codex.login.state, "waiting");
+  h.texts.length = 0;
+  v.render(cx);
+  assert.ok(h.texts.includes("새계정 계정 로그인 중"));
+  assert.ok(h.texts.includes(login.url));
+  h.clicks["codex-login-show"]({}, cx);
+  assert.deepEqual(h.runs.at(-1), ["terminal.peek", { terminal: "w1:t9" }]);
+  h.clicks["codex-login-cancel"]({}, cx);
+  await cx.settle();
+  assert.deepEqual(agentChanges(h, "codex").at(-1), ["login", "cancel"]);
+});
+
+test("Codex 계정: 로그인 폴링이 끝(done)을 보면 카드를 닫고 성공을 알린다", async () => {
+  let state = "waiting";
+  const { cx, v } = await open({ agent: (a) => a[0] === "codex" && a[1] === "login" && a[2] === "status" ? ok({ state, label: "업무", terminal: "t" }) : agentBase(a) });
+  assert.equal(v.ag.codex.login.state, "waiting");
+  state = "done";
+  cx.tick(2000);
+  await cx.settle();
+  assert.equal(v.ag.codex.login, null);
+  assert.match(v.note.text, /업무 로그인에 성공했습니다/);
+});
+
+test("Antigravity: 로그인 안 됨이면 로그인·코드로 로그인 단추, 로그인은 브라우저 안내 카드, 코드로 로그인은 --device 를 붙이고 터미널 보기를 준다", async () => {
+  const login = { kind: "antigravity", terminal: "w1:g1", state: "starting", label: "Antigravity", device: false };
+  const { h, cx, v } = await open({ agent: (a) => {
+    if (a[0] === "antigravity" && a[1] === "login" && a[2] === "start") return ok({ ok: true, login: { ...login, device: a.includes("--device") } });
+    return agentBase(a);
+  } });
+  v.render(cx);
+  for (const s of ["Antigravity", "로그인 안 됨", GLIST.note]) assert.ok(h.texts.includes(s), s);
+  assert.ok(h.clicks["ag-login"] && h.clicks["ag-login-code"]);
+  assert.ok(!h.clicks["ag-switch"] && !h.clicks["ag-logout"], "로그아웃 단추는 로그인됨일 때만");
+  h.clicks["ag-login"]({}, cx);
+  await new Promise((r) => setImmediate(r));
+  assert.deepEqual(agentChanges(h, "antigravity"), [["login", "start"]]);
+  h.texts.length = 0;
+  v.render(cx);
+  assert.ok(h.texts.includes("Antigravity 로그인 중"));
+  assert.ok(h.texts.some((x) => x.includes("열린 브라우저에서 쓸 Google 계정")));
+  assert.match(v.note.text, /열린 브라우저에서 Google 로그인을 끝내세요/);
+  const other = await open({ agent: (a) => (a[0] === "antigravity" && a[1] === "login" && a[2] === "start" ? ok({ ok: true, login: { ...login, device: true } }) : agentBase(a)) });
+  other.v.render(other.cx);
+  other.h.clicks["ag-login-code"]({}, other.cx);
+  await new Promise((r) => setImmediate(r));
+  assert.deepEqual(agentChanges(other.h, "antigravity"), [["login", "start", "--device"]]);
+  other.h.texts.length = 0;
+  other.v.render(other.cx);
+  assert.ok(!other.h.texts.some((x) => x.includes("열린 브라우저에서 쓸 Google 계정")), "코드 로그인은 주소를 기다린다");
+});
+
+test("Antigravity: 로그인됨이면 다른 계정으로·로그아웃 단추가 확인 카드를 거쳐 login start --switch / logout 으로 가고, 취소하면 아무것도 부르지 않는다", async () => {
+  const mk = () => open({ agent: (a) => {
+    if (a[0] === "antigravity" && a[1] === "list") return ok(alist(true));
+    if (a[0] === "antigravity" && a[1] === "login" && a[2] === "start") return ok({ ok: true, login: { kind: "antigravity", terminal: "w1:g1", state: "starting", label: "Antigravity" } });
+    return agentBase(a);
+  } });
+  const { h, cx, v } = await mk();
+  v.render(cx);
+  assert.ok(h.texts.includes("로그인됨 · google"));
+  assert.ok(h.clicks["ag-switch"] && h.clicks["ag-logout"]);
+  assert.ok(!h.clicks["ag-login"] && !h.clicks["ag-login-code"]);
+  h.clicks["ag-logout"]({}, cx);
+  h.texts.length = 0; v.render(cx);
+  assert.ok(h.texts.includes("Antigravity에서 로그아웃할까요?"));
+  h.clicks["ag-confirm-no"]({}, cx);
+  await cx.settle();
+  assert.deepEqual(agentChanges(h, "antigravity"), [], "취소");
+  v.render(cx);
+  h.clicks["ag-switch"]({}, cx);
+  h.texts.length = 0; v.render(cx);
+  assert.ok(h.texts.includes("다른 Google 계정으로 바꿀까요?"));
+  h.clicks["ag-confirm-go"]({}, cx);
+  await cx.settle();
+  assert.deepEqual(agentChanges(h, "antigravity"), [["login", "start", "--switch"]]);
+  const lo = await mk();
+  lo.v.render(lo.cx);
+  lo.h.clicks["ag-logout"]({}, lo.cx);
+  lo.v.render(lo.cx);
+  lo.h.clicks["ag-confirm-go"]({}, lo.cx);
+  await lo.cx.settle();
+  assert.deepEqual(agentChanges(lo.h, "antigravity"), [["logout"]]);
+});
+
+test("Codex 계정: Windows 에서는 추가·고르기·로그인을 막고 안내만 한다", async () => {
+  const { h, cx, v } = await open({ platform: "windows" });
+  v.render(cx);
+  h.clicks["cx-pick-biz-1a2b3c"]({}, cx);
+  v.addCodex(cx);
+  await cx.settle();
+  assert.deepEqual(agentChanges(h, "codex"), []);
+  assert.ok(h.texts.filter((s) => s === "Windows에서는 아직 지원하지 않습니다(이슈 #121 후속)").length >= 2);
 });

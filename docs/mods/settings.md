@@ -12,6 +12,7 @@
 | `갱신` | **`모두 갱신` 버튼 하나로** 규칙 저장소(agent-playbook)·모드·폰 앱·코디네이터를 최신으로 맞춥니다. 아래 "갱신 칸"에 있습니다. |
 | `모드` | 이 저장소가 제공하는 모드와 내 PC에 설치됐는지를 보여 주고, 창에서 바로 설치·제거합니다. |
 | `규칙` | 리더 보고와 중재자를 알아보는 이름 규칙(프로필)을 봅니다. 규칙 고르기(`리더·중재자 규칙`/`규칙 없음`)와 이름 칸을 고쳐 저장합니다. 아래 "규칙 칸"에 있습니다. |
+| `에이전트 CLI` | 코디네이터와 스레드(워커)를 **Claude Code·Codex CLI·Antigravity CLI 중 무엇으로** 띄울지와 모델·노력·권한을 고릅니다. 아래 "에이전트 CLI 칸"에 있습니다. |
 | `대화 글자 크기` | 대화(inbox) 글자를 **Herdr 글자 크기에 맞추거나**(기본), 10~24px로 **따로 정합니다.** 아래 "글자 크기 칸"에 있습니다. |
 | `리소스 모니터` | 아래 상태 줄 [resource-monitor](resource-monitor.md)의 **갱신 간격**(5·10·30·60초, 기본 10초)을 고릅니다. 설치·제거는 `모드` 칸에서 합니다. |
 
@@ -30,7 +31,7 @@
 | 모드 설치 | 모드 저장소에서 정한 브랜치를 받고, 설치 전용 워크트리를 그 커밋으로 옮긴 뒤 `sh herdr/install.sh --add inbox` | 브랜치 커밋이 지난번 설치와 다를 때. 작업 중인 checkout은 바꾸지 않습니다 |
 | 폰 앱 배포 | 워크트리의 `remote/relay`에서 `npx --yes wrangler deploy` | 모드를 새로 설치했고 `remote/relay`·`remote/pwa`가 바뀌었을 때(처음엔 늘) |
 | bridge 다시 켜기 | `node remote/bridge/bridge.cjs uninstall` 후 `install`(macOS) | `remote/bridge` 또는 bridge가 불러 쓰는 `herdr/mods/inbox/*.cjs`가 바뀌었을 때 |
-| 코디네이터 다시 시작 | 도는 코디네이터마다 `/exit` → 같은 폴더·같은 플래그로 `claude --remote-control '코디네이터 · <폴더>'` → `/coordinator resume` | 규칙 단계가 setup.sh를 돌렸을 때(규칙·스킬은 세션이 시작할 때만 읽힙니다) |
+| 코디네이터 다시 시작 | 도는 코디네이터마다 그 CLI의 종료 줄(`/exit`, Codex는 `/quit`) → 같은 폴더·같은 CLI·같은 플래그로 다시 실행(Claude만 `--remote-control '코디네이터 · <폴더>'`을 붙임. 플래그를 못 읽으면 `에이전트 CLI` 칸의 코디네이터 값) → `/coordinator resume`(Codex는 `$coordinator resume`) | 규칙 단계가 setup.sh를 돌렸을 때(규칙·스킬은 세션이 시작할 때만 읽힙니다) |
 | Herdr 다시 시작 | 직접 합니다. 모드를 새로 설치했으면 `!`로 알립니다 | 맨 끝 |
 
 - **워커가 일하는 중이면 먼저 묻습니다.** 일하는(또는 질문 중인) 워커나 일하는 코디네이터가 있으면 아무것도 보내지 않고 `지금 다시 시작`/`이번엔 건너뛰기`를 띄웁니다. 다시 시작하면 일하던 코디네이터는 Esc로 턴을 멈춘 뒤 종료합니다. 질문 중인 코디네이터와 셸에서 띄우지 않은 터미널은 건너뛰고 이유를 남깁니다.
@@ -38,6 +39,22 @@
 - **폴더와 브랜치**는 칸 아래에서 고쳐 저장합니다(`update.json`). 비운 칸은 기본값입니다: 모드 저장소는 설치 출처(`.source.json`)의 저장소, 규칙 저장소는 그 옆의 `agent-playbook`, 설치 워크트리는 `<모드 저장소>-worktrees/install`, 브랜치는 `feature/usage-panel`(develop에 합쳐지면 develop으로 바꿉니다).
 - 도우미는 Dock에서 켠 Herdr처럼 PATH가 짧아도 node 폴더, `~/.local/bin`, Homebrew 폴더를 PATH 뒤에 붙여 `git`·`npx`·`hc`를 찾습니다(`HERDR_HC`가 있으면 그 hc).
 - `wrangler deploy`는 `wrangler login`이 되어 있어야 합니다. 실패하면 단계에 마지막 출력 줄이 보입니다.
+
+### 에이전트 CLI 칸
+
+`코디네이터`와 `스레드(워커)` 두 줄이 있고, 줄마다 드롭다운 넷을 고릅니다. 고르면 바로 `<받은편지함 폴더>/agent-cli.json`에 저장되고([inbox 계약 §16](../inbox-contract.md#16-에이전트-cli-선택-agent-clijson)), 다음에 켜거나 다시 시작하는 세션부터 따릅니다. 이미 도는 세션은 그대로입니다.
+
+| 드롭다운 | 내용 |
+| --- | --- |
+| 프로그램 | Claude·Codex·Antigravity. 바꾸면 모델·노력·권한이 그 CLI의 기본값으로 돌아갑니다. |
+| 모델 | `기본`(코디네이터 Claude는 `claude-sonnet-5-5`, 코디네이터 Codex는 CLI 설정값, 코디네이터 Antigravity는 CLI 설정값, 워커는 CLI 자체 기본값(플래그 없음). [inbox 계약 §16](../inbox-contract.md#16-에이전트-cli-선택-agent-clijson)과 같음)과 그 CLI의 모델. Codex 모델은 `~/.codex/models_cache.json`(예약 모드의 읽기 함수)에서, Antigravity 모델은 `agy models` 출력에서 읽고, 목록에 없는 지금 값도 보입니다. |
+| 노력 | 그 CLI의 노력 단계(Antigravity는 `low`·`medium`·`high`). 노력 설정이 없는 CLI면 숨깁니다. |
+| 권한 | `기본`(플래그 없음)과 그 CLI의 권한 모드(Claude `--permission-mode`, Codex `auto`=`--approve-for-me`, Antigravity `--mode`). |
+
+- `스레드(워커)` 줄에서 프로그램이 Claude면 모델·노력·권한 드롭다운을 숨기고 "Claude 워커는 에이전트 템플릿 값을 씀"을 흐리게 보입니다. Claude 워커는 `agent-launch`가 에이전트 템플릿의 값으로 띄우기 때문입니다.
+- 고른 CLI에 없는 기능은 줄 아래에 흐리게 한 줄로 보입니다(예: `Codex: 원격 조작(Remote Control), 비용 표시, 사용률 표시, 이미지 첨부 없음`).
+- Codex·Antigravity의 일부 값(종료 줄, 스킬 줄, 자동 승인 플래그 등)은 추정(실측 전)이며 목록은 [docs/multi-agent.md](../multi-agent.md)에 있습니다.
+- 읽기·쓰기는 settings 폴더의 `agent-cli.cjs`(설치기가 inbox에서 함께 복사)가 하고, 없으면 inbox 폴더의 것을 씁니다.
 
 ### 규칙 칸
 

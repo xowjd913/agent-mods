@@ -20,6 +20,7 @@ const stub = "const h = () => globalThis.__herdr;" +
   "export const View = class {}; export const div = el; export const svg = el; export const v_flex = el; export const h_flex = el;" +
   "export const InputState = { new: (o) => ({ v: String(o?.value ?? ''), placeholder: o?.placeholder, value() { return this.v; }, set_value(x) { this.v = String(x); }, on() {} }) };" +
   "export const Input = { new: () => el() };" +
+  "export const Popover = { new: () => el() };" +
   "export const theme = () => ({});" +
   "export const props = () => h().props;" +
   "export const appHome = () => '/app';" +
@@ -65,7 +66,7 @@ test("설정 창은 키 하나, 제목 줄·칸 목록·내용 블록으로 이�
   // 블록 안의 settingsWindow를 꺼내 쓴다.
   const code = block(SRC.settings).replace(/^\/\/.*$/gm, "");
   const settingsWindow = new Function(`${code}\nreturn settingsWindow;`)();
-  for (const [section, body] of [["accounts", { mod: "gh-accounts" }], ["github", { mod: "gh-accounts" }], ["mods", { mod: "settings", props: { part: "mods" } }], ["rules", { mod: "settings", props: { part: "rules" } }], ["fontsize", { mod: "settings", props: { part: "fontsize" } }], ["resources", { mod: "settings", props: { part: "resources" } }], ["update", { mod: "settings", props: { part: "update" } }], ["nope", { mod: "gh-accounts" }], [undefined, { mod: "gh-accounts" }]]) {
+  for (const [section, body] of [["accounts", { mod: "gh-accounts" }], ["github", { mod: "gh-accounts" }], ["mods", { mod: "settings", props: { part: "mods" } }], ["rules", { mod: "settings", props: { part: "rules" } }], ["fontsize", { mod: "settings", props: { part: "fontsize" } }], ["resources", { mod: "settings", props: { part: "resources" } }], ["agentcli", { mod: "settings", props: { part: "agentcli" } }], ["update", { mod: "settings", props: { part: "update" } }], ["nope", { mod: "gh-accounts" }], [undefined, { mod: "gh-accounts" }]]) {
     const w = settingsWindow(section);
     assert.equal(w.kind, "window");
     assert.equal(w.key, "settings");
@@ -89,10 +90,10 @@ test("제목 줄의 닫기는 이 창의 overlay로 closeOverlay를 부른다", 
   assert.deepEqual(h.closed, ["ov-1"]);
 });
 
-test("칸 목록: 계정·갱신·모드·규칙·대화 글자 크기·리소스 모니터가 모두 눌러지고 준비 중인 칸은 없다. Claude 계정 줄은 없다(계정 칸에 들어 있다)", () => {
+test("칸 목록: 계정·갱신·모드·규칙·에이전트 CLI·대화 글자 크기·리소스 모니터가 모두 눌러지고 준비 중인 칸은 없다. Claude 계정 줄은 없다(계정 칸에 들어 있다)", () => {
   const { h } = make("nav", { section: "accounts" });
-  assert.deepEqual(Object.keys(h.clicks).sort(), ["settings-nav-accounts", "settings-nav-fontsize", "settings-nav-mods", "settings-nav-resources", "settings-nav-rules", "settings-nav-update"]);
-  for (const s of ["규칙", "대화 글자 크기", "계정", "갱신", "모드", "리소스 모니터"]) assert.ok(h.texts.includes(s), s);
+  assert.deepEqual(Object.keys(h.clicks).sort(), ["settings-nav-accounts", "settings-nav-agentcli", "settings-nav-fontsize", "settings-nav-mods", "settings-nav-resources", "settings-nav-rules", "settings-nav-update"]);
+  for (const s of ["규칙", "에이전트 CLI", "대화 글자 크기", "계정", "갱신", "모드", "리소스 모니터"]) assert.ok(h.texts.includes(s), s);
   assert.ok(!h.texts.includes("Claude 계정"));
   assert.equal(h.texts.filter((x) => x === "준비 중").length, 0);
   const sections = new Function(`${SRC.settings.match(/const SECTIONS = \[[\s\S]*?\n\];/)[0]}\nreturn SECTIONS;`)();
@@ -956,4 +957,63 @@ test("갱신 칸: 저장은 입력 칸 값을 config로 넘긴다", async () => 
   assert.equal(a[1], "config");
   assert.equal(JSON.parse(decodeURIComponent(a[2])).branch, "feature/usage-panel");
   assert.ok(h.texts.length >= 0);
+});
+
+// ---- 에이전트 CLI 칸 ----
+const CLI = createRequire(import.meta.url)("../mods/inbox/agent-cli.cjs");
+const cliExec = (dir, calls) => (c, a) => {
+  calls.push(a);
+  const out = CLI.runCommand(a.slice(1), dir);
+  return { code: 0, stdout: `${JSON.stringify(out)}\n`, stderr: "" };
+};
+const settle = () => new Promise((r) => setTimeout(r, 20));
+
+test("에이전트 CLI 칸: 두 줄(코디네이터·스레드)을 그리고, 고르면 agent-cli.cjs set으로 바로 저장한다", async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "agentcli-ui-"));
+  const calls = [];
+  const { h, v, c } = make("agentcli", {}, { execResult: cliExec(dir, calls) });
+  await settle();
+  h.texts.length = 0;
+  v.render(c);
+  for (const s of ["에이전트 CLI", "코디네이터", "스레드(워커)", "프로그램", "모델", "노력", "권한", "Claude"]) assert.ok(h.texts.includes(s), s);
+  assert.ok(calls.some((a) => a[0] === "/app/mods/settings/agent-cli.cjs" && a[1] === "get"));
+  assert.ok(calls.some((a) => a[1] === "kinds"));
+  assert.ok(h.texts.some((x) => /추정\(실측 전\)/.test(x) && /docs\/multi-agent\.md/.test(x)));
+  // 프로그램 목록의 두 번째(Codex)를 고른다
+  h.clicks["cli-worker-program-i1"]({}, c);
+  await settle();
+  assert.deepEqual(JSON.parse(calls.find((a) => a[1] === "set")[2]), { worker: { program: "codex" } });
+  assert.equal(CLI.read(dir).store.worker.program, "codex");
+  assert.equal(v.cliNote.ok, true);
+  h.texts.length = 0;
+  v.render(c);
+  assert.ok(h.texts.some((x) => /^Codex: .*원격 조작\(Remote Control\).*없음$/.test(x)), "Codex에 없는 기능 한 줄");
+});
+
+test("에이전트 CLI 칸: Antigravity는 모델·노력 드롭다운이 있고, 도우미를 못 돌리면 까닭을 보인다", async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "agentcli-ui-"));
+  CLI.write(dir, { coordinator: { program: "antigravity" } });
+  const { h, v, c } = make("agentcli", {}, { execResult: cliExec(dir, []) });
+  await settle();
+  h.clicks = {};
+  v.render(c);
+  assert.ok(Object.keys(h.clicks).some((k) => k.startsWith("cli-coordinator-model-i")));
+  assert.ok(Object.keys(h.clicks).some((k) => k.startsWith("cli-coordinator-effort-i")), "Antigravity: 노력 low·medium·high");
+  for (const f of ["model", "effort", "perm"]) assert.ok(!Object.keys(h.clicks).some((k) => k.startsWith(`cli-worker-${f}-i`)), `Claude 워커: ${f} 숨김`);
+  assert.ok(Object.keys(h.clicks).some((k) => k.startsWith("cli-worker-program-i")), "Claude 워커: 프로그램은 고를 수 있음");
+  h.texts.length = 0;
+  v.render(c);
+  assert.ok(h.texts.includes("Claude 워커는 에이전트 템플릿 값을 씀"));
+  CLI.write(dir, { coordinator: { program: "antigravity" }, worker: { program: "codex" } });
+  v.cli = null; v.loadCli(c);
+  await settle();
+  h.clicks = {}; h.texts.length = 0;
+  v.render(c);
+  assert.ok(Object.keys(h.clicks).some((k) => k.startsWith("cli-worker-perm-i")), "Codex 워커: 권한 있음");
+  assert.ok(!h.texts.includes("Claude 워커는 에이전트 템플릿 값을 씀"));
+  const bad = make("agentcli", {}, { execResult: () => ({ code: 1, stdout: "", stderr: "x" }) });
+  await settle();
+  bad.h.texts.length = 0;
+  bad.v.render(bad.c);
+  assert.ok(bad.h.texts.some((x) => /agent-cli\.cjs/.test(x)));
 });

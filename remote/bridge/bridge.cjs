@@ -1319,7 +1319,8 @@ function schedRequest(m) {
       if (typeof m.folder !== "string" || !m.folder || m.folder.length > SCHED_FOLDER_MAX || CTRL_RE.test(m.folder) || !path.isAbsolute(m.folder)) return { ok: false, msg: "작업 폴더를 고르세요" };
       req.folder = m.folder;
       const program = m.program ?? "claude";
-      if (program !== "claude" && program !== "codex") return { ok: false, msg: "프로그램은 claude 또는 codex여야 합니다" };
+      const ids = require(path.join(__dirname, "..", "..", "herdr", "agent-kinds", "agent-kinds.cjs")).IDS;
+      if (!ids.includes(program)) return { ok: false, msg: `프로그램은 ${ids.join(", ")} 중 하나여야 합니다` };
       req.program = program;
     }
   }
@@ -1373,6 +1374,7 @@ async function runResult(r, dir = inboxDir(), home = os.homedir()) {
     if (!r || typeof r.terminal !== "string" || !SAFE_TID.test(r.terminal) || !Number.isFinite(r.sentAt)) return null;
     const rec = JSON.parse(await fs.promises.readFile(path.join(dir, "session", `${r.terminal}.json`), "utf8"));
     const p = rec?.path;
+    if (rec?.kind) return null; // a Codex or Antigravity session (session.cjs records its kind): its transcript is not Claude's format
     if (typeof p !== "string" || !path.isAbsolute(p) || !p.endsWith(".jsonl") || p.includes("\0")) return null;
     const real = await fs.promises.realpath(p), root = await fs.promises.realpath(path.join(home, ".claude", "projects"));
     if (!real.startsWith(root + path.sep)) return null;

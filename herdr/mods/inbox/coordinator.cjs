@@ -12,7 +12,7 @@ const { execFileSync } = require("child_process");
 
 const WAIT_MS = 1500;
 const REPORT_KINDS = { "완료": "done", "막힘": "stop", "질문": "decision", "리뷰 반영": "other" };
-const COORD_PROMPT = /^\s*\/coordinator(?:\s|$)/;
+const { COORDINATOR_PROMPT: COORD_PROMPT } = (() => { try { return require("./agent-kinds.cjs"); } catch { return require("../../agent-kinds/agent-kinds.cjs"); } })(); // bundled next to this file when installed
 const ID_MAX = 40;
 const TAIL_BYTES = 256 << 10;
 

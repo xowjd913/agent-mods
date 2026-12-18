@@ -463,3 +463,30 @@ agent-playbook의 `/coordinator` 스킬을 쓰는 방식입니다. 저장소마�
 - **답**: 질문 카드에 답하면 데스크가 코디네이터 입력창에 `Panel answer (decision) for dev-x: "..."` 줄을 넣고, 코디네이터가 `hc send`로 워커에게 전합니다.
 - **인수인계**: 상태는 저장소의 `.claude/coordinator/NOTES.md`, 워커 지시는 `.claude/coordinator/prompts/<이름>.md`에 있습니다. 사용자가 새 터미널에서 `/coordinator resume`을 실행하면 새 코디네이터가 위 라벨 규칙으로 같은 방을 이어받고, 살아 있는 워커에게 자기 주소를 `hc send`로 알립니다.
 - 구현: [`herdr/mods/inbox/coordinator.cjs`](../herdr/mods/inbox/coordinator.cjs), 기본 규칙 문서 `herdr/mods/inbox/rules/coordinator.md`(`/coordinator` 스킬이 없는 PC에서 `코디네이터 켜기`가 보내는 규칙).
+
+## 16. 에이전트 CLI 선택 (`agent-cli.json`)
+
+코디네이터와 스레드(워커)를 어느 에이전트 CLI(Claude Code·Codex CLI·Antigravity CLI)로 띄울지 정하는 파일입니다. 설정 창 `에이전트 CLI` 칸이 쓰고, 데스크·설정 창 갱신 도우미·리더 실행 도구가 읽습니다. 규칙 저장소의 코디네이터 스킬도 워커를 띄울 때 `worker`를 읽어 CLI를 고릅니다.
+
+- 위치: `<받은편지함 폴더>/agent-cli.json`(`HERDR_INBOX_DIR`, 없으면 `~/.herdr-inbox`). 파일 0600, 쓰기는 임시 파일 + rename.
+- 모양:
+
+  ```json
+  {
+    "v": 1,
+    "coordinator": { "program": "codex", "model": "", "effort": "high", "perm": "auto" },
+    "worker": { "program": "claude", "model": "", "effort": "", "perm": "" }
+  }
+  ```
+
+| 키 | 값 |
+|---|---|
+| `program` | `claude`, `codex`, `antigravity`(agent-kinds.cjs `KINDS`의 id). 빈 값·없음 = `claude`. |
+| `model` | 그 CLI에 넘길 모델 이름(영문·숫자·`._:/-[]()`와 빈칸, 81자까지. 빈칸·괄호는 Antigravity 표시 이름용). 빈 값 = 기본값: 코디네이터 Claude는 `claude-sonnet-5-5`, 코디네이터 Codex는 CLI 설정값, 코디네이터 Antigravity는 CLI 설정값, 워커는 CLI 자체 기본값(플래그 없음). |
+| `effort` | 그 CLI의 노력 단계(Claude `low`~`max`, Codex `low`~`xhigh`, Antigravity `low`~`high`). 빈 값 = 코디네이터는 `medium`, 워커는 플래그 없음. |
+| `perm` | 그 CLI의 권한 모드(Claude `--permission-mode` 값, Codex `default`·`auto`(`--approve-for-me`), Antigravity `--mode` 값 `accept-edits`·`auto`·`plan`). 빈 값 = 플래그 없음. |
+
+- **없을 때**: 파일이나 키가 없으면 지금과 같습니다(모두 Claude, 코디네이터는 `claude --model claude-sonnet-5-5 --effort medium`). 그 CLI에 맞지 않는 값은 읽을 때 빈 값으로 봅니다. 읽을 수 없거나 `v`가 다른 파일은 덮어쓰지 않고, 읽는 쪽은 기본값을 씁니다.
+- **코디네이터**(`coordinator`): 데스크의 `코디네이터 켜기`·`새 스페이스`·`새 세션 시작`·`Claude 새로 시작`이 이 값으로 띄웁니다. 시작 줄은 그 CLI의 `coordinatorLine`(`/coordinator`, Codex `$coordinator`)이고, 규칙 파일 줄(스킬이 없는 PC)은 CLI와 상관없이 같습니다. `--remote-control <이름>`과 원격 연결 확인은 Claude만 합니다. 설정 창 `갱신`의 코디네이터 다시 시작은 도는 코디네이터의 CLI와 플래그를 그대로 쓰고, 읽지 못할 때만 이 값을 씁니다.
+- **워커**(`worker`): 템플릿에 `program`이 없는 리더가 씁니다([agent-templates.md §6](agent-templates.md#6-리더-실행-도구-agent-launchcjs)). 코디네이터 스킬은 `worker.program`의 CLI로 워커를 띄우고, 빈 `model`·`effort`·`perm`은 그 CLI의 기본값으로 둡니다(Claude 워커의 모델은 스킬의 자기 규칙).
+- **명령줄**: `node agent-cli.cjs get`(저장값과 `effective`), `set '<{coordinator?, worker?} 일부>'`, `kinds`(CLI 목록과 Codex 모델, 추정 값 목록), `launch <coordinator|worker>`(그 역할의 argv·종료 줄·시작 줄·caps). 한 줄 JSON을 찍습니다. 구현: [`herdr/mods/inbox/agent-cli.cjs`](../herdr/mods/inbox/agent-cli.cjs).

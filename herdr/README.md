@@ -31,7 +31,7 @@
 | 설정 (`settings`) | 탭 줄의 `설정` 버튼으로 여는 창입니다. GitHub·Claude 계정(아래 계정 패널 그대로), 규칙·모드 한 번에 갱신, 이름 규칙(프로필), 대화 글자 크기, 설치된 모드를 한곳에서 봅니다 | 기본 | [settings](../docs/mods/settings.md) |
 | Work (`work`) | 세션마다 맡은 이슈, 워크트리, PR, CI를 한 트리로 봅니다 | 기본 | [work](../docs/mods/work.md) |
 | PRs (`prs`) | 저장소별 열린 PR과 리뷰 상태, 정리할 워크트리를 봅니다 | 기본 | [prs](../docs/mods/prs.md) |
-| 예약 (`schedules`) | 정해진 시각에 Claude나 Codex 세션을 띄워 프롬프트를 보냅니다 | 기본 | [schedules](../docs/mods/schedules.md) |
+| 예약 (`schedules`) | 정해진 시각에 Claude·Codex·Antigravity 세션을 띄워 프롬프트를 보냅니다 | 기본 | [schedules](../docs/mods/schedules.md) |
 | 워크트리 메뉴 (`wt-menu`) | 워크트리를 IDE, Herdr 공간, Finder·탐색기, GitHub로 바로 엽니다 | 기본 | [wt-menu](../docs/mods/wt-menu.md) |
 | Claude 사용률 (`usage-status`) | 아래 상태 줄에 Claude 5시간·7일 사용률을 막대로 보여 줍니다 | 추가 | [usage-status](../docs/mods/usage-status.md) |
 | 리소스 모니터 (`resource-monitor`) | 아래 상태 줄 오른쪽에 Herdr와 모든 터미널의 CPU·메모리 합계(PC 전체 대비)를 보여 주고, 누르면 프로젝트별 AI 세션으로 펼칩니다 | 추가 | [resource-monitor](../docs/mods/resource-monitor.md) |
@@ -273,6 +273,7 @@ Get-ChildItem (Join-Path $H 'mods') -Directory |
    - 표시가 없는 같은 이름 폴더는 직접 만든 모드로 보고 덮어쓰지 않습니다.
    - `settings`를 복사할 때 설치 출처를 `<설정 폴더>/mods/settings/.source.json`에 적습니다. 저장소에서 돌렸으면 `{"kind":"local","dir":"<저장소의 herdr 폴더>"}`, 원격 한 줄로 돌렸으면 `{"kind":"remote","ref":"<AGENT_MODS_REF>"}`입니다. 설정 창의 모드 칸이 이 출처의 설치기를 돌립니다(`main`으로 못 박지 않음). 원격 실행에서만 스크립트가 `--ref`를 `install.cjs`에 넘깁니다. `--remove`도 원격 실행이면 `--ref`를 넘겨, 설정 창이 지워진 브랜치 대신 `main`으로 돌렸을 때 기록이 실제로 돌린 브랜치를 따릅니다(`settings`를 지우거나 막힌 제거면 적지 않음).
    - `inbox`는 Claude Code 설정(`~/.claude/settings.json`)에 리더 보고 훅 한 줄도 더합니다(다른 훅은 그대로 두고, 쓰기 전에 백업하며, `--remove inbox`가 우리 줄만 뺍니다). 이미 켜진 중재자 세션은 다시 시작해야 합니다. 규칙은 [inbox](../docs/mods/inbox.md#리더-보고-훅)에 있습니다.
+   - Codex CLI·Antigravity CLI에서 쓰는 법(훅 설치, Codex `/hooks` 신뢰, 되는 것·안 되는 것): [여러 에이전트 CLI](../docs/multi-agent.md)
 2. **레이아웃 만들기**: `dashboard` 레이아웃이 없으면 실행 중인 앱에 `herdr-app do layout.clone`을 보냅니다.
    - `main`을 복제하고, 그 레이아웃으로 바꿉니다.
 3. **블록 넣기**: `dashboard`에 설치된 모드의 블록을 넣습니다.
@@ -316,6 +317,7 @@ Get-ChildItem (Join-Path $H 'mods') -Directory |
 | `<설정 폴더>/gh-account/` | gh-account 프로그램, 설치 상태, 계정별 커밋 신원 파일 | gh-account 제거할 때 지웁니다 |
 | `~/.claude/usage-limits.json` (계정 폴더는 `$CLAUDE_CONFIG_DIR/usage-limits.json`) | usage-status가 읽는 파일(기본 계정). 기록기(`usage-writer.cjs`)를 켰으면 Claude Code 상태 줄이 그 세션의 `CLAUDE_CONFIG_DIR`(없으면 `~/.claude`) 아래에 쓰고, 아니면 다른 도구가 씁니다 | 언제든. 기록기가 다시 만듭니다 |
 | `~/.herdr-inbox/claude-accounts.json` | Claude 계정 이름·폴더·선택과 폴더·저장소별 계정 규칙(`rules`). `mods` 설치 때마다 등록된 계정 폴더의 공통 설정 링크도 다시 맞춥니다 | 지우면 계정 목록과 규칙이 사라집니다(계정 폴더 `~/.claude-accounts/`는 남습니다) |
+| `~/.herdr-inbox/codex-accounts.json` | Codex 계정 이름·폴더·선택과 폴더·저장소별 계정 규칙(`agent-account.cjs`). `mods` 설치 때마다 계정 폴더의 공통 설정 링크와 `config.toml`의 파일 저장 줄을 다시 맞춥니다 | 지우면 Codex 계정 목록과 규칙이 사라집니다(계정 폴더 `~/.codex-accounts/`는 남습니다) |
 | `~/.claude/settings.json`의 `statusLine` (또는 `$CLAUDE_CONFIG_DIR/settings.json`) | `--statusline`을 줬을 때만 `statusline` 명령이 usage-writer 한 줄을 넣습니다. `--statusline-wrap`이면 있던 상태 줄은 같은 폴더의 `usage-writer-chain.json`에 보관합니다 | 설치기가 쓰기 전에 `settings.json.bak-herdr-<시각>`으로 백업합니다. `--statusline-remove`나 `--remove usage-status`가 우리 줄만 빼고 보관해 둔 상태 줄을 되돌립니다 |
 | `~/.herdr-inbox/<리더>.jsonl` | inbox가 읽는 리더 보고 기록(`report`가 씀, 규칙은 [인박스 계약](../docs/inbox-contract.md)) | 이 저장소의 `tools/inbox-write.cjs`로 쓸 수 있습니다(설치기는 만들지 않음). 지우면 그 리더의 보고가 사라집니다 |
 | `~/.herdr-inbox/po/<po id>.jsonl` | 대화 화면이 읽는 그 PO의 말 기록(리더 보고 훅이나 쓰기 도구의 `say`가 씀. 프롬프트 글이 들어가므로 `0600`). 대화 화면이 붙인 그림은 앱 폴더 `data/inbox/img/`에 저장됩니다 | 이 저장소가 만들지 않습니다. 없으면 PO의 말이 없는 것으로 봅니다. 규칙은 [인박스 계약](../docs/inbox-contract.md), 훅은 [inbox](../docs/mods/inbox.md#리더-보고-훅) |

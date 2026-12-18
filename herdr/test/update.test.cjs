@@ -9,6 +9,39 @@ const path = require("node:path");
 const { execFileSync, spawnSync } = require("node:child_process");
 const U = require("../mods/settings/update.cjs");
 
+test("agentFlags: 실행 중인 CLI를 알아보고 그 CLI의 이어 하기·원격 플래그만 뺀다", () => {
+  assert.deepEqual(U.agentFlags(["/opt/homebrew/bin/codex", "resume", "0199-abc", "-m", "gpt-5", "-c", "model_reasoning_effort=high", "--approve-for-me"]), { kind: "codex", flags: ["-m", "gpt-5", "-c", "model_reasoning_effort=high", "--approve-for-me"] });
+  assert.deepEqual(U.agentFlags(["codex", "resume", "--last", "-m", "x"]), { kind: "codex", flags: ["-m", "x"] });
+  assert.deepEqual(U.agentFlags(["codex", "-c", "a=b"]), { kind: "codex", flags: ["-c", "a=b"] }, "Codex -c는 설정이라 남긴다");
+  assert.deepEqual(U.agentFlags(["node", "/u/lib/node_modules/.bin/agy", "--conversation", "c-1", "--continue", "-c", "--remote-control", "--model", "Gemini 3.7 Flash (Low)", "--mode", "plan"]), { kind: "antigravity", flags: ["--model", "Gemini 3.7 Flash (Low)", "--mode", "plan"] });
+  assert.deepEqual(U.agentFlags(["agy", "--effort", "high"]), { kind: "antigravity", flags: ["--effort", "high"] });
+  assert.deepEqual(U.agentFlags(["claude", "-c", "--model", "x"]), { kind: "claude", flags: ["--model", "x"] }, "Claude -c는 이어 하기라 뺀다");
+  assert.equal(U.agentFlags(["agy", "hello"]), null);
+  assert.equal(U.agentFlags(["vim"]), null);
+});
+
+test("relaunchLine: CLI마다 그 바이너리로, 원격 이름은 Claude만, 계정 폴더도 Claude만", () => {
+  assert.equal(U.relaunchLine({ cwd: "/w/a", argv: ["codex", "-m", "gpt-5"], acctDir: "/h/.claude-accounts/w" }), "cd '/w/a' && codex '-m' 'gpt-5'");
+  assert.equal(U.relaunchLine({ cwd: "/w/a", argv: ["node", "/x/agy", "--mode", "plan"] }), "cd '/w/a' && agy '--mode' 'plan'");
+  assert.equal(U.relaunchLine({ cwd: "/w/a", argv: ["codex"] }), "cd '/w/a' && codex");
+  // 플래그를 못 읽으면 agent-cli.json의 코디네이터 값, 그것도 없으면 Claude 기본
+  assert.equal(U.relaunchLine({ cwd: "/w/a", argv: null, choice: { program: "codex", model: "", effort: "high", perm: "auto" } }), "cd '/w/a' && codex '-c' 'model_reasoning_effort=high' '--approve-for-me'");
+  assert.equal(U.relaunchLine({ cwd: "/w/a", argv: null, choice: { program: "antigravity", model: "Gemini 3.7 Flash (Low)", effort: "low", perm: "" } }), "cd '/w/a' && agy '--model' 'Gemini 3.7 Flash (Low)' '--effort' 'low'");
+  assert.equal(U.relaunchLine({ cwd: "/w/a", argv: null, choice: { program: "claude", model: "opus", effort: "high", perm: "" }, acctDir: "/h/.claude-accounts/w" }), "cd '/w/a' && CLAUDE_CONFIG_DIR='/h/.claude-accounts/w' claude '--model' 'opus' '--effort' 'high' '--remote-control' '코디네이터 · a'");
+  assert.equal(U.relaunchLine({ cwd: "/w/a", argv: null }), "cd '/w/a' && claude '--model' 'claude-sonnet-5-5' '--effort' 'medium' '--remote-control' '코디네이터 · a'");
+  assert.equal(U.resumeLine("codex"), "$coordinator resume");
+  assert.equal(U.resumeLine("antigravity"), "/coordinator resume");
+  assert.equal(U.resumeLine("claude"), U.RESUME_LINE);
+});
+
+test("termOf: 앞 프로그램이 codex·agy(node 스크립트)여도 에이전트로 보고 종류를 적는다", () => {
+  const get = (fg) => JSON.stringify({ state: "live", exit_code: null, argv: ["-zsh"], keep: true, status: { state: "idle" }, foreground: { cwd: "/w", ...fg } });
+  assert.equal(U.termOf(get({ pid: 7, name: "codex", argv: ["codex"] })).kind, "codex");
+  assert.equal(U.termOf(get({ pid: 7, name: "node", argv: ["node", "/x/bin/agy"] })).kind, "antigravity");
+  assert.equal(U.termOf(get({ pid: 7, name: "vim", argv: ["vim", "claude"] })).pid, null, "인자에 이름이 있어도 에이전트가 아니다");
+  assert.equal(U.termOf(get({ pid: 7, name: "zsh", argv: ["-zsh"] })).kind, null);
+});
+
 test("claudeFlags: 이어 하기·옛 원격 이름은 빼고 나머지 플래그는 그대로, 프롬프트로 시작한 세션은 null", () => {
   assert.deepEqual(U.claudeFlags(["/Users/u/.local/bin/claude", "--model", "claude-opus-5-5", "--remote-control", "코디네이터 · a", "--resume", "abc", "-c", "--permission-mode", "auto"]), ["--model", "claude-opus-5-5", "--permission-mode", "auto"]);
   assert.deepEqual(U.claudeFlags(["node", "/x/cli.js", "--effort", "high"]), ["--effort", "high"]);
@@ -78,8 +111,8 @@ if (a[0] === "ls") { process.stdout.write(JSON.stringify({ terminals: Object.ent
 if (a[0] === "get") { const t = T(a[1]); if (!t) process.exit(1); process.stdout.write(JSON.stringify({ state: "live", exit_code: null, status: { state: t.status }, argv: ["-zsh"], keep: true, foreground: t.fg })); process.exit(0); }
 if (a[0] === "keys") { T(a[1]).status = "idle"; s.sent.push([a[1], "<esc>"]); save(); process.exit(0); }
 if (a[0] === "send") { const addr = a[3], text = a[4], t = T(addr); s.sent.push([addr, text]);
-  if (text === "/exit") { t.fg = { pid: 100, name: "zsh", argv: ["-zsh"], cwd: t.fg.cwd }; save(); process.stdout.write('{"started":true}'); process.exit(0); }
-  if (text.startsWith("cd ")) { t.fg = { pid: 900 + s.sent.length, name: "claude", argv: ["claude", "--model", "m"], cwd: t.fg.cwd }; t.status = "idle"; save(); process.stdout.write('{"started":false}'); process.exit(0); }
+  if (text === "/exit" || text === "/quit") { t.fg = { pid: 100, name: "zsh", argv: ["-zsh"], cwd: t.fg.cwd }; save(); process.stdout.write('{"started":true}'); process.exit(0); }
+  if (text.startsWith("cd ")) { const bin = (text.match(/&& (?:\\S+=\\S+ )?([a-z]+)/) || [])[1] || "claude"; t.fg = { pid: 900 + s.sent.length, name: bin, argv: [bin, "--model", "m"], cwd: t.fg.cwd }; t.status = "idle"; save(); process.stdout.write('{"started":false}'); process.exit(0); }
   save(); process.stdout.write('{"started":true,"turn":1}'); process.exit(0); }
 process.exit(2);
 `;
@@ -218,4 +251,16 @@ test("start: 떼어 놓고 돌린 뒤 바로 돌아오고, 도는 중에는 두 
   assert.equal(w.cli("skip").ok, false);
   assert.equal(w.cli("start", "--only", "restart").ok, false, "기다리는 질문이 없으면 다시 시작만 돌리지 않는다");
   fs.rmSync(w.root, { recursive: true, force: true });
+});
+
+test("run --only restart: Codex 코디네이터는 /quit → 같은 CLI·플래그로 다시 실행(원격 이름 없음) → $coordinator resume", { timeout: 60000, skip: process.platform === "win32" && "가짜 hc가 sh 스크립트" }, async () => {
+  const w = world();
+  w.setHc((s) => {
+    s.terms["w1.t1"].fg = { pid: 500, name: "codex", argv: ["codex", "resume", "abc", "-c", "model_reasoning_effort=high"], cwd: "/w/herdr-mods" };
+    s.terms["w1.t2"].status = "idle";
+  });
+  await w.run("--only", "restart", "--confirmed");
+  assert.equal(w.steps().coord, "done", JSON.stringify(w.state().steps));
+  const sent = w.hc().sent.filter(([a]) => a === "w1.t1").map(([, t]) => t);
+  assert.deepEqual(sent, ["/quit", "cd '/w/herdr-mods' && codex '-c' 'model_reasoning_effort=high'", "$coordinator resume"]);
 });

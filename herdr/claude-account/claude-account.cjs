@@ -251,14 +251,16 @@ function underPath(child, parent) {
 }
 // Returns { ok, matched, source: "rule"|"selected", rule, id, dir, label }. dir null = the default account (CLAUDE_CONFIG_DIR stays unset).
 // Never throws: a store or rule it cannot use falls back to the selected account.
-function resolve(ctx, cwd) {
+function resolve(ctx, cwd) { return resolveWith(ctx, readStore, cwd); }
+// The same rule walk over any store of this shape ({accounts, selected, rules}); agent-account.cjs uses it for the Codex accounts.
+function resolveWith(ctx, load, cwd) {
   const fallback = (store) => {
     const a = findAccount(store, store.selected);
     return { ok: true, matched: false, source: "selected", rule: null, id: a ? a.id : null, dir: a ? a.dir : null, label: a ? a.label : DEFAULT_LABEL };
   };
   let store = { accounts: [], selected: null, rules: [] };
   try {
-    store = readStore(ctx);
+    store = load(ctx);
     const hit = (rule) => {
       if (rule.account === "default") return { ok: true, matched: true, source: "rule", rule: { ...rule }, id: null, dir: null, label: DEFAULT_LABEL };
       const a = findAccount(store, rule.account);
@@ -667,7 +669,7 @@ function main(argv, over = {}) {
 module.exports = {
   SHARED, WIN_NOTE, ID_RE, DEFAULT_LABEL, normDir, dirFor, validLabel, cleanAccounts, readStore, writeStore, selectedDir, newId,
   seed, envArgs, loginArgv, claudeEnv, envTokenDir, psConfigDir, claudeUnder, labelForDir, sessionDir, sessionAccount, sessionLabel, reduceStatus, fingerprint, sameAs,
-  parseRemote, repoOf, resolve, dirForCwd, comparablePath, cleanRules, ruleAdd, ruleRemove, makeLink, sync, syncAccount,
+  parseRemote, repoOf, resolve, resolveWith, dirForCwd, caseFold, normRulePath, normRepoKey, ruleKey, targetOf, writeAtomic, linkTarget, samePath, inside, hcJson, findAccount, RUNNING, STATUS_TTL, LOGIN_TIMEOUT, LABEL_MAX, comparablePath, cleanRules, ruleAdd, ruleRemove, makeLink, sync, syncAccount,
   parseUsage, usageOf, emailOf, parseLoginUrl, list, status, add, select, remove, logout, loginStart, loginStatus, loginCancel, makeCtx, main,
 };
 if (require.main === module) process.exitCode = main(process.argv.slice(2));

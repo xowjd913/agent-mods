@@ -1,4 +1,4 @@
-// 예약: Claude·Codex 작업을 정해 둔 시각에 새 세션으로 띄우는 예약(Orca 자동화 수준)의 화면.
+// 예약: Claude·Codex·Antigravity 작업을 정해 둔 시각에 새 세션으로 띄우는 예약(Orca 자동화 수준)의 화면.
 // 한 모드가 두 얼굴을 가진다.
 //  - 오른쪽 패널(props 없음): 예약 목록·기록. 좁은 화면이라 만들기·편집은 가운데 대화상자로 연다.
 //  - 대화상자(props.mode === "dialog"): 예약 만들기·편집. 선택지가 정해진 칸은 전부 드롭다운이다.
@@ -26,6 +26,9 @@ const ON_TIME_MS = 2 * 60000; // schedules.cjs와 같은 값: 이보다 늦게 �
 const CLAUDE_MODELS = ["fable", "opus", "sonnet", "haiku"];
 const CLAUDE_EFFORTS = ["low", "medium", "high", "xhigh", "max"];
 const CODEX_EFFORTS = ["low", "medium", "high", "xhigh"];
+// Antigravity CLI의 강도(agent-kinds.cjs KINDS.antigravity.efforts). 모델은 도우미가 `agy models`로 읽어 준다(options.antigravity).
+const AGY_EFFORTS = ["low", "medium", "high"];
+const PROGRAM_ITEMS = [{ value: "claude", label: "Claude" }, { value: "codex", label: "Codex" }, { value: "antigravity", label: "Antigravity" }];
 const ZONES = ["Asia/Seoul", "UTC", "America/Los_Angeles", "America/New_York", "Europe/London", "Europe/Paris", "Europe/Berlin", "Asia/Tokyo", "Asia/Shanghai", "Asia/Singapore", "America/Chicago", "Australia/Sydney"];
 const GRACES = [0, 30, 60, 180, 720, 1440, 2880];
 const NEW_GRACE = 720;
@@ -468,6 +471,7 @@ export default class Schedules extends View {
     const f = this.f;
     const def = { value: "", label: "기본값" };
     if (f.program === "claude") return withCurrent([def, ...CLAUDE_MODELS.map((m) => ({ value: m, label: m }))], f.model, (m) => m);
+    if (f.program === "antigravity") return withCurrent([def, ...(this.opts?.antigravity?.models ?? []).map((m) => ({ value: m, label: m }))], f.model, (m) => m);
     const models = this.opts?.codex?.models ?? [];
     return withCurrent([def, ...models.map((m) => ({ value: m.slug, label: m.name || m.slug, hint: m.name && m.name !== m.slug ? m.slug : undefined }))], f.model, (m) => m);
   }
@@ -475,6 +479,7 @@ export default class Schedules extends View {
   effortList() {
     const f = this.f;
     if (f.program === "claude") return CLAUDE_EFFORTS;
+    if (f.program === "antigravity") return AGY_EFFORTS;
     const m = (this.opts?.codex?.models ?? []).find((x) => x.slug === f.model);
     return m?.efforts?.length ? m.efforts : this.opts?.codex?.efforts ?? CODEX_EFFORTS;
   }
@@ -714,10 +719,11 @@ export default class Schedules extends View {
     const kinds = KINDS.map(([value, label]) => ({ value, label }));
     return v_flex().id("sc-side").w(320).flex_none().h_full().min_h(0).overflow_y_scrollbar().border_l(1).border_color(t.border).bg(t.chrome)
       .child(v_flex().flex_none().p(16).gap(14)
-        .child(this.field(t, "프로그램", dd("program", [{ value: "claude", label: "Claude" }, { value: "codex", label: "Codex" }], f.program, "program")))
-        .child(h_flex().flex_none().gap(8)
-          .child(div().flex_1().min_w(0).child(this.field(t, "모델", dd("model", this.modelItems(), f.model, "model", 240))))
-          .child(div().flex_1().min_w(0).child(this.field(t, "에포트", dd("effort", this.effortItems(), f.effort, "effort", 160)))))
+        .child(this.field(t, "프로그램", dd("program", PROGRAM_ITEMS, f.program, "program")))
+        .child(h_flex().flex_none().gap(8).children([
+          div().flex_1().min_w(0).child(this.field(t, "모델", dd("model", this.modelItems(), f.model, "model", 240))),
+          div().flex_1().min_w(0).child(this.field(t, "에포트", dd("effort", this.effortItems(), f.effort, "effort", 160))),
+        ].filter(Boolean)))
         .child(this.field(t, "계정", dd("account", this.accountItems(), f.account, "account", 240), this.accountNote(t)))
         .child(this.field(t, "폴더",
           dd("path", this.folderItems(), f.pathMode === "custom" ? CUSTOM : f.path, "path", 300),

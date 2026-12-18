@@ -13,6 +13,7 @@ const os = require("os");
 const path = require("path");
 const crypto = require("crypto");
 const { spawnSync, spawn } = require("child_process");
+const K = (() => { try { return require("./agent-kinds.cjs"); } catch { return require("../../agent-kinds/agent-kinds.cjs"); } })(); // bundled next to this file when installed
 
 const WIN = process.platform === "win32";
 const APP_HOME = process.env.HERDR_APP_HOME || path.join(os.homedir(), ".config", "herdr-app");
@@ -37,7 +38,7 @@ const NOTIFY_MAX_PER_TICK = 3;
 const DEFAULT_PRECHECK_TIMEOUT = 60;
 const WORKER_STALE_MS = 10 * MIN;
 
-const PROGRAMS = ["claude", "codex"];
+const PROGRAMS = K.IDS;
 const ACCOUNT_NAME = /^[A-Za-z0-9_-]{1,39}$/; // GitHub 로그인 이름. 이름만 저장하고 토큰은 저장하지 않는다
 // 설치된 gh-account 도구. 예약 실행 때 계정을 고르는 래퍼·자격 증명 도우미도 이 파일을 쓴다.
 const GH_ACCOUNT_APP = path.join(APP_HOME, "gh-account", "gh-account.cjs");
@@ -326,11 +327,12 @@ function validateAutomation(a, { checkFolder = true } = {}) {
   if (!a || typeof a !== "object") return ["예약 정보가 없습니다."];
   if (typeof a.name !== "string" || !a.name.trim()) errors.push("이름을 입력하세요.");
   else if (a.name.trim().length > 60) errors.push("이름은 60자 이하여야 합니다.");
-  if (!PROGRAMS.includes(a.program)) errors.push("프로그램은 claude 또는 codex여야 합니다.");
+  if (!PROGRAMS.includes(a.program)) errors.push(`프로그램은 ${PROGRAMS.join(", ")} 중 하나여야 합니다.`);
   if (typeof a.prompt !== "string" || !a.prompt.trim()) errors.push("프롬프트를 입력하세요.");
   if (a.account !== undefined && a.account !== null && a.account !== "" && !ACCOUNT_NAME.test(String(a.account))) errors.push("계정 이름이 올바르지 않습니다. 영문·숫자·_ - 만 씁니다.");
   for (const key of ["model", "effort"]) {
-    if (a[key] !== undefined && a[key] !== null && a[key] !== "" && !safeToken.test(String(a[key]))) errors.push(`${key === "model" ? "모델" : "강도"} 값에 쓸 수 없는 글자가 있습니다.`);
+    const ok = key === "model" && a.program === "antigravity" ? K.AGY_MODEL_RE : safeToken; // agy model names have spaces: "Gemini 3.7 Flash (Low)"
+    if (a[key] !== undefined && a[key] !== null && a[key] !== "" && !ok.test(String(a[key]))) errors.push(`${key === "model" ? "모델" : "강도"} 값에 쓸 수 없는 글자가 있습니다.`);
   }
   const tz = a.timezone || localZone();
   if (!validZone(tz)) errors.push(`알 수 없는 시간대입니다: ${tz}`);
@@ -458,6 +460,7 @@ function defaultDeps() {
     osNotify: (title, body) => osNotify(title, body),
     ghAccount: () => loadGhAccount(),
     claudeAccount: (cwd) => claudeAccountDir(WIN, cwd),
+    agentAccount: (kind, cwd) => agentAccountDir(kind, WIN, cwd),
     home: () => os.homedir(),
     claudeConfig: (file) => { try { return JSON.parse(fs.readFileSync(file, "utf8")); } catch { return null; } },
   };
@@ -857,6 +860,21 @@ function claudeAccountDir(win = WIN, cwd = null) {
   return { dir: null, warning: null };
 }
 
+// The Codex account folder (CODEX_HOME) for a run in cwd: agent-account.cjs resolve (folder/repo rules, else the selected Codex account). Same { dir, warning } as claudeAccountDir.
+function agentAccountDir(kind, win = WIN, cwd = null) {
+  for (const f of ["./agent-account.cjs", "../../agent-account/agent-account.cjs"]) {
+    let m;
+    try { m = require(f); } catch { continue; }
+    try {
+      const s = m.specOf(kind);
+      const dir = s && s.multi ? m.resolve(m.makeCtx(), s, cwd).dir : null;
+      if (dir && win) return { dir: null, warning: CLAUDE_ACCOUNT_WIN };
+      return { dir: dir && K.accountDirOk(kind, dir) ? dir : null, warning: null };
+    } catch { return { dir: null, warning: CLAUDE_ACCOUNT_WARN }; }
+  }
+  return { dir: null, warning: null };
+}
+
 // ---------------------------------------------------------------- 폴더 신뢰 경고(Claude 전용, 저장을 막지 않는다)
 // Claude는 홈 폴더의 신뢰를 기억하지 않아 매 실행이 신뢰 화면에서 멈추고, 신뢰한 적 없는 폴더도 같다. 신뢰는 그 폴더나 윗 폴더의 hasTrustDialogAccepted로 본다.
 const TRUST_HOME_WARN = "홈 폴더는 Claude가 폴더 신뢰를 기억하지 않아 실행할 때마다 신뢰 화면에서 멈춥니다. 다른 폴더를 고르세요.";
@@ -886,24 +904,18 @@ function trustWarnings(a, deps, readConfig = deps.claudeConfig) {
   } catch { return []; }
 }
 
-// claudeDir 는 macOS·Linux 에서만 적용한다(env 로 넘긴다). Windows 에서는 적용하지 못하므로 절대 넣지 않는다.
+// claudeDir(그 프로그램의 계정 폴더: Claude는 CLAUDE_CONFIG_DIR, Codex는 CODEX_HOME)는 macOS·Linux 에서만 적용한다(env 로 넘긴다). Windows 에서는 적용하지 못하므로 절대 넣지 않는다.
 function launchArgs(a, name, cwd, extraEnv = {}, claudeDir = null, win = WIN) {
   const argv = [];
   if (!win) {
     argv.push("env", `PATH=${extraEnv.PATH ?? process.env.PATH ?? ""}`);
-    if (a.program === "claude" && claudeDir) argv.push(`CLAUDE_CONFIG_DIR=${claudeDir}`);
+    if (claudeDir && K.accountDirOk(a.program, claudeDir)) argv.push(`${K.KINDS[a.program].accountEnv}=${claudeDir}`);
     // 계정 이름·신원 파일 경로만 넘긴다. 토큰은 넘기지 않는다(세션 안의 gh·git 이 그때그때 받는다).
     for (const [k, v] of Object.entries(extraEnv)) if (k !== "PATH" && /^[A-Z_][A-Z0-9_]*$/.test(k)) argv.push(`${k}=${v}`);
   }
-  if (a.program === "claude") {
-    argv.push("claude", "--permission-mode", "auto");
-    if (a.model) argv.push("--model", String(a.model));
-    if (a.effort) argv.push("--effort", String(a.effort));
-  } else {
-    argv.push("codex", "--approve-for-me");
-    if (a.model) argv.push("--model", String(a.model));
-    if (a.effort) argv.push("-c", `model_reasoning_effort="${a.effort}"`);
-  }
+  // Each CLI's own auto-approval (Claude --permission-mode auto, Codex --approve-for-me, Antigravity --mode auto); never a bypass flag.
+  const kind = K.kindOf(a.program);
+  argv.push(...K.launchArgv(kind.id, { model: a.model ? String(a.model) : "", effort: a.effort && kind.efforts.length ? String(a.effort) : "", perm: kind.autoPerm }));
   return ["run", "--bg", "--json", "--no-parent", "--name", name, "--cwd", cwd, "--label", `schedule=${a.id}`, "--label", `session=예약 · ${a.name}`, "--", ...argv];
 }
 
@@ -984,7 +996,7 @@ function execute(runId, deps = defaultDeps()) {
       }
     }
     const name = `sched-${a.id.slice(0, 6)}-${stamp(now).replace("-", "")}${run.id.slice(0, 2)}`.slice(0, 32);
-    const ca = a.program === "claude" && deps.claudeAccount ? deps.claudeAccount(cwd) : { dir: null, warning: null };
+    const ca = a.program === "claude" && deps.claudeAccount ? deps.claudeAccount(cwd) : a.program === "codex" && deps.agentAccount ? deps.agentAccount("codex", cwd) : { dir: null, warning: null };
     if (ca.warning) patchRun(runId, { note: [patch.note, ca.warning].filter(Boolean).join(" ") });
     const launched = deps.hc(launchArgs(a, name, cwd, acct.env, ca.dir));
     if (launched.code !== 0) return finish({ status: "실패", error: oneLine(launched.stderr || launched.stdout, 200) || "hc run 실패" });
@@ -1365,7 +1377,7 @@ function options({ path: dir } = {}, deps = defaultDeps()) {
     const p = a && a.folder && typeof a.folder.path === "string" ? a.folder.path : "";
     if (p && !folders.includes(p) && isDir(p)) folders.push(p);
   }
-  const out = { ok: true, codex: codexModels(), folders, isRepo: false, branches: [], defaultBranch: "", accounts: accountOptions(deps) };
+  const out = { ok: true, codex: codexModels(), antigravity: { models: (deps.agyModels ?? K.agyModels)() }, folders, isRepo: false, branches: [], defaultBranch: "", accounts: accountOptions(deps) };
   if (typeof dir === "string" && dir.trim() && isDir(dir.trim())) Object.assign(out, branchOptions(deps, dir.trim()));
   return out;
 }
@@ -1417,7 +1429,7 @@ function main(argv) {
 module.exports = {
   ScheduleError, compile, nextAfter, nextTimes, latestIn, describe, validateAutomation, zonedToUtc, partsOf, localZone,
   tick, collectNotices, osNotifyCommand, execute, runNow, refreshRun, launchArgs, slugOf, stamp, claimRun, list, validate, save, remove, toggle, nextCmd, options, codexModels, branchOptions,
-  trustWarning, trustWarnings, writeInboxNotice, pickPoId, defaultDeps, claudeAccountDir, loadGhAccount, accountEnv, syncStatus, setSyncRepo, record, importFromRepo, normRemote,
+  trustWarning, trustWarnings, writeInboxNotice, pickPoId, defaultDeps, claudeAccountDir, agentAccountDir, loadGhAccount, accountEnv, syncStatus, setSyncRepo, record, importFromRepo, normRemote,
   paths: { STORE_DIR, AUTOS_FILE, RUNS_FILE, SETTINGS_FILE },
 };
 if (require.main === module) main(process.argv.slice(2));

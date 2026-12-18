@@ -6,6 +6,8 @@
 const fs = require("fs");
 const os = require("os");
 const path = require("path");
+let kindsMod = null; // agent-kinds.cjs is bundled next to this file when installed; the repo copy serves runs from the repository (the bridge)
+const K = () => (kindsMod ??= (() => { try { return require("./agent-kinds.cjs"); } catch { return require("../../agent-kinds/agent-kinds.cjs"); } })());
 
 const KINDS = new Set(["start", "done", "decision", "verify", "stop", "resume", "answered", "other", "say", "auto"]); // #226: "say" = a leader's own chat line (herdr-team.sh say), a chat bubble in its thread, never an ask
 const ASK_KINDS = new Set(["decision", "verify"]);
@@ -1134,18 +1136,21 @@ function subagentFiles(main) {
   try { return fs.readdirSync(dir).filter((n) => n.endsWith(".jsonl")).sort().slice(0, COST_FILES - 1).map((n) => path.join(dir, n)); } catch { return []; }
 }
 const poSessionFile = (dir, id) => (cleanPoId(id) ? path.join(dir, PO_SESSION_DIR, `${cleanPoId(id)}.json`) : null);
-// What the hook knows of a PO's session: {sid, path} from a hook payload, or null (no usable transcript path -> nothing is recorded).
+// What the hook knows of a PO's session: {sid, path[, kind, model]} from a hook payload, or null (no usable transcript path -> nothing is recorded).
+// Same rule as session.cjs recordOf: kind / model only for a non-Claude session, whose transcript the desk does not parse (no cost, no model read).
 function sessionRecord(payload) {
-  const p = typeof payload?.transcript_path === "string" ? payload.transcript_path : "";
-  if (!p || p.length > 1024 || p.includes("\0") || !path.isAbsolute(p) || !p.endsWith(".jsonl")) return null;
-  return { sid: typeof payload.session_id === "string" ? payload.session_id.slice(0, 80) : "", path: p };
+  const r = require("./session.cjs").recordOf(payload);
+  if (!r) return null;
+  const { path: p, sid, ...rest } = r;
+  return p ? { sid, path: p, ...rest } : { sid, ...rest };
 }
+const claudeRec = (rec) => !rec?.kind;
 // Writes the session record of PO `id` unless it is already the same (the hook runs on every prompt and reply). Returns true when written.
 function writePoSession(dir, id, payload, now = Date.now()) {
   const file = poSessionFile(dir, id);
   const rec = sessionRecord(payload);
   if (!file || !rec) return false;
-  try { const old = JSON.parse(fs.readFileSync(file, "utf8")); if (old?.path === rec.path && old?.sid === rec.sid) return false; } catch {}
+  try { const old = JSON.parse(fs.readFileSync(file, "utf8")); if (old?.path === rec.path && old?.sid === rec.sid && old?.kind === rec.kind && old?.model === rec.model) return false; } catch {}
   fs.mkdirSync(path.dirname(file), { recursive: true, mode: 0o700 });
   const tmp = `${file}.tmp-${process.pid}`;
   fs.writeFileSync(tmp, JSON.stringify({ ...rec, at: new Date(Number(now) || Date.now()).toISOString() }), { mode: 0o600 });
@@ -1155,7 +1160,7 @@ function writePoSession(dir, id, payload, now = Date.now()) {
 function readPoSession(dir, id) {
   const file = poSessionFile(dir, id);
   if (!file) return null;
-  try { const o = JSON.parse(fs.readFileSync(file, "utf8")); return sessionRecord({ transcript_path: o?.path, session_id: o?.sid }); } catch { return null; }
+  try { const o = JSON.parse(fs.readFileSync(file, "utf8")); return sessionRecord({ transcript_path: o?.path, session_id: o?.sid, agent_kind: o?.kind, model: o?.model }); } catch { return null; }
 }
 // ---- #194: the model a session really runs on, as one small badge ("Opus 5.5 · medium"). Read from the last assistant line of the session's transcript
 // (message.model + the line's effort), so it updates after a reply; nothing is guessed: no record or no reply yet = no badge. The mods cannot require this file, so
@@ -1233,13 +1238,15 @@ function fileBadge(file, now) {
 }
 // {models, poModels}: models = {<terminal address>: badge} from the session records the hook writes (session.cjs), poModels = {<po id>: badge} from the
 // PO session records. A session with no reply yet, a missing transcript or a record older than 7 days has no entry.
+// A non-Claude session's badge is the model its hook payload named (rec.model); its transcript is never parsed.
+const recBadge = (rec, now) => (claudeRec(rec) ? fileBadge(rec.path, now) : modelBadge(rec.model, ""));
 function collectModels(dir = inboxDir(), now = Date.now()) {
   const models = {}, poModels = {};
   let left = MODEL_MAX;
   try {
     for (const [id, rec] of Object.entries(require("./session.cjs").readAll(dir, now))) {
       if (left <= 0) break;
-      const b = fileBadge(rec.path, now);
+      const b = recBadge(rec, now);
       if (b) { models[id] = b; left--; }
     }
   } catch {}
@@ -1247,7 +1254,7 @@ function collectModels(dir = inboxDir(), now = Date.now()) {
     for (const n of fs.readdirSync(path.join(dir, PO_SESSION_DIR)).slice(0, MODEL_MAX)) {
       const id = n.endsWith(".json") ? n.slice(0, -5) : "";
       const rec = id ? readPoSession(dir, id) : null;
-      const b = rec ? fileBadge(rec.path, now) : "";
+      const b = rec ? recBadge(rec, now) : "";
       if (b) poModels[id] = b;
     }
   } catch {}
@@ -1268,7 +1275,7 @@ function seedSessions(dir = inboxDir(), hcRun, { home, now } = {}) {
     for (const t of Array.isArray(list) ? list : []) {
       if (out.checked >= SEED_MAX) break;
       const a = typeof t?.address === "string" ? t.address : "";
-      if (!a || t.agent !== "claude-code" || (t.state !== undefined && t.state !== "live") || known[a] || !S.sessionFile(dir, a)) continue;
+      if (!a || K().kindOfTerminal(t) !== "claude" || (t.state !== undefined && t.state !== "live") || known[a] || !S.sessionFile(dir, a)) continue; // seeding reads Claude's own session files
       out.checked++;
       const pid = termPid(hcRun(["get", a, "--json"]));
       if (pid && S.seedSession(a, pid, { home, dir, now })) out.seeded++;
@@ -1394,7 +1401,8 @@ function markRemote(dir, id, pid, { url = "", now = Date.now(), psRun = null, pl
 // #257: a /clear in the same process (same pid + start) keeps its bridge, so a new session whose transcript's newest bridge line is on refreshes the record instead of
 // deleting it; and with no (or a failed) record, a process launched with --remote-control whose current transcript was written by it and shows the bridge on is on (and saved).
 function checkRemote(dir, id, pid, { psRun = null, platform = process.platform, bridge = bridgeState } = {}) {
-  const ses = readPoSession(dir, id);
+  const found = readPoSession(dir, id);
+  const ses = found?.path ? found : null; // a path-less (non-Claude) record has no transcript to check
   const flagged = () => {
     const start = procStart(pid, platform, psRun);
     const began = Date.parse(start ?? "");
@@ -1439,7 +1447,7 @@ function poCosts(dir = inboxDir(), cacheDir = dir) {
   for (const n of names) {
     const id = n.endsWith(".json") ? n.slice(0, -5) : "";
     const rec = readPoSession(dir, id);
-    if (!rec) continue;
+    if (!rec || !claudeRec(rec)) continue;
     let usd = 0, sub = 0, any = false, partial = false;
     const unknown = [];
     for (const [i, f] of [rec.path, ...subagentFiles(rec.path)].entries()) {
@@ -1734,7 +1742,7 @@ const leaderWait = (t) => (AUTO_WAITS.has(t?.name) ? "" : waitingKind(t));
 // (`memo`, {<hc name>: name}) -> the hc name ("lead-po-inbox" -> "po inbox"). The "리더 · " prefix is dropped: the place already says
 // it is a leader, and the name then reads as its task.
 const sessionName = (s) => String(s ?? "").replace(/^[^\p{L}\p{N}\p{Ps}\p{Pi}#]+/u, "").replace(NAMES.prefixRe ?? /$^/, "").trim();
-const liveName = (term) => [labelOf(term, "labelSession"), term?.title].map(sessionName).find((n) => n && n !== term?.name && n !== term?.address && n.toLowerCase() !== "claude") ?? "";
+const liveName = (term) => [labelOf(term, "labelSession"), term?.title].map(sessionName).find((n) => n && n !== term?.name && n !== term?.address && !["claude", "codex", "agy", "antigravity"].includes(n.toLowerCase())) ?? "";
 const leaderName = (leader, term, memo) => liveName(term) || sessionName(memo?.[leader]) || String(leader ?? "").replace(NAMES.stripRe ?? /$^/, "").replace(/-/g, " ").trim() || String(term?.address ?? "");
 // The memo with the live names of `terms` merged in; null when nothing changed. At most `max` leaders are kept (oldest dropped).
 function rememberNames(memo, terms, max = 60) {
@@ -2647,7 +2655,7 @@ function hcExitNotice(text) {
 }
 const HANDOFF_NOTICE = "다른 코디네이터에게 인수인계합니다";
 // hc-handoff.sh types "/coordinator resume" into the successor with hc keys: a command, not a line of the person.
-function handoffNotice(text) { return /^\s*\/coordinator\s+resume\s*$/.test(String(text ?? "")) ? HANDOFF_NOTICE : ""; }
+function handoffNotice(text) { return /^\s*[/$]coordinator\s+resume\s*$/.test(String(text ?? "")) ? HANDOFF_NOTICE : ""; }
 const HC_REPORT_MS = 5 * 60 * 1000; // an hc line and the report it carries are written within this gap
 // Is this <hc> line a copy of that report? Its words (wrapper and a leading "[leader]" tag removed, spaces squeezed, case ignored) must overlap the
 // report's title / head / lead (one contains the other, at least 3 characters): the same leader within 5 minutes is not enough, since an unrelated
@@ -4546,14 +4554,22 @@ function restartTerm(r) {
   const turn = Number(j.turn);
   return { live: String(j.state ?? "") === "live" && (j.exit_code === null || j.exit_code === undefined), status: String(j?.status?.state ?? "").trim().toLowerCase(), turn: Number.isFinite(turn) ? turn : null };
 }
-// The claude process of a terminal from `hc get <t> --json` ({code, stdout}): its foreground process when that is claude, else null (a shell prompt, a child in front).
+// The agent CLI (claude, codex, agy) a foreground process runs: its name or argv[0], or the script a node runtime runs (node <path>/agy). null = none.
+const AGENT_BIN = /(^|[\\/])(claude|codex|agy|antigravity)(\.exe|\.js)?$/i;
+const JS_RUNTIME = /(^|[\\/])(node|bun|deno)(\.exe)?$/i;
+function procKind(f) {
+  const argv = Array.isArray(f?.argv) ? f.argv.map(String) : [];
+  const names = [String(f?.name ?? ""), ...argv.slice(0, 1), ...(JS_RUNTIME.test(argv[0] ?? "") || JS_RUNTIME.test(String(f?.name ?? "")) ? argv.slice(1).filter((a) => !a.startsWith("-")).slice(0, 1) : [])];
+  for (const n of names) { const m = n.match(AGENT_BIN); if (m) { const b = m[2].toLowerCase(); return b === "agy" ? "antigravity" : b; } } // the kind id, not the binary name
+  return null;
+}
+// The agent process of a terminal from `hc get <t> --json` ({code, stdout}): its foreground process when that is an agent CLI, else null (a shell prompt, a child in front).
 function termPid(r) {
   if (!r || Number(r.code) !== 0) return null;
   let j = null;
   try { j = JSON.parse(String(r.stdout ?? "")); } catch { return null; }
   const f = j?.foreground, pid = Number(f?.pid);
-  const name = String(f?.name ?? (Array.isArray(f?.argv) ? f.argv[0] : "") ?? "");
-  return Number.isInteger(pid) && pid > 1 && /(^|[\\/])claude(\.exe)?$/i.test(name) ? pid : null;
+  return Number.isInteger(pid) && pid > 1 && procKind(f) ? pid : null;
 }
 // Why nothing is sent now ("" when it can be): the terminal must be known and running, not on a prompt, not working (idle or done are both fine).
 function restartSendBlock(term) {
@@ -4621,8 +4637,8 @@ const CLAUDE_SHELLS = /^(zsh|bash|sh|dash|fish)$/;
 const CLAUDE_CWD_MAX = 1000;
 // An absolute folder with no control character (a newline would end the typed line early); a drive path is accepted for a shell on Windows.
 const claudeCwdOk = (cwd) => typeof cwd === "string" && cwd.length > 0 && cwd.length <= CLAUDE_CWD_MAX && !/[\x00-\x1f\x7f]/.test(cwd) && /^(\/|[A-Za-z]:[\\/])/.test(cwd);
-// `hc get <t> --json` ({code, stdout}) as {live, status, shell (its own program is a POSIX shell), keep, pid (the claude process in front, or null), cwd (the folder claude runs in,
-// "" when not usable), turn}; null when unreadable.
+// `hc get <t> --json` ({code, stdout}) as {live, status, shell (its own program is a POSIX shell), keep, pid (the agent process in front, or null), kind (its CLI id, or null),
+// cwd (the folder it runs in, "" when not usable), turn}; null when unreadable.
 function restartClaudeTerm(r) {
   if (!r || Number(r.code) !== 0) return null;
   let j = null;
@@ -4636,6 +4652,7 @@ function restartClaudeTerm(r) {
     shell: CLAUDE_SHELLS.test(base),
     keep: j.keep === true,
     pid: termPid(r),
+    kind: termPid(r) ? procKind(j.foreground) : null,
     cwd: claudeCwdOk(j?.foreground?.cwd) ? j.foreground.cwd : "",
     turn: Number.isFinite(turn) ? turn : null,
   };
@@ -4645,7 +4662,8 @@ const claudeGone = (term) => Boolean(term && term.live && term.shell && !term.pi
 // Why the button cannot be pressed / the run cannot start ("" when it can). "working" is allowed (Esc stops the turn first, the confirm line warns). `running` = any restart of
 // this room runs now. `term` (restartClaudeTerm) is checked when given: undefined = not read yet (the button), null = could not be read.
 // `gone` (#192, claudeGone(term)): Claude is already gone from the shell, so no claude in front is expected.
-function restartClaudeBlock({ po = "", status = "", running = false, term, gone = false } = {}) {
+// `label` names the agent CLI in the texts (agent-cli.cjs launch: label).
+function restartClaudeBlock({ po = "", status = "", running = false, term, gone = false, label = "Claude" } = {}) {
   const s = String(status || term?.status || "").trim().toLowerCase();
   if (!po) return "코디네이터 터미널을 찾지 못했습니다";
   if (running) return "이 코디네이터를 재시작하는 중입니다";
@@ -4653,19 +4671,19 @@ function restartClaudeBlock({ po = "", status = "", running = false, term, gone 
   if (term === undefined) return "";
   if (term === null) return "코디네이터 터미널의 상태를 읽지 못했습니다";
   if (!term.live) return "코디네이터 터미널이 실행 중이 아닙니다";
-  if (!term.shell || !term.keep) return "이 터미널은 Claude가 끝나면 터미널이 닫힙니다(셸에서 실행한 터미널만 새로 시작할 수 있습니다)";
-  if (!term.pid && !gone) return "Claude가 이 터미널에서 실행 중이 아닙니다";
-  if (!term.cwd) return "Claude가 실행 중인 폴더를 알 수 없어 새로 시작할 수 없습니다";
+  if (!term.shell || !term.keep) return `이 터미널은 ${label}가 끝나면 터미널이 닫힙니다(셸에서 실행한 터미널만 새로 시작할 수 있습니다)`;
+  if (!term.pid && !gone) return `${label}가 이 터미널에서 실행 중이 아닙니다`;
+  if (!term.cwd) return `${label}가 실행 중인 폴더를 알 수 없어 새로 시작할 수 없습니다`;
   return "";
 }
 // The confirm sentence: what happens, what stays, the warnings (busy PO, a typed draft) and what still waits on the person.
-function restartClaudeConfirm({ status = "", decisions = 0, verifies = 0, remote = false, gone = false } = {}) {
+function restartClaudeConfirm({ status = "", decisions = 0, verifies = 0, remote = false, gone = false, label = "Claude", exit = "/exit" } = {}) {
   const d = Math.max(0, Number(decisions) || 0), v = Math.max(0, Number(verifies) || 0);
   const busy = String(status ?? "").trim().toLowerCase() === "working" ? "코디네이터가 지금 일하는 중입니다 — 하던 작업은 먼저 멈춘(Esc) 뒤에 새로 시작합니다. " : "";
   const wait = d + v ? `결정 대기 ${d}건 · 확인 대기 ${v}건이 있습니다(새로 시작해도 워커 쪽 대기는 그대로입니다).` : "결정·확인 대기는 없습니다.";
   const rc = remote ? "원격 연결(Remote Control)이 켜져 있어 다시 켭니다." : "";
-  if (gone) return `Claude가 꺼진 이 터미널에서 Claude를 새로 실행한 뒤 코디네이터 시작 줄을 보냅니다. 이 방의 대화 기록은 그대로 두고 "새 세션 시작" 구분선 아래로 이어집니다. 역할 라벨(role=po)은 그대로 남습니다. ${rc ? `${rc} ` : ""}입력칸에 쓰던 글은 사라집니다. ${wait}`;
-  return `${busy}이 터미널의 Claude를 종료(/exit)하고, 같은 터미널에서 Claude를 새로 실행한 뒤 코디네이터 시작 줄을 보냅니다. 지금 대화는 이어지지 않고 새 대화로 시작합니다(맥락을 비우는 용도). 역할 라벨(role=po)은 그대로 남습니다. ${rc ? `${rc} ` : ""}입력칸에 쓰던 글은 사라집니다. ${wait}`;
+  if (gone) return `${label}가 꺼진 이 터미널에서 ${label}를 새로 실행한 뒤 코디네이터 시작 줄을 보냅니다. 이 방의 대화 기록은 그대로 두고 "새 세션 시작" 구분선 아래로 이어집니다. 역할 라벨(role=po)은 그대로 남습니다. ${rc ? `${rc} ` : ""}입력칸에 쓰던 글은 사라집니다. ${wait}`;
+  return `${busy}이 터미널의 ${label}를 종료(${exit})하고, 같은 터미널에서 ${label}를 새로 실행한 뒤 코디네이터 시작 줄을 보냅니다. 지금 대화는 이어지지 않고 새 대화로 시작합니다(맥락을 비우는 용도). 역할 라벨(role=po)은 그대로 남습니다. ${rc ? `${rc} ` : ""}입력칸에 쓰던 글은 사라집니다. ${wait}`;
 }
 // The mediator (this terminal, role=po) runs on this model and effort; it follows agent-playbook MODEL_ASSIGNMENT (PO/mediator row). Keep it equal to MEDIATOR_CLAUDE in newspace.js
 // (a test checks that); a model change is one edit in each. Without these flags the app's claude would start on the account default model.
@@ -4673,31 +4691,40 @@ const MEDIATOR_MODEL = "claude-sonnet-5-5", MEDIATOR_EFFORT = "medium";
 // The line typed into the shell after claude exited ("" when the folder is not usable): cd to the folder claude ran in and start a fresh claude there (on the mediator model, see above); when remote control was on,
 // the flag (with the room's name PO) turns it on again, appended last. #206: `dir` (a folder claudeAcctDir accepted) starts it on that Claude account
 // (CLAUDE_CONFIG_DIR for this one command, quoted like the folder); without it the plain `claude` runs on the default account.
-function restartClaudeLine({ cwd = "", remote = false, dir = null } = {}) {
+// `launch` = agent-cli.cjs launch's answer ({kind, argv, remoteFlag}): the chosen CLI and flags instead; the account and Remote Control apply only where that CLI has them.
+// A Codex `dir` (one codexAcctDir accepted) goes into CODEX_HOME (agent-kinds.cjs KINDS.codex.accountEnv).
+const ACCOUNT_ENV = { claude: "CLAUDE_CONFIG_DIR", codex: "CODEX_HOME" };
+function restartClaudeLine({ cwd = "", remote = false, dir = null, launch = null } = {}) {
   if (!claudeCwdOk(cwd)) return "";
-  const q = (s) => `'${s.replace(/'/g, "'\\''")}'`;
-  const env = typeof dir === "string" && claudeCwdOk(dir) ? `CLAUDE_CONFIG_DIR=${q(dir)} ` : "";
-  return `cd ${q(cwd)} && ${env}claude --model ${MEDIATOR_MODEL} --effort ${MEDIATOR_EFFORT}${remote ? ` --remote-control ${q(rcName(cwd))}` : ""}`;
+  const q = (s) => `'${String(s).replace(/'/g, "'\\''")}'`;
+  const argv = Array.isArray(launch?.argv) && launch.argv.length && launch.argv.every((a) => typeof a === "string" && !/[\x00-\x1f\x7f]/.test(a)) && /^[\w./-]+$/.test(launch.argv[0]) ? launch.argv : null;
+  const kind = !argv ? "claude" : launch.kind;
+  const dirOk = typeof dir === "string" && claudeCwdOk(dir) && (kind === "claude" || (kind === "codex" && /[\\/]\.codex-accounts[\\/][a-z0-9][a-z0-9-]{0,18}$/.test(dir)));
+  const env = dirOk && ACCOUNT_ENV[kind] ? `${ACCOUNT_ENV[kind]}=${q(dir)} ` : "";
+  if (!argv) return `cd ${q(cwd)} && ${env}claude --model ${MEDIATOR_MODEL} --effort ${MEDIATOR_EFFORT}${remote ? ` --remote-control ${q(rcName(cwd))}` : ""}`;
+  const rc = remote && typeof launch.remoteFlag === "string" && /^--?[a-z][a-z-]*$/.test(launch.remoteFlag) ? ` ${launch.remoteFlag} ${q(rcName(cwd))}` : "";
+  return `cd ${q(cwd)} && ${env}${argv[0]}${argv.slice(1).map((a) => ` ${q(a)}`).join("")}${rc}`;
 }
 // #206: the account folder a new PO session should use, from the answer of `claude-account.cjs resolve --cwd <folder>` (its stdout): the dir only when it is exactly
 // <home>/.claude-accounts/<id> with a valid id (the same check as `herdr-team.sh spawn`), else null = the default account (also for a broken or failed answer).
+// `base` = ".codex-accounts" for the answer of `agent-account.cjs codex resolve` (a Codex account folder, for CODEX_HOME).
 const CLAUDE_ACCT_ID = /^[a-z0-9][a-z0-9-]{0,18}$/;
-function claudeAcctDir(stdout, home) {
+function claudeAcctDir(stdout, home, base = ".claude-accounts") {
   let j = null;
   try { j = JSON.parse(String(stdout ?? "")); } catch { return null; }
   const dir = j && j.ok === true && typeof j.dir === "string" ? j.dir : "";
   const h = String(home ?? "").replace(/[\\/]+$/, "");
   if (!dir || !h || !claudeCwdOk(dir)) return null;
   for (const sep of ["/", "\\"]) {
-    const root = `${h}${sep}.claude-accounts${sep}`;
+    const root = `${h}${sep}${base}${sep}`;
     if (dir.startsWith(root) && CLAUDE_ACCT_ID.test(dir.slice(root.length))) return dir;
   }
   return null;
 }
 // The steps of the strip: Claude 종료 -> 새로 실행 -> (remote only) 원격 연결 확인 -> 코디네이터 시작. `n` done, `fail` = step n failed. Same shape as restartSteps.
 // `unsure` (remote only): the run went on, but the remote step could not be confirmed (it shows as failed although the later step ran).
-function restartClaudeSteps(n = 0, fail = false, remote = false, unsure = false) {
-  const labels = remote ? ["Claude 종료", "새로 실행", "원격 연결 확인", "코디네이터 시작"] : ["Claude 종료", "새로 실행", "코디네이터 시작"];
+function restartClaudeSteps(n = 0, fail = false, remote = false, unsure = false, label = "Claude") {
+  const labels = remote ? [`${label} 종료`, "새로 실행", "원격 연결 확인", "코디네이터 시작"] : [`${label} 종료`, "새로 실행", "코디네이터 시작"];
   const k = Math.max(0, Math.min(labels.length, Number(n) || 0));
   return labels.map((label, i) => ({ label, state: remote && unsure && i === 2 ? "fail" : i < k ? "done" : i === k ? (fail ? "fail" : "active") : "todo" }));
 }
@@ -6151,7 +6178,7 @@ function openPath(raw, platform = process.platform) {
   if (!ok && action === "open") return { action: "reveal", ok: run("reveal", real) };
   return { action, ok };
 }
-module.exports = { poAskLine, reportCardText, cardParts, reportCard, sayCard, segsHtml, threadList, threadGroup, THREAD_IDLE_MS, THREAD_REST_GRACE_MS, threadDoneShown, THREAD_DONE_MAX, successorOf, reportMd, hcExitNotice, handoffNotice, acctGroups, CHAN_ACCT_FILE, writeChanAccts, readChanAccts, poCardText, githubRepoOf, linkRefsMd, linkRefsHtml, hubRepo, HARNESS_PROMPT, ACT_KINDS, SP_FOLDER_MAX, spFolderText, moveChannelSpace, moveChannelSpaceFile, remoteActOp, readRemoteAct, remoteActPick, REACT_SET, REACT_MAX, rxKey, reactToggle, reactMine, reactApplyPhone, reactModel, rxBase, reactWork, WORK_STEP_MAX, workStep, loneEmoji, parseReacts, parsePoReacts, PATH_CODE_LINK, pathSpans, pathUrl, pathFromUrl, linkPathsMd, openPathResolve, openPathPlan, openPathCommand, openPath, ROLES, roleOf, leaderAbove, STEP_MAX, stepLine, stepFromGet, stepTargets, subRunning, elapsedText, subBubble, subSummary, SUB_TASK_MAX, crewRows, taskId, isDoneCard, doneResult, foldRuns, foldLabel, fwdHash, fwdMarks, ROOM_W_MIN, ROOM_W_MAX, ROOM_W_KEY, roomWidth, THREAD_W_MIN, THREAD_MAIN_MIN, THREAD_W_KEY, threadWidth, soloMode, soloTerm, soloRooms, STOP_LOCK_MS, stopBlock, stopLocked, stopKey, stopWorking, hookProved, initial, cutPoint, cutHead, cutTail, wellFormed, CLIP_TEXT_MAX, clipText, bangCommand, shellIntent, SHELL_TIMEOUT_MS, SHELL_OUT_MAX, SHELL_TIMEOUT_NOTE, shellClip, shellBubble, ghAccountLabel, runShell, promptInput, promptParse, DEFAULT_NAMES, setNames, plainNames, loadNames, isAgentName, isHubTerm, isAgentTerm, labelOf, mentionRe, COST_PRICES, COST_BIG_PROMPT, COST_READ_MAX, COST_IDS, COST_CACHE, PO_SESSION_DIR, modelKey, costTokens, costUsd, costFold, costFresh, costRead, subagentFiles, poSessionFile, sessionRecord, writePoSession, readPoSession, modelName, modelBadge, modelOf, readModel, collectModels, seedSessions, SEED_MAX, MODEL_CACHE, transcriptCwd, roomFolder, roomFolders, roomConfigDirs, poCosts, costLabel, costTip, handoffFile, readHandoff, HANDOFF_MAX, RESTART_STEPS, MEDIATOR_RESTART_STEPS, RESTART_WAIT_MS, RESTART_POLL_MS, RESTART_CLEAR_MS, RESTART_MARK, restartBlock, handoffAsk, restartConfirm, restartSteps, restartNoteFresh, restartPoll, restartSendResult, restartTerm, restartSendBlock, restartClearState, restartDraft, RESTART_DRAFT_MS, restartSubmitCheck, restartClearCheck, restartClaudeTerm, restartClaudeBlock, restartClaudeConfirm, restartClaudeLine, MEDIATOR_MODEL, MEDIATOR_EFFORT, claudeAcctDir, CLAUDE_ACCT_ID, restartClaudeSteps, shellSendResult, claudeCwdOk, RESTART_REC_MS, SEND_PROOF_BACK_MS, USAGE_FILE, USAGE_REFRESH_MS, USAGE_STALE_MS, USAGE_WARN, USAGE_TRACK_W, USAGE_TRACK_H, usageFill, usageLeft, parseUsage, usageTip, usageFileName, USAGE_STORE, USAGE_LOGIN_CACHE, USAGE_ACCTS_MAX, USAGE_STATE_TEXT, usageAccounts, usageLogins, usageSegment, usageSegText, usageAccountsTip, usageDetail, usageClock, usageResetText, usageMoney, usageWith5h, USAGE_DETAIL_ERR, unwrapTags, clipLong, moreLabel, LONG_LINES, LONG_CHARS, mdText, mdColdHtml, tlMemoHas, mdBlocks, MD_ITEM, IMG_TOTAL_MAX, pruneImages, diagAppend, DIAG_MAX, appRoot, imgRel, fitImg, bubbleWidth, imgSize, imageDims, imgDir, sniffExt, saveImage, importImage, clipImage, transcriptImages, pendingImagePids, MAX_IMG_BYTES, imgOk, imgLine, splitImgs, bubbleParts, MAX_IMGS, MAX_FILES, fileLine, FILE_LINE, fileOk, fileName, splitFiles, attachParts, sizeText, fileExt, sanitizeFileName, fileDir, saveFile, importFile, pruneFiles, clipFiles, parseUriList, MAX_FILE_BYTES, FILE_TOTAL_MAX, pinStep, CUT_MS, renderCut, RECOVER_MS, DRAW_BUDGET_MS, CUT_WINDOW_MS, LITE_MIN_MS, LITE_MAX_MS, BUDGET_LITE_MAX_MS, drawCut, overBudget, roomBuildOk, mdBuildOk, MD_COLD_MS, MD_WARM_MAX, MD_WARM_SLICE_MS, cutPlan, liteNow, stepText, stepSpans, PIN_SLACK, JUMP_MIN, jumpShown, INPUT_MAX_LINES, quietNow, ROW_DROP_LOG, ROW_MOVE, ROW_LOG_MS, sizeFollow, TEXT_FLOOR_MAX, textFloor, decisionFoldPlan, dropHeadLine, PO_OTHER, cleanPoId, poId, poProject, poList, poFile, leaderOwner, setChannelRooms, directChannels, directRooms, INBOX_FILTERS, inboxFilter, inboxCounts, nextUnread, choosePick, composeChat, parseMention, PILL_BOT, mentionPills, PILL_KINDS, pillRepo, pillRepos, roomLeadKey, roomRepoLeaders, chatPills, enterIntent, needsNewline, strayBreak, imeHold, holdShown, strayHeld, editCore, strayAt, withoutAt, replacedAt, enterPending, atTextEnd, HELD_BREAK_MS, TL_GAP_MS, timeline, groupTimeline, unreadCount, roomUnread, tlMemoKey, tlRetime, seenNext, allReadMarks, CHAT_FILTERS, filterEntries, filterCounts, decisionClosed, waitAnswered, choicePressed, tlKey, tlFollow, atBottom, chatHtml, chatRecord, setChatStatus, mineNote, mineActs, ENTER_TTL_MS, liveStatus, badgeTurn, cleanText, promptTail, promptSame, PROMPT_TIMER, typingNow, workStates, typingLabel, LABEL_BLOCKED, LABEL_WORKING, LABEL_TEAM, LABEL_GRACE, selRangeOf, bubbleCap, chatColW, BUBBLE_SHARE, BUBBLE_SIDE, typingSync, leaderSaid, graceKey, busyAddrs, TYPING_GRACE_MS, statusSig, promptOptions, promptSig, inputHas, keepWaiting, snapBase, snapStep, SNAP_TTL_MS, tlId, CHAT_KINDS, CHAT_STATUS, dockTarget, decisionOptions, poRecommend, decisionLayout, decisionView, mdPlain, decisionHints, mentionQuery, slashQuery, slashMenu, SLASH_NATIVE, slashNative, TERM_PREVIEW_LINES, TERM_PREVIEW_MS, TERM_STUCK_HINT, termTail, termEscBlock, TERM_WIN_KEY, TERM_WIN_W, TERM_WIN_H, TERM_BAR_PX, TERM_WINDOW_HINT, termWindowSpec, termViewPlan, TERM_AREA_ID, termAreaPresent, slashFront, slashCommands, SLASH_BUILTIN, leaderMenu, chatTarget, parsePoLines, hookLine, readPo, markAnswered, waitingKind, leaderName, rememberNames, liveName, parseBody, toParts, escapeHtml, inlineSegs, linkLabel, linkRef, enrich, parseLines, openAsk, summarize, collect, LEADER_ARCHIVE_DAYS, LEADER_ARCHIVE_DIR, LEADER_ARCHIVE_MAX, newestLineMs, archiveLeaders, archiveOne, restoreLeader, leaveLeader, leftLeaders, wire, wireItem, wireLeader, WIRE_LIMIT, WIRE_IDLE_MS, WIRE_IDLE_KEEP, WIRE_OLD_MS, WIRE_OLD_KEEP, findPo, answerLine, inboxDir, KINDS, pinCall, COST_KRW_RATE, COST_KRW_NOTE, sendFollow, SEND_FOLLOW_MS, settlePick, staleDrafts, PICK_GRACE_MS, DRAFT_GRACE_MS, DRAFT_KEY_MS, draftWiped, chipErase, chipOnly, swapDraft, ROOM_DRAFTS_MAX, draftTyped, draftHeld, draftThreadId, draftThreadKey, draftKept, threadDraftKept, roomDraftKept, draftSpots, ROOM_ARCHIVE_DAYS, sessionBreaks, offRooms, claudeGone, entryLeader, roomLeaders, settleLeader, aliveLeaders, drawStart, drawEnd, leaderEntries, roomWorking, REMOTE_CMD, rcName, remoteCmd, REMOTE_POLLS, REMOTE_POLL_MS, remoteBlock, remoteScreen, remoteNote, SOLO_DIR, soloEnabled, readSolo, setSolo, SOLO_FLAG, soloFile, decisionGroups, groupAnswer, dropChat, REMOTE_DIR, remoteRecFile, termPid, procStart, bridgeState, readRemoteRec, clearRemote, markRemote, checkRemote, remoteRooms, FONT_BASE, FONT_KEY, FONT_MIN, FONT_MAX, fontOverride, fontScale, NOTICE_KINDS, isNotice, noticeText, startCard, startHead, hcSender, HC_REPORT_MS, hcMatch, hcSame, CHAT_DRAFT_FILE, DRAFT_FOCUS_MS, DRAFT_KEEP_MS, chatDraftPath, chatDraftSnap, chatDraftWrite, chatDraftRead, chatDraftPart, DRAFT_PART_STALE_MS, shellRunningText,
+module.exports = { poAskLine, reportCardText, cardParts, reportCard, sayCard, segsHtml, threadList, threadGroup, THREAD_IDLE_MS, THREAD_REST_GRACE_MS, threadDoneShown, THREAD_DONE_MAX, successorOf, reportMd, hcExitNotice, handoffNotice, acctGroups, CHAN_ACCT_FILE, writeChanAccts, readChanAccts, poCardText, githubRepoOf, linkRefsMd, linkRefsHtml, hubRepo, HARNESS_PROMPT, ACT_KINDS, SP_FOLDER_MAX, spFolderText, moveChannelSpace, moveChannelSpaceFile, remoteActOp, readRemoteAct, remoteActPick, REACT_SET, REACT_MAX, rxKey, reactToggle, reactMine, reactApplyPhone, reactModel, rxBase, reactWork, WORK_STEP_MAX, workStep, loneEmoji, parseReacts, parsePoReacts, PATH_CODE_LINK, pathSpans, pathUrl, pathFromUrl, linkPathsMd, openPathResolve, openPathPlan, openPathCommand, openPath, ROLES, roleOf, leaderAbove, STEP_MAX, stepLine, stepFromGet, stepTargets, subRunning, elapsedText, subBubble, subSummary, SUB_TASK_MAX, crewRows, taskId, isDoneCard, doneResult, foldRuns, foldLabel, fwdHash, fwdMarks, ROOM_W_MIN, ROOM_W_MAX, ROOM_W_KEY, roomWidth, THREAD_W_MIN, THREAD_MAIN_MIN, THREAD_W_KEY, threadWidth, soloMode, soloTerm, soloRooms, STOP_LOCK_MS, stopBlock, stopLocked, stopKey, stopWorking, hookProved, initial, cutPoint, cutHead, cutTail, wellFormed, CLIP_TEXT_MAX, clipText, bangCommand, shellIntent, SHELL_TIMEOUT_MS, SHELL_OUT_MAX, SHELL_TIMEOUT_NOTE, shellClip, shellBubble, ghAccountLabel, runShell, promptInput, promptParse, DEFAULT_NAMES, setNames, plainNames, loadNames, isAgentName, isHubTerm, isAgentTerm, labelOf, mentionRe, COST_PRICES, COST_BIG_PROMPT, COST_READ_MAX, COST_IDS, COST_CACHE, PO_SESSION_DIR, modelKey, costTokens, costUsd, costFold, costFresh, costRead, subagentFiles, poSessionFile, sessionRecord, writePoSession, readPoSession, modelName, modelBadge, modelOf, readModel, collectModels, seedSessions, SEED_MAX, MODEL_CACHE, transcriptCwd, roomFolder, roomFolders, roomConfigDirs, poCosts, costLabel, costTip, handoffFile, readHandoff, HANDOFF_MAX, RESTART_STEPS, MEDIATOR_RESTART_STEPS, RESTART_WAIT_MS, RESTART_POLL_MS, RESTART_CLEAR_MS, RESTART_MARK, restartBlock, handoffAsk, restartConfirm, restartSteps, restartNoteFresh, restartPoll, restartSendResult, restartTerm, restartSendBlock, restartClearState, restartDraft, RESTART_DRAFT_MS, restartSubmitCheck, restartClearCheck, restartClaudeTerm, restartClaudeBlock, restartClaudeConfirm, restartClaudeLine, MEDIATOR_MODEL, MEDIATOR_EFFORT, claudeAcctDir, CLAUDE_ACCT_ID, ACCOUNT_ENV, restartClaudeSteps, shellSendResult, claudeCwdOk, procKind, AGENT_BIN, RESTART_REC_MS, SEND_PROOF_BACK_MS, USAGE_FILE, USAGE_REFRESH_MS, USAGE_STALE_MS, USAGE_WARN, USAGE_TRACK_W, USAGE_TRACK_H, usageFill, usageLeft, parseUsage, usageTip, usageFileName, USAGE_STORE, USAGE_LOGIN_CACHE, USAGE_ACCTS_MAX, USAGE_STATE_TEXT, usageAccounts, usageLogins, usageSegment, usageSegText, usageAccountsTip, usageDetail, usageClock, usageResetText, usageMoney, usageWith5h, USAGE_DETAIL_ERR, unwrapTags, clipLong, moreLabel, LONG_LINES, LONG_CHARS, mdText, mdColdHtml, tlMemoHas, mdBlocks, MD_ITEM, IMG_TOTAL_MAX, pruneImages, diagAppend, DIAG_MAX, appRoot, imgRel, fitImg, bubbleWidth, imgSize, imageDims, imgDir, sniffExt, saveImage, importImage, clipImage, transcriptImages, pendingImagePids, MAX_IMG_BYTES, imgOk, imgLine, splitImgs, bubbleParts, MAX_IMGS, MAX_FILES, fileLine, FILE_LINE, fileOk, fileName, splitFiles, attachParts, sizeText, fileExt, sanitizeFileName, fileDir, saveFile, importFile, pruneFiles, clipFiles, parseUriList, MAX_FILE_BYTES, FILE_TOTAL_MAX, pinStep, CUT_MS, renderCut, RECOVER_MS, DRAW_BUDGET_MS, CUT_WINDOW_MS, LITE_MIN_MS, LITE_MAX_MS, BUDGET_LITE_MAX_MS, drawCut, overBudget, roomBuildOk, mdBuildOk, MD_COLD_MS, MD_WARM_MAX, MD_WARM_SLICE_MS, cutPlan, liteNow, stepText, stepSpans, PIN_SLACK, JUMP_MIN, jumpShown, INPUT_MAX_LINES, quietNow, ROW_DROP_LOG, ROW_MOVE, ROW_LOG_MS, sizeFollow, TEXT_FLOOR_MAX, textFloor, decisionFoldPlan, dropHeadLine, PO_OTHER, cleanPoId, poId, poProject, poList, poFile, leaderOwner, setChannelRooms, directChannels, directRooms, INBOX_FILTERS, inboxFilter, inboxCounts, nextUnread, choosePick, composeChat, parseMention, PILL_BOT, mentionPills, PILL_KINDS, pillRepo, pillRepos, roomLeadKey, roomRepoLeaders, chatPills, enterIntent, needsNewline, strayBreak, imeHold, holdShown, strayHeld, editCore, strayAt, withoutAt, replacedAt, enterPending, atTextEnd, HELD_BREAK_MS, TL_GAP_MS, timeline, groupTimeline, unreadCount, roomUnread, tlMemoKey, tlRetime, seenNext, allReadMarks, CHAT_FILTERS, filterEntries, filterCounts, decisionClosed, waitAnswered, choicePressed, tlKey, tlFollow, atBottom, chatHtml, chatRecord, setChatStatus, mineNote, mineActs, ENTER_TTL_MS, liveStatus, badgeTurn, cleanText, promptTail, promptSame, PROMPT_TIMER, typingNow, workStates, typingLabel, LABEL_BLOCKED, LABEL_WORKING, LABEL_TEAM, LABEL_GRACE, selRangeOf, bubbleCap, chatColW, BUBBLE_SHARE, BUBBLE_SIDE, typingSync, leaderSaid, graceKey, busyAddrs, TYPING_GRACE_MS, statusSig, promptOptions, promptSig, inputHas, keepWaiting, snapBase, snapStep, SNAP_TTL_MS, tlId, CHAT_KINDS, CHAT_STATUS, dockTarget, decisionOptions, poRecommend, decisionLayout, decisionView, mdPlain, decisionHints, mentionQuery, slashQuery, slashMenu, SLASH_NATIVE, slashNative, TERM_PREVIEW_LINES, TERM_PREVIEW_MS, TERM_STUCK_HINT, termTail, termEscBlock, TERM_WIN_KEY, TERM_WIN_W, TERM_WIN_H, TERM_BAR_PX, TERM_WINDOW_HINT, termWindowSpec, termViewPlan, TERM_AREA_ID, termAreaPresent, slashFront, slashCommands, SLASH_BUILTIN, leaderMenu, chatTarget, parsePoLines, hookLine, readPo, markAnswered, waitingKind, leaderName, rememberNames, liveName, parseBody, toParts, escapeHtml, inlineSegs, linkLabel, linkRef, enrich, parseLines, openAsk, summarize, collect, LEADER_ARCHIVE_DAYS, LEADER_ARCHIVE_DIR, LEADER_ARCHIVE_MAX, newestLineMs, archiveLeaders, archiveOne, restoreLeader, leaveLeader, leftLeaders, wire, wireItem, wireLeader, WIRE_LIMIT, WIRE_IDLE_MS, WIRE_IDLE_KEEP, WIRE_OLD_MS, WIRE_OLD_KEEP, findPo, answerLine, inboxDir, KINDS, pinCall, COST_KRW_RATE, COST_KRW_NOTE, sendFollow, SEND_FOLLOW_MS, settlePick, staleDrafts, PICK_GRACE_MS, DRAFT_GRACE_MS, DRAFT_KEY_MS, draftWiped, chipErase, chipOnly, swapDraft, ROOM_DRAFTS_MAX, draftTyped, draftHeld, draftThreadId, draftThreadKey, draftKept, threadDraftKept, roomDraftKept, draftSpots, ROOM_ARCHIVE_DAYS, sessionBreaks, offRooms, claudeGone, entryLeader, roomLeaders, settleLeader, aliveLeaders, drawStart, drawEnd, leaderEntries, roomWorking, REMOTE_CMD, rcName, remoteCmd, REMOTE_POLLS, REMOTE_POLL_MS, remoteBlock, remoteScreen, remoteNote, SOLO_DIR, soloEnabled, readSolo, setSolo, SOLO_FLAG, soloFile, decisionGroups, groupAnswer, dropChat, REMOTE_DIR, remoteRecFile, termPid, procStart, bridgeState, readRemoteRec, clearRemote, markRemote, checkRemote, remoteRooms, FONT_BASE, FONT_KEY, FONT_MIN, FONT_MAX, fontOverride, fontScale, NOTICE_KINDS, isNotice, noticeText, startCard, startHead, hcSender, HC_REPORT_MS, hcMatch, hcSame, CHAT_DRAFT_FILE, DRAFT_FOCUS_MS, DRAFT_KEEP_MS, chatDraftPath, chatDraftSnap, chatDraftWrite, chatDraftRead, chatDraftPart, DRAFT_PART_STALE_MS, shellRunningText,
   // phone sends: remote/sent.jsonl (read only) and their read-only "me" records
   REMOTE_SENT_DIR, REMOTE_SENT_FILE, REMOTE_SENT_MAX, remoteSentRecord, readRemoteSent, remoteMine, REMOTE_SEEN_FILE, readRemoteSeen, phoneSeen, seenMax, PO_CTX_RE, poQuoteFits, REMOTE_REACT_FILE, REMOTE_REACT_MAX, readRemoteReact,
   // #219 channels (the #219-nav block + channels.json)

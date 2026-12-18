@@ -30,9 +30,10 @@ const cleanType = (v) => String(v ?? "").replace(CTRL, " ").trim().slice(0, TYPE
 const cleanDesc = (v) => String(v ?? "").replace(CTRL, " ").replace(/\s+/g, " ").trim().slice(0, DESC_MAX);
 
 // The task name the Agent tool was given (its `description`), or "". Claude keeps it in <session transcript minus .jsonl>/subagents/agent-<id>.meta.json.
+// Another CLI (agent-hook.cjs sets agent_kind) has no such file: its subagents show their type only.
 function metaPath(payload) {
   const t = String(payload?.transcript_path ?? "");
-  if (!t.endsWith(".jsonl") || !SAFE.test(String(payload?.agent_id ?? ""))) return "";
+  if ((payload?.agent_kind && payload.agent_kind !== "claude") || !t.endsWith(".jsonl") || !SAFE.test(String(payload?.agent_id ?? ""))) return "";
   const meta = path.join(t.slice(0, -6), "subagents", `agent-${payload.agent_id}.meta.json`);
   return meta.length <= 600 ? meta : "";
 }
@@ -42,8 +43,10 @@ function descAt(meta) {
 function readDesc(payload) { return descAt(metaPath(payload)); }
 function sleepMs(ms) { try { Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms); } catch {} }
 function waitDesc(payload) {
+  const meta = metaPath(payload);
+  if (!meta) return "";
   for (let i = 0; i < META_TRIES; i++) {
-    const d = readDesc(payload);
+    const d = descAt(meta);
     if (d) return d;
     if (i < META_TRIES - 1) sleepMs(META_WAIT_MS);
   }

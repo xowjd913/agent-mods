@@ -92,6 +92,30 @@ Claude 계정을 여럿 쓰는 사람을 위한 칸입니다. GitHub 칸과 따�
 - **작업별 묶음(`agent-groups`)**: PO·리더·팀원 행의 이름 뒤에 그 세션의 계정을 흐린 작은 글자로 붙입니다(좁은 줄과 모를 때는 숨김).
 - **아직 따라가지 않는 것**: 손으로 시작한 PO·claude(받은 글 버튼 밖)는 `CLAUDE_CONFIG_DIR`를 직접 주지 않으면 기본 계정을 씁니다. `leader-tabs`, `work`의 `collect.cjs`는 아직 `~/.claude`(기본 계정)만 읽습니다.
 
+### Codex 계정
+
+Codex CLI 계정을 여럿 쓰는 사람을 위한 칸입니다. Claude 계정 칸 바로 아래에 있고, 모양과 쓰는 법이 같습니다. 일은 함께 복사되는 `agent-account.cjs`(`node agent-account.cjs codex <명령>`)가 합니다.
+
+- **계정 = `CODEX_HOME` 폴더 하나**: `계정 추가…`는 `~/.codex-accounts/<id>` 폴더(권한 0700)를 만들고 `AGENTS.md`·`hooks.json`·`skills`·`agents`·`prompts`를 `~/.codex`에서 링크합니다(없는 것은 건너뜀). `auth.json`(로그인)·`sessions`·`history.jsonl`·`log`는 공유하지 않습니다.
+- **config.toml은 복사**: `~/.codex/config.toml`을 링크하지 않고 복사한 뒤 맨 위에 `cli_auth_credentials_store = "file"`을 넣습니다(이미 있는 맨 위 값은 바꿉니다). 키링 저장은 계정 폴더마다 나뉘지 않을 수 있어, 계정마다 로그인을 그 폴더의 `auth.json`에만 두게 하려는 것입니다. 기본 폴더의 `config.toml`은 건드리지 않습니다. 계정 폴더의 `config.toml`은 만들어지는 파일입니다: 설치·`sync`·로그인 때마다 `~/.codex/config.toml`을 다시 복사하므로 MCP·신뢰·모델 설정이 따라가고, 계정 폴더에서 직접 고친 내용은 사라집니다.
+- **로그인**: 백그라운드 터미널에서 `env CODEX_HOME=<폴더> codex login`이 돕니다. 주소가 보이면 `주소 복사`를 눌러 시크릿 창에서 더할 ChatGPT 계정으로 로그인합니다. `터미널 보기`는 그 터미널을 앞에 띄웁니다(오류나 안내를 볼 때). 기기 코드 로그인은 명령줄 `login start --id <id> --device`(`codex login --device-auth`)로 하고, 카드에 코드가 보이는 마지막 줄들을 함께 보여 줍니다. 15분이 지나면 저절로 멈춥니다.
+- **로그인 여부**: `codex login status`를 그 폴더로 불러 종료 코드 0이면 `로그인됨`으로 봅니다. 출력에서는 방법 이름(`chatgpt`·`api-key`)만 남기고 나머지(가려진 키 등)는 버립니다. 5분마다만 다시 확인합니다.
+- **같은 계정 검사 없음**: Claude 칸과 달리 같은 계정으로 또 로그인했는지 확인하지 않습니다. `auth.json`에는 사람마다 다르다고 문서에 적힌 ID가 없고(계정 ID가 ChatGPT 팀 워크스페이스 전체에 같을 수 있습니다), 이 도구는 `auth.json`을 읽지 않습니다.
+- **로그아웃…**: 그 폴더로 `codex logout`을 실행합니다. **목록에서 빼기…**는 목록에서만 빼고 폴더는 남깁니다.
+- **새 세션에 사용·Codex 계정 규칙**: Claude 칸과 같은 규칙(경로 > `owner/repo` > `owner` > 선택 계정)이고, 저장 파일만 따로입니다(`~/.herdr-inbox/codex-accounts.json`, 같은 모양). `기본 계정`은 `CODEX_HOME`을 정하지 않은 평소 상태입니다.
+- **어디에 적용되나요**: 고른 CLI가 Codex일 때 새 워커(`agent-launch`), 코디네이터 시작·다시 켜기(받은 글의 `새로 시작`·`새 세션 시작`·`새 스페이스`, 채널의 `코디네이터 켜기`, 설정 창 업데이트 뒤 다시 켜기), Codex 예약 실행이 그 폴더에 `resolve --cwd`를 물어 `CODEX_HOME=<폴더>`를 붙입니다. 폴더가 `~/.codex-accounts/<id>` 꼴이 아니거나 찾기에 실패하면 기본 계정입니다. 받은 글 카드·사용률 줄의 계정 이름은 아직 Claude만 보여 줍니다.
+- **공통 설정 연결**: 설치할 때마다 등록된 Codex 계정 폴더의 링크와 `config.toml`의 파일 저장 줄을 다시 맞춥니다("Codex 계정 폴더 N개에 공통 설정을 연결했습니다"). `install.cjs hook`이 Codex 훅을 넣거나 찾은 뒤에도 한 번 더 맞춥니다(첫 설치 때 `hooks.json` 링크). `config.toml` 말고 계정 폴더의 진짜 파일은 덮어쓰지 않고, 실패해도 설치는 계속합니다. 따로 하려면 `node agent-account.cjs codex sync`.
+- Windows에서는 Claude 칸처럼 추가·선택·로그인을 막고 안내만 합니다.
+
+### Antigravity
+
+Antigravity CLI(`agy`)는 Google 로그인을 컴퓨터에 하나만 둡니다(OS 키체인). 설정 폴더를 바꾸는 변수가 없어 여러 계정·규칙은 없습니다.
+
+- **로그인 여부**: `agy login --status`의 종료 코드(0 = 로그인됨, 1 = 아님)로 봅니다. 결과는 잠시 저장해 두고 패널을 열 때 오래된 것만 다시 묻습니다. 앱 환경에 `GEMINI_API_KEY`가 있으면 `api-key`, `AGY_ADC_AUTH=true`면 `adc`, 아니면 `google`로 표시합니다.
+- **로그인**: `로그인`은 백그라운드 터미널에서 `agy login`을 돌려 브라우저를 엽니다. 브라우저를 못 여는 경우 `코드로 로그인`(`agy login --no-browser`)을 누르면 카드에 주소가 나오고, 브라우저가 준 코드를 `터미널 보기`로 연 터미널에 붙여 넣습니다. 명령이 0으로 끝나고 상태가 로그인됨이면 카드가 끝납니다.
+- **다른 계정으로**: 한 번 묻고 `agy logout` 뒤 로그인을 시작합니다. 로그아웃이 실패하면 로그인은 시작하지 않습니다. 로그인은 컴퓨터에 하나뿐이라 이미 열린 Antigravity 세션도 새 계정을 씁니다.
+- **로그아웃**: 한 번 묻고 `agy logout`을 부릅니다. 키체인 항목은 `agy`가 지우고, 패널은 토큰을 보지 않습니다.
+
 ### 규칙
 
 - 위에서부터 먼저 맞는 규칙이 이깁니다. `owner/repo` 규칙은 `owner/*`보다 위에 두세요.
@@ -107,6 +131,7 @@ Claude 계정을 여럿 쓰는 사람을 위한 칸입니다. GitHub 칸과 따�
 - [gh-account](../gh-account.md) 도구: 패널과 함께 복사됩니다. 실제로 쓰이게 하는 설치는 패널의 `설치…` 버튼이나 `sh herdr/install.sh --gh-account`로 합니다.
 - Node.js, gh 2.60 이상
 - Claude 계정 칸: `claude` 명령과 `hc`(Herdr 터미널 도구)가 PATH 에 있어야 합니다.
+- Codex 계정·Antigravity 칸: `codex`·`agy` 명령과 `hc`가 PATH 에 있어야 합니다. `agent-account.cjs`는 패널과 함께 복사됩니다.
 - macOS·Linux. Windows는 gh-account 도구가 아직 지원하지 않습니다.
 
 ## 설치
