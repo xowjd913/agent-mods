@@ -84,7 +84,7 @@ test("launch: 역할의 argv·종료 줄·시작 줄, Remote Control 플래그�
   l = C.launch("coordinator", { accountDir: "/h/.claude-accounts/w", remote: "x" }, dir);
   assert.deepEqual(l.argv, ["codex", "-m", "gpt-5", "-c", "model_reasoning_effort=high", "--approve-for-me", ...CODEX_AUTO()]);
   assert.equal(l.remoteFlag, null);
-  assert.equal(l.line, `codex '-m' 'gpt-5' '-c' 'model_reasoning_effort=high' '--approve-for-me' ${CODEX_AUTO().map(sh).join(" ")}`);
+  assert.equal(l.line, `codex '-m' 'gpt-5' '-c' 'model_reasoning_effort=high' '--approve-for-me'${CODEX_AUTO().map((a) => ` ${sh(a)}`).join("")}`);
   assert.equal(l.coordinatorLine, "$coordinator");
   assert.equal(l.exitLine, "/quit");
   assert.equal(l.caps.usage, false);
