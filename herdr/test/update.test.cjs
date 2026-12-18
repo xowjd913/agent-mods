@@ -253,7 +253,7 @@ test("start: 떼어 놓고 돌린 뒤 바로 돌아오고, 도는 중에는 두 
   fs.rmSync(w.root, { recursive: true, force: true });
 });
 
-test("run --only restart: Codex 코디네이터는 /quit → 같은 CLI·플래그로 다시 실행(원격 이름 없음) → $coordinator resume", { timeout: 60000 }, async () => {
+test("run --only restart: Codex 코디네이터는 /quit → 같은 CLI·플래그로 다시 실행(원격 이름 없음) → $coordinator resume", { timeout: 60000, skip: process.platform === "win32" && "가짜 hc가 sh 스크립트" }, async () => {
   const w = world();
   w.setHc((s) => {
     s.terms["w1.t1"].fg = { pid: 500, name: "codex", argv: ["codex", "resume", "abc", "-c", "model_reasoning_effort=high"], cwd: "/w/herdr-mods" };
