@@ -1286,3 +1286,18 @@ test("#74 sendBang: the box is cleared through wipe() (draft mirror dropped), so
   assert.match(body, /this\.wipe\("chat", this\.chat\)/);
   assert.doesNotMatch(body, /this\.chat\.set_value\(/);
 });
+
+test("navFocus: a release while a window drawn over the shell has the pointer does not take the keyboard from that window's text box", () => {
+  const d = r20Desk([]);
+  const cx = { notify() {} };
+  let n = 0;
+  d.navFocusSoon = () => { n++; };
+  d.shellOn = true;
+  d.shellHover = false;
+  d.pointerUp(cx, { click_count: 1 });
+  assert.equal(n, 0);
+  d.shellHover = true;
+  d.pointerUp(cx, { click_count: 1 });
+  assert.equal(n, 1);
+  assert.match(MAIN, /\.on_hover\(\(h\) => \{ this\.shellHover = h; \}\)/);
+});
