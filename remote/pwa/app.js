@@ -10,7 +10,7 @@ import { pairSays, choicePressed, reactModel, workLabel, stepLine, subLine, unta
 import { initSched } from "./sched.js";
 
 // The build the phone runs: the same name as sw.js CACHE (a test keeps them equal), shown in the desktop sheet.
-const APP_VERSION = "herdr-remote-v84";
+const APP_VERSION = "herdr-remote-v85";
 
 // ---- small helpers ----------------------------------------------------------------------------------------------------------
 const $ = (id) => document.getElementById(id);
@@ -1151,7 +1151,7 @@ function header(D) {
     if (on) b.setAttribute("aria-current", "page"); else b.removeAttribute("aria-current");
   }
   const ad = $("tabs").querySelector(".tdot"); if (ad && tab) ad.hidden = !unreadAll(A, D);
-  $("conn").className = "conn " + connCls(A);
+  $("conn").className = "conn " + connCls(A) + (tab ? "" : " dotonly"); // #488 a conversation's header keeps the state as a dot; a tap tells more
   $("connText").textContent = !A.linked ? "연결 중" : A.desk ? "연결됨" : A.why === "moved" ? "새 링크로 옮겨짐" : `데스크톱 꺼짐${typeof A.seenDesk === "number" ? ` · ${since(A.seenDesk)}` : ""}`;
   const t = $("title"), sub = $("sub");
   sub.replaceChildren();
@@ -1187,6 +1187,8 @@ function header(D) {
     const kt = kindTag(kindOfLive(v.name)); if (kt) sub.append(" ", kt);
   }
   sub.hidden = tab;
+  $("conn").setAttribute("aria-label", `연결 상태 보기 · ${$("connText").textContent}`);
+  $("acts").replaceChildren(...headActs(D, v)); // #488 스레드 and 터미널 are header icons, not rows of their own
   if (!tab && v.type !== "sched") { t.setAttribute("role", "button"); t.tabIndex = 0; t.setAttribute("aria-label", "자세히 · 알림 설정"); }
 }
 
@@ -1630,10 +1632,32 @@ function deskThreads(id, lines) { // lines: how many hub lines the channel view 
   }
   return cur;
 }
+const SVG_NS = "http://www.w3.org/2000/svg";
+function icon(d) {
+  const s = document.createElementNS(SVG_NS, "svg"); s.setAttribute("viewBox", "0 0 24 24");
+  const p = document.createElementNS(SVG_NS, "path"); p.setAttribute("d", d); s.append(p);
+  return s;
+}
+const ICON_THREADS = "M4 5h16v11H9l-5 4zM8 9h8M8 12h5", ICON_TERM = "M3 5h18v14H3zM7 10l3 2-3 2M12 15h5";
+// #488 the channel header's 스레드 icon: the unread count (or the open count) as its badge, a green dot while someone works
 function threadsBtn(id, text, sum) {
-  const b = h("button", "thbtn", h("span", "tl", h("span", "", text), sum?.working.length ? h("span", "thav", ...sum.working.map((n) => avatar(n, "xs")), sum.more ? h("span", "more", `+${sum.more}`) : null, h("span", "dot working")) : null), sum?.unread ? h("span", "badge", String(sum.unread)) : null, h("span", "go", "›"));
+  const who = sum?.working.length ? ` · 작업 중 ${sum.working.map(short).join(", ")}${sum.more ? ` 외 ${sum.more}명` : ""}` : "";
+  const b = h("button", "icon-btn hact", icon(ICON_THREADS), sum?.unread ? h("span", "hbadge", String(sum.unread)) : sum?.open ? h("span", "hbadge n", String(sum.open)) : null, who ? h("span", "dot working hwork") : null);
+  b.type = "button"; b.setAttribute("aria-label", `${text}${sum?.unread ? ` · 안 읽음 ${sum.unread}` : ""}${who}`); b.title = b.getAttribute("aria-label");
   b.onclick = () => go({ type: "threads", id });
   return b;
+}
+function chanThreadSum(D, id) {
+  const c = D.channels.get(id); if (!c) return null;
+  const tdata = deskThreads(id, (D.hubs.get(c.hub) ?? []).length).data;
+  const tsum = threadsSummary(tdata, 3, (n) => statusOf(n) === "working");
+  if (!tdata) tsum.unread = [...c.leaders].reduce((n, name) => n + (D.leaders.get(name) ? unreadLeader(D.leaders.get(name)) : 0), 0); // the list has not come yet: the leaders' own unread, as the chips showed
+  return tsum;
+}
+function headActs(D, v) {
+  if (v.type === "chan") { const c = D.channels.get(v.id), tsum = c ? chanThreadSum(D, v.id) : null; return c ? [threadsBtn(v.id, threadsBtnText(tsum.open), tsum), termBtn({ hub: c.hub }, "코디네이터 터미널")] : []; }
+  if (v.type === "lead") return [termBtn({ agent: v.name }, `${short(v.name)} 터미널`)];
+  return [];
 }
 function threadRow(r, resting = false) {
   const row = h("button", "crow th" + (r.unread ? " unread" : ""), h("span", "avw", avatar(r.lead, "xs"), ldot(r.lead)),
@@ -1677,12 +1701,7 @@ function threadsView(D, id) {
 function chanView(D, id) {
   const c = D.channels.get(id);
   const hub = c ? D.hubs.get(c.hub) ?? [] : [];
-  const ctl = c ? ctlBar({ hub: c.hub }, "코디네이터 터미널") : null, box = h("div", "conv");
-  const tdata = c ? deskThreads(id, hub.length).data : null;
-  const tsum = c ? threadsSummary(tdata, 3, (n) => statusOf(n) === "working") : null;
-  if (c && !tdata) tsum.unread = [...c.leaders].reduce((n, name) => n + (D.leaders.get(name) ? unreadLeader(D.leaders.get(name)) : 0), 0); // the list has not come yet: the leaders' own unread, as the chips showed
-  const tb = c ? threadsBtn(id, threadsBtnText(tsum.open), tsum) : null; // #400 the desk's 스레드 button of the channel header
-  if (c) box.append(h("div", "stick", tb, ctl)); // #329 #471 #485 one sticky block: 스레드 (count, who works, unread), 터미널 보기
+  const box = h("div", "conv");
   const byPid = new Map();
   for (const r of hub) if (r.pid && (r.kind === "fwd" || r.kind === "img")) (byPid.get(r.pid) ?? byPid.set(r.pid, []).get(r.pid)).push(r);
   const items = [], usedPid = new Set(), hide = c ? deskThreads(id, hub.length).hide : null; // #404 the desk's channel body leaves a thread's replies out
@@ -1795,11 +1814,12 @@ function pthreadView(D, v) {
   return h("div", "conv", tl);
 }
 const IMG_FILE = /^[A-Za-z0-9_-][A-Za-z0-9._-]{0,119}$/;
-// #289: the bar on top of a conversation: 터미널 보기 (read only). It stays at the top while the timeline scrolls.
-function ctlBar(target, title) {
-  const b = h("button", "linkish", "🖥 터미널 보기"); b.type = "button";
+// #289 터미널 보기 (read only), #488 as a header icon of the conversation
+function termBtn(target, title) {
+  const b = h("button", "icon-btn hact", icon(ICON_TERM)); b.type = "button";
+  b.setAttribute("aria-label", "터미널 보기"); b.title = "터미널 보기";
   b.onclick = () => openScreen(target, title);
-  return h("div", "ctl", b);
+  return b;
 }
 // #289 이전 기록 더 보기: older records of this conversation's inbox file, a page at a time, merged like any other (addRecs).
 // Per desktop and view: where the desk's file read stopped (next) and whether its start was reached (done). In memory only.
@@ -1960,7 +1980,7 @@ function leadView(D, name) {
   for (const s of D.hcSays.get(name) ?? []) items.push({ at: s.at, by: "po", node: (hd) => poReplyRow(D, s, hd, repo) });
   const tl = h("div", "tl", ...timeline(foldItems(items)));
   if (!items.length) tl.append(h("div", "empty", "아직 보고가 없습니다"));
-  return h("div", "conv", ctlBar({ agent: name }, `${short(name)} 터미널`), olderRow(`ag:${name}`, { agent: name }, L.recs[0]?.at), tl, workRows(D, [name], { lead: name }));
+  return h("div", "conv", olderRow(`ag:${name}`, { agent: name }, L.recs[0]?.at), tl, workRows(D, [name], { lead: name }));
 }
 // "<emoji> <who>" chips of the agents' reactions (a worker's own name shortened), or null.
 function agentChips(list, worker) {
@@ -3006,7 +3026,7 @@ function pasteBox() {
   return [clip, h("div", "or", "또는"), input, ok];
 }
 function unpaired() {
-  $("composer").hidden = true; $("conn").hidden = true; $("menu").hidden = true; $("tabs").hidden = true; $("fab").hidden = true;
+  $("composer").hidden = true; $("conn").hidden = true; $("acts").replaceChildren(); $("menu").hidden = true; $("tabs").hidden = true; $("fab").hidden = true;
   const logo = h("img", "logo"); logo.src = "icon-192.png"; logo.alt = "";
   $("main").replaceChildren(h("div", "pair", logo, h("h2", "", "데스크톱과 연결하기"),
     h("p", "", "데스크톱에서 만든 연결 링크를 이 폰에서 열거나, 복사한 뒤 아래에 붙여넣으세요."),

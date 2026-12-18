@@ -61,9 +61,17 @@ test("phone thread list: 유휴 and 해결됨 open by default when nothing is in
   assert.match(APP, /const fold = threadFolds\(open\.length, thIdle, thDone\);/);
 });
 
-test("phone channel: the 스레드 button sits in the sticky block with 터미널 보기 (the leader chip strip is gone, #485)", () => {
-  assert.match(APP, /box\.append\(h\("div", "stick", tb, ctl\)\)/);
-  assert.doesNotMatch(APP, /if \(c\) box\.append\(threadsBtn\(/);
+test("#488 phone channel: 스레드 and 터미널 are header icons, no rows of their own above the timeline", () => {
+  assert.match(APP, /return c \? \[threadsBtn\(v\.id, threadsBtnText\(tsum\.open\), tsum\), termBtn\(\{ hub: c\.hub \}, "코디네이터 터미널"\)\] : \[\];/);
+  assert.match(APP, /if \(v\.type === "lead"\) return \[termBtn\(\{ agent: v\.name \}/);
+  assert.match(APP, /\$\("acts"\)\.replaceChildren\(\.\.\.headActs\(D, v\)\)/);
+  assert.doesNotMatch(APP, /h\("div", "stick"|ctlBar\(|🖥 터미널 보기/);
+  const html = fs.readFileSync(path.join(__dirname, "../pwa/index.html"), "utf8");
+  assert.match(html, /<div id="acts" class="acts"><\/div>\s*<button id="conn"/);
+  const css = fs.readFileSync(path.join(__dirname, "../pwa/style.css"), "utf8");
+  assert.match(css, /\.conn\.dotonly #connText \{ display: none; \}/);
+  assert.match(APP, /"conn " \+ connCls\(A\) \+ \(tab \? "" : " dotonly"\)/);
+  assert.match(APP, /setAttribute\("aria-label", `연결 상태 보기 · \$\{\$\("connText"\)\.textContent\}`\)/); // the dot still says the state to a screen reader
 });
 
 // #483: the desk's answer line ("Panel answer (…) for …") that the hook records as a me line is not what the person wrote.

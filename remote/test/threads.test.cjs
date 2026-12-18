@@ -278,13 +278,13 @@ test("#485 the phone channel header has no leader chip strip; the 스레드 butt
   assert.doesNotMatch(app, /const chip = \(L\) =>/);
   const css = fs.readFileSync(path.join(__dirname, "../pwa/style.css"), "utf8");
   assert.doesNotMatch(css, /\.lchip|\.strip\b/); // the chip strip's styles are gone
-  assert.match(css, /\.thbtn \.tl \{[^}]*overflow: hidden;/); // a narrow phone clips the avatars instead of overflowing
   assert.match(app, /threadsSummary\(tdata, 3, \(n\) => statusOf\(n\) === "working"\)/);
-  assert.match(app, /if \(c && !tdata\) tsum\.unread = /); // before the list comes: the leaders' own unread
-  assert.match(app, /box\.append\(h\("div", "stick", tb, ctl\)\)/);
-  assert.match(app, /const tb = c \? threadsBtn\(id, threadsBtnText\(tsum\.open\), tsum\)/);
-  assert.match(app, /sum\.working\.map\(\(n\) => avatar\(n, "xs"\)\)/);
-  assert.match(app, /sum\?\.unread \? h\("span", "badge", String\(sum\.unread\)\)/);
+  assert.match(app, /if \(!tdata\) tsum\.unread = /); // before the list comes: the leaders' own unread
+  // #488 the summary is condensed into the header icon: unread (or open) badge, a green dot and the names in its label while someone works
+  assert.match(app, /sum\?\.unread \? h\("span", "hbadge", String\(sum\.unread\)\) : sum\?\.open \? h\("span", "hbadge n", String\(sum\.open\)\)/);
+  assert.match(app, /who \? h\("span", "dot working hwork"\) : null/);
+  assert.match(app, /작업 중 \$\{sum\.working\.map\(short\)\.join\(", "\)\}/);
+  assert.match(css, /\.hbadge \{ position: absolute;/);
   const main = fs.readFileSync(path.join(__dirname, "../../herdr/mods/inbox/main.js"), "utf8");
   assert.match(main, /this\.button\(t, "ch-threads", this\.threadsLabel\(t, thSum\)/);
 });
