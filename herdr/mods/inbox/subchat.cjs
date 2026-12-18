@@ -491,8 +491,9 @@ function mergeTargets(cmd) {
 }
 // A command's exit status is its last part's (`gh pr merge 12 2>&1 | tail; gh pr view 12 ...`), so the output must say the PR is merged: gh's
 // "Merged pull request" / "was already merged", or a `gh pr view` state MERGED, and no state that says it is still open or closed.
-const MERGE_SAID = /\bmerged pull request\b|\bwas already merged\b|"state"\s*:\s*"MERGED"|^\s*(?:state:\s*)?MERGED\s*$/im;
-const MERGE_NOT = /"state"\s*:\s*"(?:OPEN|CLOSED)"|^\s*(?:state:\s*)?(?:OPEN|CLOSED)\s*$/im;
+// A `--jq '.state+" "+.mergeCommit.oid[0:7]'` line reads "MERGED d1b3db8" (gh pr merge itself prints nothing off a TTY).
+const MERGE_SAID = /\bmerged pull request\b|\bwas already merged\b|"state"\s*:\s*"MERGED"|^\s*(?:state:\s*)?MERGED(?:\s+[0-9a-f]{7,40})?\s*$/im;
+const MERGE_NOT = /"state"\s*:\s*"(?:OPEN|CLOSED)"|^\s*(?:state:\s*)?(?:OPEN|CLOSED)(?:\s+[0-9a-f]{7,40})?\s*$/im;
 const mergeSaid = (out) => MERGE_SAID.test(out) && !MERGE_NOT.test(out);
 const resultText = (c) => (typeof c === "string" ? c : Array.isArray(c) ? c.map((x) => (typeof x?.text === "string" ? x.text : "")).join("\n") : "");
 function mergedPrs(text) {

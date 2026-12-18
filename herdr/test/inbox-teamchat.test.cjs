@@ -112,6 +112,10 @@ test("mergedPrs: a piped / chained merge counts only when its output says merged
   assert.deepEqual(S.mergedPrs(turn("gh pr merge 12 --merge; echo done", "GraphQL: Pull Request is not mergeable\ndone")), [], "no success said");
   assert.deepEqual(S.mergedPrs(turn("gh pr merge 12 --merge && gh pr view 12 --json state -q .state", "MERGED")), [{ pr: "12", repo: "" }]);
   assert.deepEqual(S.mergedPrs(turn("gh pr merge 12", "! Pull request #12 was already merged")), [{ pr: "12", repo: "" }]);
+  const view = `gh pr merge 12 -R o/app --merge; gh pr view 12 -R o/app --json state,mergeCommit --jq '.state+" "+.mergeCommit.oid[0:7]'`;
+  assert.deepEqual(S.mergedPrs(turn(view, "MERGED d1b3db8")), [{ pr: "12", repo: "o/app" }], "gh pr merge prints nothing off a TTY; the view line says it");
+  assert.deepEqual(S.mergedPrs(turn(view, "OPEN ")), [], "a view of a PR left open (no merge commit)");
+  assert.deepEqual(S.mergedPrs(turn(view, "CLOSED 0a1b2c3")), []);
 });
 
 test("celebrate: 🎉 once on the newest report that links the PR, only the hub's workers", () => withInbox((d) => {
