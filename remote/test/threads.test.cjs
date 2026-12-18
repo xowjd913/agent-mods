@@ -114,3 +114,22 @@ test("phone thread button shows the open count like the desk header; the 워커 
   assert.deepEqual(r.chans.map((c) => c.id), ["a", "b"]);
   assert.deepEqual(r.loose.map((L) => L.name), ["w4", "w5"]);
 });
+
+test("#466 workers without a channel: no 지난 스레드 fold, the finished ones follow the live ones newest first, at most PAST_MAX", async () => {
+  const { leaderSplit, flatLeaders, PAST_MAX } = await chat_();
+  const L = (name, at, live = false) => ({ name, last: at ? { at } : null, live });
+  const s = leaderSplit([L("done-old", 10), L("live-old", 20, true), L("done-new", 30), L("live-new", 40, true), L("empty", 0)], (x) => x.live);
+  assert.deepEqual(flatLeaders(s).map((x) => x.name), ["live-new", "live-old", "done-new", "done-old"]);
+  const many = Array.from({ length: 25 }, (_, i) => L(`d${i}`, i + 1));
+  const m = leaderSplit(many, () => false);
+  assert.equal(PAST_MAX, 20);
+  assert.equal(m.past.length, 20);
+  assert.equal(m.past[0].name, "d24");
+  assert.equal(leaderSplit(many, () => false, 3).past.length, 3);
+});
+
+test("#466 the phone home and 워커 tab draw no 지난 스레드 toggle", () => {
+  const src = require("node:fs").readFileSync(require("node:path").join(__dirname, "../pwa/app.js"), "utf8");
+  assert.doesNotMatch(src, /지난 스레드/);
+  assert.doesNotMatch(src, /pastToggle/);
+});

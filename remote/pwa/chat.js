@@ -813,6 +813,16 @@ export const threadDoneShown = (done, more = false, q = "") => (more || String(q
 // The thread button's text, like the desk's channel header: the open count after it when there is one.
 export const threadsBtnText = (open) => `🧵 스레드${open > 0 ? ` ${open}` : ""}`;
 // 지난 워커 of a desktop split for the 워커 tab: the channels whose thread list holds them, and the ones with no channel (no list to reach them from).
+// The desk's split (#219): leaders that wait on the person or are live (`live(L)`) stay first; the others with a last line are finished, newest
+// first, at most PAST_MAX. #466: no fold for them any more: flatLeaders shows the finished ones right after the live ones.
+export const PAST_MAX = 20;
+export function leaderSplit(ls, live, max = PAST_MAX) {
+  const now = [], past = [];
+  for (const L of ls ?? []) (live(L) ? now : L.last ? past : null)?.push(L);
+  const by = (a, b) => (b.last?.at ?? 0) - (a.last?.at ?? 0);
+  return { now: now.sort(by), past: past.sort(by).slice(0, max) };
+}
+export const flatLeaders = ({ now, past }) => [...now, ...past];
 export function pastChannels(past, channels) {
   const chans = [...channels.values()].filter((c) => past.some((L) => L.chan === c.id));
   return { chans, loose: past.filter((L) => !channels.has(L.chan)) };
