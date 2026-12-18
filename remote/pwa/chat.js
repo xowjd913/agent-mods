@@ -68,6 +68,12 @@ export function answerParse(tpl, body) {
   if (!v.text || !v.agent || !v.kind) return null;
   return { kind: v.kind, agent: v.agent, text: rest ? `${v.text}\n${rest}` : v.text, link: v.link ?? "" };
 }
+// #483 a hub `me` line that is the desk's answer line (also inside a <pasted_content> wrapper, and behind a thread context line): the person's words only.
+// -> { agent, kind, body } with the wrapper gone and any context line kept (thread placing reads it), or null (an ordinary line)
+export function relayLine(tpl, body) {
+  const s = unwrapTags(body), c = poCtx(s), a = answerParse(tpl, c ? c.text : s);
+  return a ? { agent: a.agent, kind: a.kind, body: c ? s.slice(0, s.length - c.text.length) + a.text : a.text } : null;
+}
 // Does a context line's quote stand for this bubble? The whole text, or its first 160 characters and "…".
 export function quoteFits(quote, body) {
   const q = foldWs(quote), k = foldWs(body);
