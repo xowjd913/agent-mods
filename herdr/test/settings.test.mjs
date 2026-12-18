@@ -975,7 +975,7 @@ test("에이전트 CLI 칸: 두 줄(코디네이터·스레드)을 그리고, �
   await settle();
   h.texts.length = 0;
   v.render(c);
-  for (const s of ["에이전트 CLI", "코디네이터", "스레드(워커)", "프로그램", "모델", "노력", "권한", "Claude"]) assert.ok(h.texts.includes(s), s);
+  for (const s of ["에이전트 CLI", "코디네이터 기본값", "스레드(워커) 기본값", "프로그램", "모델", "노력", "권한", "Claude"]) assert.ok(h.texts.includes(s), s);
   assert.ok(calls.some((a) => a[0] === "/app/mods/settings/agent-cli.cjs" && a[1] === "get"));
   assert.ok(calls.some((a) => a[1] === "kinds"));
   assert.ok(h.texts.some((x) => /추정\(실측 전\)/.test(x) && /docs\/multi-agent\.md/.test(x)));

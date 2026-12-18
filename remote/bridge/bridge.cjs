@@ -1373,9 +1373,10 @@ function schedRequest(m) {
 // The phone reads and changes agent-cli.json (which CLI, model, effort and permission the coordinator and the workers start with) and the Codex /
 // Antigravity accounts through the same CLIs the settings window calls (agent-cli.cjs, agent-account.cjs), each in a child process: they may run
 // `agy models`, `codex login status` or hc. Login from the phone is the code (device) login only: a browser on this Mac is no use to a phone.
-// m = {op: "get"} | {op: "set", patch: {coordinator?, worker?}} | {op: "acct", kind, cmd: "select" | "add" | "login" | "status" | "cancel" | "check" | "code", id?, label?, code?}
+// m = {op: "get"} | {op: "set", patch: {channel?, coordinator?, worker?}} (with channel: that channel's own roles, null = back to the default) | {op: "acct", kind, cmd: "select" | "add" | "login" | "status" | "cancel" | "check" | "code", id?, label?, code?}
 const AGENT_CLI = path.join(__dirname, "..", "..", "herdr", "mods", "inbox", "agent-cli.cjs");
 const AGENT_ACCOUNT = path.join(__dirname, "..", "..", "herdr", "agent-account", "agent-account.cjs");
+const CHANNEL_ID = /^[A-Za-z0-9][A-Za-z0-9._:-]{0,80}$/; // agent-cli.cjs CHANNEL_RE
 const ACCT_KINDS = ["codex", "antigravity"], ACCT_ID = /^[a-z0-9][a-z0-9-]{0,18}$/, LOGIN_CODE = /^[A-Za-z0-9._~:/#=+-]{4,300}$/;
 const nodeJson = (args, timeout = 30000) => new Promise((resolve) => {
   execFile(process.execPath, args, { env: hcEnv(), timeout, maxBuffer: 1 << 20, windowsHide: true }, (err, stdout) => {
@@ -1397,7 +1398,7 @@ async function agentsGet(run = nodeJson) {
   ACCT_KINDS.forEach((k, i) => { accts[k] = acctView(rest[i * 2]); login[k] = loginView(rest[i * 2 + 1]); });
   const kindView = (k) => ({ id: k.id, label: k.label, models: (k.models ?? []).slice(0, 40), modelNames: k.modelNames ?? {}, efforts: k.efforts ?? [], permModes: k.permModes ?? [], defaultModel: k.defaultModel ?? "", defaultEffort: k.defaultEffort ?? "" });
   return {
-    ok: cli?.ok === true, ...(cli?.ok === true ? { store: cli.store, effective: cli.effective } : { msg: agentErr(cli, "에이전트 CLI 설정을 읽지 못했습니다") }),
+    ok: cli?.ok === true, ...(cli?.ok === true ? { store: cli.store, effective: cli.effective, chans: cli.channels ?? {} } : { msg: agentErr(cli, "에이전트 CLI 설정을 읽지 못했습니다") }),
     kinds: Array.isArray(kinds?.kinds) ? kinds.kinds.map(kindView) : [], accts, login,
   };
 }
@@ -1408,16 +1409,21 @@ async function agentsAnswer(m, { run = nodeJson, hc = hcRun } = {}) {
     const p = m.patch;
     if (!p || typeof p !== "object" || Array.isArray(p)) return { ok: false, msg: "설정 값이 올바르지 않습니다" };
     const patch = {};
+    if (p.channel !== undefined) {
+      if (typeof p.channel !== "string" || !CHANNEL_ID.test(p.channel)) return { ok: false, msg: "채널을 알 수 없습니다" };
+      patch.channel = p.channel;
+    }
     for (const role of ["coordinator", "worker"]) {
       const r = p[role];
       if (r === undefined) continue;
+      if (r === null && patch.channel) { patch[role] = null; continue; }
       if (!r || typeof r !== "object" || Array.isArray(r)) return { ok: false, msg: "설정 값이 올바르지 않습니다" };
       patch[role] = {};
       for (const f of ["program", "model", "effort", "perm"]) if (r[f] !== undefined) { if (typeof r[f] !== "string" || r[f].length > 100 || CTRL_RE.test(r[f])) return { ok: false, msg: "설정 값이 올바르지 않습니다" }; patch[role][f] = r[f]; }
     }
-    if (!Object.keys(patch).length) return { ok: false, msg: "바꿀 값이 없습니다" };
+    if (!("coordinator" in patch) && !("worker" in patch)) return { ok: false, msg: "바꿀 값이 없습니다" };
     const o = await run([AGENT_CLI, "set", JSON.stringify(patch)]);
-    return o.ok === true ? { ok: true, store: o.store, effective: o.effective } : { ok: false, msg: agentErr(o, "저장하지 못했습니다") };
+    return o.ok === true ? { ok: true, store: o.store, effective: o.effective, chans: o.channels ?? {} } : { ok: false, msg: agentErr(o, "저장하지 못했습니다") };
   }
   if (op !== "acct" || !ACCT_KINDS.includes(m.kind)) return { ok: false, msg: "알 수 없는 요청" };
   const k = m.kind, id = m.id === null || m.id === undefined || m.id === "" ? null : String(m.id);

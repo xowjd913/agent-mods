@@ -406,6 +406,18 @@ test("launch: agent-cli.json worker가 Codex면 Codex 명령, 계정·플러그�
   assert.ok(!fs.existsSync(path.join(w.dir, "agent-launch")), "no Claude session settings for Codex");
 });
 
+test("launch: 채널에 따로 정한 워커 CLI가 있으면 그 채널 워커는 그 CLI로 뜬다(다른 채널은 기본값)", opt, () => {
+  const w = world();
+  w.tpl({});
+  const ch = input().channel.id;
+  assert.equal(CLI.write(w.dir, { channel: ch, worker: { program: "codex", effort: "low" } }).saved, true);
+  assert.equal(L.launch(input(), w.opts).ok, true);
+  assert.match(fs.readFileSync(path.join(w.tdir, "agent-dev.md"), "utf8"), /^command: codex -c 'model_reasoning_effort=low'/m);
+  CLI.write(w.dir, { channel: ch, worker: null });
+  assert.equal(L.launch(input(), w.opts).ok, true);
+  assert.match(fs.readFileSync(path.join(w.tdir, "agent-dev.md"), "utf8"), /^command: (env '[^']+' )?claude /m);
+});
+
 test("launch: 템플릿 program(antigravity)은 agent-cli.json보다 우선한다", opt, () => {
   const w = world();
   CLI.write(w.dir, { worker: { program: "codex" } });

@@ -220,8 +220,8 @@ const fontScale = (st, override) => {
 };
 // 에이전트 CLI 칸. 두 역할(agent-cli.cjs ROLES)과, 고른 CLI에 없는 기능을 알리는 말(agent-kinds.cjs caps의 키).
 const CLI_ROLES = [
-  { id: "coordinator", label: "코디네이터", hint: "채널의 코디네이터 터미널을 새로 켜거나 다시 시작할 때 씁니다" },
-  { id: "worker", label: "스레드(워커)", hint: "템플릿에 프로그램이 없는 워커가 씁니다. 코디네이터 스킬도 이 값을 읽어 워커 CLI를 고릅니다" },
+  { id: "coordinator", label: "코디네이터 기본값", hint: "따로 정하지 않은 채널의 코디네이터를 새로 켜거나 다시 시작할 때 씁니다" },
+  { id: "worker", label: "스레드(워커) 기본값", hint: "따로 정하지 않은 채널에서 템플릿에 프로그램이 없는 워커가 씁니다" },
 ];
 const CLI_LACKS = [["remoteControl", "원격 조작(Remote Control)"], ["cost", "비용 표시"], ["usage", "사용률 표시"], ["subagents", "서브에이전트 표시"], ["images", "이미지 첨부"]];
 const cliLacks = (caps) => CLI_LACKS.filter(([k]) => caps && caps[k] === false).map(([, w]) => w);
@@ -736,13 +736,14 @@ export default class Settings extends View {
       .child(div().id("cli-refresh").p(3).rounded(5).text_color(t.dim).hover((s) => s.bg(t.hover).text_color(t.foreground)).on_mouse_down("left", stop)
         .on_click((_e, cx) => { this.cli = null; this.loadCli(cx); cx.notify(); }).tooltip("새로고침").child(div().text_size(14).child("↻")));
     const intro = div().pl(14).pr(INSET_R).pb(8).text_size(12).text_color(t.dim)
-      .child("코디네이터와 스레드(워커)를 어느 CLI(Claude Code·Codex CLI·Antigravity CLI)로 띄울지 고릅니다. 고르면 바로 저장되고(agent-cli.json), 다음에 켜거나 다시 시작하는 세션부터 따릅니다.");
+      .child("코디네이터와 스레드(워커)를 어느 CLI(Claude Code·Codex CLI·Antigravity CLI)로 띄울지 정하는 모든 채널의 기본값입니다. 채널마다 다르게 하려면 받은함에서 그 채널의 편집을 누릅니다. 고르면 바로 저장되고(agent-cli.json), 다음에 켜거나 다시 시작하는 세션부터 따릅니다.");
     const note = this.cliNote ? div().pl(14).pr(INSET_R).pb(8).text_size(11).text_color(this.cliNote.ok ? t.working : t.blocked).child(this.cliNote.text) : null;
     if (!this.cli || !this.cliKinds) {
       return v_flex().size_full().min_h(0).bg(t.chrome).text_size(13).child(head).child(intro)
         .child(div().pl(14).pr(INSET_R).text_size(12).text_color(this.cliNote ? t.blocked : t.muted).child(this.cliNote?.text ?? "설정을 읽는 중…"));
     }
-    const file = div().pl(14).pr(INSET_R).pb(8).text_size(11).text_color(t.muted).child(`설정 파일: ${this.cli.file} · ${this.cli.exists ? "있음" : "없음(모두 Claude 기본값)"}`);
+    const own = Object.keys(this.cli.store?.channels ?? {}).length; // channels with their own choice (set in the inbox's channel 편집)
+    const file = div().pl(14).pr(INSET_R).pb(8).text_size(11).text_color(t.muted).child(`설정 파일: ${this.cli.file} · ${this.cli.exists ? "있음" : "없음(모두 Claude 기본값)"}${own ? ` · 따로 정한 채널 ${own}개` : ""}`);
     const assumed = div().pl(14).pr(INSET_R).pb(8).text_size(11).text_color(t.dim)
       .child("Codex·Antigravity의 일부 값(종료 명령, 스킬 줄, 자동 승인 플래그 등)은 추정(실측 전)입니다. 목록은 docs/multi-agent.md에 있습니다.");
     return v_flex().size_full().min_h(0).bg(t.chrome).text_size(13).child(head)

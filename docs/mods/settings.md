@@ -42,7 +42,7 @@
 
 ### 에이전트 CLI 칸
 
-`코디네이터`와 `스레드(워커)` 두 줄이 있고, 줄마다 드롭다운 넷을 고릅니다. 고르면 바로 `<받은편지함 폴더>/agent-cli.json`에 저장되고([inbox 계약 §16](../inbox-contract.md#16-에이전트-cli-선택-agent-clijson)), 다음에 켜거나 다시 시작하는 세션부터 따릅니다. 이미 도는 세션은 그대로입니다.
+`코디네이터 기본값`과 `스레드(워커) 기본값` 두 줄이 있고, 줄마다 드롭다운 넷을 고릅니다. 모든 채널의 기본값이며, 한 채널만 다르게 하려면 받은함에서 그 채널의 `편집`을 누릅니다([inbox 계약 §16](../inbox-contract.md#16-에이전트-cli-선택-agent-clijson)의 채널별 설정). 따로 정한 채널이 있으면 설정 파일 줄에 그 수가 보입니다. 고르면 바로 `<받은편지함 폴더>/agent-cli.json`에 저장되고([inbox 계약 §16](../inbox-contract.md#16-에이전트-cli-선택-agent-clijson)), 다음에 켜거나 다시 시작하는 세션부터 따릅니다. 이미 도는 세션은 그대로입니다.
 
 | 드롭다운 | 내용 |
 | --- | --- |
@@ -51,7 +51,7 @@
 | 노력 | 그 CLI의 노력 단계(Antigravity는 `low`·`medium`·`high`). 노력 설정이 없는 CLI면 숨깁니다. |
 | 권한 | `기본`(플래그 없음)과 그 CLI의 권한 모드(Claude `--permission-mode`, Codex `auto`=`--approve-for-me`(hc 보고용 폴더·네트워크 허용 포함), Antigravity `--mode`). |
 
-- `스레드(워커)` 줄에서 프로그램이 Claude면 모델·노력·권한 드롭다운을 숨기고 "Claude 워커는 에이전트 템플릿 값을 씀"을 흐리게 보입니다. Claude 워커는 `agent-launch`가 에이전트 템플릿의 값으로 띄우기 때문입니다.
+- `스레드(워커) 기본값` 줄에서 프로그램이 Claude면 모델·노력·권한 드롭다운을 숨기고 "Claude 워커는 에이전트 템플릿 값을 씀"을 흐리게 보입니다. Claude 워커는 `agent-launch`가 에이전트 템플릿의 값으로 띄우기 때문입니다.
 - 고른 CLI에 없는 기능은 줄 아래에 흐리게 한 줄로 보입니다(예: `Codex: 원격 조작(Remote Control), 비용 표시, 사용률 표시, 이미지 첨부 없음`).
 - Codex·Antigravity의 일부 값(종료 줄, 스킬 줄, 자동 승인 플래그 등)은 추정(실측 전)이며 목록은 [docs/multi-agent.md](../multi-agent.md)에 있습니다.
 - 읽기·쓰기는 settings 폴더의 `agent-cli.cjs`(설치기가 inbox에서 함께 복사)가 하고, 없으면 inbox 폴더의 것을 씁니다.
