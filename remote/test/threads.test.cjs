@@ -282,9 +282,48 @@ test("#485 the phone channel header has no leader chip strip; the 스레드 butt
   assert.match(app, /if \(!tdata\) tsum\.unread = /); // before the list comes: the leaders' own unread
   // #488 the summary is condensed into the header icon: unread (or open) badge, a green dot and the names in its label while someone works
   assert.match(app, /sum\?\.unread \? h\("span", "hbadge", String\(sum\.unread\)\) : sum\?\.open \? h\("span", "hbadge n", String\(sum\.open\)\)/);
-  assert.match(app, /who \? h\("span", "dot working hwork"\) : null/);
+  assert.match(app, /const hav = who \? h\("span", "hav", \.\.\.sum\.working\.map\(\(n\) => avatar\(n, "xs"\)\)/);
   assert.match(app, /작업 중 \$\{sum\.working\.map\(short\)\.join\(", "\)\}/);
   assert.match(css, /\.hbadge \{ position: absolute;/);
   const main = fs.readFileSync(path.join(__dirname, "../../herdr/mods/inbox/main.js"), "utf8");
   assert.match(main, /this\.button\(t, "ch-threads", this\.threadsLabel\(t, thSum\)/);
+});
+
+// #488 review: run the header icons for real on a tiny DOM: the 스레드 button carries the working avatars, the badge and the label; 터미널 is an icon.
+test("#488 header icons: threadsBtn and termBtn build the icon, badge and working avatars", () => {
+  const app = fs.readFileSync(path.join(__dirname, "../pwa/app.js"), "utf8");
+  const cut = (from, to) => app.slice(app.indexOf(from), app.indexOf(to, app.indexOf(from)));
+  const src = cut("const SVG_NS =", "function chanThreadSum") + cut("function termBtn(", "// #289 이전 기록 더 보기");
+  const el = (tag) => ({ tag, cls: "", kids: [], attrs: {}, onclick: null, setAttribute(k, v) { this.attrs[k] = String(v); }, getAttribute(k) { return this.attrs[k]; }, append(...k) { this.kids.push(...k); } });
+  const document = { createElementNS: (_, tag) => el(tag) };
+  const h = (tag, cls, ...kids) => { const e = el(tag); e.cls = cls; e.kids = kids.filter((k) => k != null && k !== false); return e; };
+  const avatar = (n, size) => h("span", `av ${size}`, n);
+  const went = [], opened = [];
+  const make = new Function("document", "h", "avatar", "short", "go", "openScreen", `${src}\nreturn { threadsBtn, termBtn };`);
+  const { threadsBtn, termBtn } = make(document, h, avatar, (n) => n.replace(/^dev-/, ""), (v) => went.push(v), (t, title) => opened.push([t, title]));
+  const find = (e, cls) => (e?.cls ?? "").split(" ").includes(cls) ? e : (e?.kids ?? []).map((k) => find(k, cls)).find(Boolean);
+
+  const b = threadsBtn("c1", "🧵 스레드 3", { open: 3, working: ["dev-a", "dev-b"], more: 1, unread: 2 });
+  assert.equal(b.tag, "button"); assert.equal(b.type, "button");
+  assert.equal(b.kids[1].tag, "svg"); assert.equal(b.kids[1].kids[0].tag, "path");
+  assert.deepEqual(find(b, "hav").kids.filter((k) => k.cls === "av xs").map((k) => k.kids[0]), ["dev-a", "dev-b"]);
+  assert.ok(find(b, "dot"), "a green dot while someone works");
+  assert.equal(find(b, "hbadge").kids[0], "2"); assert.ok(!find(b, "n"), "unread wins over the open count");
+  assert.equal(b.attrs["aria-label"], "🧵 스레드 3 · 안 읽음 2 · 작업 중 a, b 외 1명");
+  b.onclick(); assert.deepEqual(went, [{ type: "threads", id: "c1" }]);
+
+  const idle = threadsBtn("c1", "🧵 스레드 1", { open: 1, working: [], more: 0, unread: 0 });
+  assert.ok(!find(idle, "hav"), "no avatars when nobody works");
+  assert.equal(find(idle, "hbadge").cls, "hbadge n"); assert.equal(find(idle, "hbadge").kids[0], "1");
+
+  const t = termBtn({ hub: "h1" }, "코디네이터 터미널");
+  assert.equal(t.attrs["aria-label"], "터미널 보기"); assert.equal(t.kids[0].tag, "svg");
+  t.onclick(); assert.deepEqual(opened, [[{ hub: "h1" }, "코디네이터 터미널"]]);
+});
+
+test("#488 review: the connection dot keeps a 40px tap area; narrow phones show fewer header avatars", () => {
+  const css = fs.readFileSync(path.join(__dirname, "../pwa/style.css"), "utf8");
+  assert.match(css, /\.conn\.dotonly \{ width: 40px; height: 40px;/);
+  assert.match(css, /@media \(max-width: 360px\) \{ \.hav \.av:nth-child\(n\+3\) \{ display: none; \} \}/);
+  assert.match(css, /@media \(max-width: 340px\) \{ \.hav \.av:nth-child\(n\+2\) \{ display: none; \} \}/);
 });

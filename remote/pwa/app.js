@@ -1639,10 +1639,11 @@ function icon(d) {
   return s;
 }
 const ICON_THREADS = "M4 5h16v11H9l-5 4zM8 9h8M8 12h5", ICON_TERM = "M3 5h18v14H3zM7 10l3 2-3 2M12 15h5";
-// #488 the channel header's 스레드 icon: the unread count (or the open count) as its badge, a green dot while someone works
+// #488 the channel header's 스레드 icon: the unread count (or the open count) as its badge; the working leaders' avatars (#485) beside it
 function threadsBtn(id, text, sum) {
   const who = sum?.working.length ? ` · 작업 중 ${sum.working.map(short).join(", ")}${sum.more ? ` 외 ${sum.more}명` : ""}` : "";
-  const b = h("button", "icon-btn hact", icon(ICON_THREADS), sum?.unread ? h("span", "hbadge", String(sum.unread)) : sum?.open ? h("span", "hbadge n", String(sum.open)) : null, who ? h("span", "dot working hwork") : null);
+  const hav = who ? h("span", "hav", ...sum.working.map((n) => avatar(n, "xs")), h("span", "dot working")) : null;
+  const b = h("button", "icon-btn hact th", hav, icon(ICON_THREADS), sum?.unread ? h("span", "hbadge", String(sum.unread)) : sum?.open ? h("span", "hbadge n", String(sum.open)) : null);
   b.type = "button"; b.setAttribute("aria-label", `${text}${sum?.unread ? ` · 안 읽음 ${sum.unread}` : ""}${who}`); b.title = b.getAttribute("aria-label");
   b.onclick = () => go({ type: "threads", id });
   return b;

@@ -622,7 +622,14 @@ textarea.fin.schta { min-height: 110px; resize: vertical; font-family: inherit; 
 .hbadge { position: absolute; top: 3px; right: 1px; min-width: 17px; height: 17px; padding: 0 4px; border-radius: 99px; background: var(--bad); color: #fff;
   font-size: 10.5px; font-weight: 700; line-height: 17px; text-align: center; border: 2px solid var(--bg); box-sizing: content-box; }
 .hbadge.n { background: var(--bg2); color: var(--fg); border-color: var(--bg); }
-.hwork { position: absolute; left: 6px; bottom: 7px; width: 9px; height: 9px; border: 2px solid var(--bg); }
-.conn.dotonly { width: 28px; height: 40px; padding: 0; justify-content: center; background: none; }
+.hact.th { width: auto; min-width: 40px; display: inline-flex; align-items: center; gap: 4px; padding: 0 9px 0 4px; }
+.hav { display: inline-flex; align-items: center; }
+.hav .av { margin-left: -6px; border: 2px solid var(--bg); box-sizing: content-box; }
+.hav .av:first-child { margin-left: 0; }
+.hav .dot { width: 7px; height: 7px; margin-left: 2px; }
+/* a narrow phone keeps the title readable: fewer avatars */
+@media (max-width: 360px) { .hav .av:nth-child(n+3) { display: none; } }
+@media (max-width: 340px) { .hav .av:nth-child(n+2) { display: none; } }
+.conn.dotonly { width: 40px; height: 40px; padding: 0; justify-content: center; background: none; }
 .conn.dotonly #connText { display: none; }
 .conn.dotonly i { width: 9px; height: 9px; }
