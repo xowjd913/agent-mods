@@ -79,6 +79,7 @@ const PANE_POLL_MS = 300, PANE_WAIT_MS = 6000; // a send to a PO with no pane: h
 const PROMPT_TIMEOUT_MS = 5000, PROMPT_RETRY_MS = 2000; // a screen read that has not answered by then ends as "could not read" and is tried again after PROMPT_RETRY_MS
 const BANG_READ_MS = 6000; // a '!' command's screen read must answer within this, else it is refused and the busy flag is released
 const PROMPT_REFRESH_MS = 3000, PROMPT_LINES = 40; // a blocked PO's screen is re-read this often while shown (the last PROMPT_LINES lines are read)
+const CODEX_ASK_LINES = 160, CODEX_KEY_SETTLE_MS = 400;
 const BADGE_KEY = "inbox.badge"; // {id, ts}: the copy (dock / pane) that writes the app icon badge
 const OPEN_KEY = "inbox.expanded"; // cards the person opened ("자세히"), shared so they stay open across re-renders and window reopens
 const MAX_OPEN = 60;
@@ -1517,6 +1518,57 @@ function promptInput(screen) {
   }
   return null;
 }
+// Codex 0.179 async questions (request_user_input_async) as measured on its screen; `live` = the ⇧← answer panel can still open (the turn runs).
+// After the turn ends the panel is gone and any later prompt line is the reply.
+const CX_SQ = (s) => String(s ?? "").replace(/\s+/g, " ").trim();
+const cxSame = (a, b) => { const x = CX_SQ(a).replace(/…$/, ""), y = CX_SQ(b).replace(/…$/, ""); return Boolean(x && y) && (x.startsWith(y) || y.startsWith(x)); };
+function codexAsk(text) {
+  const lines = cleanText(text).split("\n").map((l) => l.replace(/[\s│┃]+$/, ""));
+  const filled = lines.map((l, i) => (l.trim() ? i : -1)).filter((i) => i >= 0);
+  const composer = filled.slice(-6).reverse().find((i) => /^› /.test(lines[i])) ?? -1;
+  let from = 0;
+  lines.forEach((l, i) => { if (i !== composer && /^› /.test(l) && !/^› <hc\b/.test(l)) from = i + 1; });
+  const qs = [], res = [];
+  for (let i = from; i < lines.length; i++) {
+    const l = lines[i];
+    const re = /^↪ Re: (.+)$/.exec(l);
+    if (re) { res.push(re[1]); continue; }
+    const q = /^\? (\S.*)$/.exec(l);
+    if (!q) continue;
+    let title = q[1];
+    let j = i + 1;
+    for (; j < lines.length && /^ {2}(?![•·] )\S/.test(lines[j]); j++) title += ` ${lines[j].trim()}`;
+    const options = [];
+    for (; j < lines.length; j++) {
+      const o = /^ {2}[•·] (\S.*)$/.exec(lines[j]);
+      if (o) { options.push(o[1].trim()); continue; }
+      if (options.length && /^ {4}\S/.test(lines[j])) { options[options.length - 1] += ` ${lines[j].trim()}`; continue; }
+      if (!lines[j].trim() && !options.length) continue;
+      break;
+    }
+    qs.push({ title: CX_SQ(title), options: options.slice(0, 9) });
+    i = j - 1;
+  }
+  const open = qs.filter((q) => !res.some((r) => cxSame(q.title, r)));
+  if (!open.length) return null;
+  const tail = lines.slice(-14).join("\n");
+  return { qs: open, live: /⇧← to answer/.test(tail) || Boolean(codexPanel(text)) };
+}
+function codexPanel(text) {
+  const lines = cleanText(text).split("\n").map((l) => l.replace(/[\s│┃]+$/, ""));
+  let foot = -1;
+  for (let i = lines.length - 1; i >= Math.max(0, lines.length - 8); i--) if (/enter submit\s+⌃\] skip/.test(lines[i])) { foot = i; break; }
+  if (foot < 0) return null;
+  let head = -1;
+  for (let i = foot - 1; i >= Math.max(0, foot - 30); i--) if (/^• Queued follow-up inputs/.test(lines[i])) { head = i; break; }
+  if (head < 0) return null;
+  const body = lines.slice(head + 1, foot).filter((l) => l.trim() && !/^\s*\d+ of \d+$/.test(l));
+  const first = body.findIndex((l) => /^\s*(?:›\s*)?\d+\.\s/.test(l) || /^\s*Type your answer$/.test(l));
+  const title = CX_SQ(body.slice(0, first < 0 ? body.length : first).join(" "));
+  const options = first < 0 ? [] : body.slice(first).map((l) => /^\s*(?:›\s*)?\d+\.\s+(.+)$/.exec(l)?.[1]?.trim()).filter(Boolean);
+  return title ? { title, options, free: !options.length } : null;
+}
+const codexAnswerLine = (title, answer) => `질문 "${cutHead(CX_SQ(title), 120)}"에 대한 답: ${CX_SQ(answer)}`;
 // Slack-style headers: `head` is true for the first entry and whenever the sender changes or the gap to the entry before is over `gap`.
 const groupTimeline = (entries, gap = TL_GAP_MS) => (entries ?? []).map((e, i, a) => ({ ...e, head: i === 0 || a[i - 1].who !== e.who || e.ms - a[i - 1].ms > gap }));
 // Messages of a room that came after the person last opened it (`seen`, ms; 0/missing = never opened). The person's own lines and
@@ -4779,6 +4831,7 @@ export default class Inbox extends View {
     this.promptBusy = false;
     this.promptBusyAt = 0;
     this.promptGen = 0;
+    this.cxq = null; this.cxqWant = ""; this.cxqBusy = false; this.cxqBusyAt = 0; this.cxqGen = 0; this.cxqChain = 0; this.cxqRun = false;
     this.promptChain = 0; // the newest scheduled re-read of the screen; an older one does nothing
     this.rs = new Map(); // room -> the state of its "코디네이터 새로 시작" (see restartOpen)
     this.med = new Map(); // #287: channel id -> {po, addr} while its "코디네이터 켜기" runs, label watch included (blocks a second press; chMigrate leaves that po id and that terminal alone)
@@ -7132,6 +7185,92 @@ export default class Inbox extends View {
   }
   // The whole run is ONE async function inside cx.spawn: a click's or a timer's cx is only good during its own call, so after an await
   // only the spawn's cx is used (never the click's c). Waiting is sleepOn (a timer that resolves a promise), never a callback chain.
+  // A Codex PO is never "blocked" by its async questions, so promptPanel stays empty: this panel reads its screen while the room is open.
+  readCodexAsk(po, cx) {
+    const now = Date.now();
+    const cur = this.cxq?.po === po ? this.cxq : null;
+    if ((this.cxqBusy && now - this.cxqBusyAt < PROMPT_TIMEOUT_MS) || (cur && now - cur.at < PROMPT_REFRESH_MS)) return;
+    const gen = ++this.cxqGen;
+    this.cxqBusy = true; this.cxqBusyAt = now;
+    const fin = (text, c2) => {
+      if (gen !== this.cxqGen) return;
+      this.cxqBusy = false;
+      const ask = text ? codexAsk(text) : null;
+      const sig = JSON.stringify(ask);
+      const changed = !cur || cur.sig !== sig;
+      this.cxq = { po, at: Date.now(), text, ask, sig };
+      if (changed) this.softNotify(c2, "codex-ask");
+      const chain = ++this.cxqChain;
+      try { c2.timer.after(PROMPT_REFRESH_MS + 100, (c3) => { if (chain === this.cxqChain && this.cxqWant === po) this.readCodexAsk(po, c3); }); } catch {}
+    };
+    const read = async () => { try { const o = await hc(["read", po, "--lines", String(CODEX_ASK_LINES)]); return o && o.code === 0 ? String(o.stdout ?? "") : ""; } catch { return ""; } };
+    try { cx.spawn(async (c2) => { fin(await read(), c2); }); } catch { read().then((text) => fin(text, cx)); }
+  }
+  codexAskPanel(t, v, cx) {
+    const po = v.pick && v.pick !== PO_OTHER ? chatTarget(v.terms, [], v.pick).po : "";
+    if (!po || agKind(this.liveTerms().find((x) => x.address === po)) !== "codex" || this.isBlocked(po)) { this.cxqWant = ""; return null; }
+    this.cxqWant = po;
+    try { this.readCodexAsk(po, cx); } catch { this.cxqBusy = false; }
+    const ask = this.cxq?.po === po ? this.cxq.ask : null;
+    if (!ask) return null;
+    const room = v.pick;
+    return v_flex().id("cx-ask").flex_none().min_w(0).max_h(PROMPT_MAX_H).mx(10).mb(6).p(10).gap(8).rounded(8).bg(t.blocked + "14").border(1).border_color(t.blocked + "55").on_mouse_down("left", stop)
+      .child(div().min_w(0).truncate().text_size(fz(11)).font_semibold().text_color(t.blocked).child(soloWords(`코디네이터가 질문했습니다 (${ask.qs.length}개)`)))
+      .child(v_flex().id("cx-ask-qs").min_w(0).min_h(0).max_h(PROMPT_LINES_H).overflow_y_scrollbar().gap(8)
+        .children(ask.qs.map((q, qi) => v_flex().min_w(0).gap(4)
+          .child(div().min_w(0).text_size(fz(12)).text_color(t.foreground).child(this.text(`cx-q${qi}`, chatHtml(q.title))))
+          .child(q.options.length
+            ? h_flex().min_w(0).gap(6).items_center().flex_wrap().children(q.options.map((o, oi) => this.button(t, `cx-${qi}-${oi}`, `${oi + 1}. ${o.length > 32 ? `${cutHead(o, 31)}…` : o}`, (c) => this.answerCodex(po, room, q, oi, c), { tip: o })))
+            : div().min_w(0).text_size(fz(11)).text_color(t.dim).child("선택지가 없는 질문입니다. 아래 입력창에 답을 쓰세요.")))))
+      .child(h_flex().min_w(0).gap(6).items_center().flex_wrap()
+        .child(div().flex_1().min_w(0).text_size(fz(11)).text_color(t.dim).child(ask.live ? "버튼을 누르면 Codex 답 창에서 그 선택지를 고릅니다." : "Codex가 턴을 마쳐 답 창이 닫혔습니다. 버튼을 누르면 답을 채팅으로 보냅니다."))
+        .child(this.button(t, "cx-term", "터미널 열기", (c) => { try { run("terminal.peek", { terminal: po }); } catch (e) { this.say(`터미널을 열지 못했습니다: ${cutHead(String(e?.message ?? e), 120)}`, true); } c.notify(); }, { tip: soloWords("이 코디네이터의 화면을 엽니다(키는 누르지 않습니다)") })));
+  }
+  // Live: ⇧← opens the panel and steps to the question, a digit answers, ⇧→ returns to the prompt if questions remain. Else a prompt line.
+  answerCodex(po, room, q, oi, c) {
+    const say = (text, bad = true) => { this.say(text, bad); try { c.notify(); } catch {} };
+    const option = q.options[oi];
+    if (!option || oi > 8) return;
+    if (this.cxqRun) { say("앞의 답을 넣는 중입니다. 잠시 뒤 다시 누르세요."); return; }
+    this.cxqRun = true;
+    const read = async () => { const o = await hc(["read", po, "--lines", String(CODEX_ASK_LINES)]); return o && o.code === 0 ? String(o.stdout ?? "") : null; };
+    const key = async (k) => { const o = await hc(["keys", po, k]); return Boolean(o && o.code === 0); };
+    const tell = (text, bad = true) => { this.say(text, bad); };
+    const flow = async (cx) => {
+      let scr = await read();
+      if (scr === null) return tell("코디네이터 화면을 다시 읽지 못해 답하지 않았습니다.");
+      const ask = codexAsk(scr);
+      const now = ask?.qs.find((x) => cxSame(x.title, q.title));
+      if (!now || !cxSame(now.options[oi] ?? "", option)) { if (this.cxq) this.cxq.at = 0; return tell("질문이 바뀌었거나 이미 답했습니다. 다시 확인하세요."); }
+      if (!ask.live) {
+        const line = codexAnswerLine(q.title, option);
+        try { this.deliver(po, line, cx, { text: line, to: "", tos: [], po: room, kind: "choice" }); } catch (err) { tell(`보내지 못했습니다: ${cutHead(String(err?.message ?? err), 120)}`); }
+        return;
+      }
+      let panel = codexPanel(scr);
+      for (let n = 0; n <= ask.qs.length + 1 && !(panel && cxSame(panel.title, q.title)); n++) {
+        if (!(await key("shift+left"))) break;
+        await this.sleepOn(cx, CODEX_KEY_SETTLE_MS);
+        scr = await read();
+        panel = scr === null ? null : codexPanel(scr);
+        if (!panel) break;
+      }
+      if (!panel || !cxSame(panel.title, q.title)) return tell("Codex 답 창에서 이 질문을 찾지 못해 답하지 않았습니다. '터미널 열기'로 직접 답하세요.");
+      if (!cxSame(panel.options[oi] ?? "", option)) return tell("Codex 답 창의 선택지가 카드와 달라 답하지 않았습니다. '터미널 열기'로 직접 답하세요.");
+      if (!(await key(String(oi + 1)))) return tell("Codex에 답 키를 누르지 못했습니다.");
+      await this.sleepOn(cx, CODEX_KEY_SETTLE_MS);
+      const after = await read();
+      if (after !== null && codexPanel(after)) await key("shift+right");
+      tell(`Codex에 "${cutHead(option, 40)}"로 답했습니다.`, false);
+    };
+    try {
+      c.spawn(async (cx) => {
+        try { await flow(cx); } catch (e) { tell(`Codex에 답하지 못했습니다: ${cutHead(String(e?.message ?? e), 100)}`); }
+        finally { this.cxqRun = false; if (this.cxq) this.cxq.at = 0; try { cx.notify(); } catch {} }
+      });
+    } catch { this.cxqRun = false; }
+  }
+
   sleepOn(cx, ms) { return new Promise((res, rej) => { try { cx.timer.after(ms, () => res()); } catch (e) { rej(e); } }); } // a cx the host closed throws: the run ends (restartRun's catch)
   // The PO's "me" records (what its hook saw submitted), read by the helper; [] when none / unreadable.
   async poMe(id) {
@@ -12409,7 +12548,7 @@ export default class Inbox extends View {
     const thOpen = chSel && v.msgModel ? threadList(v.roots ?? [], this.liveOf(v), "", Date.now()).open.length : 0;
     const usage = this.usageLine(t, v.pick); // null before the first read (and when there is no cost to show either)
     this.step("usage");
-    const panel = this.promptPanel(t, v, cx); // a blocked PO's screen + its keys (null while the room's PO is not waiting on a prompt)
+    const panel = this.promptPanel(t, v, cx) ?? this.codexAskPanel(t, v, cx); // a blocked PO's screen + its keys (null while the room's PO is not waiting on a prompt)
     this.step("prompt");
     const room = v_flex().id("chat-area").flex_1().min_w(0).min_h(0)
       .on_drop((ev, c) => this.dropPics(ev?.paths, c)) // the whole open room takes a drop (message list + input box, not the room list); it joins the open room's box
