@@ -445,8 +445,8 @@ function hcEnv() {
   for (const k of ["HC_TERMINAL_ID", "HC_TERMINAL_SOCKET", "HC_SCOPE"]) delete env[k];
   return env;
 }
-const hcRun = (args) => new Promise((resolve) => {
-  execFile(process.env.HERDR_HC || "hc", args, { env: hcEnv(), timeout: 90000, maxBuffer: 4 << 20, windowsHide: true }, (err, stdout, stderr) =>
+const hcRun = (args, timeout = 90000) => new Promise((resolve) => {
+  execFile(process.env.HERDR_HC || "hc", args, { env: hcEnv(), timeout, maxBuffer: 4 << 20, windowsHide: true }, (err, stdout, stderr) =>
     resolve({ code: err ? (typeof err.code === "number" ? err.code : -1) : 0, stdout: String(stdout ?? ""), stderr: String(stderr ?? err?.message ?? "") }));
 });
 const parseJson = (s) => { try { return JSON.parse(s); } catch { return null; } };
@@ -1835,6 +1835,7 @@ async function run() {
 
   // Every 3 s while connected: who works, sent only when it changed ({t:"live"}; not kept by the relay, a phone that connects later asks with sync).
   let live = {}, liveSig = "", liveBusy = false, liveForce = false, hubAddr = {}, hubAt = 0, models = {}, modelAt = 0;
+  const hubMiss = new Map(), HUB_ASK_MS = 3000, HUB_MISS_MS = 30000; // #475 a hub the thread list asked for and did not find: not asked again for a while
   const steps = new Map(); // address -> {m, at}
   const liveTick = async (force) => {
     if (liveBusy) { liveForce ||= force; return; } // a sync during a tick: send the next one even if unchanged
@@ -1943,8 +1944,12 @@ async function run() {
       threadsBusy = true;
       try {
         const terms = parseJson((await hcRun(["ls", "--json"])).stdout)?.terminals ?? [];
-        const room = channels.find((c) => c.id === chId)?.po, hubs = { ...hubAddr };
-        if (SAFE_HUB.test(String(room ?? "")) && !hubs[room]) { const a = await hubAddress(names, room).catch(() => ""); if (SAFE_TERM.test(a)) hubs[room] = a; }
+        const room = String(channels.find((c) => c.id === chId)?.po ?? "");
+        if (SAFE_HUB.test(room) && !hubAddr[room] && Date.now() - (hubMiss.get(room) ?? 0) > HUB_MISS_MS) {
+          const a = await hubAddress(names, room, (x) => hcRun(x, HUB_ASK_MS)).catch(() => "");
+          if (SAFE_TERM.test(a)) hubAddr = { ...hubAddr, [room]: a }; else hubMiss.set(room, Date.now());
+        }
+        const hubs = hubAddr;
         desk().loadNames({ ...process.env, HERDR_INBOX_DIR: dir });
         r = phoneThreads(chId, { data: desk().collect(dir), terms: Array.isArray(terms) ? terms : [], channels, shared: readShared(), seen: seenMap(readShared(), channels, readSeenFile(dir)), live, steps, hubs, names });
       } catch (e) { r = { ok: false, msg: String(e?.message ?? e).slice(0, 160) }; } finally { threadsBusy = false; }

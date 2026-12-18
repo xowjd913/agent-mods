@@ -178,3 +178,31 @@ test("#475 the desk (main.js) keeps the same msgStatus and threadList as inbox.c
   const fn = (s, name) => { const i = s.indexOf(`function ${name}(`); return s.slice(i, s.indexOf("\n}\n", i)); };
   for (const name of ["msgStatus", "threadList"]) assert.equal(fn(src("main.js"), name), fn(src("inbox.cjs"), name), name);
 });
+
+test("#475 review: a 완료 report wins over a working terminal; a finished worker is 해결됨; the worker's own error line does not stick to its thread", () => asCoordinator(() => {
+  const now = T0 + 5 * MIN;
+  const data = desk.collect(fixture({
+    "dev-a": rep("dev-a", T0, "start"),
+    "dev-b": rep("dev-b", T0, "start") + rep("dev-b", T0 + MIN, "done", { title: "[dev-b] 완료" }),
+    "dev-c": rep("dev-c", T0, "start") + rep("dev-c", T0 + MIN, "done", { title: "[dev-c] 완료" }),
+  }));
+  const terms = [hub, term("dev-a", "working"), term("dev-b", "working"), term("dev-c", "idle")];
+  const r = bridge.phoneThreads("main", { data, terms, channels, now });
+  assert.deepEqual(r.open.map((x) => [x.lead, x.status]), [["dev-a", "work"]]);
+  assert.deepEqual(r.done.map((x) => [x.lead, x.status]).sort(), [["dev-b", "done"], ["dev-c", "done"]]);
+  const roots = bridge.phoneRoom("main", { data, terms, channels, now }).roots;
+  const b = roots.find((t) => t.key === "lead:dev-b");
+  assert.equal(desk.msgStatus(b, { working: new Set(["dev-b"]), err: new Map([["dev-b", "API Error"]]) }), "done");
+}));
+
+test("#475 review: only a channel's coordinator is left out; a worker that reports only with hc send stays, whatever its name", () => asCoordinator(() => {
+  const now = T0 + 10 * MIN;
+  const d = fixture({});
+  const line = (ms, text, pid) => JSON.stringify({ ts: iso(ms), kind: "me", text, pid }) + "\n";
+  fs.writeFileSync(path.join(d, "po", "main.jsonl"), line(T0 + MIN, '<hc from="t9 po-ch-other">요청 하나</hc>', "p1")
+    + line(T0 + 2 * MIN, '<hc from="t8 coord-other-repo">요청 둘</hc>', "p2") + line(T0 + 3 * MIN, '<hc from="t7 helper-1">[helper-1] 완료\n브랜치: x</hc>', "p3"));
+  const chs = [...channels, { id: "ch-other", po: "ch-other", name: "Other Repo" }];
+  const r = bridge.phoneThreads("main", { data: desk.collect(d), terms: [hub], channels: chs, now });
+  assert.deepEqual([...r.open, ...r.idle, ...r.done].map((x) => x.lead), ["helper-1"]);
+  assert.deepEqual(["po-ch-other", "coord-other-repo", "coord-other-repo-2", "coord-ch-80fwk3qnf", "helper-1", "dev-1"].map(desk.isHubName), [true, true, true, true, false, false]);
+}));
