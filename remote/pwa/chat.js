@@ -973,3 +973,7 @@ export function cleanAgentUsage(list) {
       .map((r) => ({ name: s(r.name, 60), percent: Math.max(0, Math.min(999, Math.round(r.percent))), resetsAt: Number.isFinite(r.resetsAt) ? r.resetsAt : 0, ...(r.reset === true ? { reset: true } : {}) })) : [],
   }));
 }
+
+// #489 a new service worker took over and says its version: reload only when this page runs another app version (it was opened from an old cache), and
+// never twice for the same version. A page that already loaded the new files keeps its screen (no second splash).
+export const swReloadNeeded = (appVersion, msg, doneVersion = "") => msg?.t === "sw" && typeof msg.v === "string" && msg.v !== "" && msg.v !== appVersion && msg.v !== doneVersion;

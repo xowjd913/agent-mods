@@ -5,7 +5,7 @@ import { pairSays, choicePressed, reactModel, workLabel, stepLine, subLine, unta
   hiddenLeads, mentionPills, chatPills, pillRepo, pillRepos, PILL_BOT, cleanScreen, tidyScreen, screenKinds, cleanPrompt, optionText, imgNameOf, imgPart, enterable, ENTER_TTL_MS,
   leaderAlert, TWRITE_MAX, TWRITE_KEYBAR, twriteLen, twriteMsg, cleanTwriteAck,
   isTab, shortcuts, firstUnread, ACT_FILTERS, activityRows, mentionRows, searchHits, hitParts, cleanSearch, mergeHits, stripPoCtx, unwrapTags, ATTACH_RE, stripAttach, mineSame, answerParse, relayLine, ownAnswerIn, relayDupIn, foldWs, poRootId, poThreads, workerCard, poChoices, poCardText, reportCardText, linkRefsMd,
-  threadDoneShown, threadFolds, threadsBtnText, threadsSummary, pastChannels, leaderSplit, flatLeaders, THREAD_DONE_MAX, prChipRefs, prChipLabel, prPart, prStateLabel, mergeLabel, prChecksText, diffRows, canMerge, mergeAsk, cleanThreads, cleanHide, lineHome, threadSearch,
+  threadDoneShown, threadFolds, threadsBtnText, threadsSummary, swReloadNeeded, pastChannels, leaderSplit, flatLeaders, THREAD_DONE_MAX, prChipRefs, prChipLabel, prPart, prStateLabel, mergeLabel, prChecksText, diffRows, canMerge, mergeAsk, cleanThreads, cleanHide, lineHome, threadSearch,
   SUB_REC_KINDS, subBubbles, reportRx, SUB_RX_TIP, KIND_FULL, kindBadge, kindCounts, ROLE_LABEL, REVIEWER_AUTO, PERM_LABEL, roleSummary, LOGIN_RUNNING, acctState, cleanAgentUsage } from "./chat.js";
 import { initSched } from "./sched.js";
 
@@ -3045,11 +3045,14 @@ else {
   refreshPush();
   swKeys();
 }
+const swDone = () => { try { return sessionStorage.getItem("herdr-sw-reload") ?? ""; } catch { return ""; } };
 if ("serviceWorker" in navigator) {
   navigator.serviceWorker.register("sw.js").then((g) => g.update?.()).catch(() => {});
-  // a new service worker took over (skipWaiting + clients.claim): reload once so this page runs the new app.js, not the one it started with
-  let swReload = false;
-  navigator.serviceWorker.addEventListener("controllerchange", () => { if (!swReload && navigator.serviceWorker.controller) { swReload = true; location.reload(); } });
-  navigator.serviceWorker.addEventListener("message", (e) => { if (e.data?.t === "open") openFrom(e.data); });
+  // #489 a new service worker took over and names its version: reload once only when this page runs an older app.js (not after every update: the page
+  // already loads the new files from the network, and a reload would show the launch splash a second time)
+  navigator.serviceWorker.addEventListener("message", (e) => {
+    if (e.data?.t === "open") openFrom(e.data);
+    else if (swReloadNeeded(APP_VERSION, e.data, swDone())) { try { sessionStorage.setItem("herdr-sw-reload", e.data.v); } catch {} location.reload(); }
+  });
   navigator.serviceWorker.startMessages?.();
 }

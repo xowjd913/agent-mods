@@ -20,3 +20,16 @@ test("phone build stamp: APP_VERSION is the service worker's cache name", () => 
   const sw = fs.readFileSync(path.join(__dirname, "../pwa/sw.js"), "utf8");
   assert.equal(/const APP_VERSION = "([^"]+)"/.exec(APP)?.[1], /const CACHE = "([^"]+)"/.exec(sw)?.[1]);
 });
+
+test("#489 a new service worker never reloads a page that already runs its version (no second splash); an older page reloads once", async () => {
+  const { swReloadNeeded } = await import(require("url").pathToFileURL(path.join(__dirname, "../pwa/chat.js")).href);
+  const V = "herdr-remote-v84";
+  assert.equal(swReloadNeeded(V, { t: "sw", v: V }), false); // the usual update: the page loaded the new files from the network
+  assert.equal(swReloadNeeded(V, { t: "sw", v: "herdr-remote-v85" }), true); // opened from an old cache
+  assert.equal(swReloadNeeded(V, { t: "sw", v: "herdr-remote-v85" }, "herdr-remote-v85"), false); // once per version: no reload loop
+  for (const m of [null, {}, { t: "open", v: "x" }, { t: "sw" }, { t: "sw", v: "" }, { t: "sw", v: 5 }]) assert.equal(swReloadNeeded(V, m), false, JSON.stringify(m));
+  const sw = fs.readFileSync(path.join(__dirname, "../pwa/sw.js"), "utf8"), app = fs.readFileSync(path.join(__dirname, "../pwa/app.js"), "utf8");
+  assert.match(sw, /clients\.claim\(\)\)\.then\(\(\) => self\.clients\.matchAll\([^)]*\)\)\.then\(\(all\) => all\.forEach\(\(c\) => c\.postMessage\(\{ t: "sw", v: CACHE \}\)\)\)/);
+  assert.doesNotMatch(app, /controllerchange/); // the unconditional reload on every controller change was the second intro
+  assert.match(app, /swReloadNeeded\(APP_VERSION, e\.data, swDone\(\)\)/);
+});
