@@ -1351,7 +1351,7 @@ test("main.js: 다시 보내기·Enter 누르기·질문 패널은 PO가 지금 
   assert.ok(en.indexOf('hc(["read"') < en.indexOf('hc(["keys", po, "enter"])')); // Enter 전에 PO 화면을 읽는다
   assert.match(en, /inputHas\(/);
   assert.match(en, /this\.mark\(id, okk \? "sent" : "noenter"\)/);
-  const pp = methodOf(src, "  pressPrompt(po, key, c) {", "  promptPanel(t, v, cx) {");
+  const pp = methodOf(src, "  pressPrompt(po, key, c, seen) {", "  promptPanel(t, v, cx) {");
   assert.ok(pp.indexOf("!this.isBlocked(po)") >= 0 && pp.lastIndexOf("!this.isBlocked(po)") < pp.indexOf('hc(["keys", po, key])')); // 질문이 사라졌으면 키를 누르지 않는다
   assert.ok(pp.indexOf('hc(["read"') < pp.indexOf('hc(["keys", po, key])') && /promptSig\(text\) !== want/.test(pp)); // 키 전에 화면을 다시 읽어 같은 질문인지 본다
   const panel = methodOf(src, "  promptPanel(t, v, cx) {", "  // A panel answer:");
@@ -1362,7 +1362,7 @@ test("main.js: 다시 보내기·Enter 누르기·질문 패널은 PO가 지금 
   const callers = src.match(/this\.pressPrompt\(/g) ?? [];
   assert.equal(callers.length, 2); // 옵션 버튼과 Enter/Esc 버튼, 둘 다 클릭 핸들러 안
   assert.ok(!/readPrompt\([^)]*\)[^;]*pressPrompt/.test(src)); // 화면을 읽은 결과로 스스로 누르지 않는다
-  const rp = methodOf(src, "  readPrompt(po, cx) {", "  pressPrompt(po, key, c) {");
+  const rp = methodOf(src, "  readPrompt(po, cx) {", "  pressPrompt(po, key, c, seen) {");
   assert.match(rp, /hc\(\["read", po, "--lines"/);
   assert.ok(!/"keys"/.test(rp));
   const badge = methodOf(src, "  badge(", "\n  }\n");
@@ -1482,7 +1482,7 @@ test("pressPrompt: 키 직전에 화면을 다시 읽어 질문이 바뀌었으�
   const calls = [];
   let screen = Q1;
   const g = mkGlobals({ hc: (a) => { calls.push(a.join(" ")); return { code: 0, stdout: a[0] === "read" ? screen : "" }; } });
-  const { pressPrompt } = runMethod(src, "  pressPrompt(po, key, c) {", "  promptPanel(t, v, cx) {", g);
+  const { pressPrompt } = runMethod(src, "  pressPrompt(po, key, c, seen) {", "  promptPanel(t, v, cx) {", g);
   const said = [];
   const self = { prompt: { po: "t5", at: Date.now(), text: Q1 }, isBlocked: () => true, say: (m, bad) => said.push(m) };
   const c = { notify() {} };
@@ -1560,7 +1560,7 @@ test("main.js: R8 배선 — 방 목록 질문 표시, deliver 정리, awaitPane
   assert.ok(ap.indexOf("this.deliver(") < ap.indexOf("this.opening.delete(po)", ap.indexOf("const go"))); // go 안: 붙여 넣기 뒤에 지운다
   assert.ok(!/this\.opening\.delete\(po\);\s*\n\s*const go/.test(ap)); // go 앞에서 먼저 지우지 않는다
   // readPrompt: 시간 제한 + 세대 확인
-  const rp = methodOf(src, "  readPrompt(po, cx) {", "  pressPrompt(po, key, c) {");
+  const rp = methodOf(src, "  readPrompt(po, cx) {", "  pressPrompt(po, key, c, seen) {");
   assert.match(rp, /PROMPT_TIMEOUT_MS/);
   assert.match(rp, /gen !== this\.promptGen/);
   assert.match(src, /const PROMPT_TIMEOUT_MS = \d+/);

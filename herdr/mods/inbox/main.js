@@ -1480,6 +1480,14 @@ function promptParse(text) {
   return { options: options.slice(0, 8), head: lines.slice(Math.max(0, start - 2), start), tabs: tabs.replace(/[│┃|]/g, " ").replace(/\s+/g, " ").trim() };
 }
 const promptOptions = (text) => promptParse(text).options;
+// Codex's full-screen review of changed hooks ("2 hooks need review before they can run" / "1 hook needs review before it can run", footer "t trust · esc back"
+// or "t trust all · enter review · esc close"). hc does not report it as blocked. {all} = the footer offers "t trust all"; null when the screen is not that review.
+const CODEX_HOOK_HEAD = /\b\d+ hooks? needs? review before (?:it|they) can run\b/i;
+function codexHookReview(text) {
+  const squeeze = (lines) => lines.join("\n").replace(/[│┃]/g, " ").replace(/[ \t]+/g, " ");
+  if (!CODEX_HOOK_HEAD.test(squeeze(promptTail(text, 40))) || !/\bt trust\b/i.test(squeeze(promptTail(text, 6)))) return null;
+  return { all: /\bt trust all\b/i.test(squeeze(promptTail(text, 6))) };
+}
 // What identifies the question on screen: the choices (without which one is highlighted) and the lines above them, whitespace squeezed; when
 // there are no choices, the last 6 lines. Equal before and after means the same question, whatever the status line below it does.
 function promptSig(text) {
@@ -4253,6 +4261,7 @@ function quickRows(threads = [], channels = [], query = "", nameOf = (x) => x, l
 // #219-threads:end
 const REMOTE_RECHECK_MS = 60 * 1000; // #257: a room not known to be on is checked again this often (see remoteRecheck)
 const CLAUDE_STOP_MS = 15 * 1000, CLAUDE_EXIT_MS = 20 * 1000, CLAUDE_BACK_MS = 30 * 1000, CLAUDE_READY_MS = 30 * 1000, CLAUDE_POLL_MS = 500, CLAUDE_REMOTE_POLLS = 15; // #188: waits (Esc -> stopped, /exit -> shell, line -> claude back, back -> ready for /PO; the screen is read 1 s apart)
+const MED_DRAW_MS = 800;
 const MED_SHELL_MS = 15 * 1000, MED_ASK_MS = 5 * 60 * 1000; // #287: how long a new mediator terminal may take to show its shell
 const GONE_TTL_MS = 4000, GONE_TIMEOUT_MS = 3000, GONE_READS = 2; // #192: a PO terminal is read again after 4 s; a read of 3 s gives nothing; "Claude gone" must be seen twice in a row
 const STEP_TTL_MS = 4000, STEP_TIMEOUT_MS = 3000, SUB_EVERY = 3; // #171: the step line is read again after 4 s; a `hc get` that takes 3 s gives no line; subagents are read every 3rd status poll
@@ -6945,7 +6954,8 @@ export default class Inbox extends View {
     try { c.timer.after(PANE_POLL_MS, poll); } catch { giveUp(c); }
   }
 
-  isBlocked(po) { return String(this.liveTerms().find((t) => t.address === po)?.status ?? "").toLowerCase() === "blocked"; }
+  // A terminal on a question: hc says blocked, or it is the Codex hook review that 코디네이터 켜기 found on screen (hc does not report that one).
+  isBlocked(po) { return String(this.liveTerms().find((t) => t.address === po)?.status ?? "").toLowerCase() === "blocked" || (this.medAsk?.po === po && Boolean(this.medAsk.hook)); }
 
   // UI mode (`main`): the PO terminal has no pane, so nothing is focused, kept, pasted from the clipboard or given the keyboard back. The text goes by terminal
   // address with `hc send <po> <text> --json` (paste + Enter in one step; the path the #41 restart already uses). Runs in cx.spawn; returns at once:
@@ -7170,13 +7180,13 @@ export default class Inbox extends View {
   }
   // A key press from the question panel. Never on a stale panel: the PO must still be blocked, and its screen is read again right before the key
   // and must show the same question the buttons were built from (else the panel is refreshed and no key goes).
-  pressPrompt(po, key, c) {
+  pressPrompt(po, key, c, seen) { // seen = promptSig of the screen the clicked button was drawn from (the panel passes it)
     const say = (text, bad = true) => { this.say(text, bad); try { c.notify(); } catch {} };
     if (!this.isBlocked(po)) { this.prompt = null; say(`코디네이터(${po})가 이제 질문 중이 아니라 ${key}를 누르지 않았습니다.`); return; }
     const shown = this.prompt?.po === po ? this.prompt : null;
     if (!shown) { say(`코디네이터(${po})의 화면을 아직 읽지 못해 ${key}를 누르지 않았습니다. 잠시 뒤 다시 누르세요.`); return; }
-    const want = promptSig(shown.text);
-    if (shown.failed || !want) { say(`코디네이터(${po})의 화면을 읽지 못해 처음 본 질문이 없어 ${key}를 누르지 않았습니다. 다시 읽기를 누르세요.`); return; } // never a key for a screen the person has not seen
+    const want = seen ?? promptSig(shown.text);
+    if (!want || (seen === undefined && shown.failed)) { say(`코디네이터(${po})의 화면을 읽지 못해 처음 본 질문이 없어 ${key}를 누르지 않았습니다. 다시 읽기를 누르세요.`); return; } // never a key for a screen the person has not seen
     const fail = () => say(`코디네이터(${po})의 화면을 다시 읽지 못해 ${key}를 누르지 않았습니다.`);
     let rd;
     try { rd = hc(["read", po, "--lines", String(PROMPT_LINES)]); } catch { fail(); return; }
@@ -7204,10 +7214,13 @@ export default class Inbox extends View {
     const lines = shown ? promptTail(shown.text, 40) : [];
     const parsed = shown ? promptParse(shown.text) : { options: [], head: [], tabs: "" };
     const opts = parsed.options;
-    const key = (k, label, tip, primary) => this.button(t, `pp-${k}`, label, (c) => this.pressPrompt(po, k, c), { primary, tip });
+    const hook = shown ? codexHookReview(shown.text) : null;
+    const sig = shown && !shown.failed ? promptSig(shown.text) : undefined; // the question these buttons are drawn from: a click is checked against it, not against a later read
+    const key = (k, label, tip, primary) => this.button(t, `pp-${k}`, label, (c) => this.pressPrompt(po, k, c, sig), { primary, tip });
     // Never a dead end: whatever the read or the parse gave, the person can open that terminal and answer there (and read the screen as it is).
     const note = !shown ? "화면을 읽는 중…"
       : !lines.length ? "화면을 읽지 못했습니다. '다시 읽기'를 누르거나 '터미널 열기'로 직접 답하세요."
+      : hook ? "Codex가 훅 실행 승인을 기다립니다. 훅 내용을 확인한 뒤 직접 고르세요(자동으로 신뢰하지 않습니다)."
       : !opts.length ? "선택지를 찾지 못했습니다. 아래 화면 그대로를 보고 '터미널 열기'로 직접 답하세요." : "";
     return v_flex().id("po-prompt").flex_none().min_w(0).max_h(PROMPT_MAX_H).mx(10).mb(6).p(10).gap(8).rounded(8).bg(t.blocked + "14").border(1).border_color(t.blocked + "55").on_mouse_down("left", stop)
       .child(div().min_w(0).truncate().text_size(fz(11)).font_semibold().text_color(t.blocked).child(soloWords("코디네이터가 질문 중입니다 — 화면 끝")))
@@ -7215,8 +7228,9 @@ export default class Inbox extends View {
       .child(v_flex().id("po-prompt-lines").min_w(0).min_h(0).max_h(PROMPT_LINES_H).overflow_y_scrollbar().gap(2)
         .children(lines.map((l, i) => div().min_w(0).text_size(fz(11)).text_color(t.muted).child(this.text(`pp-l${i}`, chatHtml(l))))))
       .child(h_flex().min_w(0).gap(6).items_center().flex_wrap()
-        .children(opts.map((o) => this.button(t, `pp-${o.key}`, `${o.key}. ${o.label.length > 32 ? `${cutHead(o.label, 31)}…` : o.label}`, (c) => this.pressPrompt(po, o.key, c), { primary: o.on, tip: o.label })))
+        .children(opts.map((o) => this.button(t, `pp-${o.key}`, `${o.key}. ${o.label.length > 32 ? `${cutHead(o.label, 31)}…` : o.label}`, (c) => this.pressPrompt(po, o.key, c, sig), { primary: o.on, tip: o.label })))
         .when(Boolean(parsed.tabs), (el) => el.child(key("left", "← 이전 질문", `질문 탭을 앞으로(${parsed.tabs})`)).child(key("right", "다음 질문 →", `질문 탭을 뒤로(${parsed.tabs})`)))
+        .when(Boolean(hook), (el) => el.child(key("t", hook.all ? "t 모두 신뢰" : "t 신뢰", "훅을 신뢰하고 실행을 허용합니다(Codex 화면의 t)")))
         .child(key("enter", "Enter", soloWords("화면에서 강조된 선택지를 확정합니다(코디네이터가 질문 중일 때만)")))
         .child(key("esc", "Esc", soloWords("질문을 취소합니다(코디네이터가 질문 중일 때만)")))
         .child(this.button(t, "pp-term", "터미널 열기", (c) => { try { run("terminal.peek", { terminal: po }); } catch (e) { this.say(`터미널을 열지 못했습니다: ${cutHead(String(e?.message ?? e), 120)}`, true); } c.notify(); }, { tip: soloWords("이 코디네이터의 화면을 엽니다(키는 누르지 않습니다)") }))
@@ -7676,6 +7690,12 @@ export default class Inbox extends View {
   }
   // The account folder for a new session of `kind` in `cwd` (Claude: acctDirFor, Codex: codexDirFor, others: none).
   async kindDirFor(kind, cwd) { return kind === "claude" ? this.acctDirFor(cwd) : kind === "codex" ? this.codexDirFor(cwd) : null; }
+  // "" when a Codex terminal's screen is readable and is not the hook review, else why the start line must not go in yet (an unreadable screen is unknown, not clear).
+  async codexStartBlock(po) {
+    const text = await this.remoteRead(po);
+    if (!text) return "화면을 읽지 못했습니다";
+    return codexHookReview(text) ? "훅 승인 화면에서 기다립니다" : "";
+  }
   async claudeTerm(po) { try { return restartClaudeTerm(await hc(["get", po, "--json"])); } catch { return null; } } // {live, status, shell, keep, pid, cwd, turn} or null
   claudeRun(room, po, c) {
     const st = String(this.liveTerms().find((t) => t.address === po)?.status ?? "");
@@ -7798,6 +7818,9 @@ export default class Inbox extends View {
       if (!this.claudeSet(room, g, { n: 3 }, cx)) return;
     } else await this.sleepOn(cx, 800); // the new claude draws its input box
     if (!alive()) return;
+    const hold = kind === "codex" ? await this.codexStartBlock(po) : "";
+    if (!alive()) return;
+    if (hold) { fail(`새로 실행한 ${label}가 ${hold}. 터미널에서 답한 뒤 코디네이터 시작 줄을 직접 입력하세요`); return; }
     // 6. /PO is a user-only skill: it goes in as typed text (sendLine), like the PO 새로 시작.
     const mline = await this.medLine(kind);
     const fin = await this.sendLine(po, mline, alive, room, cx);
@@ -10967,8 +10990,11 @@ export default class Inbox extends View {
   chCliLoad(d, c) {
     c.spawn(async (cx) => {
       const run = async (args, ms) => { try { const r = await exec("node", [AGENT_CLI(), ...args], { timeout: ms }); return JSON.parse(String(r?.stdout ?? "").trim().split("\n").pop()); } catch { return null; } };
-      const [g, k] = await Promise.all([run(["get", "--channel", d.ch.id], 8000), this.cliKinds ? Promise.resolve(this.cliKinds) : run(["kinds"], 20000)]);
-      if (Array.isArray(k?.kinds)) this.cliKinds = k;
+      // The list is read again on every open (Codex rewrites ~/.codex/models_cache.json): the last list stays on screen until the new one arrives.
+      const seq = this.cliKindsSeq = (this.cliKindsSeq ?? 0) + 1; // an older read that ends late must not replace the list a newer one brought
+      const fresh = run(["kinds"], 20000).then((k) => { if (Array.isArray(k?.kinds) && seq > (this.cliKindsApplied ?? 0)) { this.cliKinds = k; this.cliKindsApplied = seq; } try { cx.notify(); } catch {} });
+      const g = await run(["get", "--channel", d.ch.id], 8000);
+      if (!this.cliKinds) await fresh;
       if (g?.ok === true && g.channel) {
         const own = g.channel.key === d.ch.id ? g.channel.own : {};
         d.cli = { coordinator: own.coordinator ?? null, worker: own.worker ?? null, reviewer: own.reviewer ?? null };
@@ -10991,7 +11017,7 @@ export default class Inbox extends View {
     const pick = (field, list, cur, name) => h_flex().gap(4).flex_wrap().items_center()
       .child(div().flex_none().w(fz(34)).text_size(fz(10.5)).text_color(t.dim).child(name))
       .child(chip(`${field}-def`, "기본", !cur, () => set({ [field]: "" })))
-      .children(list.slice(0, 8).map((v) => chip(`${field}-${v}`, field === "model" ? kind?.modelNames?.[v] ?? v : v, cur === v, () => set({ [field]: v }))));
+      .children(list.map((v) => chip(`${field}-${v}`, field === "model" ? kind?.modelNames?.[v] ?? v : v, cur === v, () => set({ [field]: v }))));
     const defName = role === "reviewer" && !def.program ? "구현자와 다른 도구" : AG_KIND_FULL[def.program] ?? def.program;
     return v_flex().gap(4)
       .child(h_flex().gap(4).flex_wrap().items_center()
@@ -11189,25 +11215,35 @@ export default class Inbox extends View {
     }
     // 3. claude is ready (not working, not on a question), then /PO (a user-only skill: typed text through sendLine).
     // A question on the way (folder trust, a first run's setup, an MCP approval) is shown on the channel as the question panel (medAsk); the wait goes on while it is open.
-    let ready = null, until = Date.now() + CLAUDE_READY_MS, askAt = 0;
+    // Codex's hook review ("N hooks need review") is not reported as blocked: its screen is read, and it is shown as the same question panel (never trusted by the flow).
+    let ready = null, until = Date.now() + CLAUDE_READY_MS, askAt = 0, idleAt = 0, hookAsk = false;
     try {
       while (!ready && Date.now() < until) {
         const x = await this.claudeTerm(po);
-        if (x?.live && x.pid && x.status === "blocked") {
-          if (this.medAsk?.po !== po) { this.medAsk = { ch: ch.id, po }; this.prompt = null; this.diag(`mediator start: ${po} asks a question, shown on the channel`); this.softNotify(cx, "prompt"); }
+        const up = Boolean(x?.live && x.pid);
+        const screen = up && kind === "codex" && x.status !== "blocked" ? await this.remoteRead(po) : "";
+        const hook = screen ? codexHookReview(screen) : null;
+        hookAsk = Boolean(hook);
+        const unknown = up && kind === "codex" && x.status !== "blocked" && !screen; // an unreadable Codex screen may be the review: never counted as ready
+        idleAt = up && x.status !== "working" && x.status !== "blocked" && !hook && !unknown ? idleAt || Date.now() : 0;
+        if (up && (x.status === "blocked" || hook)) {
+          if (this.medAsk?.po !== po) { this.medAsk = { ch: ch.id, po, hook: false }; this.prompt = null; this.diag(`mediator start: ${po} asks a question, shown on the channel`); this.softNotify(cx, "prompt"); }
+          this.medAsk.hook = Boolean(hook);
           askAt ||= Date.now();
           until = Math.max(until, askAt + MED_ASK_MS);
-        } else if (x?.live && x.pid && x.status !== "working") ready = x;
+        } else if (idleAt && (kind !== "codex" || Date.now() - idleAt >= MED_DRAW_MS)) ready = x; // a Codex screen is read twice before it counts as ready: the review may draw after the process is up
         if (!ready) await this.sleepOn(cx, CLAUDE_POLL_MS);
       }
     } finally { if (this.medAsk?.po === po) { this.medAsk = null; this.softNotify(cx, "prompt"); } }
     if (!ready) {
       const last = await this.claudeTerm(po);
-      return last?.status === "blocked" ? `${label}의 질문에 답이 없어 멈췄습니다. 채널의 선택지나 터미널에서 답한 뒤 다시 누르세요` : `${label}가 준비되지 않았습니다. 터미널을 확인한 뒤 다시 누르세요`;
+      return last?.status === "blocked" || hookAsk ? `${label}의 질문에 답이 없어 멈췄습니다. 채널의 선택지나 터미널에서 답한 뒤 다시 누르세요` : `${label}가 준비되지 않았습니다. 터미널을 확인한 뒤 다시 누르세요`;
     }
-    await this.sleepOn(cx, 800); // the new claude draws its input box
+    await this.sleepOn(cx, MED_DRAW_MS); // the new claude draws its input box
     await this.medTabName(po, cwd);
     const mline = await this.medLine(kind);
+    const hold = kind === "codex" ? await this.codexStartBlock(po) : ""; // the screen right before the line goes in
+    if (hold) return `${label}가 ${hold}. 터미널을 확인해 답한 뒤 다시 누르세요`;
     const fin = await this.sendLine(po, mline, () => true, "", cx);
     if (!fin.ok) return `시작 줄을 보내지 못했습니다(${fin.why}). 터미널에서 시작 줄을 입력한 뒤 다시 누르세요`;
     // 4. Bind: channels.json gets the po (the helper refuses an id another channel took); the channel then shows the room.

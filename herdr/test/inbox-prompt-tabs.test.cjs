@@ -205,7 +205,7 @@ test("#92 pressPrompt: 화면을 한 번도 못 본 상태(읽기 실패·빈 �
   for (const shown of [{ po: "t9", at: 0, text: "", failed: true }, { po: "t9", at: 0, text: "", failed: false }]) {
     const calls = [];
     const say = [];
-    const m = runMethod(mainSrc(), "  pressPrompt(po, key, c) {", "  promptPanel(t, v, cx) {", {
+    const m = runMethod(mainSrc(), "  pressPrompt(po, key, c, seen) {", "  promptPanel(t, v, cx) {", {
       hc: (a) => { calls.push(a); return { code: 0, stdout: "" }; }, promptSig: I.promptSig, PROMPT_LINES: 40,
     });
     const self = { prompt: shown, isBlocked: () => true, say: (t, bad) => say.push({ t, bad }) };
