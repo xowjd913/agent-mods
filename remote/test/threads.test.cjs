@@ -279,7 +279,7 @@ test("#485 the phone channel header has no leader chip strip; the 스레드 butt
   const css = fs.readFileSync(path.join(__dirname, "../pwa/style.css"), "utf8");
   assert.doesNotMatch(css, /\.lchip|\.strip\b/); // the chip strip's styles are gone
   assert.match(app, /threadsSummary\(tdata, 3, \(n\) => statusOf\(n\) === "working"\)/);
-  assert.match(app, /if \(!tdata\) tsum\.unread = /); // before the list comes: the leaders' own unread
+  assert.doesNotMatch(app, /if \(!tdata\) tsum\.unread = /); // #498 no phone-side unread before the list comes (it flashed a number the list removed)
   // #488 the summary is condensed into the header icon: unread (or open) badge, a green dot and the names in its label while someone works
   assert.match(app, /sum\?\.unread \? h\("span", "hbadge", String\(sum\.unread\)\) : sum\?\.open \? h\("span", "hbadge n", String\(sum\.open\)\)/);
   assert.match(app, /const hav = who \? h\("span", "hav", \.\.\.sum\.working\.map\(\(n\) => avatar\(n, "xs"\)\)/);
@@ -387,4 +387,20 @@ test("#492 PR review: the bridge's backlog keeps only the newest sub thread file
   const older = bridge.olderOf(d, { agent: "sub-b0" });
   assert.ok(older.ok && older.list.some((r) => r.rec.kind === "sub"), "an older sub thread's file is still served on request");
   assert.match(APP, /if \(!L\.subs\?\.length && !OLDER\.has\(`\$\{A\.r\}\|ag:\$\{name\}`\) && A\.linked && A\.desk\) queueMicrotask\(\(\) => loadOlder\(A, `ag:\$\{name\}`, \{ agent: name \}\)\)/);
+});
+
+test("#498 the header badge and the channel list button count the last list of the channel; reading, reconnect, desk restart and a failed request clear it", async () => {
+  const { threadsSummary, threadsKnown } = await chat_();
+  assert.equal(threadsSummary(threadsKnown(null, null)).unread, 0, "no list known: no number");
+  assert.equal(threadsSummary(threadsKnown(null, { open: [{ lead: "x", status: "work", unread: 2 }] })).unread, 2, "the last list holds the real number");
+  const src = fs.readFileSync(path.join(__dirname, "../pwa/app.js"), "utf8"), body = (name) => { const i = src.indexOf(name); return src.slice(i, src.indexOf("\n}\n", i)); };
+  const fn = body("function chanThreadSum");
+  assert.ok(fn.includes("threadsKnown(") && fn.includes("thLast.get(") && !fn.includes("unreadLeader"), "the badge reads the cache, with no phone-side unread fallback");
+  assert.match(src, /const chanSum = .*threadsSummary\(.*thLast\.get\(/, "the channel list button uses the same cache");
+  assert.match(src, /chans\.map\(\(c\) => threadsBtn\(c\.id, `# \$\{c\.name\}`, chanSum\(D, c\)\)\)/);
+  assert.match(body("function markSeen"), /thLastRead\(/, "reading a worker clears its unread in the cache");
+  assert.match(body("function thLastRead"), /r\.unread = 0/);
+  assert.match(src, /me\.onopen = \(\) => \{[^}]*thLastDrop\(d\.r\)/, "reconnect clears the cache");
+  assert.match(body("function onPresence"), /thLastDrop\(d\.r\)/, "desk restart clears it");
+  assert.match(src, /thLast\.delete\(thLastKey\(d\.r, id\)\)/, "a failed request clears it");
 });

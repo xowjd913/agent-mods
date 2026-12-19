@@ -5,12 +5,12 @@ import { pairSays, answerInline, choicePressed, reactModel, workLabel, stepLine,
   hiddenLeads, mentionPills, chatPills, pillRepo, pillRepos, PILL_BOT, cleanScreen, tidyScreen, screenKinds, cleanPrompt, optionText, imgNameOf, imgPart, enterable, ENTER_TTL_MS,
   leaderAlert, TWRITE_MAX, TWRITE_KEYBAR, twriteLen, twriteMsg, cleanTwriteAck,
   isTab, shortcuts, firstUnread, ACT_FILTERS, activityRows, mentionRows, searchHits, hitParts, cleanSearch, mergeHits, stripPoCtx, unwrapTags, ATTACH_RE, stripAttach, mineSame, answerParse, relayLine, ownAnswerIn, relayDupIn, foldWs, poRootId, poThreads, workerCard, poChoices, poCardText, reportCardText, linkRefsMd,
-  threadDoneShown, threadFolds, threadsBtnText, threadsSummary, swReloadNeeded, pastChannels, leaderSplit, flatLeaders, THREAD_DONE_MAX, prChipRefs, prChipLabel, prPart, prStateLabel, mergeLabel, prChecksText, diffRows, canMerge, mergeAsk, cleanThreads, cleanHide, lineHome, threadSearch,
+  threadDoneShown, threadFolds, threadsBtnText, threadsSummary, threadsKnown, swReloadNeeded, pastChannels, leaderSplit, flatLeaders, THREAD_DONE_MAX, prChipRefs, prChipLabel, prPart, prStateLabel, mergeLabel, prChecksText, diffRows, canMerge, mergeAsk, cleanThreads, cleanHide, lineHome, threadSearch,
   SUB_REC_KINDS, subBubbles, isSubThread, subThreadInfo, reportRx, SUB_RX_TIP, KIND_FULL, kindBadge, kindCounts, chanSubtitle, workingNow, workerCounts, ROLE_LABEL, REVIEWER_AUTO, PERM_LABEL, roleSummary, LOGIN_RUNNING, acctState, cleanAgentUsage } from "./chat.js";
 import { initSched } from "./sched.js";
 
 // The build the phone runs: the same name as sw.js CACHE (a test keeps them equal), shown in the desktop sheet.
-const APP_VERSION = "herdr-remote-v88";
+const APP_VERSION = "herdr-remote-v89";
 
 // ---- small helpers ----------------------------------------------------------------------------------------------------------
 const $ = (id) => document.getElementById(id);
@@ -337,6 +337,7 @@ const seenPosted = new Map();
 function markSeen(key) {
   const at = Date.now();
   A.seen[key] = at; save(dk(A, "seen"), A.seen); swRead(A);
+  if (key.startsWith("ag:")) thLastRead(key.slice(3));
   const pk = `${A.r}|${key}`;
   if (A.linked && A.desk && at - (seenPosted.get(pk) ?? 0) > 5000) { seenPosted.set(pk, at); post(A, { t: "seen", k: key, at }).catch(() => {}); }
 }
@@ -1432,7 +1433,7 @@ function leadersView(D) {
   const { chans, loose } = pastChannels(past, D.channels);
   const ls = flatLeaders({ now, past: loose });
   box.append(h("div", "sec", `워커 ${ls.length}명`), h("div", "list", ...ls.map((x) => { const r = leaderRow(x.L); if (x.past) r.classList.add("past"); return r; })));
-  if (chans.length) box.append(h("div", "sec", "스레드 목록"), h("div", "list", ...chans.map((c) => threadsBtn(c.id, `# ${c.name}`))));
+  if (chans.length) box.append(h("div", "sec", "스레드 목록"), h("div", "list", ...chans.map((c) => threadsBtn(c.id, `# ${c.name}`, chanSum(D, c)))));
   return box;
 }
 // 활동 tab: the leaders' reports and the 코디네이터's lines, newest first, under filter chips.
@@ -1637,6 +1638,11 @@ function leaderRow(L) {
 const TH_ICON = { err: "⚠️", decision: "🙋", verify: "🙋", ask: "🙋", work: "🔄", eyes: "👀", done: "✓", "": "✓" };
 let thr = null, thDone = null, thIdle = null, thMore = false; // thr: {r, id, st: "wait" | "ok" | "fail", data, msg, at, busy, q}
 const THR_STALE_MS = 15000;
+const thLast = new Map(); // #498 the last list per desktop + channel: the header badge keeps it while a fresh one is on its way
+const thLastKey = (r, id) => `${r}:${id}`;
+const thLastDrop = (r) => { for (const k of [...thLast.keys()]) if (k.startsWith(`${r}:`)) thLast.delete(k); };
+function thLastRead(name) { for (const data of [...thLast.values(), thr?.data]) for (const r of [...(data?.open ?? []), ...(data?.idle ?? []), ...(data?.done ?? [])]) if (r.unread && (r.lead === name || r.workers?.includes(name))) r.unread = 0; }
+const chanSum = (D, c) => threadsSummary(threadsKnown(null, thLast.get(thLastKey(A.r, c.id))), 3, (n) => statusOf(n) === "working");
 function deskThreads(id, lines) { // lines: how many hub lines the channel view has now (a change asks again, #404)
   const d = A;
   if (!thr || thr.r !== d.r || thr.id !== id) { thr = { r: d.r, id, st: "wait", data: null, msg: "", at: 0, busy: false, q: "" }; thDone = null; thIdle = null; thMore = false; }
@@ -1646,8 +1652,8 @@ function deskThreads(id, lines) { // lines: how many hub lines the channel view 
     cur.busy = true; cur.at = Date.now(); cur.lines = lines;
     const rid = randomId(6);
     request(d, { t: "threads", id: rid, ch: id }, "threads", rid, 20000).then((m) => {
-      if (m.ok) { cur.st = "ok"; cur.data = cleanThreads(m); cur.hide = cleanHide(m); } else if (!cur.data) { cur.st = "fail"; cur.msg = typeof m.msg === "string" ? m.msg.slice(0, 80) : ""; }
-    }, () => { if (!cur.data) { cur.st = "fail"; cur.msg = "응답이 없습니다. 데스크톱의 원격 연결(브리지)을 새 버전으로 다시 켜 주세요"; } }).finally(() => {
+      if (m.ok) { cur.st = "ok"; cur.data = cleanThreads(m); cur.hide = cleanHide(m); thLast.set(thLastKey(d.r, id), cur.data); } else { thLast.delete(thLastKey(d.r, id)); if (!cur.data) { cur.st = "fail"; cur.msg = typeof m.msg === "string" ? m.msg.slice(0, 80) : ""; } }
+    }, () => { thLast.delete(thLastKey(d.r, id)); if (!cur.data) { cur.st = "fail"; cur.msg = "응답이 없습니다. 데스크톱의 원격 연결(브리지)을 새 버전으로 다시 켜 주세요"; } }).finally(() => {
       cur.busy = false; cur.at = Date.now();
       if (thr === cur && A === d && S.view.type === "threads" && S.view.id === id) { const res = $("main").querySelector(".thl"); if (res) fillThreads(res, derive(), id); }
       else if (thr === cur && A === d && (S.view.type === "chan" || S.view.type === "lead")) render(); // #404 the channel and the worker's thread draw again with the thread lines moved
@@ -1673,10 +1679,8 @@ function threadsBtn(id, text, sum) {
 }
 function chanThreadSum(D, id) {
   const c = D.channels.get(id); if (!c) return null;
-  const tdata = deskThreads(id, (D.hubs.get(c.hub) ?? []).length).data;
-  const tsum = threadsSummary(tdata, 3, (n) => statusOf(n) === "working");
-  if (!tdata) tsum.unread = [...c.leaders].reduce((n, name) => n + (D.leaders.get(name) ? unreadLeader(D.leaders.get(name)) : 0), 0); // the list has not come yet: the leaders' own unread, as the chips showed
-  return tsum;
+  const tdata = threadsKnown(deskThreads(id, (D.hubs.get(c.hub) ?? []).length).data, thLast.get(thLastKey(A.r, id)));
+  return threadsSummary(tdata, 3, (n) => statusOf(n) === "working");
 }
 function headActs(D, v) {
   if (v.type === "chan") { const c = D.channels.get(v.id), tsum = c ? chanThreadSum(D, v.id) : null; return c ? [threadsBtn(v.id, threadsBtnText(tsum.open), tsum), termBtn({ hub: c.hub }, "코디네이터 터미널")] : []; }
@@ -2838,6 +2842,7 @@ const plain = (d, o) => { if (d.ws?.readyState === 1) d.ws.send(JSON.stringify(o
 function onPresence(d, c) {
   const was = d.desk;
   d.desk = Boolean(c.desk);
+  if (was !== d.desk) thLastDrop(d.r);
   if (!d.desk) d.live = null; // nothing is known to be working while the desk is away
   d.seenDesk = !("seen" in c) ? undefined : typeof c.seen === "number" ? c.seen : null;
   d.why = c.why === "stop" || c.why === "lost" || c.why === "moved" ? c.why : null;
@@ -2852,7 +2857,7 @@ async function start(d) {
   const down = (sock) => {
     if (d.ws !== sock) return;
     d.ws = null; clearInterval(beat); clearTimeout(probe);
-    d.linked = false; d.desk = false; touch(d);
+    d.linked = false; d.desk = false; thLastDrop(d.r); touch(d);
     try { sock.close(); } catch {}
     if (!d.closed) setTimeout(connect, Math.min(15000, 1000 * 2 ** Math.min(d.tries++, 4)));
   };
@@ -2861,7 +2866,7 @@ async function start(d) {
     const me = (d.ws = new WebSocket(`${location.protocol === "https:" ? "wss" : "ws"}://${location.host}/ws/${d.r}?role=phone`));
     me.onopen = () => {
       if (d.ws !== me) return;
-      d.tries = 0; lastIn = Date.now(); d.linked = true; touch(d); ping(me); resubscribe(d);
+      d.tries = 0; lastIn = Date.now(); thLastDrop(d.r); d.linked = true; touch(d); ping(me); resubscribe(d);
       clearInterval(beat);
       let lastTick = Date.now();
       beat = setInterval(() => {
@@ -2901,7 +2906,7 @@ async function start(d) {
   // for good: the desktop was removed (or everything is being cleared)
   d.stop = () => {
     d.closed = true; clearInterval(beat); clearTimeout(probe);
-    const s = d.ws; d.ws = null; d.linked = false; d.desk = false;
+    const s = d.ws; d.ws = null; d.linked = false; d.desk = false; thLastDrop(d.r);
     try { s?.close(); } catch {}
   };
   try { d.ch = new Channel(await importKey(d.p.k), "phone"); }
