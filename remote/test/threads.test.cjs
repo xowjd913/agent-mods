@@ -279,7 +279,7 @@ test("#485 the phone channel header has no leader chip strip; the 스레드 butt
   const css = fs.readFileSync(path.join(__dirname, "../pwa/style.css"), "utf8");
   assert.doesNotMatch(css, /\.lchip|\.strip\b/); // the chip strip's styles are gone
   assert.match(app, /threadsSummary\(tdata, 3, \(n\) => statusOf\(n\) === "working"\)/);
-  assert.match(app, /if \(!tdata\) tsum\.unread = /); // before the list comes: the leaders' own unread
+  assert.doesNotMatch(app, /if \(!tdata\) tsum\.unread = /); // #498 no phone-side unread before the list comes (it flashed a number the list removed)
   // #488 the summary is condensed into the header icon: unread (or open) badge, a green dot and the names in its label while someone works
   assert.match(app, /sum\?\.unread \? h\("span", "hbadge", String\(sum\.unread\)\) : sum\?\.open \? h\("span", "hbadge n", String\(sum\.open\)\)/);
   assert.match(app, /const hav = who \? h\("span", "hav", \.\.\.sum\.working\.map\(\(n\) => avatar\(n, "xs"\)\)/);
@@ -387,4 +387,19 @@ test("#492 PR review: the bridge's backlog keeps only the newest sub thread file
   const older = bridge.olderOf(d, { agent: "sub-b0" });
   assert.ok(older.ok && older.list.some((r) => r.rec.kind === "sub"), "an older sub thread's file is still served on request");
   assert.match(APP, /if \(!L\.subs\?\.length && !OLDER\.has\(`\$\{A\.r\}\|ag:\$\{name\}`\) && A\.linked && A\.desk\) queueMicrotask\(\(\) => loadOlder\(A, `ag:\$\{name\}`, \{ agent: name \}\)\)/);
+});
+
+test("#498 switching channels never shows an unread count the thread list does not have: the last list of the channel, else no count", async () => {
+  const { threadsSummary, threadsKnown } = await chat_();
+  const lists = { a: { open: [{ lead: "x", status: "work", unread: 2 }], idle: [], done: [] }, b: { open: [], idle: [], done: [] } };
+  const last = new Map();
+  const badge = (id, fresh) => { if (fresh) last.set(id, fresh); return threadsSummary(threadsKnown(fresh, last.get(id))).unread; };
+  assert.equal(badge("a", null), 0, "first visit, no list yet: no number");
+  assert.equal(badge("a", lists.a), 2, "the list came: the real unread shows");
+  assert.equal(badge("b", null), 0, "another channel, list not yet there: no number");
+  assert.equal(badge("b", lists.b), 0);
+  assert.equal(badge("a", null), 2, "back to the first: its last list holds the number until a fresh one comes");
+  assert.equal(badge("b", null), 0, "back to the second: still no number");
+  const src = fs.readFileSync(path.join(__dirname, "../pwa/app.js"), "utf8"), i = src.indexOf("function chanThreadSum"), fn = src.slice(i, src.indexOf("\n}\n", i));
+  assert.ok(fn.includes("threadsKnown(") && !fn.includes("unreadLeader"), "the badge has no phone-side unread fallback");
 });

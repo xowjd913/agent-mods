@@ -855,6 +855,8 @@ export const threadsSummary = (data, max = 3, working = null) => {
   const unread = [...open, ...(data?.idle ?? []), ...(data?.done ?? [])].reduce((n, r) => n + (Number(r.unread) || 0), 0);
   return { open: open.length, working: workers.slice(0, max), more: Math.max(0, workers.length - max), unread };
 };
+// #498 the list the header badge counts: the fresh one, else the last one received for the channel, else none (never a count the list does not have).
+export const threadsKnown = (fresh, last) => fresh ?? last ?? null;
 export const threadsBtnText = (open) => `🧵 스레드${open > 0 ? ` ${open}` : ""}`;
 // The desk's split (#219): leaders that wait on the person or are live (`live(L)`) stay first; the others with a last line are finished, newest
 // first, at most PAST_MAX. #466: no fold for them any more: flatLeaders lists the finished ones (past: true) right after the live ones.
