@@ -359,6 +359,9 @@ test("#492 phone thread list: three running reviewers are 진행 중, a finished
   assert.deepEqual(subThreadInfo(recs, "sub-r4"), { title: "훅 순서", role: "조사", running: false });
   const run = fs.readFileSync(path.join(d, "sub-r1.jsonl"), "utf8").trim().split("\n").map((l) => bridge.toRecord({ agent: "sub-r1" }, l)).filter(Boolean).map((x) => ({ ...x.rec, at: Date.parse(x.rec.ts) }));
   assert.equal(subThreadInfo(run, "sub-r1").running, true);
+  assert.equal(subThreadInfo(run, "sub-r1", null, Date.now() + 2 * 60 * MIN).running, false, "review: a lost stop is no longer running after an hour, like the desk");
+  assert.deepEqual(subThreadInfo(run, "sub-r1", c.open.find((x) => x.lead === "sub-r1")), { title: "문서 현행성", role: "리뷰어", running: true }, "the desk's row wins");
+  assert.equal(subThreadInfo(run, "sub-r1", { task: "x", sub: { role: "리뷰어", state: "stale" } }).running, false);
 }));
 
 test("#492 phone app: a sub thread opens in the lead view with its bubbles, its title and role in the header, no composer and no terminal button", () => {

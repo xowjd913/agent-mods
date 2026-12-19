@@ -158,9 +158,8 @@ function record(dir, payload, w, rec, { now = Date.now(), spawnFill = startFill,
   } catch { return []; }
 }
 
-// #492 a coordinator's own subagent that no worker's issue names: a thread of its own, <inbox dir>/sub-<agent id>.jsonl. Its first line (and one more at the stop)
-// is {kind:"subt", ref, po: the hub, terminal: the coordinator's, state: "running"|"done", type, desc?}; the ask, answer and reactions are the same `sub` lines
-// as a worker's (the coordinator asks). No report line: it never becomes a card, unread or a push.
+// #492 a coordinator's own subagent that no worker's issue names: a thread of its own, <inbox dir>/sub-<agent id>.jsonl ({kind:"subt"} head lines, then the
+// same `sub` lines as a worker's; docs/inbox-contract.md). No report line: never a card, unread or a push.
 const SUBT_NAME = /^sub-[A-Za-z0-9][A-Za-z0-9._-]{0,59}$/;
 const subThreadName = (id) => { const n = `sub-${String(id ?? "")}`; return SUBT_NAME.test(n) ? n : ""; };
 const isSubThread = (name) => SUBT_NAME.test(String(name ?? ""));
@@ -178,6 +177,18 @@ function threadRecord(dir, payload, hub, rec, { now = Date.now(), terminal = "",
   } catch { return []; }
 }
 
+// A start whose task name came too late to name a worker (#474) went to its own thread: at the stop that thread is closed as moved (it is read as no thread)
+// and the ask and answer go to the worker. -> the lines written to the worker.
+function moveThread(dir, payload, hub, rec, w, { now = Date.now() } = {}) {
+  try {
+    const name = subThreadName(payload?.agent_id);
+    if (!name || !w?.name || !SAFE.test(w.name)) return [];
+    append(path.join(dir, `${name}.jsonl`), [{ v: 1, ts: tsOf(now), leader: name, po: String(hub), kind: "subt", ref: String(payload.agent_id), state: "done", moved: w.name }]);
+    const start = record(dir, { ...payload, hook_event_name: "SubagentStart" }, w, rec, { now: rec.started || now, hub: true, spawnFill: null });
+    return [...start, ...record(dir, payload, w, rec, { now, hub: true })];
+  } catch { return []; }
+}
+
 // The reader side: one sub thread file as a leader summary (inbox.cjs collect) with `subt` = {ref, hub, state, started, ended, title, role, type}, or null.
 // A running one older than SUBT_STALE_MS at `now` reads as "stale".
 function threadOf(text, name, now = Date.now()) {
@@ -191,6 +202,7 @@ function threadOf(text, name, now = Date.now()) {
     if (o?.kind !== "subt" || !Number.isFinite(ms)) continue;
     if (!head) { head = { ref: String(o.ref ?? ""), hub: String(o.po ?? ""), terminal: String(o.terminal ?? ""), type: clean(o.type, 60), desc: clean(o.desc, ASK_HEAD_MAX) }; started = ms; }
     if (o.state === "done") ended = ended || ms;
+    if (o.moved) return null;
     if (!head.desc && o.desc) head.desc = clean(o.desc, ASK_HEAD_MAX);
   }
   if (!head || !head.hub) return null;
@@ -567,7 +579,7 @@ const TRANSCRIPT_TAIL = 2 << 20;
 const mergedIn = (file) => { const t = readPart(file, true, TRANSCRIPT_TAIL); return /\bpr\s+merge\b/.test(t) ? mergedPrs(t.slice(t.indexOf("\n") + 1)) : []; };
 
 module.exports = { TEXT_MAX, SUB_KEEP, EMOJIS, COORD, REVIEWER, NOTE_MAX, roleName, prefixRole, taskLabel, askView, isAck, hasFindings, subTranscript, promptIn, linesFor, record, fillOnce, parseSubs, reportRx, latestReport,
-  openEyes, noteLine, heard, recordHub, ackLines, celebrate, mergeTargets, mergeSaid, mergedPrs, mergedIn, issueRef, findWorker, append, SUBT_STALE_MS, subThreadName, isSubThread, threadRecord, threadOf };
+  openEyes, noteLine, heard, recordHub, ackLines, celebrate, mergeTargets, mergeSaid, mergedPrs, mergedIn, issueRef, findWorker, append, SUBT_STALE_MS, subThreadName, isSubThread, threadRecord, moveThread, threadOf };
 
 if (require.main === module && process.argv[2] === "--fill") {
   try { fillWorker(process.argv[3], process.argv[4], JSON.parse(process.argv[5])); } catch { process.exit(0); }

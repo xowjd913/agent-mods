@@ -78,6 +78,21 @@ test("#492 hook: 지적 없음 -> 👍, a non-review role -> ✅; one mapped to 
   assert.equal(S.parseSubs(fs.readFileSync(path.join(d, "dev-474-x.jsonl"), "utf8"), "dev-474-x").length, 1);
 });
 
+test("#492 review: a task name that came after the start (no worker then) moves the ask and answer to the worker it names at the stop; the own thread is gone", () => asCoordinator(() => {
+  const { d, agent, run } = rig();
+  fs.writeFileSync(path.join(d, "dev-474-x.jsonl"), JSON.stringify({ v: 1, ts: new Date(T0).toISOString(), leader: "dev-474-x", terminal: "t3", po: "app", kind: "start", title: "[dev-474-x] 시작", body: "", link: "" }) + "\n");
+  fs.writeFileSync(path.join(d, "sess", "subagents", "agent-a7.jsonl"), JSON.stringify({ type: "user", message: { role: "user", content: "Review PR #480." } }) + "\n");
+  run("SubagentStart", "a7", T0); // no meta file yet: no task name, no worker
+  assert.ok(fs.existsSync(path.join(d, "sub-a7.jsonl")), "while it runs it is a thread of its own");
+  agent("a7", "리뷰: #474 PR #480", "Review PR #480.");
+  run("SubagentStop", "a7", T0 + MIN, { last_assistant_message: "지적 1건: 테스트 누락" });
+  const subs = S.parseSubs(fs.readFileSync(path.join(d, "dev-474-x.jsonl"), "utf8"), "dev-474-x");
+  assert.deepEqual(subs.map((x) => [x.from, x.to]), [["코디네이터", "리뷰어"], ["리뷰어", "코디네이터"]]);
+  assert.deepEqual([subs[0].title, subs[0].rx], ["#474 PR #480", [{ emoji: "🔧", by: "리뷰어" }]]);
+  assert.equal(S.threadOf(fs.readFileSync(path.join(d, "sub-a7.jsonl"), "utf8"), "sub-a7", T0 + 2 * MIN), null, "no duplicate thread");
+  assert.deepEqual(I.collect(d).subThreads, []);
+}));
+
 test("#492 the thread outlives the subagent row (pruned 3 minutes after the stop): collect still reads it, titled, with its role and state", () => asCoordinator(() => {
   const { d, agent, run } = rig();
   agent("a5", "리뷰: 문서", "Review docs.");

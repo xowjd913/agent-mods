@@ -889,9 +889,11 @@ export function askView(text, desc) {
 // #492 a coordinator's own subagent thread ("sub-<agent id>", the desk's subchat.cjs threadOf): its task name, its role and whether it still works
 // (the 👀 on the coordinator's ask), from its bubbles.
 export const isSubThread = (name) => /^sub-[A-Za-z0-9][A-Za-z0-9._-]{0,59}$/.test(String(name ?? ""));
-export function subThreadInfo(recs, name = "") {
+// `row` = its row of the desk's thread list when the phone has it (the desk's state wins); a start an hour old with no stop is no longer running (SUBT_STALE_MS).
+export function subThreadInfo(recs, name = "", row = null, now = Date.now()) {
   const ask = subBubbles(recs, name).find((b) => b.from === "코디네이터" && b.type !== "hc" && b.type !== "note");
-  return { title: ask?.title || "서브에이전트", role: ask?.to || "서브에이전트", running: Boolean(ask?.rx?.some((r) => r.emoji === "👀")) };
+  const running = row?.sub ? row.sub.state === "running" : Boolean(ask?.rx?.some((r) => r.emoji === "👀")) && now - (ask?.at ?? 0) <= 60 * 60000;
+  return { title: row?.task || ask?.title || "서브에이전트", role: row?.sub?.role || ask?.to || "서브에이전트", running };
 }
 export function subBubbles(recs, worker = "") {
   const subs = [], fills = new Map(), rxs = [];

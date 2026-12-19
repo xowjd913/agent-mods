@@ -206,6 +206,10 @@ function subChat(env, id, payload, rec, I, get, now, S = require("./subchat.cjs"
     if (!hub) return null;
     const stop = payload?.hook_event_name === "SubagentStop";
     const w = stop && rec.worker ? rec.worker : S.findWorker(I.inboxDir(), hub, rec.desc, { ref: stop ? String(payload.agent_id ?? "") : "", isAgent: I.isAgentName, live });
+    if (stop && w && S.isSubThread(w.name) && rec.desc) { // #492 its task name came after the start: a worker it names now takes it over
+      const late = S.findWorker(I.inboxDir(), hub, rec.desc, { isAgent: I.isAgentName, live });
+      if (late) return S.moveThread(I.inboxDir(), payload, hub, rec, late, { now });
+    }
     const own = !w || S.isSubThread(w.name); // #492 no worker's issue: the subagent's own thread in the channel
     if (own && stop && !rec.worker) return null; // its start went nowhere (before the hook was installed)
     const to = own ? { name: S.subThreadName(payload.agent_id), terminal: t.address || id } : w;

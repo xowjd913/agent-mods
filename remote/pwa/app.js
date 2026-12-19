@@ -1181,7 +1181,7 @@ function header(D, acts = true) {
     t.textContent = sched.title(v);
     sub.append(sched.sub(v));
   } else if (isSubThread(v.name)) { // #492
-    const x = subThreadInfo(D.subt?.get(v.name)?.subs, v.name);
+    const x = subThreadInfo(D.subt?.get(v.name)?.subs, v.name, thr?.data ? [...thr.data.open, ...thr.data.idle, ...thr.data.done].find((r) => r.lead === v.name) : null);
     t.textContent = x.title;
     sub.append(`${x.role} · 코디네이터의 서브에이전트 · ${x.running ? "작업 중" : "끝남"}`);
   } else {
