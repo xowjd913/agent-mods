@@ -21,6 +21,9 @@ export function pairSays(hub) {
   }
   return { ans, hcFrom };
 }
+// #496 an answer draws right under the line it answers only when none of the person's later lines came before it; else at its own time, in the desk's order.
+// later: the person's own channel lines (hub records and this phone's pending sends), each {at}.
+export const answerInline = (line, say, later) => !later.some((x) => x !== line && x.at > line.at && x.at < say.at);
 
 // ---- #324 the 코디네이터 bubble threads (the desk's #322) ---------------------------------------------------------------------------------
 // A reply in a 코디네이터 bubble's thread reaches the hub with the desk's English context line (inbox.cjs poReplyLine) in front of the person's words:

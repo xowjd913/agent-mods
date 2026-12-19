@@ -1563,3 +1563,19 @@ test("session labels: asked again after the ttl, a failed ask keeps the old labe
   await bridge.readSessionLabels(Object.fromEntries(["a1", "a2", "a3", "a4", "a5", "a6"].map((n) => [n, "idle"])), many, { run, perCall: 4, keep: 3 });
   assert.equal(many.size, 3);
 });
+
+test("#496 pwa: a question typed while the 코디네이터 still works draws before the answer, in the desk's order (also after a reload)", async () => {
+  const { pairSays, answerInline } = await import(pathToFileURL(path.join(__dirname, "../pwa/chat.js")).href);
+  const r = (kind, pid, ts, body) => ({ kind, pid, at: Date.parse(ts), body });
+  const pick = r("me", "fe329d00", "2026-12-19T02:37:57.849Z", "1안 선택"), q = r("me", "fe329d00", "2026-12-19T02:38:07.503Z", "근데\n뭘삭제한다는거야?");
+  const ans = r("say", "fe329d00", "2026-12-19T02:38:15.182Z", "지우려던 것은 …");
+  const hub = [pick, q, ans];
+  const paired = pairSays(hub).ans.get(ans);
+  assert.equal(paired, pick, "#259 still pairs it with the turn's first line");
+  assert.equal(answerInline(paired, ans, [pick, q]), false, "a later line came first: the answer is drawn at its own time");
+  assert.equal(answerInline(paired, ans, [pick, { at: Date.parse("2026-12-19T02:38:06.742Z"), text: "근데\n뭘삭제한다는거야?" }]), false, "the phone's pending send counts too");
+  assert.equal(answerInline(q, ans, [pick, q]), true);
+  const app = fs.readFileSync(path.join(__dirname, "../pwa/app.js"), "utf8");
+  assert.match(app, /const own = \[\.\.\.hub\.filter\(\(x\) => x\.kind === "me" && !x\.hc && !relayDup\(x\) && !lineHome\(hide, x\) && !D\.pthOf\.has\(x\)\), \.\.\.pending\];/, "only the lines the channel draws");
+  assert.match(app, /rep = all\.filter\(\(s\) => answerInline\(r, s, own\)\);\n\s*for \(const s of all\) if \(!rep\.includes\(s\)\) items\.push\(sayItem\(s\)\);/);
+});
