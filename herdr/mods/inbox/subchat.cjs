@@ -158,6 +158,51 @@ function record(dir, payload, w, rec, { now = Date.now(), spawnFill = startFill,
   } catch { return []; }
 }
 
+// #492 a coordinator's own subagent that no worker's issue names: a thread of its own, <inbox dir>/sub-<agent id>.jsonl. Its first line (and one more at the stop)
+// is {kind:"subt", ref, po: the hub, terminal: the coordinator's, state: "running"|"done", type, desc?}; the ask, answer and reactions are the same `sub` lines
+// as a worker's (the coordinator asks). No report line: it never becomes a card, unread or a push.
+const SUBT_NAME = /^sub-[A-Za-z0-9][A-Za-z0-9._-]{0,59}$/;
+const subThreadName = (id) => { const n = `sub-${String(id ?? "")}`; return SUBT_NAME.test(n) ? n : ""; };
+const isSubThread = (name) => SUBT_NAME.test(String(name ?? ""));
+const SUBT_STALE_MS = 60 * 60000; // like subagents.cjs RUNNING_TTL_MS: a start nobody stopped for an hour (a crash, a lost SubagentStop) is no longer running
+
+function threadRecord(dir, payload, hub, rec, { now = Date.now(), terminal = "", spawnFill = startFill } = {}) {
+  try {
+    const ev = payload?.hook_event_name, name = subThreadName(payload?.agent_id);
+    if (!name || !hub || !rec || (ev !== "SubagentStart" && ev !== "SubagentStop")) return [];
+    const file = path.join(dir, `${name}.jsonl`);
+    if (ev === "SubagentStop" && !fs.existsSync(file)) return [];
+    const head = { v: 1, ts: tsOf(now), leader: name, terminal: String(terminal ?? ""), po: String(hub), kind: "subt", ref: String(payload.agent_id), state: ev === "SubagentStop" ? "done" : "running", type: clean(rec.type, 60), ...(rec.desc ? { desc: clean(rec.desc, ASK_HEAD_MAX) } : {}) };
+    append(file, [head]);
+    return [head, ...record(dir, payload, { name, terminal: String(terminal ?? "") }, rec, { now, spawnFill, hub: true })];
+  } catch { return []; }
+}
+
+// The reader side: one sub thread file as a leader summary (inbox.cjs collect) with `subt` = {ref, hub, state, started, ended, title, role, type}, or null.
+// A running one older than SUBT_STALE_MS at `now` reads as "stale".
+function threadOf(text, name, now = Date.now()) {
+  if (!isSubThread(name)) return null;
+  let head = null, started = 0, ended = 0;
+  for (const raw of String(text ?? "").split("\n")) {
+    if (!raw.includes('"subt"')) continue;
+    let o;
+    try { o = JSON.parse(raw); } catch { continue; }
+    const ms = Date.parse(o?.ts);
+    if (o?.kind !== "subt" || !Number.isFinite(ms)) continue;
+    if (!head) { head = { ref: String(o.ref ?? ""), hub: String(o.po ?? ""), terminal: String(o.terminal ?? ""), type: clean(o.type, 60), desc: clean(o.desc, ASK_HEAD_MAX) }; started = ms; }
+    if (o.state === "done") ended = ended || ms;
+    if (!head.desc && o.desc) head.desc = clean(o.desc, ASK_HEAD_MAX);
+  }
+  if (!head || !head.hub) return null;
+  const subs = parseSubs(text, name);
+  const ask = subs.find((s) => s.ref === head.ref && s.from === COORD && s.type !== "hc" && s.type !== "note");
+  const role = ask?.to || prefixRole(head.desc) || roleName(head.type, head.desc);
+  const title = ask?.title || (head.desc ? taskLabel(head.desc) : "") || role;
+  const state = ended ? "done" : now - started > SUBT_STALE_MS ? "stale" : "running";
+  const last = Math.max(started, ended, ...subs.map((s) => s.ms));
+  return { leader: name, terminal: "", po: head.hub, channel: "", items: [], subs, last: { ms: last }, subt: { ref: head.ref, hub: head.hub, coord: head.terminal, state, started, ended, title, role, type: head.type } };
+}
+
 // #474: a subagent the coordinator starts for a worker's issue ("리뷰: #<issue> PR #<n> …"). The issue is the first "#<digits>" outside a PR number list
 // ("PR #480, #481"); with no issue, the first PR number is matched against the links of the hub's worker records (offline: no gh call).
 const PR_LIST = /\bPRs?\s*#(\d{1,7})(?!\d)(?:\s*(?:,|\/|&|and|및|\s)\s*#\d{1,7}(?!\d))*/gi;
@@ -522,7 +567,7 @@ const TRANSCRIPT_TAIL = 2 << 20;
 const mergedIn = (file) => { const t = readPart(file, true, TRANSCRIPT_TAIL); return /\bpr\s+merge\b/.test(t) ? mergedPrs(t.slice(t.indexOf("\n") + 1)) : []; };
 
 module.exports = { TEXT_MAX, SUB_KEEP, EMOJIS, COORD, REVIEWER, NOTE_MAX, roleName, prefixRole, taskLabel, askView, isAck, hasFindings, subTranscript, promptIn, linesFor, record, fillOnce, parseSubs, reportRx, latestReport,
-  openEyes, noteLine, heard, recordHub, ackLines, celebrate, mergeTargets, mergeSaid, mergedPrs, mergedIn, issueRef, findWorker, append };
+  openEyes, noteLine, heard, recordHub, ackLines, celebrate, mergeTargets, mergeSaid, mergedPrs, mergedIn, issueRef, findWorker, append, SUBT_STALE_MS, subThreadName, isSubThread, threadRecord, threadOf };
 
 if (require.main === module && process.argv[2] === "--fill") {
   try { fillWorker(process.argv[3], process.argv[4], JSON.parse(process.argv[5])); } catch { process.exit(0); }

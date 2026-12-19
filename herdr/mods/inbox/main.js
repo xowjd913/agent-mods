@@ -3849,7 +3849,7 @@ function msgThreads(entries, chatLines = [], seen = {}) {
     let last = 0;
     for (const e of th.items) if (!made(e) && !isRaw(e)) last = Math.max(last, Number(e.ms) || 0);
     return {
-      ...th, ...(th.kind === "lead" ? { task: workerTask(th.items) } : {}), replies: th.kind === "lead" ? Math.max(0, shown.length - 1) : shown.length, agentReplies: agent.length, repliers, last, mine, answered,
+      ...th, ...(th.kind === "lead" ? { task: workerTask(th.items) || subtOf(th)?.title || "" } : {}), replies: th.kind === "lead" ? Math.max(0, shown.length - 1) : shown.length, agentReplies: agent.length, repliers, last, mine, answered,
       unread: agent.filter((e) => !e.hc && (Number(e.ms) || 0) > since).length, since, // #324
       open: th.items.filter((e) => e.waiting), waiting: th.items.find((e) => e.waiting)?.waiting ?? "",
       head: [...reports].reverse().find((e) => e.it && e.it.kind !== "say" && e.it.kind !== "auto") ?? null, reports: reports.length,
@@ -3865,8 +3865,14 @@ function msgThreads(entries, chatLines = [], seen = {}) {
 // `th.mine`: a reply typed in the thread brings the chips back until its answer lands. live = {working: Set, err: Map name -> line}.
 // #226 (D): an open card names what it waits on: "decision" (❓ 결정 필요) wins over "verify" (✅ 확인 필요).
 // #226 (F): an auto-forward (자동 전달) is raw traffic: it only sets ⚙️ / ⚠️, never ❓ / ✅, even when it guesses "(추정: 최종 확인 요청)". Only a formal report waits.
+// #492 a coordinator's own subagent thread (subchat.cjs threadOf): its state, else null. Its name is "sub-<agent id>".
+const SUBT_NAME = /^sub-[A-Za-z0-9][A-Za-z0-9._-]{0,59}$/;
+const isSubThreadName = (n) => SUBT_NAME.test(String(n ?? ""));
+const subtOf = (th) => (th?.kind === "lead" && isSubThreadName(th.lead) ? th.items.find((e) => e?.s?.subt)?.s.subt ?? null : null);
 function msgStatus(th, live = {}) {
   if (!th) return "";
+  const st = subtOf(th); // running -> in progress, done -> 완료, a lost stop -> nothing (resolved)
+  if (st) return st.state === "running" ? "work" : st.state === "done" ? "done" : "";
   const holds = th.holds ?? [];
   if (th.err || holds.some((n) => live?.err?.get?.(n))) return "err";
   if (th.open?.length) return th.open.some((e) => e.waiting === "decision") ? "decision" : th.open.some((e) => e.waiting === "verify") ? "verify" : "ask";
@@ -3903,7 +3909,7 @@ function rootRows(entries, threads) {
       if (th.root && e.key === th.root.key) { out.push(e); out.push({ key: `rm|${th.key}`, who: "root-meta", thread: th, ms: Number(e.ms) || 0 }); }
       return;
     }
-    if (lastAt.get(th.key) === i) out.push({ key: `th|${th.lead}`, who: "thread", lead: th.lead, thread: th, ms: Number(e.ms) || 0 });
+    if (lastAt.get(th.key) === i && !subtOf(th)) out.push({ key: `th|${th.lead}`, who: "thread", lead: th.lead, thread: th, ms: Number(e.ms) || 0 }); // #492 a subagent's thread is in the thread list only
   });
   return out;
 }
@@ -3925,6 +3931,7 @@ function msgReplyTo(th, live = null) {
 const THREAD_IDLE_MS = 30 * 60 * 1000;
 const THREAD_REST_GRACE_MS = 2 * 60 * 1000;
 const threadGroup = (row, live = {}, now = 0, idleMs = THREAD_IDLE_MS) => {
+  if (row.sub) return row.status === "work" ? "open" : "done"; // #492 no terminal and no idle: running or resolved
   if (row.status === "done") return live?.alive?.has?.(row.by || row.lead) ? "idle" : "done";
   if (!row.status) return "done";
   if (row.status === "err" || row.status === "decision" || row.status === "verify" || row.status === "ask") return "open";
@@ -3949,6 +3956,11 @@ function threadList(threads, live = {}, q = "", now = 0) {
     // #478: a reused worker sends no new start report, so working past the grace after its 완료 is new work
     const st = msgStatus(th, live), status = st === "done" && now > 0 && live?.working?.has?.(by) && now - (Number(th.head.ms) || 0) >= THREAD_REST_GRACE_MS ? "work" : st;
     const row = { key: th.key, kind: th.kind, lead: th.kind === "lead" ? th.lead : workers[0], workers, status, title: th.root ? firstLine(th.root.text) : th.origin ? firstLine(th.origin.text) : "", task: th.task ?? "", summary: last && last !== th.root ? lineOf(last) : "", ms: Number(th.last) || Number(th.ms) || 0, unread: Number(th.unread) || 0, by: status === "done" ? by : "" };
+    const sbt = subtOf(th);
+    if (sbt) { // #492 titled by its task, summed up by its answer (its ask is the coordinator's English prompt)
+      const ans = [...shown].reverse().find((e) => e.sub && !e.it?.ask && e.it?.from !== "코디네이터");
+      Object.assign(row, { sub: { role: sbt.role, state: sbt.state }, task: sbt.title || row.task, summary: ans ? lineOf(ans) : "", by: "" });
+    }
     if (want && ![row.title, row.task, row.summary, ...workers].some((x) => String(x).toLowerCase().includes(want))) continue;
     groups[threadGroup(row, live, now)].push(row);
   }
@@ -3960,7 +3972,7 @@ function threadList(threads, live = {}, q = "", now = 0) {
 // distinct workers, `more` = the rest) and the unread total of all the channel's threads. `data` = {open, idle, done} rows; `working(name)` tells who works now
 // (a thread in progress shows all its working workers; with none of them working it shows its lead).
 const threadsSummary = (data, max = 3, working = null) => {
-  const open = data?.open ?? [], workers = [...new Set(open.filter((r) => r.status === "work").flatMap((r) => {
+  const open = data?.open ?? [], workers = [...new Set(open.filter((r) => r.status === "work" && !r.sub).flatMap((r) => {
     const now = typeof working === "function" ? (r.workers ?? []).filter(working) : r.workers ?? [];
     return now.length ? now : [r.lead];
   }))];
@@ -4026,6 +4038,7 @@ function inboxThreads(channels, leaders, poData, mine, tseen = {}, roomSeen = {}
 function inboxRowsOf(c, threads) {
   const out = [];
   for (const th of threads ?? []) {
+    if (isSubThreadName(th.lead)) continue; // #492 a coordinator subagent's thread is no Inbox row
     const newest = [...th.items].reverse().find((e) => !e.wait);
     if (!newest) continue;
     out.push({ key: `${c.id}|${th.lead}`, channel: c.id, lead: th.lead, source: threadSource(newest, th.lead), ms: th.last, preview: threadPreview(newest), unread: th.unread, since: th.since, waiting: th.waiting, replies: th.replies });
@@ -6502,11 +6515,13 @@ export default class Inbox extends View {
     for (let j = 0; j < lead.length; j++) { const s = lead[j], nm = String(s?.leader ?? ""), i = n.get(nm) ?? 0; n.set(nm, i + 1); lead[j] = part(`l|${nm}#${i}`, s, JSON.stringify(s)); }
     const prev = this.data?.leaders;
     if (Array.isArray(d?.leaders) && Array.isArray(prev) && prev !== lead && prev.length === lead.length && lead.every((s, j) => s === prev[j])) d.leaders = prev;
+    const subt = Array.isArray(d?.subThreads) ? d.subThreads : [];
+    for (let j = 0; j < subt.length; j++) subt[j] = part(`s|${subt[j]?.leader ?? j}`, subt[j], JSON.stringify(subt[j])); // #492
     const po = d?.po && typeof d.po === "object" ? d.po : {};
     for (const k of Object.keys(po)) po[k] = part(`p|${k}`, po[k], JSON.stringify(po[k]) ?? "");
     part("names", null, JSON.stringify(d?.names ?? null));
     this.partVer = next;
-    const rest = JSON.stringify({ ...d, ...(Array.isArray(d?.leaders) ? { leaders: lead.length } : {}), po: Object.keys(po), cost: shown, at: 0 });
+    const rest = JSON.stringify({ ...d, ...(Array.isArray(d?.leaders) ? { leaders: lead.length } : {}), ...(subt.length ? { subThreads: subt.length } : {}), po: Object.keys(po), cost: shown, at: 0 });
     return `${rest}|${vers.join(",")}`;
   }
   // The content version of a room's inputs (#219): its leaders' summaries in order, the PO line lists folded into it, and the name profile. Unknown objects fall back to the
@@ -6691,7 +6706,7 @@ export default class Inbox extends View {
     const reps = solo ? [] : this.reports(all);
     this.step("v-asks"); // #280
     const hasOther = asks.some((a) => a.owner === PO_OTHER) || reps.some((r) => r.owner === PO_OTHER);
-    const leaders = solo ? [] : (this.data?.leaders ?? []).map((s) => ({ s, owner: leaderOwner(terms, s.leader, s.terminal, s.po, s.channel) }));
+    const leaders = solo ? [] : (this.data?.leaders ?? []).concat(this.data?.subThreads ?? []).map((s) => ({ s, owner: leaderOwner(terms, s.leader, s.terminal, s.po, s.channel) })); // #492 a coordinator subagent's thread: its bubbles only (no report, no terminal)
     let last = "";
     try { last = this.lateGet(PICK_KEY) ?? ""; } catch {} // #255: with a pick a draw queued and pinTick has not written yet
     if (solo) { try { last = this.lateGet(SOLO_PICK_KEY) ?? ""; } catch {} }
@@ -10084,13 +10099,14 @@ export default class Inbox extends View {
     if (this.thMoreCh !== this.nav?.channel) { this.thMoreCh = this.nav?.channel; this.thMore = false; }
     const { open, idle, done } = threadList(v.roots ?? [], this.liveOf(v), this.thQ, Date.now());
     const icon = (st) => (st ? MSG_CHIP[st]?.[0] ?? "·" : "✓");
+    const who = (r) => (r.sub ? r.sub.role || "서브에이전트" : r.workers.map(shortName).join(", ")); // #492 a subagent's thread names its role
     const row = (r, resting = false) => h_flex().id(`thl-${tlId(r.key)}`).flex_none().min_w(0).px(10).py(8).gap(8).items_start().rounded(8).cursor_pointer().on_mouse_down("left", stop)
       .hover((x) => x.bg(t.hover)).tooltip(r.title ? `${r.title}\n눌러서 스레드 열기` : "눌러서 스레드 열기")
       .on_click((_e, c) => (r.kind === "m" ? this.openThread(r.key, c, "m") : this.openThread(r.lead, c)))
       .child(div().flex_none().w(fz(18)).text_size(fz(12)).text_color(t.dim).child(resting && r.status !== "done" ? "💤" : icon(r.status)))
       .child(v_flex().flex_1().min_w(0).gap(2)
-        .child(div().min_w(0).truncate().text_size(fz(12.5)).font_semibold().text_color(r.status ? t.foreground : t.muted).child(r.task || r.workers.map(shortName).join(", ")))
-        .child(div().min_w(0).text_size(fz(11)).text_color(t.dim).truncate().child((r.task ? `${r.workers.map(shortName).join(", ")} · ` : "") + (r.summary || r.title || "(내용 없음)"))))
+        .child(div().min_w(0).truncate().text_size(fz(12.5)).font_semibold().text_color(r.status ? t.foreground : t.muted).child(r.task || who(r)))
+        .child(div().min_w(0).text_size(fz(11)).text_color(t.dim).truncate().child((r.task ? `${who(r)} · ` : "") + (r.summary || r.title || (r.sub ? (r.status === "work" ? "작업 중" : "끝남") : "(내용 없음)")))))
       .child(v_flex().flex_none().items_end().gap(4)
         .child(div().text_size(fz(10)).text_color(t.dim).child(r.ms ? clock(r.ms) : ""))
         .when(r.unread > 0, (el) => el.child(div().size(7).rounded(4).bg(t.working))));
@@ -12049,6 +12065,8 @@ export default class Inbox extends View {
     try { trows = items.map((e) => this.entryRow(t, e, v, cx)); } finally { this.inPane = false; this.noPics = false; }
     this.threadFollow(tlKey(`${v.pick}~t:${lead}`, all), cx, cardAt >= 0 ? cardAt : null);
     const lmu = this.muted("lead", lead); // #324
+    const sbt = isSubThreadName(lead) ? (this.data?.subThreads ?? []).find((x) => x.leader === lead)?.subt ?? null : null;
+    if (sbt) return this.subThreadView(t, sbt, { inb, side, trows, items });
     return v_flex().id("thread-view").flex_1().min_h(0).min_w(0)
       .on_drop((ev, c) => { try { c.stop_propagation(); } catch {} return this.dropPics(ev?.paths, c); }) // #253: a drop anywhere in an open thread joins its composer (the one chat box), like the room's chat area
       .child(h_flex().id("thread-head").flex_none().min_w(0).px(10).py(6).gap(8).items_center().border_b(1).border_color(t.border).when(side, (el) => el.h(fz(44)).py(0))
@@ -12070,6 +12088,27 @@ export default class Inbox extends View {
       // the addressed leader as a fixed chip (not removable) in the composer's toolbar: a send goes straight into its terminal (#226; no row of its own)
       .child(this.chatBox(t, v, div().id("thread-to-chip").flex_none().h(fz(20)).px(8).rounded(10).bg(tint(t, lead) + "26").flex().items_center().text_size(fz(11)).font_semibold().text_color(tint(t, lead))
         .tooltip(`여기서 보낸 글은 ${shortName(lead)}의 터미널로 바로 들어갑니다(워커에게 바로 보냅니다).`).child(`@${shortName(lead)}`)));
+  }
+
+  // #492 a coordinator subagent's own thread: its task as the title, its role and state, the coordinator's ask and its answer. No terminal, so no peek, mute,
+  // leave or composer (the person answers the coordinator in the channel).
+  subThreadView(t, sbt, { inb, side, trows, items }) {
+    const state = sbt.state === "running" ? "작업 중" : sbt.state === "done" ? "끝남" : "응답 없음";
+    return v_flex().id("thread-view").flex_1().min_h(0).min_w(0)
+      .child(h_flex().id("thread-head").flex_none().min_w(0).px(10).py(6).gap(8).items_center().border_b(1).border_color(t.border).when(side, (el) => el.h(fz(44)).py(0))
+        .when(!inb && !side, (el) => el.child(this.button(t, "thread-back", "← 채널", (c) => this.closeThread(c), { tip: "채널로 돌아가기" })))
+        .when(inb && !this.inboxWide(), (el) => el.child(this.button(t, "thread-back", "← 받은함", (c) => this.closeThread(c), { tip: "받은함 목록으로 돌아가기" })))
+        .child(this.circle(t, tint(t, sbt.role || "서브에이전트"), initial(sbt.role || "서브에이전트")))
+        .child(v_flex().flex_1().min_w(0)
+          .child(div().min_w(0).truncate().text_size(fz(12.5)).font_semibold().text_color(t.foreground).child(sbt.title || "서브에이전트"))
+          .child(h_flex().min_w(0).gap(6).items_center().text_size(fz(10.5))
+            .child(div().flex_none().font_semibold().text_color(tint(t, sbt.role || "서브에이전트")).child(sbt.role || "서브에이전트"))
+            .child(div().min_w(0).truncate().text_color(t.dim).child(`코디네이터의 서브에이전트 · ${state}`))))
+        .when(side, (el) => el.child(this.iconBtn(t, "thread-back", OWN("close"), "스레드 닫기", (c) => this.closeThread(c), { tier: "bar" }))))
+      .child(this.threadBox(t, v_flex().id("thread-items").flex_1().min_h(0).overflow_y_scrollbar().pb(10).when(Boolean(this.tscroll), (el) => el.track_scroll(this.tscroll))
+        .children(items.length ? [...trows, div().id("thread-end").flex_none().h(1)] : [div().id("thread-empty").px(14).pt(14).text_size(fz(12)).text_color(t.dim).child("이 서브에이전트의 글이 아직 없습니다.")])))
+      .child(div().id("thread-sub-note").flex_none().px(12).py(8).border_t(1).border_color(t.border).text_size(fz(11)).text_color(t.dim)
+        .child("코디네이터가 띄운 서브에이전트의 스레드입니다. 답은 채널에서 코디네이터에게 보내세요."));
   }
 
   // #226 (the thread model): a message's thread: the message first, then every reply in order (cards keep their answer buttons; an auto-forward is one muted

@@ -813,6 +813,7 @@ export function cleanThreads(m) {
   const rows = (a) => (Array.isArray(a) ? a : []).filter((r) => r && typeof r.key === "string" && typeof r.lead === "string" && Array.isArray(r.workers)).slice(0, 200).map((r) => ({
     key: r.key.slice(0, 120), kind: r.kind === "m" ? "m" : "lead", lead: r.lead.slice(0, 64), workers: r.workers.filter((w) => typeof w === "string").slice(0, 8).map((w) => w.slice(0, 64)),
     status: TH_STATUS.has(r.status) ? r.status : "", title: thText(r.title, 200), task: thText(r.task, 120), summary: thText(r.summary, 200), ms: Number(r.ms) || 0, unread: Math.max(0, Number(r.unread) || 0),
+    ...(r.sub && typeof r.sub === "object" ? { sub: { role: thText(r.sub.role, 40), state: ["running", "done", "stale"].includes(r.sub.state) ? r.sub.state : "" } } : {}), // #492 a coordinator subagent's thread
   }));
   return { open: rows(m?.open), idle: rows(m?.idle), done: rows(m?.done) };
 }
@@ -844,7 +845,7 @@ export const threadFolds = (openN, idle = null, done = null) => ({ idle: idle ??
 // distinct workers, `more` = the rest) and the unread total of all the channel's threads. `data` = {open, idle, done} rows; `working(name)` tells who works now
 // (a thread in progress shows all its working workers; with none of them working it shows its lead).
 export const threadsSummary = (data, max = 3, working = null) => {
-  const open = data?.open ?? [], workers = [...new Set(open.filter((r) => r.status === "work").flatMap((r) => {
+  const open = data?.open ?? [], workers = [...new Set(open.filter((r) => r.status === "work" && !r.sub).flatMap((r) => {
     const now = typeof working === "function" ? (r.workers ?? []).filter(working) : r.workers ?? [];
     return now.length ? now : [r.lead];
   }))];
@@ -884,6 +885,13 @@ export function askView(text, desc) {
   const first = prompt.split("\n").map((l) => l.trim()).find(Boolean) ?? "";
   const title = d ? d.replace(ASK_PREFIX, "").trim() || d : [...first].length > 80 ? `${[...first].slice(0, 79).join("")}…` : first;
   return { title, text: prompt.trim(), role: PREFIX_ROLE[ASK_PREFIX.exec(d)?.[1]] ?? "" };
+}
+// #492 a coordinator's own subagent thread ("sub-<agent id>", the desk's subchat.cjs threadOf): its task name, its role and whether it still works
+// (the 👀 on the coordinator's ask), from its bubbles.
+export const isSubThread = (name) => /^sub-[A-Za-z0-9][A-Za-z0-9._-]{0,59}$/.test(String(name ?? ""));
+export function subThreadInfo(recs, name = "") {
+  const ask = subBubbles(recs, name).find((b) => b.from === "코디네이터" && b.type !== "hc" && b.type !== "note");
+  return { title: ask?.title || "서브에이전트", role: ask?.to || "서브에이전트", running: Boolean(ask?.rx?.some((r) => r.emoji === "👀")) };
 }
 export function subBubbles(recs, worker = "") {
   const subs = [], fills = new Map(), rxs = [];

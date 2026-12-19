@@ -1651,7 +1651,7 @@ function phoneRoom(chId, { data, terms: given = [], channels = [], shared = {}, 
   const room = ch.po || ch.id, owner = (s) => D.leaderOwner(terms, s.leader, s.terminal, s.po, s.channel);
   D.setChannelRooms(channels);
   D.setAutoWaits?.(data?.leaders);
-  const leaders = (data?.leaders ?? []).map((s) => ({ s, owner: owner(s) }));
+  const leaders = [...(data?.leaders ?? []), ...(data?.subThreads ?? [])].map((s) => ({ s, owner: owner(s) })); // #492 a coordinator subagent's thread too
   const mine = [...(Array.isArray(shared[CHAT_KEY]) ? shared[CHAT_KEY] : []), ...D.remoteMine(data?.remoteSent, leaders)];
   const waits = [];
   for (const t of terms) {
@@ -1679,7 +1679,7 @@ function phoneThreads(chId, args) {
   }
   const list = D.threadList(roots, { working, err, alive }, "", now);
   const row = (r) => ({ key: r.key, kind: r.kind, lead: r.lead, workers: r.workers.slice(0, 8), status: r.status, title: String(r.title ?? "").slice(0, 200), task: String(r.task ?? "").slice(0, 120),
-    summary: String(r.summary ?? "").slice(0, 200), ms: r.ms, unread: r.unread });
+    summary: String(r.summary ?? "").slice(0, 200), ms: r.ms, unread: r.unread, ...(r.sub ? { sub: { role: String(r.sub.role ?? "").slice(0, 40), state: r.sub.state } } : {}) });
   const out = { ok: true, open: list.open.slice(0, THREAD_ROWS).map(row), idle: list.idle.slice(0, THREAD_ROWS).map(row), done: list.done.slice(0, THREAD_ROWS).map(row),
     counts: { open: list.open.length, idle: list.idle.length, done: list.done.length }, hide: hiddenLines(roots) };
   while (Buffer.byteLength(JSON.stringify(out)) > THREAD_BYTES) {

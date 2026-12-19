@@ -1838,3 +1838,42 @@ test("subchat: a worker's subagent ask (with reaction chips) and answer draw on 
   assert.ok(a && b);
   d.render(cx);
 });
+
+test("#492 a coordinator subagent's thread: listed in the thread panel (진행 중 / 해결됨) and its thread view draws on the single-use runtime", async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "herdr-subt-"));
+  try {
+    fs.cpSync(FIX, dir, { recursive: true });
+    const S = require(path.join(ROOT, "mods/inbox/subchat.cjs"));
+    const now = Date.now(), rec = (desc) => ({ type: "general-purpose", desc });
+    S.threadRecord(dir, { hook_event_name: "SubagentStart", agent_id: "x1" }, "herdr-mods", rec("리뷰: 문서 현행성"), { now: now - 60000, terminal: "1:po", spawnFill: null });
+    S.threadRecord(dir, { hook_event_name: "SubagentStart", agent_id: "x2" }, "herdr-mods", rec("조사: 훅 순서"), { now: now - 50000, terminal: "1:po", spawnFill: null });
+    S.threadRecord(dir, { hook_event_name: "SubagentStop", agent_id: "x2", last_assistant_message: "po-hook.cjs 첫 줄" }, "herdr-mods", rec("조사: 훅 순서"), { now: now - 40000, terminal: "1:po" });
+    execDir.dir = dir;
+    const { d, cx, store } = await ready("main");
+    assert.equal(d.data.subThreads.length, 2);
+    store.set("inbox.po", "herdr-mods");
+    d.nav = { section: "channel", channel: "herdr-mods", thread: null };
+    const drawn = { list: 0, sub: 0 }, tl = d.threadListPanel.bind(d), sv = d.subThreadView.bind(d);
+    d.threadListPanel = (...a) => { drawn.list++; return tl(...a); };
+    d.subThreadView = (...a) => { drawn.sub++; return sv(...a); };
+    d.thList = true;
+    d.render(cx);
+    assert.ok(drawn.list >= 1, "the thread panel drew");
+    const v = d.view();
+    const H = require(path.join(ROOT, "mods/inbox/inbox.cjs"));
+    const list = H.threadList(v.roots ?? [], d.liveOf(v), "", Date.now());
+    assert.deepEqual(list.open.filter((r) => r.sub).map((r) => [r.lead, r.task, r.sub.role]), [["sub-x1", "문서 현행성", "리뷰어"]]);
+    assert.deepEqual(list.done.filter((r) => r.sub).map((r) => [r.lead, r.summary]), [["sub-x2", "po-hook.cjs 첫 줄"]]);
+    d.thList = false;
+    for (const id of ["sub-x1", "sub-x2"]) {
+      d.openThread(id, cx);
+      d.render(cx);
+      assert.equal(d.nav.thread, id);
+      d.closeThread(cx);
+    }
+    assert.ok(drawn.sub >= 2, `both sub thread views drew: ${drawn.sub}`);
+  } finally {
+    execDir.dir = null;
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});

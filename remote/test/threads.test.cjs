@@ -327,3 +327,43 @@ test("#488 review: the connection dot keeps a 40px tap area; narrow phones show 
   assert.match(css, /@media \(max-width: 360px\) \{ \.hav \.av:nth-child\(n\+3\) \{ display: none; \} \}/);
   assert.match(css, /@media \(max-width: 340px\) \{ \.hav \.av:nth-child\(n\+2\) \{ display: none; \} \}/);
 });
+
+// #492 a coordinator's own subagent (sub-<id>.jsonl, subchat.cjs threadRecord): one thread each, the same rows on the phone as on the desk.
+const S = require("../../herdr/mods/inbox/subchat.cjs");
+function subThread(d, id, desc, { now = T0, stop = null } = {}) {
+  const rec = { type: "general-purpose", desc };
+  S.threadRecord(d, { hook_event_name: "SubagentStart", agent_id: id }, "main", rec, { now, terminal: "t1", spawnFill: null });
+  if (stop !== null) S.threadRecord(d, { hook_event_name: "SubagentStop", agent_id: id, last_assistant_message: stop }, "main", rec, { now: now + MIN, terminal: "t1" });
+}
+
+test("#492 phone thread list: three running reviewers are 진행 중, a finished one 해결됨, with their role; the same rows as the desk; never a leader", async () => asCoordinator(async () => {
+  const d = fixture({}), base = Date.now() - 45 * MIN; // collect() reads the state at the real time (a start an hour old with no stop is stale)
+  subThread(d, "r1", "리뷰: 문서 현행성", { now: base }); subThread(d, "r2", "리뷰: 규칙 일관성", { now: base }); subThread(d, "r3", "리뷰: 링크", { now: base });
+  subThread(d, "r4", "조사: 훅 순서", { now: base, stop: "po-hook.cjs 첫 줄" });
+  const now = Date.now(), data = desk.collect(d), terms = [hub];
+  const r = bridge.phoneThreads("main", { data, terms, channels, now });
+  assert.deepEqual(r.open.map((x) => x.lead).sort(), ["sub-r1", "sub-r2", "sub-r3"]);
+  assert.deepEqual(r.done.map((x) => [x.lead, x.task, x.summary, x.sub]), [["sub-r4", "훅 순서", "po-hook.cjs 첫 줄", { role: "조사", state: "done" }]]);
+  assert.deepEqual([r.counts.open, r.counts.idle], [3, 0]);
+  assert.equal(r.open.find((x) => x.lead === "sub-r1").sub.role, "리뷰어");
+  assert.equal(data.leaders.length, 0);
+  const D = desk.threadList(desk.msgThreads(desk.timeline("main", data.subThreads.map((s) => ({ s, owner: "main" })), [], [], [], now)), {}, "", now);
+  assert.deepEqual(D.open.map((x) => x.key).sort(), r.open.map((x) => x.key).sort(), "desk and phone agree");
+  const { cleanThreads, threadsSummary, isSubThread, subThreadInfo } = await chat_();
+  const c = cleanThreads(r);
+  assert.deepEqual(c.open.find((x) => x.lead === "sub-r2").sub, { role: "리뷰어", state: "running" }, "cleanThreads keeps the role");
+  assert.deepEqual(threadsSummary(c), { open: 3, working: [], more: 0, unread: 0 });
+  assert.ok(isSubThread("sub-r1") && !isSubThread("dev-492-x"));
+  const recs = fs.readFileSync(path.join(d, "sub-r4.jsonl"), "utf8").trim().split("\n").map((l) => bridge.toRecord({ agent: "sub-r4" }, l)).filter(Boolean).map((x) => ({ ...x.rec, at: Date.parse(x.rec.ts) }));
+  assert.ok(recs.every((x) => ["sub", "subfill", "subrx"].includes(x.kind)), "the phone gets only bubble records (the subt header stays on the desk)");
+  assert.deepEqual(subThreadInfo(recs, "sub-r4"), { title: "훅 순서", role: "조사", running: false });
+  const run = fs.readFileSync(path.join(d, "sub-r1.jsonl"), "utf8").trim().split("\n").map((l) => bridge.toRecord({ agent: "sub-r1" }, l)).filter(Boolean).map((x) => ({ ...x.rec, at: Date.parse(x.rec.ts) }));
+  assert.equal(subThreadInfo(run, "sub-r1").running, true);
+}));
+
+test("#492 phone app: a sub thread opens in the lead view with its bubbles, its title and role in the header, no composer and no terminal button", () => {
+  assert.match(APP, /else if \(isSubThread\(name\)\) subt\.set\(name, \{ name, recs: \[\], subs: list, open: null \}\)/);
+  assert.match(APP, /const L = D\.leaders\.get\(name\) \?\? D\.subt\?\.get\(name\) \?\?/);
+  assert.match(APP, /\|\| \(v\.type === "lead" && isSubThread\(v\.name\)\); \/\/ #492/);
+  assert.match(APP, /if \(v\.type === "lead" && isSubThread\(v\.name\)\) return \[\]; \/\/ #492/);
+});
