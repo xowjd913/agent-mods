@@ -370,3 +370,21 @@ test("#492 phone app: a sub thread opens in the lead view with its bubbles, its 
   assert.match(APP, /\|\| \(v\.type === "lead" && isSubThread\(v\.name\)\); \/\/ #492/);
   assert.match(APP, /if \(v\.type === "lead" && isSubThread\(v\.name\)\) return \[\]; \/\/ #492/);
 });
+
+test("#492 PR review: the bridge's backlog keeps only the newest sub thread files with a few records each, so workers' reports are not pushed out; an older one is fetched when opened", () => {
+  const d = fixture({ "dev-a": rep("dev-a", T0, "start") });
+  for (let i = 0; i < 30; i++) {
+    subThread(d, `b${i}`, "리뷰: x", { now: T0 + i * 1000, stop: "지적 1건\n1. y" });
+    for (let k = 0; k < 10; k++) S.append(path.join(d, `sub-b${i}.jsonl`), [{ v: 1, ts: new Date(T0 + i * 1000 + k).toISOString(), leader: `sub-b${i}`, ref: `b${i}`, kind: "subrx", on: "ask", by: "리뷰어", emoji: "👀", op: "add" }]);
+    fs.utimesSync(path.join(d, `sub-b${i}.jsonl`), (T0 + i * 1000) / 1000, (T0 + i * 1000) / 1000);
+  }
+  const recs = new bridge.Tail(d).init();
+  const files = new Set(recs.filter((r) => r.agent.startsWith("sub-")).map((r) => r.agent));
+  assert.equal(files.size, 20);
+  assert.ok(!files.has("sub-b0") && files.has("sub-b29"));
+  for (const f of files) assert.ok(recs.filter((r) => r.agent === f).length <= 12);
+  assert.ok(recs.some((r) => r.agent === "dev-a" && r.rec.kind === "start"));
+  const older = bridge.olderOf(d, { agent: "sub-b0" });
+  assert.ok(older.ok && older.list.some((r) => r.rec.kind === "sub"), "an older sub thread's file is still served on request");
+  assert.match(APP, /if \(!L\.subs\?\.length && !OLDER\.has\(`\$\{A\.r\}\|ag:\$\{name\}`\) && A\.linked && A\.desk\) queueMicrotask\(\(\) => loadOlder\(A, `ag:\$\{name\}`, \{ agent: name \}\)\)/);
+});

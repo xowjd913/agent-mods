@@ -6,11 +6,11 @@ import { pairSays, choicePressed, reactModel, workLabel, stepLine, subLine, unta
   leaderAlert, TWRITE_MAX, TWRITE_KEYBAR, twriteLen, twriteMsg, cleanTwriteAck,
   isTab, shortcuts, firstUnread, ACT_FILTERS, activityRows, mentionRows, searchHits, hitParts, cleanSearch, mergeHits, stripPoCtx, unwrapTags, ATTACH_RE, stripAttach, mineSame, answerParse, relayLine, ownAnswerIn, relayDupIn, foldWs, poRootId, poThreads, workerCard, poChoices, poCardText, reportCardText, linkRefsMd,
   threadDoneShown, threadFolds, threadsBtnText, threadsSummary, swReloadNeeded, pastChannels, leaderSplit, flatLeaders, THREAD_DONE_MAX, prChipRefs, prChipLabel, prPart, prStateLabel, mergeLabel, prChecksText, diffRows, canMerge, mergeAsk, cleanThreads, cleanHide, lineHome, threadSearch,
-  SUB_REC_KINDS, subBubbles, isSubThread, subThreadInfo, reportRx, SUB_RX_TIP, KIND_FULL, kindBadge, kindCounts, ROLE_LABEL, REVIEWER_AUTO, PERM_LABEL, roleSummary, LOGIN_RUNNING, acctState, cleanAgentUsage } from "./chat.js";
+  SUB_REC_KINDS, subBubbles, isSubThread, subThreadInfo, reportRx, SUB_RX_TIP, KIND_FULL, kindBadge, kindCounts, chanSubtitle, workingNow, workerCounts, ROLE_LABEL, REVIEWER_AUTO, PERM_LABEL, roleSummary, LOGIN_RUNNING, acctState, cleanAgentUsage } from "./chat.js";
 import { initSched } from "./sched.js";
 
 // The build the phone runs: the same name as sw.js CACHE (a test keeps them equal), shown in the desktop sheet.
-const APP_VERSION = "herdr-remote-v86";
+const APP_VERSION = "herdr-remote-v87";
 
 // ---- small helpers ----------------------------------------------------------------------------------------------------------
 const $ = (id) => document.getElementById(id);
@@ -321,6 +321,10 @@ function appBadge() {
   try { (n ? navigator.setAppBadge(n) : navigator.clearAppBadge()).catch(() => {}); } catch {}
 }
 const statusOf = (name) => A.meta.roster?.[name] ?? "";
+// #493 a channel's workers that exist now (a terminal in the roster); c.leaders also keeps every closed one the channel ever had
+const liveWorkers = (c) => workerCounts(c?.leaders, A.meta.roster).live;
+// the roster starts as {} and stays so until the first meta of the desktop arrives: nothing is known about terminals then (an empty roster after it is real)
+const rosterKnown = (d = A) => d?.meta?.got === true;
 const seenAt = (key, d = A) => Math.max(d.seen[key] ?? 0, d.first);
 // #324 the service worker closes the notifications of leaders read since they came (sw.js closeRead), here or (through "seen") elsewhere.
 function swRead(d = A) {
@@ -368,12 +372,25 @@ function levelItems(item, kind, id) {
   return ["all", "key", "off"].map((lv) => item(`${LEVEL_TXT[lv]}${lv === cur ? "  ✓" : ""}`, () => { if (lv !== cur) setLevel(kind, id, lv); }));
 }
 const muteMark = () => { const t = h("span", "mutem", "🔕"); t.title = "알림 꺼짐"; return t; };
+// #493 the channel info sheet's top: the coordinator's AI and state, the live workers per AI, and who works now with what each does.
+function chanInfo(c) {
+  if (!c) return [];
+  const live = A.live ?? {}, po = live[`po:${c.hub}`], lw = liveWorkers(c);
+  const ai = po ? [kindBadge(po.k, po.md) || "AI 모름", workLabel(po) || "대기"].join(" · ") : A.desk ? "꺼져 있음" : "";
+  const wk = kindCounts(lw.map((x) => live[x]?.k)), rows = workingNow([`po:${c.hub}`, ...lw], live, (a) => (a.startsWith("po:") ? "코디네이터" : short(a)));
+  return [
+    ai ? h("p", "", h("b", "", "코디네이터"), ` · ${ai}`) : null,
+    h("p", "", h("b", "", `워커 ${lw.length}명`), wk ? ` · ${wk}` : "", h("span", "mut", " (지금 켜져 있는 워커)")),
+    h("div", "sgroup", "지금 일하는 중"),
+    ...(rows.length ? rows.map((r) => h("p", "", h("b", "", r.who), ` · ${r.what}`, r.step ? h("span", "mut", ` — ${r.step}`) : null)) : [h("p", "mut", "지금 일하는 곳이 없습니다")]),
+  ].filter(Boolean);
+}
 // The title of a channel or leader view opens its details, like Slack's channel name: what it is, and its notify level.
 function detailSheet(D) {
   const v = S.view, { sh, item } = sheet();
   if (v.type === "chan" || v.type === "pthread") {
     const c = D.channels.get(v.id);
-    sh.append(h("div", "shead", `# ${c?.name ?? v.id}`), h("div", "cinfo", h("p", "", `워커 ${c?.leaders.size ?? 0}명 · 코디네이터와 워커 대화`), h("p", "", "알림 받을 범위")));
+    sh.append(h("div", "shead", `# ${c?.name ?? v.id}`), h("div", "cinfo", ...chanInfo(c), h("p", "", "알림 받을 범위")));
     sh.append(...levelItems(item, "channel", v.id));
     if (c && !c.guess) sh.append(...chanActs(c));
   } else if (v.type === "lead") {
@@ -536,7 +553,7 @@ const ALERT_KINDS = new Set(["start", "resume", "decision", "verify", "done", "s
 let lastD = null; // the newest derive() of the desktop on screen
 function alertOf(name) {
   const r = lastD?.leaders.get(name)?.rep;
-  if (!A?.meta?.roster) return null; // no roster yet: nothing is known about terminals
+  if (!rosterKnown()) return null; // no roster yet: nothing is known about terminals
   return leaderAlert({ status: statusOf(name), prompt: A.live?.[name]?.p, last: r?.kind ?? "", lastAt: r?.at ?? 0 });
 }
 // #448 the AI behind a live terminal (the bridge's live k / md) as the desk's small badge ("Codex gpt-5.5"); none while the desk does not know it.
@@ -1167,10 +1184,7 @@ function header(D, acts = true) {
     const c = D.channels.get(v.id);
     t.textContent = `# ${c?.name ?? v.id}`;
     if (mutedChan(v.id)) t.append(" ", muteMark());
-    const n = [...(c?.leaders ?? [])].filter((x) => statusOf(x) === "working").length, hubW = c ? workLabel(A.live?.[`po:${c.hub}`]) : "";
-    const hk = c ? kindOfLive(`po:${c.hub}`) : "", wk = kindCounts([...(c?.leaders ?? [])].map((x) => A.live?.[x]?.k)); // #448 the coordinator's AI and the workers' AIs, like the desk's room header
-    sub.append(`워커 ${c?.leaders.size ?? 0}명${wk ? ` (${wk})` : ""}${n ? ` · ${n}명 작업 중` : ""}${hubW ? ` · 코디네이터 ${hubW}` : ""}`);
-    if (hk) sub.append(" ", kindTag(hk, "코디네이터 AI"));
+    if (rosterKnown()) { const w = workerCounts(c?.leaders, A.meta.roster); sub.append(chanSubtitle(w.workers, w.working)); } // #493 only the state now; the rest is in the sheet a tap opens
   } else if (v.type === "threads") { // #400
     t.textContent = "스레드";
     sub.append(`# ${D.channels.get(v.id)?.name ?? v.id}`);
@@ -1194,7 +1208,11 @@ function header(D, acts = true) {
   sub.hidden = tab;
   $("conn").setAttribute("aria-label", `연결 상태 보기 · ${$("connText").textContent}`);
   if (acts) $("acts").replaceChildren(...headActs(D, v)); // #488 스레드 and 터미널 are header icons, not rows of their own
-  if (!tab && v.type !== "sched" && !(v.type === "lead" && isSubThread(v.name))) { t.setAttribute("role", "button"); t.tabIndex = 0; t.setAttribute("aria-label", "자세히 · 알림 설정"); }
+  const tappable = !tab && v.type !== "sched" && !(v.type === "lead" && isSubThread(v.name)); // #493 the subtitle opens the same sheet as the title: the same role, focus and label
+  for (const el of [t, sub]) {
+    if (!tappable) { if (el === sub) for (const a of ["role", "tabindex", "aria-label"]) el.removeAttribute(a); continue; }
+    el.setAttribute("role", "button"); el.tabIndex = 0; el.setAttribute("aria-label", "자세히 · 알림 설정");
+  }
 }
 
 // #289 home, laid out like a team-chat app's mobile home: shortcut cards, then folding one-line sections (답 기다림, 채널, 개별 워커).
@@ -1988,7 +2006,11 @@ function leadView(D, name) {
   for (const s of D.hcSays.get(name) ?? []) items.push({ at: s.at, by: "po", node: (hd) => poReplyRow(D, s, hd, repo) });
   const tl = h("div", "tl", ...timeline(foldItems(items)));
   if (!items.length) tl.append(h("div", "empty", isSubThread(name) ? "이 서브에이전트의 글이 아직 없습니다" : "아직 보고가 없습니다"));
-  if (isSubThread(name)) return h("div", "conv", tl, h("div", "hint", "코디네이터가 띄운 서브에이전트의 스레드입니다. 답은 채널에서 코디네이터에게 보내세요."));
+  if (isSubThread(name)) {
+    // #492 the bridge's backlog keeps only the newest subagent threads: an older one fetches its own file once
+    if (!L.subs?.length && !OLDER.has(`${A.r}|ag:${name}`) && A.linked && A.desk) queueMicrotask(() => loadOlder(A, `ag:${name}`, { agent: name }));
+    return h("div", "conv", olderRow(`ag:${name}`, { agent: name }, L.subs?.[0]?.at), tl, h("div", "hint", "코디네이터가 띄운 서브에이전트의 스레드입니다. 답은 채널에서 코디네이터에게 보내세요."));
+  }
   return h("div", "conv", olderRow(`ag:${name}`, { agent: name }, L.recs[0]?.at), tl, workRows(D, [name], { lead: name }));
 }
 // "<emoji> <who>" chips of the agents' reactions (a worker's own name shortened), or null.
@@ -2322,7 +2344,8 @@ function tab(t, act) {
 for (const b of $("tabs").querySelectorAll("button[data-tab]")) b.onclick = () => tab(b.dataset.tab);
 const titleTap = () => { if (!A || S.view.type === "sched" || (S.view.type === "lead" && isSubThread(S.view.name))) return; if (isTab(S.view.type)) deskSheet(); else detailSheet(derive()); };
 $("title").onclick = titleTap;
-$("title").onkeydown = (e) => { if ((e.key === "Enter" || e.key === " ") && A) { e.preventDefault(); titleTap(); } };
+$("sub").onclick = titleTap;
+for (const id of ["title", "sub"]) $(id).onkeydown = (e) => { if ((e.key === "Enter" || e.key === " ") && A) { e.preventDefault(); titleTap(); } };
 $("fab").onclick = () => composeSheet();
 // A history entry of another desktop (left from before a switch) leads to home.
 addEventListener("popstate", (e) => {
@@ -2734,7 +2757,7 @@ function onDesk(d, m) {
   if (m?.t === "rec") { if (addRecs(d, [m])) touch(d); }
   else if (m?.t === "recs") { if (addRecs(d, Array.isArray(m.list) ? m.list : [])) touch(d); }
   else if (m?.t === "meta") {
-    d.meta = { channels: Array.isArray(m.channels) ? m.channels : [], roster: m.roster && typeof m.roster === "object" ? m.roster : {},
+    d.meta = { got: true, channels: Array.isArray(m.channels) ? m.channels : [], roster: m.roster && typeof m.roster === "object" ? m.roster : {},
       names: m.names && typeof m.names === "object" ? Object.fromEntries(Object.entries(m.names).filter(([, v]) => typeof v === "string").map(([k, v]) => [k, v.slice(0, 40)])) : {},
       mute: cleanMute(m.mute), loud: cleanMute(m.loud), archived: Array.isArray(m.archived) ? m.archived.filter((x) => x && typeof x.id === "string" && typeof x.name === "string").slice(0, 200).map((x) => ({ id: x.id.slice(0, 64), name: x.name.slice(0, 60) })) : [],
       templates: Array.isArray(m.templates) ? m.templates.filter((x) => x && typeof x.name === "string" && /^[^\s@]{1,64}$/.test(x.name)).slice(0, 100).map((x) => ({ name: x.name, sub: String(x.sub ?? "").slice(0, 60) })) : [],

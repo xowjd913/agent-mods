@@ -1690,7 +1690,7 @@ test("aliveLeaders(#58): 터미널이 열려 있는 워커만 칩으로 남고, 
 });
 test("#70: the room header counts the live leaders (the chips' basis), not every leader in the history", () => {
   const src = mainSrc();
-  assert.match(src, /워커 \$\{v\.choices\?\.length \?\? 0\}명/);
+  assert.match(src, /roomWorkers\(v\.choices, v\.terms\)[^]*roomSubtitle\(rw\.workers, rw\.working\)/); // #493 the header's "작업 중 N · 워커 M" from the live choices
   assert.ok(!/new Set\(v\.raw\.filter\(\(e\) => e\.leader\)/.test(src));
   // the same list feeds the chips and the count: a closed leader drops out of both, a leader with a terminal stays in both
   const room = [LD("lead-a", "done", 1), LD("lead-b", "done", 2)];

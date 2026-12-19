@@ -164,3 +164,20 @@ test("#492 archive: a quiet sub thread older than a week moves to the archive li
   const r = I.archiveLeaders(d, { now: T0 + 8 * 86400e3 });
   assert.deepEqual(r.moved, ["sub-old1"]);
 });
+
+test("#492 PR review: collect reads only the newest SUB_THREADS_MAX sub thread files (file time); they are archived after SUB_ARCHIVE_DAYS, worker logs after a week", () => {
+  const d = tmp();
+  const n = I.SUB_THREADS_MAX + 5, base = Date.now() - 10 * MIN;
+  for (let i = 0; i < n; i++) {
+    const f = path.join(d, `sub-s${i}.jsonl`);
+    fs.writeFileSync(f, JSON.stringify({ v: 1, ts: new Date(base).toISOString(), leader: `sub-s${i}`, po: "app", kind: "subt", ref: `s${i}`, state: "done" }) + "\n");
+    fs.utimesSync(f, (base + i * 1000) / 1000, (base + i * 1000) / 1000);
+  }
+  const names = I.newestSubs(d, fs.readdirSync(d).filter((x) => x.endsWith(".jsonl")).concat(["dev-1-a.jsonl"]));
+  assert.equal(names.length, I.SUB_THREADS_MAX + 1, "worker logs are all kept");
+  assert.ok(!names.includes("sub-s0.jsonl") && names.includes(`sub-s${n - 1}.jsonl`), "the oldest files are not read");
+  const e = tmp(), old = Date.UTC(2026, 11, 1);
+  const put = (name, kind) => { const f = path.join(e, `${name}.jsonl`); fs.writeFileSync(f, JSON.stringify({ v: 1, ts: new Date(old).toISOString(), leader: name, po: "app", kind, ref: "x", state: "done", title: "", body: "" }) + "\n"); fs.utimesSync(f, old / 1000, old / 1000); };
+  put("sub-q1", "subt"); put("dev-9-a", "done");
+  assert.deepEqual(I.archiveLeaders(e, { now: old + 3 * 86400e3 }).moved, ["sub-q1"], "3 days: the sub thread goes, the worker log stays");
+});

@@ -22,6 +22,7 @@ const SAFE_LABEL = /^[A-Za-z0-9_.-]{1,40}$/;
 const SAFE_FID = /^[A-Za-z0-9_-]{8,24}$/;
 const SAFE_ID = /^[A-Za-z0-9_-]{1,40}$/; // a phone request id (randomId)
 const IMG_NAME = /^[A-Za-z0-9_-][A-Za-z0-9._-]{0,119}$/; // a picture's file name in the desk's picture folder
+const SUBT_FILE = /^sub-[A-Za-z0-9][A-Za-z0-9._-]{0,59}$/, SUBT_BACKLOG_FILES = 20, SUBT_BACKLOG_RECS = 12; // #492 coordinator subagent threads: the newest few, a few records each
 const TEXT_MAX = 4000, BODY_MAX = 20000, BACKLOG_FILE = 40, BACKLOG_TOTAL = 800, RELAY_BACKLOG = 100, TAIL_BYTES = 1 << 20;
 const BATCH_BYTES = 120 * 1024; // plaintext per frame; sealed + base64 it stays under the relay's 256 KB frame limit
 const CHUNK_MAX = 96 * 1024, FILE_MAX = 20 * 1024 * 1024, UPLOAD_TTL_MS = 10 * 60 * 1000, MAX_FILES_PER_REPLY = 4;
@@ -118,7 +119,8 @@ class Tail {
   }
   // The newest records at start (last TAIL_BYTES of each file), then remember each file's end.
   init() {
-    const all = [];
+    const all = [], mt = (p) => { try { return fs.statSync(p).mtimeMs; } catch { return 0; } };
+    const subt = new Set(this.list().filter((f) => SUBT_FILE.test(f.meta.agent ?? "")).map((f) => [f.p, mt(f.p)]).sort((a, b) => b[1] - a[1]).slice(0, SUBT_BACKLOG_FILES).map(([p]) => p));
     for (const { p, meta } of this.list()) {
       let size; try { size = fs.statSync(p).size; } catch { continue; }
       const from = Math.max(0, size - TAIL_BYTES);
@@ -130,6 +132,7 @@ class Tail {
       const recs = lines.map((l) => toRecord(meta, l)).filter(Boolean);
       this.files.set(p, { off: size - Buffer.byteLength(rest), meta }); // a partial last line is re-read by poll() once it is finished
       if (meta.hub) { all.push(...recs.slice(-BACKLOG_FILE * 4)); continue; } // a channel's own conversation is denser
+      if (SUBT_FILE.test(meta.agent)) { if (subt.has(p)) all.push(...recs.slice(-SUBT_BACKLOG_RECS)); continue; } // the phone fetches an older one when it is opened (olderOf)
       const subs = recs.filter((r) => SUB_KINDS.has(r.rec.kind) && r.rec.on !== "report"); // a worker's subagent lines never push its reports out of the backlog
       const rrx = recs.filter((r) => r.rec.kind === "subrx" && r.rec.on === "report"); // #482: the agents' reactions on reports, kept with the reports
       all.push(...recs.filter((r) => !SUB_KINDS.has(r.rec.kind)).slice(-BACKLOG_FILE), ...rrx.slice(-BACKLOG_FILE), ...subs.slice(-BACKLOG_FILE * 4));
