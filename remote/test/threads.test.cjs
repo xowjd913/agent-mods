@@ -396,7 +396,7 @@ test("#498 the header badge and the channel list button count the last list of t
   const src = fs.readFileSync(path.join(__dirname, "../pwa/app.js"), "utf8"), body = (name) => { const i = src.indexOf(name); return src.slice(i, src.indexOf("\n}\n", i)); };
   const fn = body("function chanThreadSum");
   assert.ok(fn.includes("threadsKnown(") && fn.includes("thLast.get(") && !fn.includes("unreadLeader"), "the badge reads the cache, with no phone-side unread fallback");
-  assert.match(src, /const chanSum = .*thLast\.get\(.*threadsSummary\(/, "the channel list button uses the same cache");
+  assert.match(src, /const chanSum = .*threadsSummary\(.*thLast\.get\(/, "the channel list button uses the same cache");
   assert.match(src, /chans\.map\(\(c\) => threadsBtn\(c\.id, `# \$\{c\.name\}`, chanSum\(D, c\)\)\)/);
   assert.match(body("function markSeen"), /thLastRead\(/, "reading a worker clears its unread in the cache");
   assert.match(body("function thLastRead"), /r\.unread = 0/);
