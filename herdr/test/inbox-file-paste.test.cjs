@@ -483,7 +483,9 @@ test("#179 the chat block still has no require() (it is copied verbatim into mai
 
 test("#253 an open thread takes a drop too: both thread views join the one composer and stop the event there", () => {
   const drop = /\.on_drop\(\(ev, c\) => \{ try \{ c\.stop_propagation\(\); \} catch \{\} return this\.dropPics\(ev\?\.paths, c\); \}\)/;
-  const views = [...MAIN.matchAll(/return v_flex\(\)\.id\("thread-view"\)/g)].map((m) => m.index);
+  const sub = MAIN.indexOf("  subThreadView(t, sbt, "); // #492 a coordinator subagent's thread has no composer, so it takes no drop
+  assert.doesNotMatch(MAIN.slice(sub, MAIN.indexOf("\n  }\n", sub)), /chatBox|on_drop/);
+  const views = [...MAIN.matchAll(/return v_flex\(\)\.id\("thread-view"\)/g)].map((m) => m.index).filter((at) => at < sub || at > MAIN.indexOf("\n  }\n", sub));
   assert.equal(views.length, 2, "the two thread views (leader thread, channel thread)");
   for (const at of views) {
     const head = MAIN.slice(at, MAIN.indexOf("\n", MAIN.indexOf("\n", at) + 1));

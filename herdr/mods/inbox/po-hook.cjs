@@ -194,7 +194,7 @@ function celebrateMerges(I, po, transcript, now) {
 }
 
 // A worker's subagent start / stop becomes the ask / answer bubbles of the worker's thread (subchat.cjs). A hub's (coordinator's) subagent named after a
-// worker's issue ("리뷰: #<issue> …", #474) goes to that worker's thread. Other terminals keep their subagent rows only.
+// worker's issue ("리뷰: #<issue> …", #474) goes to that worker's thread, any other one to a thread of its own (#492). Other terminals keep their subagent rows only.
 function subChat(env, id, payload, rec, I, get, now, S = require("./subchat.cjs"), live = liveNames) {
   try {
     I ??= require("./inbox.cjs");
@@ -206,9 +206,16 @@ function subChat(env, id, payload, rec, I, get, now, S = require("./subchat.cjs"
     if (!hub) return null;
     const stop = payload?.hook_event_name === "SubagentStop";
     const w = stop && rec.worker ? rec.worker : S.findWorker(I.inboxDir(), hub, rec.desc, { ref: stop ? String(payload.agent_id ?? "") : "", isAgent: I.isAgentName, live });
-    if (!w) return null;
-    if (!stop) require("./subagents.cjs").remember(env, payload.agent_id, w); // the stop goes to the thread the start went to
-    return S.record(I.inboxDir(), payload, w, rec, { now, hub: true });
+    if (stop && w && S.isSubThread(w.name) && rec.desc) { // #492 its task name came after the start: a worker it names now takes it over
+      const late = S.findWorker(I.inboxDir(), hub, rec.desc, { isAgent: I.isAgentName, live });
+      if (late) return S.moveThread(I.inboxDir(), payload, hub, rec, late, { now });
+    }
+    const own = !w || S.isSubThread(w.name); // #492 no worker's issue: the subagent's own thread in the channel
+    if (own && stop && !rec.worker) return null; // its start went nowhere (before the hook was installed)
+    const to = own ? { name: S.subThreadName(payload.agent_id), terminal: t.address || id } : w;
+    if (!to.name) return null;
+    if (!stop) require("./subagents.cjs").remember(env, payload.agent_id, to); // the stop goes to the thread the start went to
+    return own ? S.threadRecord(I.inboxDir(), payload, hub, rec, { now, terminal: t.address || id }) : S.record(I.inboxDir(), payload, w, rec, { now, hub: true });
   } catch { return null; }
 }
 

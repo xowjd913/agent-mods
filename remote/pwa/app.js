@@ -6,11 +6,11 @@ import { pairSays, choicePressed, reactModel, workLabel, stepLine, subLine, unta
   leaderAlert, TWRITE_MAX, TWRITE_KEYBAR, twriteLen, twriteMsg, cleanTwriteAck,
   isTab, shortcuts, firstUnread, ACT_FILTERS, activityRows, mentionRows, searchHits, hitParts, cleanSearch, mergeHits, stripPoCtx, unwrapTags, ATTACH_RE, stripAttach, mineSame, answerParse, relayLine, ownAnswerIn, relayDupIn, foldWs, poRootId, poThreads, workerCard, poChoices, poCardText, reportCardText, linkRefsMd,
   threadDoneShown, threadFolds, threadsBtnText, threadsSummary, swReloadNeeded, pastChannels, leaderSplit, flatLeaders, THREAD_DONE_MAX, prChipRefs, prChipLabel, prPart, prStateLabel, mergeLabel, prChecksText, diffRows, canMerge, mergeAsk, cleanThreads, cleanHide, lineHome, threadSearch,
-  SUB_REC_KINDS, subBubbles, reportRx, SUB_RX_TIP, KIND_FULL, kindBadge, kindCounts, chanSubtitle, workingNow, workerCounts, ROLE_LABEL, REVIEWER_AUTO, PERM_LABEL, roleSummary, LOGIN_RUNNING, acctState, cleanAgentUsage } from "./chat.js";
+  SUB_REC_KINDS, subBubbles, isSubThread, subThreadInfo, reportRx, SUB_RX_TIP, KIND_FULL, kindBadge, kindCounts, chanSubtitle, workingNow, workerCounts, ROLE_LABEL, REVIEWER_AUTO, PERM_LABEL, roleSummary, LOGIN_RUNNING, acctState, cleanAgentUsage } from "./chat.js";
 import { initSched } from "./sched.js";
 
 // The build the phone runs: the same name as sw.js CACHE (a test keeps them equal), shown in the desktop sheet.
-const APP_VERSION = "herdr-remote-v86";
+const APP_VERSION = "herdr-remote-v87";
 
 // ---- small helpers ----------------------------------------------------------------------------------------------------------
 const $ = (id) => document.getElementById(id);
@@ -240,7 +240,8 @@ function derive(d = A) {
     const L = leader(name), po = gone.has(d.meta.hubOf?.[name]) ? "" : d.meta.hubOf?.[name];
     if (po && !L.chan) { const c = hubChan(po); L.chan = c.id; c.leaders.add(name); }
   }
-  for (const [name, list] of subRecs) { const L = leaders.get(name); if (L) L.subs = list; }
+  const subt = new Map(); // #492 a coordinator subagent's own thread: no reports, so no leader (never in a channel's worker list)
+  for (const [name, list] of subRecs) { const L = leaders.get(name); if (L) L.subs = list; else if (isSubThread(name)) subt.set(name, { name, recs: [], subs: list, open: null }); }
   // #329/#377 like the desk (waitAnswered): a later button answer from this phone (확인 완료, a choice) closes the leader's wait; a chat line does not.
   // A failed send is no answer. A newer report waits again.
   const toAt = new Map(), mark = (n, at) => { if (n && at > (toAt.get(n) ?? 0)) toAt.set(n, at); };
@@ -261,7 +262,7 @@ function derive(d = A) {
   if (!coordMode()) for (const hub of hubs.values()) { const t = poThreads(hub, hcPlaced); for (const [k, v] of t.of) pthOf.set(k, v); for (const [k, v] of t.byRoot) pthBy.set(k, v); }
   const lastFwd = new Map(); // #329 per hub and leader, the newest hand-over: the desk shows one thread row per leader, so the chip sits there only
   for (const [po, hub] of hubs) for (const r of hub) if (r.kind === "fwd") lastFwd.set(`${po}|${r.to}`, r);
-  const D = { channels, leaders, hubs, ans, hcSays, placed, hcPlaced, lastFwd, pthOf, pthBy };
+  const D = { channels, leaders, subt, hubs, ans, hcSays, placed, hcPlaced, lastFwd, pthOf, pthBy };
   D.rx = reactions(d, D, reacts);
   if (d === A) lastD = D;
   return D;
@@ -1193,6 +1194,10 @@ function header(D, acts = true) {
   } else if (v.type === "sched") { // #324
     t.textContent = sched.title(v);
     sub.append(sched.sub(v));
+  } else if (isSubThread(v.name)) { // #492
+    const x = subThreadInfo(D.subt?.get(v.name)?.subs, v.name, thr?.data ? [...thr.data.open, ...thr.data.idle, ...thr.data.done].find((r) => r.lead === v.name) : null);
+    t.textContent = x.title;
+    sub.append(`${x.role} · 코디네이터의 서브에이전트 · ${x.running ? "작업 중" : "끝남"}`);
   } else {
     t.textContent = short(v.name);
     if (mutedLead(v.name)) t.append(" ", muteMark());
@@ -1203,7 +1208,7 @@ function header(D, acts = true) {
   sub.hidden = tab;
   $("conn").setAttribute("aria-label", `연결 상태 보기 · ${$("connText").textContent}`);
   if (acts) $("acts").replaceChildren(...headActs(D, v)); // #488 스레드 and 터미널 are header icons, not rows of their own
-  const tappable = !tab && v.type !== "sched"; // #493 the subtitle opens the same sheet as the title: the same role, focus and label
+  const tappable = !tab && v.type !== "sched" && !(v.type === "lead" && isSubThread(v.name)); // #493 the subtitle opens the same sheet as the title: the same role, focus and label
   for (const el of [t, sub]) {
     if (!tappable) { if (el === sub) for (const a of ["role", "tabindex", "aria-label"]) el.removeAttribute(a); continue; }
     el.setAttribute("role", "button"); el.tabIndex = 0; el.setAttribute("aria-label", "자세히 · 알림 설정");
@@ -1675,12 +1680,14 @@ function chanThreadSum(D, id) {
 }
 function headActs(D, v) {
   if (v.type === "chan") { const c = D.channels.get(v.id), tsum = c ? chanThreadSum(D, v.id) : null; return c ? [threadsBtn(v.id, threadsBtnText(tsum.open), tsum), termBtn({ hub: c.hub }, "코디네이터 터미널")] : []; }
+  if (v.type === "lead" && isSubThread(v.name)) return []; // #492 a subagent has no terminal
   if (v.type === "lead") return [termBtn({ agent: v.name }, `${short(v.name)} 터미널`)];
   return [];
 }
 function threadRow(r, resting = false) {
-  const row = h("button", "crow th" + (r.unread ? " unread" : ""), h("span", "avw", avatar(r.lead, "xs"), ldot(r.lead)),
-    h("span", "col", h("span", "nm", r.task || r.workers.map(short).join(", ")), h("span", "sum", oneLine((r.task ? `${r.workers.map(short).join(", ")} · ` : "") + (r.summary || r.title || "(내용 없음)"), 90))),
+  const who = r.sub ? r.sub.role || "서브에이전트" : r.workers.map(short).join(", "); // #492 a subagent's thread names its role
+  const row = h("button", "crow th" + (r.unread ? " unread" : ""), h("span", "avw", avatar(r.sub ? who : r.lead, "xs"), r.sub ? null : ldot(r.lead)),
+    h("span", "col", h("span", "nm", r.task || who), h("span", "sum", oneLine((r.task ? `${who} · ` : "") + (r.summary || r.title || (r.sub ? (r.status === "work" ? "작업 중" : "끝남") : "(내용 없음)")), 90))),
     h("span", "ti", resting && r.status !== "done" ? "💤" : TH_ICON[r.status] ?? "·"), h("time", "", ago(r.ms)), r.unread ? h("span", "udot") : null);
   row.onclick = () => go({ type: "lead", name: r.kind === "lead" ? r.lead : r.workers[0] ?? r.lead });
   return row;
@@ -1942,7 +1949,7 @@ function threadChips(att, D) {
 }
 
 function leadView(D, name) {
-  const L = D.leaders.get(name) ?? { name, recs: [], open: null };
+  const L = D.leaders.get(name) ?? D.subt?.get(name) ?? { name, recs: [], open: null };
   const items = [], repo = pillRepo(L.recs.map((x) => x.link)); // #324 a bare "PR #N" belongs to the repo this leader's links name
   const rrx = reportRx(L.subs), agRx = (r) => agentChips(rrx.get(String(r.at)), name); // #482 the reviewer's 👍 / 🔧, the 🎉 of a merge
   for (const r of L.recs) {
@@ -1998,7 +2005,12 @@ function leadView(D, name) {
   // what the 코디네이터 answered to this leader's messages (kept out of the channel, like the desk)
   for (const s of D.hcSays.get(name) ?? []) items.push({ at: s.at, by: "po", node: (hd) => poReplyRow(D, s, hd, repo) });
   const tl = h("div", "tl", ...timeline(foldItems(items)));
-  if (!items.length) tl.append(h("div", "empty", "아직 보고가 없습니다"));
+  if (!items.length) tl.append(h("div", "empty", isSubThread(name) ? "이 서브에이전트의 글이 아직 없습니다" : "아직 보고가 없습니다"));
+  if (isSubThread(name)) {
+    // #492 the bridge's backlog keeps only the newest subagent threads: an older one fetches its own file once
+    if (!L.subs?.length && !OLDER.has(`${A.r}|ag:${name}`) && A.linked && A.desk) queueMicrotask(() => loadOlder(A, `ag:${name}`, { agent: name }));
+    return h("div", "conv", olderRow(`ag:${name}`, { agent: name }, L.subs?.[0]?.at), tl, h("div", "hint", "코디네이터가 띄운 서브에이전트의 스레드입니다. 답은 채널에서 코디네이터에게 보내세요."));
+  }
   return h("div", "conv", olderRow(`ag:${name}`, { agent: name }, L.recs[0]?.at), tl, workRows(D, [name], { lead: name }));
 }
 // "<emoji> <who>" chips of the agents' reactions (a worker's own name shortened), or null.
@@ -2330,7 +2342,7 @@ function tab(t, act) {
   history.replaceState({ type: t, room: A.r }, "");
 }
 for (const b of $("tabs").querySelectorAll("button[data-tab]")) b.onclick = () => tab(b.dataset.tab);
-const titleTap = () => { if (!A || S.view.type === "sched") return; if (isTab(S.view.type)) deskSheet(); else detailSheet(derive()); };
+const titleTap = () => { if (!A || S.view.type === "sched" || (S.view.type === "lead" && isSubThread(S.view.name))) return; if (isTab(S.view.type)) deskSheet(); else detailSheet(derive()); };
 $("title").onclick = titleTap;
 $("sub").onclick = titleTap;
 for (const id of ["title", "sub"]) $(id).onkeydown = (e) => { if ((e.key === "Enter" || e.key === " ") && A) { e.preventDefault(); titleTap(); } };
@@ -2370,7 +2382,7 @@ function render(jump = false, sent = false) {
     const D = derive(), v = S.view, main = $("main");
     pillCtx(D); header(D); appBadge();
     const stick = j || nearBottom(main), prevTop = main.scrollTop, tabV = isTab(v.type);
-    $("composer").hidden = tabV || v.type === "sched" || v.type === "threads";
+    $("composer").hidden = tabV || v.type === "sched" || v.type === "threads" || (v.type === "lead" && isSubThread(v.name)); // #492 a subagent thread takes no reply
     if (v.type === "sched") { pillEl.hidden = true; hideMention(); main.replaceChildren(sched.view(v)); main.scrollTop = j ? 0 : prevTop; return; } // #324
     // the search tab keeps its box (and the keyboard) while records arrive: only its results are drawn again
     if (v.type === "search" && !j && main.firstElementChild?.dataset.view === "search") { fillSearch(main.querySelector(".results"), D); return; }

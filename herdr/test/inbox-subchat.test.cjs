@@ -90,7 +90,7 @@ test("po-hook: a worker's subagent writes to the worker's record; a hub or plain
     assert.ok(fs.existsSync(path.join(d, "subagents", "t3", "a1.json")), "the subagent row is still recorded");
     const hub = () => ({ address: "t3", name: "", labels: { role: "coordinator", coordinator: "app" } });
     HOOK.run(env, { hook_event_name: "SubagentStart", agent_id: "a2", agent_type: "Explore" }, I, hub, T0 + 2000);
-    assert.equal(fs.readdirSync(d).filter((n) => n.endsWith(".jsonl")).length, 1);
+    assert.deepEqual(fs.readdirSync(d).filter((n) => n.endsWith(".jsonl")).sort(), ["dev-7-login.jsonl", "sub-a2.jsonl"], "#492 a hub's own subagent gets a thread of its own");
     assert.equal(HOOK.subChat(env, "t3", { hook_event_name: "SubagentStart", agent_id: "a3" }, { type: "x" }, I, () => null, T0), null, "an unknown terminal writes nothing");
   } finally { if (prev === undefined) delete process.env.HERDR_INBOX_DIR; else process.env.HERDR_INBOX_DIR = prev; I.setNames(null); }
 });
@@ -220,7 +220,7 @@ test("po-hook: a coordinator's '리뷰: #<issue>' subagent writes its ask, answe
     assert.ok(fs.existsSync(path.join(d, "subagents", "t9", "a1.json")), "the coordinator's subagent row is still recorded");
     const tr3 = meta("a3", "리뷰: #999");
     HOOK.run(env, { hook_event_name: "SubagentStart", agent_id: "a3", agent_type: "general-purpose", transcript_path: tr3 }, I, hub, T0 + 4000);
-    assert.deepEqual(fs.readdirSync(d).filter((n) => n.endsWith(".jsonl")), [`${L}.jsonl`], "no worker for the issue: nothing written");
+    assert.deepEqual(fs.readdirSync(d).filter((n) => n.endsWith(".jsonl")).sort(), [`${L}.jsonl`, "sub-a3.jsonl"], "#492 no worker for the issue: its own thread, the worker's untouched");
   } finally { if (prev === undefined) delete process.env.HERDR_INBOX_DIR; else process.env.HERDR_INBOX_DIR = prev; I.setNames(null); }
 });
 

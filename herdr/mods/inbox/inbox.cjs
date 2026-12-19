@@ -1493,10 +1493,20 @@ function poCosts(dir = inboxDir(), cacheDir = dir) {
   return out;
 }
 
+const SUB_THREADS_MAX = 60; // #492 only the newest coordinator subagent thread files (by file time) are read; SUB_ARCHIVE_DAYS moves the rest away
+const SUB_ARCHIVE_DAYS = 2;
+function newestSubs(dir, names, max = SUB_THREADS_MAX) {
+  const subs = [], rest = [];
+  for (const n of names) (subchat().isSubThread(n.slice(0, -6)) ? subs : rest).push(n);
+  if (subs.length <= max) return names;
+  const at = (n) => { try { return fs.statSync(path.join(dir, n)).mtimeMs; } catch { return 0; } };
+  return [...rest, ...subs.map((n) => [n, at(n)]).sort((a, b) => b[1] - a[1]).slice(0, max).map(([n]) => n)];
+}
 function collect(dir = inboxDir()) {
   let names = [];
   try { names = fs.readdirSync(dir).filter((n) => n.endsWith(".jsonl") && n !== OLD_PO_FILE); } catch { return { at: new Date().toISOString(), dir, leaders: [], po: {}, solo: {}, remoteSent: [], remoteReact: [], remoteAct: [], soloOn: soloEnabled(dir), imgd: {}, cost: {}, models: {}, poModels: {}, root: appRoot(), names: plainNames(), profileError: PROFILE_ERROR }; }
-  const leaders = [], reacts = [];
+  const leaders = [], reacts = [], subThreads = [];
+  names = newestSubs(dir, names);
   let kept = new Set();
   try { kept = new Set(fs.readdirSync(path.join(dir, LEADER_ARCHIVE_DIR))); } catch {}
   for (const n of names) {
@@ -1504,6 +1514,7 @@ function collect(dir = inboxDir()) {
       const live = readTail(path.join(dir, n));
       const text = kept.has(n) ? joinText(readTail(path.join(dir, LEADER_ARCHIVE_DIR, n)), live) : live; // #421 a session left (or archived) that reported again: its earlier lines too
       const name = n.replace(/\.jsonl$/, "");
+      if (subchat().isSubThread(name)) { const st = subchat().threadOf(text, name); if (st) subThreads.push(st); continue; } // #492 a coordinator's own subagent: a thread, never a leader
       const s = summarize(name, text);
       if (s.items.length) { const subs = subchat().parseSubs(text, s.leader || name); if (subs.length) s.subs = subs; const rrx = subchat().reportRx(text); if (Object.keys(rrx).length) s.rrx = rrx; leaders.push(s); } // #482 rrx: the agents' reactions on reports
       for (const r of parseReacts(text)) reacts.push({ ...r, leader: r.leader || s.leader || name }); // #237: a leader's reactions (never items)
@@ -1518,7 +1529,8 @@ function collect(dir = inboxDir()) {
   const po = readPo(dir, poReacts);
   let turns = {};
   try { turns = require("./session.cjs").readTurns(dir); } catch {} // #237: when each terminal's session last began / ended a turn (the automatic 👀 / ✅)
-  return { at: new Date().toISOString(), dir, root: appRoot(), leaders, reacts, poReacts, turns, po, channels: readChannels(dir), solo: readSolo(dir), remoteSent: readRemoteSent(dir), remoteSeen: readRemoteSeen(dir), mute: readMute(dir), remoteReact: readRemoteReact(dir), remoteAct: readRemoteAct(dir), left: leftLeaders(dir), soloOn: soloEnabled(dir), imgd: imageDims(), cost, models: md.models, poModels: md.poModels, names: plainNames(), profileError: PROFILE_ERROR };
+  subThreads.sort((a, b) => b.last.ms - a.last.ms);
+  return { at: new Date().toISOString(), dir, root: appRoot(), leaders, subThreads, reacts, poReacts, turns, po, channels: readChannels(dir), solo: readSolo(dir), remoteSent: readRemoteSent(dir), remoteSeen: readRemoteSeen(dir), mute: readMute(dir), remoteReact: readRemoteReact(dir), remoteAct: readRemoteAct(dir), left: leftLeaders(dir), soloOn: soloEnabled(dir), imgd: imageDims(), cost, models: md.models, poModels: md.poModels, names: plainNames(), profileError: PROFILE_ERROR };
 }
 
 // #308: a leader's log (<inbox dir>/<leader>.jsonl) stays after its session closes, so collect() read every one (200+) and the @ pill list grew with them.
@@ -1558,12 +1570,12 @@ function archiveLeaders(dir = inboxDir(), { live = [], now = Date.now(), days = 
   for (const n of names) {
     if (out.moved.length >= LEADER_ARCHIVE_MAX) break;
     const name = n.slice(0, -6);
-    if (!SAFE_ID.test(name) || !isAgentName(name) || alive.has(name)) { out.kept++; continue; }
-    const file = path.join(dir, n);
+    if (!SAFE_ID.test(name) || !(isAgentName(name) || subchat().isSubThread(name)) || alive.has(name)) { out.kept++; continue; } // #492 a coordinator subagent's thread too
+    const file = path.join(dir, n), cut1 = subchat().isSubThread(name) ? Math.max(cut, now - SUB_ARCHIVE_DAYS * 86400e3) : cut;
     try {
-      if (fs.statSync(file).mtimeMs > cut) { out.kept++; continue; }
+      if (fs.statSync(file).mtimeMs > cut1) { out.kept++; continue; }
       const text = fs.readFileSync(file, "utf8");
-      if (newestLineMs(text) > cut || summarize(name, text).open) { out.kept++; continue; }
+      if (newestLineMs(text) > cut1 || summarize(name, text).open) { out.kept++; continue; }
       if (archiveOne(dir, name) === "moved") out.moved.push(name); else out.kept++; // another desk moved it first: skip
     } catch { out.kept++; }
   }
@@ -1674,7 +1686,7 @@ function wire(d, now = Date.now(), limit = WIRE_LIMIT) {
   for (;;) {
     let list = leaders.map((s) => wireLeader(s, Math.min(keepOf(s), cap)));
     if (cap === 0) list = []; // the last resort: no leader lines at all, never a cut document
-    text = JSON.stringify({ ...d, leaders: list, wireCut: cap < KEEP });
+    text = JSON.stringify({ ...d, leaders: list, ...(d.subThreads ? { subThreads: cap < KEEP ? d.subThreads.slice(0, cap) : d.subThreads } : {}), wireCut: cap < KEEP });
     if (Buffer.byteLength(text) <= limit || cap === 0) return text;
     cap = cap > 1 ? Math.floor(cap / 2) : 0;
   }
@@ -5602,7 +5614,7 @@ function msgThreads(entries, chatLines = [], seen = {}) {
     let last = 0;
     for (const e of th.items) if (!made(e) && !isRaw(e)) last = Math.max(last, Number(e.ms) || 0);
     return {
-      ...th, ...(th.kind === "lead" ? { task: workerTask(th.items) } : {}), replies: th.kind === "lead" ? Math.max(0, shown.length - 1) : shown.length, agentReplies: agent.length, repliers, last, mine, answered,
+      ...th, ...(th.kind === "lead" ? { task: workerTask(th.items) || subtOf(th)?.title || "" } : {}), replies: th.kind === "lead" ? Math.max(0, shown.length - 1) : shown.length, agentReplies: agent.length, repliers, last, mine, answered,
       unread: agent.filter((e) => !e.hc && (Number(e.ms) || 0) > since).length, since, // #324
       open: th.items.filter((e) => e.waiting), waiting: th.items.find((e) => e.waiting)?.waiting ?? "",
       head: [...reports].reverse().find((e) => e.it && e.it.kind !== "say" && e.it.kind !== "auto") ?? null, reports: reports.length,
@@ -5618,8 +5630,14 @@ function msgThreads(entries, chatLines = [], seen = {}) {
 // `th.mine`: a reply typed in the thread brings the chips back until its answer lands. live = {working: Set, err: Map name -> line}.
 // #226 (D): an open card names what it waits on: "decision" (❓ 결정 필요) wins over "verify" (✅ 확인 필요).
 // #226 (F): an auto-forward (자동 전달) is raw traffic: it only sets ⚙️ / ⚠️, never ❓ / ✅, even when it guesses "(추정: 최종 확인 요청)". Only a formal report waits.
+// #492 a coordinator's own subagent thread (subchat.cjs threadOf): its state, else null. Its name is "sub-<agent id>".
+const SUBT_NAME = /^sub-[A-Za-z0-9][A-Za-z0-9._-]{0,59}$/;
+const isSubThreadName = (n) => SUBT_NAME.test(String(n ?? ""));
+const subtOf = (th) => (th?.kind === "lead" && isSubThreadName(th.lead) ? th.items.find((e) => e?.s?.subt)?.s.subt ?? null : null);
 function msgStatus(th, live = {}) {
   if (!th) return "";
+  const st = subtOf(th); // running -> in progress, done -> 완료, a lost stop -> nothing (resolved)
+  if (st) return st.state === "running" ? "work" : st.state === "done" ? "done" : "";
   const holds = th.holds ?? [];
   if (th.err || holds.some((n) => live?.err?.get?.(n))) return "err";
   if (th.open?.length) return th.open.some((e) => e.waiting === "decision") ? "decision" : th.open.some((e) => e.waiting === "verify") ? "verify" : "ask";
@@ -5656,7 +5674,7 @@ function rootRows(entries, threads) {
       if (th.root && e.key === th.root.key) { out.push(e); out.push({ key: `rm|${th.key}`, who: "root-meta", thread: th, ms: Number(e.ms) || 0 }); }
       return;
     }
-    if (lastAt.get(th.key) === i) out.push({ key: `th|${th.lead}`, who: "thread", lead: th.lead, thread: th, ms: Number(e.ms) || 0 });
+    if (lastAt.get(th.key) === i && !subtOf(th)) out.push({ key: `th|${th.lead}`, who: "thread", lead: th.lead, thread: th, ms: Number(e.ms) || 0 }); // #492 a subagent's thread is in the thread list only
   });
   return out;
 }
@@ -5678,6 +5696,7 @@ function msgReplyTo(th, live = null) {
 const THREAD_IDLE_MS = 30 * 60 * 1000;
 const THREAD_REST_GRACE_MS = 2 * 60 * 1000;
 const threadGroup = (row, live = {}, now = 0, idleMs = THREAD_IDLE_MS) => {
+  if (row.sub) return row.status === "work" ? "open" : "done"; // #492 no terminal and no idle: running or resolved
   if (row.status === "done") return live?.alive?.has?.(row.by || row.lead) ? "idle" : "done";
   if (!row.status) return "done";
   if (row.status === "err" || row.status === "decision" || row.status === "verify" || row.status === "ask") return "open";
@@ -5702,6 +5721,11 @@ function threadList(threads, live = {}, q = "", now = 0) {
     // #478: a reused worker sends no new start report, so working past the grace after its 완료 is new work
     const st = msgStatus(th, live), status = st === "done" && now > 0 && live?.working?.has?.(by) && now - (Number(th.head.ms) || 0) >= THREAD_REST_GRACE_MS ? "work" : st;
     const row = { key: th.key, kind: th.kind, lead: th.kind === "lead" ? th.lead : workers[0], workers, status, title: th.root ? firstLine(th.root.text) : th.origin ? firstLine(th.origin.text) : "", task: th.task ?? "", summary: last && last !== th.root ? lineOf(last) : "", ms: Number(th.last) || Number(th.ms) || 0, unread: Number(th.unread) || 0, by: status === "done" ? by : "" };
+    const sbt = subtOf(th);
+    if (sbt) { // #492 titled by its task, summed up by its answer (its ask is the coordinator's English prompt)
+      const ans = [...shown].reverse().find((e) => e.sub && !e.it?.ask && e.it?.from !== "코디네이터");
+      Object.assign(row, { sub: { role: sbt.role, state: sbt.state }, task: sbt.title || row.task, summary: ans ? lineOf(ans) : "", by: "" });
+    }
     if (want && ![row.title, row.task, row.summary, ...workers].some((x) => String(x).toLowerCase().includes(want))) continue;
     groups[threadGroup(row, live, now)].push(row);
   }
@@ -5713,7 +5737,7 @@ function threadList(threads, live = {}, q = "", now = 0) {
 // distinct workers, `more` = the rest) and the unread total of all the channel's threads. `data` = {open, idle, done} rows; `working(name)` tells who works now
 // (a thread in progress shows all its working workers; with none of them working it shows its lead).
 const threadsSummary = (data, max = 3, working = null) => {
-  const open = data?.open ?? [], workers = [...new Set(open.filter((r) => r.status === "work").flatMap((r) => {
+  const open = data?.open ?? [], workers = [...new Set(open.filter((r) => r.status === "work" && !r.sub).flatMap((r) => {
     const now = typeof working === "function" ? (r.workers ?? []).filter(working) : r.workers ?? [];
     return now.length ? now : [r.lead];
   }))];
@@ -5779,6 +5803,7 @@ function inboxThreads(channels, leaders, poData, mine, tseen = {}, roomSeen = {}
 function inboxRowsOf(c, threads) {
   const out = [];
   for (const th of threads ?? []) {
+    if (isSubThreadName(th.lead)) continue; // #492 a coordinator subagent's thread is no Inbox row
     const newest = [...th.items].reverse().find((e) => !e.wait);
     if (!newest) continue;
     out.push({ key: `${c.id}|${th.lead}`, channel: c.id, lead: th.lead, source: threadSource(newest, th.lead), ms: th.last, preview: threadPreview(newest), unread: th.unread, since: th.since, waiting: th.waiting, replies: th.replies });
@@ -6325,7 +6350,7 @@ function openPath(raw, platform = process.platform) {
   if (!ok && action === "open") return { action: "reveal", ok: run("reveal", real) };
   return { action, ok };
 }
-module.exports = { codexAsk, codexPanel, cxSame, codexAnswerLine, poAskLine, reportCardText, cardParts, reportCard, sayCard, segsHtml, threadList, threadGroup, termAlive, THREAD_IDLE_MS, THREAD_REST_GRACE_MS, threadDoneShown, THREAD_DONE_MAX, threadsSummary, successorOf, reportMd, hcExitNotice, handoffNotice, acctGroups, CHAN_ACCT_FILE, writeChanAccts, readChanAccts, poCardText, githubRepoOf, linkRefsMd, linkRefsHtml, hubRepo, HARNESS_PROMPT, ACT_KINDS, SP_FOLDER_MAX, spFolderText, moveChannelSpace, moveChannelSpaceFile, remoteActOp, readRemoteAct, remoteActPick, phoneActTouched, REACT_SET, REACT_MAX, rxKey, reactToggle, reactMine, reactApplyPhone, reactModel, rxBase, reactWork, WORK_STEP_MAX, workStep, loneEmoji, parseReacts, parsePoReacts, PATH_CODE_LINK, pathSpans, pathUrl, pathFromUrl, linkPathsMd, openPathResolve, openPathPlan, openPathCommand, openPath, ROLES, roleOf, leaderAbove, STEP_MAX, stepLine, stepFromGet, stepTargets, subRunning, elapsedText, subBubble, subSummary, SUB_TASK_MAX, crewRows, taskId, isDoneCard, doneResult, foldRuns, foldLabel, fwdHash, fwdMarks, ROOM_W_MIN, ROOM_W_MAX, ROOM_W_KEY, roomWidth, THREAD_W_MIN, THREAD_MAIN_MIN, THREAD_W_KEY, threadWidth, soloMode, soloTerm, soloRooms, STOP_LOCK_MS, stopBlock, stopLocked, stopKey, stopWorking, hookProved, initial, cutPoint, cutHead, cutTail, wellFormed, CLIP_TEXT_MAX, clipText, bangCommand, shellIntent, SHELL_TIMEOUT_MS, SHELL_OUT_MAX, SHELL_TIMEOUT_NOTE, shellClip, shellBubble, ghAccountLabel, runShell, promptInput, promptParse, DEFAULT_NAMES, setNames, plainNames, loadNames, isAgentName, isHubTerm, isAgentTerm, labelOf, mentionRe, COST_PRICES, COST_BIG_PROMPT, COST_READ_MAX, COST_IDS, COST_CACHE, PO_SESSION_DIR, modelKey, costTokens, costUsd, costFold, costFresh, costRead, subagentFiles, poSessionFile, sessionRecord, writePoSession, readPoSession, modelName, modelBadge, modelOf, readModel, collectModels, seedSessions, SEED_MAX, MODEL_CACHE, transcriptCwd, roomFolder, roomFolders, roomConfigDirs, poCosts, costLabel, costTip, handoffFile, readHandoff, HANDOFF_MAX, RESTART_STEPS, MEDIATOR_RESTART_STEPS, RESTART_WAIT_MS, RESTART_POLL_MS, RESTART_CLEAR_MS, RESTART_MARK, restartBlock, handoffAsk, restartConfirm, restartSteps, restartNoteFresh, restartPoll, restartSendResult, restartTerm, restartSendBlock, restartClearState, restartDraft, RESTART_DRAFT_MS, restartSubmitCheck, restartClearCheck, restartClaudeTerm, restartClaudeBlock, restartClaudeConfirm, restartClaudeLine, MEDIATOR_MODEL, MEDIATOR_EFFORT, claudeAcctDir, CLAUDE_ACCT_ID, ACCOUNT_ENV, restartClaudeSteps, shellSendResult, claudeCwdOk, procKind, AGENT_BIN, RESTART_REC_MS, SEND_PROOF_BACK_MS, USAGE_FILE, USAGE_REFRESH_MS, USAGE_STALE_MS, USAGE_WARN, USAGE_TRACK_W, USAGE_TRACK_H, usageFill, usageLeft, parseUsage, usageTip, usageFileName, USAGE_STORE, USAGE_LOGIN_CACHE, USAGE_ACCTS_MAX, USAGE_STATE_TEXT, usageAccounts, usageLogins, usageSegment, usageSegText, usageAccountsTip, usageDetail, usageClock, usageResetText, usageMoney, usageFoldText, usageWith5h, roomAgentKind, AGENT_USAGE_TITLE, agentUsageCard, agentUsageRows, agentUsageTip, USAGE_DETAIL_ERR, unwrapTags, clipLong, moreLabel, LONG_LINES, LONG_CHARS, mdText, mdColdHtml, tlMemoHas, mdBlocks, MD_ITEM, IMG_TOTAL_MAX, pruneImages, diagAppend, DIAG_MAX, appRoot, imgRel, fitImg, bubbleWidth, imgSize, imageDims, imgDir, sniffExt, saveImage, importImage, clipImage, transcriptImages, pendingImagePids, MAX_IMG_BYTES, imgOk, imgLine, splitImgs, bubbleParts, MAX_IMGS, MAX_FILES, fileLine, FILE_LINE, fileOk, fileName, splitFiles, attachParts, sizeText, fileExt, sanitizeFileName, fileDir, saveFile, importFile, pruneFiles, clipFiles, parseUriList, MAX_FILE_BYTES, FILE_TOTAL_MAX, pinStep, CUT_MS, renderCut, RECOVER_MS, DRAW_BUDGET_MS, CUT_WINDOW_MS, LITE_MIN_MS, LITE_MAX_MS, BUDGET_LITE_MAX_MS, drawCut, overBudget, roomBuildOk, mdBuildOk, MD_COLD_MS, MD_WARM_MAX, MD_WARM_SLICE_MS, cutPlan, liteNow, stepText, stepSpans, PIN_SLACK, JUMP_MIN, jumpShown, INPUT_MAX_LINES, quietNow, ROW_DROP_LOG, ROW_MOVE, ROW_LOG_MS, sizeFollow, TEXT_FLOOR_MAX, textFloor, decisionFoldPlan, dropHeadLine, PO_OTHER, cleanPoId, poId, poProject, poList, poFile, leaderOwner, setChannelRooms, isHubName, directChannels, directRooms, INBOX_FILTERS, inboxFilter, inboxCounts, nextUnread, choosePick, composeChat, parseMention, PILL_BOT, mentionPills, PILL_KINDS, pillRepo, pillRepos, roomLeadKey, roomRepoLeaders, chatPills, enterIntent, needsNewline, strayBreak, imeHold, holdShown, strayHeld, editCore, strayAt, withoutAt, replacedAt, enterPending, atTextEnd, HELD_BREAK_MS, TL_GAP_MS, timeline, groupTimeline, unreadCount, roomUnread, tlMemoKey, tlRetime, seenNext, allReadMarks, CHAT_FILTERS, filterEntries, filterCounts, decisionClosed, waitAnswered, choicePressed, tlKey, tlFollow, atBottom, chatHtml, chatRecord, setChatStatus, mineNote, mineActs, ENTER_TTL_MS, liveStatus, badgeTurn, cleanText, promptTail, promptSame, PROMPT_TIMER, typingNow, workStates, typingLabel, LABEL_BLOCKED, LABEL_WORKING, LABEL_TEAM, LABEL_GRACE, selRangeOf, bubbleCap, chatColW, BUBBLE_SHARE, BUBBLE_SIDE, typingSync, leaderSaid, graceKey, busyAddrs, TYPING_GRACE_MS, statusSig, promptOptions, promptSig, inputHas, keepWaiting, snapBase, snapStep, SNAP_TTL_MS, tlId, CHAT_KINDS, CHAT_STATUS, dockTarget, decisionOptions, poRecommend, decisionLayout, decisionView, mdPlain, decisionHints, mentionQuery, slashQuery, slashMenu, SLASH_NATIVE, slashNative, TERM_PREVIEW_LINES, TERM_PREVIEW_MS, TERM_STUCK_HINT, termTail, termEscBlock, TERM_WIN_KEY, TERM_WIN_W, TERM_WIN_H, TERM_BAR_PX, TERM_WINDOW_HINT, termWindowSpec, termViewPlan, TERM_AREA_ID, termAreaPresent, slashFront, slashCommands, SLASH_BUILTIN, leaderMenu, chatTarget, parsePoLines, hookLine, readPo, markAnswered, waitingKind, leaderName, rememberNames, liveName, parseBody, toParts, escapeHtml, inlineSegs, linkLabel, linkRef, enrich, parseLines, openAsk, summarize, collect, LEADER_ARCHIVE_DAYS, LEADER_ARCHIVE_DIR, LEADER_ARCHIVE_MAX, newestLineMs, archiveLeaders, archiveOne, restoreLeader, leaveLeader, leftLeaders, wire, wireItem, wireLeader, WIRE_LIMIT, WIRE_IDLE_MS, WIRE_IDLE_KEEP, WIRE_OLD_MS, WIRE_OLD_KEEP, findPo, answerLine, inboxDir, KINDS, pinCall, COST_KRW_RATE, COST_KRW_NOTE, sendFollow, SEND_FOLLOW_MS, settlePick, staleDrafts, PICK_GRACE_MS, DRAFT_GRACE_MS, DRAFT_KEY_MS, draftWiped, chipErase, chipOnly, swapDraft, ROOM_DRAFTS_MAX, draftTyped, draftHeld, draftThreadId, draftThreadKey, draftKept, threadDraftKept, roomDraftKept, draftSpots, ROOM_ARCHIVE_DAYS, sessionBreaks, offRooms, claudeGone, entryLeader, roomLeaders, settleLeader, aliveLeaders, drawStart, drawEnd, leaderEntries, roomWorking, REMOTE_CMD, rcName, remoteCmd, REMOTE_POLLS, REMOTE_POLL_MS, remoteBlock, remoteScreen, remoteNote, codexRemoteNote, SOLO_DIR, soloEnabled, readSolo, setSolo, SOLO_FLAG, soloFile, decisionGroups, groupAnswer, dropChat, REMOTE_DIR, remoteRecFile, termPid, procStart, bridgeState, readRemoteRec, clearRemote, markRemote, checkRemote, remoteRooms, FONT_BASE, FONT_KEY, FONT_MIN, FONT_MAX, fontOverride, fontScale, NOTICE_KINDS, isNotice, noticeText, startCard, startHead, hcSender, HC_REPORT_MS, hcMatch, hcSame, CHAT_DRAFT_FILE, DRAFT_FOCUS_MS, DRAFT_KEEP_MS, chatDraftPath, chatDraftSnap, chatDraftWrite, chatDraftRead, chatDraftPart, DRAFT_PART_STALE_MS, shellRunningText,
+module.exports = { subtOf, isSubThreadName, SUB_THREADS_MAX, SUB_ARCHIVE_DAYS, newestSubs, codexAsk, codexPanel, cxSame, codexAnswerLine, poAskLine, reportCardText, cardParts, reportCard, sayCard, segsHtml, threadList, threadGroup, termAlive, THREAD_IDLE_MS, THREAD_REST_GRACE_MS, threadDoneShown, THREAD_DONE_MAX, threadsSummary, successorOf, reportMd, hcExitNotice, handoffNotice, acctGroups, CHAN_ACCT_FILE, writeChanAccts, readChanAccts, poCardText, githubRepoOf, linkRefsMd, linkRefsHtml, hubRepo, HARNESS_PROMPT, ACT_KINDS, SP_FOLDER_MAX, spFolderText, moveChannelSpace, moveChannelSpaceFile, remoteActOp, readRemoteAct, remoteActPick, phoneActTouched, REACT_SET, REACT_MAX, rxKey, reactToggle, reactMine, reactApplyPhone, reactModel, rxBase, reactWork, WORK_STEP_MAX, workStep, loneEmoji, parseReacts, parsePoReacts, PATH_CODE_LINK, pathSpans, pathUrl, pathFromUrl, linkPathsMd, openPathResolve, openPathPlan, openPathCommand, openPath, ROLES, roleOf, leaderAbove, STEP_MAX, stepLine, stepFromGet, stepTargets, subRunning, elapsedText, subBubble, subSummary, SUB_TASK_MAX, crewRows, taskId, isDoneCard, doneResult, foldRuns, foldLabel, fwdHash, fwdMarks, ROOM_W_MIN, ROOM_W_MAX, ROOM_W_KEY, roomWidth, THREAD_W_MIN, THREAD_MAIN_MIN, THREAD_W_KEY, threadWidth, soloMode, soloTerm, soloRooms, STOP_LOCK_MS, stopBlock, stopLocked, stopKey, stopWorking, hookProved, initial, cutPoint, cutHead, cutTail, wellFormed, CLIP_TEXT_MAX, clipText, bangCommand, shellIntent, SHELL_TIMEOUT_MS, SHELL_OUT_MAX, SHELL_TIMEOUT_NOTE, shellClip, shellBubble, ghAccountLabel, runShell, promptInput, promptParse, DEFAULT_NAMES, setNames, plainNames, loadNames, isAgentName, isHubTerm, isAgentTerm, labelOf, mentionRe, COST_PRICES, COST_BIG_PROMPT, COST_READ_MAX, COST_IDS, COST_CACHE, PO_SESSION_DIR, modelKey, costTokens, costUsd, costFold, costFresh, costRead, subagentFiles, poSessionFile, sessionRecord, writePoSession, readPoSession, modelName, modelBadge, modelOf, readModel, collectModels, seedSessions, SEED_MAX, MODEL_CACHE, transcriptCwd, roomFolder, roomFolders, roomConfigDirs, poCosts, costLabel, costTip, handoffFile, readHandoff, HANDOFF_MAX, RESTART_STEPS, MEDIATOR_RESTART_STEPS, RESTART_WAIT_MS, RESTART_POLL_MS, RESTART_CLEAR_MS, RESTART_MARK, restartBlock, handoffAsk, restartConfirm, restartSteps, restartNoteFresh, restartPoll, restartSendResult, restartTerm, restartSendBlock, restartClearState, restartDraft, RESTART_DRAFT_MS, restartSubmitCheck, restartClearCheck, restartClaudeTerm, restartClaudeBlock, restartClaudeConfirm, restartClaudeLine, MEDIATOR_MODEL, MEDIATOR_EFFORT, claudeAcctDir, CLAUDE_ACCT_ID, ACCOUNT_ENV, restartClaudeSteps, shellSendResult, claudeCwdOk, procKind, AGENT_BIN, RESTART_REC_MS, SEND_PROOF_BACK_MS, USAGE_FILE, USAGE_REFRESH_MS, USAGE_STALE_MS, USAGE_WARN, USAGE_TRACK_W, USAGE_TRACK_H, usageFill, usageLeft, parseUsage, usageTip, usageFileName, USAGE_STORE, USAGE_LOGIN_CACHE, USAGE_ACCTS_MAX, USAGE_STATE_TEXT, usageAccounts, usageLogins, usageSegment, usageSegText, usageAccountsTip, usageDetail, usageClock, usageResetText, usageMoney, usageFoldText, usageWith5h, roomAgentKind, AGENT_USAGE_TITLE, agentUsageCard, agentUsageRows, agentUsageTip, USAGE_DETAIL_ERR, unwrapTags, clipLong, moreLabel, LONG_LINES, LONG_CHARS, mdText, mdColdHtml, tlMemoHas, mdBlocks, MD_ITEM, IMG_TOTAL_MAX, pruneImages, diagAppend, DIAG_MAX, appRoot, imgRel, fitImg, bubbleWidth, imgSize, imageDims, imgDir, sniffExt, saveImage, importImage, clipImage, transcriptImages, pendingImagePids, MAX_IMG_BYTES, imgOk, imgLine, splitImgs, bubbleParts, MAX_IMGS, MAX_FILES, fileLine, FILE_LINE, fileOk, fileName, splitFiles, attachParts, sizeText, fileExt, sanitizeFileName, fileDir, saveFile, importFile, pruneFiles, clipFiles, parseUriList, MAX_FILE_BYTES, FILE_TOTAL_MAX, pinStep, CUT_MS, renderCut, RECOVER_MS, DRAW_BUDGET_MS, CUT_WINDOW_MS, LITE_MIN_MS, LITE_MAX_MS, BUDGET_LITE_MAX_MS, drawCut, overBudget, roomBuildOk, mdBuildOk, MD_COLD_MS, MD_WARM_MAX, MD_WARM_SLICE_MS, cutPlan, liteNow, stepText, stepSpans, PIN_SLACK, JUMP_MIN, jumpShown, INPUT_MAX_LINES, quietNow, ROW_DROP_LOG, ROW_MOVE, ROW_LOG_MS, sizeFollow, TEXT_FLOOR_MAX, textFloor, decisionFoldPlan, dropHeadLine, PO_OTHER, cleanPoId, poId, poProject, poList, poFile, leaderOwner, setChannelRooms, isHubName, directChannels, directRooms, INBOX_FILTERS, inboxFilter, inboxCounts, nextUnread, choosePick, composeChat, parseMention, PILL_BOT, mentionPills, PILL_KINDS, pillRepo, pillRepos, roomLeadKey, roomRepoLeaders, chatPills, enterIntent, needsNewline, strayBreak, imeHold, holdShown, strayHeld, editCore, strayAt, withoutAt, replacedAt, enterPending, atTextEnd, HELD_BREAK_MS, TL_GAP_MS, timeline, groupTimeline, unreadCount, roomUnread, tlMemoKey, tlRetime, seenNext, allReadMarks, CHAT_FILTERS, filterEntries, filterCounts, decisionClosed, waitAnswered, choicePressed, tlKey, tlFollow, atBottom, chatHtml, chatRecord, setChatStatus, mineNote, mineActs, ENTER_TTL_MS, liveStatus, badgeTurn, cleanText, promptTail, promptSame, PROMPT_TIMER, typingNow, workStates, typingLabel, LABEL_BLOCKED, LABEL_WORKING, LABEL_TEAM, LABEL_GRACE, selRangeOf, bubbleCap, chatColW, BUBBLE_SHARE, BUBBLE_SIDE, typingSync, leaderSaid, graceKey, busyAddrs, TYPING_GRACE_MS, statusSig, promptOptions, promptSig, inputHas, keepWaiting, snapBase, snapStep, SNAP_TTL_MS, tlId, CHAT_KINDS, CHAT_STATUS, dockTarget, decisionOptions, poRecommend, decisionLayout, decisionView, mdPlain, decisionHints, mentionQuery, slashQuery, slashMenu, SLASH_NATIVE, slashNative, TERM_PREVIEW_LINES, TERM_PREVIEW_MS, TERM_STUCK_HINT, termTail, termEscBlock, TERM_WIN_KEY, TERM_WIN_W, TERM_WIN_H, TERM_BAR_PX, TERM_WINDOW_HINT, termWindowSpec, termViewPlan, TERM_AREA_ID, termAreaPresent, slashFront, slashCommands, SLASH_BUILTIN, leaderMenu, chatTarget, parsePoLines, hookLine, readPo, markAnswered, waitingKind, leaderName, rememberNames, liveName, parseBody, toParts, escapeHtml, inlineSegs, linkLabel, linkRef, enrich, parseLines, openAsk, summarize, collect, LEADER_ARCHIVE_DAYS, LEADER_ARCHIVE_DIR, LEADER_ARCHIVE_MAX, newestLineMs, archiveLeaders, archiveOne, restoreLeader, leaveLeader, leftLeaders, wire, wireItem, wireLeader, WIRE_LIMIT, WIRE_IDLE_MS, WIRE_IDLE_KEEP, WIRE_OLD_MS, WIRE_OLD_KEEP, findPo, answerLine, inboxDir, KINDS, pinCall, COST_KRW_RATE, COST_KRW_NOTE, sendFollow, SEND_FOLLOW_MS, settlePick, staleDrafts, PICK_GRACE_MS, DRAFT_GRACE_MS, DRAFT_KEY_MS, draftWiped, chipErase, chipOnly, swapDraft, ROOM_DRAFTS_MAX, draftTyped, draftHeld, draftThreadId, draftThreadKey, draftKept, threadDraftKept, roomDraftKept, draftSpots, ROOM_ARCHIVE_DAYS, sessionBreaks, offRooms, claudeGone, entryLeader, roomLeaders, settleLeader, aliveLeaders, drawStart, drawEnd, leaderEntries, roomWorking, REMOTE_CMD, rcName, remoteCmd, REMOTE_POLLS, REMOTE_POLL_MS, remoteBlock, remoteScreen, remoteNote, codexRemoteNote, SOLO_DIR, soloEnabled, readSolo, setSolo, SOLO_FLAG, soloFile, decisionGroups, groupAnswer, dropChat, REMOTE_DIR, remoteRecFile, termPid, procStart, bridgeState, readRemoteRec, clearRemote, markRemote, checkRemote, remoteRooms, FONT_BASE, FONT_KEY, FONT_MIN, FONT_MAX, fontOverride, fontScale, NOTICE_KINDS, isNotice, noticeText, startCard, startHead, hcSender, HC_REPORT_MS, hcMatch, hcSame, CHAT_DRAFT_FILE, DRAFT_FOCUS_MS, DRAFT_KEEP_MS, chatDraftPath, chatDraftSnap, chatDraftWrite, chatDraftRead, chatDraftPart, DRAFT_PART_STALE_MS, shellRunningText,
   // phone sends: remote/sent.jsonl (read only) and their read-only "me" records
   REMOTE_SENT_DIR, REMOTE_SENT_FILE, REMOTE_SENT_MAX, remoteSentRecord, readRemoteSent, remoteMine, REMOTE_SEEN_FILE, readRemoteSeen, phoneSeen, seenMax, PO_CTX_RE, poQuoteFits, REMOTE_REACT_FILE, REMOTE_REACT_MAX, readRemoteReact,
   // #219 channels (the #219-nav block + channels.json)
