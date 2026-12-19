@@ -21,7 +21,7 @@ import { View, div, svg, image } from "gpui-kit";
 import { v_flex, h_flex, InputState, Input, TextareaState, Textarea, TextView, ScrollHandle, Scrollbar } from "gpui-base";
 import { newSpaceArgs, reopenSpaceArgs, withAccount, PICK_FOLDER } from "./newspace.js";
 import { spaceRows, spaceGroups, spaceMove, spaceDropSide, anySpace, spaceBadge, gitTail, parseAheadBehind, spaceColor, spaceStatus, SP_GIT_MS, AHEAD_BEHIND, spaceFolder, spaceBusy, spaceFolderPlan, spaceMade, spaceCwd } from "./spacelist.js";
-import { agentRows, hubChannelName, agentGroups, agentSplit, agStamps, agAge, AG_STATUS_LABEL, AG_KIND_FULL, agKind, agBadge, agRunning } from "./agenttree.js";
+import { agentRows, hubChannelName, agentGroups, agentSplit, agStamps, agAge, roomSubtitle, AG_STATUS_LABEL, AG_KIND_FULL, agKind, agBadge, agRunning } from "./agenttree.js";
 import { SpotifyCard, spotifyStyle } from "./spotifycard.js";
 import { settings, theme, exec, appHome, checking, window, run, hc, layout, terminals, panes, focused, setBadge, shared, layouts, setShared, props, openOverlay, closeOverlay, watchFolder, pickFiles, home, readTextFile, spaces, agents, machines } from "herdr";
 
@@ -12745,7 +12745,7 @@ export default class Inbox extends View {
         .when(Boolean(chSel) && !curRoom?.off && v.pick !== PO_OTHER && !v.solo && (v.choices?.length ?? 0) > 0 && !this.lite, (el) => el.child(h_flex().flex_none().items_center() // #225: up to 3 overlapping leader avatars before the count
           .children((v.choices ?? []).slice(0, 3).map((x) => div().flex_none().size(fz(16)).rounded(4).mx(-2).border(1).border_color(t.chrome).bg(tint(t, x.id) + "33").flex().items_center().justify_center()
             .text_size(fz(9)).font_semibold().text_color(tint(t, x.id)).child(initial(x.label))))))
-        .child(div().flex_none().text_size(fz(10.5)).text_color(t.dim).when(Boolean(kinds.workers) && !this.lite, (d) => d.tooltip("워커가 쓰는 AI")).child(curRoom?.off ? "코디네이터 꺼짐" : v.pick === PO_OTHER ? "채팅 없음" : v.solo ? "터미널" : `워커 ${v.choices?.length ?? 0}명${kinds.workers ? ` (${kinds.workers})` : ""}`))
+        .child(div().flex_none().text_size(fz(10.5)).text_color(t.dim).when(Boolean(kinds.workers) && !this.lite, (d) => d.tooltip(`지금 켜져 있는 워커 · 쓰는 AI: ${kinds.workers}`)).child(curRoom?.off ? "코디네이터 꺼짐" : v.pick === PO_OTHER ? "채팅 없음" : v.solo ? "터미널" : roomSubtitle(v.choices?.length ?? 0, (v.choices ?? []).filter((x) => this.liveOf(v).working?.has?.(x.id)).length)))
         .when(Boolean(rcb), (el) => el.child(rcb))
         .when(Boolean(chSel) && this.inboxWide(), (el) => el.child(this.button(t, "ch-threads", this.threadsLabel(t, thSum), (c) => { this.thList = !this.thList; c.notify(); }, { primary: this.thList, tip: "이 채널의 스레드 목록을 오른쪽에 열거나 닫습니다" })))
         .when(Boolean(chSel), (el) => el.child(this.button(t, "ch-edit", "편집", (c) => this.openChEdit(chSel, c), { tip: "채널 이름·설명·스페이스와 이 채널의 에이전트 CLI를 고칩니다" })))))

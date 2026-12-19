@@ -2,7 +2,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import fs from "node:fs";
-import { agentRows, hubChannelName, agentGroups, agentSplit, agStatus, agAge, agStamps, AG_STATUS_LABEL, agKind, agBadge, agRunning } from "../mods/inbox/agenttree.js";
+import { agentRows, hubChannelName, agentGroups, agentSplit, agStatus, agAge, agStamps, AG_STATUS_LABEL, agKind, agBadge, agRunning, roomSubtitle } from "../mods/inbox/agenttree.js";
 
 const SP = [
   { id: "s2", index: 2, name: "beta", machine: null, tabs: [{ id: "tb2" }] },
@@ -200,4 +200,12 @@ test("agRunning: a coordinator or leader seat counts only while an AI is in the 
     { address: "h2", state: "live", ...claude, labels: { role: "coordinator", "herdr.space": "s1" } },
   ], SP, { now: NOW, isAgent: (t) => agRunning(t, t.labels.role === "coordinator") });
   assert.deepEqual(rows.map((r) => r.address), ["h2"]);
+});
+
+test("#493 roomSubtitle: only the state now, live workers, same words as the phone", () => {
+  assert.equal(roomSubtitle(11, 2), "작업 중 2 · 워커 11");
+  assert.equal(roomSubtitle(11, 0), "워커 11");
+  assert.equal(roomSubtitle(0, 0), "워커 없음");
+  assert.equal(roomSubtitle(3, 9), "작업 중 3 · 워커 3", "working never exceeds the workers");
+  assert.ok(roomSubtitle(99, 99).length <= 20);
 });

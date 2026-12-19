@@ -6,11 +6,11 @@ import { pairSays, choicePressed, reactModel, workLabel, stepLine, subLine, unta
   leaderAlert, TWRITE_MAX, TWRITE_KEYBAR, twriteLen, twriteMsg, cleanTwriteAck,
   isTab, shortcuts, firstUnread, ACT_FILTERS, activityRows, mentionRows, searchHits, hitParts, cleanSearch, mergeHits, stripPoCtx, unwrapTags, ATTACH_RE, stripAttach, mineSame, answerParse, relayLine, ownAnswerIn, relayDupIn, foldWs, poRootId, poThreads, workerCard, poChoices, poCardText, reportCardText, linkRefsMd,
   threadDoneShown, threadFolds, threadsBtnText, threadsSummary, swReloadNeeded, pastChannels, leaderSplit, flatLeaders, THREAD_DONE_MAX, prChipRefs, prChipLabel, prPart, prStateLabel, mergeLabel, prChecksText, diffRows, canMerge, mergeAsk, cleanThreads, cleanHide, lineHome, threadSearch,
-  SUB_REC_KINDS, subBubbles, reportRx, SUB_RX_TIP, KIND_FULL, kindBadge, kindCounts, ROLE_LABEL, REVIEWER_AUTO, PERM_LABEL, roleSummary, LOGIN_RUNNING, acctState, cleanAgentUsage } from "./chat.js";
+  SUB_REC_KINDS, subBubbles, reportRx, SUB_RX_TIP, KIND_FULL, kindBadge, kindCounts, chanSubtitle, workingNow, ROLE_LABEL, REVIEWER_AUTO, PERM_LABEL, roleSummary, LOGIN_RUNNING, acctState, cleanAgentUsage } from "./chat.js";
 import { initSched } from "./sched.js";
 
 // The build the phone runs: the same name as sw.js CACHE (a test keeps them equal), shown in the desktop sheet.
-const APP_VERSION = "herdr-remote-v85";
+const APP_VERSION = "herdr-remote-v86";
 
 // ---- small helpers ----------------------------------------------------------------------------------------------------------
 const $ = (id) => document.getElementById(id);
@@ -320,6 +320,8 @@ function appBadge() {
   try { (n ? navigator.setAppBadge(n) : navigator.clearAppBadge()).catch(() => {}); } catch {}
 }
 const statusOf = (name) => A.meta.roster?.[name] ?? "";
+// #493 a channel's workers that exist now (a terminal in the roster); c.leaders also keeps every closed one the channel ever had
+const liveWorkers = (c) => [...(c?.leaders ?? [])].filter((x) => statusOf(x));
 const seenAt = (key, d = A) => Math.max(d.seen[key] ?? 0, d.first);
 // #324 the service worker closes the notifications of leaders read since they came (sw.js closeRead), here or (through "seen") elsewhere.
 function swRead(d = A) {
@@ -367,12 +369,25 @@ function levelItems(item, kind, id) {
   return ["all", "key", "off"].map((lv) => item(`${LEVEL_TXT[lv]}${lv === cur ? "  ✓" : ""}`, () => { if (lv !== cur) setLevel(kind, id, lv); }));
 }
 const muteMark = () => { const t = h("span", "mutem", "🔕"); t.title = "알림 꺼짐"; return t; };
+// #493 the channel info sheet's top: the coordinator's AI and state, the live workers per AI, and who works now with what each does.
+function chanInfo(c) {
+  if (!c) return [];
+  const live = A.live ?? {}, po = live[`po:${c.hub}`], lw = liveWorkers(c);
+  const ai = po ? [kindBadge(po.k, po.md) || "AI 모름", workLabel(po) || "대기"].join(" · ") : A.desk ? "꺼져 있음" : "";
+  const wk = kindCounts(lw.map((x) => live[x]?.k)), rows = workingNow([`po:${c.hub}`, ...lw], live, (a) => (a.startsWith("po:") ? "코디네이터" : short(a)));
+  return [
+    ai ? h("p", "", h("b", "", "코디네이터"), ` · ${ai}`) : null,
+    h("p", "", h("b", "", `워커 ${lw.length}명`), wk ? ` · ${wk}` : "", h("span", "mut", " (지금 켜져 있는 워커)")),
+    h("div", "sgroup", "지금 일하는 중"),
+    ...(rows.length ? rows.map((r) => h("p", "", h("b", "", r.who), ` · ${r.what}`, r.step ? h("span", "mut", ` — ${r.step}`) : null)) : [h("p", "mut", "지금 일하는 곳이 없습니다")]),
+  ].filter(Boolean);
+}
 // The title of a channel or leader view opens its details, like Slack's channel name: what it is, and its notify level.
 function detailSheet(D) {
   const v = S.view, { sh, item } = sheet();
   if (v.type === "chan" || v.type === "pthread") {
     const c = D.channels.get(v.id);
-    sh.append(h("div", "shead", `# ${c?.name ?? v.id}`), h("div", "cinfo", h("p", "", `워커 ${c?.leaders.size ?? 0}명 · 코디네이터와 워커 대화`), h("p", "", "알림 받을 범위")));
+    sh.append(h("div", "shead", `# ${c?.name ?? v.id}`), h("div", "cinfo", ...chanInfo(c), h("p", "", "알림 받을 범위")));
     sh.append(...levelItems(item, "channel", v.id));
     if (c && !c.guess) sh.append(...chanActs(c));
   } else if (v.type === "lead") {
@@ -1166,10 +1181,8 @@ function header(D, acts = true) {
     const c = D.channels.get(v.id);
     t.textContent = `# ${c?.name ?? v.id}`;
     if (mutedChan(v.id)) t.append(" ", muteMark());
-    const n = [...(c?.leaders ?? [])].filter((x) => statusOf(x) === "working").length, hubW = c ? workLabel(A.live?.[`po:${c.hub}`]) : "";
-    const hk = c ? kindOfLive(`po:${c.hub}`) : "", wk = kindCounts([...(c?.leaders ?? [])].map((x) => A.live?.[x]?.k)); // #448 the coordinator's AI and the workers' AIs, like the desk's room header
-    sub.append(`워커 ${c?.leaders.size ?? 0}명${wk ? ` (${wk})` : ""}${n ? ` · ${n}명 작업 중` : ""}${hubW ? ` · 코디네이터 ${hubW}` : ""}`);
-    if (hk) sub.append(" ", kindTag(hk, "코디네이터 AI"));
+    const lw = liveWorkers(c);
+    if (A.meta?.roster) sub.append(chanSubtitle(lw.length, lw.filter((x) => statusOf(x) === "working").length)); // #493 only the state now; the rest is in the sheet a tap opens
   } else if (v.type === "threads") { // #400
     t.textContent = "스레드";
     sub.append(`# ${D.channels.get(v.id)?.name ?? v.id}`);
@@ -2314,6 +2327,7 @@ function tab(t, act) {
 for (const b of $("tabs").querySelectorAll("button[data-tab]")) b.onclick = () => tab(b.dataset.tab);
 const titleTap = () => { if (!A || S.view.type === "sched") return; if (isTab(S.view.type)) deskSheet(); else detailSheet(derive()); };
 $("title").onclick = titleTap;
+$("sub").onclick = titleTap;
 $("title").onkeydown = (e) => { if ((e.key === "Enter" || e.key === " ") && A) { e.preventDefault(); titleTap(); } };
 $("fab").onclick = () => composeSheet();
 // A history entry of another desktop (left from before a switch) leads to home.
