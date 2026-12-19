@@ -947,6 +947,12 @@ export function kindCounts(kinds) {
   for (const k of kinds ?? []) if (KIND_FULL[k]) n.set(k, (n.get(k) ?? 0) + 1);
   return [...n].map(([k, c]) => `${KIND_FULL[k]} ${c}`).join(" · ");
 }
+// #493 the workers of a channel that exist now, and the ones of them that work: a worker counts while the bridge's roster ({name: terminal status}) has its
+// terminal; a closed one the channel ever had does not. The desk counts the same way (agenttree.js roomWorkers).
+export function workerCounts(names, roster) {
+  const live = [...(names ?? [])].filter((n) => roster?.[n]);
+  return { live, workers: live.length, working: live.filter((n) => roster[n] === "working").length };
+}
 // #493 the channel header's grey line: the state now and nothing else, "작업 중 2 · 워커 11" (nobody working: "워커 11"). Both numbers count live workers only.
 export function chanSubtitle(workers, working) {
   const w = Math.max(0, Number(workers) || 0), n = Math.min(w, Math.max(0, Number(working) || 0));

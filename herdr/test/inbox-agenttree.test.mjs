@@ -2,7 +2,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import fs from "node:fs";
-import { agentRows, hubChannelName, agentGroups, agentSplit, agStatus, agAge, agStamps, AG_STATUS_LABEL, agKind, agBadge, agRunning, roomSubtitle } from "../mods/inbox/agenttree.js";
+import { agentRows, hubChannelName, agentGroups, agentSplit, agStatus, agAge, agStamps, AG_STATUS_LABEL, agKind, agBadge, agRunning, roomSubtitle, roomWorkers } from "../mods/inbox/agenttree.js";
 
 const SP = [
   { id: "s2", index: 2, name: "beta", machine: null, tabs: [{ id: "tb2" }] },
@@ -208,4 +208,11 @@ test("#493 roomSubtitle: only the state now, live workers, same words as the pho
   assert.equal(roomSubtitle(0, 0), "워커 없음");
   assert.equal(roomSubtitle(3, 9), "작업 중 3 · 워커 3", "working never exceeds the workers");
   assert.ok(roomSubtitle(99, 99).length <= 20);
+});
+
+test("#493 roomWorkers: a worker counts while a terminal of its name has a status; it works while that status is working", () => {
+  const choices = ["a", "b", "c", "d", "e"].map((id) => ({ id }));
+  const terms = [{ name: "a", status: "working" }, { name: "b", status: "idle", state: "live" }, { name: "c", status: "" }, { name: "d", status: "working", state: "gone" }];
+  assert.deepEqual(roomWorkers(choices, terms), { workers: 2, working: 1 });
+  assert.deepEqual(roomWorkers(undefined, undefined), { workers: 0, working: 0 });
 });

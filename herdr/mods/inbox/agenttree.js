@@ -20,6 +20,17 @@ export function agStatus(status, paneless = false) {
 // The AI behind a terminal: "claude" | "codex" | "antigravity", or "" when it is none of them (hc's agent value, the program name, the foreground program).
 // Same names as agent-kinds.cjs (hcAgents / binRe); a .js mod cannot require that .cjs.
 export const AG_KIND_FULL = { claude: "Claude", codex: "Codex", antigravity: "Antigravity" };
+// #493 a room's workers that exist now and the ones that work, counted like the phone's workerCounts (remote/pwa/chat.js): a worker counts while a terminal
+// of its name with a status is open (the bridge's roster has exactly those), and works while that status is "working".
+export function roomWorkers(choices, terms) {
+  const st = new Map();
+  for (const t of terms ?? []) {
+    const s = String(t?.status ?? "").trim().toLowerCase();
+    if (t?.name && s && (t.state === undefined || t.state === "live")) st.set(t.name, s);
+  }
+  const live = (choices ?? []).filter((x) => st.has(x.id));
+  return { workers: live.length, working: live.filter((x) => st.get(x.id) === "working").length };
+}
 // #493 the channel header's grey line, the same words as the phone's chanSubtitle (remote/pwa/chat.js): "작업 중 2 · 워커 11", or "워커 11" while nobody works.
 export function roomSubtitle(workers, working) {
   const w = Math.max(0, Number(workers) || 0), n = Math.min(w, Math.max(0, Number(working) || 0));

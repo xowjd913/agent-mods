@@ -6,7 +6,7 @@ import { pairSays, choicePressed, reactModel, workLabel, stepLine, subLine, unta
   leaderAlert, TWRITE_MAX, TWRITE_KEYBAR, twriteLen, twriteMsg, cleanTwriteAck,
   isTab, shortcuts, firstUnread, ACT_FILTERS, activityRows, mentionRows, searchHits, hitParts, cleanSearch, mergeHits, stripPoCtx, unwrapTags, ATTACH_RE, stripAttach, mineSame, answerParse, relayLine, ownAnswerIn, relayDupIn, foldWs, poRootId, poThreads, workerCard, poChoices, poCardText, reportCardText, linkRefsMd,
   threadDoneShown, threadFolds, threadsBtnText, threadsSummary, swReloadNeeded, pastChannels, leaderSplit, flatLeaders, THREAD_DONE_MAX, prChipRefs, prChipLabel, prPart, prStateLabel, mergeLabel, prChecksText, diffRows, canMerge, mergeAsk, cleanThreads, cleanHide, lineHome, threadSearch,
-  SUB_REC_KINDS, subBubbles, reportRx, SUB_RX_TIP, KIND_FULL, kindBadge, kindCounts, chanSubtitle, workingNow, ROLE_LABEL, REVIEWER_AUTO, PERM_LABEL, roleSummary, LOGIN_RUNNING, acctState, cleanAgentUsage } from "./chat.js";
+  SUB_REC_KINDS, subBubbles, reportRx, SUB_RX_TIP, KIND_FULL, kindBadge, kindCounts, chanSubtitle, workingNow, workerCounts, ROLE_LABEL, REVIEWER_AUTO, PERM_LABEL, roleSummary, LOGIN_RUNNING, acctState, cleanAgentUsage } from "./chat.js";
 import { initSched } from "./sched.js";
 
 // The build the phone runs: the same name as sw.js CACHE (a test keeps them equal), shown in the desktop sheet.
@@ -321,7 +321,9 @@ function appBadge() {
 }
 const statusOf = (name) => A.meta.roster?.[name] ?? "";
 // #493 a channel's workers that exist now (a terminal in the roster); c.leaders also keeps every closed one the channel ever had
-const liveWorkers = (c) => [...(c?.leaders ?? [])].filter((x) => statusOf(x));
+const liveWorkers = (c) => workerCounts(c?.leaders, A.meta.roster).live;
+// the roster starts as {} and stays so until the first meta of the desktop arrives: nothing is known about terminals then (an empty roster after it is real)
+const rosterKnown = (d = A) => d?.meta?.got === true;
 const seenAt = (key, d = A) => Math.max(d.seen[key] ?? 0, d.first);
 // #324 the service worker closes the notifications of leaders read since they came (sw.js closeRead), here or (through "seen") elsewhere.
 function swRead(d = A) {
@@ -550,7 +552,7 @@ const ALERT_KINDS = new Set(["start", "resume", "decision", "verify", "done", "s
 let lastD = null; // the newest derive() of the desktop on screen
 function alertOf(name) {
   const r = lastD?.leaders.get(name)?.rep;
-  if (!A?.meta?.roster) return null; // no roster yet: nothing is known about terminals
+  if (!rosterKnown()) return null; // no roster yet: nothing is known about terminals
   return leaderAlert({ status: statusOf(name), prompt: A.live?.[name]?.p, last: r?.kind ?? "", lastAt: r?.at ?? 0 });
 }
 // #448 the AI behind a live terminal (the bridge's live k / md) as the desk's small badge ("Codex gpt-5.5"); none while the desk does not know it.
@@ -1181,8 +1183,7 @@ function header(D, acts = true) {
     const c = D.channels.get(v.id);
     t.textContent = `# ${c?.name ?? v.id}`;
     if (mutedChan(v.id)) t.append(" ", muteMark());
-    const lw = liveWorkers(c);
-    if (A.meta?.roster) sub.append(chanSubtitle(lw.length, lw.filter((x) => statusOf(x) === "working").length)); // #493 only the state now; the rest is in the sheet a tap opens
+    if (rosterKnown()) { const w = workerCounts(c?.leaders, A.meta.roster); sub.append(chanSubtitle(w.workers, w.working)); } // #493 only the state now; the rest is in the sheet a tap opens
   } else if (v.type === "threads") { // #400
     t.textContent = "스레드";
     sub.append(`# ${D.channels.get(v.id)?.name ?? v.id}`);
@@ -1202,7 +1203,11 @@ function header(D, acts = true) {
   sub.hidden = tab;
   $("conn").setAttribute("aria-label", `연결 상태 보기 · ${$("connText").textContent}`);
   if (acts) $("acts").replaceChildren(...headActs(D, v)); // #488 스레드 and 터미널 are header icons, not rows of their own
-  if (!tab && v.type !== "sched") { t.setAttribute("role", "button"); t.tabIndex = 0; t.setAttribute("aria-label", "자세히 · 알림 설정"); }
+  const tappable = !tab && v.type !== "sched"; // #493 the subtitle opens the same sheet as the title: the same role, focus and label
+  for (const el of [t, sub]) {
+    if (!tappable) { if (el === sub) for (const a of ["role", "tabindex", "aria-label"]) el.removeAttribute(a); continue; }
+    el.setAttribute("role", "button"); el.tabIndex = 0; el.setAttribute("aria-label", "자세히 · 알림 설정");
+  }
 }
 
 // #289 home, laid out like a team-chat app's mobile home: shortcut cards, then folding one-line sections (답 기다림, 채널, 개별 워커).
@@ -2328,7 +2333,7 @@ for (const b of $("tabs").querySelectorAll("button[data-tab]")) b.onclick = () =
 const titleTap = () => { if (!A || S.view.type === "sched") return; if (isTab(S.view.type)) deskSheet(); else detailSheet(derive()); };
 $("title").onclick = titleTap;
 $("sub").onclick = titleTap;
-$("title").onkeydown = (e) => { if ((e.key === "Enter" || e.key === " ") && A) { e.preventDefault(); titleTap(); } };
+for (const id of ["title", "sub"]) $(id).onkeydown = (e) => { if ((e.key === "Enter" || e.key === " ") && A) { e.preventDefault(); titleTap(); } };
 $("fab").onclick = () => composeSheet();
 // A history entry of another desktop (left from before a switch) leads to home.
 addEventListener("popstate", (e) => {
@@ -2740,7 +2745,7 @@ function onDesk(d, m) {
   if (m?.t === "rec") { if (addRecs(d, [m])) touch(d); }
   else if (m?.t === "recs") { if (addRecs(d, Array.isArray(m.list) ? m.list : [])) touch(d); }
   else if (m?.t === "meta") {
-    d.meta = { channels: Array.isArray(m.channels) ? m.channels : [], roster: m.roster && typeof m.roster === "object" ? m.roster : {},
+    d.meta = { got: true, channels: Array.isArray(m.channels) ? m.channels : [], roster: m.roster && typeof m.roster === "object" ? m.roster : {},
       names: m.names && typeof m.names === "object" ? Object.fromEntries(Object.entries(m.names).filter(([, v]) => typeof v === "string").map(([k, v]) => [k, v.slice(0, 40)])) : {},
       mute: cleanMute(m.mute), loud: cleanMute(m.loud), archived: Array.isArray(m.archived) ? m.archived.filter((x) => x && typeof x.id === "string" && typeof x.name === "string").slice(0, 200).map((x) => ({ id: x.id.slice(0, 64), name: x.name.slice(0, 60) })) : [],
       templates: Array.isArray(m.templates) ? m.templates.filter((x) => x && typeof x.name === "string" && /^[^\s@]{1,64}$/.test(x.name)).slice(0, 100).map((x) => ({ name: x.name, sub: String(x.sub ?? "").slice(0, 60) })) : [],

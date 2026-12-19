@@ -8,7 +8,7 @@ const { pathToFileURL } = require("url");
 const chat = () => import(pathToFileURL(path.join(__dirname, "../pwa/chat.js")).href);
 const APP = fs.readFileSync(path.join(__dirname, "../pwa/app.js"), "utf8");
 const DESK_TREE = fs.readFileSync(path.join(__dirname, "../../herdr/mods/inbox/agenttree.js"), "utf8");
-const DESK = (() => new Function(`"use strict";\n${DESK_TREE.replace(/^export /gm, "")}\nreturn { roomSubtitle };`)())();
+const DESK = (() => new Function(`"use strict";\n${DESK_TREE.replace(/^export /gm, "")}\nreturn { roomSubtitle, roomWorkers };`)())();
 
 test("chanSubtitle: the state now only, live workers", async () => {
   const { chanSubtitle } = await chat();
@@ -50,10 +50,49 @@ test("workingNow: the working actors with what each does, idle ones left out", a
 });
 
 test("phone header and sheet: live workers, short subtitle, a tap on the subtitle opens the sheet", () => {
-  assert.match(APP, /const liveWorkers = \(c\) => \[\.\.\.\(c\?\.leaders \?\? \[\]\)\]\.filter\(\(x\) => statusOf\(x\)\)/, "a worker counts while its terminal is in the roster");
-  assert.match(APP, /chanSubtitle\(lw\.length, lw\.filter\(\(x\) => statusOf\(x\) === "working"\)\.length\)/);
+  // a worker counts while its terminal is in the roster (workerCounts)
+  assert.match(APP, /const liveWorkers = \(c\) => workerCounts\(c\?\.leaders, A\.meta\.roster\)\.live/);
   assert.doesNotMatch(APP, /코디네이터 \$\{hubW\}/, "the long coordinator phrase is out of the header");
   assert.match(APP, /\$\("sub"\)\.onclick = titleTap/);
   assert.match(APP, /\.\.\.chanInfo\(c\), h\("p", "", "알림 받을 범위"\)/, "the channel sheet starts with the info");
   for (const w of ["코디네이터", "워커 ${lw.length}명", "지금 일하는 중", "지금 일하는 곳이 없습니다"]) assert.ok(APP.includes(w), w);
+});
+
+test("review #494: an unknown roster hides the subtitle (and the alert), a known empty one is real", () => {
+  assert.match(APP, /const rosterKnown = \(d = A\) => d\?\.meta\?\.got === true/);
+  assert.match(APP, /d\.meta = \{ got: true, channels:/, "the first meta of the desktop marks the roster known");
+  assert.match(APP, /if \(rosterKnown\(\)\) \{ const w = workerCounts\(c\?\.leaders, A\.meta\.roster\); sub\.append\(chanSubtitle\(w\.workers, w\.working\)\); \}/);
+  assert.match(APP, /if \(!rosterKnown\(\)\) return null; \/\/ no roster yet/);
+});
+
+test("review #494: the subtitle is a button like the title (role, focus, label, Enter and Space)", () => {
+  assert.match(APP, /for \(const el of \[t, sub\]\) \{[^]*?el\.setAttribute\("role", "button"\); el\.tabIndex = 0; el\.setAttribute\("aria-label", "자세히 · 알림 설정"\)/);
+  assert.match(APP, /for \(const id of \["title", "sub"\]\) \$\(id\)\.onkeydown = /);
+});
+
+test("review #494: phone (bridge roster) and desk (terminals) count the same workers from the same terminals", async () => {
+  const { workerCounts } = await chat();
+  const bridge = require("../bridge/bridge.cjs");
+  const terms = [
+    { name: "dev-1", address: "t1", status: "working", state: "live" },
+    { name: "dev-2", address: "t2", status: "idle", state: "live" },
+    { name: "dev-3", address: "t3", status: "blocked", state: "live" },
+    { name: "dev-4", address: "t4", status: "", state: "live" },
+    { name: "dev-5", address: "t5", status: "working", state: "gone" },
+    { name: "dev-6", address: "t6", status: "working" },
+  ];
+  const roster = await bridge.readRoster({ agentRole: "agent", labelRole: "role" }, async () => ({
+    stdout: JSON.stringify({ terminals: terms.filter((t) => t.state !== "gone").map(({ name, status }) => ({ name, status })) }),
+  }));
+  const choices = ["dev-1", "dev-2", "dev-3", "dev-4", "dev-5", "dev-6", "dev-9"].map((id) => ({ id, label: id }));
+  const phone = workerCounts(choices.map((x) => x.id), roster);
+  const d = DESK.roomWorkers(choices, terms);
+  assert.deepEqual([d.workers, d.working], [phone.workers, phone.working]);
+  assert.deepEqual([d.workers, d.working], [4, 2], "dev-1 2 3 6 exist now; dev-1 and dev-6 work; dev-4 has no status, dev-5 is gone, dev-9 has no terminal");
+});
+
+test("workerCounts: roster terminals only, working by status; no roster means none", async () => {
+  const { workerCounts } = await chat();
+  assert.deepEqual(workerCounts(new Set(["a", "b", "c"]), { a: "working", b: "idle" }), { live: ["a", "b"], workers: 2, working: 1 });
+  assert.deepEqual(workerCounts(undefined, undefined), { live: [], workers: 0, working: 0 });
 });
