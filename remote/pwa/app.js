@@ -1,7 +1,7 @@
 // Phone side of Herdr 원격: the same channels → conversation → leader threads as the desk's conversation mode, over the encrypted relay.
 // Text from reports is never parsed as HTML: everything is built with DOM nodes and textContent.
 import { Channel, importKey, randomId, ROOM_RE, KEY_RE } from "./crypto.js";
-import { pairSays, choicePressed, reactModel, workLabel, stepLine, subLine, untag, mentionOf, mentionAt, decisionHints, poRecommend, noticeText, foldRuns, foldLabel,
+import { pairSays, answerInline, choicePressed, reactModel, workLabel, stepLine, subLine, untag, mentionOf, mentionAt, decisionHints, poRecommend, noticeText, foldRuns, foldLabel,
   hiddenLeads, mentionPills, chatPills, pillRepo, pillRepos, PILL_BOT, cleanScreen, tidyScreen, screenKinds, cleanPrompt, optionText, imgNameOf, imgPart, enterable, ENTER_TTL_MS,
   leaderAlert, TWRITE_MAX, TWRITE_KEYBAR, twriteLen, twriteMsg, cleanTwriteAck,
   isTab, shortcuts, firstUnread, ACT_FILTERS, activityRows, mentionRows, searchHits, hitParts, cleanSearch, mergeHits, stripPoCtx, unwrapTags, ATTACH_RE, stripAttach, mineSame, answerParse, relayLine, ownAnswerIn, relayDupIn, foldWs, poRootId, poThreads, workerCard, poChoices, poCardText, reportCardText, linkRefsMd,
@@ -10,7 +10,7 @@ import { pairSays, choicePressed, reactModel, workLabel, stepLine, subLine, unta
 import { initSched } from "./sched.js";
 
 // The build the phone runs: the same name as sw.js CACHE (a test keeps them equal), shown in the desktop sheet.
-const APP_VERSION = "herdr-remote-v87";
+const APP_VERSION = "herdr-remote-v88";
 
 // ---- small helpers ----------------------------------------------------------------------------------------------------------
 const $ = (id) => document.getElementById(id);
@@ -1731,27 +1731,29 @@ function chanView(D, id) {
   const byPid = new Map();
   for (const r of hub) if (r.pid && (r.kind === "fwd" || r.kind === "img")) (byPid.get(r.pid) ?? byPid.set(r.pid, []).get(r.pid)).push(r);
   const items = [], usedPid = new Set(), hide = c ? deskThreads(id, hub.length).hide : null; // #404 the desk's channel body leaves a thread's replies out
+  const pending = A.mine.filter((x) => x.key === `ch:${id}` && !x.thread && !mineMatched(D, x));
+  const own = [...hub.filter((x) => x.kind === "me" && !x.hc && !relayDup(x) && !lineHome(hide, x) && !D.pthOf.has(x)), ...pending];
+  const sayItem = (s) => ({ at: s.at, by: "po", node: (hd) => h("div", "grp", poSayRow(D, id, s, hd), poThreadChip(D, id, s)) });
   for (const r of hub) {
     if (relayDup(r)) { usedPid.add(r.pid); continue; }
     if (lineHome(hide, r)) { if (r.kind === "me" && !r.hc) usedPid.add(r.pid); continue; }
     if (r.kind === "me" && !r.hc && D.pthOf.has(r)) { usedPid.add(r.pid); continue; } // #324 a reply in a 코디네이터 bubble's thread shows in that thread
     if (r.kind === "me" && !r.hc) {
       const att = byPid.get(r.pid) ?? []; usedPid.add(r.pid);
-      const rep = D.ans.get(r) ?? [];
+      const all = D.ans.get(r) ?? [], rep = all.filter((s) => answerInline(r, s, own));
+      for (const s of all) if (!rep.includes(s)) items.push(sayItem(s));
       items.push({ at: r.at, by: rep.length ? "po" : "me", node: (hd) => {
         const row = mineRow({ text: r.body, at: r.at, rx: r.rx }, hd, rxRow(D, r)), ex = threadChips(att, D);
         if (!ex && !rep.length) return row;
         // the 코디네이터's answer right under the line it answers, before any later message (the desk puts it in that line's thread)
         return h("div", "grp", row, ...rep.flatMap((s, i) => [poSayRow(D, id, s, i === 0), poThreadChip(D, id, s)]), ex);
       } });
-    } else if (r.kind === "say" && !D.placed.has(r)) items.push({ at: r.at, by: "po", node: (hd) => h("div", "grp", poSayRow(D, id, r, hd), poThreadChip(D, id, r)) });
+    } else if (r.kind === "say" && !D.placed.has(r)) items.push(sayItem(r));
     else if (r.kind === "me" && r.hc && coordMode()) { const w = workerCard(r.body); if (w) items.push({ at: r.at, by: r.hc, node: () => reportRow(r.hc, w, r.at) }); }
   }
   for (const [pid, att] of byPid) if (!usedPid.has(pid)) items.push({ at: att[0].at, node: () => threadChips(att, D) ?? h("span") });
   // what this phone sent that the hub has not written back yet
-  for (const m of A.mine.filter((x) => x.key === `ch:${id}` && !x.thread)) { // #324 a thread reply waits in its thread
-    if (!mineMatched(D, m)) items.push({ at: m.at, by: "me", node: (hd) => mineRow(m, hd, rxRow(D, m)) });
-  }
+  for (const m of pending) items.push({ at: m.at, by: "me", node: (hd) => mineRow(m, hd, rxRow(D, m)) }); // #324 a thread reply waits in its thread
   const tl = h("div", "tl", ...timeline(items));
   if (!items.length) tl.append(h("div", "empty", "이 채널의 대화가 아직 없습니다"));
   if (c) box.append(olderRow(`ch:${id}`, { hub: c.hub }, hub[0]?.at));
