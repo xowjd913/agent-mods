@@ -124,11 +124,12 @@ function flowDesk(screens) {
     med: new Map(), medAsk: null, prompt: null, liveTerms: () => [], diag() {}, softNotify() {}, say() {}, noteReq() {}, data: null, chTick: 0, nav: {},
     claudeTerm: async () => ({ live: true, pid: 7, status: "idle", shell: true, keep: true, kind: "codex" }),
     coordLaunch: async () => ({ kind: "codex", label: "Codex" }),
-    remoteRead: async () => { const s = screens(reads++); log.asks.push({ hook: desk.medAsk?.hook ?? null, blocked: desk.isBlocked("t1") }); return s; },
+    remoteRead: async () => { const s = screens(reads++, log); log.asks.push({ hook: desk.medAsk?.hook ?? null, blocked: desk.isBlocked("t1") }); return s; },
     sleepOn: async () => { clock += 500; },
-    medTabName: async () => {}, medLine: async () => "$coordinator",
+    medTabName: async () => {}, medLine: async () => { log.lineAsked = true; return "$coordinator"; },
     sendLine: async () => { log.sent++; return { ok: false, why: "stop" }; },
   });
+  desk.codexStartBlock = new Function("codexHookReview", `return {${method("  async codexStartBlock(po) {", "\n  async claudeTerm(po) {")}};`)(I.codexHookReview).codexStartBlock;
   desk.isBlocked = new Function(`return {${method("  isBlocked(po) {", "\n\n")}};`)().isBlocked;
   desk.liveTerms = () => [{ address: "t1", status: "idle" }];
   return { desk, log, run: () => desk.medFlow({ id: "ch1", name: "x" }, { id: "x", reuse: "t1" }, "coord-x", "/tmp", {}) };
@@ -167,4 +168,73 @@ test("question panel: the hook review gets its own t key and a note; the flow ne
   assert.match(panel, /key\("t", hook\.all \? "t 모두 신뢰" : "t 신뢰"/);
   const flow = method("  async medFlow(ch, plan, name, cwd, cx) {", "  // The new coordinator's tab gets");
   assert.ok(!/hc\(\["keys"/.test(flow), "medFlow presses no key");
+});
+
+test("medFlow: an unreadable Codex screen is unknown, not ready: the start line waits for a readable screen without the review", async () => {
+  const { log, run } = flowDesk((n) => (n < 8 ? null : IDLE));
+  await run();
+  assert.equal(log.sent, 1);
+  assert.ok(log.asks.length > 8, "the start line went only after reads that worked");
+  const never = flowDesk(() => null);
+  const out = await never.run();
+  assert.equal(never.log.sent, 0, "the screen could not be read the whole wait: no start line");
+  assert.match(out, /준비되지 않았습니다/);
+});
+
+test("medFlow: the screen is read again right before the start line, and a review that appeared by then stops it", async () => {
+  const late = flowDesk((_n, log) => (log.lineAsked ? HOOKS_ONE : IDLE));
+  const out = await late.run();
+  assert.equal(late.log.sent, 0);
+  assert.match(out, /훅 승인 화면/);
+  const blind = flowDesk((_n, log) => (log.lineAsked ? null : IDLE));
+  assert.match(await blind.run(), /화면을 읽지 못했습니다/);
+  assert.equal(blind.log.sent, 0);
+});
+
+test("Claude 새로 시작: the same check (unreadable or review = stop) sits right before the start line", () => {
+  const flow = method("  async claudeFlow(", "  // The strip above the chat box during a Claude fresh start");
+  const at = flow.indexOf("this.codexStartBlock(po)");
+  assert.ok(at > 0 && at < flow.indexOf("this.medLine(kind)"));
+  assert.match(flow, /if \(hold\) \{ fail\(/);
+});
+
+test("chCliLoad: an older kinds read that ends late does not replace the list a newer open already brought", async () => {
+  const body = method("  chCliLoad(d, c) {", "\n  // One role of the channel's agent CLI");
+  const waiting = [];
+  const exec = (_cmd, args) => (args[1] === "kinds"
+    ? new Promise((resolve) => waiting.push((models) => resolve({ stdout: JSON.stringify(kindsOf(models)) })))
+    : Promise.resolve({ stdout: JSON.stringify({ ok: true, channel: { key: "ch1", own: {} }, effective: {} }) }));
+  const desk = new Function("exec", "AGENT_CLI", `return {${body}};`)(exec, () => "agent-cli.cjs");
+  const tasks = [];
+  const open = () => desk.chCliLoad({ ch: { id: "ch1" }, cli: null, cli0: "", cliEff: null, cliErr: "" }, { spawn: (fn) => tasks.push(fn({ notify() {} })) });
+  const tick = () => new Promise((r) => setImmediate(r));
+  open(); await tick(); open(); await tick();
+  assert.equal(waiting.length, 2);
+  waiting[1](["new1", "new2"]); await tick();
+  assert.deepEqual(desk.cliKinds.kinds[0].models, ["new1", "new2"]);
+  waiting[0](["old"]); await Promise.all(tasks); await tick();
+  assert.deepEqual(desk.cliKinds.kinds[0].models, ["new1", "new2"], "the first (older) read ended last and was dropped");
+});
+
+test("pressPrompt: a click is checked against the question its button was drawn from, not a later read of the panel", async () => {
+  const body = method("  pressPrompt(po, key, c, seen) {", "  promptPanel(t, v, cx) {");
+  const A = HOOKS_ONE, B = HOOKS_MANY;
+  const run = async (seen, screenNow) => {
+    const keys = [], said = [];
+    const self = { prompt: { po: "t1", at: 1, text: screenNow }, isBlocked: () => true, say: (x) => said.push(x) };
+    const hc = async (args) => (args[0] === "read" ? { code: 0, stdout: screenNow } : (keys.push(args[2]), { code: 0 }));
+    const m = new Function("hc", "promptSig", "PROMPT_LINES", "Date", `return {${body}};`)(hc, I.promptSig, 40, Date);
+    m.pressPrompt.call(self, "t1", "t", { notify() {} }, seen);
+    await new Promise((r) => setTimeout(r, 20));
+    return { keys, said };
+  };
+  // the panel was drawn from A, the screen is B now (the stored prompt was refreshed in between): no key
+  const stale = await run(I.promptSig(A), B);
+  assert.deepEqual(stale.keys, []);
+  assert.ok(stale.said.some((x) => /질문이 바뀌었습니다/.test(x)));
+  // the same screen as drawn: the key goes
+  assert.deepEqual((await run(I.promptSig(B), B)).keys, ["t"]);
+  // the panel passes the signature it was drawn from to both kinds of buttons
+  const panel = method("  promptPanelOf(t, v, cx, po) {", "\n  // The question panel for the coordinator that 코디네이터 켜기");
+  assert.equal((panel.match(/this\.pressPrompt\(po, [^)]*, sig\)/g) ?? []).length, 2);
 });
